@@ -145,6 +145,8 @@ export const paintOrder = (spans) =>
  * placed by time, and the axis under it. Rows are {label, spans} with spans
  * from outcomes.spans. Each span is a hit region for its task's tooltip;
  * overlapping spans keep finished work visible and hoverable (`paintOrder`).
+ * A row with `unknown` (a word such as "Unavailable") is a track nobody can
+ * read: outlined only, with that word in it, so it never reads as idle.
  * Returns the bottom.
  */
 export function timeline(list, x, y, w, rows, { from, to, labelW = 88, ticks, quarters = false }) {
@@ -154,6 +156,11 @@ export function timeline(list, x, y, w, rows, { from, to, labelW = 88, ticks, qu
   rows.forEach((row, i) => {
     const ry = y + i * (TRACK_H + TRACK_GAP);
     list.text(row.label, x, ry + TRACK_H / 2, { size: 12, color: ["fg", 1], base: "middle", max: labelW });
+    if (row.unknown) {
+      list.rrect(tx, ry, tw, TRACK_H, 2, { fill: null, stroke: ["hair", 1] });
+      list.text(row.unknown, tx + 8, ry + TRACK_H / 2, { size: 10, mono: true, color: ["muted", 1], base: "middle", max: tw - 16 });
+      return;
+    }
     list.rrect(tx, ry, tw, TRACK_H, 2, { fill: ["stage", 1], stroke: ["line", 1] });
     if (quarters) for (let q = 1; q < 4; q += 1) list.segment(tx + (tw * q) / 4, ry + 1, tx + (tw * q) / 4, ry + TRACK_H - 1, ["line", 1]);
     for (const span of paintOrder(row.spans)) {

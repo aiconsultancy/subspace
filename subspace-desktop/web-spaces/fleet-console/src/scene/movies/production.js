@@ -5,7 +5,7 @@
 import { formatDuration, formatUptime } from "../../format.js";
 import { captainLine, crewView, fleetBusy, officerLine, shipCounts, shipState } from "../../model.js";
 import { HALF_DAY_MS, memberSpans } from "../../outcomes.js";
-import { crewCount, UNIVERSES } from "../../universe.js";
+import { crewCount, statusWord, UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyph, gridLayout, memberWhat, monoWidth, unansweredCard } from "../board.js";
 import { MONITOR_H, SIDE_W, dailies, filmStrip, frame, lamp, monitor, slate, stripLayout } from "./parts.js";
 
@@ -77,10 +77,17 @@ function drawRunnerFrame(list, ctx, rect, ship, member, view) {
   list.text(what.text, x + 6, y + h - 8, { size: 10.5, mono: true, color: [what.tone, 1], max: Math.max(10, w - 18 - time.length * 6.3) });
 }
 
-/** The Dailies' lanes: one per set, every runner's takes and what is rolling, over the last 12 hours. */
+/**
+ * The Dailies' lanes: one per set, every runner's takes and what is rolling,
+ * over the last 12 hours. An unavailable set's lane is unknown, not empty.
+ */
 export function setLanes(fleet, ships, now) {
   const from = now - HALF_DAY_MS;
-  return fleet.ships.map((ship) => ({ label: ship.name, spans: memberSpans(ship.available ? (ships[ship.id]?.crewMembers ?? []) : [], from, now) }));
+  return fleet.ships.map((ship) =>
+    ship.available
+      ? { label: ship.name, spans: memberSpans(ships[ship.id]?.crewMembers ?? [], from, now) }
+      : { label: ship.name, spans: [], unknown: statusWord("movies", "unreachable") },
+  );
 }
 
 /** The fleet tier: the slate and monitor, the sets, then the Dailies. */

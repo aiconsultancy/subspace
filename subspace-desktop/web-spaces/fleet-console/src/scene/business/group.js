@@ -138,7 +138,7 @@ export function groupTier(list, ctx) {
   const grid = gridLayout(box.x, top + ORG_GAP, box.w, fleet.ships.length, cols, 12, (i) => teamCardHeight(fleet.ships[i], ctx.ships[fleet.ships[i].id]?.crewMembers.length ?? 0));
   orgChart(list, top, grid.rects, cols);
   fleet.ships.forEach((ship, i) => teamCard(list, ctx, grid.rects[i], ship, ctx.ships[ship.id]));
-  const rows = fleet.ships.map((ship) => ({ label: ship.name, members: ship.available ? (ctx.ships[ship.id]?.crewMembers ?? []) : [] }));
+  const rows = fleet.ships.map((ship) => ({ label: ship.name, members: ship.available ? (ctx.ships[ship.id]?.crewMembers ?? []) : [], available: ship.available }));
   const bottom = delivery(list, ctx, box.x, grid.bottom + 16, box.w, rows);
   list.extent = bottom + END_PAD;
 }

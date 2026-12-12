@@ -143,7 +143,9 @@ export function cellMarks(cx, cy, cellW, { abandoned, uncertain }) {
 /**
  * The Delivery chart: finished tasks per team per hour over the last 12
  * hours, failed and unconfirmed ones marked, the current hour outlined.
- * `rows` are {label, members}. Returns the bottom.
+ * `rows` are {label, members, available}. A team that is not `available`
+ * has empty, unknown cells and a dash for its total: the console cannot
+ * read it, so it claims no number. Returns the bottom.
  */
 export function delivery(list, ctx, x, y, w, rows) {
   const terms = BUSINESS.terms;
@@ -174,6 +176,11 @@ export function delivery(list, ctx, x, y, w, rows) {
   rows.forEach((row, r) => {
     const ry = y + 40 + r * DELIVERY_ROW;
     list.text(row.label, x + 16, ry + 9, { size: 12, color: ["fg", 1], base: "middle", max: labelW });
+    if (row.available === false) {
+      for (let i = 0; i < 12; i += 1) list.rrect(gx + i * (cellW + gap), ry, cellW, 18, 2, { fill: null, stroke: ["hair", 1] });
+      list.text("—", x + w - 16, ry + 9, { size: 11, mono: true, color: ["muted", 1], align: "right", base: "middle", max: totalW });
+      return;
+    }
     const buckets = hourly(row.members, ctx.now, 12);
     buckets.forEach((bucket, i) => {
       const cx = gx + i * (cellW + gap);

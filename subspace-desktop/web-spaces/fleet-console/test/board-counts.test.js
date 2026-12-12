@@ -83,3 +83,27 @@ test("an unavailable team or set shows nothing it last heard as live", async () 
   const live = texts(buildTier(set, { ...state, universe: "business", W: 1200, H: 700, now: NOW }));
   assert.ok(!live.includes("Queue unknown"), "an available team shows its lead's queue");
 });
+
+test("an unavailable team's Delivery row and an unavailable set's Dailies lane claim nothing", async () => {
+  const members = [{ contexts: [context("a", [task("d", "completed", NOW - HOUR_MS), task("x", "abandoned", NOW - 2 * HOUR_MS)])] }];
+  const list = createList();
+  delivery(list, { now: NOW }, 0, 0, 900, [{ label: "Team", members, available: false }]);
+  assert.ok(texts(list).includes("Team"), "the label stays");
+  assert.ok(texts(list).includes("—"), "a dash, not a total");
+  assert.ok(!texts(list).some((s) => /^\d/.test(s)), "no number");
+  const cells = list.items.filter((item) => item.k === "rrect" && item.h === 18);
+  assert.equal(cells.length, 12, "every hour is there");
+  assert.ok(cells.every((cell) => cell.fill === null && cell.stroke[0] === "hair"), "empty and unknown, not idle");
+  assert.equal(list.items.filter((item) => item.k === "disk" && item.y > 30).length, 0, "no outcome marks below the legend");
+
+  const state = await loadedState();
+  const business = texts(buildTier(production, { ...state, universe: "business", W: 1440, H: 900, now: NOW }));
+  const at = business.lastIndexOf("Resolute");
+  assert.ok(at > 0 && business[at + 1] === "—", "Resolute's Delivery total in the sample");
+  for (const W of [1440, 375]) {
+    const movies = buildTier(production, { ...state, universe: "movies", W, H: 900, now: NOW });
+    const words = texts(movies);
+    const lane = words.lastIndexOf("Resolute");
+    assert.equal(words[lane + 1], "Unavailable", `${W}px: Resolute's lane says it is unavailable`);
+  }
+});
