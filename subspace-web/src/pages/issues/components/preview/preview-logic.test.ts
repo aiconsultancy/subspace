@@ -93,6 +93,12 @@ describe("the description excerpt", () => {
     ).toBe("Rename user_id to member_id and keep snake_case.");
   });
 
+  it("drops emphasis marks inside a word", () => {
+    expect(plainExcerpt("Ask for a re**run** of the ~~old~~ suite.")).toBe(
+      "Ask for a rerun of the old suite.",
+    );
+  });
+
   it("ends a long text at a word", () => {
     const text = plainExcerpt("word ".repeat(100), 30);
 
