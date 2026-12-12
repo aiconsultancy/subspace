@@ -375,14 +375,22 @@ the clipboard. Each screenshot can be up to 10 MiB. You can also add a pull
 request URL and a commit SHA.
 
 Use **Edit** or **Remove…** on an entry you can change. To remove an individual
-screenshot, use the action under its thumbnail. A failed or paused upload
-offers **Dismiss** and, when writes are available, **Retry**. If too many
+screenshot, use the action under its thumbnail. Failed, paused and read-only
+uploads offer **Dismiss**. If you can still edit the entry, you can retry a
+failed or paused upload. If too many
 screenshots are waiting, retry or dismiss an upload to make room.
 
 If someone edits the entry first, your draft stays open while the latest
 version loads. Review your edits before saving again. If the server can no
 longer accept changes, your draft stays open with **Cancel** available. If an
-Add reply is lost, check **Evidence** before saving again.
+Add reply is lost, the desktop refreshes **Evidence** and locks the submitted
+fields. After a lost reply or a server error, **Retry** sends the original Add
+or screenshot upload again with the same request key. The service uses that
+key to prevent duplicates.
+
+Stay on the issue until the entry appears to send its staged screenshots.
+Leaving while the entry is saving can leave the entry saved without those
+screenshots. You can reopen it and add the screenshots there.
 
 Choose **All** under Activity to see when evidence was added, edited or removed.
 
