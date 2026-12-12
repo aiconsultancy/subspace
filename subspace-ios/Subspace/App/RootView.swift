@@ -1,8 +1,8 @@
 import SwiftUI
 
 struct RootView: View {
+    let session: AppSession
     var channelsService: (any ChannelsService)?
-    var liveChannels: LiveChannels?
     @Bindable var pairingModel: PairingModel
     let networkService: NetworkServiceProtocol
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -15,16 +15,15 @@ struct RootView: View {
     var issuesService: (any IssuesService)?
 
     init(
+        session: AppSession,
         channelsService: (any ChannelsService)? = nil,
-        liveChannels: LiveChannels? = nil,
-        pairingModel: PairingModel,
         networkService: NetworkServiceProtocol,
         initialSection: AppSection = .defaultSelection,
         issuesService: (any IssuesService)? = nil
     ) {
+        self.session = session
         self.channelsService = channelsService
-        self.liveChannels = liveChannels
-        self._pairingModel = Bindable(pairingModel)
+        self._pairingModel = Bindable(session.pairingModel)
         self.networkService = networkService
         self._selection = State(initialValue: initialSection)
         self.issuesService = issuesService
@@ -50,8 +49,10 @@ struct RootView: View {
 
     @ViewBuilder private var pairingGate: some View {
         Group {
-            if pairingModel.isPaired || (pairingModel.replacedIdentity != nil && !showsPendingPairing) {
+            // While a replacement is pending, the session is still the replaced identity's.
+            if let paired = session.paired, pairingModel.isPaired || !showsPendingPairing {
                 pairedShell
+                    .id(paired.id)
             } else {
                 PairingView(
                     model: pairingModel,
@@ -93,6 +94,10 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    private var liveChannels: LiveChannels? {
+        session.paired?.channels
     }
 
     @ViewBuilder

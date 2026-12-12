@@ -138,7 +138,10 @@ final class PairingModel {
 
     // Set only by PairingModel and its extensions in this folder.
     var state: PairingState = .unpaired(notice: nil) {
-        didSet { refreshReplacedIdentity() }
+        didSet {
+            refreshReplacedIdentity()
+            onStateChanged?()
+        }
     }
     /// The confirmed identity the shell can still show while pairing is pending or storage needs
     /// attention, read once on entering that state so the shell and **Unpair** stay reachable.
@@ -165,9 +168,9 @@ final class PairingModel {
     /// The identity check in flight, shared by every request made while it runs.
     var identityCheck: Task<Void, Never>?
     var identityCheckRequestedAgain = false
-    /// Runs on the main actor after every identity check, whatever started it, so that Channels
-    /// follows a wipe at once rather than when SwiftUI next delivers a change (REQ-09).
-    var onIdentityCheckFinished: (@MainActor () -> Void)?
+    /// Runs after every state change, so the app session follows the confirmed identity at once,
+    /// a wipe included, rather than when SwiftUI next delivers a change (REQ-09).
+    @ObservationIgnored var onStateChanged: (@MainActor () -> Void)?
 
     /// The one attempt allowed to change pairing state; reserved before its first `await`.
     private var activeAttempt: UUID?

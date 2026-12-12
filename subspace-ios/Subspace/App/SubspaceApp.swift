@@ -20,25 +20,21 @@ struct SubspaceApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(
+                session: environment.session,
                 channelsService: environment.channelsService,
-                liveChannels: environment.liveChannels,
-                pairingModel: environment.pairingModel,
                 networkService: environment.networkService,
                 initialSection: environment.initialSection,
                 issuesService: environment.issuesService
             )
             .task {
-                await environment.lifecycle.launch()
-            }
-            .onChange(of: environment.pairingModel.confirmedIdentity) { _, identity in
-                environment.liveChannels?.update(identity: identity)
+                await environment.session.launch()
             }
             .onChange(of: scenePhase) { _, phase in
-                environment.lifecycle.scenePhaseChanged(phase, returnedToForeground: foregroundReturn.record(phase))
+                environment.session.scenePhaseChanged(phase, returnedToForeground: foregroundReturn.record(phase))
             }
             .onOpenURL { url in
                 Task {
-                    await environment.pairingModel.openLink(url.absoluteString, source: .external)
+                    await environment.session.pairingModel.openLink(url.absoluteString, source: .external)
                 }
             }
                 #if DEBUG
@@ -60,28 +56,17 @@ struct SubspaceApp: App {
 struct AppEnvironment {
     var isFixture = false
     var channelsService: (any ChannelsService)?
-    /// Channels over the Rust core for the confirmed identity; never in fixture mode.
-    var liveChannels: LiveChannels?
     var issuesService: (any IssuesService)?
-    var pairingModel: PairingModel
+    var session: AppSession
     var networkService: NetworkServiceProtocol = NetworkController()
     var initialSection: AppSection = .defaultSelection
 
-    var lifecycle: IdentityLifecycle {
-        IdentityLifecycle(pairingModel: pairingModel, liveChannels: liveChannels)
-    }
-
     static func live() -> AppEnvironment {
-        let pairingModel = PairingModel(
-            service: CorePairingService(),
-            store: KeychainPairingIdentityStore()
-        )
-        return AppEnvironment(
-            liveChannels: LiveChannels(onDeviceRevokedSignal: {
-                Task { await pairingModel.checkConfirmedIdentity() }
-            }),
-            pairingModel: pairingModel
-        )
+        AppEnvironment(session: AppSession(
+            pairingModel: PairingModel(service: CorePairingService(), store: KeychainPairingIdentityStore()),
+            // Channels over the Rust core for the confirmed identity; never in fixture mode.
+            channels: .live
+        ))
     }
 }
 
@@ -121,7 +106,10 @@ enum FixtureEnvironment {
             isFixture: true,
             channelsService: channels,
             issuesService: issuesService,
-            pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment),
+            session: AppSession(
+                pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment),
+                channels: nil
+            ),
             networkService: NetworkController(
                 store: FixtureNetworkModeStore(),
                 embeddedNode: FakeEmbeddedNode(initialJoined: joined),

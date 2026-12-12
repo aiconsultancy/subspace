@@ -177,8 +177,9 @@ Keychain. `issueLogin` waits for the API on the core's blocking thread, with a
 `forgetIrcLogin` on a serial queue; the next `issueLogin` waits for that queue
 first, so a refused login is never reused.
 
-`LiveChannels` runs Channels for the confirmed identity in the composition
-root. It builds the device's `IssuesClient`, reads the fleets' servers, asks
+`LiveChannels` runs Channels for one confirmed identity. The app's
+`PairedSession` for that identity makes it and shuts it down; see
+[the app session](architecture.md#app-session). It builds the device's `IssuesClient`, reads the fleets' servers, asks
 one login of each for its account name and configures a SASL network for each
 TLS server with the identity's pinned root, over the existing network. It
 retries with back-off until that works, and decides whether to connect only

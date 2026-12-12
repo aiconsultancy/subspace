@@ -94,7 +94,6 @@ extension PairingModel {
                 await runIdentityCheck()
             } while identityCheckRequestedAgain
             identityCheck = nil
-            onIdentityCheckFinished?()
         }
         identityCheck = check
         await check.value
