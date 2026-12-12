@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { overlaySignature } from "../src/overlay.js";
 import { createBatcher, createInstances, ringPieces, ringSplit, sweepBounds, SHAPE_FLOATS } from "../src/gl/batches.js";
@@ -236,4 +237,19 @@ test("a scrolled board draws what reaches into the stage, and pulses only while 
   assert.equal(top.hits.length, all.hits.length, "every hit region is still known");
   const end = composeFrame(nav.state, ctx(Infinity), 5000, 0.016);
   assert.equal(end.animated, true, "scrolled to it, the lamp pulses");
+});
+
+test("the frame loop keeps one loop when something in the frame has already asked for the next one", () => {
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  const start = main.indexOf("function frame()");
+  const body = main.slice(start, main.indexOf("\n}\n", start));
+  // The frame clears rafId first, so a board scrolling to a reveal mid-frame queues one through requestRender.
+  assert.match(body, /^function frame\(\) \{\n  rafId = 0;/);
+  assert.ok(body.includes("boardHost.afterFrame("), "the reveal runs inside the frame");
+  assert.match(main, /function requestRender[^]*?if \(!rafId && !document\.hidden\) rafId = requestAnimationFrame\(frame\);/);
+  // The loop's own continuation must not queue a second callback on top of it.
+  const tail = body.slice(body.indexOf("boardHost.afterFrame("));
+  const asks = tail.match(/requestAnimationFrame\(frame\)/g) ?? [];
+  assert.equal(asks.length, 1);
+  assert.ok(tail.includes("if (!rafId) rafId = requestAnimationFrame(frame);"), "the continuation is guarded");
 });

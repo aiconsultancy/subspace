@@ -462,8 +462,10 @@ function frame() {
     stats.frame(drawnInterval, work);
     if (governor.sample({ interval: drawnInterval, target, work, gpu: lastGpu }, now)) applyQuality();
   }
-  if (nav.busy() || packets || (composed.animated && !reduced())) rafId = requestAnimationFrame(frame);
-  else lastCallback = null;
+  // A board that scrolled to a reveal has already asked for the next frame: keep it, so one loop runs.
+  if (nav.busy() || packets || (composed.animated && !reduced())) {
+    if (!rafId) rafId = requestAnimationFrame(frame);
+  } else lastCallback = null;
 }
 
 document.addEventListener("visibilitychange", () => {
