@@ -33,6 +33,23 @@ test("every MCP tool an agent skill names is in the API's tool catalogue", () =>
   expect(named.size).toBeGreaterThan(40);
 });
 
+test("the evidence skill is checked like the others and names helpers that ship with the plugin", () => {
+  const evidence = join(root, "skills/subspace-evidence/SKILL.md");
+  expect(skillFiles(root)).toContain(evidence);
+  expect(readFileSync(evidence, "utf8")).toContain("subspace_evidence.mjs doctor");
+  // A helper named with its extension is a file in agent-skills/bin, not a tool.
+  const helpers = new Set(readdirSync(join(root, "bin")));
+  for (const path of skillFiles(root))
+    for (const [name] of readFileSync(path, "utf8").matchAll(/\bsubspace_[a-z_]+\.mjs\b/gu))
+      expect([path, name, helpers.has(name)]).toEqual([path, name, true]);
+  for (const path of trackerSkills) {
+    const shared = /<!-- shared:start -->[\s\S]*<!-- shared:end -->/u.exec(
+      readFileSync(path, "utf8"),
+    )![0];
+    expect(shared).toContain("`subspace-evidence` skill");
+  }
+});
+
 test("the agent skills never teach an administrator tool as something an agent does", () => {
   for (const path of skillFiles(root))
     for (const name of adminOnlyTools) expect(readFileSync(path, "utf8")).not.toContain(name);
