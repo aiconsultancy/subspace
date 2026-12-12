@@ -35,12 +35,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 pub(crate) fn render(
-    board: &mut Issues,
+    board: &Issues,
     tokens: &Tokens,
     window: &mut Window,
     cx: &mut Context<Issues>,
 ) -> Option<AnyElement> {
-    board.refresh_issue_evidence_conflict(window, cx);
+    if board.issue_evidence.writes.awaiting_conflict_refresh() && !board.evidence_pending() {
+        cx.defer_in(window, Issues::refresh_issue_evidence_conflict);
+    }
     let pending = board.issue_evidence.writes.dialog.as_ref()?;
     let title = pending.form.title();
     let frame = dialog::frame(tokens, DialogWidth::D600, title.clone())

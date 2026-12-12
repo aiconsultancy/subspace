@@ -57,9 +57,10 @@ pub(crate) fn section(
                     .when(read.notice == EvidenceNotice::Failed, |panel| {
                         panel.child(retry(issues.evidence_pending(), tokens, cx))
                     })
-                    .when(issues.can_add_issue_evidence(), |panel| {
-                        panel.child(add(issues, cx))
-                    }),
+                    .when(
+                        issues.can_open_issue_evidence_dialog() && issues.can_add_issue_evidence(),
+                        |panel| panel.child(add(issues, cx)),
+                    ),
             )
             .into_any_element(),
     )
@@ -98,6 +99,8 @@ fn row(
 }
 
 fn screenshots(issues: &Issues, entry: &Entry, cx: &mut Context<Issues>) -> Div {
+    let can_remove =
+        issues.can_open_issue_evidence_dialog() && issues.can_edit_issue_evidence(entry);
     h_flex()
         .flex_wrap()
         .gap_2()
@@ -115,7 +118,7 @@ fn screenshots(issues: &Issues, entry: &Entry, cx: &mut Context<Issues>) -> Div 
                     entry
                         .image_actions
                         .get(&image.media.media_id)
-                        .filter(|_| issues.can_edit_issue_evidence(entry))
+                        .filter(|_| can_remove)
                         .map(|focus| {
                             image_action(
                                 &entry.data.id,

@@ -7,7 +7,8 @@ use crate::Issues;
 impl Issues {
     pub(crate) fn issue_evidence_commands(&self) -> Vec<PaletteCommand> {
         let mut commands = Vec::new();
-        if self.can_add_issue_evidence() {
+        let can_open = self.can_open_issue_evidence_dialog();
+        if can_open && self.can_add_issue_evidence() {
             let weak = self.weak.clone();
             commands.push(PaletteCommand::callback(
                 "Add evidence",
@@ -37,8 +38,10 @@ impl Issues {
             .filter(|entry| self.can_edit_issue_evidence(entry))
             .collect();
         if !rows.is_empty() {
-            commands.extend(self.entry_commands(&rows));
-            commands.extend(self.screenshot_remove_command(&rows));
+            if can_open {
+                commands.extend(self.entry_commands(&rows));
+                commands.extend(self.screenshot_remove_command(&rows));
+            }
             self.issue_evidence_upload_commands(&mut commands);
         }
         commands

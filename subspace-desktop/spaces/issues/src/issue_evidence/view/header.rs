@@ -41,9 +41,11 @@ pub(super) fn header(issues: &Issues, entry: &Entry, tokens: &Tokens, cx: &Conte
                 .items_start()
                 .gap_3()
                 .child(byline(issues, data, tokens, cx))
-                .when(issues.can_edit_issue_evidence(entry), |row| {
-                    row.child(entry_actions(entry, cx))
-                }),
+                .when(
+                    issues.can_open_issue_evidence_dialog()
+                        && issues.can_edit_issue_evidence(entry),
+                    |row| row.child(entry_actions(entry, cx)),
+                ),
         )
 }
 

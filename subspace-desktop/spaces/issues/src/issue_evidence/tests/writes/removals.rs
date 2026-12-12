@@ -56,12 +56,7 @@ fn removing_a_screenshot_and_entry_confirms_and_moves_focus(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn removal_from_an_inactive_scope_keeps_the_local_entry(cx: &mut TestAppContext) {
-    let (api, _) = fixture(EvidenceFixture {
-        row: Some(entry("entry-a", "Keep this evidence", &[], 0)),
-        ..Default::default()
-    });
-    let (board, cx) = open(&api, cx);
-    wait_for_evidence(&board, cx);
+    let (api, board, cx) = super::open_with_row(cx, entry("entry-a", "Keep this evidence", &[], 0));
     cx.update(|window, cx| {
         board.update(cx, |board, cx| {
             board.open_issue_evidence_removal("entry-a", None, window, cx);

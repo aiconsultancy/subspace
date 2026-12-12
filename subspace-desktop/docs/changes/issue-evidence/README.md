@@ -28,7 +28,10 @@ SUB-144 lets people record what they verified from the issue page. The Evidence
 section stays available on an empty issue when the person can edit it. The
 dialog takes a title, note, screenshots, pull request URL and commit SHA. A note
 or screenshot is required. File selection and paste use the issue composer's
-image intake. The dialog owns the paste while open.
+image intake. The dialog owns the paste while open. An inline issue edit can
+stay open underneath, and the composer accepts pastes while only the inline
+edit is open. Covering pages and other dialogs hide the evidence dialog
+commands.
 
 The desktop creates an entry before sending screenshots to its own multipart
 route. Pending and failed uploads stay with the entry. The app checks file

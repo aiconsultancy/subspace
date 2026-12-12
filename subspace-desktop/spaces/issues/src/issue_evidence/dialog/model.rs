@@ -99,6 +99,7 @@ impl IssueEvidenceDialog {
         }
         self.phase = Submission::Ready;
         self.notice = Some("This evidence changed. Review your changes and try again.".into());
+        cx.notify();
     }
 }
 

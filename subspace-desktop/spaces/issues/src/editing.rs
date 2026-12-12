@@ -265,7 +265,7 @@ impl Issues {
         self.save_with_children(changes, window, cx);
     }
 
-    pub(crate) fn cancel_issue_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_issue_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };

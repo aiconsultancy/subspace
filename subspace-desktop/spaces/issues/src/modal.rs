@@ -22,11 +22,14 @@ impl Issues {
         }
     }
 
-    pub(crate) fn blocking_modal(&self) -> bool {
-        self.issue_dialog().is_some()
-            || self.document.is_some()
-            || self.project_move.is_some()
-            || self.editor.is_some()
+    pub(crate) fn can_open_issue_evidence_dialog(&self) -> bool {
+        self.issue_dialog().is_none()
+            && self.document.is_none()
+            && !self.full_editor_active()
+            && !self
+                .project_move
+                .as_ref()
+                .is_some_and(|state| state.confirming)
     }
 
     pub(crate) fn dismiss_issue_dialog(
@@ -38,9 +41,7 @@ impl Issues {
             Some(IssueDialog::Evidence) => self.dismiss_issue_evidence_dialog(window, cx),
             Some(IssueDialog::Media) => self.close_image(window, cx),
             Some(IssueDialog::Decision) => {
-                if !self.close_text(window, cx) {
-                    crate::decision::close(self, window, cx);
-                }
+                return self.close_text(window, cx) || crate::decision::close(self, window, cx);
             }
             None => return false,
         }

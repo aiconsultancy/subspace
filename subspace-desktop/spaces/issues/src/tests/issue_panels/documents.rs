@@ -82,6 +82,7 @@ fn the_document_reader_keeps_its_page_on_escape_and_shell_dismissal(cx: &mut Tes
     assert!(has(cx, "document-reader"));
     cx.update(|window, cx| {
         assert_eq!(board.read(cx).modal(cx), None);
+        assert!(!board.read(cx).palette_commands().is_empty());
         board.update(cx, |board, cx| board.dismiss(window, cx));
     });
     press(cx, "escape");

@@ -141,10 +141,6 @@ impl Issues {
             .find(|row| row.data.id == id)
     }
 
-    fn may_open_issue_evidence_dialog(&self) -> bool {
-        !self.blocking_modal()
-    }
-
     // The read commits to the scoped cache without a window. Only the form
     // needs a window, to update its inputs before presenting the new version.
     pub(super) fn refresh_issue_evidence_conflict(
@@ -186,7 +182,7 @@ impl Issues {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.may_open_issue_evidence_dialog() {
+        if !self.can_open_issue_evidence_dialog() {
             return;
         }
         let entry = id.and_then(|id| self.issue_evidence_entry(id));
@@ -223,7 +219,7 @@ impl Issues {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.may_open_issue_evidence_dialog() {
+        if !self.can_open_issue_evidence_dialog() {
             return;
         }
         let Some(entry) = self

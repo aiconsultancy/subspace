@@ -10,7 +10,11 @@ use super::{PATH, entry, open, wait_for_evidence};
 use crate::{
     Issues,
     issue_evidence::dialog::Submission,
-    tests::{has, label, offline::settle_board, render},
+    tests::{
+        has, label,
+        offline::{Offline, settle_board},
+        render,
+    },
 };
 use fixture::{EvidenceFixture, PNG, fixture};
 
@@ -41,12 +45,26 @@ fn has_count(board: &Entity<Issues>, cx: &mut VisualTestContext, count: usize) {
     render(cx);
 }
 
+fn open_with_row(
+    cx: &mut TestAppContext,
+    row: serde_json::Value,
+) -> (Offline, Entity<Issues>, &mut VisualTestContext) {
+    let (api, _) = fixture(EvidenceFixture {
+        row: Some(row),
+        ..Default::default()
+    });
+    let (board, cx) = open(&api, cx);
+    wait_for_evidence(&board, cx);
+    (api, board, cx)
+}
+
 #[gpui_kit::test]
 fn the_evidence_dialog_keeps_tab_focus_and_escape_restores_the_opener(cx: &mut TestAppContext) {
     let (api, _) = fixture(EvidenceFixture::default());
     let (board, cx) = open(&api, cx);
     wait_for_evidence(&board, cx);
     crate::tests::click_detail_control(&board, cx, ADD);
+    assert!(cx.update(|_, cx| board.read(cx).palette_commands().is_empty()));
     for _ in 0..10 {
         crate::tests::press(cx, "tab");
         assert!(cx.update(|window, cx| {
@@ -71,6 +89,20 @@ fn the_evidence_dialog_keeps_tab_focus_and_escape_restores_the_opener(cx: &mut T
             .add_focus
             .is_focused(window)
     }));
+}
+
+#[gpui_kit::test]
+fn evidence_actions_open_over_the_inline_summary_editor(cx: &mut TestAppContext) {
+    let (_api, board, cx) = open_with_row(cx, entry("entry-a", "Saved title", &[], 0));
+    crate::tests::click_detail_control(&board, cx, "issue-summary-edit");
+    assert!(has(cx, "issue-edit-summary"));
+    for action in [ADD, EDIT, "issue-evidence-remove:entry-a"] {
+        crate::tests::click_detail_control(&board, cx, action);
+        assert!(has(cx, "issue-evidence-dialog"), "{action}");
+        crate::tests::press(cx, "escape");
+        assert!(!has(cx, "issue-evidence-dialog"));
+        assert!(has(cx, "issue-edit-summary"));
+    }
 }
 
 #[gpui_kit::test]
