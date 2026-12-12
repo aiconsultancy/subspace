@@ -3,7 +3,6 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 
 import { ActivityList } from "./ActivityList.tsx";
 import { CommentThreads } from "./CommentThreads.tsx";
-import { CommentWriter } from "./CommentWriter.tsx";
 import { useCommentFilter } from "./comment-filter.ts";
 import { useThreadOrder } from "./thread-order.ts";
 import { useConversation } from "./use-conversation.ts";
@@ -58,10 +57,6 @@ export function ActivityPanel({
       </Panel>
     );
 
-  const writer = (
-    <CommentWriter conversation={conversation} canDiscuss={canDiscuss} />
-  );
-
   return (
     <Panel title="Activity">
       <ActivityList lines={lines} more={conversation.moreActivity} />
@@ -71,12 +66,10 @@ export function ActivityPanel({
         onFilterChange={comments.handleFilterChange}
         order={order}
         onOrderChange={handleOrderChange}
-        writer={writer}
         conversation={conversation}
         canDiscuss={canDiscuss}
         userId={userId}
       />
-      {order === "oldest" ? writer : null}
     </Panel>
   );
 }

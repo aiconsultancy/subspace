@@ -1,6 +1,7 @@
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
 import { CommentThread } from "./CommentThread.tsx";
+import { CommentWriter } from "./CommentWriter.tsx";
 import { commentFilters, filterThreads } from "./comment-filter.ts";
 import { commentOrders, orderThreads } from "./thread-order.ts";
 
@@ -8,7 +9,6 @@ import type { CommentFilter } from "./comment-filter.ts";
 import type { Conversation } from "./use-conversation.ts";
 import type { Thread } from "@/integrations/issues/api.ts";
 import type { CommentOrder } from "@/lib/comment-order.ts";
-import type { ReactNode } from "react";
 
 export interface CommentThreadsProps {
   readonly threads: readonly Thread[];
@@ -18,8 +18,6 @@ export interface CommentThreadsProps {
   /** Which threads come first. */
   readonly order: CommentOrder;
   readonly onOrderChange: (order: CommentOrder) => void;
-  /** The comment box, shown under the header when the newest come first. */
-  readonly writer: ReactNode;
   readonly conversation: Conversation;
   readonly canDiscuss: boolean;
   readonly userId: string;
@@ -34,8 +32,9 @@ const emptyText: Readonly<Record<CommentFilter, string>> = {
 /**
  * The issue's comment threads under "Comments", in the chosen order, with
  * the choice of whose to show and how many threads each choice shows, and
- * the choice of order; a note when it shows none. Newest first puts the
- * comment box under the header, above the threads.
+ * the choice of order; a note when it shows none. The comment box goes
+ * under the header, above the threads, when the newest come first, and
+ * under the threads when the oldest do.
  */
 export function CommentThreads({
   threads,
@@ -43,12 +42,15 @@ export function CommentThreads({
   onFilterChange,
   order,
   onOrderChange,
-  writer,
   conversation,
   canDiscuss,
   userId,
 }: CommentThreadsProps) {
   const shown = orderThreads(filterThreads(threads, filter), order);
+
+  const writer = (
+    <CommentWriter conversation={conversation} canDiscuss={canDiscuss} />
+  );
 
   return (
     <div className="flex flex-col gap-2">
@@ -90,6 +92,7 @@ export function CommentThreads({
           ))}
         </ol>
       )}
+      {order === "oldest" ? writer : null}
     </div>
   );
 }

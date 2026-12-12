@@ -13,14 +13,14 @@ export interface CommentWriterProps {
 /**
  * The notice after a failed write and the new comment box, or the note
  * for viewers: above the threads when the newest come first, under them
- * when the oldest do.
+ * when the oldest do, 12 px from what comes before it either way.
  */
 export function CommentWriter({
   conversation,
   canDiscuss,
 }: CommentWriterProps) {
   return (
-    <div className="flex flex-col gap-3">
+    <div className="mt-1 flex flex-col gap-3">
       {conversation.notice === null ? null : (
         <Callout tone="warning">{conversation.notice}</Callout>
       )}
