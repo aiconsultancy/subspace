@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { issueEvidence as sqliteEvidence, issues as sqliteIssues } from "../src/db/sqlite-schema";
 import type { IssueFields } from "../src/issue-contract";
-import type { IssueEvidence, IssueEvidenceImage } from "../src/issue-evidence-model";
+import type { IssueEvidence, IssueEvidenceImageUpload } from "../src/issue-evidence-model";
 import type { Attachment, Image } from "../src/media-contract";
 import { cursorAfter, cursorTime, cursorTimeFromDate, encodeCursor } from "../src/paging";
 import type { ProjectEvidence } from "../src/project-evidence-model";
@@ -1023,7 +1023,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         "notes.txt",
         "text/plain",
       );
-      const shot = await upload<typeof IssueEvidenceImage.Type>(
+      const shot = await upload<typeof IssueEvidenceImageUpload.Type>(
         `${issuePath(first)}/evidence/${entry.id}/images`,
         png,
         "evidence.png",
@@ -1032,8 +1032,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const activity = () => request(`${issuePath(first)}/activity`);
       const before = await activity();
       const result = await read("", viewer);
+      expect(
+        result.items.flatMap((row) => row.evidence).find(({ id }) => id === entry.id),
+      ).toMatchObject({ mediaRevision: 1 });
       const media = result.items.flatMap((row) => row.evidence.flatMap((entry) => entry.media));
-      expect(media).toEqual([shot]);
+      expect(media).toEqual([...shot.media]);
       expect(JSON.stringify(result)).not.toContain(image.id);
       expect(JSON.stringify(result)).not.toContain(attachment.mediaId);
       expect(shot.url).toBe(`/api/v1${issuePath(first)}/evidence/${entry.id}/images/${shot.id}`);

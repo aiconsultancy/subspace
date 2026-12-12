@@ -30,7 +30,11 @@ import type {
 } from "./stores/media-reads/contract";
 import { mediaReadStorePostgres } from "./stores/media-reads/postgres";
 import { mediaReadStoreSqlite } from "./stores/media-reads/sqlite";
-import type { MediaWriteStore, ReservedFile } from "./stores/media-writes/contract";
+import type {
+  MediaWriteStore,
+  ReservedFile,
+  UploadReservation,
+} from "./stores/media-writes/contract";
 import { mediaWriteStorePostgres } from "./stores/media-writes/postgres";
 import { mediaWriteStoreSqlite } from "./stores/media-writes/sqlite";
 import { purgeUploadsPostgres } from "./stores/upload-cleanup/postgres";
@@ -162,11 +166,11 @@ function releaseDeletedBlob(
  * transaction. A failure that leaves the row unpublished releases the blob only if the row is
  * verified deleted; pending and ready rows keep their bytes.
  */
-function commitBlob<E, R>(
-  finalise: (row: Row) => Effect.Effect<Row | undefined, E, R>,
+function commitBlob<A, E, R, Pending extends Row>(
+  finalise: (row: Pending) => Effect.Effect<A | undefined, E, R>,
   stateOf: ChatUploadStore["stateOf"],
   store: (typeof Storage)["Service"],
-  row: Row,
+  row: Pending,
   bytes: Uint8Array,
 ) {
   const release = releaseDeletedBlob(stateOf, store, row);
@@ -540,9 +544,11 @@ const addIssueMedia = (
   });
 
 /** The steps of one stored file: its owner's reservation and publication, and the upload state. */
-export type FileReservation<E, R = never> = {
-  readonly reserve: (file: ReservedFile) => Effect.Effect<Row, E, R>;
-  readonly publish: (row: Row) => Effect.Effect<Row | undefined, E, R>;
+type FileReservation<E, R, Pending extends Row, Published> = {
+  readonly reserve: (
+    file: ReservedFile,
+  ) => Effect.Effect<UploadReservation<Pending, Published>, E, R>;
+  readonly publish: (row: Pending) => Effect.Effect<Published | undefined, E, R>;
   readonly stateOf: ChatUploadStore["stateOf"];
   readonly discardPending: (row: Row) => Effect.Effect<void, unknown>;
 };
@@ -552,8 +558,8 @@ export type FileReservation<E, R = never> = {
  * publishes it. With `settle`, the save runs uninterrupted and a failure discards the pending row,
  * so no reservation outlives the request.
  */
-export function storeReservedFile<E, R>(
-  steps: FileReservation<E, R>,
+export function storeReservedFile<E, R, Pending extends Row, Published>(
+  steps: FileReservation<E, R, Pending, Published>,
   file: { name: string; contentType: string },
   bytes: Buffer,
   { settle }: { readonly settle: boolean },
@@ -563,13 +569,14 @@ export function storeReservedFile<E, R>(
     if (!validContent(file.name, file.contentType, bytes)) {
       return yield* Effect.fail(problem(400, "The file does not match its name and media type."));
     }
-    const row = yield* steps.reserve({
+    const reservation = yield* steps.reserve({
       name: file.name,
       contentType: file.contentType,
       sizeBytes: bytes.length,
       sha256: digest(bytes),
     });
-    if (row.state === "ready") return row;
+    if (reservation.kind === "replay") return reservation.published;
+    const { row } = reservation;
     const commit = commitBlob(steps.publish, steps.stateOf, store, row, bytes);
     if (!settle) return yield* commit;
     return yield* commit.pipe(Effect.tapError(() => Effect.ignore(steps.discardPending(row))));

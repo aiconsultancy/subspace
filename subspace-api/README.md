@@ -349,6 +349,18 @@ Every change, screenshots included, records issue activity
 only), so the audit log and live issue updates follow. Evidence sends no inbox
 notification. Moving an issue to another project carries its evidence with it.
 
+The web app sends an `idempotencyKey` in the Add JSON body and as a multipart
+field beside `file` for screenshots. Other API callers may omit either key.
+Keys use 1 to 128 characters, starting with an ASCII letter or digit and
+continuing with letters, digits,
+`_`, `.`, `:` or `-`. Reuse the key if a reply is lost. Each caller has their
+own keys within the organisation, and screenshot keys also belong to a
+single entry. A replay returns the first result even if the request changed.
+It records no further activity or screenshot slot. The uploader can read the
+key on their own screenshots to recognise an upload before its reply arrives.
+Entries and upload replies carry the complete media collection and its
+`mediaRevision`.
+
 Evidence screenshots are not attachments. They are uploads of their own kind,
 tied to their entry, and the two never mix:
 

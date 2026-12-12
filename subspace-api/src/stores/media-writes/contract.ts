@@ -23,6 +23,11 @@ export type ReservedFile = {
   readonly sha256: string;
 };
 
+/** Only the caller that created a reservation may write its blob. */
+export type UploadReservation<Row, Published = Row> =
+  | { readonly kind: "reserved"; readonly row: Row }
+  | { readonly kind: "replay"; readonly published: Published };
+
 /** A pending or ready upload, found by its organisation, ID and kind, and optionally its issue. */
 export type UploadScope = {
   readonly organisationId: string;
@@ -95,7 +100,7 @@ export type MediaWriteStore = {
     kind: MediaKind,
     file: ReservedFile,
     reuseOriginal?: boolean,
-  ) => Effect.Effect<UploadRow, StoreError | Problem>;
+  ) => Effect.Effect<UploadReservation<UploadRow>, StoreError | Problem>;
   /**
    * Reserves a project's file. Only a member who may write the project can reserve one. With
    * `reuseOriginal`, the member's ready copy of the same file is returned instead.
@@ -105,7 +110,7 @@ export type MediaWriteStore = {
     reference: string,
     file: ReservedFile,
     reuseOriginal: boolean,
-  ) => Effect.Effect<UploadRow, StoreError | Problem>;
+  ) => Effect.Effect<UploadReservation<UploadRow>, StoreError | Problem>;
   /**
    * Makes a reserved issue file ready. The issue and project checks run in the same transaction as
    * the change, so an archive or access change after the reservation is refused.
