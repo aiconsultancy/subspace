@@ -95,10 +95,11 @@ class AgentsViewTests(unittest.TestCase):
             self.assertEqual((settings["auth_token"], settings["cursor_secret"]), ("fixture", "fixture"))
             self.assertEqual(settings["vector"], {"enabled": True, "embeddings": {"model": "fixture"}})
             self.assertEqual(tomllib.loads(runtime.reader_config(config)), {"vector": settings["vector"]})
+            self.assertIn('  [agents.opencode]\n    dirs = ["/srv/atlas", "/srv/lark"]\n', config.read_text())
 
     def test_source_update_stops_at_an_indented_table(self):
         # A source table with no dirs of its own gets them, and the indented table after it keeps its own.
-        for header in ("  [agents.claude]", '[ agents . "claude" ]'):
+        for header in ("  [agents.claude]", '[ agents . "claude" ]', '[agents."cl\\u0061ude"]'):
             with self.subTest(header=header), tempfile.TemporaryDirectory() as tmp:
                 config = Path(tmp) / "config.toml"
                 config.write_text(f'[agents]\n{header}\n    enabled = true\n  [agents.opencode]\n    dirs = ["old"]\n')
@@ -106,6 +107,17 @@ class AgentsViewTests(unittest.TestCase):
                                        + agentsview.source_config("claude", ["new"]))
                 self.assertEqual(tomllib.loads(config.read_text())["agents"],
                                  {"claude": {"enabled": True, "dirs": ["new"]}, "opencode": {"dirs": ["old"]}})
+
+    def test_source_update_reads_past_tables_and_dirs_inside_values(self):
+        # A "[" line or "dirs =" inside a multiline string or array is part of a value, not a table or the sources.
+        values = ('notes = """\n  [notes]\ndirs = ["not this"]\n"""\n'
+                  "grid = [\n  [1],\n  [2]\n]\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.toml"
+            config.write_text(f'[agents.opencode]\n{values}dirs = ["old"]\n[vector]\nenabled = true\n')
+            runtime.configure_view(config, agentsview.source_config("opencode", ["new"]))
+            self.assertEqual(config.read_text(),
+                             f'[agents.opencode]\n{values}dirs = ["new"]\n[vector]\nenabled = true\n')
 
     def test_source_update_refuses_sources_it_cannot_find_a_table_for(self):
         with tempfile.TemporaryDirectory() as tmp:

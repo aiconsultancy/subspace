@@ -5037,8 +5037,19 @@ def share_database(path):
 def configure_view(destination, desired):
     import tomllib
 
-    def key(name):
-        return rf"""(?:{re.escape(name)}|"{re.escape(name)}"|'{re.escape(name)}')"""
+    def statements(text):
+        """Each table header or key/value pair in valid TOML text, as its parsed form, start and end. A statement
+        ends at the first newline where it parses on its own, so a "[" or "dirs =" inside a string or an array is
+        never taken for one. Blank and comment lines parse to nothing and are skipped."""
+        start = 0
+        for newline in re.finditer(r"\n", text):
+            try:
+                parsed = tomllib.loads(text[start:newline.end()])
+            except tomllib.TOMLDecodeError:
+                continue
+            if parsed:
+                yield parsed, start, newline.end()
+            start = newline.end()
 
     expected = tomllib.loads(desired)["agents"]
     previous_text = destination.read_text() if destination.is_file() and not destination.is_symlink() else ""
@@ -5051,34 +5062,24 @@ def configure_view(destination, desired):
         dirs = values["dirs"]
         if current.get(provider, {}).get("dirs") == dirs:
             continue
-        # AgentsView writes the whole file back when it first starts, through a TOML encoder that indents nested
-        # tables ("  [agents.opencode]"), so a table header may be indented and spaced as TOML allows.
-        header = re.search(rf"(?m)^[ \t]*\[[ \t]*{key('agents')}[ \t]*\.[ \t]*{key(provider)}[ \t]*\]"
-                           r"[ \t]*(?:#[^\n]*)?\n", updated)
-        if not header:
+        # The table is found by what its header parses to, not how it is written: AgentsView writes the whole file
+        # back when it first starts, through a TOML encoder that indents nested tables ("  [agents.opencode]").
+        found = list(statements(updated))
+        headers = [index for index, (_, start, end) in enumerate(found) if updated[start:end].lstrip().startswith("[")]
+        table = next((index for index in headers if found[index][0] == {"agents": {provider: {}}}), None)
+        if table is None:
             require(provider not in current, f"Update the custom [agents.{provider}] dirs to match the fleet sources.")
             updated += "\n" + agentsview.source_config(provider, dirs)
             continue
-        after_header = updated[header.end():]
-        next_table = re.search(r"(?m)^[ \t]*\[", after_header)
-        section = after_header[:next_table.start()] if next_table else after_header
-        assignment = re.search(rf"(?m)^[ \t]*{key('dirs')}[ \t]*=", section)
-        line = f"dirs = {json.dumps(dirs)}\n"
-        if not assignment:
-            updated = updated[:header.end()] + line + after_header
-            continue
-        # Find the complete TOML value, including any continuation lines.
-        start = assignment.start()
-        for newline in re.finditer(r"\n", section[assignment.end():]):
-            end = assignment.end() + newline.end()
-            try:
-                tomllib.loads(section[start:end])
-            except tomllib.TOMLDecodeError:
-                continue
-            updated = updated[:header.end() + start] + line + after_header[end:]
-            break
+        following = next((index for index in headers if index > table), len(found))
+        pair = next((found[index] for index in range(table + 1, following) if found[index][0].keys() == {"dirs"}),
+                    None)
+        if pair is None:
+            start = end = found[table][2]
         else:
-            raise Invalid(f"Could not update [agents.{provider}] dirs.")
+            _, start, end = pair
+        indent = re.match(r"[ \t]*", updated[start:end])[0]
+        updated = updated[:start] + f"{indent}dirs = {json.dumps(dirs)}\n" + updated[end:]
     if updated != previous_text:
         managed = tomllib.loads(updated)["agents"]
         require(all(managed[name]["dirs"] == values["dirs"] for name, values in expected.items()),
