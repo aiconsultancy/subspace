@@ -1,10 +1,11 @@
 import { useState } from "react";
 
-import { enterFile } from "./upload-entry.ts";
+import { chooseFile } from "./upload-entry.ts";
 import { useFileDrop } from "./use-file-drop.ts";
 import { usePastedFiles } from "./use-pasted-files.ts";
 
-import type { CheckedFile, UploadEntry } from "./upload-entry.ts";
+import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
+import type { UploadEntry } from "./upload-entry.ts";
 
 interface Chosen {
   readonly entry: UploadEntry;
@@ -17,31 +18,50 @@ interface Chosen {
  * dialog outside its fields. Each is checked against the attachment rules
  * as it is chosen, and a refused one says why. Any can be taken out
  * before they are sent.
+ *
+ * `whileCreating` hands the files the rules take to the create and locks
+ * the choice until it fails, so the files sent are the files shown.
  */
 export function useNewIssueFiles(enabled: boolean) {
   const [chosen, setChosen] = useState<readonly Chosen[]>([]);
+  const [locked, setLocked] = useState(false);
 
   const handleFiles = (files: readonly File[]) => {
-    setChosen((list) => [
-      ...list,
-      ...files.map((file) => enterFile(file, "chosen")),
-    ]);
+    if (locked) return;
+
+    setChosen((list) => [...list, ...files.map((file) => chooseFile(file))]);
   };
 
+  // A drop while locked is still taken, so the browser does not open the file.
   const drop = useFileDrop(enabled, handleFiles);
 
-  usePastedFiles(enabled, handleFiles, "dialog");
+  usePastedFiles(enabled && !locked, handleFiles, "dialog");
+
+  const accepted = chosen.flatMap(({ checked }) =>
+    checked === null ? [] : [checked],
+  );
 
   return {
     entries: chosen.map(({ entry }) => entry),
-    /** The files the rules take, to send once the issue exists. */
-    accepted: chosen.flatMap(({ checked }) =>
-      checked === null ? [] : [checked],
-    ),
-    drop,
+    drop: { ...drop, dragging: drop.dragging && !locked },
+    locked,
     handleFiles,
     handleRemove: (id: number) => {
+      if (locked) return;
+
       setChosen((list) => list.filter(({ entry }) => entry.id !== id));
+    },
+    whileCreating: async (
+      create: (files: readonly CheckedFile[]) => Promise<void>,
+    ) => {
+      setLocked(true);
+
+      try {
+        await create(accepted);
+      } catch (error) {
+        setLocked(false);
+        throw error;
+      }
     },
   };
 }

@@ -44,6 +44,12 @@ export function attachmentType(name: string): string | undefined {
   return attachmentTypes[fileExtension(name)];
 }
 
+/** A file the API takes, with the type to send it as (see `checkAttachment`). */
+export interface CheckedFile {
+  readonly file: File;
+  readonly type: string;
+}
+
 /** A file the API takes, with the type to send it as, or why it refuses it. */
 export type AttachmentCheck =
   | { readonly accepted: true; readonly type: string }

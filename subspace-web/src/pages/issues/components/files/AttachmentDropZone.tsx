@@ -12,6 +12,8 @@ export interface AttachmentDropZoneProps {
   /** A file is being dragged over the area that takes it. */
   readonly dragging: boolean;
   readonly onFiles: (files: readonly File[]) => void;
+  /** No files can be added for now. */
+  readonly disabled?: boolean | undefined;
 }
 
 /**
@@ -21,6 +23,7 @@ export interface AttachmentDropZoneProps {
 export function AttachmentDropZone({
   dragging,
   onFiles,
+  disabled = false,
 }: AttachmentDropZoneProps) {
   const picker = useRef<HTMLInputElement>(null);
 
@@ -32,6 +35,8 @@ export function AttachmentDropZone({
       )}
     >
       <Button
+        type="button"
+        disabled={disabled}
         variant="outline"
         size="sm"
         onClick={() => {
@@ -45,6 +50,7 @@ export function AttachmentDropZone({
         type="file"
         multiple
         hidden
+        disabled={disabled}
         aria-label="Add files"
         onChange={(event) => {
           onFiles([...(event.target.files ?? [])]);

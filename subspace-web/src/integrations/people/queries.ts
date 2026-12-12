@@ -1,6 +1,7 @@
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { fetchPendingAccess, fetchUsers } from "./api.ts";
 import { peopleKeys } from "./keys.ts";
@@ -74,18 +75,26 @@ export function useDecisionMakers(enabled: boolean) {
 
 /**
  * The people, agents left out, who reach any of `projectKeys`, each once,
- * while `enabled`. The organisation-wide list leaves out people whose only
- * access is to a project, so lists of a project's work ask by project.
+ * while `enabled`. With scoped access the organisation-wide list leaves
+ * out people whose only access is to a project, so it asks project by
+ * project; with organisation-wide access the API lists everyone whatever
+ * the project, so it asks once.
  */
 export function useProjectPeople(
   projectKeys: readonly string[],
   enabled: boolean,
 ) {
   const { api } = useServices();
+  const { me } = useIdentity();
+
+  const scopes: readonly UserQuery[] =
+    me.initiativeAccessMode === "scoped"
+      ? projectKeys.map((project) => ({ project }))
+      : [{}];
 
   return useQueries({
-    queries: projectKeys.map((project) => ({
-      ...usersQuery(api, { project }),
+    queries: scopes.map((scope) => ({
+      ...usersQuery(api, scope),
       enabled,
       staleTime: 5 * 60_000,
     })),

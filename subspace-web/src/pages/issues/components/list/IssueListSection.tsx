@@ -56,6 +56,7 @@ export function IssueListSection({
   const owners = useOwnerFilterOptions(
     ownerProjects,
     controls.filtersOpen && fields.owner,
+    controls.filters.owner,
   );
 
   const activeCount = activeFilterCount(applied);

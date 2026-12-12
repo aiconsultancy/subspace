@@ -49,7 +49,13 @@ export function useMyIssues(
   const [firstTab, setFirstTab] = useState<MyIssuesTab | null>(null);
 
   const tabQueries = useMemo(
-    () => myIssuesTabs.map((tab) => myIssuesQuery(tab.id, filters)),
+    () =>
+      myIssuesTabs.map((tab) =>
+        myIssuesQuery(
+          tab.id,
+          applicableFilters(filters, myIssuesFilterFields(tab.id)),
+        ),
+      ),
     [filters],
   );
 
@@ -65,9 +71,10 @@ export function useMyIssues(
 
   const tab = urlTab ?? firstTab;
   const fields = myIssuesFilterFields(tab);
+  const applied = applicableFilters(filters, fields);
 
   const list = useIssueListView(
-    tab === null ? null : myIssuesQuery(tab, filters),
+    tab === null ? null : myIssuesQuery(tab, applied),
     { showSubIssues: subIssues, groupBy: "stateType", trackerProject: null },
   );
 
@@ -75,15 +82,18 @@ export function useMyIssues(
   const editable = editableProjects(identity, projects);
   const canEdit = editable.length > 0 || canEditAnywhere(identity);
 
-  const refresh = useListLive([...liveProjectKeys(projects)], () => {
+  // Readable projects that are not archived.
+  const current = [...liveProjectKeys(projects)];
+
+  const refresh = useListLive(current, () => {
     controls.handleCreatingChange(false);
   });
 
   return {
     tab,
     fields,
-    applied: applicableFilters(filters, fields),
-    ownerProjects: projects.map((project) => project.key),
+    applied,
+    ownerProjects: current,
     counts: counts.map((count) =>
       count.isError ? null : (count.data ?? null),
     ),

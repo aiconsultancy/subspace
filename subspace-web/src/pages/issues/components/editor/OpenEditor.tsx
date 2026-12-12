@@ -41,7 +41,8 @@ export function OpenEditor({
     values,
     start,
     effective: { stateId: choices.stateId, assigneeId: choices.assigneeId },
-    onSubmit: async (...saved) => onSubmit(...saved, files.accepted),
+    onSubmit: async (...saved) =>
+      files.whileCreating(async (accepted) => onSubmit(...saved, accepted)),
     onReload,
     focusField,
     rebase,
@@ -112,6 +113,7 @@ export function OpenEditor({
                 dragging={files.drop.dragging}
                 onFiles={files.handleFiles}
                 onRemove={files.handleRemove}
+                locked={files.locked}
               />
             </div>
           )}

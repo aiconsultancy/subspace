@@ -93,7 +93,11 @@ export function CommentArticle({
         </div>
       ) : null}
       {deleted || editing || comment.media.length === 0 ? null : (
-        <FileTiles compact label="Files" files={issueFiles(comment.media)} />
+        <FileTiles
+          compact
+          label="Files"
+          tiles={issueFiles(comment.media).map((file) => ({ file }))}
+        />
       )}
       {canDiscuss && !deleted && !editing ? (
         <CommentActions

@@ -65,15 +65,31 @@ export function addedFile(id: string) {
   return added.find((file) => file.attachment.mediaId === id);
 }
 
-/** True when the issue's description or one of its comments links to the file. */
+/**
+ * True when a text links to the file as the API recognises it: by its
+ * address or a media reference, quoted or not.
+ */
+function references(text: string, id: string) {
+  return [
+    `/api/v1/issues/attachments/${id}`,
+    `subspace-media:${id}`,
+    `nett-media:${id}`,
+  ].some((link) => text.includes(link));
+}
+
+/**
+ * True when the issue's description or one of its comments links to the
+ * file. A seeded comment's `mediaIds` stand for the links its stored text
+ * would hold; a comment posted or edited here is read for them.
+ */
 function isLinked(issue: IssueRecord, id: string) {
   return (
-    (issue.description ?? "").includes(id) ||
+    references(issue.description ?? "", id) ||
     issueStore().comments.some(
       (comment) =>
         comment.issueId === issue.id &&
         comment.deletedAt === null &&
-        comment.mediaIds.includes(id),
+        (comment.mediaIds.includes(id) || references(comment.body, id)),
     )
   );
 }

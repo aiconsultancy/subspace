@@ -5,6 +5,7 @@ import { progressFetch } from "@/lib/api/progress-fetch.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
+import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
 import type {
   ActivityPage,
   Attachment,
@@ -139,7 +140,7 @@ export async function fetchRemovedAttachments(
 export async function uploadAttachment(
   api: ApiClient,
   reference: string,
-  upload: { readonly file: File; readonly type: string },
+  upload: CheckedFile,
   onProgress?: UploadProgress,
 ) {
   const form = new FormData();
