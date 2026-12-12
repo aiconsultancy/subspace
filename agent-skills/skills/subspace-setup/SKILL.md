@@ -94,25 +94,28 @@ not in this plugin.
    API and stops with "The Subspace MCP URL changed". If they kept their
    agents where they are, the answer is no instead.
 
-   If they move their agents, then once the fleet is installed and just
-   before you run `install.sh skills`, rename `~/.subspace/agent.json`, if
-   there is one, to `agent.json.previous`. In Claude Code, also reset the
-   plugin's settings, so that its server uses the new fleet:
+   If they move their agents, then once the fleet is installed, rename
+   `~/.subspace/agent.json`, if there is one, to `agent.json.previous`:
+   before the `--setup` that `INSTALL.md` asks for with a hosted API, or
+   otherwise just before you run `install.sh skills`. In Claude Code, also
+   reset the plugin's settings, so that its server uses the new fleet:
    `echo '{"api_url": "", "sign_in": "auto"}' | claude plugin configure subspace@subspace --values-stdin`
    (or `/plugin configure subspace@subspace`).
 
-   Run `install.sh skills` with the same `--target` as the install, if it
-   had one. It finds the plugin: it leaves the skills, and in Claude Code
-   the MCP server too, to the plugin, and saves which fleet to use and the
-   person's name, which the plugin's server reads. In Codex it registers the
-   server with `codex mcp`. `INSTALL.md` says when this computer also needs
-   the `--setup` from "Sign in and save the settings" first, such as for a
-   hosted API.
+   `<target>` below is the fleet whose API the agents use: the install's
+   `--target` (`subspace-fleet` if it had none), or for a fleet installed
+   with `--api-target`, that fleet. Run `install.sh skills` with
+   `--target <target>`. It finds the plugin: it leaves the skills, and in
+   Claude Code the MCP server too, to the plugin, and saves which fleet to
+   use and the person's name, which the plugin's server reads. In Codex it
+   registers the server with `codex mcp`. `INSTALL.md` says when this
+   computer also needs the `--setup` from "Sign in and save the settings"
+   first, such as for a hosted API.
 5. **Then connect.** If the person kept their agents where they are, this
    agent stays connected to that API: stop here. Otherwise, when the
    installer and the steps `INSTALL.md` lists after it are done, go to
-   "Connect the client". For a fleet that runs its own API, start the
-   tunnel first with the command the installer printed:
+   "Connect the client". Unless the fleet uses a hosted API, start the
+   tunnel first:
    `./install.sh tunnel --target <target> --background`, or
    `.\install.ps1 tunnel --target <target> --background` on Windows.
 
@@ -129,11 +132,11 @@ On Windows run the same in PowerShell. The helper reads the API's public
 otherwise the first method the API offers that works here), signs in,
 checks the account, saves `~/.subspace/agent.json` and copies the helpers to
 `~/.subspace/bin/`. Add `--sign-in pairing`, `workos`, `entra` or `dev` only
-when the person wants that method; in Claude Code, the plugin's sign-in
-option is `${user_config.sign_in}`, and a method other than `auto` there
-must be passed here too, unless this is another API than the plugin's
-address: then set the option back to `auto` with the plugin's address, as
-the next paragraph describes.
+when the person wants that method. In Claude Code, the plugin's sign-in
+option is `${user_config.sign_in}`. If it is not `auto` and this is the API
+at the plugin's address, pass the same method here; otherwise set the
+option back to `auto` with the plugin's address, as the next paragraph
+describes.
 
 In Claude Code, the plugin's server uses the plugin's address when one is
 set, and otherwise the address this step saves. If the plugin's address is
