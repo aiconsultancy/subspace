@@ -104,6 +104,8 @@ export const problemTypes = {
   memberSignsIn: "urn:subspace:problem:member-signs-in",
   /** A retried new-member invite request that already committed (409). */
   memberInviteExists: "urn:subspace:problem:member-invite-exists",
+  /** The ordered result changed since the cursor was issued (409). */
+  staleCursor: "urn:subspace:problem:stale-cursor",
 } as const;
 type ProblemType = (typeof problemTypes)[keyof typeof problemTypes];
 const knownTypes: ReadonlySet<string> = new Set(Object.values(problemTypes));

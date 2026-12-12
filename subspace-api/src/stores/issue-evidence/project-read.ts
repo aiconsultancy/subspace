@@ -1,9 +1,10 @@
 import { Effect, Option, Schema } from "effect";
 import type { Member } from "../../identity";
 import { cursorAfter, cursorAnchor, encodeCursor, readCursor } from "../../paging";
-import { problem } from "../../problems";
-import { isUuid } from "../../validation";
+import { problem, problemTypes, typedProblem } from "../../problems";
 import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-evidence-model";
+import { ProjectKey } from "../../projects";
+import { isUuid } from "../../validation";
 import { readProjectWith } from "../project-access/policy";
 import type { IssueEvidenceReadStore } from "./contract";
 import { issueEvidenceDtos, mayWriteEvidenceInProject } from "./policy";
@@ -22,10 +23,14 @@ const decodePosition = Schema.decodeUnknownOption(
       Schema.String,
       Schema.String,
       Schema.String,
+      Schema.String.check(
+        Schema.isPattern(/^(?:0|[1-9][0-9]{0,43})(?:\.(?:0|[1-9][0-9]{0,43})){2}$/u),
+      ),
     ]),
   ),
 );
 const invalidPosition = () => problem(400, "The cursor position is invalid.");
+const isProjectKey = Schema.is(ProjectKey);
 
 function validGroupPosition(
   groupBy: ProjectEvidenceFilters["groupBy"],
@@ -36,8 +41,10 @@ function validGroupPosition(
   if (!isUuid(key)) return false;
   if (groupBy === "milestone") return label === "";
   // A tracker identifier ends in the same issue number used as its group position.
-  const match = /^[A-Z][A-Z0-9]{1,9}-([1-9][0-9]*)$/u.exec(label);
-  return match?.[1] === String(position);
+  const [projectKey, number, extra] = label.split("-");
+  return (
+    extra === undefined && isProjectKey(projectKey) && position > 0 && number === String(position)
+  );
 }
 
 const readPosition = (scope: { groupBy: ProjectEvidenceFilters["groupBy"] }, cursor?: string) =>
@@ -46,12 +53,12 @@ const readPosition = (scope: { groupBy: ProjectEvidenceFilters["groupBy"] }, cur
     if (anchor === undefined) return undefined;
     const parsed = decodePosition(anchor);
     if (Option.isNone(parsed)) return yield* Effect.fail(invalidPosition());
-    const [position, label, key, timeAndId] = parsed.value;
+    const [position, label, key, timeAndId, revision] = parsed.value;
     const group: ProjectEvidencePosition["group"] = [position, label, key];
     if (!validGroupPosition(scope.groupBy, group)) return yield* Effect.fail(invalidPosition());
     const entry = yield* readCursor(timeAndId);
     if (!entry) return yield* Effect.fail(invalidPosition());
-    return { group, entry } satisfies ProjectEvidencePosition;
+    return { position: { group, entry } satisfies ProjectEvidencePosition, revision };
   });
 
 export function readProjectEvidence(
@@ -70,38 +77,39 @@ export function readProjectEvidence(
       actor: member.id,
       projectEvidence: project.id,
       ...filters,
-      // Earlier filtered cursors could use timestamps from entries outside the filter.
-      ...(addedBy !== "anyone" || filters.q ? { matchingEntryOrder: 2 } : {}),
     };
     const after = yield* readPosition(scope, cursor);
-    const { summary, groups, items, hasMore } = yield* store.projectPage(
-      organisationId,
-      project.id,
-      policy,
-      filters,
-      limit,
-      after,
-    );
-    const last = items.at(-1);
-    const evidenceRows = items.flatMap((item) => item.evidence);
+    const { summary, groups, items, previewEntries, nextAnchor, revision } =
+      yield* store.projectPage(organisationId, project.id, policy, filters, limit, after?.position);
+    if (after && after.revision !== revision)
+      return yield* Effect.fail(
+        typedProblem(
+          409,
+          problemTypes.staleCursor,
+          "The results changed. Load them again from the first page.",
+        ),
+      );
     const writable =
-      evidenceRows.length > 0 && (yield* mayWriteEvidenceInProject(store, member, project));
-    const evidence = yield* issueEvidenceDtos(store, member, evidenceRows, writable);
+      previewEntries.length > 0 && (yield* mayWriteEvidenceInProject(store, member, project));
+    const evidence = yield* issueEvidenceDtos(store, member, previewEntries, writable);
     const byIssue = Map.groupBy(evidence, (entry) => entry.issueId);
     return {
       summary,
       groups,
-      items: items.map(({ position: _position, ...item }) => ({
+      items: items.map((item) => ({
         ...item,
         evidence: byIssue.get(item.id) ?? [],
       })),
-      nextCursor:
-        hasMore && last
-          ? cursorAfter(
-              scope,
-              JSON.stringify([...last.position.group, encodeCursor(last.position.time, last.id)]),
-            )
-          : null,
+      nextCursor: nextAnchor
+        ? cursorAfter(
+            scope,
+            JSON.stringify([
+              ...nextAnchor.group,
+              encodeCursor(nextAnchor.time, nextAnchor.id),
+              revision,
+            ]),
+          )
+        : null,
     } satisfies Result;
   });
 }

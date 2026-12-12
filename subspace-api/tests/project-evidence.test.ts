@@ -16,6 +16,7 @@ import type { Milestone, ProjectState } from "../src/projects";
 import { issueEvidence as postgresEvidence, issues as postgresIssues } from "../src/schema";
 import { storage } from "../src/storage";
 import { projectEvidencePage } from "../src/stores/issue-evidence/project-query";
+import { projectEvidenceRevision } from "../src/stores/issue-evidence/project-revision";
 import { liveEvidenceForIssue } from "../src/stores/issue-evidence/query";
 import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -431,7 +432,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       }
     });
 
-    test("rejects earlier author and text cursors while accepting earlier unfiltered cursors", async () => {
+    test("rejects earlier cursors that lack a result revision", async () => {
       const [user] = await api.query<{ organisation_id: string }>(sql`
         select organisation_id from users where id = ${admin.userId}
       `);
@@ -476,8 +477,112 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await remove(excluded);
       }
       const oldCursor = cursorAfter(oldScope, await position(third));
-      const next = await read(`${query}&cursor=${oldCursor}`);
-      expect(identifiers(next.items)).toEqual([loose.identifier]);
+      await request(`${projectPath}?${query}&cursor=${oldCursor}`, 400);
+    });
+
+    test("pages a text search by matching entry times and previews", async () => {
+      const { id } = await request<{ id: string }>("/projects", 201, "POST", {
+        key: "PAG",
+        name: "Text pagination",
+        initiativeId,
+      });
+      const path = `/projects/${id}/evidence`;
+      const higher = await createIssue("Higher-ranked issue", { projectId: id });
+      const lower = await createIssue("Lower-ranked issue", { projectId: id });
+      const newestMatch = await evidence(higher, "Inspected");
+      const olderMatch = await evidence(lower, "Inspected");
+      const excluded = await evidence(lower, "Unrelated entry");
+      await api.evidenceAt(newestMatch.id, at(2));
+      await api.evidenceAt(olderMatch.id, at(1));
+      await api.evidenceAt(excluded.id, at(3));
+
+      const query = "q=inspected&limit=1";
+      const firstPage = await read(query, admin, path);
+      expect(firstPage.nextCursor).not.toBeNull();
+      const nextPage = await read(
+        `${query}&cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+        admin,
+        path,
+      );
+      expect(
+        [...firstPage.items, ...nextPage.items].map(({ id, latestEvidenceAt, evidence }) => ({
+          id,
+          latestEvidenceAt,
+          previewIds: evidence.map((entry) => entry.id),
+        })),
+      ).toEqual([
+        { id: higher.id, latestEvidenceAt: at(2).toISOString(), previewIds: [newestMatch.id] },
+        { id: lower.id, latestEvidenceAt: at(1).toISOString(), previewIds: [olderMatch.id] },
+      ]);
+      expect(nextPage.nextCursor).toBeNull();
+    });
+
+    test.each([
+      { key: "CRS", change: "an issue crosses the cursor", seconds: [9, 8, 10], order: [2, 0, 1] },
+      { key: "SWP", change: "two issues swap places", seconds: [8, 9, 7], order: [1, 0, 2] },
+      {
+        key: "TIM",
+        change: "a time changes within the same order",
+        seconds: [9, 8, 6],
+        order: [0, 1, 2],
+      },
+    ])(
+      "rejects a continuation when $change and totals stay the same",
+      async ({ key, seconds, order }) => {
+        const { id } = await request<{ id: string }>("/projects", 201, "POST", {
+          key,
+          name: "Cursor revision",
+          initiativeId,
+        });
+        const path = `/projects/${id}/evidence`;
+        const fixtures: { issue: Issue; entry: Evidence }[] = [];
+        for (const second of [9, 8, 7]) {
+          const issue = await createIssue(`Issue ${second}`, { projectId: id });
+          const entry = await evidence(issue, "Release check");
+          await api.evidenceAt(entry.id, at(second));
+          fixtures.push({ issue, entry });
+        }
+
+        const filters = "q=release";
+        const firstPage = await read(`${filters}&limit=1`, admin, path);
+        expect(firstPage.items.map(({ id }) => id)).toEqual([fixtures[0]!.issue.id]);
+        expect(firstPage.nextCursor).not.toBeNull();
+        const continuation = `${filters}&limit=1&cursor=${encodeURIComponent(firstPage.nextCursor!)}`;
+        const nextPage = await read(continuation, admin, path);
+        expect(nextPage.items.map(({ id }) => id)).toEqual([fixtures[1]!.issue.id]);
+
+        for (const [index, fixture] of fixtures.entries()) {
+          if (seconds[index] === 9 - index) continue;
+          const replacement = await evidence(fixture.issue, "New release check");
+          await api.evidenceAt(replacement.id, at(seconds[index]!));
+          await remove(fixture.entry);
+        }
+        const fresh = await read(filters, admin, path);
+        expect(fresh.items.map(({ id }) => id)).toEqual(
+          order.map((index) => fixtures[index]!.issue.id),
+        );
+        expect(fresh.summary).toEqual(firstPage.summary);
+        expect(fresh.groups).toEqual(firstPage.groups);
+        await expect(request(`${path}?${continuation}`, 409)).resolves.toMatchObject({
+          type: "urn:subspace:problem:stale-cursor",
+          status: 409,
+          detail: "The results changed. Load them again from the first page.",
+        });
+      },
+    );
+
+    test("keeps revision arithmetic exact beyond the range of a single SQL integer", async () => {
+      const [row] = await api.query<{ revision: string }>(sql`
+        with ordered_issues(rn, number, time_residue) as (
+          values (2199023255550, 9223372036854775807, 1000000006),
+            (2199023255551, 9007199254740993, 999999937)
+        ), revision as (${projectEvidenceRevision(engine)})
+        select revision from revision
+      `);
+      const weightedNumbers =
+        2199023255550n * 9223372036854775807n + 2199023255551n * 9007199254740993n;
+      const weightedTimes = 2199023255550n * 1000000006n + 2199023255551n * 999999937n;
+      expect(row?.revision).toBe(`2.${weightedNumbers}.${weightedTimes}`);
     });
 
     test("searches live titles and notes and issue keys and titles with literal, case-insensitive matching", async () => {
@@ -597,8 +702,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const lastPosition = 2147483647;
       const cases = [
         ["tracker", [1, "zzz", trackerA.id]],
-        ["tracker", [1, `${trackerA.identifier}\0`, trackerA.id]],
-        ["tracker", [1, trackerA.identifier, "not-a-group"]],
+        ["tracker", [2, "X-2", trackerA.id]],
+        ["tracker", [2, "EVC-02", trackerA.id]],
+        ["tracker", [2, "EVC-3", trackerA.id]],
+        ["tracker", [2, `${trackerA.identifier}\0`, trackerA.id]],
+        ["tracker", [2, trackerA.identifier, "not-a-group"]],
         ["tracker", [0, trackerA.identifier, trackerA.id]],
         ["tracker", [0, "", "none"]],
         ["tracker", [lastPosition, trackerA.identifier, "none"]],
@@ -620,13 +728,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
           string,
           string,
         ];
-        const [, , , timeAndId] = JSON.parse(position) as [number, string, string, string];
+        const anchor = JSON.parse(position) as [number, string, string, string, string];
+        const [, , , timeAndId, revision] = anchor;
         for (const [grouping, tuple] of cases) {
           if (groupBy !== grouping) continue;
-          const forged = JSON.stringify([...tuple, timeAndId]);
+          const forged = JSON.stringify([...tuple, timeAndId, revision]);
           const cursor = Buffer.from(JSON.stringify([scope, forged])).toString("base64url");
           await request(`${projectPath}?${query}&cursor=${encodeURIComponent(cursor)}`, 400);
         }
+        const invalidRevision = JSON.stringify([...anchor.slice(0, 4), "invalid"]);
+        const cursor = Buffer.from(JSON.stringify([scope, invalidRevision])).toString("base64url");
+        await request(`${projectPath}?${query}&cursor=${cursor}`, 400);
       }
     });
 

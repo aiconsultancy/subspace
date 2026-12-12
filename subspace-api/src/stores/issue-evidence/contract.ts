@@ -15,11 +15,10 @@ export type IssueEvidenceImageRow = typeof uploads.$inferSelect;
 
 type ProjectEvidenceResult = typeof ProjectEvidence.Type;
 export type ProjectEvidencePage = Pick<ProjectEvidenceResult, "summary" | "groups"> & {
-  items: readonly (Omit<ProjectEvidenceResult["items"][number], "evidence"> & {
-    evidence: readonly IssueEvidenceRow[];
-    position: { group: ProjectEvidencePosition["group"]; time: string };
-  })[];
-  hasMore: boolean;
+  items: readonly Omit<ProjectEvidenceResult["items"][number], "evidence">[];
+  previewEntries: readonly IssueEvidenceRow[];
+  nextAnchor: { group: ProjectEvidencePosition["group"]; time: string; id: string } | null;
+  revision: string;
 };
 
 /** The fields a person or agent writes on an entry. */
@@ -73,7 +72,7 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
     organisationId: string,
     evidenceIds: readonly string[],
   ) => Query<readonly IssueEvidenceImageRow[]>;
-  /** The project page, totals and selected previews from the same read snapshot. */
+  /** The project page, totals, revision and selected previews from the same read snapshot. */
   readonly projectPage: (
     organisationId: string,
     projectId: string,

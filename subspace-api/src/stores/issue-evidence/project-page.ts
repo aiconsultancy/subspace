@@ -33,6 +33,7 @@ export type ProjectEvidenceRow<Time extends number | string = string> =
     groupIssuesWithEvidence: number;
     groupIssuesTotal: number;
     previewIds: string;
+    revision: string;
   } & (
       | (GroupColumns & ItemColumns<Time>)
       | ((GroupColumns | NullColumns<GroupColumns>) & NullColumns<ItemColumns<Time>>)
@@ -41,6 +42,10 @@ export type ProjectEvidenceRow<Time extends number | string = string> =
 const decodePreviewIds = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Array(Schema.String)),
 );
+
+// PostgreSQL returns a cursor time directly. SQLite returns epoch milliseconds.
+const toCursorTime = (time: number | string) =>
+  typeof time === "number" ? cursorTimeFromDate(new Date(time)) : time;
 
 /** Decode the SQL result and load previews only for items kept after the lookahead. */
 export function assembleProjectEvidencePage<E>(
@@ -51,7 +56,7 @@ export function assembleProjectEvidencePage<E>(
 ) {
   return Effect.gen(function* () {
     // The aggregate summary guarantees one row, even when there are no project issues.
-    const { issuesWithEvidence, entries, completedWithoutEvidence } = rows[0]!;
+    const { issuesWithEvidence, entries, completedWithoutEvidence, revision } = rows[0]!;
     const groups = new Map<string, Group>();
     for (const row of rows) {
       const { groupKey: key, groupLabel, groupTitle } = row;
@@ -79,36 +84,39 @@ export function assembleProjectEvidencePage<E>(
 
     const candidates = rows.filter((row) => row.id !== null);
     const selected = candidates.slice(0, limit);
+    const last = selected.at(-1);
+    const nextAnchor =
+      candidates.length > limit && last
+        ? {
+            group: [last.groupPosition, last.groupLabel, last.groupKey] as const,
+            time: toCursorTime(last.latest),
+            id: last.id,
+          }
+        : null;
     const ids = selected.flatMap((row) => decodePreviewIds(row.previewIds));
-    const evidence = ids.length ? yield* readEntries(ids) : [];
-    const byIssue = Map.groupBy(evidence, (entry) => entry.issueId);
+    const previewEntries = ids.length ? yield* readEntries(ids) : [];
     return {
       summary: { issuesWithEvidence, entries, completedWithoutEvidence },
       groups: [...groups.values()],
-      hasMore: candidates.length > limit,
-      items: selected.map((row): Item => {
-        // PostgreSQL returns a cursor time directly. SQLite returns epoch milliseconds.
-        const time =
-          typeof row.latest === "number" ? cursorTimeFromDate(new Date(row.latest)) : row.latest;
-        return {
-          id: row.id,
-          identifier: row.identifier,
-          title: row.title,
-          type: row.type,
-          state: { id: row.stateId, name: row.stateName, type: row.stateType },
-          parent:
-            row.parentId === null
-              ? null
-              : { id: row.parentId, identifier: row.parentIdentifier, title: row.parentTitle },
-          milestone:
-            row.milestoneId === null ? null : { id: row.milestoneId, name: row.milestoneName },
-          groupKey: row.groupKey,
-          evidenceCount: row.evidenceCount,
-          latestEvidenceAt: isoFromCursorTime(time),
-          evidence: byIssue.get(row.id) ?? [],
-          position: { group: [row.groupPosition, row.groupLabel, row.groupKey], time },
-        };
-      }),
+      previewEntries,
+      nextAnchor,
+      revision,
+      items: selected.map((row): Item => ({
+        id: row.id,
+        identifier: row.identifier,
+        title: row.title,
+        type: row.type,
+        state: { id: row.stateId, name: row.stateName, type: row.stateType },
+        parent:
+          row.parentId === null
+            ? null
+            : { id: row.parentId, identifier: row.parentIdentifier, title: row.parentTitle },
+        milestone:
+          row.milestoneId === null ? null : { id: row.milestoneId, name: row.milestoneName },
+        groupKey: row.groupKey,
+        evidenceCount: row.evidenceCount,
+        latestEvidenceAt: isoFromCursorTime(toCursorTime(row.latest)),
+      })),
     } satisfies ProjectEvidencePage;
   });
 }
