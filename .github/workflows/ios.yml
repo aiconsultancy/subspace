@@ -101,9 +101,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: macos-26
-    # About 7 minutes with the XCFramework restored, 12 when a core change
-    # builds it from main's dependency cache. A cold build of the core takes
-    # 13 minutes on its own.
+    # The budget is about 10 minutes with the XCFramework restored. A core
+    # change adds its build, about 4 minutes from main's dependency cache and
+    # 9 to 13 cold. Past the budget, move a step to postsubmit, as the device
+    # build already is.
     timeout-minutes: 35
     permissions:
       contents: read
@@ -136,9 +137,6 @@ jobs:
       - name: Run the launch smoke tests
         timeout-minutes: 5
         run: make test-built PLAN=Smoke TESTS=SubspaceUITests/LaunchTests
-      - name: Build for a device
-        timeout-minutes: 8
-        run: make build-device SKIP_CORE=1
 
   gate:
     name: iOS gate

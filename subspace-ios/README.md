@@ -42,9 +42,9 @@ Xcode selection.
   paths: the lint checks for any change here, the app for app code, and the
   Rust core's tests and Tear models (on Ubuntu) when the core or a Rust crate
   it shares changes. The app job restores the XCFramework by a hash of the
-  core's inputs, or builds it, then builds once, boots one simulator, runs the
-  Unit plan and the launch smoke tests, and builds for a device. A pull
-  request that changes none of these paths passes in under a minute.
+  core's inputs, or builds it, then builds once, boots one simulator, and
+  runs the Unit plan and the launch smoke tests. A pull request that changes
+  none of these paths passes in under a minute.
 - **Postsubmit** (`.github/workflows/ios-postsubmit.yml`) runs the full
   suite on `main` after each merge that touches these paths, and nightly:
   the core, Unit and the device build, and the Smoke and Acceptance plans in

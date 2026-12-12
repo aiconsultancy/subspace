@@ -26,22 +26,6 @@ runs:
       run: |
         sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
         xcodebuild -version
-    # The boot carries on while the steps below and the build run; a test
-    # step waits for it with `xcrun simctl bootstatus "$SIMULATOR_ID" -b`.
-    - name: Start booting one simulator
-      if: inputs.simulator-family != ''
-      shell: bash
-      working-directory: subspace-ios
-      env:
-        SIMULATOR_FAMILY: ${{ inputs.simulator-family }}
-      run: |
-        dest=$(python3 scripts/simulator-destination.py)
-        id=${dest##*,id=}
-        echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
-        xcrun simctl boot "$id"
-    - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
-      with:
-        working_directory: subspace-ios
     # The key hashes every file Cargo reads for the core (its path
     # dependencies and their workspace manifests, found from the manifests),
     # the build script, the toolchain pin, the Xcode build and the deployment
@@ -61,6 +45,16 @@ runs:
       with:
         path: subspace-ios/Generated
         key: ${{ steps.key.outputs.key }}
+    # With the XCFramework restored only Tuist is needed, so skip the Rust
+    # toolchain and stop `mise exec` from installing it.
+    - name: Install only Tuist when the XCFramework was restored
+      if: steps.restore.outputs.cache-hit == 'true'
+      shell: bash
+      run: echo "MISE_EXEC_AUTO_INSTALL=0" >> "$GITHUB_ENV"
+    - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+      with:
+        working_directory: subspace-ios
+        install_args: ${{ steps.restore.outputs.cache-hit == 'true' && 'tuist' || '' }}
     # On a miss, restore the dependencies that main compiled for the iOS
     # targets, so only the core and its path crates build. The shared key
     # lets the presubmit and postsubmit jobs use one cache.
@@ -82,3 +76,18 @@ runs:
       with:
         path: subspace-ios/Generated
         key: ${{ steps.key.outputs.key }}
+    # The boot carries on while the app builds; a test step waits for it
+    # with `xcrun simctl bootstatus "$SIMULATOR_ID" -b`. A boot slows
+    # everything else on the runner, so it starts after the downloads and
+    # any build of the core.
+    - name: Start booting one simulator
+      if: inputs.simulator-family != ''
+      shell: bash
+      working-directory: subspace-ios
+      env:
+        SIMULATOR_FAMILY: ${{ inputs.simulator-family }}
+      run: |
+        dest=$(python3 scripts/simulator-destination.py)
+        id=${dest##*,id=}
+        echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
+        xcrun simctl boot "$id"
