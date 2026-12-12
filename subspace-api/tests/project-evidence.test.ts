@@ -376,12 +376,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         completedWithoutEvidence: 2,
       });
       expect(agents.items[0]?.evidenceCount).toBe(1);
-      expect(agents.items[0]?.evidence.map(({ id }) => id)).toEqual(
-        entries
-          .slice(1)
-          .reverse()
-          .map(({ id }) => id),
-      );
+      expect(agents.items[0]?.evidence.map(({ id }) => id)).toEqual([entries[1]!.id]);
       const people = await read("addedBy=people");
       expect(people.items.map(({ id }) => id).sort()).toEqual(
         [first.id, second.id, loose.id, cancelled.id].sort(),
@@ -393,6 +388,34 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
     });
 
+    test("orders agents-only issues by their latest agent entry and reports its time", async () => {
+      const { items } = await read("groupBy=none&addedBy=agents");
+      expect(items.map(({ id, latestEvidenceAt }) => ({ id, latestEvidenceAt }))).toEqual([
+        { id: third.id, latestEvidenceAt: at(9).toISOString() },
+        { id: first.id, latestEvidenceAt: at(1).toISOString() },
+      ]);
+    });
+
+    test("keeps agents-only ordering and cursor results after a person adds evidence", async () => {
+      const query = "groupBy=none&addedBy=agents&limit=1";
+      const firstPage = await read(query);
+      expect(identifiers(firstPage.items)).toEqual([third.identifier]);
+      expect(firstPage.nextCursor).not.toBeNull();
+      const continuation = `${query}&cursor=${encodeURIComponent(firstPage.nextCursor!)}`;
+      const secondPage = await read(continuation);
+      expect(identifiers(secondPage.items)).toEqual([first.identifier]);
+      expect(secondPage.nextCursor).toBeNull();
+
+      const humanEntry = await evidence(first, "Additional human verification");
+      try {
+        await api.evidenceAt(humanEntry.id, at(11));
+        expect(await read(query)).toEqual(firstPage);
+        expect(await read(continuation)).toEqual(secondPage);
+      } finally {
+        await remove(humanEntry);
+      }
+    });
+
     test("searches live titles and notes and issue keys and titles with literal, case-insensitive matching", async () => {
       for (const [needle, count] of [
         ["  étalon [*?]  ", 1],
@@ -402,12 +425,18 @@ for (const engine of ["sqlite", "postgres"] as const) {
       ] as const) {
         const result = await read(`q=${encodeURIComponent(needle)}`);
         expect(identifiers(result.items)).toEqual([first.identifier]);
+        expect(result.items[0]?.evidence).toHaveLength(Math.min(count, 6));
         expect(result.summary).toEqual({
           issuesWithEvidence: 1,
           entries: count,
           completedWithoutEvidence: 2,
         });
       }
+      const byNote = await read("q=ñandú&addedBy=agents");
+      expect(byNote.items[0]).toMatchObject({
+        latestEvidenceAt: at(1).toISOString(),
+        evidence: [{ id: entries[1]!.id }],
+      });
       // When the text matches the issue, every entry by the chosen authors counts.
       const key = encodeURIComponent(first.identifier);
       const byAgents = await read(`q=${key}&addedBy=agents`);
@@ -415,6 +444,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(byAgents.items[0]?.evidenceCount).toBe(1);
       const byPeople = await read(`q=${key}&addedBy=people`);
       expect(byPeople.items[0]?.evidenceCount).toBe(6);
+      expect(byPeople.items[0]?.evidence.map(({ id }) => id)).toEqual(
+        entries
+          .filter((_, index) => index !== 1)
+          .reverse()
+          .map(({ id }) => id),
+      );
       for (const query of ["q=Discarded", "q=Archived", "q=ñandú&addedBy=people"]) {
         const result = await read(query);
         expect(result.items).toEqual([]);

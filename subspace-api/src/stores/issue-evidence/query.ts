@@ -62,30 +62,6 @@ export const evidenceImagesFilter = (
 
 export const uploadOrder = (uploads: Uploads) => [asc(uploads.createdAt), asc(uploads.id)];
 
-/** How many of each issue's newest live entries a project evidence page shows. */
-export const issueEvidencePreviewSize = 6;
-
-/** Rank the page's live entries once, then look up only the retained UUIDs. */
-export const latestEvidenceFilter = (
-  evidence: Evidence,
-  organisationId: string,
-  issueIds: readonly string[],
-) =>
-  inArray(
-    evidence.id,
-    sql`(select ranked.id from (
-        select ${evidence.id}, row_number() over (
-          partition by ${evidence.issueId} order by ${sql.join(newestEvidenceFirst(evidence), sql`, `)}
-        ) as entry_rank
-        from ${evidence}
-        where ${and(
-          eq(evidence.organisationId, organisationId),
-          inArray(evidence.issueId, [...issueIds]),
-          isNull(evidence.removedAt),
-        )}
-      ) ranked where ranked.entry_rank <= ${issueEvidencePreviewSize})`,
-  );
-
 /**
  * A ready screenshot, found by the entry route's three IDs. Removing an entry deletes its
  * screenshots in the same transaction, and publishing checks the entry again, so a ready

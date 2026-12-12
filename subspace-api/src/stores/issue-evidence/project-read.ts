@@ -138,6 +138,7 @@ export function readProjectEvidence(
       ? yield* store.latestEntries(
           organisationId,
           pageRows.map(({ id }) => id),
+          filters,
         )
       : [];
     const writable =

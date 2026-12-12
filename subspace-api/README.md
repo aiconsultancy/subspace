@@ -396,12 +396,13 @@ within this project, counting only direct children for a tracker.
 no live evidence, regardless of `addedBy` and `q`. It is zero for
 `state=open`.
 
-Issues follow group order, then their newest live entry, with issue UUID
-breaking ties. Each item includes its state, its readable, non-archived parent, its
-milestone, `groupKey`, `evidenceCount`, `latestEvidenceAt` and up to six
-of its latest live entries in `evidence`. The preview uses the same
-`IssueEvidence` entries as the issue's own list, including `canEdit` and
-evidence screenshot URLs inside `media`. Reads record no activity.
+Issues follow group order, then the time of their newest matching live
+entry, newest first, with issue UUID breaking ties. `latestEvidenceAt` and
+the pagination cursor use that entry's time. Each item includes its state,
+its readable, non-archived parent, its milestone, `groupKey`, `evidenceCount`
+and up to six of its newest matching live entries in `evidence`. The preview
+uses the same `IssueEvidence` entries as the issue's own list, including
+`canEdit` and evidence screenshot URLs inside `media`. Reads record no activity.
 
 `GET /api/v1/issues`, `GET /api/v1/issues/groups` and the MCP
 `subspace_list_issues` and `subspace_group_issues` tools accept

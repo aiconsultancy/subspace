@@ -1,16 +1,19 @@
-import { count, sql } from "drizzle-orm";
+import { count, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { issueEvidence, uploads } from "../../schema";
 import { issueScopeReadsPostgres, issueScopeWritesPostgres } from "../issue-scope/postgres";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
-import { projectEvidencePage, type ProjectEvidenceRow } from "./project-query";
+import {
+  projectEvidencePage,
+  projectEvidencePreviewIds,
+  type ProjectEvidenceRow,
+} from "./project-query";
 import {
   entryImagesFilter,
   evidenceImagesFilter,
   evidenceRowScope,
   evidenceUploadKind,
-  latestEvidenceFilter,
   liveEvidenceFilter,
   newestEvidenceFirst,
   pendingEvidenceImageFilter,
@@ -39,11 +42,16 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
         .orderBy(...uploadOrder(uploads)),
     projectPage: (...args) =>
       db.execute<ProjectEvidenceRow>(projectEvidencePage("postgres", ...args), "objects"),
-    latestEntries: (organisationId, issueIds) =>
+    latestEntries: (organisationId, issueIds, filters) =>
       db
         .select()
         .from(issueEvidence)
-        .where(latestEvidenceFilter(issueEvidence, organisationId, issueIds))
+        .where(
+          inArray(
+            issueEvidence.id,
+            projectEvidencePreviewIds("postgres", organisationId, issueIds, filters),
+          ),
+        )
         .orderBy(...newestEvidenceFirst(issueEvidence)),
     servedImage: (organisationId, issueId, evidenceId, mediaId) =>
       db

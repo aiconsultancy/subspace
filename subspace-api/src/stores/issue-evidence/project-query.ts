@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import { sqliteComparisonGlob, sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import { cursorTime, type CursorPosition } from "../../paging";
 import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-evidence-model";
@@ -38,11 +38,11 @@ export type ProjectEvidenceRow = Result["summary"] & {
   milestoneId: string | null;
   milestoneName: string;
   evidenceCount: number;
-  /** The newest live entry's time, as a cursor time. */
+  /** The newest matching live entry's time, as a cursor time. */
   latest: string;
 };
 
-/** SQLite returns the newest entry's time as epoch milliseconds; its store converts it. */
+/** SQLite returns the newest matching entry's time as epoch milliseconds. */
 export type ProjectEvidenceSqliteRow = Omit<ProjectEvidenceRow, "latest"> & { latest: number };
 
 export const unassignedGroupPosition = 2147483647;
@@ -77,6 +77,46 @@ function entrySearch(backend: "postgres" | "sqlite", q: string) {
     or e.title glob ${pattern} or e.note glob ${pattern})`;
 }
 
+function entryMatch(
+  backend: "postgres" | "sqlite",
+  { addedBy, q }: Pick<ProjectEvidenceFilters, "addedBy" | "q">,
+) {
+  const authorJoin =
+    addedBy === "anyone"
+      ? sql``
+      : sql`join users u on u.organisation_id = e.organisation_id and u.id = e.created_by_id`;
+  const authorFilter =
+    addedBy === "anyone"
+      ? sql`true`
+      : addedBy === "agents"
+        ? sql`u.agent_rank is not null`
+        : sql`u.agent_rank is null`;
+  return { authorJoin, entryFilter: sql`${authorFilter} and ${entrySearch(backend, q)}` };
+}
+
+/** Rank matching entries for issues that already passed the state filter in this snapshot. */
+export function projectEvidencePreviewIds(
+  backend: "postgres" | "sqlite",
+  organisationId: string,
+  issueIds: readonly string[],
+  filters: Pick<ProjectEvidenceFilters, "addedBy" | "q">,
+) {
+  const { authorJoin, entryFilter } = entryMatch(backend, filters);
+  const issueJoin = filters.q
+    ? sql`join issues i on i.organisation_id = e.organisation_id and i.id = e.issue_id`
+    : sql``;
+  return sql`(select ranked.id from (
+    select e.id, row_number() over (
+      partition by e.issue_id order by e.created_at desc, e.id desc
+    ) as entry_rank
+    from issue_evidence e
+    ${issueJoin}
+    ${authorJoin}
+    where e.organisation_id = ${organisationId} and ${inArray(sql`e.issue_id`, issueIds)}
+      and e.removed_at is null and ${entryFilter}
+  ) ranked where ranked.entry_rank <= 6)`;
+}
+
 function pageAfter(backend: "postgres" | "sqlite", after?: ProjectEvidencePosition) {
   if (!after) return sql``;
   const [position, label, key] = after.group;
@@ -105,22 +145,14 @@ export function projectEvidencePage(
     : sql``;
   const collation = backend === "postgres" ? sql`"C"` : sql`binary`;
   const titleKey = backend === "sqlite" ? sql`, i.title_key` : sql``;
-  const authorJoin =
-    filters.addedBy === "anyone"
-      ? sql``
-      : sql`join users u on u.organisation_id = e.organisation_id and u.id = e.created_by_id`;
-  const authorFilter =
-    filters.addedBy === "anyone"
-      ? sql`true`
-      : filters.addedBy === "agents"
-        ? sql`u.agent_rank is not null`
-        : sql`u.agent_rank is null`;
+  const { authorJoin, entryFilter } = entryMatch(backend, filters);
   const stateFilter =
     filters.state === "all"
       ? sql`true`
       : filters.state === "completed"
         ? sql`i.state_type = 'completed'`
         : sql`i.state_type not in ('completed', 'canceled', 'duplicate')`;
+  const matchingEntries = sql`where ${stateFilter} and ${entryFilter}`;
   const latest = backend === "postgres" ? cursorTime(sql`p.latest`) : sql`p.latest`;
   const ungrouped = filters.groupBy === "none";
   // SQLite keeps the project issues on the outer side of CROSS JOIN, so the entry lookup
@@ -146,10 +178,8 @@ export function projectEvidencePage(
       where i.organisation_id = ${organisationId} and i.project_id = ${projectId}
         and i.archived_at is null
     ), entry_counts as (
-      select i.id, max(e.created_at) as latest,
-        count(*) filter (
-          where ${stateFilter} and ${authorFilter} and ${entrySearch(backend, filters.q)}
-        ) as evidence_count
+      select i.id, max(e.created_at) filter (${matchingEntries}) as latest,
+        count(*) filter (${matchingEntries}) as evidence_count
       from project_issues i
       cross join issue_evidence e
       ${authorJoin}

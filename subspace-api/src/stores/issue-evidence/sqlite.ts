@@ -1,4 +1,4 @@
-import { count } from "drizzle-orm";
+import { count, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import * as sqlite from "../../db/sqlite-schema";
 import {
@@ -8,13 +8,16 @@ import {
 import { cursorTimeFromDate } from "../../paging";
 import { issueScopeReadsSqlite, issueScopeWritesSqlite } from "../issue-scope/sqlite";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
-import { projectEvidencePage, type ProjectEvidenceSqliteRow } from "./project-query";
+import {
+  projectEvidencePage,
+  projectEvidencePreviewIds,
+  type ProjectEvidenceSqliteRow,
+} from "./project-query";
 import {
   entryImagesFilter,
   evidenceImagesFilter,
   evidenceRowScope,
   evidenceUploadKind,
-  latestEvidenceFilter,
   liveEvidenceFilter,
   newestEvidenceFirst,
   pendingEvidenceImageFilter,
@@ -51,11 +54,16 @@ export function sqliteIssueEvidenceReadStore(tx: SqliteIssueTransaction): IssueE
             rows.map((row) => ({ ...row, latest: cursorTimeFromDate(new Date(row.latest)) })),
           ),
         ),
-    latestEntries: (organisationId, issueIds) =>
+    latestEntries: (organisationId, issueIds, filters) =>
       tx
         .select()
         .from(issueEvidence)
-        .where(latestEvidenceFilter(issueEvidence, organisationId, issueIds))
+        .where(
+          inArray(
+            issueEvidence.id,
+            projectEvidencePreviewIds("sqlite", organisationId.toLowerCase(), issueIds, filters),
+          ),
+        )
         .orderBy(...newestEvidenceFirst(issueEvidence)),
     servedImage: (organisationId, issueId, evidenceId, mediaId) =>
       tx
