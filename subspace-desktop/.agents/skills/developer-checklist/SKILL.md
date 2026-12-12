@@ -17,8 +17,10 @@ linked documents; this skill only routes to them. Start from the
 ## 1. Before you edit
 
 - [ ] Synced: fetch `main` and `feat/subspace-desktop`. If `main` has content
-  your branch lacks, bring it in first; rebase onto the remote branch when
-  your tree is clean. Never check out another branch in a shared checkout.
+  your branch lacks, bring it in first. Before the branch's review has started,
+  rebase onto the remote branch when your tree is clean. Once its review has
+  started, merge `main` in and do not rebase. Never check out another branch
+  in a shared checkout.
 - [ ] Hooks installed: `make hooks` (prek). `.git/hooks/pre-commit` and
   `pre-push` must exist. Commits run hygiene, the format check and gitleaks;
   pushes run the [checks for changed projects](../../../docs/ways-of-working.md#gates).
@@ -79,7 +81,8 @@ Tick every kind that applies, then read the linked rules before finishing.
   tasks, evidence).
 - [ ] Commit only when the owner asks. Never commit to `main`.
 - [ ] Conventional commits, `type(scope)!: summary`, one logical change each,
-  no merge noise ([Commits](../../../docs/ways-of-working.md#commits)).
+  no merge noise before review and no rebase once review has started
+  ([Commits](../../../docs/ways-of-working.md#commits)).
 
 ## 4. Gates before pushing
 

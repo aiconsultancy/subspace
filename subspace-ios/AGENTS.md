@@ -35,12 +35,28 @@ folder. `make check` enforces this and requires subsystem guidance files.
 
 ## Testing
 
-`Unit` covers feature and service logic on a simulator. `Smoke` launches the
-app through the UI test runner. Area ownership is recorded in
-`TestPlans/tiers.json`. Add or update a test with every behaviour change; run
-`make check`, `make test` and, for launch or presentation changes, `make smoke`.
-These targets build the shared core first; use `make lint-checks` for checks
-that do not require Cargo or Xcode.
+`Unit` covers feature and service logic on a simulator. `Smoke` and
+`Acceptance` launch the app through the UI test runner. Area ownership is
+recorded in `TestPlans/tiers.json`. Add or update a test with every behaviour
+change.
+
+| Tier | Command | Where it runs | Blocks a merge |
+| --- | --- | --- | --- |
+| Layout and documentation | `make lint-checks` | Push hook and `iOS gate` | Yes |
+| Mobile core | `make core-test`, `make core-tear` | `iOS gate`, when the core or the Rust it shares changes. The push hook also runs `make core-tear` for a change under `core/` | Yes |
+| Build, Unit and launch smoke | `make check`, `make test`, the `LaunchTests` class of the Smoke plan | `iOS gate`, for a change to the app | Yes |
+| Smoke and Acceptance | `make smoke`, `make acceptance` | `iOS postsubmit`, on `main` after a merge and nightly | No |
+| iPad Acceptance and captures | `make acceptance` on an iPad simulator, `make capture` | `iOS postsubmit`, nightly only | No |
+| Device | [Device runbook](../docs/changes/subspace-ios/acceptance-matrix.md#device-only-runbook) | By hand, as each feature goes live | No |
+
+`iOS gate` is the app's presubmit check. It should finish within about ten
+minutes, so a slower check belongs in the `iOS postsubmit` workflow. A failed
+postsubmit run opens a `red-main` issue; see [Merging](../AGENTS.md#merging).
+
+Before pushing, run `make check` and `make test`. Run `make smoke` as well
+only for a change to launch, navigation or a screen that a Smoke test drives.
+`make check` and the test targets build the shared core first; use
+`make lint-checks` for checks that do not require Cargo or Xcode.
 
 By default, test targets select the newest available iPhone simulator. When
 running parallel worktrees, create a dedicated simulator per worktree with
