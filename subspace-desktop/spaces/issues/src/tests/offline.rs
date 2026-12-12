@@ -146,7 +146,7 @@ fn metadata(path: &str) -> Option<Value> {
     }
     None
 }
-fn detail(identifier: &str) -> Value {
+pub(crate) fn detail(identifier: &str) -> Value {
     let mut issue = row(
         identifier,
         if identifier == "1" {
@@ -173,17 +173,30 @@ pub(crate) fn offline() -> Offline {
 pub(crate) fn offline_with(
     custom: impl Fn(&Request) -> Option<(u16, String)> + Send + Sync + 'static,
 ) -> Offline {
+    offline_with_headers(move |request| {
+        custom(request).map(|(status, body)| (status, Vec::new(), body))
+    })
+}
+
+pub(crate) fn offline_with_headers(
+    custom: impl Fn(&Request) -> Option<(u16, Vec<(String, String)>, String)> + Send + Sync + 'static,
+) -> Offline {
     let switches = Arc::new(Switches::default());
     let answers = switches.clone();
     let mock = Mock::with_bytes(move |request| {
-        let (status, body) = custom(request)
-            .or_else(|| refusal(&request.path, &answers))
-            .unwrap_or_else(|| (200, api(&request.path, &answers).to_string()));
-        let headers = if status == 403 && request.path.starts_with("/api/v1/decisions") {
-            vec![("content-type".into(), "application/problem+json".into())]
-        } else {
-            Vec::new()
-        };
+        let (status, mut headers, body) = custom(request).unwrap_or_else(|| {
+            let (status, body) = refusal(&request.path, &answers)
+                .unwrap_or_else(|| (200, api(&request.path, &answers).to_string()));
+            (status, Vec::new(), body)
+        });
+        if status == 403
+            && request.path.starts_with("/api/v1/decisions")
+            && !headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            headers.push(("content-type".into(), "application/problem+json".into()));
+        }
         (status, headers, body.into_bytes())
     });
     Offline { mock, switches }

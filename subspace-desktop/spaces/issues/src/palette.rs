@@ -13,7 +13,7 @@ use subspace_issues_core::scope::{self, Body, ScreenAction};
 impl Issues {
     pub(crate) fn palette_commands(&self) -> Vec<PaletteCommand> {
         let mut commands = Vec::new();
-        if self.editor.is_some() {
+        if self.editor.is_some() || self.issue_evidence_dialog_open() {
             return commands;
         }
         if self.can_create_issue() {
@@ -50,6 +50,7 @@ impl Issues {
         let mut commands = vec![back];
         commands.push(PaletteCommand::new("Copy identifier", keys::CopyIdentifier).shortcut("y"));
         commands.extend(self.related_commands(issue));
+        commands.extend(self.issue_evidence_commands());
         commands.extend(crate::navigation::commands(issue, &self.weak));
         match issue.status() {
             IssueStatus::Loaded => {

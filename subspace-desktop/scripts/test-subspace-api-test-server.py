@@ -63,6 +63,23 @@ class FixtureCase(unittest.TestCase):
         self.assertEqual(headers['X-Correlation-Id'], 'fixture')
         return value
 
+    def media_request(self, path, data=None, method=None, mime='application/json'):
+        request = Request(self.server.origin + '/api/v1' + path, data=data, method=method,
+                          headers={'User-Agent': 'Subspace/fixture', 'Authorization': 'Bearer fixture-access', 'Content-Type': mime})
+        try:
+            response = urlopen(request, timeout=3)
+        except HTTPError as error:
+            response = error
+        with response:
+            return response.status, response.read(), response.headers
+
+    def upload(self, route, name, mime, data):
+        boundary = 'fixture-boundary'
+        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
+                + data + f'\r\n--{boundary}--\r\n'.encode())
+        status, body, _ = self.media_request(route, body, 'POST', f'multipart/form-data; boundary={boundary}')
+        return status, json.loads(body)
+
 
 class FixtureTests(FixtureCase):
     def updates(self, *projects):
@@ -226,23 +243,6 @@ class FixtureTests(FixtureCase):
         self.assertEqual(self.request('/issues/SUB-1/pull-requests')[0], 404)
         self.assertEqual(self.request('/issues/SUB-1')[0], 200)
 
-    def media_request(self, path, data=None, method=None, mime='application/json'):
-        request = Request(self.server.origin + '/api/v1' + path, data=data, method=method,
-                          headers={'User-Agent': 'Subspace/fixture', 'Authorization': 'Bearer fixture-access', 'Content-Type': mime})
-        try:
-            response = urlopen(request, timeout=3)
-        except HTTPError as error:
-            response = error
-        with response:
-            return response.status, response.read(), response.headers
-
-    def upload(self, route, name, mime, data):
-        boundary = 'fixture-boundary'
-        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
-                + data + f'\r\n--{boundary}--\r\n'.encode())
-        status, body, _ = self.media_request(route, body, 'POST', f'multipart/form-data; boundary={boundary}')
-        return status, json.loads(body)
-
     def test_media_metadata_paging_inline_descriptors_and_private_image_bytes(self):
         images = self.get('/issues/SUB-1/images?limit=1')
         self.assertEqual(len(images['items']), 1)
@@ -270,48 +270,6 @@ class FixtureTests(FixtureCase):
         self.assertEqual(data, FIXTURE.fixture_png())
         self.assertEqual(headers['Content-Type'], 'image/png')
         self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
-
-    def test_issue_evidence_is_separate_from_images_and_attachments_in_both_directions(self):
-        issue = '/issues/SUB-2'
-        entries = self.get(issue + '/evidence')['items']
-        with_media, other = entries
-        screenshot = with_media['media'][0]
-        evidence_path = screenshot['url'].removeprefix('/api/v1')
-        media_id = screenshot['id']
-        status, data, headers = self.media_request(evidence_path)
-        self.assertEqual((status, headers['Content-Type'], len(data)),
-                         (200, 'image/png', screenshot['sizeBytes']))
-        self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
-        self.assertEqual(self.media_request(evidence_path.replace(with_media['id'], other['id']))[0], 404)
-        self.assertEqual(self.media_request(evidence_path.replace(with_media['issueId'], 'SUB-3'))[0], 404)
-        for path, method in [
-            (f'/issues/media/{media_id}', 'GET'),
-            (f'/issues/media/{media_id}/delete', 'POST'),
-            (f'/issues/attachments/{media_id}', 'GET'),
-            (f'/issues/attachments/{media_id}', 'DELETE'),
-            (f'/issues/attachments/{media_id}/remove', 'POST'),
-            (f'{issue}/attachments/{media_id}/restore', 'POST'),
-        ]:
-            self.assertEqual(self.media_request(path, method=method)[0], 404, path)
-        for suffix, key in [('/images', 'id'), ('/attachments', 'mediaId'),
-                            ('/attachments/removed', 'mediaId')]:
-            self.assertNotIn(media_id, [item[key] for item in self.get(issue + suffix)['items']])
-        status, attachment = self.upload(issue + '/attachments', 'diagram.png', 'image/png', data)
-        self.assertEqual(status, 201)
-        self.assertEqual(self.get(issue + '/evidence')['items'], entries)
-        self.assertEqual(self.media_request(evidence_path.replace(media_id, attachment['mediaId']))[0], 404)
-
-    def test_issue_evidence_paging_and_absent_routes(self):
-        path = '/issues/SUB-2/evidence'
-        first = self.get(path + '?limit=1')
-        second = self.get(path + '?' + urlencode({'cursor': first['nextCursor']}))
-        self.assertNotEqual(first['items'][0]['id'], second['items'][0]['id'])
-        self.assertIsNone(second['nextCursor'])
-        self.assertEqual(len(self.get('/issues/SUB-3/evidence')['items']), 1)
-        self.assertEqual(self.get('/issues/SUB-1/evidence')['items'], [])
-        self.server.fixture.issue_evidence.available = False
-        self.assertEqual(self.request(path)[0], 404)
-        self.assertEqual(self.media_request(first['items'][0]['media'][0]['url'].removeprefix('/api/v1'))[0], 404)
 
     def test_media_multipart_comments_and_distinct_cleanup_routes(self):
         status, image = self.upload('/issues/SUB-1/images', 'Fixture.png', 'image/png', FIXTURE.fixture_png())

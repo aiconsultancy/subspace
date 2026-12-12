@@ -3,17 +3,18 @@ use std::sync::{
     atomic::{AtomicU16, Ordering},
 };
 
-use gpui_kit::{Task, TestAppContext, test::TestWindowExt as _};
-use subspace_api_client::hub::{IssueStatus, ReadError};
-
-use super::{
-    COUNT, ENTRY, PATH, begin_read, controlled, entry, label, open, page, wait_for_evidence,
+use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+use subspace_api_client::{
+    hub::{IssueStatus, ReadError},
+    issue_evidence::IssueEvidenceRead,
 };
+
+use super::{COUNT, ENTRY, PATH, controlled, entry, label, open, page, wait_for_evidence};
 use crate::{
     issue_evidence::EvidenceRequest,
     tests::{
         has,
-        offline::{offline_with, settle_board, wait_for},
+        offline::{offline_with, offline_with_headers, settle_board, wait_for},
     },
 };
 
@@ -53,32 +54,72 @@ fn an_issue_404_leaves_the_supported_endpoint_and_other_rows_available(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn a_manual_refresh_fences_the_old_completion_at_the_same_timestamp(cx: &mut TestAppContext) {
+fn a_problem_404_on_the_first_read_means_the_issue_is_missing(cx: &mut TestAppContext) {
+    let reads = Arc::new(AtomicU16::new(0));
+    let attempts = reads.clone();
+    let fixture = offline_with_headers(move |request| {
+        if request.path.split('?').next() != Some(PATH) {
+            return None;
+        }
+        let first = attempts.fetch_add(1, Ordering::Relaxed) == 0;
+        Some(if first {
+            (
+                404,
+                vec![("Content-Type".into(), "application/problem+json".into())],
+                serde_json::json!({"status":404, "title":"Issue not found"}).to_string(),
+            )
+        } else {
+            (
+                200,
+                Vec::new(),
+                page(vec![entry("entry-a", "Evidence found", &[], 0)]).to_string(),
+            )
+        })
+    });
+    let (board, cx) = open(&fixture, cx);
+    wait_for_evidence(&board, cx);
+    assert!(!has(cx, "issue-evidence"));
+    assert!(!has(cx, COUNT));
+    cx.update(|_, cx| {
+        assert!(matches!(
+            board.read(cx).issue_evidence.cache.endpoint,
+            super::super::Endpoint::Supported
+        ))
+    });
+    super::reload(&board, cx);
+    assert_eq!(label(cx, ENTRY).as_deref(), Some("Evidence found"));
+}
+
+#[gpui_kit::test]
+fn a_manual_refresh_retires_the_old_read_at_the_same_timestamp(cx: &mut TestAppContext) {
     let state = Arc::new(AtomicU16::new(1));
     let fixture = controlled(&state);
     let (board, cx) = open(&fixture, cx);
     wait_for_evidence(&board, cx);
     fixture.switches.hold_issue.store(true, Ordering::Relaxed);
-    board.update(cx, |board, cx| {
-        let hub = board.hub.clone().unwrap();
-        let snapshot = hub.snapshot();
-        let key = board.issue_view.issue_evidence.key.clone().unwrap();
-        let request = EvidenceRequest {
-            key: key.clone(),
-            generation: snapshot.generation(),
-            epoch: snapshot.scope_epoch(),
-        };
-        board
-            .issue_evidence
-            .tasks
-            .insert(key.issue.clone(), Task::ready(()));
-        board.reload_detail(cx);
-        let refreshed = board.issue_view.issue_evidence.key.as_ref().unwrap();
-        assert_ne!(refreshed.revision, key.revision);
-        assert_eq!(refreshed.updated_at, key.updated_at);
-        board.finish_issue_evidence(request, Ok(Some(Vec::new())), cx);
-        assert_eq!(board.issue_evidence_count(), Some(1));
-        assert!(board.evidence_pending());
+    cx.update(|_, cx| {
+        board.update(cx, |board, cx| {
+            board.read_issue_evidence(cx);
+            let old = board
+                .issue_evidence
+                .pending
+                .as_ref()
+                .unwrap()
+                .current
+                .clone();
+            let snapshot = board.hub.as_ref().unwrap().snapshot();
+            let key = board.issue_view.issue_evidence.key.clone().unwrap();
+            let request = EvidenceRequest::new(key.clone(), &snapshot, &board.issue_evidence.cache);
+            board.reload_detail(cx);
+            let refreshed = board.issue_view.issue_evidence.key.as_ref().unwrap();
+            assert_ne!(refreshed.revision, key.revision);
+            assert_eq!(refreshed.updated_at, key.updated_at);
+            assert!(!old.load(Ordering::Acquire));
+            assert!(board.evidence_pending());
+            board.finish_issue_evidence(request, Ok(IssueEvidenceRead::Entries(Vec::new())), cx);
+            assert_eq!(board.issue_evidence_count(), Some(1));
+            assert!(board.evidence_pending());
+        })
     });
     state.store(2, Ordering::Relaxed);
     fixture.switches.hold_issue.store(false, Ordering::Relaxed);
@@ -87,71 +128,42 @@ fn a_manual_refresh_fences_the_old_completion_at_the_same_timestamp(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn three_changed_keys_coalesce_into_one_trailing_read(cx: &mut TestAppContext) {
-    let reads = Arc::new(AtomicU16::new(0));
-    let answer = reads.clone();
-    let fixture = offline_with(move |request| {
-        if request.path.split('?').next() != Some(PATH) {
-            return None;
-        }
-        let read = answer.fetch_add(1, Ordering::Relaxed);
-        let title = ["Initial", "In flight", "Trailing"][usize::from(read.min(2))];
-        Some((200, page(vec![entry("entry-a", title, &[], 0)]).to_string()))
-    });
-    let (board, cx) = open(&fixture, cx);
-    wait_for_evidence(&board, cx);
-    begin_read(&board, cx);
-    board.update(cx, |board, cx| {
-        let hub = board.hub.clone().unwrap();
-        for _ in 0..3 {
-            let before = hub.snapshot().issue().unwrap().updated_at();
-            hub.reload_issue().unwrap();
-            wait_for(|| hub.snapshot().issue().unwrap().updated_at() != before);
-            board.poll_hub(cx);
-            assert!(board.evidence_pending());
-        }
-    });
-    wait_for_evidence(&board, cx);
-    assert_eq!(reads.load(Ordering::Relaxed), 3);
-    assert_eq!(label(cx, ENTRY).as_deref(), Some("Trailing"));
-}
-
-#[gpui_kit::test]
-fn an_older_timestamp_can_show_rows_until_the_trailing_read_lands(cx: &mut TestAppContext) {
+fn evidence_refresh_finishes_after_the_original_window_closes(cx: &mut TestAppContext) {
     let state = Arc::new(AtomicU16::new(1));
     let fixture = controlled(&state);
-    let (board, cx) = open(&fixture, cx);
-    wait_for_evidence(&board, cx);
+    let (board, visual) = open(&fixture, cx);
+    wait_for_evidence(&board, visual);
+
     state.store(2, Ordering::Relaxed);
-    cx.update(|window, cx| {
+    visual.update(|window, cx| {
         board.update(cx, |board, cx| {
-            let snapshot = board.hub.as_ref().unwrap().snapshot();
-            let mut key = board.issue_view.issue_evidence.key.clone().unwrap();
-            assert!(key.updated_at.take().is_some());
-            let request = EvidenceRequest {
-                key,
-                generation: snapshot.generation(),
-                epoch: snapshot.scope_epoch(),
-            };
-            let entries =
-                serde_json::from_value(serde_json::json!([entry("entry-a", "In flight", &[], 0)]))
-                    .unwrap();
-            board.finish_issue_evidence(request, Ok(Some(entries)), cx);
+            board.read_issue_evidence(cx);
             assert!(board.evidence_pending());
         });
-        window.render_frame(cx);
+        window.remove_window();
     });
-    assert_eq!(label(cx, ENTRY).as_deref(), Some("In flight"));
-    wait_for_evidence(&board, cx);
-    assert_eq!(label(cx, ENTRY).as_deref(), Some("Changed read"));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let board = board.read(cx);
+        assert!(!board.evidence_pending());
+        assert_eq!(
+            board.issue_evidence_entry("entry-a").unwrap().data.title,
+            "Changed read"
+        );
+    });
 }
 
 #[gpui_kit::test]
-fn a_network_error_on_the_issue_starts_no_evidence_read(cx: &mut TestAppContext) {
+fn an_offline_issue_only_offers_the_issue_level_retry(cx: &mut TestAppContext) {
     let state = Arc::new(AtomicU16::new(1));
     let fixture = controlled(&state);
     let (board, cx) = open(&fixture, cx);
     wait_for_evidence(&board, cx);
+    state.store(503, Ordering::Release);
+    super::reload(&board, cx);
+    assert!(has(cx, super::ERROR_TEXT));
+    assert!(has(cx, "issue-evidence-retry"));
+    assert!(has_evidence_retry_command(&board, cx));
     let reads = || {
         fixture
             .mock
@@ -178,4 +190,32 @@ fn a_network_error_on_the_issue_starts_no_evidence_read(cx: &mut TestAppContext)
     wait_for_evidence(&board, cx);
     assert_eq!(reads(), before);
     assert_eq!(label(cx, ENTRY).as_deref(), Some("First read"));
+    assert!(!has(cx, "issue-evidence-retry"));
+    assert!(!has_evidence_retry_command(&board, cx));
+    state.store(2, Ordering::Release);
+    fixture
+        .switches
+        .offline_issue
+        .store(false, Ordering::Release);
+    cx.update(|window, cx| window.click("issue-offline-retry", cx));
+    settle_board(&board, cx, |board| {
+        board
+            .issue_evidence_entry("entry-a")
+            .is_some_and(|row| row.data.title == "Changed read")
+    });
+    wait_for_evidence(&board, cx);
+    assert!(!has(cx, super::ERROR_TEXT));
+}
+
+fn has_evidence_retry_command(
+    board: &gpui_kit::Entity<crate::Issues>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> bool {
+    cx.update(|_, cx| {
+        board
+            .read(cx)
+            .palette_commands()
+            .iter()
+            .any(|command| command.label.as_ref() == "Retry loading evidence")
+    })
 }

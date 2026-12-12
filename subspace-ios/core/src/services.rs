@@ -51,7 +51,8 @@ pub(crate) fn service_error(error: Error) -> ServiceError {
         | Error::InvalidRequest
         | Error::UnexpectedStatus(_)
         | Error::SigningFailed
-        | Error::OrganisationNeeded => ServiceError::Unknown,
+        | Error::OrganisationNeeded
+        | Error::Unsupported => ServiceError::Unknown,
     }
 }
 

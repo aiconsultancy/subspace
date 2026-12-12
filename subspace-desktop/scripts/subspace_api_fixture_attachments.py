@@ -143,8 +143,9 @@ class AttachmentHandler:
             raise Problem(404, 'Media not found.')
         return 200, MediaBytes(record['bytes'], record['contentType'], record['fileName'], match[1] == 'media')
 
-    def read_multipart(self, image):
-        limit = 10 * 1024 * 1024 if image else 10_000_000
+    def read_multipart(self, image, *, limit=None):
+        if limit is None:
+            limit = 10 * 1024 * 1024 if image else 10_000_000
         try:
             size = int(self.headers.get('Content-Length', '0'))
         except ValueError as error:

@@ -83,6 +83,7 @@ fn issue_properties_record_workflow_and_copy_keys_use_the_loaded_issue(cx: &mut 
     for field in [
         "issue-summary-edit",
         "issue-description-edit",
+        "issue-evidence-add",
         "attachment-add",
         "issue-new-subissue",
     ] {
@@ -206,7 +207,7 @@ fn relations_and_pull_requests_page_retry_and_keep_the_issue(cx: &mut TestAppCon
         ("issue-more-relations", true),
         ("issue-more-pull-requests", false),
     ] {
-        cx.update(|window, cx| window.click(button, cx));
+        crate::tests::click_detail_control(&board, cx, button);
         settle_board(&board, cx, |board| {
             let s = board.issue_view.snapshot.as_ref().unwrap();
             if rows {
@@ -222,7 +223,7 @@ fn relations_and_pull_requests_page_retry_and_keep_the_issue(cx: &mut TestAppCon
     }
     fail.store(false, Ordering::Relaxed);
     for button in ["issue-more-relations", "issue-more-pull-requests"] {
-        cx.update(|window, cx| window.click(button, cx));
+        crate::tests::click_detail_control(&board, cx, button);
     }
     settle_board(&board, cx, |board| {
         let s = board.issue_view.snapshot.as_ref().unwrap();

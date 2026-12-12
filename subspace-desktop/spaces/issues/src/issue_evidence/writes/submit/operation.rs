@@ -1,0 +1,139 @@
+use gpui_kit::Context;
+use subspace_api_client::{
+    Error,
+    issue_evidence::{
+        IssueEvidence, IssueEvidenceChanges, IssueEvidenceFields, MAX_ISSUE_EVIDENCE_IMAGES,
+    },
+};
+
+use super::{IssueEvidenceScope, Outcome};
+use crate::{
+    Issues,
+    issue_evidence::{
+        Entry,
+        dialog::{IssueEvidenceDialog, IssueEvidenceForm},
+    },
+};
+
+pub(super) enum IssueEvidenceWrite {
+    Add(IssueEvidenceFields),
+    Edit(String, u32, IssueEvidenceChanges),
+    RemoveEntry(String, u32),
+    RemoveImage(String, String),
+}
+
+pub(super) enum Save {
+    Unchanged(String),
+    Send(IssueEvidenceWrite),
+}
+
+impl IssueEvidenceWrite {
+    pub(super) fn send(&self, scope: &IssueEvidenceScope) -> Outcome<Result<IssueEvidence, Error>> {
+        if !scope.active() {
+            return Outcome::Inactive;
+        }
+        let issue = &scope.issue;
+        Outcome::Done(scope.hub.call(|client| match self {
+            Self::Add(fields) => client.add_issue_evidence(issue, fields),
+            Self::Edit(id, version, fields) => {
+                client.edit_issue_evidence(issue, id, *version, fields)
+            }
+            Self::RemoveEntry(id, version) => client.remove_issue_evidence(issue, id, *version),
+            Self::RemoveImage(id, image) => client.remove_issue_evidence_image(issue, id, image),
+        }))
+    }
+
+    pub(super) fn removal(&self) -> Option<(&str, Option<&str>)> {
+        match self {
+            Self::RemoveEntry(id, _) => Some((id, None)),
+            Self::RemoveImage(id, image) => Some((id, Some(image))),
+            _ => None,
+        }
+    }
+}
+
+// qual:allow(coupling, oi) reason: "Evidence write admission uses the form, current permissions and in-flight screenshots."
+impl Issues {
+    pub(super) fn issue_evidence_write(
+        &self,
+        issue: &str,
+        dialog: &IssueEvidenceDialog,
+        cx: &Context<Self>,
+    ) -> Result<Save, &'static str> {
+        match &dialog.form {
+            IssueEvidenceForm::Add(draft) => {
+                if !self.can_add_issue_evidence() {
+                    return Err("You can no longer change this evidence.");
+                }
+                let count = draft.screenshots.len();
+                check_capacity(count)?;
+                let [title, note, pull_request, commit] = draft.values(cx);
+                let fields = IssueEvidenceFields::new(&title, &note, &pull_request, &commit)?;
+                check_content(fields.note(), count)?;
+                Ok(Save::Send(IssueEvidenceWrite::Add(fields)))
+            }
+            IssueEvidenceForm::Edit {
+                draft,
+                entry,
+                basis,
+                version,
+            } => {
+                let row = self.writable_evidence_entry(issue, entry)?;
+                let uploads = &self.issue_evidence.writes.uploads;
+                let count =
+                    row.data.media.len() + uploads.count(issue, entry) + draft.screenshots.len();
+                check_capacity(count)?;
+                let changes = draft.changes(basis, cx)?;
+                check_content(changes.note_after(row.data.note.as_deref()), count)?;
+                Ok(save_edit(entry, *version, changes))
+            }
+            IssueEvidenceForm::RemoveImage { entry, image, .. } => {
+                self.writable_evidence_entry(issue, entry)?;
+                Ok(Save::Send(IssueEvidenceWrite::RemoveImage(
+                    entry.clone(),
+                    image.clone(),
+                )))
+            }
+            IssueEvidenceForm::RemoveEntry { entry, version, .. } => {
+                self.writable_evidence_entry(issue, entry)?;
+                Ok(Save::Send(IssueEvidenceWrite::RemoveEntry(
+                    entry.clone(),
+                    *version,
+                )))
+            }
+        }
+    }
+
+    fn writable_evidence_entry(&self, issue: &str, id: &str) -> Result<&Entry, &'static str> {
+        let entry = self
+            .issue_evidence_entry(id)
+            .filter(|entry| self.can_edit_issue_evidence(entry))
+            .ok_or("You can no longer change this evidence.")?;
+        if self.issue_evidence.writes.uploads.sending(issue, id) {
+            return Err("Wait for the current screenshot upload to finish.");
+        }
+        Ok(entry)
+    }
+}
+
+fn check_capacity(count: usize) -> Result<(), &'static str> {
+    if count > MAX_ISSUE_EVIDENCE_IMAGES {
+        return Err("Keep at most 12 screenshots per evidence entry.");
+    }
+    Ok(())
+}
+
+fn check_content(note: Option<&str>, count: usize) -> Result<(), &'static str> {
+    if note.is_none() && count == 0 {
+        return Err("Add a note or at least one screenshot.");
+    }
+    Ok(())
+}
+
+fn save_edit(id: &str, version: u32, changes: IssueEvidenceChanges) -> Save {
+    if changes.is_empty() {
+        Save::Unchanged(id.into())
+    } else {
+        Save::Send(IssueEvidenceWrite::Edit(id.into(), version, changes))
+    }
+}

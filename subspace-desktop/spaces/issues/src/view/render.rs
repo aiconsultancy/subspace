@@ -63,9 +63,11 @@ fn content(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) -
             .id("issue-page")
             .size_full()
             .child(issue::render(issues, open, &tokens, window, cx));
+        let overlay = crate::issue_evidence::dialog(issues, &tokens, window, cx)
+            .or_else(|| crate::media::view::viewer(issues, cx));
         return root
-            .child(issue::panel::behind_modal(page, issues.media.is_open()).test_support())
-            .children(crate::media::view::viewer(issues, cx))
+            .child(issue::panel::behind_modal(page, overlay.is_some()).test_support())
+            .children(overlay)
             .children(issues.menu_anchors.view())
             .into_any_element();
     }

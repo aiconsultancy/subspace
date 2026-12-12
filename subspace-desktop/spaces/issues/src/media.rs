@@ -1,5 +1,6 @@
 mod cache;
 pub(crate) mod files;
+pub(crate) mod intake;
 pub(crate) mod plugin;
 mod requests;
 #[cfg(test)]
@@ -20,7 +21,6 @@ use subspace_api_client::{
 };
 
 const MEMORY_LIMIT: usize = 128 * 1024 * 1024;
-const EVIDENCE_PREVIEW: &str = "evidence:";
 pub(crate) const VIEWER_CONTEXT: &str = "IssueImageViewer";
 gpui_kit::actions!(
     issue_media,
@@ -53,8 +53,8 @@ enum Preview {
 }
 
 pub(crate) struct MediaView {
-    cache: cache::Cache<Preview>,
-    tasks: HashMap<String, Task<()>>,
+    cache: cache::Cache<PreviewKey, Preview>,
+    tasks: HashMap<PreviewKey, Task<()>>,
     scope: Option<ScopeGeneration>,
     issue: String,
     revision: Option<u64>,
@@ -83,14 +83,26 @@ impl Default for MediaView {
         }
     }
 }
-fn key(media: &IssueMedia) -> String {
-    if let Some(entry) = media.evidence_entry() {
-        format!(
-            "{EVIDENCE_PREVIEW}{entry}:{}:{}",
-            media.media_id, media.sha256
-        )
-    } else {
-        format!("issue:{}:{}", media.media_id, media.sha256)
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum PreviewOwner {
+    Issue,
+    EvidenceEntry(String),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct PreviewKey {
+    owner: PreviewOwner,
+    media: String,
+    sha256: String,
+}
+
+fn key(media: &IssueMedia) -> PreviewKey {
+    PreviewKey {
+        owner: media.evidence_entry().map_or(PreviewOwner::Issue, |entry| {
+            PreviewOwner::EvidenceEntry(entry.to_owned())
+        }),
+        media: media.media_id.clone(),
+        sha256: media.sha256.clone(),
     }
 }
 
@@ -100,7 +112,7 @@ impl MediaView {
         media: impl Iterator<Item = &'a IssueMedia>,
     ) {
         let current: HashSet<_> = media.map(key).collect();
-        let keep = |id: &str| !id.starts_with(EVIDENCE_PREVIEW) || current.contains(id);
+        let keep = |id: &PreviewKey| id.owner == PreviewOwner::Issue || current.contains(id);
         self.tasks.retain(|id, _| keep(id));
         self.cache.retain(|id, _, _| keep(id));
     }

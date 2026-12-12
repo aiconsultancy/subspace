@@ -24,29 +24,39 @@ fn removing_three_pending_previews_frees_slots_and_refuses_late_completions(
         preview_png().len(),
     ))
     .unwrap();
-    board.update(cx, |board, cx| {
-        board.clear_evidence_previews();
-        let old: Vec<_> = ["entry-a", "entry-b"]
-            .into_iter()
-            .flat_map(|id| board.issue_evidence_images(id).unwrap())
-            .map(|image| image.media.clone())
-            .collect();
-        assert_eq!(old.len(), 3);
-        for media in &old {
-            board.start_preview_for_test(media.clone(), cx);
-            assert_eq!(board.media.preview_state_for_test(media), (true, true));
-        }
+    cx.update(|_, cx| {
+        board.update(cx, |board, cx| {
+            board.clear_evidence_previews();
+            let old: Vec<_> = ["entry-a", "entry-b"]
+                .into_iter()
+                .flat_map(|id| board.issue_evidence_images(id).unwrap())
+                .map(|image| image.media.clone())
+                .collect();
+            assert_eq!(old.len(), 3);
+            for media in &old {
+                board.start_preview_for_test(media.clone(), cx);
+                assert_eq!(board.media.preview_state_for_test(media), (true, true));
+            }
 
-        let next = replacement.screenshots().next().unwrap();
-        let key = board.issue_view.issue_evidence.key.clone().unwrap();
-        board.apply_evidence_result(&key, Ok(Some(vec![replacement])), cx);
-        for media in &old {
-            assert_eq!(board.media.preview_state_for_test(media), (false, false));
-            board.finish_preview_for_test(media, cx);
-            assert_eq!(board.media.preview_state_for_test(media), (false, false));
-        }
-        board.start_preview_for_test(next.clone(), cx);
-        assert_eq!(board.media.preview_state_for_test(&next), (true, true));
+            let next = replacement.screenshots().next().unwrap();
+            let key = board.issue_view.issue_evidence.key.clone().unwrap();
+            board.apply_evidence_result(
+                &key,
+                Ok(
+                    subspace_api_client::issue_evidence::IssueEvidenceRead::Entries(vec![
+                        replacement,
+                    ]),
+                ),
+                cx,
+            );
+            for media in &old {
+                assert_eq!(board.media.preview_state_for_test(media), (false, false));
+                board.finish_preview_for_test(media, cx);
+                assert_eq!(board.media.preview_state_for_test(media), (false, false));
+            }
+            board.start_preview_for_test(next.clone(), cx);
+            assert_eq!(board.media.preview_state_for_test(&next), (true, true));
+        })
     });
     settle_board(&board, cx, |board| {
         let image = &board.issue_evidence_images("entry-a").unwrap()[0].media;

@@ -1,6 +1,8 @@
-use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+use gpui_kit::{TestAppContext, point, px, test::TestWindowExt as _};
 
-use super::{has, json, offline_with, opened, render, settle_board};
+use subspace_framework::dashboard::Dashboard as _;
+
+use super::{has, json, offline_with, opened, press, render, settle_board};
 
 /// One issue document whose latest revision is `latest`, with revision 5
 /// readable as `content`.
@@ -70,6 +72,27 @@ fn issue_documents_are_visible_and_a_pinned_link_reads_the_saved_revision(cx: &m
 }
 
 #[gpui_kit::test]
+fn the_document_reader_keeps_its_page_on_escape_and_shell_dismissal(cx: &mut TestAppContext) {
+    let fixture = guide(5, "## Sample content");
+    let (board, cx) = opened(&fixture, cx);
+    board.update(cx, |board, cx| {
+        assert!(board.follow_document_url("subspace-document:SUB-DOC-1/5", cx));
+    });
+    render(cx);
+    assert!(has(cx, "document-reader"));
+    cx.update(|window, cx| {
+        assert_eq!(board.read(cx).modal(cx), None);
+        assert!(!board.read(cx).palette_commands().is_empty());
+        board.update(cx, |board, cx| board.dismiss(window, cx));
+    });
+    press(cx, "escape");
+    assert!(has(cx, "document-reader"));
+    cx.update(|window, cx| window.click("document-back", cx));
+    render(cx);
+    assert!(has(cx, "issues-detail"));
+}
+
+#[gpui_kit::test]
 fn a_pinned_revision_offers_only_its_own_issue_screenshots(cx: &mut TestAppContext) {
     const IMAGE: &str = "00000000-0000-4000-8000-000000000001";
     const OTHER: &str = "00000000-0000-4000-8000-000000000002";
@@ -117,20 +140,51 @@ fn a_pinned_revision_offers_only_its_own_issue_screenshots(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn a_tracker_link_in_the_document_reader_leaves_the_open_issue(cx: &mut TestAppContext) {
-    let fixture = guide(5, "## Sample content");
-    let tracker = format!(
-        "{}/api/v1/issues/SUB-2?profile=subspace-api",
-        fixture.mock.base_url()
-    );
+fn a_tracker_link_in_the_document_reader_keeps_the_open_issue(cx: &mut TestAppContext) {
+    let fixture = offline_with(|request| {
+        if request.path != "/api/v1/documents/SUB-DOC-1/revisions/5" {
+            return None;
+        }
+        let host = &request.headers.iter().find(|(name, _)| name == "host")?.1;
+        Some((200, json!({
+            "title":"Sample guide", "content":format!("[Open issue](http://{host}/api/v1/issues/SUB-2?profile=subspace-api)"), "number":5
+        }).to_string()))
+    });
     let (board, cx) = opened(&fixture, cx);
-    settle_board(&board, cx, |board| board.issue_view.documents.has_rows());
     board.update(cx, |board, cx| {
         assert!(board.follow_document_url("subspace-document:SUB-DOC-1/5", cx));
-        // Only evidence notes open tracker links in place; the reader would
-        // otherwise cover the issue it opened.
-        assert!(!board.follow_document_url(&tracker, cx));
     });
+    settle_board(&board, cx, |_| {
+        fixture
+            .mock
+            .requests()
+            .iter()
+            .any(|request| request.path == "/api/v1/documents/SUB-DOC-1/revisions/5")
+    });
+    cx.run_until_parked();
     render(cx);
+    cx.update(|window, cx| {
+        window.click_at(
+            "rich-menu-Name(\"document-content\")",
+            point(px(12.), px(8.)),
+            cx,
+        );
+        let board = board.read(cx);
+        assert!(board.document.is_some());
+        assert_eq!(
+            board.issue_view.snapshot.as_ref().unwrap().identifier(),
+            "SUB-1"
+        );
+    });
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some(
+            format!(
+                "{}/api/v1/issues/SUB-2?profile=subspace-api",
+                fixture.mock.base_url()
+            )
+            .as_str()
+        )
+    );
     assert!(has(cx, "document-reader"));
 }

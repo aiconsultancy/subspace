@@ -4,6 +4,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 python3 -I "$root/scripts/test-subspace-api-test-server.py"
+python3 -I "$root/scripts/test-subspace-api-fixture-evidence.py"
 python3 -I "$root/scripts/test-subspace-api-fixture-notifications.py"
 python3 -I "$root/scripts/test-nett-api-test-server.py"
 python3 -I "$root/scripts/test-fleet-api-test-server.py"

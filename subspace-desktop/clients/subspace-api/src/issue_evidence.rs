@@ -1,5 +1,9 @@
-//! Read-only issue evidence and the private route for its screenshots.
+//! Issue evidence and its private screenshots.
+mod fields;
+mod writes;
+pub use fields::{IssueEvidenceChanges, IssueEvidenceFields};
 use serde::Deserialize;
+pub use writes::{MAX_ISSUE_EVIDENCE_IMAGE_BYTES, MAX_ISSUE_EVIDENCE_IMAGES};
 
 use crate::{
     Backend, Client, Error,
@@ -74,18 +78,50 @@ impl IssueEvidence {
     }
 }
 
+pub enum IssueEvidenceRead {
+    Entries(Vec<IssueEvidence>),
+    Retired,
+    Unsupported,
+    Missing,
+    UnmarkedNotFound,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ReadStopped {
+    #[error("The evidence read was retired.")]
+    Retired,
+    #[error(transparent)]
+    Failed(#[from] Error),
+}
+
 // qual:allow(coupling, oi) reason: "Evidence reads compose the scoped client transport, checked pagination and shared media byte limits."
 impl Client {
-    /// Read every page so the detail and inspector can show an exact count.
-    /// An empty router 404 is ambiguous. A problem response means the issue is gone.
-    pub fn issue_evidence(&self, reference: &str) -> Result<Option<Vec<IssueEvidence>>, Error> {
+    /// Read all pages while the caller still needs this revision.
+    pub fn issue_evidence(
+        &self,
+        reference: &str,
+        current: impl Fn() -> bool,
+    ) -> Result<IssueEvidenceRead, Error> {
         if self.backend != Backend::Subspace {
-            return Ok(None);
+            return Ok(IssueEvidenceRead::Unsupported);
         }
-        let entries = match self.get_pages_using(&[], |query| self.evidence_page(reference, query))
-        {
-            Err(Error::UnexpectedStatus(405 | 501)) => return Ok(None),
-            result => result?,
+        let entries = match self.get_pages_using(&[], |query| {
+            if !current() {
+                return Err(ReadStopped::Retired);
+            }
+            self.evidence_page(reference, query)
+                .map_err(ReadStopped::Failed)
+        }) {
+            Err(ReadStopped::Retired) => return Ok(IssueEvidenceRead::Retired),
+            Err(ReadStopped::Failed(Error::UnexpectedStatus(405 | 501))) => {
+                return Ok(IssueEvidenceRead::Unsupported);
+            }
+            Err(ReadStopped::Failed(Error::UnexpectedStatus(404))) => {
+                return Ok(IssueEvidenceRead::UnmarkedNotFound);
+            }
+            Err(ReadStopped::Failed(Error::NotFound)) => return Ok(IssueEvidenceRead::Missing),
+            Err(ReadStopped::Failed(error)) => return Err(error),
+            Ok(entries) => entries,
         };
         if let Ok(issue_id) = uuid::Uuid::parse_str(reference)
             && entries
@@ -94,7 +130,7 @@ impl Client {
         {
             return Err(Error::InvalidResponse);
         }
-        Ok(Some(entries))
+        Ok(IssueEvidenceRead::Entries(entries))
     }
 
     fn evidence_page(
@@ -104,9 +140,7 @@ impl Client {
     ) -> Result<Page<IssueEvidence>, Error> {
         let url = transport::endpoint(&self.base, &["issues", reference, "evidence"], query)?;
         let response = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())?;
-        if response.status() == ureq::http::StatusCode::NOT_FOUND
-            && !transport::is_problem_response(&response)
-        {
+        if unmarked_not_found(&response) {
             return Err(Error::UnexpectedStatus(response.status().as_u16()));
         }
         transport::read_json(transport::check_response(response)?)
@@ -120,7 +154,7 @@ impl Client {
         limit: usize,
     ) -> Result<Vec<u8>, Error> {
         if self.backend != Backend::Subspace {
-            return Err(Error::NotFound);
+            return Err(Error::Unsupported);
         }
         self.fetch_media(
             &[
@@ -135,4 +169,9 @@ impl Client {
             limit,
         )
     }
+}
+
+fn unmarked_not_found(response: &ureq::http::Response<ureq::Body>) -> bool {
+    response.status() == ureq::http::StatusCode::NOT_FOUND
+        && !transport::is_problem_response(response)
 }

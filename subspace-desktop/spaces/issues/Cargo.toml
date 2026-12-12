@@ -17,6 +17,7 @@ subspace-issues-core.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+crc32fast = "1"
 regex.workspace = true
 subspace-framework = { workspace = true, features = ["test-support"] }
 subspace-api-client = { workspace = true, features = ["test-support"] }

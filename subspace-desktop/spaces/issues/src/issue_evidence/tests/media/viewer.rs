@@ -24,6 +24,19 @@ fn evidence_viewer_pages_within_the_entry_and_returns_focus(cx: &mut TestAppCont
     wait_for_evidence(&board, cx);
     cx.update(|window, cx| window.click(OPEN, cx));
     render(cx);
+    for action in [
+        "issue-evidence-add",
+        "issue-evidence-edit:entry-a",
+        "issue-evidence-remove:entry-a",
+        "issue-evidence-remove-image:screenshot-a",
+    ] {
+        assert!(!has(cx, action), "{action}");
+    }
+    cx.update(|_, cx| {
+        let board = board.read(cx);
+        assert!(!board.palette_commands().is_empty());
+        assert!(board.issue_evidence_commands().is_empty());
+    });
     cx.update(|window, _| {
         let dialog = window.find("image-viewer");
         assert_eq!(dialog.role(), Some(Role::Dialog));

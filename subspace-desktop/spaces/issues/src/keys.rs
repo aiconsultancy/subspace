@@ -183,10 +183,12 @@ fn navigation_handlers(root: Div, cx: &mut Context<Issues>) -> Div {
     }))
     // Escape closes the topmost viewer before navigating the issue page.
     .on_action(cx.listener(|this, _: &DismissDetail, window, cx| {
-        if this.menu.is_none()
-            && !this.close_text(window, cx)
-            && !crate::decision::close(this, window, cx)
-        {
+        if this.menu.is_some() {
+            return;
+        }
+        if this.issue_evidence_dialog_open() {
+            this.dismiss_issue_evidence_dialog(window, cx);
+        } else if !this.close_text(window, cx) && !crate::decision::close(this, window, cx) {
             this.go_back(window, cx);
         }
     }))

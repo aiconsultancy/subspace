@@ -1,30 +1,28 @@
-use gpui_kit::base::TestTextExt as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex, tooltip::Tooltip, v_flex};
+mod header;
+
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, div,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
-use subspace_api_client::{issue_evidence::IssueEvidence, model::PullRequest};
+use header::header;
 use subspace_framework::{
     dashboard::{
         Tokens,
         action::{ActionState, Intent, action_button},
-        feedback, links,
+        feedback,
         row_menu::MenuChat,
     },
     lucide::IconName,
 };
 
-use super::{Entry, EvidenceNotice};
+use super::{Entry, EvidenceNotice, screenshots::upload_rows};
 use crate::{
     Issues,
     media::view::{TilePlacement, tile},
-    view::issue::{format_date, panel},
+    view::issue::panel,
 };
-
-const SHORT_COMMIT_LENGTH: usize = 7;
 
 pub(crate) fn section(
     issues: &Issues,
@@ -57,8 +55,12 @@ pub(crate) fn section(
                         ),
                     )
                     .when(read.notice == EvidenceNotice::Failed, |panel| {
-                        panel.child(retry(issues.evidence_pending(), tokens, cx))
-                    }),
+                        panel.child(retry(issues, tokens, cx))
+                    })
+                    .when(
+                        issues.can_open_issue_evidence_dialog() && issues.can_add_issue_evidence(),
+                        |panel| panel.child(add(issues, cx)),
+                    ),
             )
             .into_any_element(),
     )
@@ -80,24 +82,7 @@ fn row(
         .gap_2()
         .py_2()
         .when(divided, |row| row.border_t_1().border_color(tokens.hair))
-        .child(
-            h_flex()
-                .min_w_0()
-                .flex_wrap()
-                .items_baseline()
-                .justify_between()
-                .gap_x_3()
-                .gap_y_1()
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(tokens.row_font)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(tokens.fg_strong)
-                        .child(data.title.clone()),
-                )
-                .child(byline(issues, data, tokens, cx)),
-        )
+        .child(header(issues, entry, tokens, cx))
         .children(entry.note.as_ref().map(|note| {
             crate::documents::issue_markdown(
                 format!("issue-evidence-note:{}", data.id),
@@ -107,90 +92,54 @@ fn row(
             .chat(MenuChat::Off)
         }))
         .when(!entry.images.is_empty(), |row| {
-            row.child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(entry.images.iter().map(|image| {
-                        tile(
-                            issues,
-                            image.media.clone(),
-                            &image.alt_text,
-                            TilePlacement::Evidence(&data.id),
-                            cx,
-                        )
-                    })),
-            )
+            row.child(screenshots(issues, entry, cx))
         })
+        .children(upload_rows(issues, entry, tokens, cx))
         .into_any_element()
 }
 
-fn byline(issues: &Issues, data: &IssueEvidence, tokens: &Tokens, cx: &App) -> Div {
-    let mut name = data.created_by.attribution();
-    if let Some(crew) = &data.relayed_crew {
-        name.push_str(&format!(" for {} ({})", crew.name, crew.model));
-    }
+fn screenshots(issues: &Issues, entry: &Entry, cx: &mut Context<Issues>) -> Div {
+    let can_remove =
+        issues.can_open_issue_evidence_dialog() && issues.can_edit_issue_evidence(entry);
     h_flex()
-        .min_w_0()
         .flex_wrap()
-        .items_baseline()
-        .gap_1()
-        .text_size(tokens.secondary_size())
-        .text_color(tokens.muted)
-        .child(format!("{name} · {}", format_date(&data.created_at)))
-        .children(
-            data.pull_request_url
-                .as_ref()
-                .and_then(|url| pull_request(url, &data.id, linked_pull_requests(issues), tokens)),
-        )
-        .children(data.commit_sha.as_ref().map(|sha| {
-            let short =
-                SharedString::from(sha.get(..SHORT_COMMIT_LENGTH).unwrap_or(sha).to_owned());
-            let full = sha.clone();
-            h_flex()
-                .id(format!("issue-evidence-commit:{}", data.id))
-                .role(Role::Label)
-                .aria_label(format!("Commit {sha}"))
-                .test_support()
+        .gap_2()
+        .children(entry.images.iter().map(|image| {
+            v_flex()
                 .gap_1()
-                .child("· commit")
-                .child(
-                    div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .child(short.clone().test_text(short)),
+                .child(tile(
+                    issues,
+                    image.media.clone(),
+                    &image.alt_text,
+                    TilePlacement::Evidence(&entry.data.id),
+                    cx,
+                ))
+                .children(
+                    entry
+                        .image_actions
+                        .get(&image.media.media_id)
+                        .filter(|_| can_remove)
+                        .map(|focus| {
+                            image_action(
+                                &entry.data.id,
+                                &image.media.media_id,
+                                &image.alt_text,
+                                focus,
+                                cx,
+                            )
+                        }),
                 )
-                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
         }))
 }
 
-fn linked_pull_requests(issues: &Issues) -> &[PullRequest] {
-    issues
-        .issue_view
-        .snapshot
-        .as_ref()
-        .and_then(|issue| issue.pull_requests())
-        .map_or(&[], |page| &page.items)
-}
-
-fn pull_request(url: &str, id: &str, linked: &[PullRequest], tokens: &Tokens) -> Option<Div> {
-    let address = url::Url::parse(url)
-        .ok()
-        .filter(|url| url.scheme() == "https")?;
-    let label = linked.iter().find(|pr| pr.url == url).map_or_else(
-        || address[url::Position::BeforeHost..url::Position::AfterPath].to_owned(),
-        |pr| format!("{}#{}", pr.repository.full_name, pr.number),
-    );
-    Some(h_flex().gap_1().child("·").child(links::external_marked(
-        format!("issue-evidence-pr:{id}"),
-        label,
-        url.to_owned(),
-        tokens,
-    )))
-}
-
-fn retry(loading: bool, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
-    let button = action_button("issue-evidence-retry", Intent::Quiet, None, "Retry")
-        .on_click(cx.listener(|this, _, _, cx| this.read_issue_evidence(cx)));
+fn retry(issues: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
+    let button = action_button(
+        "issue-evidence-retry",
+        Intent::Quiet,
+        Some(IconName::RefreshCw),
+        "Retry",
+    )
+    .on_click(cx.listener(|this, _, _, cx| this.read_issue_evidence(cx)));
     v_flex()
         .gap_1()
         .child(feedback::empty_line(
@@ -198,9 +147,45 @@ fn retry(loading: bool, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
             "issue-evidence-error",
             "Couldn’t load evidence",
         ))
-        .child(if loading {
-            ActionState::Busy.apply(button)
-        } else {
-            button
+        .when(!issues.issue_evidence_offline(), |panel| {
+            panel.child(if issues.evidence_pending() {
+                ActionState::Busy.apply(button)
+            } else {
+                button
+            })
         })
+}
+
+fn add(issues: &Issues, cx: &Context<Issues>) -> impl IntoElement {
+    action_button(
+        "issue-evidence-add",
+        Intent::Quiet,
+        Some(IconName::Plus),
+        "Add evidence",
+    )
+    .track_focus(&issues.issue_evidence.writes.add_focus)
+    .on_click(cx.listener(|this, _, window, cx| this.open_issue_evidence_editor(None, window, cx)))
+}
+
+fn image_action(
+    entry: &str,
+    image: &str,
+    name: &str,
+    focus: &gpui_kit::FocusHandle,
+    cx: &Context<Issues>,
+) -> impl IntoElement {
+    let entry = entry.to_owned();
+    let image = image.to_owned();
+    action_button(
+        format!("issue-evidence-remove-image:{image}"),
+        Intent::Quiet,
+        Some(IconName::Trash),
+        "Remove…",
+    )
+    .accessibility_label(format!("Remove screenshot {name}"))
+    .tooltip(format!("Remove screenshot {name}"))
+    .track_focus(focus)
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.open_issue_evidence_removal(&entry, Some(&image), window, cx)
+    }))
 }

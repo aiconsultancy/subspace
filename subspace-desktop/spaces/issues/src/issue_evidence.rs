@@ -1,12 +1,21 @@
 //! Evidence belongs to the selected issue. Its cached rows outlive a refresh
 //! and recent issue visits, within one account and access scope.
+mod dialog;
+mod palette;
+mod screenshots;
 #[cfg(test)]
 mod tests;
 mod view;
+mod writes;
+pub(crate) use dialog::{bind_keys, render as dialog};
 pub(crate) use view::section;
 
 use std::{
     collections::{HashMap, VecDeque},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -14,7 +23,7 @@ use gpui_kit::{AppContext as _, Context, FocusHandle, SharedString, Task};
 use subspace_api_client::{
     Backend, Error,
     hub::{HubSnapshot, HubStatus, IssueSnapshot, IssueStatus, ReadError, ScopeGeneration},
-    issue_evidence::IssueEvidence,
+    issue_evidence::{IssueEvidence, IssueEvidenceImage, IssueEvidenceRead},
     markdown::{Options, prepare_markdown},
     media::IssueImage,
 };
@@ -49,12 +58,36 @@ struct EvidenceRequest {
     key: ReadKey,
     generation: ScopeGeneration,
     epoch: u64,
+    write_sequence: u64,
+}
+
+impl EvidenceRequest {
+    fn new(key: ReadKey, snapshot: &HubSnapshot, cache: &Cache) -> Self {
+        Self {
+            write_sequence: cache.write_sequence(&key.issue),
+            key,
+            generation: snapshot.generation(),
+            epoch: snapshot.scope_epoch(),
+        }
+    }
+}
+
+struct PendingRead {
+    current: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
+impl Drop for PendingRead {
+    fn drop(&mut self) {
+        self.current.store(false, Ordering::Release);
+    }
 }
 
 /// The scoped cache and outstanding work, retained across issue visits.
 pub(crate) struct EvidenceState {
     cache: Cache,
-    tasks: HashMap<String, Task<()>>,
+    pending: Option<PendingRead>,
+    writes: writes::IssueEvidenceWrites,
     pub(crate) focus: FocusHandle,
 }
 
@@ -62,7 +95,8 @@ impl EvidenceState {
     pub(crate) fn new<T>(cx: &mut Context<T>) -> Self {
         Self {
             cache: Cache::default(),
-            tasks: HashMap::new(),
+            pending: None,
+            writes: writes::IssueEvidenceWrites::new(cx),
             focus: cx.focus_handle(),
         }
     }
@@ -79,6 +113,7 @@ struct CachedEvidence {
     issue: String,
     identifier: String,
     entries: Vec<Entry>,
+    write_sequence: u64,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -93,11 +128,28 @@ pub(crate) struct Entry {
     data: IssueEvidence,
     note: Option<SharedString>,
     images: Vec<IssueImage>,
+    edit_focus: FocusHandle,
+    remove_focus: FocusHandle,
+    image_actions: HashMap<String, FocusHandle>,
 }
 
 impl Entry {
-    fn new(data: IssueEvidence) -> Self {
-        let images = data
+    fn new(data: IssueEvidence, cx: &mut Context<Issues>) -> Self {
+        let mut entry = Self {
+            data,
+            note: None,
+            images: Vec::new(),
+            edit_focus: cx.focus_handle().tab_stop(true),
+            remove_focus: cx.focus_handle().tab_stop(true),
+            image_actions: HashMap::new(),
+        };
+        entry.update(cx);
+        entry
+    }
+
+    fn update(&mut self, cx: &mut Context<Issues>) {
+        self.images = self
+            .data
             .screenshots()
             .map(|media| IssueImage {
                 alt_text: media.file_name.clone(),
@@ -105,11 +157,25 @@ impl Entry {
                 comment_id: None,
             })
             .collect();
-        let note = data
+        self.note = self
+            .data
             .note
             .as_deref()
             .map(|note| prepare_markdown(note, &Options::new(&[], &[])).into());
-        Self { data, note, images }
+        self.image_actions
+            .retain(|id, _| self.data.media.iter().any(|media| &media.id == id));
+        for image in &self.data.media {
+            self.image_actions
+                .entry(image.id.clone())
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+    }
+
+    fn replace(&mut self, data: IssueEvidence, cx: &mut Context<Issues>) {
+        if self.data != data {
+            self.data = data;
+            self.update(cx);
+        }
     }
 }
 
@@ -129,21 +195,54 @@ impl Cache {
         self.rows.remove(index)
     }
 
-    fn store(&mut self, key: &ReadKey, data: Vec<IssueEvidence>) -> bool {
-        if let Some(mut previous) = self.remove(&key.issue)
-            && previous.entries.iter().map(|row| &row.data).eq(data.iter())
-        {
-            previous.identifier.clone_from(&key.identifier);
-            self.rows.push_front(previous);
-            return false;
-        }
+    fn store(&mut self, key: &ReadKey, data: Vec<IssueEvidence>, cx: &mut Context<Issues>) -> bool {
+        let previous = self.remove(&key.issue);
+        let write_sequence = previous.as_ref().map_or(0, |row| row.write_sequence);
+        let mut changed = true;
+        let entries = if let Some(previous) = previous {
+            changed = !previous.entries.iter().map(|row| &row.data).eq(data.iter());
+            if changed {
+                let mut old: HashMap<_, _> = previous
+                    .entries
+                    .into_iter()
+                    .map(|row| (row.data.id.clone(), row))
+                    .collect();
+                data.into_iter()
+                    .map(|data| match old.remove(&data.id) {
+                        Some(mut row) => {
+                            row.replace(data, cx);
+                            row
+                        }
+                        None => Entry::new(data, cx),
+                    })
+                    .collect()
+            } else {
+                previous.entries
+            }
+        } else {
+            data.into_iter().map(|data| Entry::new(data, cx)).collect()
+        };
         self.rows.push_front(CachedEvidence {
             issue: key.issue.clone(),
             identifier: key.identifier.clone(),
-            entries: data.into_iter().map(Entry::new).collect(),
+            entries,
+            write_sequence,
         });
         self.rows.truncate(RECENT_ISSUES);
-        true
+        changed
+    }
+
+    fn write_sequence(&self, issue: &str) -> u64 {
+        self.rows
+            .iter()
+            .find(|row| row.issue == issue)
+            .map_or(0, |row| row.write_sequence)
+    }
+
+    fn entries_for_write(&mut self, issue: &str) -> Option<&mut Vec<Entry>> {
+        let row = self.rows.iter_mut().find(|row| row.issue == issue)?;
+        row.write_sequence += 1;
+        Some(&mut row.entries)
     }
 }
 
@@ -166,21 +265,31 @@ impl Issues {
         {
             self.remove_issue_evidence(issue.identifier(), cx);
         }
-        let read = &mut self.issue_view.issue_evidence;
         let key = read_key(snapshot).filter(|_| shown);
+        let read = &self.issue_view.issue_evidence;
         if read.key == key {
             return;
         }
         if read
             .key
             .as_ref()
-            .zip(key.as_ref())
-            .is_none_or(|(last, next)| last.issue != next.issue)
+            .is_some_and(|last| key.as_ref().is_none_or(|next| last.issue != next.issue))
         {
-            read.notice = EvidenceNotice::None;
+            self.retire_issue_evidence_visit(cx);
+        } else {
+            self.issue_evidence.pending = None;
         }
-        read.key = key;
+        self.issue_view.issue_evidence.key = key;
         self.read_issue_evidence(cx);
+    }
+
+    pub(crate) fn retire_issue_evidence_visit(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = &self.issue_evidence.writes.dialog {
+            dialog.restore_focus_after_navigation(self.focus.clone(), cx);
+        }
+        self.issue_evidence.pending = None;
+        self.issue_evidence.writes.leave_issue();
+        self.issue_view.issue_evidence = Read::default();
     }
 
     fn read_issue_evidence(&mut self, cx: &mut Context<Self>) {
@@ -203,109 +312,139 @@ impl Issues {
         {
             return;
         }
-        let request = EvidenceRequest {
-            key,
-            generation: snapshot.generation(),
-            epoch: snapshot.scope_epoch(),
-        };
-        let id = request.key.issue.clone();
-        let issue = id.clone();
-        let pending =
-            cx.background_spawn(async move { hub.call(|client| client.issue_evidence(&issue)) });
+        let request = EvidenceRequest::new(key, &snapshot, &self.issue_evidence.cache);
+        let issue = request.key.issue.clone();
+        let current = Arc::new(AtomicBool::new(true));
+        let active = current.clone();
+        let pending = cx.background_spawn(async move {
+            hub.call(|client| client.issue_evidence(&issue, || active.load(Ordering::Acquire)))
+        });
         let task = cx.spawn(async move |this, cx| {
             let result = pending.await;
             _ = this.update(cx, |this, cx| {
-                this.finish_issue_evidence(request, result, cx)
+                this.finish_issue_evidence(request, result, cx);
             });
         });
-        self.issue_evidence.tasks.insert(id, task);
+        self.issue_evidence.pending = Some(PendingRead {
+            current,
+            _task: task,
+        });
         cx.notify();
     }
 
-    fn evidence_pending(&self) -> bool {
-        self.issue_view
-            .issue_evidence
-            .key
-            .as_ref()
-            .is_some_and(|key| self.issue_evidence.tasks.contains_key(&key.issue))
+    fn refresh_issue_evidence(&mut self, cx: &mut Context<Self>) {
+        self.issue_evidence.pending = None;
+        self.read_issue_evidence(cx);
     }
 
-    fn current_evidence_key(&self, request: &EvidenceRequest) -> Option<ReadKey> {
-        let hub = self.hub.as_ref()?;
-        let current = hub.snapshot();
-        let shown = self.issue_view.issue_evidence.key.as_ref()?;
-        if current.generation() != request.generation
-            || current.scope_epoch() != request.epoch
-            || hub.account_changed()
-            || shown.issue != request.key.issue
-        {
-            return None;
-        }
-        read_key(&current).filter(|key| key.issue == request.key.issue)
+    fn evidence_pending(&self) -> bool {
+        self.issue_evidence.pending.is_some()
     }
 
     fn finish_issue_evidence(
         &mut self,
         request: EvidenceRequest,
-        result: Result<Option<Vec<IssueEvidence>>, Error>,
+        result: Result<IssueEvidenceRead, Error>,
         cx: &mut Context<Self>,
     ) {
-        self.issue_evidence.tasks.remove(&request.key.issue);
-        let Some(current) = self.current_evidence_key(&request) else {
+        if self.issue_view.issue_evidence.key.as_ref() != Some(&request.key) {
             return;
-        };
-        if current.revision == request.key.revision {
-            self.apply_evidence_result(&request.key, result, cx);
         }
-        // The hub may already have published a newer timestamp or revision
-        // before the board sees it. In that case the next poll starts the read.
-        if current != request.key && self.issue_view.issue_evidence.key.as_ref() == Some(&current) {
-            self.read_issue_evidence(cx);
+        self.issue_evidence.pending = None;
+        let Some(hub) = &self.hub else { return };
+        let current = hub.snapshot();
+        if !hub.account_changed()
+            && current.generation() == request.generation
+            && current.scope_epoch() == request.epoch
+            && read_key(&current).as_ref() == Some(&request.key)
+        {
+            if request.write_sequence
+                == self.issue_evidence.cache.write_sequence(&request.key.issue)
+            {
+                self.apply_evidence_result(&request.key, result, cx);
+            } else {
+                self.read_issue_evidence(cx);
+            }
         }
+    }
+
+    fn issue_evidence_offline(&self) -> bool {
+        self.issue_view
+            .snapshot
+            .as_ref()
+            .is_some_and(|issue| *issue.status() == IssueStatus::Error(ReadError::Network))
     }
 
     fn apply_evidence_result(
         &mut self,
         key: &ReadKey,
-        result: Result<Option<Vec<IssueEvidence>>, Error>,
+        result: Result<IssueEvidenceRead, Error>,
         cx: &mut Context<Self>,
     ) {
         let supported = self.issue_evidence.cache.endpoint == Endpoint::Supported;
         let (notice, changed) = match result {
-            Ok(Some(entries)) => {
+            Ok(IssueEvidenceRead::Entries(entries)) => {
+                let settled = self
+                    .issue_evidence
+                    .writes
+                    .follow_entries(&key.issue, &entries);
                 self.issue_evidence.cache.endpoint = Endpoint::Supported;
                 (
                     EvidenceNotice::None,
-                    self.issue_evidence.cache.store(key, entries),
+                    self.issue_evidence.cache.store(key, entries, cx) || settled,
                 )
             }
-            Err(Error::UnexpectedStatus(404)) if !supported => {
+            Ok(IssueEvidenceRead::UnmarkedNotFound) if !supported => {
                 self.issue_evidence.cache.endpoint = Endpoint::Unsupported;
                 (EvidenceNotice::None, false)
             }
-            Err(Error::NotFound | Error::UnexpectedStatus(404)) => (
-                EvidenceNotice::Missing,
-                self.issue_evidence.cache.remove(&key.issue).is_some(),
-            ),
-            Ok(None) => {
+            Ok(read @ (IssueEvidenceRead::Missing | IssueEvidenceRead::UnmarkedNotFound)) => {
+                self.issue_evidence.cache.endpoint = Endpoint::Supported;
+                if matches!(read, IssueEvidenceRead::Missing) {
+                    self.issue_evidence.writes.issue_missing(&key.issue);
+                } else {
+                    self.issue_evidence.writes.leave_issue();
+                }
+                (
+                    EvidenceNotice::Missing,
+                    self.issue_evidence.cache.remove(&key.issue).is_some(),
+                )
+            }
+            Ok(IssueEvidenceRead::Unsupported) => {
                 self.issue_evidence.cache.endpoint = Endpoint::Unsupported;
                 self.issue_evidence.cache.rows.clear();
+                self.issue_evidence.writes.reset();
                 (EvidenceNotice::None, true)
             }
+            Ok(IssueEvidenceRead::Retired) => return,
             Err(Error::SignInNeeded | Error::Forbidden | Error::DeviceRevoked) => {
                 self.issue_evidence.cache.endpoint = Endpoint::Unknown;
                 self.issue_evidence.cache.rows.clear();
-                self.issue_evidence.tasks.clear();
+                self.issue_evidence.writes.reset();
+                self.issue_evidence.pending = None;
                 (EvidenceNotice::None, true)
             }
             Err(_) if supported => (EvidenceNotice::Failed, false),
             Err(_) => (EvidenceNotice::None, false),
         };
+        self.finish_evidence_display(notice, changed, cx);
+    }
+
+    fn finish_evidence_display(
+        &mut self,
+        notice: EvidenceNotice,
+        changed: bool,
+        cx: &mut Context<Self>,
+    ) {
         let previous = std::mem::replace(&mut self.issue_view.issue_evidence.notice, notice);
         if changed {
             self.update_evidence_previews(cx);
         }
-        if changed || previous != notice || notice == EvidenceNotice::Failed {
+        if changed
+            || previous != notice
+            || notice == EvidenceNotice::Failed
+            || self.issue_evidence.writes.awaiting_conflict_refresh()
+        {
             cx.notify();
         }
     }
@@ -314,6 +453,75 @@ impl Issues {
         if self.issue_evidence.cache.remove(reference).is_some() {
             self.update_evidence_previews(cx);
         }
+    }
+
+    fn apply_issue_evidence_entry(
+        &mut self,
+        issue: &str,
+        data: IssueEvidence,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entries) = self.issue_evidence.cache.entries_for_write(issue) {
+            if let Some(row) = entries.iter_mut().find(|row| row.data.id == data.id) {
+                row.replace(data, cx);
+            } else {
+                entries.insert(0, Entry::new(data, cx));
+            }
+            self.update_evidence_previews(cx);
+            cx.notify();
+        }
+    }
+
+    fn drop_issue_evidence_entry(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(key) = &self.issue_view.issue_evidence.key
+            && let Some(entries) = self.issue_evidence.cache.entries_for_write(&key.issue)
+        {
+            entries.retain(|row| row.data.id != id);
+            self.issue_evidence
+                .writes
+                .uploads
+                .drop_entry(&key.issue, id);
+            self.update_evidence_previews(cx);
+            cx.notify();
+        }
+    }
+
+    fn change_issue_evidence_images(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut Vec<IssueEvidenceImage>),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = &self.issue_view.issue_evidence.key
+            && let Some(entries) = self.issue_evidence.cache.entries_for_write(&key.issue)
+            && let Some(entry) = entries.iter_mut().find(|row| row.data.id == id)
+        {
+            change(&mut entry.data.media);
+            entry.update(cx);
+            self.update_evidence_previews(cx);
+            cx.notify();
+        }
+    }
+
+    fn apply_issue_evidence_image(
+        &mut self,
+        id: &str,
+        image: IssueEvidenceImage,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_issue_evidence_images(
+            id,
+            |images| {
+                if !images.iter().any(|existing| existing.id == image.id) {
+                    images.push(image);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn drop_issue_evidence_image(&mut self, id: &str, image: &str, cx: &mut Context<Self>) {
+        self.change_issue_evidence_images(id, |images| images.retain(|row| row.id != image), cx);
     }
 
     fn update_evidence_previews(&mut self, cx: &mut Context<Self>) {
@@ -350,7 +558,9 @@ impl Issues {
 
     pub(crate) fn has_issue_evidence_section(&self) -> bool {
         self.issue_evidence_count().is_some_and(|count| count > 0)
-            || self.issue_view.issue_evidence.notice == EvidenceNotice::Failed
+            || self.can_add_issue_evidence()
+            || (self.issue_evidence_count().is_none()
+                && self.issue_view.issue_evidence.notice == EvidenceNotice::Failed)
     }
 
     fn issue_evidence_rows(&self) -> Option<&[Entry]> {
@@ -375,7 +585,8 @@ impl Issues {
 
     pub(crate) fn reset_issue_evidence(&mut self, cx: &mut Context<Self>) {
         self.issue_evidence.cache = Cache::default();
-        self.issue_evidence.tasks.clear();
+        self.issue_evidence.pending = None;
+        self.issue_evidence.writes.reset();
         self.issue_view.issue_evidence = Read::default();
         self.clear_evidence_previews();
         self.follow_evidence_viewer(cx);

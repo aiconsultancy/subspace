@@ -132,6 +132,7 @@ impl Issues {
             self.back.opened_from_list();
         }
         self.decision = None;
+        self.retire_issue_evidence_visit(cx);
         self.issue_view = IssueView::default();
         self.request(Request::OpenIssue { identifier }, cx);
     }
@@ -166,6 +167,7 @@ impl Issues {
         self.media.close_issue();
         self.decision = None;
         let was_open = self.issue_view.snapshot.is_some();
+        self.retire_issue_evidence_visit(cx);
         self.issue_view = IssueView::default();
         if let Some(hub) = &self.hub {
             hub.close_issue();

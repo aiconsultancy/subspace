@@ -1,6 +1,7 @@
 mod lifecycle;
 mod links;
 mod media;
+mod writes;
 
 use std::sync::{
     Arc,
@@ -115,7 +116,7 @@ fn properties_show_the_count_after_the_first_successful_read(cx: &mut TestAppCon
     assert!(!has(cx, ERROR_TEXT));
     assert!(!has(cx, COUNT));
     wait_for_evidence(&board, cx);
-    assert!(!has(cx, "issue-evidence"));
+    assert!(has(cx, "issue-evidence-add"));
     assert_eq!(label(cx, COUNT).as_deref(), Some("Evidence: 0 items"));
 
     state.store(500, Ordering::Release);
@@ -167,6 +168,13 @@ fn an_unsupported_endpoint_is_retried_only_after_the_scope_changes(cx: &mut Test
     assert_eq!(reads(), 1);
     state.store(1, Ordering::Release);
     reload(&board, cx);
+    settle_board(&board, cx, |board| {
+        board
+            .issue_view
+            .snapshot
+            .as_ref()
+            .is_some_and(|issue| *issue.status() == subspace_api_client::hub::IssueStatus::Loaded)
+    });
     assert_eq!(reads(), 1);
     assert!(!has(cx, COUNT));
 
