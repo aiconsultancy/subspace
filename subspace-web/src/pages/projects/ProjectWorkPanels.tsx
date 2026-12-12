@@ -42,7 +42,7 @@ export function ProjectWorkPanels({
       />
       <ProjectAttachmentsPanel
         projectKey={project.key}
-        canEdit={!overview.readOnly && !project.archived}
+        canEdit={overview.canEditWork}
       />
     </>
   );

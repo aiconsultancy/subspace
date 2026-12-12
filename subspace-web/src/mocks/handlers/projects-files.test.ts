@@ -97,5 +97,9 @@ describe("the project files mock", () => {
     expect((await call<boolean>(path, { method: "DELETE" })).body).toBe(true);
     expect((await call<boolean>(path, { method: "DELETE" })).body).toBe(false);
     expect((await call(path)).status).toBe(404);
+    // Another project never owned it, deleted or not.
+    expect(
+      (await call(path.replace("PLAT", "MOB"), { method: "DELETE" })).status,
+    ).toBe(404);
   });
 });

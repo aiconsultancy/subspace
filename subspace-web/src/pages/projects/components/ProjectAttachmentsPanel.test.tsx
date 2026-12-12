@@ -128,13 +128,17 @@ describe("a project's files", () => {
       name: "Delete platform-brief.md",
     });
 
-    await user.click(remove);
+    remove.focus();
+    await user.keyboard("{Enter}");
     await user.click(await screen.findByRole("button", { name: "Keep file" }));
     expect(
       within(panel).getByRole("button", { name: /^platform-brief\.md/u }),
     ).toBeVisible();
+    await waitFor(() => {
+      expect(remove).toHaveFocus();
+    });
 
-    await user.click(remove);
+    await user.keyboard("{Enter}");
     await user.click(
       await screen.findByRole("button", { name: "Delete file" }),
     );
@@ -144,6 +148,8 @@ describe("a project's files", () => {
         within(panel).queryByRole("button", { name: /^platform-brief\.md/u }),
       ).toBeNull();
     });
+    // The button that asked is gone, so focus stays with the files.
+    expect(panel.contains(document.activeElement)).toBe(true);
   });
 
   it("says when the files did not load, with Try again", async () => {

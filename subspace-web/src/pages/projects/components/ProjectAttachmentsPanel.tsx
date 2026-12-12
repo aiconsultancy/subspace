@@ -1,3 +1,5 @@
+import { useRef } from "react";
+
 import { FileTiles } from "@/components/content/index.ts";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
@@ -27,7 +29,8 @@ export function ProjectAttachmentsPanel({
   canEdit,
 }: ProjectAttachmentsPanelProps) {
   const attachments = useProjectAttachments(projectKey);
-  const deletion = useProjectAttachmentDeletion(projectKey);
+  const files = useRef<HTMLDivElement>(null);
+  const deletion = useProjectAttachmentDeletion(projectKey, files);
 
   const items = attachments.data ?? [];
   const failed = attachments.data === undefined && attachments.isError;
@@ -40,49 +43,52 @@ export function ProjectAttachmentsPanel({
       count={items.length > 0 ? String(items.length) : undefined}
       className="mb-4"
     >
-      <FileDropArea
-        target={{ key: projectKey, kind: "project" }}
-        canEdit={canEdit}
-        pasteEnabled
-      >
-        {failed ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <p className="text-[13px] text-muted-foreground">
-              The files did not load.
-            </p>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                void attachments.refetch();
-              }}
-            >
-              Try again
-            </Button>
-          </div>
-        ) : null}
-        {items.length > 0 ? (
-          <FileTiles
-            label="Project files"
-            tiles={items.map((file) => ({
-              file: {
-                url: file.url,
-                name: file.fileName,
-                contentType: file.contentType,
-                sizeBytes: file.sizeBytes,
-              },
-              action: (
-                <ProjectAttachmentActions
-                  file={file}
-                  canDelete={canEdit && file.removal === "available"}
-                  deleting={deletion.pending}
-                  onDelete={deletion.handleAsk}
-                />
-              ),
-            }))}
-          />
-        ) : null}
-      </FileDropArea>
+      {/* Focus lands here after a deletion removes the button that asked. */}
+      <div ref={files} tabIndex={-1} className="outline-none">
+        <FileDropArea
+          target={{ key: projectKey, kind: "project" }}
+          canEdit={canEdit}
+          pasteEnabled
+        >
+          {failed ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <p className="text-[13px] text-muted-foreground">
+                The files did not load.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  void attachments.refetch();
+                }}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : null}
+          {items.length > 0 ? (
+            <FileTiles
+              label="Project files"
+              tiles={items.map((file) => ({
+                file: {
+                  url: file.url,
+                  name: file.fileName,
+                  contentType: file.contentType,
+                  sizeBytes: file.sizeBytes,
+                },
+                action: (
+                  <ProjectAttachmentActions
+                    file={file}
+                    canDelete={canEdit && file.removal === "available"}
+                    deleting={deletion.pending}
+                    onDelete={deletion.handleAsk}
+                  />
+                ),
+              }))}
+            />
+          ) : null}
+        </FileDropArea>
+      </div>
       <ConfirmDialog
         open={deletion.asking !== null}
         question={`Delete ${deletion.asking?.fileName ?? "this file"}?`}
@@ -91,6 +97,7 @@ export function ProjectAttachmentsPanel({
         confirm="Delete file"
         busy={deletion.pending}
         onCancel={deletion.handleCancel}
+        onCloseAutoFocus={deletion.handleClosed}
         onConfirm={() => {
           if (deletion.asking !== null) void deletion.confirm(deletion.asking);
         }}

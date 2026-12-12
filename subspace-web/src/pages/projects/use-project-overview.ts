@@ -1,5 +1,8 @@
 import { useProjectDocuments } from "@/integrations/documents/queries.ts";
-import { accessForProject } from "@/integrations/issues/access.ts";
+import {
+  accessForProject,
+  canEditWorkIn,
+} from "@/integrations/issues/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useInitiatives } from "@/integrations/initiatives/queries.ts";
 import { useTrackers } from "@/integrations/issues/queries.ts";
@@ -52,6 +55,8 @@ export function useProjectOverview(projectKey: string) {
     readOnly:
       record !== undefined &&
       accessForProject(identity, record)?.canEditWork === false,
+    /** Only known edit rights on an active project allow changing its files. */
+    canEditWork: canEditWorkIn(identity, record),
     handleRetry,
   };
 }

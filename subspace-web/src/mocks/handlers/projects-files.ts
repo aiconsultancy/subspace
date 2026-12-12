@@ -14,6 +14,7 @@ import { people, personOf } from "@/mocks/fixtures/people.ts";
 import { sampleMarkdown } from "@/mocks/fixtures/files-bytes.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import {
+  accessMode,
   initiativeAccess,
   readableProject,
   signedInPerson,
@@ -88,11 +89,13 @@ function seeded(): StoredFile[] {
 }
 
 let files = seeded();
-let deleted = new Set<string>();
+
+/** Deleted files keep their project, so deleting again answers false only there. */
+let deleted: readonly StoredFile[] = [];
 
 onMockReset(() => {
   files = seeded();
-  deleted = new Set();
+  deleted = [];
 });
 
 const missingProject = "Project not found.";
@@ -107,10 +110,14 @@ function listed(project: Project, file: StoredFile): ProjectAttachment {
   };
 }
 
-function fileIn(project: Project, reference: string) {
+function fileIn(
+  project: Project,
+  reference: string,
+  among: readonly StoredFile[] = files,
+) {
   const wanted = reference.toLowerCase();
 
-  return files.find(
+  return among.find(
     (file) =>
       file.projectKey === project.key &&
       (file.attachment.id === wanted ||
@@ -118,23 +125,17 @@ function fileIn(project: Project, reference: string) {
   );
 }
 
-/** Why the persona may not change the project's files, or null: access first, then the archive. */
-function writeRefusal(project: Project, whenArchived: string) {
-  const access =
-    project.initiativeId === null
-      ? undefined
-      : initiativeAccess(project.initiativeId);
+/** Whether the persona may change the project's files, as the API decides it. */
+function canWrite(project: Project) {
+  // Outside any initiative, only an initiative scope limits who may write.
+  if (project.initiativeId === null)
+    return accessMode() === "organisation" || signedInPerson().isAdmin;
 
-  if (access?.canEditWork !== true)
-    return problem(
-      403,
-      "Contributing to this project requires Contributor access.",
-    );
-
-  if (project.archived) return problem(409, whenArchived);
-
-  return null;
+  return initiativeAccess(project.initiativeId)?.canEditWork === true;
 }
+
+const forbidden = () =>
+  problem(403, "Contributing to this project requires Contributor access.");
 
 export const handlers = [
   http.get(
@@ -173,12 +174,13 @@ export const handlers = [
 
       if (!project) return problem(404, missingProject);
 
-      const refusal = writeRefusal(
-        project,
-        "Unarchive the project before uploading its files.",
-      );
+      if (!canWrite(project)) return forbidden();
 
-      if (refusal) return refusal;
+      if (project.archived)
+        return problem(
+          409,
+          "Unarchive the project before uploading its files.",
+        );
 
       const form = await request.formData();
       const file = form.get("file");
@@ -254,24 +256,22 @@ export const handlers = [
 
       if (!project) return problem(404, missingProject);
 
-      const refusal = writeRefusal(
-        project,
-        "Unarchive the project before deleting its files.",
-      );
-
-      if (refusal) return refusal;
+      if (!canWrite(project)) return forbidden();
 
       const reference = String(params["attachment"]);
       const file = fileIn(project, reference);
 
+      // As in the API, a file already deleted answers false even once the project is archived.
       if (!file)
-        return deleted.has(reference.toLowerCase()) || deleted.has(reference)
+        return fileIn(project, reference, deleted)
           ? HttpResponse.json(false)
           : problem(404, missingFile);
 
+      if (project.archived)
+        return problem(409, "Unarchive the project before deleting its files.");
+
       files = files.filter((each) => each !== file);
-      deleted.add(file.attachment.id);
-      deleted.add(file.attachment.reference);
+      deleted = [...deleted, file];
 
       return HttpResponse.json(true);
     }),
