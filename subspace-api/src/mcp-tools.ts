@@ -740,7 +740,7 @@ export const mcpTools = {
     (member, args) => editIssue(member, args.issue, args.changes),
   ),
   subspace_group_issues: tool(
-    "Group a project's issues by workflow state. It takes the issue filters of subspace_list_issues, including hasEvidence.",
+    "Group a project's issues by workflow state. Filter with hasEvidence true or false for issues with or without live evidence entries.",
     true,
     Schema.Struct({ filters: GroupQuery }),
     (member, args) => groupIssues(member, args.filters),
