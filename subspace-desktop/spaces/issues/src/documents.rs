@@ -1,6 +1,6 @@
 pub(crate) mod evidence;
 mod view;
-pub(crate) use view::{markdown_with_tiles, reader, section};
+pub(crate) use view::{issue_markdown, markdown_with_tiles, reader, section};
 
 use std::time::Instant;
 
@@ -100,7 +100,7 @@ impl Issues {
 
     pub(crate) fn follow_document_url(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         let Some(link) = DocumentLink::from_url(url) else {
-            return false;
+            return self.open_issue_link(url, cx);
         };
         if self.editor.is_none() && !self.inline_navigation_blocked(cx) {
             let origin = self

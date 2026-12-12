@@ -41,7 +41,7 @@ fn hold(held: &AtomicBool) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
-fn refusal(path: &str, switches: &Switches) -> Option<(u16, String)> {
+pub(crate) fn refusal(path: &str, switches: &Switches) -> Option<(u16, String)> {
     list_refusal(path, switches)
         .or_else(|| scalar_refusal(path, switches))
         .or_else(|| page_refusal(path, switches))

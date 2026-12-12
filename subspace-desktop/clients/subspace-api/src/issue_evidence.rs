@@ -3,7 +3,8 @@ use serde::Deserialize;
 
 use crate::{
     Backend, Client, Error,
-    model::{IssueMedia, MediaBinding, Person, RelayedCrew},
+    model::{IssueMedia, MediaBinding, Page, Person, RelayedCrew},
+    transport,
 };
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
@@ -76,15 +77,16 @@ impl IssueEvidence {
 // qual:allow(coupling, oi) reason: "Evidence reads compose the scoped client transport, checked pagination and shared media byte limits."
 impl Client {
     /// Read every page so the detail and inspector can show an exact count.
+    /// An empty router 404 is ambiguous. A problem response means the issue is gone.
     pub fn issue_evidence(&self, reference: &str) -> Result<Option<Vec<IssueEvidence>>, Error> {
         if self.backend != Backend::Subspace {
             return Ok(None);
         }
-        let entries: Vec<IssueEvidence> =
-            match self.get_pages(&["issues", reference, "evidence"], &[]) {
-                Err(error) if crate::transport::hidden_endpoint(error) => return Ok(None),
-                result => result?,
-            };
+        let entries = match self.get_pages_using(&[], |query| self.evidence_page(reference, query))
+        {
+            Err(Error::UnexpectedStatus(405 | 501)) => return Ok(None),
+            result => result?,
+        };
         if let Ok(issue_id) = uuid::Uuid::parse_str(reference)
             && entries
                 .iter()
@@ -93,6 +95,21 @@ impl Client {
             return Err(Error::InvalidResponse);
         }
         Ok(Some(entries))
+    }
+
+    fn evidence_page(
+        &self,
+        reference: &str,
+        query: &[(String, String)],
+    ) -> Result<Page<IssueEvidence>, Error> {
+        let url = transport::endpoint(&self.base, &["issues", reference, "evidence"], query)?;
+        let response = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())?;
+        if response.status() == ureq::http::StatusCode::NOT_FOUND
+            && !transport::is_problem_response(&response)
+        {
+            return Err(Error::UnexpectedStatus(response.status().as_u16()));
+        }
+        transport::read_json(transport::check_response(response)?)
     }
 
     pub(crate) fn fetch_issue_evidence_image(

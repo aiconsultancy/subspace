@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{TestAppContext, VisualTestContext, test::TestWindowExt as _};
+use gpui_kit::{Role, TestAppContext, VisualTestContext, test::TestWindowExt as _};
 
 use crate::tests::{has, label, offline::settle_board, press, render};
 
@@ -24,6 +24,12 @@ fn evidence_viewer_pages_within_the_entry_and_returns_focus(cx: &mut TestAppCont
     wait_for_evidence(&board, cx);
     cx.update(|window, cx| window.click(OPEN, cx));
     render(cx);
+    cx.update(|window, _| {
+        let dialog = window.find("image-viewer");
+        assert_eq!(dialog.role(), Some(Role::Dialog));
+        assert_eq!(dialog.label(), Some("screenshot-a.png"));
+        assert_eq!(window.find("issue-page").role(), Some(Role::Group));
+    });
     assert_eq!(
         label(cx, VIEWER_COUNT).as_deref(),
         Some("1 of 2 in this entry")
@@ -52,7 +58,10 @@ fn evidence_viewer_pages_within_the_entry_and_returns_focus(cx: &mut TestAppCont
         Some("1 of 2 in this entry")
     );
     press(cx, "escape");
-    cx.update(|window, _| assert_eq!(window.find(OPEN).focused(), Some(true)));
+    cx.update(|window, _| {
+        assert_eq!(window.find(OPEN).focused(), Some(true));
+        assert_ne!(window.find("issue-page").role(), Some(Role::Group));
+    });
 }
 
 #[gpui_kit::test]
@@ -121,7 +130,7 @@ fn removing_the_open_screenshot_returns_focus_to_the_evidence_section(cx: &mut T
     cx.update(|window, _| assert_eq!(window.find("issue-evidence").focused(), Some(true)));
 }
 
-fn wait_for_previews(cx: &mut VisualTestContext) {
+pub(super) fn wait_for_previews(cx: &mut VisualTestContext) {
     render(cx);
     let ready = Instant::now() + Duration::from_secs(10);
     while label(cx, ORDINARY).as_deref() != Some("Open Chart.png")

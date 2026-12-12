@@ -304,11 +304,19 @@ impl Client {
         path: &[&str],
         extra: &[(String, String)],
     ) -> Result<Vec<T>, Error> {
+        self.get_pages_using(extra, |query| self.get(path, query))
+    }
+
+    fn get_pages_using<T>(
+        &self,
+        extra: &[(String, String)],
+        read: impl Fn(&[(String, String)]) -> Result<model::Page<T>, Error>,
+    ) -> Result<Vec<T>, Error> {
         transport::collect_pages(|request| {
             self.current()?;
             let mut query = request.parameters(transport::PAGE_SIZE)?;
             query.extend_from_slice(extra);
-            let result = self.get(path, &query);
+            let result = read(&query);
             self.current()?;
             result
         })

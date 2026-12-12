@@ -1,3 +1,5 @@
+mod lifecycle;
+mod links;
 mod media;
 
 use std::sync::{
@@ -39,7 +41,8 @@ fn entry(id: &str, title: &str, images: &[&str], size: usize) -> Value {
         .collect();
     json!({
         "id":id, "issueId":"1", "title":title, "note":"**Cold-cache** replay passed.", "media":media,
-        "pullRequestUrl":"https://example.com/fixture/charts/pull/42", "commitSha":"a1b2c3d4",
+        "pullRequestUrl":"https://example.com/fixture/charts/pull/42",
+        "commitSha":"a1b2c3d4e5f6789012345678901234567890abcd",
         "createdBy":author(), "updatedBy":null, "relayedCrew":null, "source":"rest",
         "createdAt":"2026-11-28T12:00:00Z", "updatedAt":"2026-11-28T12:00:00Z",
         "version":1,"canEdit":true
@@ -63,9 +66,7 @@ fn open<'a>(
 }
 
 fn wait_for_evidence(board: &Entity<Issues>, cx: &mut VisualTestContext) {
-    settle_board(board, cx, |board| {
-        board.issue_view.issue_evidence.task.is_none()
-    });
+    settle_board(board, cx, |board| !board.evidence_pending());
     render(cx);
 }
 
@@ -96,7 +97,7 @@ fn controlled(state: &Arc<AtomicU16>) -> Offline {
 fn begin_read(board: &Entity<Issues>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         board.update(cx, |board, cx| board.read_issue_evidence(cx));
-        assert!(board.read(cx).issue_view.issue_evidence.task.is_some());
+        assert!(board.read(cx).evidence_pending());
         window.render_frame(cx);
     });
 }
@@ -107,9 +108,11 @@ fn properties_show_the_count_after_the_first_successful_read(cx: &mut TestAppCon
     let fixture = controlled(&state);
     let (board, cx) = open(&fixture, cx);
     wait_for_evidence(&board, cx);
+    assert!(!has(cx, "issue-evidence"));
+    assert!(!has(cx, "issue-evidence-retry"));
     state.store(200, Ordering::Release);
-    begin_read(&board, cx);
-    assert!(has(cx, ERROR_TEXT));
+    begin_reload(&board, cx);
+    assert!(!has(cx, ERROR_TEXT));
     assert!(!has(cx, COUNT));
     wait_for_evidence(&board, cx);
     assert!(!has(cx, "issue-evidence"));
@@ -125,7 +128,7 @@ fn properties_show_the_count_after_the_first_successful_read(cx: &mut TestAppCon
         board.issue_view.issue_evidence.key.is_some()
     });
     cx.update(|window, cx| {
-        assert!(board.read(cx).issue_view.issue_evidence.task.is_some());
+        assert!(board.read(cx).evidence_pending());
         window.render_frame(cx);
     });
     assert_eq!(label(cx, COUNT).as_deref(), Some("Evidence: Loading…"));
@@ -134,12 +137,10 @@ fn properties_show_the_count_after_the_first_successful_read(cx: &mut TestAppCon
 }
 
 fn begin_reload(board: &Entity<Issues>, cx: &mut VisualTestContext) {
-    let last = cx.update(|_, cx| board.read(cx).issue_view.issue_evidence.key.clone());
-    board.update(cx, |board, cx| board.reload_detail(cx));
-    settle_board(board, cx, |board| {
-        board.issue_view.issue_evidence.key.is_some() && board.issue_view.issue_evidence.key != last
+    cx.update(|window, cx| {
+        board.update(cx, |board, cx| board.reload_detail(cx));
+        window.render_frame(cx);
     });
-    cx.update(|window, cx| window.render_frame(cx));
 }
 
 fn reload(board: &Entity<Issues>, cx: &mut VisualTestContext) {
@@ -217,7 +218,7 @@ fn returning_to_an_issue_renders_its_cached_rows_during_the_read(cx: &mut TestAp
             .is_some_and(|key| key.issue == "1")
     });
     cx.update(|window, cx| {
-        assert!(board.read(cx).issue_view.issue_evidence.task.is_some());
+        assert!(board.read(cx).evidence_pending());
         window.render_frame(cx);
     });
     assert_eq!(label(cx, ENTRY).as_deref(), Some("First read"));
@@ -227,10 +228,12 @@ fn returning_to_an_issue_renders_its_cached_rows_during_the_read(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn a_failed_read_keeps_its_error_visible_until_a_refresh_succeeds(cx: &mut TestAppContext) {
-    let state = Arc::new(AtomicU16::new(503));
+    let state = Arc::new(AtomicU16::new(1));
     let fixture = controlled(&state);
     let (board, cx) = open(&fixture, cx);
     wait_for_evidence(&board, cx);
+    state.store(503, Ordering::Release);
+    reload(&board, cx);
     assert!(has(cx, ERROR_TEXT));
 
     begin_reload(&board, cx);
@@ -308,6 +311,6 @@ fn an_issue_from_another_profile_starts_no_evidence_read(cx: &mut TestAppContext
         board.follow_issue(&snapshot, cx);
         let read = &board.issue_view.issue_evidence;
         assert!(read.key.is_none());
-        assert!(read.task.is_none());
+        assert!(!board.evidence_pending());
     });
 }

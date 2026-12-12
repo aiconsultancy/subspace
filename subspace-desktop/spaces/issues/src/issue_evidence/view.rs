@@ -3,22 +3,21 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div,
 };
-use subspace_api_client::issue_evidence::IssueEvidence;
+use subspace_api_client::{issue_evidence::IssueEvidence, model::PullRequest};
 use subspace_framework::{
     dashboard::{
         Tokens,
         action::{ActionState, Intent, action_button},
         feedback, links,
-        rich::rich_text_prepared,
         row_menu::MenuChat,
     },
     lucide::IconName,
 };
 
-use super::Entry;
+use super::{Entry, EvidenceNotice};
 use crate::{
     Issues,
     media::view::{TilePlacement, tile},
@@ -57,7 +56,9 @@ pub(crate) fn section(
                                 .map(|(index, entry)| row(issues, entry, index > 0, tokens, cx)),
                         ),
                     )
-                    .children(read.error.map(|_| retry(read.task.is_some(), tokens, cx))),
+                    .when(read.notice == EvidenceNotice::Failed, |panel| {
+                        panel.child(retry(issues.evidence_pending(), tokens, cx))
+                    }),
             )
             .into_any_element(),
     )
@@ -95,13 +96,13 @@ fn row(
                         .text_color(tokens.fg_strong)
                         .child(data.title.clone()),
                 )
-                .child(byline(data, tokens, cx)),
+                .child(byline(issues, data, tokens, cx)),
         )
         .children(entry.note.as_ref().map(|note| {
-            rich_text_prepared(
+            crate::documents::issue_markdown(
                 format!("issue-evidence-note:{}", data.id),
                 note.clone(),
-                |_, _, _| false,
+                cx,
             )
             .chat(MenuChat::Off)
         }))
@@ -124,7 +125,7 @@ fn row(
         .into_any_element()
 }
 
-fn byline(data: &IssueEvidence, tokens: &Tokens, cx: &App) -> Div {
+fn byline(issues: &Issues, data: &IssueEvidence, tokens: &Tokens, cx: &App) -> Div {
     let mut name = data.created_by.attribution();
     if let Some(crew) = &data.relayed_crew {
         name.push_str(&format!(" for {} ({})", crew.name, crew.model));
@@ -140,7 +141,7 @@ fn byline(data: &IssueEvidence, tokens: &Tokens, cx: &App) -> Div {
         .children(
             data.pull_request_url
                 .as_ref()
-                .and_then(|url| pull_request(url, &data.id, tokens)),
+                .and_then(|url| pull_request(url, &data.id, linked_pull_requests(issues), tokens)),
         )
         .children(data.commit_sha.as_ref().map(|sha| {
             let short =
@@ -148,6 +149,9 @@ fn byline(data: &IssueEvidence, tokens: &Tokens, cx: &App) -> Div {
             let full = sha.clone();
             h_flex()
                 .id(format!("issue-evidence-commit:{}", data.id))
+                .role(Role::Label)
+                .aria_label(format!("Commit {sha}"))
+                .test_support()
                 .gap_1()
                 .child("· commit")
                 .child(
@@ -159,17 +163,23 @@ fn byline(data: &IssueEvidence, tokens: &Tokens, cx: &App) -> Div {
         }))
 }
 
-fn pull_request(url: &str, id: &str, tokens: &Tokens) -> Option<Div> {
+fn linked_pull_requests(issues: &Issues) -> &[PullRequest] {
+    issues
+        .issue_view
+        .snapshot
+        .as_ref()
+        .and_then(|issue| issue.pull_requests())
+        .map_or(&[], |page| &page.items)
+}
+
+fn pull_request(url: &str, id: &str, linked: &[PullRequest], tokens: &Tokens) -> Option<Div> {
     let address = url::Url::parse(url)
         .ok()
         .filter(|url| url.scheme() == "https")?;
-    let segments: Vec<_> = address.path_segments()?.collect();
-    let label = match segments.as_slice() {
-        [owner, repo, "pull", number] if number.parse::<u64>().is_ok() => {
-            format!("{owner}/{repo}#{number}")
-        }
-        _ => "Pull request".into(),
-    };
+    let label = linked.iter().find(|pr| pr.url == url).map_or_else(
+        || address[url::Position::BeforeHost..url::Position::AfterPath].to_owned(),
+        |pr| format!("{}#{}", pr.repository.full_name, pr.number),
+    );
     Some(h_flex().gap_1().child("·").child(links::external_marked(
         format!("issue-evidence-pr:{id}"),
         label,

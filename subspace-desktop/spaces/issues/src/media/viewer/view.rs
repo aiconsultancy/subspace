@@ -5,7 +5,7 @@ use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ObjectFit,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
     TestSupportExt as _, Window, div, img,
 };
 use subspace_framework::dashboard::{
@@ -32,7 +32,7 @@ pub(crate) fn render(issues: &Issues, cx: &mut Context<Issues>) -> Option<AnyEle
         )
     });
     Some(
-        backdrop(&tokens, cx)
+        backdrop(viewer, &tokens, cx)
             .child(header(viewer, counter, &tokens, cx))
             .child(stage(issues, position, &tokens, cx))
             .child(footer(issues, &tokens, cx))
@@ -41,6 +41,7 @@ pub(crate) fn render(issues: &Issues, cx: &mut Context<Issues>) -> Option<AnyEle
 }
 
 fn backdrop(
+    viewer: &Viewer,
     tokens: &Tokens,
     cx: &mut Context<Issues>,
 ) -> impl gpui_kit::ParentElement + gpui_kit::IntoElement + use<> {
@@ -49,6 +50,8 @@ fn backdrop(
     context.add(crate::media::VIEWER_CONTEXT);
     v_flex()
         .id("image-viewer")
+        .role(Role::Dialog)
+        .aria_label(viewer.media.file_name.clone())
         .test_support()
         .absolute()
         .inset_0()

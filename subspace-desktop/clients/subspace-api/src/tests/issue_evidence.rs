@@ -16,6 +16,10 @@ fn entry(id: &str, issue: &str) -> Value {
     })
 }
 
+fn nett_client(mock: &Mock) -> Client {
+    Client::nett_loopback(&format!("{}/api", mock.base_url()), None, None).unwrap()
+}
+
 #[test]
 fn list_reads_all_pages_and_fences_the_issue_identity() {
     const ISSUE: &str = "00000000-0000-4000-8000-000000000001";
@@ -53,15 +57,36 @@ fn list_reads_all_pages_and_fences_the_issue_identity() {
 
 #[test]
 fn absent_statuses_and_the_other_backend_hide_evidence() {
-    for status in [404, 405, 501] {
+    for status in [405, 501] {
         let mock = Mock::new(move |_| (status, "{}".into()));
         assert!(client(&mock).issue_evidence("1").unwrap().is_none());
     }
     let mock = Mock::new(|_| (503, "{}".into()));
     assert!(client(&mock).issue_evidence("1").is_err());
-    let nett = Client::nett_loopback(&format!("{}/api", mock.base_url()), None, None).unwrap();
+    let nett = nett_client(&mock);
     assert!(nett.issue_evidence("1").unwrap().is_none());
     assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
+fn list_distinguishes_an_unreadable_issue_from_an_absent_route() {
+    let mock = Mock::with_headers(|request| {
+        if request.path.contains("/issues/1/") {
+            (
+                404,
+                vec![("Content-Type".into(), "application/problem+json".into())],
+                json!({"type":"about:blank","status":404,"title":"Not Found","detail":"Issue not found."}).to_string(),
+            )
+        } else {
+            (404, Vec::new(), String::new())
+        }
+    });
+    let api = client(&mock);
+    assert!(matches!(api.issue_evidence("1"), Err(Error::NotFound)));
+    assert!(matches!(
+        api.issue_evidence("2"),
+        Err(Error::UnexpectedStatus(404))
+    ));
 }
 
 #[test]
@@ -97,7 +122,7 @@ fn evidence_bytes_use_only_the_entry_route_and_keep_the_shared_limits() {
 fn evidence_screenshots_cannot_use_attachment_transport() {
     let mock = Mock::new(|_| (200, "true".into()));
     let api = client(&mock);
-    let nett = Client::nett_loopback(&format!("{}/api", mock.base_url()), None, None).unwrap();
+    let nett = nett_client(&mock);
     let entry: IssueEvidence = serde_json::from_value(entry("entry", "1")).unwrap();
     let mut screenshot = entry.screenshots().next().unwrap();
     screenshot.content_type = "text/plain".into();
@@ -116,5 +141,16 @@ fn evidence_screenshots_cannot_use_attachment_transport() {
             Err(UploadError::UnsupportedFile)
         );
     }
+    assert!(mock.requests().is_empty());
+}
+
+#[test]
+fn nett_refuses_evidence_png_bytes_without_a_request() {
+    let mock = Mock::new(|_| (200, "data".into()));
+    let nett = nett_client(&mock);
+    let entry: IssueEvidence = serde_json::from_value(entry("entry", "1")).unwrap();
+    let screenshot = entry.screenshots().next().unwrap();
+    assert_eq!(nett.fetch_image(&screenshot, 4), Err(Error::NotFound));
+    assert_eq!(nett.fetch_file(&screenshot, 4), Err(Error::InvalidRequest));
     assert!(mock.requests().is_empty());
 }

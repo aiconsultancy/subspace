@@ -1,3 +1,4 @@
+mod refresh;
 mod viewer;
 
 use std::sync::{
@@ -5,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+use gpui_kit::{Role, TestAppContext, test::TestWindowExt as _};
 use serde_json::{Value, json};
 use subspace_framework::client_test_support::{Mock, Request};
 
@@ -35,6 +36,9 @@ fn media_fixture_with_screenshot(screenshot: Arc<AtomicBool>) -> Offline {
                 ],
                 png.clone(),
             );
+        }
+        if let Some((status, body)) = offline::refusal(&r.path, &answers) {
+            return (status, Vec::new(), body.into_bytes());
         }
         let body = media_answer(r, png.len(), screenshot.load(Ordering::Acquire))
             .unwrap_or_else(|| offline::api(&r.path, &answers));
@@ -125,7 +129,15 @@ fn evidence_renders_between_documents_and_images_with_media_kept_apart(cx: &mut 
     render(cx);
     assert_eq!(label(cx, "issue-evidence").as_deref(), Some("Evidence · 2"));
     assert_eq!(label(cx, COUNT).as_deref(), Some("Evidence: 2 items"));
+    assert_eq!(
+        label(cx, "issue-evidence-commit:entry-a").as_deref(),
+        Some("Commit a1b2c3d4e5f6789012345678901234567890abcd")
+    );
     cx.update(|window, _| {
+        assert_eq!(
+            window.find("issue-evidence-commit:entry-a").role(),
+            Some(Role::Label)
+        );
         let top = |id| window.find(id).bounds().top();
         assert!(top("issue-documents") < top("issue-evidence"));
         assert!(top("issue-evidence") < top("issue-images"));

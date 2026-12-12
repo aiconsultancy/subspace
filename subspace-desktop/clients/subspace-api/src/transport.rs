@@ -157,6 +157,14 @@ pub(crate) fn get<T: DeserializeOwned>(
     url: &Url,
     jwt: Option<&Secret>,
 ) -> Result<T, Error> {
+    read_json(check_response(get_response(agent, url, jwt)?)?)
+}
+
+pub(super) fn get_response(
+    agent: &ureq::Agent,
+    url: &Url,
+    jwt: Option<&Secret>,
+) -> Result<Response<Body>, Error> {
     prepare(url);
     send_get(agent, url, jwt, READ_TIMEOUT, None)
 }
@@ -199,17 +207,23 @@ pub(crate) fn get_within<T: DeserializeOwned>(
 ) -> Result<T, Error> {
     prepare(url);
     let left = deadline.saturating_duration_since(std::time::Instant::now());
-    send_get(agent, url, jwt, left, Some(deadline))
+    read_json(check_response(send_get(
+        agent,
+        url,
+        jwt,
+        left,
+        Some(deadline),
+    )?)?)
 }
 
 /// One GET within `timeout`, carrying `deadline` to the agent's admission.
-fn send_get<T: DeserializeOwned>(
+fn send_get(
     agent: &ureq::Agent,
     url: &Url,
     jwt: Option<&Secret>,
     timeout: Duration,
     deadline: Option<std::time::Instant>,
-) -> Result<T, Error> {
+) -> Result<Response<Body>, Error> {
     let mut request = agent
         .get(url.as_str())
         .header("User-Agent", USER_AGENT)
@@ -220,7 +234,7 @@ fn send_get<T: DeserializeOwned>(
     if let Some(deadline) = deadline {
         request = request.extension(crate::nett::flow::Deadline(deadline));
     }
-    let response = request
+    request
         .config()
         .timeout_global(Some(timeout))
         .timeout_recv_body(Some(timeout))
@@ -228,8 +242,7 @@ fn send_get<T: DeserializeOwned>(
         .max_redirects_will_error(false)
         .build()
         .call()
-        .map_err(|error| crate::route::blocking_failure(&error))?;
-    read_json(check_response(response)?)
+        .map_err(|error| crate::route::blocking_failure(&error))
 }
 
 pub(crate) fn prepare(url: &Url) {
@@ -318,15 +331,18 @@ pub(crate) fn is_access_challenge(response: &Response<Body>) -> bool {
                 .iter()
                 .any(|marker| path.contains(marker))
     });
-    let problem = header(response, "content-type")
-        .split(';')
-        .next()
-        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/problem+json"));
     (response.status().is_redirection() && access_host)
         || (matches!(
             response.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-        ) && !problem)
+        ) && !is_problem_response(response))
+}
+
+pub(super) fn is_problem_response(response: &Response<Body>) -> bool {
+    header(response, "content-type")
+        .split(';')
+        .next()
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/problem+json"))
 }
 
 pub(crate) fn header<'a>(response: &'a Response<Body>, name: &str) -> &'a str {

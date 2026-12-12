@@ -7,15 +7,26 @@ selected evidence entry.
 
 The Issues Space retains the last valid result across refreshes and recent
 visits within the same account and access scope. The client follows cursors
-before publishing a count. The first read tests availability quietly, including
-against older Subspace API versions. The screenshot binding uses the entry's
-authenticated route and leaves the image and attachment collections separate.
+before publishing a count. Live updates coalesce into one follow-up read per
+issue, and a manual refresh fences results from the previous issue revision.
+The first successful read confirms support. Transient failures before that
+stay quiet and the next refresh can try again. An issue-level 404 or an
+unavailable issue clears its cached evidence and previews. If the first
+probe finds an older API without the route, Evidence stays hidden until the
+scope changes.
+
+The screenshot binding uses the entry's authenticated route. Removing a
+screenshot clears its preview and cancels pending preview work. Notes use
+the issue page's Markdown link policy. Pull request links display their host
+and path unless they exactly match a pull request already linked to the issue.
+Assistive technology can read the full commit SHA and the image viewer's
+dialog name.
 
 ## Verification
 
-- The headless tests exercise section order, counts, pending and unsupported
-  reads, empty results, retry, refresh, issue changes, the timeline, viewer
-  paging and focus return.
+- The headless tests exercise section order, counts, quiet capability checks,
+  issue-level 404s, refresh fencing and coalescing, preview cancellation, link
+  handling, accessible names, the timeline, viewer paging and focus return.
 - The client and loopback fixture tests exercise pagination, compatibility,
   bounded screenshot bytes and route isolation in both directions.
 
@@ -46,7 +57,8 @@ Layout and UI
       or menu commands.
 - [x] The viewer uses the existing arrow keys, Tab and Escape.
 - [x] The shared issue viewer is reported by `modal` and closed by `dismiss`.
-- [x] Empty and unsupported results collapse. A failed read offers Retry.
+- [x] Empty, unavailable and unsupported results collapse. A failed read
+      offers Retry once the endpoint has served a successful read.
 - [x] Quit warnings are inapplicable because evidence is read-only.
 
 Settings and configuration
@@ -115,8 +127,11 @@ Testing and evidence
 ## Captures
 
 Captured on macOS with `make capture` in Twilight Two at 1440 x 900 against
-the loopback fixture, SUB-2 opened full-size. Before is `main`; after is this
-change. The older-API capture sets `CAPTURE_NO_EVIDENCE=1`.
+the loopback fixture, SUB-2 opened full-size. The before capture shows
+`main` and the after captures show this branch. The fixture's pull request
+link is not one of SUB-2's linked pull requests, so it shows its host and
+path.
+The older-API capture sets `CAPTURE_NO_EVIDENCE=1`.
 
 - Issue page. [Before](evidence/issue-before.png) ·
   [After](evidence/issue-after.png) · [Card](evidence/card-issue.png)
@@ -130,5 +145,5 @@ change. The older-API capture sets `CAPTURE_NO_EVIDENCE=1`.
 CAPTURE_THEME="Twilight Two" \
   CAPTURE_STATE='{"app.dashboard":"issues","app.window":"[40,40,1440,900]"}' \
   make capture OUT=dist/capture \
-  STEPS='wait:6000;click:864,90;wait:1500;click:504,366;key:enter;wait:3500;shot:issue;click:505,623;wait:2500;shot:viewer'
+  STEPS='wait:6000;click:864,90;wait:1500;click:504,366;key:enter;wait:3500;shot:issue;click:505,648;wait:2500;shot:viewer'
 ```

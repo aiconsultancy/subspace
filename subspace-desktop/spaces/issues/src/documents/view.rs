@@ -2,7 +2,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 use subspace_api_client::documents::{DocumentSummary, link_markdown, linked_markdown, previews};
 use subspace_framework::core::text::safe_url;
@@ -28,10 +28,14 @@ pub(crate) fn markdown_with_tiles(
     let tiles = previews::row(&id, links, move |link, _, cx| {
         _ = owner.update(cx, |this, cx| this.follow_document_url(&link.url(), cx));
     });
-    (rich(id, source, cx), tiles)
+    (issue_markdown(id, source, cx), tiles)
 }
 
-fn rich(id: String, source: String, cx: &Context<Issues>) -> RichText {
+pub(crate) fn issue_markdown(
+    id: String,
+    source: impl Into<SharedString>,
+    cx: &Context<Issues>,
+) -> RichText {
     let owner = cx.weak_entity();
     rich_text_prepared(id, source, move |url, _, cx| {
         owner
@@ -170,7 +174,8 @@ fn document_markdown(
         content,
         &subspace_issues_core::markdown::Options::new(&media, &[]),
     );
-    let body = rich("document-content".into(), link_markdown(&source), cx).chat(MenuChat::Off);
+    let body =
+        issue_markdown("document-content".into(), link_markdown(&source), cx).chat(MenuChat::Off);
     crate::media::plugin::document(body, &cx.weak_entity())
 }
 

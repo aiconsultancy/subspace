@@ -5,12 +5,15 @@ mod tests;
 mod view;
 pub(crate) use view::section;
 
-use std::{collections::VecDeque, time::Instant};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Instant,
+};
 
 use gpui_kit::{AppContext as _, Context, FocusHandle, SharedString, Task};
 use subspace_api_client::{
     Backend, Error,
-    hub::{HubSnapshot, HubStatus, IssueStatus, ReadError, ScopeGeneration},
+    hub::{HubSnapshot, HubStatus, IssueSnapshot, IssueStatus, ReadError, ScopeGeneration},
     issue_evidence::IssueEvidence,
     markdown::{Options, prepare_markdown},
     media::IssueImage,
@@ -23,20 +26,35 @@ const RECENT_ISSUES: usize = 2;
 #[derive(Clone, PartialEq, Eq)]
 struct ReadKey {
     issue: String,
+    identifier: String,
+    revision: u64,
     updated_at: Option<Instant>,
 }
 
 #[derive(Default)]
 pub(crate) struct Read {
     key: Option<ReadKey>,
-    error: Option<Error>,
-    task: Option<Task<()>>,
+    notice: EvidenceNotice,
 }
 
-/// The Evidence section's state that outlives one issue: cached rows and
-/// the section's focus handle.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum EvidenceNotice {
+    #[default]
+    None,
+    Missing,
+    Failed,
+}
+
+struct EvidenceRequest {
+    key: ReadKey,
+    generation: ScopeGeneration,
+    epoch: u64,
+}
+
+/// The scoped cache and outstanding work, retained across issue visits.
 pub(crate) struct EvidenceState {
     cache: Cache,
+    tasks: HashMap<String, Task<()>>,
     pub(crate) focus: FocusHandle,
 }
 
@@ -44,6 +62,7 @@ impl EvidenceState {
     pub(crate) fn new<T>(cx: &mut Context<T>) -> Self {
         Self {
             cache: Cache::default(),
+            tasks: HashMap::new(),
             focus: cx.focus_handle(),
         }
     }
@@ -51,9 +70,15 @@ impl EvidenceState {
 
 #[derive(Default)]
 struct Cache {
-    rows: VecDeque<(String, Vec<Entry>)>,
+    rows: VecDeque<CachedEvidence>,
     generation: Option<ScopeGeneration>,
     endpoint: Endpoint,
+}
+
+struct CachedEvidence {
+    issue: String,
+    identifier: String,
+    entries: Vec<Entry>,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -92,24 +117,31 @@ impl Cache {
     fn rows(&self, issue: &str) -> Option<&[Entry]> {
         self.rows
             .iter()
-            .find(|(id, _)| id == issue)
-            .map(|(_, rows)| rows.as_slice())
+            .find(|row| row.issue == issue)
+            .map(|row| row.entries.as_slice())
     }
 
-    fn take(&mut self, issue: &str) -> Option<(String, Vec<Entry>)> {
-        let index = self.rows.iter().position(|(id, _)| id == issue)?;
+    fn remove(&mut self, reference: &str) -> Option<CachedEvidence> {
+        let index = self.rows.iter().position(|row| {
+            row.issue.eq_ignore_ascii_case(reference)
+                || row.identifier.eq_ignore_ascii_case(reference)
+        })?;
         self.rows.remove(index)
     }
 
-    fn store(&mut self, issue: &str, data: Vec<IssueEvidence>) -> bool {
-        if let Some(previous) = self.take(issue)
-            && previous.1.iter().map(|row| &row.data).eq(data.iter())
+    fn store(&mut self, key: &ReadKey, data: Vec<IssueEvidence>) -> bool {
+        if let Some(mut previous) = self.remove(&key.issue)
+            && previous.entries.iter().map(|row| &row.data).eq(data.iter())
         {
+            previous.identifier.clone_from(&key.identifier);
             self.rows.push_front(previous);
             return false;
         }
-        self.rows
-            .push_front((issue.to_owned(), data.into_iter().map(Entry::new).collect()));
+        self.rows.push_front(CachedEvidence {
+            issue: key.issue.clone(),
+            identifier: key.identifier.clone(),
+            entries: data.into_iter().map(Entry::new).collect(),
+        });
         self.rows.truncate(RECENT_ISSUES);
         true
     }
@@ -129,31 +161,33 @@ impl Issues {
             self.reset_issue_evidence(cx);
             self.issue_evidence.cache.generation = generation;
         }
-        let read = &mut self.issue_view.issue_evidence;
-        let Some(key) = read_key(snapshot).filter(|_| shown) else {
-            *read = Read::default();
-            return;
-        };
-        if read.key.as_ref() != Some(&key) {
-            let same_issue = read
-                .key
-                .as_ref()
-                .is_some_and(|last| last.issue == key.issue);
-            *read = Read {
-                key: Some(key),
-                error: read.error.filter(|_| same_issue),
-                ..Read::default()
-            };
-            self.read_issue_evidence(cx);
+        if let Some(issue) = snapshot.issue().filter(|_| shown)
+            && *issue.status() == IssueStatus::Unavailable
+        {
+            self.remove_issue_evidence(issue.identifier(), cx);
         }
+        let read = &mut self.issue_view.issue_evidence;
+        let key = read_key(snapshot).filter(|_| shown);
+        if read.key == key {
+            return;
+        }
+        if read
+            .key
+            .as_ref()
+            .zip(key.as_ref())
+            .is_none_or(|(last, next)| last.issue != next.issue)
+        {
+            read.notice = EvidenceNotice::None;
+        }
+        read.key = key;
+        self.read_issue_evidence(cx);
     }
 
     fn read_issue_evidence(&mut self, cx: &mut Context<Self>) {
-        if self.issue_evidence.cache.endpoint == Endpoint::Unsupported {
+        if self.issue_evidence.cache.endpoint == Endpoint::Unsupported || self.evidence_pending() {
             return;
         }
-        let read = &mut self.issue_view.issue_evidence;
-        let Some(key) = read.key.clone().filter(|_| read.task.is_none()) else {
+        let Some(key) = self.issue_view.issue_evidence.key.clone() else {
             return;
         };
         let Some(hub) = self
@@ -164,61 +198,135 @@ impl Issues {
             return;
         };
         let snapshot = hub.snapshot();
-        let (generation, epoch) = (snapshot.generation(), snapshot.scope_epoch());
-        let issue = key.issue.clone();
+        if !snapshot.issue().is_some_and(can_read_evidence)
+            || read_key(&snapshot).as_ref() != Some(&key)
+        {
+            return;
+        }
+        let request = EvidenceRequest {
+            key,
+            generation: snapshot.generation(),
+            epoch: snapshot.scope_epoch(),
+        };
+        let id = request.key.issue.clone();
+        let issue = id.clone();
         let pending =
             cx.background_spawn(async move { hub.call(|client| client.issue_evidence(&issue)) });
-        read.task = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let result = pending.await;
             _ = this.update(cx, |this, cx| {
-                let Some(hub) = &this.hub else { return };
-                let current = hub.snapshot();
-                if current.generation() == generation
-                    && current.scope_epoch() == epoch
-                    && !hub.account_changed()
-                    && this.issue_view.issue_evidence.key.as_ref() == Some(&key)
-                    && read_key(&current).as_ref() == Some(&key)
-                {
-                    this.finish_issue_evidence(key, result, cx);
-                }
+                this.finish_issue_evidence(request, result, cx)
             });
-        }));
+        });
+        self.issue_evidence.tasks.insert(id, task);
         cx.notify();
+    }
+
+    fn evidence_pending(&self) -> bool {
+        self.issue_view
+            .issue_evidence
+            .key
+            .as_ref()
+            .is_some_and(|key| self.issue_evidence.tasks.contains_key(&key.issue))
+    }
+
+    fn current_evidence_key(&self, request: &EvidenceRequest) -> Option<ReadKey> {
+        let hub = self.hub.as_ref()?;
+        let current = hub.snapshot();
+        let shown = self.issue_view.issue_evidence.key.as_ref()?;
+        if current.generation() != request.generation
+            || current.scope_epoch() != request.epoch
+            || hub.account_changed()
+            || shown.issue != request.key.issue
+        {
+            return None;
+        }
+        read_key(&current).filter(|key| key.issue == request.key.issue)
     }
 
     fn finish_issue_evidence(
         &mut self,
-        key: ReadKey,
+        request: EvidenceRequest,
         result: Result<Option<Vec<IssueEvidence>>, Error>,
         cx: &mut Context<Self>,
     ) {
-        let previous_error = self.issue_view.issue_evidence.error;
-        let error = result.as_ref().err().copied();
-        let changed = match result {
+        self.issue_evidence.tasks.remove(&request.key.issue);
+        let Some(current) = self.current_evidence_key(&request) else {
+            return;
+        };
+        if current.revision == request.key.revision {
+            self.apply_evidence_result(&request.key, result, cx);
+        }
+        // The hub may already have published a newer timestamp or revision
+        // before the board sees it. In that case the next poll starts the read.
+        if current != request.key && self.issue_view.issue_evidence.key.as_ref() == Some(&current) {
+            self.read_issue_evidence(cx);
+        }
+    }
+
+    fn apply_evidence_result(
+        &mut self,
+        key: &ReadKey,
+        result: Result<Option<Vec<IssueEvidence>>, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let supported = self.issue_evidence.cache.endpoint == Endpoint::Supported;
+        let (notice, changed) = match result {
             Ok(Some(entries)) => {
                 self.issue_evidence.cache.endpoint = Endpoint::Supported;
-                self.issue_evidence.cache.store(&key.issue, entries)
+                (
+                    EvidenceNotice::None,
+                    self.issue_evidence.cache.store(key, entries),
+                )
             }
-            Ok(None) => self.forget_issue_evidence(Endpoint::Unsupported),
+            Err(Error::UnexpectedStatus(404)) if !supported => {
+                self.issue_evidence.cache.endpoint = Endpoint::Unsupported;
+                (EvidenceNotice::None, false)
+            }
+            Err(Error::NotFound | Error::UnexpectedStatus(404)) => (
+                EvidenceNotice::Missing,
+                self.issue_evidence.cache.remove(&key.issue).is_some(),
+            ),
+            Ok(None) => {
+                self.issue_evidence.cache.endpoint = Endpoint::Unsupported;
+                self.issue_evidence.cache.rows.clear();
+                (EvidenceNotice::None, true)
+            }
             Err(Error::SignInNeeded | Error::Forbidden | Error::DeviceRevoked) => {
-                self.forget_issue_evidence(Endpoint::Unknown)
+                self.issue_evidence.cache.endpoint = Endpoint::Unknown;
+                self.issue_evidence.cache.rows.clear();
+                self.issue_evidence.tasks.clear();
+                (EvidenceNotice::None, true)
             }
-            Err(_) => false,
+            Err(_) if supported => (EvidenceNotice::Failed, false),
+            Err(_) => (EvidenceNotice::None, false),
         };
-        let read = &mut self.issue_view.issue_evidence;
-        read.task = None;
-        read.error = error;
-        if changed || previous_error.is_some() || read.error.is_some() {
-            self.follow_evidence_viewer(cx);
+        let previous = std::mem::replace(&mut self.issue_view.issue_evidence.notice, notice);
+        if changed {
+            self.update_evidence_previews(cx);
+        }
+        if changed || previous != notice || notice == EvidenceNotice::Failed {
             cx.notify();
         }
     }
 
-    fn forget_issue_evidence(&mut self, endpoint: Endpoint) -> bool {
-        self.issue_evidence.cache.endpoint = endpoint;
-        self.issue_evidence.cache.rows.clear();
-        self.clear_evidence_previews();
-        true
+    fn remove_issue_evidence(&mut self, reference: &str, cx: &mut Context<Self>) {
+        if self.issue_evidence.cache.remove(reference).is_some() {
+            self.update_evidence_previews(cx);
+        }
+    }
+
+    fn update_evidence_previews(&mut self, cx: &mut Context<Self>) {
+        let media = self
+            .issue_evidence
+            .cache
+            .rows
+            .iter()
+            .flat_map(|row| &row.entries)
+            .flat_map(|entry| &entry.images)
+            .map(|image| &image.media);
+        self.media.retain_evidence_previews(media);
+        self.follow_evidence_viewer(cx);
     }
 
     pub(crate) fn issue_evidence_count(&self) -> Option<usize> {
@@ -226,20 +334,23 @@ impl Issues {
     }
 
     pub(crate) fn issue_evidence_property(&self) -> Option<String> {
-        if self.issue_evidence.cache.endpoint != Endpoint::Supported {
+        let notice = self.issue_view.issue_evidence.notice;
+        if self.issue_evidence.cache.endpoint != Endpoint::Supported
+            || notice == EvidenceNotice::Missing
+        {
             return None;
         }
         Some(match self.issue_evidence_count() {
             Some(1) => "1 item".into(),
             Some(count) => format!("{count} items"),
-            None if self.issue_view.issue_evidence.error.is_some() => "Unavailable".into(),
+            None if notice == EvidenceNotice::Failed => "Unavailable".into(),
             None => "Loading…".into(),
         })
     }
 
     pub(crate) fn has_issue_evidence_section(&self) -> bool {
         self.issue_evidence_count().is_some_and(|count| count > 0)
-            || self.issue_view.issue_evidence.error.is_some()
+            || self.issue_view.issue_evidence.notice == EvidenceNotice::Failed
     }
 
     fn issue_evidence_rows(&self) -> Option<&[Entry]> {
@@ -264,6 +375,7 @@ impl Issues {
 
     pub(crate) fn reset_issue_evidence(&mut self, cx: &mut Context<Self>) {
         self.issue_evidence.cache = Cache::default();
+        self.issue_evidence.tasks.clear();
         self.issue_view.issue_evidence = Read::default();
         self.clear_evidence_previews();
         self.follow_evidence_viewer(cx);
@@ -288,12 +400,17 @@ fn read_key(snapshot: &HubSnapshot) -> Option<ReadKey> {
     }
     let issue = snapshot.issue()?;
     let detail = issue.detail()?;
-    matches!(
-        issue.status(),
-        IssueStatus::Loaded | IssueStatus::Loading | IssueStatus::Error(ReadError::Network)
-    )
-    .then(|| ReadKey {
+    if !can_read_evidence(issue) && *issue.status() != IssueStatus::Error(ReadError::Network) {
+        return None;
+    }
+    Some(ReadKey {
         issue: detail.fields.id.clone(),
+        identifier: detail.fields.identifier.clone(),
+        revision: snapshot.issue_revision(),
         updated_at: issue.updated_at(),
     })
+}
+
+fn can_read_evidence(issue: &IssueSnapshot) -> bool {
+    matches!(issue.status(), IssueStatus::Loaded | IssueStatus::Loading)
 }

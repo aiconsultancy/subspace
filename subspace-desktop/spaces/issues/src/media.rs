@@ -95,6 +95,16 @@ fn key(media: &IssueMedia) -> String {
 }
 
 impl MediaView {
+    pub(crate) fn retain_evidence_previews<'a>(
+        &mut self,
+        media: impl Iterator<Item = &'a IssueMedia>,
+    ) {
+        let current: HashSet<_> = media.map(key).collect();
+        let keep = |id: &str| !id.starts_with(EVIDENCE_PREVIEW) || current.contains(id);
+        self.tasks.retain(|id, _| keep(id));
+        self.cache.retain(|id, _, _| keep(id));
+    }
+
     /// Whether the attachment panel is open beside the issue page.
     pub(crate) fn text_open(&self) -> bool {
         self.text.is_some()
@@ -191,12 +201,7 @@ impl Issues {
     }
 
     pub(crate) fn clear_evidence_previews(&mut self) {
-        self.media
-            .tasks
-            .retain(|key, _| !key.starts_with(EVIDENCE_PREVIEW));
-        self.media
-            .cache
-            .retain(|key, _, _| !key.starts_with(EVIDENCE_PREVIEW));
+        self.media.retain_evidence_previews(std::iter::empty());
     }
 
     fn evidence_tile_focus(&mut self, cx: &Context<Self>) {
