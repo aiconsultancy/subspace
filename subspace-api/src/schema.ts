@@ -1077,6 +1077,9 @@ export const issueEvidence = pgTable(
   (table) => [
     unique().on(table.organisationId, table.issueId, table.id),
     index().on(table.organisationId, table.issueId, table.createdAt),
+    index("issue_evidence_live_issue_created_idx")
+      .on(table.organisationId, table.issueId, table.createdAt, table.id)
+      .where(sql`${table.removedAt} is null`),
     check("issue_evidence_source", sql`${table.source} in ('rest', 'mcp')`),
     foreignKey({
       columns: [table.organisationId, table.issueId],
