@@ -44,8 +44,8 @@ function reel(list, ctx, cx, cy, size, member, view) {
     const a1 = angle(taskEnd(task));
     const a0 = Math.min(a1 - 0.04, angle(Math.max(ctx.now - DAY_MS, taskStart(task))));
     list.arc(cx, cy, R, a0, a1, [toneOf(task.status), 1], 8 * k);
-    const mid = (a0 + a1) / 2;
-    list.hit({ id: `reel:${task.id}`, kind: "recent", ref: task, x: cx + Math.cos(mid) * R, y: cy + Math.sin(mid) * R, r: 10 });
+    // The take answers along its whole arc, a little wider than its stroke.
+    list.hit({ id: `reel:${task.id}`, kind: "recent", ref: task, x: cx, y: cy, r: R, a0, a1, w: Math.max(12, 8 * k + 4) });
   }
   if (view.task) {
     const tone = view.state === "uncertain" ? "orange" : "accent";

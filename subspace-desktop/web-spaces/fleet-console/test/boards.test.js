@@ -337,7 +337,7 @@ test("a status fade lives in the board's memory: none leaks between memories, an
   assert.equal(composeFrame({ sel: set, warp: null }, ctx(first, busy), 0, 0.016).layers[0].items, composeFrame({ sel: set, warp: null }, ctx(first, busy), 0, 0.016).layers[0].items, "the paper is kept per stage size");
 });
 
-test("the board host takes the wheel only when the board scrolls or overflows, never in Space", () => {
+test("the board host takes the wheel only when the board scrolls, never in Space", () => {
   const stage = { style: { setProperty: (name, value) => (stage.foot = value) }, getBoundingClientRect: () => ({ bottom: 600 }) };
   const footer = [{ getBoundingClientRect: () => ({ top: 560, height: 30 }) }, { getBoundingClientRect: () => ({ top: 570, height: 0 }) }];
   let universe = "movies";
@@ -351,7 +351,8 @@ test("the board host takes the wheel only when the board scrolls or overflows, n
   assert.equal(host.scrollBy(40), true);
   assert.equal(renders, 1);
   assert.equal(host.context().scroll(set, 348), 40);
-  assert.equal(host.scrollBy(-100), true, "at the top of a tier that overflows, the board still takes the gesture");
+  assert.equal(host.scrollBy(-100), true, "scrolling back to the top is the board's");
+  assert.equal(host.scrollBy(-100), false, "past the top the page scrolls on");
   host.afterFrame({ space: false, extent: 400, view: 552, room: 0, interactive: true, hits: [] }, null);
   assert.equal(host.scrollBy(40), false, "a tier that fits leaves the page its wheel");
   universe = "space";

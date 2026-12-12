@@ -34,22 +34,30 @@ export function createBoardHost({ stage, footer, universe, selection, busy, requ
     },
     /** The scene's board fields: the band's height, each tier's scroll within its room, and the board's memory. */
     context: () => ({ foot, scroll: scroll.offset, memory }),
-    /** After a frame: note a board tier's room and bring `revealId` into view, drawing again if that scrolled. */
+    /**
+     * After a frame: note a board tier's room and bring `revealId` into view,
+     * drawing again if that scrolled. True when the reveal is settled: always
+     * in Space, and on a board once the frame is interactive. During a
+     * transition it is not, so the page keeps the request for the board it
+     * lands on (and drops it when focus moves on).
+     */
     afterFrame(frame, revealId) {
-      if (!frame.space && scroll.afterFrame(frame, selection(), revealId)) requestRender();
+      if (frame.space) return true;
+      if (scroll.afterFrame(frame, selection(), revealId)) requestRender();
+      return frame.interactive;
     },
     /**
      * The stage's wheel or keys asking to scroll by `dy`. Takes the gesture
-     * when the board scrolled or its tier is taller than the view; leaves
-     * it to the page in Space and on a tier with nothing to scroll.
+     * when the board scrolled, or during a transition over a tier taller
+     * than the view; leaves it to the page in Space, on a tier with nothing
+     * to scroll and at a tier's top or foot, so the page scrolls on there.
      */
     scrollBy(dy) {
       if (isSpace(universe())) return false;
-      if (!busy() && scroll.by(selection(), dy)) {
-        requestRender();
-        return true;
-      }
-      return scroll.overflows();
+      if (busy()) return scroll.overflows();
+      if (!scroll.by(selection(), dy)) return false;
+      requestRender();
+      return true;
     },
     /** A new universe: forget every offset and start a new memory. */
     reset() {

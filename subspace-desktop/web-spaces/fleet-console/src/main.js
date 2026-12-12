@@ -455,8 +455,8 @@ function frame() {
   if (overlay.render(composed)) stats.overlay();
   app.hits = composed.interactive ? composed.hits : [];
   app.animated = composed.animated;
-  boardHost.afterFrame(composed, app.reveal);
-  app.reveal = null;
+  // A board takes the reveal once it is interactive; during a transition it waits.
+  if (boardHost.afterFrame(composed, app.reveal)) app.reveal = null;
   const work = performance.now() - now;
   if (continuous && !textOnly) {
     stats.frame(drawnInterval, work);

@@ -74,3 +74,22 @@ export function polylineLength(points, closed) {
   }
   return total;
 }
+
+/**
+ * Whether the point (x, y) is inside a hit region: a `rect` [x, y, w, h];
+ * a circle at (x, y) of radius `r`; or, with `a0` and `a1`, the band of
+ * that circle's stroke `w` wide between those angles (radians, a0 <= a1,
+ * as a canvas arc runs).
+ */
+export function hitContains(hit, x, y) {
+  if (hit.rect) {
+    const [rx, ry, rw, rh] = hit.rect;
+    return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
+  }
+  const d = Math.hypot(x - hit.x, y - hit.y);
+  if (hit.a0 === undefined) return d <= hit.r;
+  if (Math.abs(d - hit.r) > hit.w / 2) return false;
+  const turn = 2 * Math.PI;
+  const along = (((Math.atan2(y - hit.y, x - hit.x) - hit.a0) % turn) + turn) % turn;
+  return along <= hit.a1 - hit.a0;
+}
