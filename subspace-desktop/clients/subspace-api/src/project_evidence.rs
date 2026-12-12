@@ -159,14 +159,15 @@ impl Client {
             return Ok(None);
         }
         let parameters = query.parameters()?;
+        let url = transport::endpoint(&self.base, &["projects", project, "evidence"], &parameters)?;
         self.current()?;
         let result: Result<ProjectEvidence, Error> =
-            self.get(&["projects", project, "evidence"], &parameters);
+            transport::get_evidence(&self.agent, &url, self.access_jwt.as_ref());
         self.current()?;
         match result {
             Ok(page) if page.entries_belong_to_issues() => Ok(Some(page)),
             Ok(_) => Err(Error::InvalidResponse),
-            Err(error) if transport::hidden_endpoint(error) => Ok(None),
+            Err(Error::UnexpectedStatus(404 | 405 | 501)) => Ok(None),
             Err(error) => Err(error),
         }
     }

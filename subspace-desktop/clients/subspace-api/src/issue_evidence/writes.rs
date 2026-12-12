@@ -5,7 +5,7 @@ use ureq::{
 };
 use uuid::Uuid;
 
-use super::{IssueEvidence, IssueEvidenceImage, unmarked_not_found};
+use super::{IssueEvidence, IssueEvidenceImage};
 use crate::{Backend, Client, Error, transport, uploads::ImageDeclaration};
 
 pub const MAX_ISSUE_EVIDENCE_IMAGES: usize = 12;
@@ -157,7 +157,7 @@ fn check_write_response(response: Response<Body>) -> Result<Response<Body>, Erro
     if matches!(
         response.status(),
         StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
-    ) || unmarked_not_found(&response)
+    ) || transport::unmarked_not_found(&response)
     {
         return Err(Error::Unsupported);
     }

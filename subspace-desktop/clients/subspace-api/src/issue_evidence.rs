@@ -139,11 +139,7 @@ impl Client {
         query: &[(String, String)],
     ) -> Result<Page<IssueEvidence>, Error> {
         let url = transport::endpoint(&self.base, &["issues", reference, "evidence"], query)?;
-        let response = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())?;
-        if unmarked_not_found(&response) {
-            return Err(Error::UnexpectedStatus(response.status().as_u16()));
-        }
-        transport::read_json(transport::check_response(response)?)
+        transport::get_evidence(&self.agent, &url, self.access_jwt.as_ref())
     }
 
     pub(crate) fn fetch_issue_evidence_image(
@@ -169,9 +165,4 @@ impl Client {
             limit,
         )
     }
-}
-
-fn unmarked_not_found(response: &ureq::http::Response<ureq::Body>) -> bool {
-    response.status() == ureq::http::StatusCode::NOT_FOUND
-        && !transport::is_problem_response(response)
 }

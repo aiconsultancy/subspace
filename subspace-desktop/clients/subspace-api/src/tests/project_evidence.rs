@@ -83,3 +83,21 @@ fn older_endpoints_and_nett_are_hidden_but_a_service_error_is_reported() {
     assert!(nett.project_evidence("SUB", &query).unwrap().is_none());
     assert_eq!(mock.requests().len(), 1);
 }
+
+#[test]
+fn a_problem_404_reports_a_missing_project() {
+    let mock = Mock::with_headers(|_| {
+        (
+            404,
+            vec![(
+                "Content-Type".into(),
+                "application/problem+json; charset=utf-8".into(),
+            )],
+            json!({"status":404, "title":"Not Found", "detail":"Project not found."}).to_string(),
+        )
+    });
+    assert!(matches!(
+        client(&mock).project_evidence("SUB", &ProjectEvidenceQuery::default()),
+        Err(Error::NotFound)
+    ));
+}
