@@ -416,3 +416,15 @@ async fn a_comment_reports_how_many_replies_it_has() {
     assert_eq!(detail.comments[0].reply_count, 3);
     assert!(!detail.comments[0].deleted);
 }
+
+#[tokio::test]
+async fn a_managed_irc_login_is_refused_for_an_endpoint_without_tls() {
+    let (client, captured) = client(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}").await;
+    assert!(matches!(
+        client
+            .irc_credential("irc://irc.example.test:6667".into(), Cancellation::new())
+            .await,
+        Err(ServiceError::InsecureEndpoint)
+    ));
+    assert!(captured.lock().unwrap().is_empty());
+}
