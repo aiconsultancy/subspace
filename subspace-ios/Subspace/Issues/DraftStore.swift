@@ -1,38 +1,156 @@
 import Observation
 
-/// Unsent issue text, keyed by issue. It outlives reloads and access changes. It goes when the
-/// server confirms the text, refuses the write, or the paired session ends (REQ-09).
+/// Unsent issue text for one paired session (REQ-09). It outlives reloads, access changes and
+/// stale-version conflicts. It goes when the server confirms it or refuses the write, and when
+/// the session ends.
 @MainActor
 @Observable
 final class DraftStore {
-    struct IssueDraft: Equatable, Sendable {
+    /// An edit of one issue, made against `base`: a field equal to the base's value is unchanged.
+    struct Edit: Equatable, Sendable {
+        fileprivate(set) var base: IssueDetail
+        var title: String
+        var description: String
+        var stateId: String
+        var assigneeId: String?
+        /// Set when the same field changed here and elsewhere; saving waits for `keepMine`.
+        fileprivate(set) var conflict: Conflict?
+
+        init(base: IssueDetail) {
+            self.base = base
+            title = base.fields.title
+            description = base.description ?? ""
+            stateId = base.fields.state.id
+            assigneeId = base.fields.assignee?.userId
+        }
+    }
+
+    /// The server's values of the conflicting text fields; `nil` where only state or assignee did.
+    struct Conflict: Equatable, Sendable {
         var title: String?
         var description: String?
     }
 
-    private(set) var issues: [String: IssueDraft] = [:]
-    var newIssueTitle = ""
-
-    subscript(id: String) -> IssueDraft? {
-        get { issues[id] }
-        set { issues[id] = newValue }
+    struct NewIssue: Equatable, Sendable {
+        var title = ""
+        var description = ""
     }
 
-    /// Clears the fields the server confirmed, keeping anything typed since they were sent.
-    func confirm(_ id: String, submitted: IssueDraft) {
-        guard var draft = issues[id] else { return }
-        if draft.title == submitted.title { draft.title = nil }
-        if draft.description == submitted.description { draft.description = nil }
-        issues[id] = draft.title == nil && draft.description == nil ? nil : draft
+    var edits: [String: Edit] = [:]
+    var comments: [String: String] = [:]
+    var newIssue = NewIssue()
+
+    func beginEditing(_ detail: IssueDetail) {
+        if edits[detail.id] == nil { edits[detail.id] = Edit(base: detail) }
     }
 
-    /// Drops an issue's unsent text after the server refused the write.
+    func cancelEditing(_ id: String) {
+        edits[id] = nil
+    }
+
+    func keepMine(_ id: String) {
+        edits[id]?.conflict = nil
+    }
+
+    /// The server saved `submitted`. Fields typed since stay as a new edit of `saved`.
+    func confirm(_ id: String, submitted: Edit, saved: IssueDetail) {
+        guard var edit = edits[id] else { return }
+        if edit.title == submitted.title { edit.title = saved.fields.title }
+        if edit.description == submitted.description { edit.description = saved.description ?? "" }
+        if edit.stateId == submitted.stateId { edit.stateId = saved.fields.state.id }
+        if edit.assigneeId == submitted.assigneeId { edit.assigneeId = saved.fields.assignee?.userId }
+        edit.base = saved
+        edit.conflict = nil
+        edits[id] = edit == Edit(base: saved) ? nil : edit
+    }
+
+    func confirmComment(_ id: String, submitted: String) {
+        if comments[id] == submitted { comments[id] = nil }
+    }
+
+    func confirmNewIssue(_ submitted: NewIssue) {
+        if newIssue == submitted { newIssue = NewIssue() }
+    }
+
+    /// The server refused a write to this issue, so its unsent text goes.
     func discard(_ id: String) {
-        issues[id] = nil
+        edits[id] = nil
+        comments[id] = nil
+    }
+
+    /// Moves each edit onto a newer cached version, keeping the member's changes and flagging
+    /// fields that changed differently on both sides.
+    func follow(_ details: [String: IssueDetail]) {
+        for (id, edit) in edits {
+            guard let latest = details[id], latest.fields.version > edit.base.fields.version else { continue }
+            edits[id] = edit.rebased(onto: latest)
+        }
     }
 
     func removeAll() {
-        issues.removeAll()
-        newIssueTitle = ""
+        edits.removeAll()
+        comments.removeAll()
+        newIssue = NewIssue()
+    }
+}
+
+extension DraftStore.Edit {
+    enum Submission: Equatable {
+        case invalid(String)
+        case unchanged
+        case request(IssueUpdateRequest)
+    }
+
+    /// The sparse update this edit asks for, sent against the base version.
+    var submission: Submission {
+        if conflict != nil { return .invalid("Review the updated fields and tap Keep my changes before saving.") }
+        let title: String
+        switch IssueWriteValidation.validateTitle(self.title) {
+        case .success(let valid): title = valid
+        case .failure(let message): return .invalid(message)
+        }
+        if let message = IssueWriteValidation.validateDescription(description) { return .invalid(message) }
+        let descriptionChange: IssueDescriptionChange
+        if description == (base.description ?? "") {
+            descriptionChange = .unchanged
+        } else if description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            descriptionChange = base.description == nil ? .unchanged : .clear
+        } else {
+            descriptionChange = .set(description)
+        }
+        let assigneeChange: IssueAssigneeChange = assigneeId == base.fields.assignee?.userId
+            ? .unchanged : assigneeId.map(IssueAssigneeChange.assign) ?? .unassign
+        let request = IssueUpdateRequest(
+            issueId: base.id,
+            expectedVersion: base.fields.version,
+            title: title == base.fields.title ? nil : title,
+            descriptionChange: descriptionChange,
+            stateId: stateId.isEmpty || stateId == base.fields.state.id ? nil : stateId,
+            assigneeChange: assigneeChange
+        )
+        let empty = IssueUpdateRequest(issueId: base.id, expectedVersion: base.fields.version)
+        return request == empty ? .unchanged : .request(request)
+    }
+
+    fileprivate func rebased(onto latest: IssueDetail) -> Self {
+        let old = Self(base: base)
+        let fresh = Self(base: latest)
+        var next = fresh
+        next.title = title == old.title ? fresh.title : title
+        next.description = description == old.description ? fresh.description : description
+        next.stateId = stateId == old.stateId ? fresh.stateId : stateId
+        next.assigneeId = assigneeId == old.assigneeId ? fresh.assigneeId : assigneeId
+        func clash<T: Equatable>(_ mine: T, _ was: T, _ now: T) -> Bool { mine != was && now != was && mine != now }
+        let titleClash = clash(title, old.title, fresh.title)
+        let descriptionClash = clash(description, old.description, fresh.description)
+        if titleClash || descriptionClash || clash(stateId, old.stateId, fresh.stateId)
+            || clash(assigneeId, old.assigneeId, fresh.assigneeId) || conflict != nil
+        {
+            next.conflict = DraftStore.Conflict(
+                title: titleClash ? fresh.title : conflict?.title,
+                description: descriptionClash ? fresh.description : conflict?.description
+            )
+        }
+        return next
     }
 }
