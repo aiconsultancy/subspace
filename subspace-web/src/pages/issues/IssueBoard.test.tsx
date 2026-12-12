@@ -281,6 +281,28 @@ describe("the issue board", () => {
     ).resolves.toBeInTheDocument();
   });
 
+  it("does not say nothing matches while a new project's rows load", async () => {
+    // Only Mobile has an offline mode; the search stays across the switch.
+    const user = userEvent.setup();
+
+    server.use(slowList("MOB"));
+    await board();
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search issues" }),
+      "Offline mode{Enter}",
+    );
+    await screen.findByText(/No issues match/u);
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project" }),
+      "MOB",
+    );
+
+    expect(screen.queryByText(/No issues match/u)).toBeNull();
+    await expect(
+      screen.findByRole("link", { name: /^MOB-1:/u }, boardLoad),
+    ).resolves.toBeInTheDocument();
+  });
+
   it("moves a card from its Move to… menu", async () => {
     await board();
 

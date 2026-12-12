@@ -22,14 +22,10 @@ export function useBoard(page: ProjectIssues, controls: ListControls) {
   const { items, parents } = page.list;
   const { view, states, canCreate } = page;
   const showSubIssues = controls.subIssues;
-  const projectKey = page.project?.key;
 
   const board = useMemo(
     () =>
-      // Right after a project switch, the list shows the last project's
-      // rows until the new ones arrive: the board waits for them.
-      items === undefined ||
-      items.some((issue) => issue.projectKey !== projectKey)
+      items === undefined
         ? undefined
         : buildBoard(items, {
             view,
@@ -38,7 +34,7 @@ export function useBoard(page: ProjectIssues, controls: ListControls) {
             states,
             parents,
           }),
-    [items, projectKey, view, showSubIssues, showClosed, states, parents],
+    [items, view, showSubIssues, showClosed, states, parents],
   );
 
   let empty: string | null = null;
