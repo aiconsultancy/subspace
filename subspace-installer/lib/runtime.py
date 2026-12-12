@@ -176,6 +176,7 @@ USAGE_GUARD_MODELS = {
 }
 USAGE_GUARD_SOURCE = "src/backends/quota/usage-guard.ts"
 USAGE_COLLECTOR = "usage-collect"
+USAGE_COLLECTOR_UNITS = (f"{PREFIX}{USAGE_COLLECTOR}.service", f"{PREFIX}{USAGE_COLLECTOR}.timer")
 USAGE_SNAPSHOT_DIR = f"{PREFIX}usage"
 USAGE_SNAPSHOT = Path("/run") / USAGE_SNAPSHOT_DIR / "balances.json"
 QUOTA_MANAGEMENT_KEY = "quota-management-key"
@@ -1961,11 +1962,6 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
     if path.exists() and not path.is_symlink():
         info = path.stat()
         if info.st_uid == 0 and info.st_gid == gid and stat.S_IMODE(info.st_mode) == mode and path.read_text() == content:
-            if durable:
-                # A previous process may have stopped between replacing the file and syncing its directory.
-                with path.open("rb") as stream:
-                    os.fsync(stream.fileno())
-                sessions.sync_directory(path.parent)
             return
     if pending:
         (STATE / "pending").touch()
@@ -1981,7 +1977,11 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
             stream.close()
             os.replace(temp, path)
             if durable:
-                sessions.sync_directory(path.parent)
+                descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
         finally:
             temp.unlink(missing_ok=True)
 
@@ -2217,9 +2217,9 @@ def serve_unit(name, description, command, user, after=(), env=None, user_paths=
     return unit
 
 
-def save_settings(name, settings, user, *, pending=True):
+def save_settings(name, settings, user):
     path = ETC / f"{name}.json"
-    write(path, json_text(settings), 0o640, user, pending=pending)
+    write(path, json_text(settings), 0o640, user)
     return path
 
 
@@ -2285,7 +2285,7 @@ def configure_git(person, user, home, prune, protected, workflow_repos=()):
             run("git", "config", "--global", "--replace-all", "--", key, value, user=user)
 
 
-def configure_github_officer_tools(cfg, homes, *, pending=True):
+def configure_github_officer_tools(cfg, homes):
     registry_path = ETC / "officer-github.json"
     wrapper_path = APP / "bin/subspace-github-officer"
     registry = {}
@@ -2313,11 +2313,11 @@ def configure_github_officer_tools(cfg, homes, *, pending=True):
         registry_path.unlink(missing_ok=True)
         wrapper_path.unlink(missing_ok=True)
         return
-    write(registry_path, json_text(registry), 0o644, pending=pending)
+    write(registry_path, json_text(registry), 0o644)
     command = [*stargate_tool(cfg, "github-officer.ts"),
                str(stargate_entry(cfg).parents[1] / "scripts/github-local-app.ts")]
     write(wrapper_path, "#!/bin/sh\nSTARGATE_GITHUB_APP_CONFIG=" + shlex.quote(str(registry_path)) +
-          ' exec ' + shlex.join(command) + ' "$@"\n', 0o755, pending=pending)
+          ' exec ' + shlex.join(command) + ' "$@"\n', 0o755)
 
 
 def github_officer_mcp_command(cfg):
@@ -2470,14 +2470,10 @@ def stargate_has_subspace_agents(cfg):
     return (stargate_checkout(cfg["stargate"]["ref"]) / SUBSPACE_AGENTS_FILE).is_file()
 
 
-def stargate_has_usage_collector(cfg):
-    source = stargate_checkout(cfg["stargate"]["ref"]) / "src/backends/quota/collector-snapshot.ts"
-    return source.is_file()
-
-
 def collects_usage(cfg):
+    source = stargate_entry(cfg).parents[1] / "src/backends/quota/collector-snapshot.ts"
     return (cfg["usageGuard"]["enabled"] and "reportChannel" not in cfg["integrations"]["usage"]
-            and stargate_has_usage_collector(cfg))
+            and not web.management(cfg) and source.is_file())
 
 
 def stargate_has_officer_model(cfg):
@@ -2641,23 +2637,20 @@ def captain_permissions(cfg, person, *, flint=False):
     return [*permissions, *CREW_GRANTS, *([DISPATCH_GRANT] if issue_dispatch_enabled(cfg) else [])]
 
 
-def crew_project(person, home, repo):
-    return {"projectDirectory": str(home / "workspace" / repo),
-            "worktrees": {worker["id"]: str(crew_worktree(home, worker, repo)) for worker in person["crew"]}}
-
-
-def extra_crew_projects(cfg, person, home):
-    return {repo: crew_project(person, home, repo) for repo in list(cfg["repositories"])[1:]}
-
-
 def crew_options(cfg, person, home, engine_port, session_id, captain_directory=None):
     """Stargate crew plugin options: one worktree per repository per crew member, under the captain.
 
     The captain's directory is where its pinned root works: by default its workspace, which need not be a Git
     repository and lies outside every worktree; the first repository stays the default project either way.
     """
+    repos = list(cfg["repositories"])
+
+    def project(repo):
+        return {"projectDirectory": str(home / "workspace" / repo),
+                "worktrees": {worker["id"]: str(crew_worktree(home, worker, repo)) for worker in person["crew"]}}
+
     harness = person["harness"]
-    default = crew_project(person, home, next(iter(cfg["repositories"])))
+    default = project(repos[0])
     options = {
         "namespace": f"{cfg['slug']}-{person['id']}",
         "stateDirectory": str(home / ".local/stargate-crew"),
@@ -2685,8 +2678,8 @@ def crew_options(cfg, person, home, engine_port, session_id, captain_directory=N
     }
     if cfg["usageGuard"]["enabled"]:
         options["usageGuardFile"] = str(usage_guard_file())
-    if projects := extra_crew_projects(cfg, person, home):
-        options["projects"] = projects
+    if len(repos) > 1:
+        options["projects"] = {repo: project(repo) for repo in repos[1:]}
     return options
 
 
@@ -3379,7 +3372,7 @@ def irc_officer(cfg, person, registration):
     }
 
 
-def render_proxy(cfg, tokens):
+def render_proxy(cfg, management_key):
     home = account(PROXY, STATE / "proxy")
     proxy = cfg["proxy"]
     panel = web.management(cfg)
@@ -3392,12 +3385,12 @@ def render_proxy(cfg, tokens):
         "routing": {"retry": {"request-retry": proxy["requestRetries"]}},
         "plugins": {"enabled": False},
     }
-    if "proxy-management-key" in tokens:
-        key = tokens["proxy-management-key"]
+    if management_key is not None:
         # The paired panel can read this file back, so it then holds only the key's bcrypt form, which CLIProxyAPI
         # accepts as is (it cannot write its own hash back to the read-only file).
         hashed = ETC / web.MANAGEMENT_HASH
-        options["management"]["secret-key"] = web.management_hash(APP / "bin/caddy", hashed, key) if panel else key
+        options["management"]["secret-key"] = (
+            web.management_hash(APP / "bin/caddy", hashed, management_key) if panel else management_key)
     if not panel:
         (ETC / web.MANAGEMENT_HASH).unlink(missing_ok=True)
     config_path = save_settings("proxy", options, PROXY)
@@ -3421,23 +3414,23 @@ def usage_collector_units(cfg, management_key):
         "enabled": True, "providers": list(USAGE_GUARD_MODELS),
         "proxy": proxy, "snapshotFile": str(USAGE_SNAPSHOT),
     }}), PROXY)
-    entrypoint = stargate_checkout(cfg["stargate"]["ref"]) / STARGATE_MAIN
+    proxy_unit = f"{PREFIX}proxy.service"
     description = "Collect Stargate provider quota"
-    service = serve_unit(
-        USAGE_COLLECTOR, description, f"{APP}/bin/bun {entrypoint} usage collect --config {config}",
-        PROXY, [f"{PREFIX}proxy.service"], oneshot=True, toolchain=False,
+    serve_unit(
+        USAGE_COLLECTOR, description, f"{APP}/bin/bun {stargate_entry(cfg)} usage collect --config {config}",
+        PROXY, [proxy_unit], oneshot=True, toolchain=False, unit_options=[f"PartOf={proxy_unit}"],
         # The collector reads quota over HTTP. Hide the proxy's home before any OAuth files exist there.
         service_options=[f"RuntimeDirectory={USAGE_SNAPSHOT_DIR}", "RuntimeDirectoryMode=0755",
                          "RuntimeDirectoryPreserve=yes", "TimeoutStartSec=15s",
                          f"InaccessiblePaths={STATE / 'proxy'}"],
     )
-    timer = f"{PREFIX}{USAGE_COLLECTOR}.timer"
+    _, timer = USAGE_COLLECTOR_UNITS
     write(SYSTEMD / timer, "\n".join([
         "[Unit]", f"Description={description}", "",
         "[Timer]", "OnActiveSec=1s", "OnUnitActiveSec=1min", "AccuracySec=1s",
         "", "[Install]", "WantedBy=timers.target", "",
     ]), 0o644)
-    return [service, timer]
+    return USAGE_COLLECTOR_UNITS
 
 
 def loopback_api(api):
@@ -4070,51 +4063,7 @@ def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True):
     return references
 
 
-def render_fleet_checkouts(cfg, homes):
-    """Update repository-dependent settings on the installed OpenCode fleet."""
-    reconcile_workspaces(cfg, homes, pending=False)
-    gateway = read_json(ETC / "stargate.json")
-    flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
-    permissions = {}
-    for person in cfg["members"]:
-        agent_id = person["id"]
-        user = f"ss-{agent_id}"
-        home = homes[agent_id]
-        engine = read_json(ETC / f"opencode-{agent_id}.json")
-        installed = read_json(ETC / f"engine-{agent_id}.json")
-        documents = render_officer_documents(cfg, person, home, installed["directory"], flint=flint)
-        engine["permissions"] = harness_permissions(cfg, person, flint=flint)
-        if person["crew"]:
-            for worker in person["crew"]:
-                engine["agents"][worker["agent"]]["system"] = documents["crew"][worker["id"]]
-            # The first plugin, when installed, is the crew plugin. The default checkout stays fixed.
-            if plugins := engine.get("plugins"):
-                projects = extra_crew_projects(cfg, person, home)
-                options = plugins[0]["options"]
-                if projects:
-                    options["projects"] = projects
-                else:
-                    options.pop("projects", None)
-        save_settings(f"opencode-{agent_id}", engine, user, pending=False)
-        permissions[agent_id] = captain_permissions(cfg, person, flint=flint)
-
-    # Slack and Teams reuse the same OpenCode backends as IRC.
-    by_auth = {entry["backend"]["headersEnv"]["authorization"]: permissions[entry["id"]]
-               for entry in gateway["irc"]}
-    for entry in [*gateway["irc"], *gateway.get("bots", []), *gateway.get("teams", [])]:
-        backend = entry["backend"]
-        if backend.get("headersEnv", {}).get("authorization") in by_auth:
-            backend["permissions"] = by_auth[backend["headersEnv"]["authorization"]]
-    api = gateway["api"]
-    api.pop("pullRequestRepositories", None)
-    if stargate_has_pull_request_repositories(cfg) and (repositories := pull_request_repositories(cfg, homes)):
-        api["pullRequestRepositories"] = repositories
-    save_settings("stargate", gateway, GATEWAY, pending=False)
-    configure_github_officer_tools(cfg, homes, pending=False)
-    repository_refresh_units(cfg, pending=False)
-
-
-def provision_fleet_checkouts():
+def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     from http.client import HTTPException
     import sqlite3
     from urllib.error import HTTPError, URLError
@@ -4122,16 +4071,9 @@ def provision_fleet_checkouts():
 
     import crew_mapping
 
-    cache = ETC / "extra-secrets.json"
-    if (STATE / "pending").exists() or read_json(cache, private=True).get("proxyManagement", {}).get("pending"):
-        print("Fleet checkout waits for the current installer changes to be applied.")
-        return
-    config = read_json(ETC / "fleet.json", private=True)
-    secrets_snapshot = read_json(ETC / "secrets.json", private=True)
-    cfg = validate(config, secrets_snapshot, check_files=False)
     if not cfg["fleetCheckout"]:
         return
-    homes = {person["id"]: STATE / "agents" / person["id"] for person in cfg["members"]}
+    dirty = STATE / "pending"
     receipt = STATE / "pending-fleet-checkouts"
     rejected = ETC / "fleet-checkouts-rejected.json"
     rear, *captains = cfg["members"]
@@ -4142,6 +4084,9 @@ def provision_fleet_checkouts():
     progress = (read_json(receipt, private=True) if receipt.exists() else
                 {"previous": active, "phase": "staging", "staged": active})
     recovering = progress["phase"] == "activating"
+    if dirty.exists() and not recovering:
+        print("Fleet checkout waits for the current installer changes to be applied.")
+        return
     previous = progress["previous"]
     saved = progress["staged"]
     sources = ETC / "repository-sources.json"
@@ -4242,7 +4187,7 @@ def provision_fleet_checkouts():
     def activate(rows, restart=True, recovering=False):
         nonlocal restart_attempted
         candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=rows)
-        render_fleet_checkouts(candidate, homes)
+        render(candidate, read_json(ETC / "extra-secrets.json", private=True), install=False)
         run(APP / "lib/runtime.py", "check")
         if not restart:
             return
@@ -4275,13 +4220,14 @@ def provision_fleet_checkouts():
         require(fleet_checkout.wait_for(healthy, 90), "The fleet did not report the expected crew checkouts.")
 
     users = [GATEWAY, *(f"ss-{person['id']}" for person in cfg["members"])]
-    if recovering:
+    if progress["phase"] == "activating":
         with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
             require(fleet_checkout.wait_for(lambda: services_idle(recovering=True), 90),
                     "Fleet checkout recovery is waiting for running work to finish.")
             activate(previous, recovering=True)
-            write(registry, json_text(previous), pending=False, durable=True)
+            write(registry, json_text(previous), durable=True)
             write(rejected, json_text(progress["signature"]), pending=False, durable=True)
+            dirty.unlink(missing_ok=True)
             receipt.unlink()
         return
 
@@ -4339,6 +4285,7 @@ def provision_fleet_checkouts():
             authorized = set(desired(defer_failure=True))
             ready = [row for row in saved if row in previous or fleet_checkout.canonical(row["url"]) in authorized]
             if ready == previous:
+                dirty.unlink(missing_ok=True)
                 receipt.unlink()
                 return
             signature["repositories"] = sorted(authorized)
@@ -4350,6 +4297,7 @@ def provision_fleet_checkouts():
             except CheckoutBusy as error:
                 activate(previous, restart=False)
                 run("systemctl", "daemon-reload")
+                dirty.unlink(missing_ok=True)
                 write(receipt, json_text(progress), pending=False, durable=True)
                 print(error)
                 for row in ready:
@@ -4362,10 +4310,12 @@ def provision_fleet_checkouts():
                         events.append(("failed", "Checkout activation failed. See the fleet journal for the recovery result.", fleet_checkout.canonical(row["url"])))
                 activate(previous, restart=restart_attempted, recovering=True)
                 write(rejected, json_text(signature), pending=False, durable=True)
+                dirty.unlink(missing_ok=True)
                 receipt.unlink()
                 raise
-            write(registry, json_text(ready), pending=False, durable=True)
+            write(registry, json_text(ready), durable=True)
             rejected.unlink(missing_ok=True)
+            dirty.unlink(missing_ok=True)
             receipt.unlink()
             for row in ready:
                 if row not in previous:
@@ -4378,9 +4328,6 @@ def provision_fleet_checkouts():
 def maintain(action):
     with open("/run/lock/subspace-fleet.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if action == "checkouts":
-            provision_fleet_checkouts()
-            return
         config = read_json(ETC / "fleet.json", private=True)
         secret_config = read_json(ETC / "secrets.json", private=True)
         cfg = validate(config, secret_config, check_files=False)
@@ -4393,6 +4340,8 @@ def maintain(action):
         elif action == "prune":
             run("journalctl", "--namespace=subspace-fleet", "--rotate", f"--vacuum-time={settings['logDays']}d")
             prune_worktrees(cfg["repositories"], cfg["members"], homes, settings["worktreeDays"])
+        elif action == "checkouts":
+            provision_fleet_checkouts(config, secret_config, cfg, homes)
         else:
             raise Invalid("Unknown maintenance task.")
 
@@ -4679,13 +4628,13 @@ def repository_refresh_policy(tool, repository, peer):
     }
 
 
-def repository_refresh_units(cfg, *, pending=True):
+def repository_refresh_units(cfg):
     rear = cfg["members"][0]
     if not has_repository_refresh(cfg, rear):
         (ETC / "repo-refresh.json").unlink(missing_ok=True)
         return []
     write(ETC / "repo-refresh.json",
-          json_text({"rearAdmiral": rear["id"], "repositories": cfg["repositories"]}), pending=pending)
+          json_text({"rearAdmiral": rear["id"], "repositories": cfg["repositories"]}))
     user = f"ss-{rear['id']}"
     socket_unit = f"{PREFIX}repo-refresh.socket"
     service_unit = f"{PREFIX}repo-refresh@.service"
@@ -4703,7 +4652,7 @@ MaxConnections=32
 RemoveOnStop=yes
 [Install]
 WantedBy=sockets.target
-""", 0o644, pending=pending)
+""", 0o644)
     broker = " ".join([*stargate_tool(cfg, "repo-refresh.ts"), "serve", "--", "/usr/bin/python3",
                        str(APP / "lib/runtime.py"), "repo-refresh-policy"])
     write(SYSTEMD / service_unit, f"""[Unit]
@@ -4719,7 +4668,7 @@ ProtectHome=yes
 ReadWritePaths={git_directories}
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-""", 0o644, pending=pending)
+""", 0o644)
     return [service_unit, socket_unit]
 
 
@@ -4769,79 +4718,7 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def direct_proxy_management(cfg, extra):
-    key = extra.get("tokens", {}).get("proxy-management-key") if management_key_wanted(cfg) else None
-    return {"mode": "direct", "key": key}
-
-
-def applied_proxy_management(cfg, extra):
-    if record := extra.get("proxyManagement"):
-        return record["applied"]
-    # A legacy cache supplies a direct key only.
-    return direct_proxy_management(cfg, extra)
-
-
-def install_render(cfg, extra, prune):
-    """Record the mode and its key together before rendering either one."""
-    cache = ETC / "extra-secrets.json"
-    previous = read_json(cache, private=True) if cache.exists() else {}
-    applied = applied_proxy_management(cfg, previous)
-    pending = previous.get("proxyManagement", {}).get("pending")
-    if collects_usage(cfg):
-        key = next((pair["key"] for pair in (pending, applied)
-                    if pair and pair["mode"] == "snapshot" and not pair.get("published")), None)
-        while not key or key == cfg["proxy"]["key"]:
-            key = secrets.token_hex(32)
-        prepared = {"mode": "snapshot", "key": key}
-    else:
-        prepared = direct_proxy_management(cfg, extra)
-        # A pending snapshot is discarded here. Remember exposure only if the applied snapshot still holds the key.
-        if (applied["mode"] == "snapshot" and prepared["key"] == applied["key"]
-                and (cfg["usageGuard"]["enabled"] or "reportChannel" in cfg["integrations"]["usage"])):
-            applied = {**applied, "published": True}
-    if prepared != applied or (pending and pending != applied):
-        # A retry must restart CLIProxyAPI even when all rendered files already match.
-        (STATE / "pending").touch()
-    # Keep the operator's direct-mode credentials in tokens, independent of the selected snapshot key.
-    extra = {**extra, "proxyManagement": {"applied": applied, "pending": prepared}}
-    write(cache, json_text(extra), pending=False, durable=True)
-    render(cfg, extra, prune)
-
-
-def finish_proxy_management():
-    cache = ETC / "extra-secrets.json"
-    extra = read_json(cache, private=True)
-    if pending := extra.get("proxyManagement", {}).get("pending"):
-        extra["proxyManagement"] = {"applied": pending}
-        write(cache, json_text(extra), pending=False, durable=True)
-
-
-def render_officer_documents(cfg, person, home, workspace, *, flint):
-    agent_id = person["id"]
-    user = f"ss-{agent_id}"
-    references = STATE / "references" / agent_id if cfg["repositories"] else None
-    documents = role_documents(cfg, person, references, home, flint=flint)
-    if enrolled(cfg):
-        add_request_guidance(documents, [SUBSPACE_REQUEST.name])
-    command = ["runuser", "-u", user, "--", str(APP / "lib/runtime.py")]
-    subprocess.run([*command, "role"], input=json_text(documents), text=True, check=True)
-    if person["role"] == "captain":
-        # The workspace instructions live beside the checkouts.
-        subprocess.run(
-            [*command, "workspace-instructions"],
-            input=json_text(workspace_documents(cfg, person, workspace, home)), text=True, check=True,
-        )
-    return documents
-
-
-def render(cfg, extra, prune=False):
-    proxy_management = extra.get("proxyManagement", {}).get("pending") or applied_proxy_management(cfg, extra)
-    require(not proxy_management.get("published"),
-            "Run the installer to replace the published snapshot management key.")
-    management_key = proxy_management["key"]
-    collect_usage = proxy_management["mode"] == "snapshot"
-    require(not collect_usage or management_key != cfg["proxy"]["key"],
-            "Run the installer to replace the snapshot management key with a distinct key.")
+def render(cfg, extra, prune=False, *, install=True):
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -4855,15 +4732,27 @@ def render(cfg, extra, prune=False):
     # Record each captain's root before its checkouts are cloned, so a later run keeps it (captain_roots).
     write(ETC / "session-roots.json",
           json_text({**recorded_roots(), **{agent_id: root["mode"] for agent_id, root in roots.items()}}))
-    guard_enabled = cfg["usageGuard"]["enabled"] and management_key is not None
     tokens = {**extra["tokens"], **extra.get("slack", {}).get(cfg["members"][0]["id"], {})}
-    if management_key is None:
+    if not management_key_wanted(cfg):
         tokens.pop("proxy-management-key", None)
+    proxy_unit = f"{PREFIX}proxy.service"
+    web_unit = f"{PREFIX}web.service"
+    unit_file = ETC / "units"
+    previous_units = unit_file.read_text().splitlines() if unit_file.exists() else []
+    if install:
+        # A dot keeps snapshot keys outside the alphabet accepted for model client keys.
+        snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg) else None
+        units = [render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key")),
+                 *usage_collector_units(cfg, snapshot_key)]
+        collector_uid = pwd.getpwnam(PROXY).pw_uid if snapshot_key is not None else None
+        quota_settings = {}
     else:
-        tokens["proxy-management-key"] = management_key
-    units = [render_proxy(cfg, tokens)]
-    collector_uid = pwd.getpwnam(PROXY).pw_uid if collect_usage else None
-    units.extend(usage_collector_units(cfg, management_key if collect_usage else None))
+        # Checkout changes and commissioning restart the engines and gateway with their installed quota settings.
+        installed_gateway = read_json(ETC / "stargate.json")
+        quota_settings = {name: installed_gateway[name] for name in ("usageGuard", "quotaWatch")
+                          if name in installed_gateway}
+        collector_uid = quota_settings.get("usageGuard", {}).get("snapshotOwnerUid")
+        units = [unit for unit in previous_units if unit in (proxy_unit, *USAGE_COLLECTOR_UNITS)]
     units.extend(repository_refresh_units(cfg))
     # Every officer's memory and task limits, sized from this VM's memory and the fleet (lib/memory.py).
     limits = memory_plan(cfg)["limits"]
@@ -4910,8 +4799,21 @@ def render(cfg, extra, prune=False):
             directory(officer_file_exports(person), 0o2750, user, GATEWAY)
         if mockups.enabled(cfg, person):
             run("mkdir", "-p", "-m", "700", "--", mockups.staging(home), user=user)
-        workspace = roots[agent_id]["path"] if person["role"] == "captain" else rear_directory
-        documents[agent_id] = render_officer_documents(cfg, person, home, workspace, flint=flint)
+        references = STATE / "references" / agent_id if cfg["repositories"] else None
+        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint)
+        if enrolled(cfg):
+            add_request_guidance(documents[agent_id], [SUBSPACE_REQUEST.name])
+        subprocess.run(
+            ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "role"],
+            input=json_text(documents[agent_id]), text=True, check=True,
+        )
+        if person["role"] == "captain":
+            # The workspace's own AGENTS.md and CLAUDE.md, written as the captain beside its checkouts, never in one.
+            subprocess.run(
+                ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "workspace-instructions"],
+                input=json_text(workspace_documents(cfg, person, roots[agent_id]["path"], home)), text=True,
+                check=True,
+            )
         files = extra["cloud"].get(agent_id, {})
         if files or (home / ".config/subspace/cloud/.installer-files").is_file():
             subprocess.run(
@@ -5022,18 +4924,20 @@ def render(cfg, extra, prune=False):
             stakeholder_backend = {key: value for key, value in registrations[rear["id"]]["backend"].items()
                                    if key != "sessionID"}
             integrations, paths = stakeholder_settings(cfg, tokens, stakeholder_backend, user, data, environment,
-                                                       quota_watch=not collect_usage and management_key is not None)
+                                                       quota_watch=install)
             settings.update(integrations)
+            settings.update(quota_settings)
             writable.extend(paths)
-            if not collect_usage and (guard_enabled or "quotaWatch" in settings):
+            if install and collector_uid is None and (cfg["usageGuard"]["enabled"] or "quotaWatch" in settings):
                 subprocess.run(
                     ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "gateway-key"],
-                    input=management_key, text=True, check=True,
+                    input=tokens["proxy-management-key"], text=True, check=True,
                 )
-            if guard_enabled:
+            if install and cfg["usageGuard"]["enabled"]:
+                settings["usageGuard"] = usage_guard_settings(cfg, gateway_home, collector_uid)
+            if "usageGuard" in settings:
                 directory(usage_guard_file().parent, 0o755, user)
                 writable.append(usage_guard_file().parent)
-                settings["usageGuard"] = usage_guard_settings(cfg, home, collector_uid)
             dispatch, dispatch_env = agent_dispatch_settings(cfg)
             if dispatch:
                 settings["agentDispatch"] = dispatch
@@ -5091,24 +4995,27 @@ def render(cfg, extra, prune=False):
         # Before the previews, whose store the web server's group reads.
         account(web.USER, STATE / "web")
     previews = render_mockups(cfg)
-    replaced = web.migrate(ETC, SYSTEMD)
     units.extend(previews)
-    units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
+    replaced = []
+    if install:
+        replaced = web.migrate(ETC, SYSTEMD)
+        units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
+    elif web_unit in previous_units:
+        # The paired management panel's credential is also install-only.
+        units.append(web_unit)
     units.insert(0, render_firewall(cfg, ports, collector_uid))
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
 
-    path = ETC / "units"
     retired_path = ETC / "retired-units"
-    previous = set(path.read_text().splitlines()) if path.exists() else set()
     retired = set(retired_path.read_text().splitlines()) if retired_path.exists() else set()
-    removed = (retired | previous | set(replaced)) - set(units)
+    removed = (retired | set(previous_units) | set(replaced)) - set(units)
     if removed:
         write(retired_path, "".join(f"{unit}\n" for unit in sorted(removed)))
     else:
         retired_path.unlink(missing_ok=True)
-    write(path, "".join(f"{unit}\n" for unit in units))
+    write(unit_file, "".join(f"{unit}\n" for unit in units))
     publish_ready(pins)
 
 
@@ -5157,7 +5064,7 @@ def commission(prune, existing=False):
             pinned.append(person["id"])
     if pinned:
         try:
-            render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune)
+            render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune, install=False)
         except BaseException:
             # A failed re-render restarts nothing: running services keep the configuration they loaded, and
             # a captain's readiness marker is only written once a render completes.
@@ -5329,9 +5236,6 @@ def compose(args):
 
 def main(args):
     verb, *tail = args
-    if verb == "finish-proxy-management":
-        finish_proxy_management()
-        return
     if verb == "usage-guard-summary":
         config = read_json(ETC / "fleet.json", private=True)
         configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
@@ -5341,7 +5245,7 @@ def main(args):
     managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
     if not managed:
         tail = tail[:-1]
-    if verb in {"prepare", "plan", "render", "install-render"}:
+    if verb in {"prepare", "plan", "render"}:
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
         installed = ETC / "fleet.json"
@@ -5359,25 +5263,21 @@ def main(args):
         if saved_config is not None or not installed.exists():
             check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
-        rendering = verb in {"render", "install-render"}
-        require_usage_guard_source(cfg, installed_only=rendering)
-        if cfg["incidentMonitoring"] and not rendering:
+        require_usage_guard_source(cfg, installed_only=verb == "render")
+        if cfg["incidentMonitoring"] and verb != "render":
             require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
-        require_peer_message_source(cfg, installed_only=rendering)
-        require_slack_participant_source(cfg, installed_only=rendering)
-        require_officer_tool_sources(cfg, installed_only=rendering)
+        require_peer_message_source(cfg, installed_only=verb == "render")
+        require_slack_participant_source(cfg, installed_only=verb == "render")
+        require_officer_tool_sources(cfg, installed_only=verb == "render")
         if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
             require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"],
-                                       installed_only=rendering)
-        if rendering:
+                                       installed_only=verb == "render")
+        if verb == "render":
             # Say once per install which captains keep a root other than the workspace, and why.
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            if verb == "install-render":
-                install_render(cfg, read_json(tail[2], private=True), prune)
-            else:
-                render(cfg, read_json(cache, private=True), prune)
+            render(cfg, read_json(cache, private=True), prune)
             return
         directory = Path(tail[-2]) if tail[-2] else None
         previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}

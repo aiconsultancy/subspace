@@ -618,18 +618,6 @@ def check_shape(phase):
     # The fixture's cpa site names CLIProxyAPI, so the web server may reach it too.
     model_uids = {0, operator, pwd.getpwnam("ss-fleet-gateway").pw_uid, pwd.getpwnam("ss-fleet-web").pw_uid,
                   *(pwd.getpwnam(f"ss-{agent}").pw_uid for agent in MEMBERS)}
-    if "snapshotFile" in guard:
-        proxy = pwd.getpwnam("ss-fleet-proxy")
-        model_uids.add(proxy.pw_uid)
-        assert guard["snapshotOwnerUid"] == proxy.pw_uid
-        config = etc / "usage-collector.json"
-        collector = json.loads(config.read_text())["usageCollector"]
-        key = Path(collector["proxy"]["managementKeyFile"])
-        for path in (config, key):
-            info = path.lstat()
-            assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
-            assert (info.st_uid, info.st_gid) == (proxy.pw_uid, proxy.pw_gid)
-        assert collector["snapshotFile"] == guard["snapshotFile"] != guard["stateFile"]
     for worker in CREW:
         try:
             pwd.getpwnam(f"ss-ouzel-{worker}")

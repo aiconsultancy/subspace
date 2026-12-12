@@ -141,7 +141,7 @@ class FleetCheckoutTests(unittest.TestCase):
                  "stargate": {"ref": "example-ref", "api": {"port": 8484}}}
         staged = {"previous": [], "phase": "staging", "staged": [extra]}
 
-        def validate(_config, _secrets, *, check_files, checkout_rows=()):
+        def validate(_config, _secrets, *, check_files, checkout_rows):
             repositories = {"default": default, **{row["id"]: row for row in checkout_rows}}
             return {**fleet, "repositories": repositories}
 
@@ -155,8 +155,7 @@ class FleetCheckoutTests(unittest.TestCase):
             token = root / "gateway/data/api-token"
             token.parent.mkdir(parents=True)
             token.write_text("fixture")
-            (root / "engine-example-admiral.json").write_text("{}")
-            for name in ("fleet.json", "secrets.json", "extra-secrets.json"):
+            for name in ("engine-example-admiral.json", "extra-secrets.json"):
                 (root / name).write_text("{}")
             lookup = SimpleNamespace(returncode=0, stdout=json.dumps({"repositories": ["example/site"]}))
             with (patch.multiple(runtime, APP=root, ETC=root, STATE=root),
@@ -165,14 +164,14 @@ class FleetCheckoutTests(unittest.TestCase):
                   patch.object(runtime, "subspace_request", return_value=[]),
                   patch.object(runtime.subprocess, "run", return_value=lookup),
                   patch.object(runtime, "run") as service,
-                  patch.object(runtime, "render_fleet_checkouts") as render,
+                  patch.object(runtime, "render") as render,
                   patch.object(runtime, "officer_unit", return_value="example-officer.service"),
                   patch.object(runtime, "has_repository_refresh", return_value=False),
                   patch.object(crew_mapping, "read", return_value={"admiral": {"activity": "idle"}, "ships": []}),
                   patch.object(fleet_checkout, "drain_source", return_value=root),
                   patch.object(fleet_checkout, "hold_admission", side_effect=lambda *args: nullcontext()),
                   patch.object(fleet_checkout, "local_work_idle", side_effect=[True, True, False]) as idle):
-                runtime.provision_fleet_checkouts()
+                runtime.provision_fleet_checkouts({}, {}, fleet, {})
                 self.assertEqual(json.loads(receipt.read_text()), staged)
                 self.assertFalse((root / "fleet-checkouts-rejected.json").exists())
                 self.assertEqual(list(render.call_args.args[0]["repositories"]), ["default"])
@@ -180,7 +179,7 @@ class FleetCheckoutTests(unittest.TestCase):
 
                 idle.side_effect = None
                 idle.return_value = True
-                runtime.provision_fleet_checkouts()
+                runtime.provision_fleet_checkouts({}, {}, fleet, {})
                 self.assertFalse(receipt.exists())
                 self.assertEqual(json.loads((root / "fleet-checkouts.json").read_text()), [extra])
 

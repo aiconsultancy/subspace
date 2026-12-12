@@ -316,7 +316,7 @@ class SiteTests(unittest.TestCase):
                 patch.object(runtime.web, "management_hash", return_value="$2a$10$fixture") as hashed, \
                 tempfile.TemporaryDirectory() as etc, patch.object(runtime, "ETC", Path(etc)), \
                 patch.object(runtime, "save_settings") as save, patch.object(runtime, "serve_unit") as unit:
-            runtime.render_proxy(cfg, {"proxy-management-key": "fixture-management-key"})
+            runtime.render_proxy(cfg, "fixture-management-key")
             options = save.call_args.args[1]["management"]
             self.assertFalse(options["disable-control-panel"])
             # The panel can read proxy.json back: it holds only the bcrypt form CLIProxyAPI accepts.
@@ -329,7 +329,7 @@ class SiteTests(unittest.TestCase):
             self.assertEqual(unit.call_args.kwargs["env"], {"MANAGEMENT_STATIC_PATH": "/fixture/static"})
             self.assertEqual(unit.call_args.kwargs["user_paths"], [Path("/fixture")])
             cfg["sites"] = []
-            runtime.render_proxy(cfg, {"proxy-management-key": "fixture-management-key"})
+            runtime.render_proxy(cfg, "fixture-management-key")
             self.assertTrue(save.call_args.args[1]["management"]["disable-control-panel"])
             self.assertEqual(save.call_args.args[1]["management"]["secret-key"], "fixture-management-key")
             self.assertIsNone(unit.call_args.kwargs["env"])

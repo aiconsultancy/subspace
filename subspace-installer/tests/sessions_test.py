@@ -16,9 +16,8 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
-from types import SimpleNamespace
 import unittest
-from unittest.mock import ANY, patch
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -924,7 +923,7 @@ class InstalledFleet(unittest.TestCase):
     def test_a_failed_re_render_asks_for_no_restart(self):
         self.commission_setup("ouzel")
         pending = self.state / "pending"
-        with patch.object(runtime, "render", side_effect=lambda *_args: pending.touch() or 1 / 0), \
+        with patch.object(runtime, "render", side_effect=lambda *_args, **_kwargs: pending.touch() or 1 / 0), \
                 self.assertRaises(ZeroDivisionError):
             runtime.commission(False)
         self.assertFalse(pending.exists())
@@ -1405,487 +1404,140 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotIn("usageGuardFile",
                          runtime.crew_options(cfg, cfg["members"][1], self.state, 4097, "ses_fixture"))
 
-    def usage_collector_fleet(self):
-        config, private = crew_fleet("ouzel")
-        app = Path(self.root.name) / "app"
-        config["stargate"] = {"ref": "b" * 40}
-        self.start(patch.object(runtime, "APP", app))
+    def use_snapshot_checkout(self, config):
+        self.start(patch.object(runtime, "APP", Path(self.root.name) / "app"))
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
         runtime.render_proxy.side_effect = self.render_proxy
-        checkout = runtime.stargate_checkout(config["stargate"]["ref"])
-        collector_source = checkout / "src/backends/quota/collector-snapshot.ts"
-        collector_source.parent.mkdir(parents=True)
-        collector_source.touch()
-        return config, private
+        config["stargate"] = {**config.get("stargate", {}), "ref": "b" * 40}
+        source = runtime.stargate_checkout(config["stargate"]["ref"]) / "src/backends/quota"
+        source.mkdir(parents=True)
+        for name in ("collector-snapshot.ts", "usage-guard.ts"):
+            (source / name).touch()
 
-    def test_usage_collector_rotates_the_direct_polling_key_and_leaves_home_files(self):
-        config, private = self.usage_collector_fleet()
-        app = runtime.APP
-        checkout = runtime.stargate_checkout(config["stargate"]["ref"])
+    def test_snapshot_install_rotates_only_the_proxy_and_collector_key(self):
+        config, private = crew_fleet("ouzel")
+        self.use_snapshot_checkout(config)
+        self.start(patch.object(runtime, "require_officer_tool_sources"))
+        fleet, secrets, cache = (self.etc / name for name in ("fleet.json", "secrets.json", "extra-secrets.json"))
+        for path, data in ((fleet, config), (secrets, private), (cache, {"tokens": MANAGEMENT_KEY, "cloud": {}})):
+            runtime.write(path, runtime.json_text(data))
+        old_key = MANAGEMENT_KEY["proxy-management-key"]
+        for home in ("gateway", "agents/atlas"):
+            runtime.write(self.state / home / "quota-management-key", old_key)
+        proxy = self.etc / "proxy.json"
+        collector = self.etc / "usage-collector.json"
+        previous_key = old_key
+
+        for _ in range(2):
+            runtime.subprocess.run.reset_mock()
+            runtime.main(["render", str(fleet), str(secrets), "false"])
+
+            guard = runtime.read_json(self.etc / "stargate.json")["usageGuard"]
+            settings = runtime.read_json(collector)["usageCollector"]
+            key_file = Path(settings["proxy"]["managementKeyFile"])
+            key = key_file.read_text()
+            self.assertRegex(key, r"^ss\.[a-f0-9]{64}$")
+            self.assertNotEqual(key, previous_key)
+            self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], key)
+            self.assertEqual(settings["snapshotFile"], guard["snapshotFile"])
+            self.assertEqual(guard["snapshotOwnerUid"], os.getuid())
+            self.assertNotIn("proxy", guard)
+            for path in (collector, key_file):
+                info = path.lstat()
+                self.assertTrue(stat.S_ISREG(info.st_mode))
+                self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
+                self.assertEqual((info.st_uid, info.st_gid), (os.getuid(), os.getgid()))
+            self.assertFalse(any(call.args[0][-1] == "gateway-key" or key in str(call.kwargs.get("input"))
+                                 for call in runtime.subprocess.run.call_args_list))
+            for path in Path(self.root.name).rglob("*"):
+                if path.is_file() and path not in (proxy, key_file):
+                    self.assertNotIn(key, path.read_text(), str(path))
+            self.assertTrue((self.state / "pending").exists())
+            (self.state / "pending").unlink()
+            previous_key = key
+
+        service, timer = runtime.USAGE_COLLECTOR_UNITS
+        self.assertIn("PartOf=subspace-fleet-proxy.service", (self.systemd / service).read_text())
+        self.assertTrue({service, timer, "subspace-fleet-proxy.service"} <=
+                        set((self.etc / "units").read_text().splitlines()))
+        for home in ("gateway", "agents/atlas"):
+            self.assertEqual((self.state / home / "quota-management-key").read_text(), old_key)
+
+    def test_direct_polling_uses_the_supplied_management_key(self):
+        config, private = crew_fleet("ouzel")
+        self.use_snapshot_checkout(config)
+        # A paired management panel also needs the operator's key.
+        with patch.object(runtime.web, "management", return_value=True):
+            self.assertFalse(runtime.collects_usage(runtime.validate(config, private)))
         config["stakeholders"] = {"slack": {"appId": "AFIXTURE1", "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}}
         config["usage"] = {"reportChannel": "CFIXTURE1"}
-        extra = {"cloud": {}, "tokens": MANAGEMENT_KEY, "slack": {"atlas": {
-            "appId": "AFIXTURE1", "slack-app-token": "xapp-1-fixture", "slack-bot-token": "xoxb-1-fixture"}},
-            "medical": {}}
-        gateway_key = self.state / "gateway/quota-management-key"
-        officer_key = self.state / "agents/atlas/quota-management-key"
-        service = "subspace-fleet-usage-collect.service"
-        timer = "subspace-fleet-usage-collect.timer"
-        key = MANAGEMENT_KEY["proxy-management-key"]
-        cache = self.etc / "extra-secrets.json"
-
-        def render():
+        cfg = runtime.validate(config, private)
+        for key in ("fixture-proxy-management-key", "fixture-next-management-key", "fixture-proxy-management-key"):
+            extra = {"cloud": {}, "tokens": {"proxy-management-key": key}, "slack": {"atlas": {
+                "appId": "AFIXTURE1", "slack-app-token": "xapp-1-fixture", "slack-bot-token": "xoxb-1-fixture",
+            }}}
             runtime.subprocess.run.reset_mock()
-            runtime.install_render(runtime.validate(config, private), extra, False)
-            runtime.finish_proxy_management()
-            return json.loads((self.etc / "stargate.json").read_text())
+            runtime.render(cfg, extra)
 
-        settings = render()
-        self.assertEqual(settings["usageGuard"]["proxy"], settings["quotaWatch"]["proxy"])
-        self.assertEqual(settings["quotaWatch"]["report"]["channel"], "CFIXTURE1")
-        self.assertEqual(settings["usageGuard"]["proxy"]["managementKeyFile"], str(gateway_key))
-        self.assertFalse((self.systemd / service).exists())
-        self.assertFalse((self.systemd / timer).exists())
-        runtime.render_firewall.assert_called_with(ANY, ANY, None)
-        runtime.subprocess.run.assert_any_call(
-            ["runuser", "-u", runtime.GATEWAY, "--", str(app / "lib/runtime.py"), "gateway-key"],
-            input=key, text=True, check=True,
-        )
+            settings = runtime.read_json(self.etc / "stargate.json")
+            proxy = {"baseURL": "http://127.0.0.1:8317",
+                     "managementKeyFile": str(self.state / "gateway/quota-management-key")}
+            self.assertEqual(settings["usageGuard"]["proxy"], proxy)
+            self.assertEqual(settings["quotaWatch"]["proxy"], proxy)
+            self.assertEqual(settings["quotaWatch"]["report"]["channel"], "CFIXTURE1")
+            self.assertEqual(runtime.read_json(self.etc / "proxy.json")["management"]["secret-key"], key)
+            runtime.subprocess.run.assert_any_call(
+                ["runuser", "-u", runtime.GATEWAY, "--", str(runtime.APP / "lib/runtime.py"), "gateway-key"],
+                input=key, text=True, check=True,
+            )
+            self.assertFalse((self.etc / "usage-collector.json").exists())
+            self.assertTrue(set(runtime.USAGE_COLLECTOR_UNITS).isdisjoint((self.etc / "units").read_text().splitlines()))
 
-        config["rearAdmiral"]["harness"] = {"type": "claude-sdk", "family": "claude"}
-        settings = render()
-        self.assertNotIn("usageGuard", settings)
-        self.assertEqual(settings["quotaWatch"]["proxy"]["managementKeyFile"], str(officer_key))
-        runtime.subprocess.run.assert_any_call(
-            ["runuser", "-u", "ss-atlas", "--", str(app / "lib/runtime.py"), "gateway-key"],
-            input=key, text=True, check=True,
-        )
-        # The render fixture stubs runuser. Create copies left by both gateway types and a retired officer.
-        retired_key = self.state / "agents/retired/quota-management-key"
-        for path in (gateway_key, officer_key, retired_key):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(key)
-            path.chmod(0o600)
-        unrelated = self.state / "agents/ouzel/quota-management-key"
-        unrelated.parent.mkdir(parents=True, exist_ok=True)
-        unrelated.write_text("captain's file\n")
-        unrelated.chmod(0o600)
-        # Use the test process's IDs to exercise the real owner-only file writer without root.
-        proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
-        lookup = self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
-        config["rearAdmiral"].pop("harness")
-        config.pop("usage")
-        settings = render()
-        lookup.assert_called_with(runtime.PROXY)
-        for path in (gateway_key, officer_key, retired_key):
-            self.assertEqual(path.read_text(), key, path)
-        self.assertEqual(unrelated.read_text(), "captain's file\n")
-        self.assertFalse(any(call.args[0][-1] == "gateway-key" for call in runtime.subprocess.run.call_args_list))
-        self.assertNotIn("quotaWatch", settings)
-        guard = settings["usageGuard"]
-        self.assertNotIn("proxy", guard)
-        self.assertEqual(guard["snapshotOwnerUid"], proxy_user.pw_uid)
-        self.assertEqual(guard["snapshotMaxAgeMs"], 120_000)
-        self.assertEqual(guard["stateFile"], str(self.state / "usage-guard/quota.json"))
-        runtime.render_firewall.assert_called_with(ANY, ANY, proxy_user.pw_uid)
-
-        collector_path = self.etc / "usage-collector.json"
-        collector = json.loads(collector_path.read_text())["usageCollector"]
-        self.assertTrue(collector["enabled"])
-        self.assertEqual(collector["providers"], ["claude", "codex"])
-        self.assertEqual(collector["proxy"]["baseURL"], "http://127.0.0.1:8317")
-        self.assertEqual(collector["snapshotFile"], guard["snapshotFile"])
-        collector_key = Path(collector["proxy"]["managementKeyFile"])
-        self.assertEqual(collector_key, self.etc / "quota-management-key")
-        rotated = collector_key.read_text()
-        self.assertRegex(rotated, r"^[a-f0-9]{64}$")
-        self.assertNotEqual(rotated, key)
-        self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], rotated)
-        self.assertIn("subspace-fleet-proxy.service", (self.etc / "units").read_text().splitlines())
-        self.assertTrue((self.state / "pending").is_file())
-        for path in (collector_key, collector_path):
-            info = path.lstat()
-            self.assertTrue(stat.S_ISREG(info.st_mode))
-            self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
-            self.assertEqual((info.st_uid, info.st_gid), (proxy_user.pw_uid, proxy_user.pw_gid))
-
-        unit = (self.systemd / service).read_text().splitlines()
-        snapshot_dir = Path(guard["snapshotFile"]).parent
-        self.assertEqual(snapshot_dir.parent, Path("/run"))
-        for line in ("Type=oneshot", f"User={runtime.PROXY}", f"RuntimeDirectory={snapshot_dir.name}",
-                     "RuntimeDirectoryMode=0755", "RuntimeDirectoryPreserve=yes",
-                     f"InaccessiblePaths={self.state / 'proxy'}",
-                     f"ExecStart={app}/bin/bun {checkout / 'src/main.ts'} usage collect --config {collector_path}"):
-            self.assertIn(line, unit)
-        self.assertNotIn("[Install]", unit)
-        self.assertTrue({"OnActiveSec=1s", "OnUnitActiveSec=1min", "WantedBy=timers.target"} <=
-                        set((self.systemd / timer).read_text().splitlines()))
-        self.assertTrue({service, timer} <= set((self.etc / "units").read_text().splitlines()))
-
-        inodes = [path.stat().st_ino for path in (collector_key, collector_path)]
-        # Rerunning with the original secrets directory must not reactivate the old key.
-        installed_text = cache.read_text()
-        installed = json.loads(installed_text)
-        self.assertEqual(installed["proxyManagement"]["applied"], {"mode": "snapshot", "key": rotated})
-        with patch.object(runtime, "extra_sources", return_value={("proxy-management-key",): key.encode("ascii")}):
-            extra = runtime.extra_snapshot(runtime.validate(config, private), app, installed, False)
-        (self.state / "pending").unlink()
-        self.assertEqual(render(), settings)
-        self.assertEqual(cache.read_text(), installed_text)
-        self.assertEqual([path.stat().st_ino for path in (collector_key, collector_path)], inodes)
-        self.assertFalse((self.state / "pending").exists())
-
-        config["stargate"]["ref"] = "a" * 40
-        settings = render()
-        self.assertIn("proxy", settings["usageGuard"])
-        self.assertNotIn("quotaWatch", settings)
-        self.assertFalse(collector_key.exists())
-        self.assertFalse(collector_path.exists())
-        self.assertEqual(set((self.etc / "retired-units").read_text().splitlines()), {service, timer})
-
-    def test_usage_collector_installed_render_keeps_the_running_proxy_key(self):
-        config, private = self.usage_collector_fleet()
-        proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
-        self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
-        cfg = runtime.validate(config, private)
-        cache = self.etc / "extra-secrets.json"
-        collector_key = self.etc / "quota-management-key"
-        proxy = self.etc / "proxy.json"
-        runtime.install_render(cfg, {"tokens": MANAGEMENT_KEY, "cloud": {}}, False)
-        runtime.finish_proxy_management()
-        installed = cache.read_text()
-        running_key = json.loads(proxy.read_text())["management"]["secret-key"]
-        gateway_key = self.state / "gateway/quota-management-key"
-        legacy_key = MANAGEMENT_KEY["proxy-management-key"]
-        runtime.write(gateway_key, legacy_key)
-        collector_key.unlink()
-
-        # A re-render during commissioning uses the installed secrets.
-        runtime.render(cfg, json.loads(installed))
-
-        self.assertEqual(cache.read_text(), installed)
-        self.assertEqual(gateway_key.read_text(), legacy_key)
-        self.assertEqual(collector_key.read_text(), running_key)
-        self.assertEqual(json.loads(proxy.read_text())["management"]["secret-key"], running_key)
-
-    def test_usage_collector_installer_retry_reuses_unexposed_pending_replacement(self):
-        config, private = self.usage_collector_fleet()
-        proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
-        self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
-        cfg = runtime.validate(config, private)
-        cache = self.etc / "extra-secrets.json"
-        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}}
-        runtime.write(cache, runtime.json_text(extra))
-        runtime.render_proxy.side_effect = OSError("Proxy config write failed")
-
-        with self.assertRaisesRegex(OSError, "Proxy config write failed"):
-            runtime.install_render(cfg, extra, False)
-
-        saved = json.loads(cache.read_text())
-        prepared = saved["proxyManagement"]["pending"]
-        replacement = prepared["key"]
-        self.assertNotEqual(replacement, MANAGEMENT_KEY["proxy-management-key"])
-        self.assertEqual(prepared, {"mode": "snapshot", "key": replacement})
-        self.assertFalse((self.etc / "quota-management-key").exists())
-        (self.state / "pending").unlink()
-
-        runtime.render_proxy.side_effect = self.render_proxy
-        staged = runtime.extra_snapshot(cfg, None, saved, prune=True)
-        runtime.install_render(cfg, staged, True)
-        self.assertEqual(json.loads(cache.read_text())["proxyManagement"]["pending"], prepared)
-        self.assertEqual((self.etc / "quota-management-key").read_text(), replacement)
-        self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], replacement)
-        self.assertTrue((self.state / "pending").exists())
-
-        runtime.finish_proxy_management()
-        activated = json.loads(cache.read_text())
-        self.assertEqual(activated["proxyManagement"], {"applied": prepared})
-
-    def test_usage_collector_rotates_a_recorded_snapshot_key_matching_the_model_client_key(self):
-        config, private = self.usage_collector_fleet()
-        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
-        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}}
-        cache = self.etc / "extra-secrets.json"
-        for state in ("applied", "pending"):
-            with self.subTest(state=state):
-                client_key = private["proxyKey"]
-                applied = {"mode": "direct", "key": MANAGEMENT_KEY["proxy-management-key"]}
-                record = {"applied": applied, state: {"mode": "snapshot", "key": client_key}}
-                runtime.write(cache, runtime.json_text({**extra, "proxyManagement": record}))
-
-                runtime.install_render(runtime.validate(config, private), extra, False)
-
-                key = (self.etc / "quota-management-key").read_text()
-                proxy = json.loads((self.etc / "proxy.json").read_text())
-                self.assertEqual(proxy["access"]["api-keys"], [client_key])
-                self.assertNotEqual(key, client_key)
-                self.assertEqual(proxy["management"]["secret-key"], key)
-                self.assertEqual(json.loads(cache.read_text())["proxyManagement"]["pending"],
-                                 {"mode": "snapshot", "key": key})
-
-    def test_usage_collector_retry_rotates_a_published_snapshot_key_after_gateway_copy_is_deleted(self):
-        config, private = self.usage_collector_fleet()
-        proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
-        self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
-        snapshot = runtime.validate(config, private)
-        direct = runtime.validate({**config, "stargate": {"ref": "a" * 40}}, private)
-        cache = self.etc / "extra-secrets.json"
-        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}}
-        runtime.write(cache, runtime.json_text(extra))
-
-        runtime.install_render(snapshot, extra, False)
-        runtime.finish_proxy_management()
-        applied = json.loads(cache.read_text())["proxyManagement"]["applied"]
-        replacement = applied["key"]
-
-        gateway_key = self.state / "gateway/quota-management-key"
-        gateway_key.parent.mkdir(exist_ok=True)
-
-        def publish(command, **kwargs):
-            if command[-1] == "gateway-key":
-                recorded = json.loads(cache.read_text())
-                self.assertEqual(recorded["proxyManagement"], {
-                    "applied": {**applied, "published": True},
-                    "pending": {"mode": "direct", "key": replacement},
-                })
-                runtime.write.assert_any_call(cache, runtime.json_text(recorded), pending=False, durable=True)
-                self.assertEqual(kwargs["input"], replacement)
-                gateway_key.write_text(kwargs["input"])
-
-        # The operator gives direct mode the snapshot key. Stop before finalising the direct install.
-        with patch.object(runtime.subprocess.run, "side_effect", publish):
-            runtime.install_render(direct, {**extra, "tokens": {"proxy-management-key": replacement}}, False)
-        self.assertEqual(gateway_key.read_text(), replacement)
-        gateway_key.unlink()
-
-        saved = json.loads(cache.read_text())
-        applied = saved["proxyManagement"]["applied"]
-        with self.assertRaisesRegex(runtime.Invalid, "replace the published snapshot management key"):
-            runtime.render(snapshot, {**saved, "proxyManagement": {"applied": applied}})
-
-        runtime.install_render(snapshot, extra, False)
-        runtime.finish_proxy_management()
-
-        installed = json.loads(cache.read_text())
-        active = installed["proxyManagement"]["applied"]["key"]
-        self.assertNotEqual(active, replacement)
-        self.assertEqual(installed["proxyManagement"], {"applied": {"mode": "snapshot", "key": active}})
-        self.assertEqual((self.etc / "quota-management-key").read_text(), active)
-        self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], active)
-        self.assertFalse(gateway_key.exists())
-
-    def test_usage_collector_no_systemd_renders_a_private_pending_pair(self):
-        config, private = self.usage_collector_fleet()
-        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
-        checkout = runtime.stargate_checkout(config["stargate"]["ref"])
-        (checkout / runtime.USAGE_GUARD_SOURCE).touch()
-        scripts = checkout / "scripts"
-        scripts.mkdir()
-        for name in ("repo-refresh.ts", "repo-refresh-host.ts"):
-            (scripts / name).touch()
-        (scripts / "officer-tools-contract.json").write_text('{"refresh": 2}')
-        exposed = MANAGEMENT_KEY["proxy-management-key"]
-        supplied = "fixture-operator-management-key"
-        cache = self.etc / "extra-secrets.json"
-        runtime.write(cache, runtime.json_text({"tokens": MANAGEMENT_KEY, "cloud": {}}))
-        for name, value in (("fleet.json", config), ("secrets.json", private),
-                            ("staged.json", {"tokens": {"proxy-management-key": supplied}, "cloud": {}})):
-            runtime.write(self.etc / name, runtime.json_text(value))
-
-        # The --no-systemd path runs install-render and skips activation and finalisation.
-        runtime.main(["install-render", str(self.etc / "fleet.json"), str(self.etc / "secrets.json"),
-                      str(self.etc / "staged.json"), "false"])
-
-        key = (self.etc / "quota-management-key").read_text()
-        self.assertRegex(key, r"^[a-f0-9]{64}$")
-        self.assertNotIn(key, (supplied, exposed))
-        self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], key)
-        self.assertEqual(json.loads(cache.read_text())["proxyManagement"], {
-            "applied": {"mode": "direct", "key": exposed}, "pending": {"mode": "snapshot", "key": key},
-        })
-        # A re-render during manual commissioning uses the same prepared pair.
-        runtime.render(runtime.validate(config, private), json.loads(cache.read_text()))
-        self.assertEqual((self.etc / "quota-management-key").read_text(), key)
-        self.assertFalse(any(call.args[0][-1] == "gateway-key" for call in runtime.subprocess.run.call_args_list))
-
-    def usage_checkout_fleet(self):
+    def test_checkout_recovery_keeps_the_installed_proxy_and_collector(self):
         config, private, extra, _, _, _ = self.hosted()
         config["captains"][1].pop("harness")
         config["fleetCheckout"] = {"defaultRepository": "project", "calendar": "daily"}
         config["stargate"]["api"] = {"port": 8484}
-        self.start(patch.object(runtime, "APP", Path(self.root.name) / "app"))
-        runtime.render_proxy.side_effect = self.render_proxy
-        collector_source = runtime.stargate_checkout("b" * 40) / "src/backends/quota/collector-snapshot.ts"
-        collector_source.parent.mkdir(parents=True)
-        collector_source.touch()
-        return config, private, extra
-
-    def checkout_recovery_receipt(self, cfg):
+        self.use_snapshot_checkout(config)
+        cfg = runtime.validate(config, private)
+        staged = [{"id": "library", "url": "https://github.com/example/library", "private": False}]
         receipt = self.state / "pending-fleet-checkouts"
         runtime.write(receipt, runtime.json_text({
-            "previous": [], "staged": [{"id": "library", "url": "https://github.com/example/library", "private": False}],
-            "phase": "activating", "ircKeys": [],
+            "previous": [], "staged": staged, "phase": "activating", "ircKeys": [],
             "signature": {"stargateRef": cfg["stargate"]["ref"], "repositories": ["example/library"]},
-        }), pending=False)
-        return receipt
-
-    def write_checkout_fleet_config(self, config, private):
-        runtime.write(self.etc / "fleet.json", runtime.json_text(config))
-        runtime.write(self.etc / "secrets.json", runtime.json_text(private))
-
-    def assert_checkout_recovery_defers(self, config, private, receipt):
-        self.write_checkout_fleet_config(config, private)
-        saved = receipt.read_bytes()
-        self.events.clear()
-        runtime.render_proxy.reset_mock()
-        runtime.run.reset_mock()
-        runtime.subprocess.run.reset_mock()
-
-        with patch.object(runtime, "validate") as validate:
-            runtime.provision_fleet_checkouts()
-
-        validate.assert_not_called()
-        self.assertEqual(receipt.read_bytes(), saved)
-        self.assertEqual(self.events, [])
-        runtime.render_proxy.assert_not_called()
-        runtime.run.assert_not_called()
-        runtime.subprocess.run.assert_not_called()
-
-    def test_usage_checkout_recovery_defers_after_proxy_restart_before_promotion(self):
-        config, private, extra = self.usage_checkout_fleet()
-        cfg = runtime.validate(config, private)
-        runtime.install_render(cfg, extra, False)
-        runtime.finish_proxy_management()
-        receipt = self.checkout_recovery_receipt(cfg)
-
-        config["stargate"]["ref"] = "b" * 40
-        cfg = runtime.validate(config, private)
-        runtime.install_render(cfg, extra, False)
-        runtime.run("systemctl", "restart", "subspace-fleet-proxy.service")
-        # Model interruption after the proxy restart. The pair alone must prevent recovery.
-        (self.state / "pending").unlink()
-        cached = json.loads((self.etc / "extra-secrets.json").read_text())["proxyManagement"]
-        proxy = self.etc / "proxy.json"
-        before = proxy.read_bytes()
-        self.assertEqual(cached["applied"]["mode"], "direct")
-        self.assertEqual(cached["pending"]["mode"], "snapshot")
-        self.assertEqual(json.loads(before)["management"]["secret-key"], cached["pending"]["key"])
-
-        self.assert_checkout_recovery_defers(config, private, receipt)
-        self.assertEqual(proxy.read_bytes(), before)
-
-    def test_usage_checkout_recovery_defers_during_a_pending_downgrade(self):
-        config, private, extra = self.usage_checkout_fleet()
-        config["stargate"]["ref"] = "b" * 40
-        cfg = runtime.validate(config, private)
-        runtime.install_render(cfg, extra, False)
-        runtime.finish_proxy_management()
-        receipt = self.checkout_recovery_receipt(cfg)
-        config["stargate"]["ref"] = "a" * 40
-        (self.state / "pending").touch()
-        cache = self.etc / "extra-secrets.json"
-        self.assertNotIn("pending", json.loads(cache.read_text())["proxyManagement"])
-
-        self.assert_checkout_recovery_defers(config, private, receipt)
-        self.assertTrue((self.state / "pending").exists())
-
-    def test_usage_checkout_recovery_rolls_back_projects_with_the_installed_snapshot(self):
-        config, private, extra = self.usage_checkout_fleet()
-        config["stargate"]["ref"] = "b" * 40
-        cfg = runtime.validate(config, private)
-        receipt = self.checkout_recovery_receipt(cfg)
-        staged = runtime.read_json(receipt, private=True)["staged"]
-        progress = runtime.validate(config, private, checkout_rows=staged)
+        }))
         self.start(patch.object(runtime, "stargate_has_pull_request_repositories", return_value=True))
         workspace = self.state / "agents/ouzel/workspace"
         self.store.save({"sessionID": "ses_fixture", "directory": str(workspace), "project": str(workspace / "project"),
                          "crew": list(fixture.CREW), "confirmed": True})
-        runtime.install_render(progress, extra, False)
-        runtime.finish_proxy_management()
-        (self.state / "pending").unlink()
-        protected = [self.etc / name for name in ("extra-secrets.json", "proxy.json", "usage-collector.json",
-                                                 "quota-management-key", "units")]
-        before = [path.read_bytes() for path in protected]
+        runtime.render(runtime.validate(config, private, checkout_rows=staged), extra)
+        protected = [self.etc / name for name in ("proxy.json", "usage-collector.json", "quota-management-key")]
+        protected.extend(self.systemd / unit for unit in ("subspace-fleet-proxy.service", *runtime.USAGE_COLLECTOR_UNITS))
+        before = [(path.read_bytes(), path.stat().st_ino) for path in protected]
         gateway = self.etc / "stargate.json"
         settings = runtime.read_json(gateway)
-        self.assertTrue(settings["api"]["pullRequestRepositories"])
-        self.assertNotIn("proxy", settings["usageGuard"])
+        self.assertIn("example/library", settings["api"]["pullRequestRepositories"].values())
         self.start(patch.object(runtime.fleet_checkout, "active_irc_keys", return_value=set()))
         self.start(patch.object(runtime.fleet_checkout, "drain_source"))
         self.start(patch.object(runtime.fleet_checkout, "hold_admission", return_value=contextlib.nullcontext()))
         self.start(patch.object(runtime.fleet_checkout, "local_work_idle", return_value=True))
         self.start(patch.object(runtime.fleet_checkout, "wait_for", return_value=True))
         runtime.render_proxy.reset_mock()
-        self.write_checkout_fleet_config(config, private)
+        runtime.subprocess.run.reset_mock()
 
-        runtime.provision_fleet_checkouts()
+        homes = {person["id"]: self.state / "agents" / person["id"] for person in cfg["members"]}
+        runtime.provision_fleet_checkouts(config, private, cfg, homes)
 
         self.assertFalse(receipt.exists())
         self.assertFalse((self.state / "pending").exists())
-        self.assertEqual([path.read_bytes() for path in protected], before)
+        self.assertEqual([(path.read_bytes(), path.stat().st_ino) for path in protected], before)
         runtime.render_proxy.assert_not_called()
+        self.assertFalse(any(call.args[0][-1] == "gateway-key" for call in runtime.subprocess.run.call_args_list))
         options = runtime.read_json(self.etc / "opencode-ouzel.json")["plugins"][0]["options"]
         self.assertNotIn("projects", options)
         after = runtime.read_json(gateway)
         self.assertEqual(after["usageGuard"], settings["usageGuard"])
         self.assertNotIn("example/library", after["api"]["pullRequestRepositories"].values())
-        self.assertNotIn("library", runtime.read_json(self.etc / "repo-refresh.json")["repositories"])
-
-    def test_usage_collector_legacy_upgrade_discards_an_older_gateway_key(self):
-        config, private = self.usage_collector_fleet()
-        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
-        key_a = MANAGEMENT_KEY["proxy-management-key"]
-        key_b = "fixture-later-management-key"
-        gateway_key = self.state / "gateway/quota-management-key"
-        officer_key = self.state / "agents/atlas/quota-management-key"
-        runtime.write(officer_key, key_a)
-        runtime.write(gateway_key, key_b)
-        legacy = {"tokens": {"proxy-management-key": key_b}, "cloud": {}}
-        cache = self.etc / "extra-secrets.json"
-        runtime.write(cache, runtime.json_text(legacy))
-        cfg = runtime.validate(config, private)
-        directory = Path(self.root.name) / "app-secrets"
-        directory.mkdir(mode=0o700)
-        runtime.write(directory / "proxy-management-key", key_a)
-        extra = runtime.extra_snapshot(cfg, directory, legacy, False)
-        self.assertEqual(extra["tokens"]["proxy-management-key"], key_a)
-
-        runtime.install_render(cfg, extra, False)
-        runtime.finish_proxy_management()
-
-        key = (self.etc / "quota-management-key").read_text()
-        self.assertRegex(key, r"^[a-f0-9]{64}$")
-        self.assertNotIn(key, (key_a, key_b))
-        self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], key)
-        self.assertEqual(gateway_key.read_text(), key_b)
-        self.assertEqual(officer_key.read_text(), key_a)
-
-    def test_usage_direct_slack_rerun_uses_the_supplied_management_key(self):
-        config, private = self.usage_collector_fleet()
-        config["stakeholders"] = {"slack": {"appId": "AFIXTURE1", "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}}
-        config["usage"] = {"reportChannel": "CFIXTURE1"}
-        cfg = runtime.validate(config, private)
-        cache = self.etc / "extra-secrets.json"
-        key_a = MANAGEMENT_KEY["proxy-management-key"]
-        key_b = "fixture-next-management-key"
-        extra = {"cloud": {}, "tokens": MANAGEMENT_KEY, "slack": {"atlas": {
-            "appId": "AFIXTURE1", "slack-app-token": "xapp-1-fixture", "slack-bot-token": "xoxb-1-fixture",
-        }}}
-        for supplied in (key_a, key_b, key_a):
-            with self.subTest(key=supplied):
-                previous = json.loads(cache.read_text()) if cache.exists() else extra
-                with patch.object(runtime, "extra_sources", return_value={
-                    ("proxy-management-key",): supplied.encode("ascii"),
-                }):
-                    staged = runtime.extra_snapshot(cfg, runtime.APP, previous, False)
-                runtime.subprocess.run.reset_mock()
-                runtime.install_render(cfg, staged, False)
-                runtime.finish_proxy_management()
-                runtime.subprocess.run.assert_any_call(
-                    ["runuser", "-u", runtime.GATEWAY, "--", str(runtime.APP / "lib/runtime.py"), "gateway-key"],
-                    input=supplied, text=True, check=True,
-                )
-                self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], supplied)
-                self.assertFalse((self.etc / "usage-collector.json").exists())
 
     def test_usage_guard_keeps_the_management_key_away_from_a_native_rear_admirals_tools(self):
         config, private = crew_fleet("ouzel")
