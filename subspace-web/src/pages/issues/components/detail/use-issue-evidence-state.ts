@@ -2,7 +2,7 @@ import {
   useIssueEvidence,
   useRemovedEvidenceEntries,
 } from "@/integrations/issues/evidence-cache.ts";
-import { toApiError } from "@/lib/api/errors.ts";
+import { isEndpointUnavailable, toApiError } from "@/lib/api/errors.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
@@ -32,7 +32,7 @@ export type IssueEvidenceState =
     };
 
 /**
- * A 404 hides Evidence on older APIs. A 403 discards stale entries and shows
+ * An unsupported route hides Evidence on older APIs. A 403 discards stale entries and shows
  * Retry, as does any first-load error. Other refresh failures keep the last
  * entries and show a notice. Only ready evidence has a count.
  */
@@ -41,7 +41,7 @@ export function useIssueEvidenceState(key: string): IssueEvidenceState {
   const removedEntries = useRemovedEvidenceEntries(key);
   const failure = error === null ? null : toApiError(error);
 
-  if (failure?.kind === "notFound") return { status: "unsupported" };
+  if (isEndpointUnavailable(failure)) return { status: "unsupported" };
 
   if (data !== undefined && failure?.kind !== "forbidden")
     return {

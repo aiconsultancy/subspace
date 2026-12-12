@@ -1,0 +1,234 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it } from "vitest";
+
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+import type { ProjectEvidence } from "@/integrations/project-evidence/types.ts";
+
+const page = "/project-evidence?project=PLAT";
+const endpoint = "*/api/v1/projects/:reference/evidence";
+const streamIssue = /^PLAT-31 /u;
+const trackerGroup = "Live updates for the web app";
+const milestoneGroup = "M2 Sessions end to end";
+
+async function openPage(path: string) {
+  const app = await renderApp(path);
+
+  await screen.findByRole("main");
+
+  return app;
+}
+
+function content() {
+  return within(screen.getByRole("main"));
+}
+
+function disclosure(title: string) {
+  const summary = content()
+    .getByText(title, { exact: true })
+    .closest("summary");
+
+  if (summary === null) throw new Error("Missing group disclosure.");
+
+  return summary;
+}
+
+describe("Project evidence", () => {
+  it.each([
+    ["tracker", trackerGroup],
+    ["milestone", milestoneGroup],
+  ] as const)(
+    "shows folding %s groups and passes axe",
+    async (grouping, label) => {
+      const { container } = await openPage(`${page}&groupBy=${grouping}`);
+      const issue = await content().findByRole("link", { name: streamIssue });
+      const summary = disclosure(label);
+      const user = userEvent.setup();
+
+      expect(summary).toHaveTextContent(/\d+ of \d+ issues have evidence/u);
+      await user.click(summary);
+      expect(issue).not.toBeVisible();
+      await user.click(summary);
+      expect(issue).toBeVisible();
+      await expect(axe(container)).resolves.toHaveNoViolations();
+    },
+  );
+
+  it("shows a single chronological list and totals without grouping, and passes axe", async () => {
+    const { container } = await openPage(`${page}&groupBy=none`);
+
+    const list = await content().findByRole("region", {
+      name: "Issues with evidence",
+    });
+
+    expect(
+      within(list)
+        .getAllByRole("link", { name: /^PLAT-\d+ /u })
+        .map(({ textContent }) => textContent),
+    ).toStrictEqual([
+      "Stream issue changes to the web app over server-sent events",
+      "Publish issue changes on the update stream",
+    ]);
+    expect(
+      content().getByRole("status", { name: "Evidence totals" }),
+    ).toHaveTextContent("2 issues with evidence · 2 items");
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("keeps state, author, grouping and search in the address, then clears the filters", async () => {
+    const user = userEvent.setup();
+    const { container, router } = await openPage(page);
+
+    await content().findByRole("link", { name: streamIssue });
+    await user.click(content().getByRole("button", { name: "Open" }));
+    await user.selectOptions(
+      content().getByRole("combobox", { name: "Group by" }),
+      "none",
+    );
+    await user.selectOptions(
+      content().getByRole("combobox", { name: "Added by" }),
+      "agents",
+    );
+
+    const search = content().getByRole("searchbox", {
+      name: "Search evidence",
+    });
+
+    await user.type(search, "state change{Enter}");
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        project: "PLAT",
+        state: "open",
+        addedBy: "agents",
+        groupBy: "none",
+        q: "state change",
+      });
+    });
+    await content().findByRole("link", { name: streamIssue });
+    expect(
+      content().queryByRole("link", {
+        name: /completed issues? (has|have) no evidence/u,
+      }),
+    ).not.toBeInTheDocument();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+
+    await user.click(content().getByRole("button", { name: "Done" }));
+    await content().findByRole("heading", { name: "No evidence matches" });
+    await expect(axe(container)).resolves.toHaveNoViolations();
+    await user.click(content().getByRole("button", { name: "Clear filters" }));
+    await content().findByRole("link", { name: streamIssue });
+    expect(search).toHaveValue("");
+    expect(router.state.location.search).toMatchObject({
+      project: "PLAT",
+      state: "all",
+      addedBy: "anyone",
+      groupBy: "none",
+    });
+  });
+
+  it("shares the remembered project with Issues and links back with the completed gap filter", async () => {
+    const user = userEvent.setup();
+    const { router } = await openPage(page);
+
+    await content().findByRole("link", { name: streamIssue });
+
+    const gap = content().getByRole("link", {
+      name: /completed issues have no evidence/u,
+    });
+
+    await user.click(gap);
+    await content().findByRole("button", { name: "Remove No evidence filter" });
+    expect(router.state.location.search).toMatchObject({
+      project: "PLAT",
+      view: "done",
+      hasEvidence: false,
+    });
+    expect(
+      content().getByRole("button", { name: "Done", pressed: true }),
+    ).toBeVisible();
+
+    await user.selectOptions(
+      content().getByRole("combobox", { name: "Project" }),
+      "MOB",
+    );
+    await user.click(
+      within(screen.getByRole("list", { name: "Work" })).getByRole("link", {
+        name: "Project evidence",
+      }),
+    );
+    await expect(
+      content().findByRole("link", { name: /^MOB-2 /u }),
+    ).resolves.toBeVisible();
+    await user.selectOptions(
+      content().getByRole("combobox", { name: "Project" }),
+      "PLAT",
+    );
+    await user.click(
+      within(screen.getByRole("list", { name: "Work" })).getByRole("link", {
+        name: "Issues",
+      }),
+    );
+    await expect(
+      content().findByRole("combobox", { name: "Project" }),
+    ).resolves.toHaveValue("PLAT");
+  });
+
+  it("shows a removable Has evidence chip for the true URL filter", async () => {
+    const user = userEvent.setup();
+    const { router } = await openPage("/issues?project=PLAT&hasEvidence=true");
+
+    await user.click(
+      await content().findByRole("button", {
+        name: "Remove Has evidence filter",
+      }),
+    );
+    await waitFor(() => {
+      expect(router.state.location.search).not.toHaveProperty("hasEvidence");
+    });
+  });
+
+  it("has an accessible empty project state", async () => {
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({
+          summary: {
+            issuesWithEvidence: 0,
+            entries: 0,
+            completedWithoutEvidence: 0,
+          },
+          groups: [],
+          items: [],
+          nextCursor: null,
+        } satisfies ProjectEvidence),
+      ),
+    );
+    const { container } = await openPage(page);
+
+    await content().findByRole("heading", { name: "No evidence yet" });
+    expect(
+      content().queryByRole("link", {
+        name: /completed issues? (has|have) no evidence/u,
+      }),
+    ).not.toBeInTheDocument();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("has an accessible no-projects state even when the capability probe finds no project", async () => {
+    server.use(
+      http.get("*/api/v1/projects", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    const { container } = await openPage("/project-evidence");
+
+    await content().findByRole("heading", { name: "No projects yet" });
+    expect(
+      content().queryByRole("combobox", { name: "Project" }),
+    ).not.toBeInTheDocument();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+});

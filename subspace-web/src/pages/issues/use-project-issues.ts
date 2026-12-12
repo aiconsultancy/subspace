@@ -22,6 +22,7 @@ export function useProjectIssues(
   search: {
     readonly project?: string | undefined;
     readonly view?: string | undefined;
+    readonly hasEvidence?: boolean | undefined;
   },
   controls: ListControls,
 ) {
@@ -35,7 +36,11 @@ export function useProjectIssues(
     : { key: null, project: undefined };
 
   const workflow = useWorkflow(project?.key ?? null);
-  const applied = applicableFilters(controls.filters, allFilterFields);
+
+  const applied = applicableFilters(
+    { ...controls.filters, hasEvidence: search.hasEvidence },
+    allFilterFields,
+  );
 
   const list = useIssueListView(
     project ? projectIssuesQuery(project.key, view, applied) : null,

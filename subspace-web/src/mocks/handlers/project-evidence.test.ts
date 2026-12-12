@@ -1,0 +1,142 @@
+import { describe, expect, it } from "vitest";
+
+import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
+import { sampleFiles } from "@/mocks/fixtures/files.ts";
+import { setPersona } from "@/mocks/state.ts";
+import { call, get } from "@/test/mock-requests.ts";
+
+import type { Attachment, IssueSummary } from "@/integrations/issues/types.ts";
+import type { ProjectEvidence } from "@/integrations/project-evidence/types.ts";
+import type { Page } from "@/lib/api/pages.ts";
+
+const list = "/projects/PLAT/evidence";
+
+describe("the project evidence mock", () => {
+  it("checks sign-in and project scope and marks entries read-only for a viewer", async () => {
+    expect((await get(list, null)).status).toBe(401);
+    setPersona("viewer");
+    const { body, status } = await call<ProjectEvidence>(list);
+
+    expect(status).toBe(200);
+    expect(
+      body.items
+        .flatMap(({ evidence }) => evidence)
+        .every(({ canEdit }) => !canEdit),
+    ).toBe(true);
+    setPersona("waiting");
+    await expect(call(list)).resolves.toMatchObject({
+      status: 404,
+      body: { detail: "Project not found." },
+    });
+  });
+
+  it("keeps the complete group directory and counts on every page", async () => {
+    const { body: first } = await call<ProjectEvidence>(
+      `${list}?groupBy=milestone&limit=1`,
+    );
+
+    expect(first.items.map(({ identifier }) => identifier)).toStrictEqual([
+      "PLAT-31",
+    ]);
+    expect(first.groups).toHaveLength(2);
+
+    const { body: next } = await call<ProjectEvidence>(
+      `${list}?groupBy=milestone&limit=1&cursor=${String(first.nextCursor)}`,
+    );
+
+    expect(next).toMatchObject({
+      groups: first.groups,
+      summary: first.summary,
+    });
+    expect(next.items.map(({ identifier }) => identifier)).toStrictEqual([
+      "PLAT-2",
+    ]);
+    expect(next.nextCursor).toBeNull();
+  });
+
+  it.each([
+    "limit=0",
+    "limit=201",
+    "groupBy=state",
+    "state=done",
+    "addedBy=me",
+  ])("rejects %s", async (query) => {
+    expect((await get(`${list}?${query}`)).status).toBe(400);
+  });
+
+  it("applies state, author and note filters while keeping the completed gap count", async () => {
+    const { body: all } = await call<ProjectEvidence>(list);
+
+    const { body: people } = await call<ProjectEvidence>(
+      `${list}?state=completed&addedBy=people&q=creating%20and%20editing`,
+    );
+
+    const { body: agents } = await call<ProjectEvidence>(
+      `${list}?state=open&addedBy=agents`,
+    );
+
+    expect(all.summary).toMatchObject({ issuesWithEvidence: 2, entries: 2 });
+    expect(people.items.map(({ identifier }) => identifier)).toStrictEqual([
+      "PLAT-2",
+    ]);
+    expect(people.summary.completedWithoutEvidence).toBe(
+      all.summary.completedWithoutEvidence,
+    );
+    expect(agents.items.map(({ identifier }) => identifier)).toStrictEqual([
+      "PLAT-31",
+    ]);
+    expect(agents.summary.completedWithoutEvidence).toBe(0);
+  });
+
+  it("filters both ways on live evidence and matches the completed work gap", async () => {
+    const { body: evidence } = await call<ProjectEvidence>(list);
+    const done = "/issues?project=PLAT&stateType=completed&type=issue";
+
+    const { body: withEvidence } = await call<Page<IssueSummary>>(
+      `${done}&hasEvidence=true`,
+    );
+
+    const { body: withoutEvidence } = await call<Page<IssueSummary>>(
+      `${done}&hasEvidence=false`,
+    );
+
+    expect(
+      withEvidence.items.map(({ identifier }) => identifier),
+    ).toStrictEqual(["PLAT-2"]);
+    expect(withoutEvidence.items).toHaveLength(
+      evidence.summary.completedWithoutEvidence,
+    );
+    expect(
+      withoutEvidence.items.some(({ identifier }) => identifier === "PLAT-2"),
+    ).toBe(false);
+  });
+
+  it("keeps the project previews and attachment listings separate in both directions", async () => {
+    const { body: project } = await call<ProjectEvidence>(list);
+
+    const { body: attachments } = await call<Page<Attachment>>(
+      "/issues/PLAT-31/attachments",
+    );
+
+    const screenshotIds = project.items
+      .find(({ identifier }) => identifier === "PLAT-31")
+      ?.evidence.flatMap(({ media }) => media.map(({ id }) => id));
+
+    const attachmentIds = attachments.items.map(({ mediaId }) => mediaId);
+
+    const attachment = sampleFiles.find(
+      ({ fileName }) => fileName === "dashboard-mock-up.png",
+    );
+
+    expect(attachmentIds).toContain(attachment?.id);
+    expect(screenshotIds).toStrictEqual(
+      issueEvidenceEntry.media.map(({ id }) => id),
+    );
+    expect(screenshotIds).not.toContain(attachment?.id);
+
+    for (const { id, url } of issueEvidenceEntry.media) {
+      expect(attachmentIds).not.toContain(id);
+      expect((await get(url)).status).toBe(200);
+    }
+  });
+});

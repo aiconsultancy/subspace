@@ -6,8 +6,8 @@ import type { IssueQuery, IssueType } from "@/integrations/issues/types.ts";
 import type { MyIssuesTab } from "./my-issues-tabs.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
-/** A project's views: Active (todo and in progress), Backlog, All. */
-export type IssueView = "active" | "backlog" | "all";
+/** A project's views: Active, Backlog, Done and All. */
+export type IssueView = "active" | "backlog" | "done" | "all";
 
 export interface ViewChoice {
   readonly id: IssueView;
@@ -19,6 +19,7 @@ export interface ViewChoice {
 export const issueViews: readonly ViewChoice[] = [
   { id: "active", label: "Active", empty: "No active issues." },
   { id: "backlog", label: "Backlog", empty: "No issues in the backlog." },
+  { id: "done", label: "Done", empty: "No completed issues." },
   { id: "all", label: "All", empty: "No issues in this project yet." },
 ];
 
@@ -27,6 +28,7 @@ export const viewStateTypes: Readonly<Record<IssueView, readonly StateType[]>> =
   {
     active: ["unstarted", "started"],
     backlog: ["backlog"],
+    done: ["completed"],
     all: [],
   };
 
@@ -46,6 +48,7 @@ export interface IssueFilters {
   readonly owner: string;
   /** A label id, or "" for any. */
   readonly label: string;
+  readonly hasEvidence?: boolean | undefined;
 }
 
 export const noFilters: IssueFilters = {
@@ -106,7 +109,11 @@ export function activeFilterCount(filters: IssueFilters) {
 
 /** True when a search or any filter narrows the list. */
 export function isFiltered(filters: IssueFilters) {
-  return filters.q.trim() !== "" || activeFilterCount(filters) > 0;
+  return (
+    filters.q.trim() !== "" ||
+    filters.hasEvidence !== undefined ||
+    activeFilterCount(filters) > 0
+  );
 }
 
 function filterQuery(filters: IssueFilters) {
@@ -124,6 +131,9 @@ function filterQuery(filters: IssueFilters) {
   if (filters.owner !== "") query.owner = [filters.owner];
 
   if (filters.label !== "") query.label = [filters.label];
+
+  if (filters.hasEvidence !== undefined)
+    query.hasEvidence = filters.hasEvidence ? "true" : "false";
 
   return query;
 }
@@ -162,6 +172,9 @@ export function projectIssuesQuery(
     project: projectKey,
     order: view === "backlog" ? "manual" : "priority",
   };
+
+  // The completed work count excludes trackers. Explicit Type filters still apply.
+  if (view === "done") query.type ??= "issue";
 
   const stateTypes = viewStateTypes[view];
 

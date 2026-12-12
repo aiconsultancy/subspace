@@ -5,18 +5,20 @@ export interface ProjectSelectProps {
   readonly projects: readonly Project[];
   /** The open project; null when the URL names one the list lacks. */
   readonly current: string | null;
+  readonly className?: string;
   readonly onSelect: (key: string) => void;
 }
 
-/** Chooses the project whose issues the page lists. */
+/** Chooses the project whose work the page lists. */
 export function ProjectSelect({
   projects,
   current,
+  className,
   onSelect,
 }: ProjectSelectProps) {
   return (
     <NativeSelect
-      id="issues-project"
+      className={className}
       aria-label="Project"
       value={current ?? ""}
       onChange={(event) => {
