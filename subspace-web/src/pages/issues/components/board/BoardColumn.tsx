@@ -77,6 +77,9 @@ export function BoardColumn({
           </span>
           <h2
             id={headingId}
+            // Takes focus when a card moved from its menu leaves the view.
+            tabIndex={-1}
+            data-column={state.id}
             className="min-w-0 text-[13px] font-semibold text-strong wrap-anywhere"
           >
             {state.name}

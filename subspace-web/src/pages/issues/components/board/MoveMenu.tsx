@@ -1,6 +1,6 @@
 import { EllipsisIcon } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { StateIcon } from "@/components/patterns/StateIcon.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -25,7 +25,8 @@ export interface MoveMenuProps {
 /**
  * A card's Move to… menu: the keyboard and screen-reader way to change an
  * issue's state, equal to dragging the card to another column. Arrow keys
- * move through the states and Enter picks one. No issue preview
+ * move through the states and Enter picks one. After a pick the board
+ * places focus, as the card moves to another column. No issue preview
  * opens while it is open.
  */
 export function MoveMenu({
@@ -36,6 +37,7 @@ export function MoveMenu({
   onMove,
 }: MoveMenuProps) {
   const [open, setOpen] = useState(false);
+  const picked = useRef(false);
 
   usePreviewHold(open);
 
@@ -64,6 +66,12 @@ export function MoveMenu({
           align="end"
           sideOffset={4}
           collisionPadding={8}
+          onCloseAutoFocus={(event) => {
+            // The board focuses the card where it lands.
+            if (picked.current) event.preventDefault();
+
+            picked.current = false;
+          }}
           className="z-50 min-w-[8rem] rounded-md border border-line bg-popover p-1 text-[13px] text-popover-foreground shadow-lg"
         >
           <DropdownMenu.Label className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">
@@ -73,6 +81,7 @@ export function MoveMenu({
             <DropdownMenu.Item
               key={state.id}
               onSelect={() => {
+                picked.current = true;
                 onMove(state);
               }}
               className="flex items-center gap-2 rounded-sm px-2 py-1.5 outline-none hover:bg-select data-[highlighted]:bg-select"

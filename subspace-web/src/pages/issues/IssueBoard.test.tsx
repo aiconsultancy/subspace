@@ -238,6 +238,28 @@ describe("the issue board", () => {
     ).resolves.toBeInTheDocument();
   });
 
+  it("keeps focus on a card moved from its menu", async () => {
+    await board();
+    await moveByMenu("PLAT-21", "Todo");
+
+    await waitFor(() => {
+      expect(cardsIn("Todo")).toContain("PLAT-21");
+    });
+    await screen.findByText("PLAT-21 moved to Todo.");
+
+    expect(
+      screen.getByRole("button", { name: "Move PLAT-21 to…" }),
+    ).toHaveFocus();
+  });
+
+  it("focuses the column a card moved from when it leaves the view", async () => {
+    await board("&view=active");
+    await moveByMenu("PLAT-12", "Backlog");
+    await screen.findByText("PLAT-12 moved to Backlog.");
+
+    expect(screen.getByRole("heading", { name: "Todo" })).toHaveFocus();
+  });
+
   it("moves a dragged card to the column it is dropped on", async () => {
     await board();
 
@@ -302,6 +324,11 @@ describe("the issue board", () => {
     );
     expect(cardsIn("Backlog")).toContain("PLAT-21");
     expect(cardsIn("Todo")).not.toContain("PLAT-21");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Move PLAT-21 to…" }),
+      ).toHaveFocus();
+    });
   });
 
   it("says who changed an issue first when the move conflicts", async () => {
