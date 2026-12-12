@@ -1542,18 +1542,48 @@ def quota_proxy(cfg, home):
             "managementKeyFile": str(home / QUOTA_MANAGEMENT_KEY)}
 
 
-def remove_gateway_quota_keys(home, *, include_officer_homes):
-    homes = [home]
+def gateway_quota_keys(home, *, include_officer_homes):
+    homes = [home] if not home.is_symlink() else []
     if include_officer_homes:
         # A previous native rear admiral used its officer home, even if it has since left the roster.
         homes.extend(path for path in (STATE / "agents").glob("*") if not path.is_symlink() and path.is_dir())
     for home in homes:
         key = home / QUOTA_MANAGEMENT_KEY
         try:
-            if not stat.S_ISDIR(key.lstat().st_mode):
-                key.unlink()
-        except (FileNotFoundError, IsADirectoryError):
-            pass
+            if not stat.S_ISREG(key.lstat().st_mode):
+                continue
+            flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+            with os.fdopen(os.open(key, flags), "rb") as stream:
+                if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    yield key, hashlib.sha256(stream.read(257)).hexdigest()
+        except OSError:
+            continue
+
+
+def quota_key_hash(key):
+    return hashlib.sha256(key.encode("ascii")).hexdigest()
+
+
+def snapshot_quota_key(extra, previous, copies):
+    name = "proxy-management-key"
+    key = extra["tokens"][name]
+    previous_key = previous.get("tokens", {}).get(name)
+    known = {quota_key_hash(value) for value in (key, previous_key) if value}
+    retired = set(previous.get("retiredProxyManagementKeys", []))
+    retired.update(known & copies)
+    # A previous key without a matching collector file may have been readable by a gateway.
+    if previous_key:
+        try:
+            collector_key = private_file(ETC / QUOTA_MANAGEMENT_KEY, optional=True)
+        except ValueError:
+            collector_key = None
+        if collector_key != previous_key.encode("ascii"):
+            retired.add(quota_key_hash(previous_key))
+    if retired:
+        extra = {**extra, "retiredProxyManagementKeys": sorted(retired)}
+        if quota_key_hash(key) in retired:
+            extra["tokens"] = {**extra["tokens"], name: secrets.token_hex(32)}
+    return extra, retired
 
 
 def usage_guard_settings(cfg, home, collector_uid=None):
@@ -2120,8 +2150,14 @@ def extra_snapshot(cfg, directory, previous, prune):
     for name in SLACK_TOKEN_FILES:
         configured = [slack_tokens[agent][name] for agent in slack_members(cfg)]
         require(len(set(configured)) == len(configured), f"Each Slack bot needs its own {name}: two officers share one.")
+    retired = previous.get("retiredProxyManagementKeys", [])
     if ("proxy-management-key",) in files:
-        tokens["proxy-management-key"] = pattern(files["proxy-management-key",].decode("ascii").strip(), r"[a-zA-Z0-9_=-]{20,256}", "proxy management key")
+        key = pattern(files["proxy-management-key",].decode("ascii").strip(), r"[a-zA-Z0-9_=-]{20,256}", "proxy management key")
+        if quota_key_hash(key) not in retired:
+            tokens["proxy-management-key"] = key
+        elif "proxy-management-key" in previous["tokens"]:
+            # A secrets directory can still contain the key from before the snapshot upgrade.
+            tokens["proxy-management-key"] = previous["tokens"]["proxy-management-key"]
     if enrolled(cfg):
         if (ENROLMENT_TOKEN,) in files:
             try:
@@ -2161,7 +2197,8 @@ def extra_snapshot(cfg, directory, previous, prune):
     for parts, contents in files.items():
         if len(parts) == 3:
             cloud.setdefault(parts[0], {})[parts[2]] = base64.b64encode(contents).decode("ascii")
-    return {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical}
+    return {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical,
+            **({"retiredProxyManagementKeys": retired} if retired else {})}
 
 
 def directory(path, mode, owner="root", group=None):
@@ -4730,7 +4767,7 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def render(cfg, extra, prune=False):
+def render(cfg, extra, prune=False, *, previous_extra=None):
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -4744,10 +4781,20 @@ def render(cfg, extra, prune=False):
     # Record each captain's root before its checkouts are cloned, so a later run keeps it (captain_roots).
     write(ETC / "session-roots.json",
           json_text({**recorded_roots(), **{agent_id: root["mode"] for agent_id, root in roots.items()}}))
-    tokens = {**extra["tokens"], **extra.get("slack", {}).get(cfg["members"][0]["id"], {})}
     guard_enabled = cfg["usageGuard"]["enabled"]
     collect_usage = (guard_enabled and "reportChannel" not in cfg["integrations"]["usage"]
                      and stargate_has_usage_collector(cfg))
+    previous = extra if previous_extra is None else previous_extra
+    previous_key = previous.get("tokens", {}).get("proxy-management-key")
+    if collect_usage:
+        copies = {digest for _, digest in gateway_quota_keys(STATE / "gateway", include_officer_homes=True)}
+        extra, legacy_quota_keys = snapshot_quota_key(extra, previous, copies)
+    else:
+        legacy_quota_keys = {quota_key_hash(previous_key)} if previous_key else set()
+    # Keep retired fingerprints before removing any copies, so retries cannot reinstall a retired key.
+    if previous_extra is not None or extra != previous:
+        write(ETC / "extra-secrets.json", json_text(extra))
+    tokens = {**extra["tokens"], **extra.get("slack", {}).get(cfg["members"][0]["id"], {})}
     if not management_key_wanted(cfg):
         tokens.pop("proxy-management-key", None)
     units = [render_proxy(cfg, tokens)]
@@ -4931,8 +4978,13 @@ def render(cfg, extra, prune=False):
                     ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "gateway-key"],
                     input=tokens["proxy-management-key"], text=True, check=True,
                 )
-            else:
-                remove_gateway_quota_keys(home, include_officer_homes=collect_usage)
+            elif legacy_quota_keys:
+                for path, digest in gateway_quota_keys(home, include_officer_homes=collect_usage):
+                    if digest in legacy_quota_keys:
+                        try:
+                            path.unlink(missing_ok=True)
+                        except IsADirectoryError:
+                            pass
             if guard_enabled:
                 directory(usage_guard_file().parent, 0o755, user)
                 writable.append(usage_guard_file().parent)
@@ -5273,7 +5325,11 @@ def main(args):
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            render(cfg, read_json(cache, private=True), prune)
+            if len(tail) == 4:
+                previous = read_json(cache, private=True) if cache.exists() else {}
+                render(cfg, read_json(tail[2], private=True), prune, previous_extra=previous)
+            else:
+                render(cfg, read_json(cache, private=True), prune)
             return
         directory = Path(tail[-2]) if tail[-2] else None
         previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}

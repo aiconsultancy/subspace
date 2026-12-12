@@ -411,6 +411,7 @@ class InstalledFleet(unittest.TestCase):
         # The migration needs the web server's group, which this host lacks: web_test.py covers it.
         self.start(patch.object(runtime.web, "migrate", return_value=[]))
         self.start(patch.object(runtime.web, "adapt", side_effect=lambda caddy, text: {"adapted": len(text)}))
+        self.render_proxy = runtime.render_proxy
         self.start(patch.object(runtime, "render_proxy", return_value="subspace-fleet-proxy.service"))
         self.start(patch.object(runtime, "render_view", return_value=["subspace-fleet-view.service"]))
         self.start(patch.object(runtime, "render_firewall", return_value=runtime.FIREWALL))
@@ -1403,28 +1404,32 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotIn("usageGuardFile",
                          runtime.crew_options(cfg, cfg["members"][1], self.state, 4097, "ses_fixture"))
 
-    def test_usage_collector_preserves_slack_reports_and_removes_legacy_keys_on_upgrade(self):
+    def test_usage_collector_rotates_the_direct_polling_key_and_removes_only_legacy_copies(self):
         config, private = crew_fleet("ouzel")
         app = Path(self.root.name) / "app"
         config["stargate"] = {"ref": "b" * 40}
         self.start(patch.object(runtime, "APP", app))
+        runtime.render_proxy.side_effect = self.render_proxy
         checkout = runtime.stargate_checkout(config["stargate"]["ref"])
         collector_source = checkout / "src/backends/quota/collector-snapshot.ts"
         collector_source.parent.mkdir(parents=True)
         collector_source.touch()
         config["stakeholders"] = {"slack": {"appId": "AFIXTURE1", "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}}
         config["usage"] = {"reportChannel": "CFIXTURE1"}
-        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "slack": {"atlas": {
-            "slack-app-token": "xapp-1-fixture", "slack-bot-token": "xoxb-1-fixture"}}}
+        extra = {"cloud": {}, "tokens": MANAGEMENT_KEY, "slack": {"atlas": {
+            "appId": "AFIXTURE1", "slack-app-token": "xapp-1-fixture", "slack-bot-token": "xoxb-1-fixture"}},
+            "medical": {}}
         gateway_key = self.state / "gateway/quota-management-key"
         officer_key = self.state / "agents/atlas/quota-management-key"
         service = "subspace-fleet-usage-collect.service"
         timer = "subspace-fleet-usage-collect.timer"
         key = MANAGEMENT_KEY["proxy-management-key"]
+        cache = self.etc / "extra-secrets.json"
 
         def render():
             runtime.subprocess.run.reset_mock()
-            runtime.render(runtime.validate(config, private), extra)
+            previous = json.loads(cache.read_text()) if cache.exists() else {}
+            runtime.render(runtime.validate(config, private), extra, previous_extra=previous)
             return json.loads((self.etc / "stargate.json").read_text())
 
         settings = render()
@@ -1453,6 +1458,10 @@ class InstalledFleet(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(key)
             path.chmod(0o600)
+        unrelated = self.state / "agents/ouzel/quota-management-key"
+        unrelated.parent.mkdir(parents=True, exist_ok=True)
+        unrelated.write_text("captain's file\n")
+        unrelated.chmod(0o600)
         # Use the test process's IDs to exercise the real owner-only file writer without root.
         proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
         lookup = self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
@@ -1462,6 +1471,7 @@ class InstalledFleet(unittest.TestCase):
         lookup.assert_called_with(runtime.PROXY)
         for path in (gateway_key, officer_key, retired_key):
             self.assertFalse(path.exists(), path)
+        self.assertEqual(unrelated.read_text(), "captain's file\n")
         self.assertFalse(any(call.args[0][-1] == "gateway-key" for call in runtime.subprocess.run.call_args_list))
         self.assertNotIn("quotaWatch", settings)
         guard = settings["usageGuard"]
@@ -1479,7 +1489,12 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(collector["snapshotFile"], guard["snapshotFile"])
         collector_key = Path(collector["proxy"]["managementKeyFile"])
         self.assertEqual(collector_key, self.etc / "quota-management-key")
-        self.assertEqual(collector_key.read_text(), key)
+        rotated = collector_key.read_text()
+        self.assertRegex(rotated, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(rotated, key)
+        self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], rotated)
+        self.assertIn("subspace-fleet-proxy.service", (self.etc / "units").read_text().splitlines())
+        self.assertTrue((self.state / "pending").is_file())
         for path in (collector_key, collector_path):
             info = path.lstat()
             self.assertTrue(stat.S_ISREG(info.st_mode))
@@ -1500,12 +1515,20 @@ class InstalledFleet(unittest.TestCase):
         self.assertTrue({service, timer} <= set((self.etc / "units").read_text().splitlines()))
 
         inodes = [path.stat().st_ino for path in (collector_key, collector_path)]
+        # Rerunning with the original secrets directory must not reactivate the old key.
+        installed_text = cache.read_text()
+        installed = json.loads(installed_text)
+        self.assertEqual(installed["tokens"]["proxy-management-key"], rotated)
+        with patch.object(runtime, "extra_sources", return_value={("proxy-management-key",): key.encode("ascii")}):
+            extra = runtime.extra_snapshot(runtime.validate(config, private), app, installed, False)
+        self.assertEqual(extra["tokens"]["proxy-management-key"], rotated)
         (self.state / "pending").unlink()
         gateway_key.mkdir()
         directory_entry = gateway_key / "keep"
         directory_entry.touch()
         self.assertEqual(render(), settings)
         self.assertTrue(directory_entry.is_file())
+        self.assertEqual(cache.read_text(), installed_text)
         self.assertEqual([path.stat().st_ino for path in (collector_key, collector_path)], inodes)
         self.assertFalse((self.state / "pending").exists())
 
