@@ -23,8 +23,13 @@ export function createList() {
     extent: 0,
     /** Set when something on the tier moves by itself (a pulse or a fade), so frames keep coming. */
     animated: false,
-    animate() {
+    /**
+     * Something between y0 and y1 moves by itself. `moving` (made on first
+     * use) keeps those bands, so a scrolled board knows whether any is in view.
+     */
+    animate(y0 = -Infinity, y1 = Infinity) {
       this.animated = true;
+      (this.moving ??= []).push([y0, y1]);
     },
     hit(region) {
       hits.push(region);
@@ -133,3 +138,46 @@ export function createList() {
 /** Item kinds drawn by the shape, line and particle passes. */
 export const SHAPE_KINDS = new Set(["disk", "hex", "diamond", "arrow", "rrect", "sweep"]);
 export const TEXT_KINDS = new Set(["text", "run", "pill"]);
+
+/**
+ * How far an item reaches up and down, [top, bottom], generously (a text's
+ * ascent and its wrapped lines, a stroke's width); a glow may spill a little
+ * further. Unknown kinds reach everywhere.
+ */
+export function itemBand(item) {
+  switch (item.k) {
+    case "disk":
+      return [item.y - item.r - item.w, item.y + item.r + item.w];
+    case "hex":
+      return [item.y - item.R, item.y + item.R];
+    case "diamond":
+      return [item.y - item.hh, item.y + item.hh];
+    case "arrow":
+      return [item.y - 9 * item.size, item.y + 9 * item.size];
+    case "rrect":
+      return [item.y - item.sw, item.y + item.h + item.sw];
+    case "sweep":
+      return [item.y - item.ry, item.y + item.ry];
+    case "packet":
+      return [item.y - item.len, item.y + item.len];
+    case "line": {
+      let top = Infinity;
+      let bottom = -Infinity;
+      for (let i = 1; i < item.pts.length; i += 2) {
+        top = Math.min(top, item.pts[i]);
+        bottom = Math.max(bottom, item.pts[i]);
+      }
+      return [top - item.w, bottom + item.w];
+    }
+    case "text":
+      return [item.y - item.size * 1.5, item.y + (item.lines - 1) * item.lh + item.size];
+    case "run": {
+      const size = Math.max(12, ...item.parts.map((part) => part.size ?? 12));
+      return [item.y - size * 1.5, item.y + size];
+    }
+    case "pill":
+      return [item.y - item.h, item.y + item.h];
+    default:
+      return [-Infinity, Infinity];
+  }
+}

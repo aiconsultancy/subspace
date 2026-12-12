@@ -75,7 +75,7 @@ export const createBusinessMemory = () => ({ fades: createFades(), paper: { key:
  */
 export function statusPill(list, ctx, x, y, id, state, { since = null, align = "right", max = 200, size = 11 } = {}) {
   const alpha = ctx.memory?.fades.alpha(id, state, ctx.anim, ctx.reduced) ?? 1;
-  if (alpha < 1) list.animate();
+  if (alpha < 1) list.animate(y - 10, y + 10);
   const { tone, bg } = pillColours(state);
   const text = `${statusWord("business", state)}${since === null ? "" : ` · ${formatDuration(ctx.now - since)}`}`;
   list.pill(text, x, y, { size, h: 20, color: [tone, alpha], bg: [bg[0], bg[1] * alpha], dot: tone, align, max });

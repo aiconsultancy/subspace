@@ -961,8 +961,10 @@ setInterval(() => {
   if (document.hidden) return;
   chrome.tickTimes(serverNow());
   if (app.connection.retryAt) updateConnection();
-  // Running times tick once a second; when nothing moves, only the labels need redrawing for that.
-  if (!app.animated || reduced()) requestRender(true);
+  // Running times tick once a second. When nothing moves, the map only needs
+  // its labels redrawn for that; a board's shapes can change with the clock
+  // (a task ageing out of a chart), so a board redraws all of it.
+  if (!app.animated || reduced()) requestRender(inSpace());
 }, 1000);
 
 setInterval(() => {

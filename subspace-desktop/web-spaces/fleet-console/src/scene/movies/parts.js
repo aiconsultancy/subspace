@@ -71,7 +71,7 @@ export function lamp(list, ctx, x, y, state, { since = null, boxed = true, size 
   const left = x - w;
   const rolling = state === "running" && !ctx.reduced;
   const pulse = rolling ? 0.6 + 0.4 * Math.cos(ctx.anim / 380) : 1;
-  if (rolling) list.animate();
+  if (rolling) list.animate(y - 10, y + 10);
   if (boxed) list.rrect(left, y - 9.5, w, 19, 4, { fill: [tone, 0.14], stroke: [tone, 0.75] });
   list.disk(left + (boxed ? 10 : 4), y, 3, { fill: [tone, pulse], glow: rolling ? [tone, 0.5 * pulse] : null });
   list.text(text, left + (boxed ? 18 : 12), y, { size, mono: true, color: [tone, 1], base: "middle" });

@@ -6,7 +6,7 @@
 
 import { bracketOffset, introFrame, warpFrame } from "../camera.js";
 import { focusFor } from "../layout.js";
-import { createList } from "./list.js";
+import { createList, itemBand } from "./list.js";
 import { buildFleetTier } from "./fleet.js";
 import { buildShipTier } from "./ship.js";
 import { buildCrewTier } from "./crew.js";
@@ -65,6 +65,22 @@ const scrollOf = (ctx, selection, list) => ctx.scroll?.(selection, roomOf(ctx, l
 const offsetHits = (hits, dx, dy) =>
   dx || dy ? hits.map((hit) => (hit.rect ? { ...hit, rect: [hit.rect[0] + dx, hit.rect[1] + dy, hit.rect[2], hit.rect[3]] } : { ...hit, x: hit.x + dx, y: hit.y + dy })) : hits;
 
+/** How far past the stage's edges a board still draws, for glows and the scroll's next step. */
+const CULL_MARGIN = 48;
+
+/** The items of a board tier scrolled by `scroll` that reach into a stage `H` tall. */
+function inView(items, scroll, H) {
+  const top = scroll - CULL_MARGIN;
+  const bottom = scroll + H + CULL_MARGIN;
+  return items.filter((item) => {
+    const [y0, y1] = itemBand(item);
+    return y1 >= top && y0 <= bottom;
+  });
+}
+
+/** Whether anything that moves by itself on a board tier is in its view. */
+const movesInView = (list, scroll, view) => list.animated && (list.moving ?? [[-Infinity, Infinity]]).some(([y0, y1]) => y1 >= scroll && y0 <= scroll + view);
+
 /** A thin thumb at the stage's right edge while a tier is taller than the board's view. */
 function scrollThumb(ctx, extent, scroll) {
   const list = createList();
@@ -94,13 +110,15 @@ function composeBoard(board, nav, ctx, t) {
     frame.layers.push(...board.transition(nav.warp, ctx, t, place));
     return frame;
   }
+  // At rest only what reaches into the stage is drawn, and only a pulse or a
+  // fade in view keeps frames coming.
   const list = buildTier(nav.sel, ctx);
   const scroll = scrollOf(ctx, nav.sel, list);
-  frame.layers.push({ transform: { s: 1, tx: 0, ty: -scroll }, alpha: 1, items: list.items });
+  frame.layers.push({ transform: { s: 1, tx: 0, ty: -scroll }, alpha: 1, items: inView(list.items, scroll, ctx.H) });
   if (list.extent > frame.view) frame.layers.push({ transform: IDENTITY, alpha: 1, items: scrollThumb(ctx, list.extent, scroll) });
   frame.interactive = true;
   frame.hits = offsetHits(list.hits, 0, -scroll);
-  frame.animated = list.animated;
+  frame.animated = movesInView(list, scroll, frame.view);
   frame.extent = list.extent;
   frame.room = roomOf(ctx, list);
   return frame;
