@@ -219,6 +219,8 @@ export const issueSeeds: readonly IssueSeed[] = [
   {
     key: "PLAT-4",
     title: "Refresh open lists when a watched project changes",
+    description:
+      "When a live hint names a project a page watches, its lists read **their rows** again and keep what is on screen. See the [live updates](https://example.com/live) note.",
     state: "started",
     priority: 2,
     owner: "rui",

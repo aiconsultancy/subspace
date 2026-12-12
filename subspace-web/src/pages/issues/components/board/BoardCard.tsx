@@ -2,6 +2,8 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { TrackerChip } from "@/pages/issues/components/list/TrackerChip.tsx";
+import { PreviewFloat } from "@/pages/issues/components/preview/PreviewFloat.tsx";
+import { useIssuePreview } from "@/pages/issues/components/preview/use-issue-preview.ts";
 
 import { CardDetails } from "./CardDetails.tsx";
 import { MoveMenu } from "./MoveMenu.tsx";
@@ -25,7 +27,8 @@ export interface BoardCardProps {
 
 /**
  * One issue on the board: key (and Tracker), title, then the details. The
- * whole card opens the issue. Where the person may move it, it drags to another column and
+ * whole card opens the issue, and resting on it or focusing it opens the
+ * preview. Where the person may move it, it drags to another column and
  * has a Move to… menu.
  */
 export function BoardCard({
@@ -38,11 +41,31 @@ export function BoardCard({
   onDragEnd,
 }: BoardCardProps) {
   const { issue } = card;
+  const owner = `card-${issue.id}`;
+
+  const {
+    mode,
+    anchor,
+    setAnchor,
+    describedBy,
+    handlePointerEnter,
+    handlePointerLeave,
+    handlePointerDown,
+    handleFocus,
+    handleBlur,
+  } = useIssuePreview(owner);
+
   const movable = targets.length > 0;
 
   return (
     <li className="min-w-0">
       <div
+        ref={setAnchor}
+        onPointerEnter={handlePointerEnter}
+        onPointerLeave={handlePointerLeave}
+        onPointerDown={handlePointerDown}
+        onFocus={handleFocus}
+        onBlur={handleBlur}
         draggable={movable}
         onDragStart={(event: DragEvent) => {
           event.dataTransfer.effectAllowed = "move";
@@ -76,6 +99,7 @@ export function BoardCard({
           params={{ issueKey: issue.identifier }}
           draggable={false}
           data-row-link
+          aria-describedby={describedBy}
           className={cn(
             "text-[13px] leading-snug font-medium wrap-anywhere outline-none after:absolute after:inset-0",
             card.done ? "text-muted-foreground" : "text-strong",
@@ -85,6 +109,15 @@ export function BoardCard({
           {issue.title}
         </Link>
         <CardDetails card={card} />
+        {mode === null ? null : (
+          <PreviewFloat
+            owner={owner}
+            mode={mode}
+            issue={issue}
+            parent={card.parent}
+            anchor={anchor}
+          />
+        )}
       </div>
     </li>
   );

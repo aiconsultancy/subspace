@@ -1,11 +1,20 @@
+import { use } from "react";
+
 import { Icon } from "@/components/patterns/Icon.tsx";
+import { RowPreviewsContext } from "@/pages/issues/components/preview/preview-context.ts";
+import { RowPreview } from "@/pages/issues/components/preview/RowPreview.tsx";
 
 import { IssueRow } from "./IssueRow.tsx";
 
 import type { IssueGroupModel } from "@/pages/issues/tree.ts";
 
-/** One state's rows in a bordered, folding section; closed groups start folded. */
+/**
+ * One state's rows in a bordered, folding section; closed groups start
+ * folded. Where the page allows, each row opens the issue's preview.
+ */
 export function IssueGroup({ group }: { readonly group: IssueGroupModel }) {
+  const previews = use(RowPreviewsContext);
+
   return (
     <details
       open={!group.folded}
@@ -23,9 +32,17 @@ export function IssueGroup({ group }: { readonly group: IssueGroupModel }) {
         </span>
       </summary>
       <div className="overflow-x-auto">
-        {group.rows.map((row) => (
-          <IssueRow key={row.issue.id} row={row} />
-        ))}
+        {group.rows.map((row) =>
+          previews ? (
+            <RowPreview key={row.issue.id} row={row}>
+              {(describedBy) => (
+                <IssueRow row={row} describedBy={describedBy} />
+              )}
+            </RowPreview>
+          ) : (
+            <IssueRow key={row.issue.id} row={row} />
+          ),
+        )}
       </div>
     </details>
   );

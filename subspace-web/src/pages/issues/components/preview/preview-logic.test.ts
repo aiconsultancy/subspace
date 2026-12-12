@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+
+import { plainExcerpt } from "./excerpt.ts";
+import { placePreview } from "./preview-position.ts";
+
+const viewport = { width: 1440, height: 900 };
+const card = { width: 460, height: 300 };
+
+describe("the preview's place", () => {
+  it("sits to the right of its card when it fits", () => {
+    expect(
+      placePreview(
+        { top: 200, bottom: 300, left: 100, right: 300 },
+        card,
+        viewport,
+      ),
+    ).toStrictEqual({ top: 200, left: 308, side: "right" });
+  });
+
+  it("flips to the card's left at the right edge", () => {
+    expect(
+      placePreview(
+        { top: 200, bottom: 300, left: 1100, right: 1300 },
+        card,
+        viewport,
+      ),
+    ).toStrictEqual({ top: 200, left: 632, side: "left" });
+  });
+
+  it("goes below a card with no room on either side", () => {
+    expect(
+      placePreview({ top: 100, bottom: 200, left: 20, right: 360 }, card, {
+        width: 700,
+        height: 900,
+      }),
+    ).toStrictEqual({ top: 208, left: 20, side: "below" });
+  });
+
+  it("goes above when below does not fit, and stays inside the viewport", () => {
+    expect(
+      placePreview({ top: 700, bottom: 800, left: 20, right: 360 }, card, {
+        width: 700,
+        height: 900,
+      }),
+    ).toStrictEqual({ top: 392, left: 20, side: "above" });
+
+    expect(
+      placePreview(
+        { top: 800, bottom: 880, left: 100, right: 300 },
+        card,
+        viewport,
+      ).top,
+    ).toBe(592);
+  });
+});
+
+describe("the description excerpt", () => {
+  it("reads Markdown as plain text", () => {
+    expect(
+      plainExcerpt(
+        "## Why\n\nLists read **their rows** again. See the [note](https://example.com).\n\n- one\n- two\n\n```ts\ncode()\n```\n![shot](a.png)",
+      ),
+    ).toBe("Why Lists read their rows again. See the note. one two");
+  });
+
+  it("ends a long text at a word", () => {
+    const text = plainExcerpt("word ".repeat(100), 30);
+
+    expect(text).toBe("word word word word word word…");
+    expect(text.length).toBeLessThanOrEqual(31);
+  });
+
+  it("is empty when nothing is left", () => {
+    expect(plainExcerpt("![only](a.png)\n\n")).toBe("");
+  });
+});

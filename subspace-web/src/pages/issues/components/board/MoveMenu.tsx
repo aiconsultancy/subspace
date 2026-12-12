@@ -1,8 +1,10 @@
 import { EllipsisIcon } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
+import { useState } from "react";
 
 import { StateIcon } from "@/components/patterns/StateIcon.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { usePreviewHold } from "@/pages/issues/components/preview/use-preview-hold.ts";
 
 import type {
   IssueSummary,
@@ -21,11 +23,16 @@ export interface MoveMenuProps {
 /**
  * A card's Move to… menu: the keyboard and screen-reader way to change an
  * issue's state, equal to dragging the card to another column. Arrow keys
- * move through the states and Enter picks one.
+ * move through the states and Enter picks one. No issue preview opens
+ * while it is open.
  */
 export function MoveMenu({ issue, targets, container, onMove }: MoveMenuProps) {
+  const [open, setOpen] = useState(false);
+
+  usePreviewHold(open);
+
   return (
-    <DropdownMenu.Root modal={false}>
+    <DropdownMenu.Root modal={false} open={open} onOpenChange={setOpen}>
       <DropdownMenu.Trigger asChild>
         <Button
           variant="ghost"

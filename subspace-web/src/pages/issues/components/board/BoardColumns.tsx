@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { canMoveTo, isFoldedType } from "@/pages/issues/board.ts";
+import { usePreviewHold } from "@/pages/issues/components/preview/use-preview-hold.ts";
 
 import { BoardCard } from "./BoardCard.tsx";
 import { BoardColumn } from "./BoardColumn.tsx";
@@ -34,6 +35,9 @@ export function BoardColumns({
   const [dragged, setDragged] = useState<IssueSummary | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [menuHost, setMenuHost] = useState<HTMLDivElement | null>(null);
+
+  // No preview opens while a card is dragged.
+  usePreviewHold(dragged !== null);
 
   const endDrag = () => {
     setDragged(null);

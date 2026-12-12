@@ -3,6 +3,8 @@ import { ProjectTabs } from "./board/ProjectTabs.tsx";
 import { IssueListSection } from "./list/IssueListSection.tsx";
 import { ProjectProblem } from "./list/ProjectProblem.tsx";
 import { ProjectSwitcher } from "./list/ProjectSwitcher.tsx";
+import { RowPreviewsContext } from "./preview/preview-context.ts";
+import { usePreviewGuards } from "./preview/use-preview-guards.ts";
 
 import type { ProjectBoardProps } from "./board/ProjectBoard.tsx";
 import type { IssueLayout } from "@/lib/issue-layout.ts";
@@ -20,7 +22,8 @@ export interface ProjectIssuesSectionProps {
 
 /**
  * The project issues page under its header: the toolbar with the views
- * and List | Board, the filters, and the list or the board.
+ * and List | Board, the filters, and the list or the board. Both show the
+ * issue preview on hover and keyboard focus.
  */
 export function ProjectIssuesSection({
   page,
@@ -30,6 +33,8 @@ export function ProjectIssuesSection({
   onCreateIn,
 }: ProjectIssuesSectionProps) {
   const { project } = page;
+
+  usePreviewGuards();
 
   const problem = (
     <ProjectProblem
@@ -47,34 +52,36 @@ export function ProjectIssuesSection({
     ) : undefined;
 
   return (
-    <IssueListSection
-      controls={controls}
-      list={page.list}
-      tabs={
-        <ProjectTabs
-          view={page.view}
-          layout={layout}
-          onLayoutChange={onLayoutChange}
-        />
-      }
-      before={
-        page.loadingDirectory ? null : (
-          <ProjectSwitcher
-            projects={page.projects}
-            current={project?.key ?? null}
+    <RowPreviewsContext value>
+      <IssueListSection
+        controls={controls}
+        list={page.list}
+        tabs={
+          <ProjectTabs
+            view={page.view}
+            layout={layout}
+            onLayoutChange={onLayoutChange}
           />
-        )
-      }
-      searchPlaceholder={project ? `Search ${project.name}` : "Search issues"}
-      fields={page.fields}
-      applied={page.applied}
-      ownerProjects={page.ownerProjects}
-      instead={project ? board : problem}
-      what="project"
-      loadingLabel="Loading issues"
-      skeletonRows={8}
-      emptyText={page.emptyText}
-      onRetry={page.handleRetry}
-    />
+        }
+        before={
+          page.loadingDirectory ? null : (
+            <ProjectSwitcher
+              projects={page.projects}
+              current={project?.key ?? null}
+            />
+          )
+        }
+        searchPlaceholder={project ? `Search ${project.name}` : "Search issues"}
+        fields={page.fields}
+        applied={page.applied}
+        ownerProjects={page.ownerProjects}
+        instead={project ? board : problem}
+        what="project"
+        loadingLabel="Loading issues"
+        skeletonRows={8}
+        emptyText={page.emptyText}
+        onRetry={page.handleRetry}
+      />
+    </RowPreviewsContext>
   );
 }
