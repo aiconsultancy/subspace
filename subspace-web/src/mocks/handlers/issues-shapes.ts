@@ -2,6 +2,7 @@
 import { findReadable } from "./decisions-store.ts";
 import { sampleAttachment, sampleFiles } from "@/mocks/fixtures/files.ts";
 import { activitySeeds } from "@/mocks/fixtures/issues-conversation.ts";
+import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
 import { people, personOf } from "@/mocks/fixtures/people.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
@@ -66,6 +67,40 @@ function isBlocked(issue: IssueRecord) {
   });
 }
 
+/**
+ * The issue's newest recorded change, as the API's `lastActivity` names it
+ * (who did what, when), or null before anything was recorded.
+ */
+function lastActivityOf(issue: IssueRecord) {
+  const entry = issueStore().activity.findLast(
+    (item) => item.issueId === issue.id,
+  );
+
+  if (!entry) return null;
+
+  return {
+    kind: entry.kind,
+    occurredAt: entry.at,
+    actor: actorOf(entry.actorId),
+    data: { ...entry.data },
+  };
+}
+
+/** The linked pull requests' counts, for the issues the fixtures link. */
+function pullRequestSummaryOf(issue: IssueRecord) {
+  const linked = issuePullRequests[keyOf(issue)];
+
+  if (!linked) return null;
+
+  return {
+    total: linked.open + linked.merged + linked.closed,
+    ...linked,
+    closingPending: linked.open,
+    checksState: null,
+    lastObservedAt: issue.updatedAt,
+  };
+}
+
 /** One row of `GET /issues`. */
 export function summaryOf(issue: IssueRecord) {
   const todos = todosOf(issue);
@@ -100,12 +135,12 @@ export function summaryOf(issue: IssueRecord) {
       done: todos.filter((todo) => todo.done).length,
     },
     lastActivityAt: issue.updatedAt,
-    lastActivity: null,
+    lastActivity: lastActivityOf(issue),
     relayedCrew: null,
     provenance: null,
     cycle: null,
     cycleId: null,
-    pullRequestSummary: null,
+    pullRequestSummary: pullRequestSummaryOf(issue),
   };
 }
 
