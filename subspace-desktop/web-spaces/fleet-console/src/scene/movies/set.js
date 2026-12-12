@@ -2,10 +2,10 @@
 // storyboard with one shot per runner, and the Dailies per runner.
 
 import { formatDuration } from "../../format.js";
-import { crewView, officerLine, shipCounts, shipState, toneOf } from "../../model.js";
+import { crewView, shipCounts, shipState, toneOf } from "../../model.js";
 import { HALF_DAY_MS, countSince, countText, memberSpans, startOfDay } from "../../outcomes.js";
 import { statusWord, UNIVERSES } from "../../universe.js";
-import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, gridLayout, monoWidth, sectionHead, unansweredBlock } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, gridLayout, ifAnswering, monoWidth, officerView, sectionHead, unansweredBlock } from "../board.js";
 import { MONITOR_H, SIDE_W, dailies, lamp, monitor, slate } from "./parts.js";
 
 const MOVIES = UNIVERSES.movies;
@@ -92,16 +92,16 @@ export function setTier(list, ctx, ship) {
     ["Transport", captain.transport ?? "—"],
     ["Backend", captain.backend ?? "—"],
     // An unavailable set's crew, queue and takes are unknown, not zero.
-    [words.crew, ship.available ? `${counts.busy} of ${counts.people} busy` : "—"],
-    ["Queue", ship.available ? `${counts.queued} waiting` : "—"],
-    [MOVIES.terms.today, ship.available ? takesToday(members, ctx.now) : "—"],
+    [words.crew, ifAnswering(ship, () => `${counts.busy} of ${counts.people} busy`)],
+    ["Queue", ifAnswering(ship, () => `${counts.queued} waiting`)],
+    [MOVIES.terms.today, ifAnswering(ship, () => takesToday(members, ctx.now))],
   ];
   let y = slate(list, box.x, box.y, slateW, { label: `${words.ship} · Stage ${index + 1}`, title: ship.name, entries, clap: ctx.clap, minH: side ? MONITOR_H : 0 });
   if (!ship.available) {
     return unansweredBlock(list, ctx, [box.x, y + GAP, box.w], ship, { r: 6, inset: 14, mark: (right, my) => lamp(list, ctx, right, my, shipState(ship, detail)) });
   }
   const rect = side ? [box.x + slateW + GAP, box.y, SIDE_W, y - box.y] : [box.x, y + GAP, box.w, MONITOR_H];
-  monitor(list, ctx, rect, { label: words.captain, role: "captain", person: captain, line: officerLine(captain, counts.busy, { transport: false }), hot: ctx.hover === `captain:${ship.id}` });
+  monitor(list, ctx, rect, { label: words.captain, role: "captain", view: officerView(captain, { busy: counts.busy, ship, transport: false }), hot: ctx.hover === `captain:${ship.id}` });
   list.hit({ id: `captain:${ship.id}`, kind: "captain", ship: ship.id, rect });
   if (!side) y = rect[1] + rect[3];
   y += GAP + 8;

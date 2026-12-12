@@ -152,13 +152,15 @@ export function captainLine(captain, busy = 0) {
   return "Waiting for work";
 }
 
+/** An officer's model (else backend) and, unless left out, transport: how a board's subtitle for them starts. */
+export const officerTags = (officer, { transport = true } = {}) => [officer.model ?? officer.backend, transport ? officer.transport : null].filter(Boolean);
+
 /**
  * An officer's subtitle on a board: their model (else backend), transport
- * unless left out, and what they are doing for `busy` crew; or that they are
- * not answering when their ship is not `available`.
+ * unless left out, and what they are doing for `busy` crew.
  */
-export function officerLine(officer, busy, { transport = true, available = true } = {}) {
-  return [officer.model ?? officer.backend, transport ? officer.transport : null, available ? captainLine(officer, busy) : "Not answering"].filter(Boolean).join(" · ");
+export function officerLine(officer, busy, { transport = true } = {}) {
+  return [...officerTags(officer, { transport }), captainLine(officer, busy)].join(" · ");
 }
 
 /** How many crew are busy across a fleet's ships. */

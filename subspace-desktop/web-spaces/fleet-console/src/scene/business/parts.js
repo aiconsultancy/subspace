@@ -6,7 +6,7 @@ import { formatDuration } from "../../format.js";
 import { toneOf } from "../../model.js";
 import { countText, hourly } from "../../outcomes.js";
 import { statusWord, UNIVERSES } from "../../universe.js";
-import { axis, card, glyph, memberWhat, monoWidth, sectionHead } from "../board.js";
+import { UNKNOWN, axis, card, glyph, memberWhat, monoWidth, sectionHead } from "../board.js";
 import { createList } from "../list.js";
 
 const BUSINESS = UNIVERSES.business;
@@ -178,7 +178,7 @@ export function delivery(list, ctx, x, y, w, rows) {
     list.text(row.label, x + 16, ry + 9, { size: 12, color: ["fg", 1], base: "middle", max: labelW });
     if (row.available === false) {
       for (let i = 0; i < 12; i += 1) list.rrect(gx + i * (cellW + gap), ry, cellW, 18, 2, { fill: null, stroke: ["hair", 1] });
-      list.text("—", x + w - 16, ry + 9, { size: 11, mono: true, color: ["muted", 1], align: "right", base: "middle", max: totalW });
+      list.text(UNKNOWN, x + w - 16, ry + 9, { size: 11, mono: true, color: ["muted", 1], align: "right", base: "middle", max: totalW });
       return;
     }
     const { buckets, more } = hourly(row.members, ctx.now, 12);

@@ -3,10 +3,10 @@
 // team, and the Delivery chart.
 
 import { formatPercent, formatUptime } from "../../format.js";
-import { captainLine, crewView, fleetBusy, officerLine, shipCounts, shipState } from "../../model.js";
+import { captainLine, crewView, fleetBusy, shipCounts, shipState } from "../../model.js";
 import { countText, doneSince, startOfDay } from "../../outcomes.js";
 import { crewCount, UNIVERSES } from "../../universe.js";
-import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, meter, tally, unansweredCard } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, meter, officerView, tally, unansweredCard } from "../board.js";
 import { delivery, engineerRow, segments, statusPill } from "./parts.js";
 
 const BUSINESS = UNIVERSES.business;
@@ -30,8 +30,7 @@ function groupCard(list, rect, fleet, title) {
 }
 
 /** The queue line under an officer: running, waiting, done and failed jobs. */
-export function queueTally(list, person, x, y, max) {
-  const queue = person.queue ?? {};
+export function queueTally(list, queue, x, y, max) {
   tally(list, [
     ["Queue ", "muted"], [`${(queue.running ?? 0) + (queue.responding ?? 0)}`, "accent"], ["running ·", "muted"],
     [`${queue.queued ?? 0}`, "yellow"], ["waiting ·", "muted"], [`${queue.done ?? 0}`, "green"], ["done ·", "muted"],
@@ -39,24 +38,19 @@ export function queueTally(list, person, x, y, max) {
   ], x, y, { max });
 }
 
-/**
- * A card for an officer: their glyph, role, name and line, status and
- * queue. When their ship is not `available` nothing they last said is
- * shown as live: the status is Unavailable and the queue unknown.
- */
-export function officerCard(list, ctx, rect, { id, role, label, person, line, hit, available = true }) {
+/** A card for an officer as `officerView` shows them: their glyph, role, name and line, status and queue (unknown when null). */
+export function officerCard(list, ctx, rect, { id, role, label, view, hit }) {
   const [x, y, w, h] = rect;
-  const state = available ? person.activity : "unreachable";
-  const running = state === "running";
+  const running = view.state === "running";
   card(list, rect, { r: 8, stroke: [ctx.hover === id ? "accent" : running ? "accent" : "line", 1] });
   list.hit({ id, ...hit, rect });
   glyphBox(list, "business", role, x + 16, y + 16, 40, role === "captain" ? "blue" : running ? "accent" : "muted", 8);
-  statusPill(list, ctx, x + w - 16, y + 30, id, state, { since: available ? person.since : null });
+  statusPill(list, ctx, x + w - 16, y + 30, id, view.state, { since: view.since });
   eyebrow(list, label, x + 68, y + 26, { max: w - 200 });
-  list.text(person.name, x + 68, y + 45, { size: 16, weight: 650, color: ["strong", 1], max: w - 84 });
-  list.text(line, x + 68, y + 61, { size: 11, mono: true, color: ["muted", 1], max: w - 84 });
+  list.text(view.name, x + 68, y + 45, { size: 16, weight: 650, color: ["strong", 1], max: w - 84 });
+  list.text(view.line, x + 68, y + 61, { size: 11, mono: true, color: ["muted", 1], max: w - 84 });
   list.segment(x + 16, y + h - 34, x + w - 16, y + h - 34, ["line", 1]);
-  if (available) queueTally(list, person, x + 16, y + h - 14, w - 32);
+  if (view.queue) queueTally(list, view.queue, x + 16, y + h - 14, w - 32);
   else list.text("Queue unknown", x + 16, y + h - 14, { size: 11.5, mono: true, color: ["muted", 1], max: w - 32 });
 }
 
@@ -130,7 +124,7 @@ export function groupTier(list, ctx) {
     : { group: [box.x, box.y, box.w, headH], head: [box.x, box.y + headH + GAP, box.w, headH], host: [box.x, box.y + 2 * (headH + GAP), box.w, 106] };
   groupCard(list, rects.group, fleet, ctx.title ?? fleet.name);
   if (admiral) {
-    officerCard(list, ctx, rects.head, { id: "admiral", role: "admiral", label: words.admiral, person: admiral, line: officerLine(admiral, fleetBusy(fleet, ctx.ships)), hit: { kind: "admiral" } });
+    officerCard(list, ctx, rects.head, { id: "admiral", role: "admiral", label: words.admiral, view: officerView(admiral, { busy: fleetBusy(fleet, ctx.ships) }), hit: { kind: "admiral" } });
   }
   hostCard(list, rects.host, fleet.host);
   const top = rects.host[1] + rects.host[3];

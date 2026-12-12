@@ -3,10 +3,10 @@
 // and the Dailies across the production.
 
 import { formatDuration, formatUptime } from "../../format.js";
-import { captainLine, crewView, fleetBusy, officerLine, shipCounts, shipState } from "../../model.js";
+import { captainLine, crewView, fleetBusy, shipCounts, shipState } from "../../model.js";
 import { HALF_DAY_MS, memberSpans } from "../../outcomes.js";
 import { crewCount, statusWord, UNIVERSES } from "../../universe.js";
-import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyph, gridLayout, memberWhat, monoWidth, unansweredCard } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyph, gridLayout, memberWhat, monoWidth, officerView, unansweredCard } from "../board.js";
 import { MONITOR_H, SIDE_W, dailies, filmStrip, frame, lamp, monitor, slate, stripLayout } from "./parts.js";
 
 const MOVIES = UNIVERSES.movies;
@@ -109,7 +109,7 @@ export function productionTier(list, ctx) {
   let y = slate(list, box.x, box.y, slateW, { label: words.fleet, title: ctx.title ?? fleet.name, entries, clap: ctx.clap, minH: side ? MONITOR_H : 0 });
   if (admiral) {
     const rect = side ? [box.x + slateW + GAP, box.y, SIDE_W, y - box.y] : [box.x, y + GAP, box.w, MONITOR_H];
-    monitor(list, ctx, rect, { label: MOVIES.terms.monitor, role: "admiral", person: admiral, line: officerLine(admiral, fleetBusy(fleet, ctx.ships)), hot: ctx.hover === "admiral" });
+    monitor(list, ctx, rect, { label: MOVIES.terms.monitor, role: "admiral", view: officerView(admiral, { busy: fleetBusy(fleet, ctx.ships) }), hot: ctx.hover === "admiral" });
     list.hit({ id: "admiral", kind: "admiral", rect });
     if (!side) y = rect[1] + rect[3];
   }

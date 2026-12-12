@@ -81,21 +81,22 @@ export function lamp(list, ctx, x, y, state, { since = null, boxed = true, size 
 export const MONITOR_H = 132;
 
 /**
- * A monitor for one person (the director or a set's actor) filling `rect`:
- * eyebrow and lamp, their glyph, name and line, and their job counts.
+ * A monitor for one person (the director or a set's actor) filling `rect`,
+ * as `officerView` shows them: eyebrow and lamp, their glyph, name and line,
+ * and their job counts.
  */
-export function monitor(list, ctx, [x, y, w, h], { label, role, person, line, hot = false }) {
-  const state = person.activity;
+export function monitor(list, ctx, [x, y, w, h], { label, role, view, hot = false }) {
+  const state = view.state;
   list.rrect(x, y, w, h, 10, { fill: ["pane", 1], stroke: [hot ? "accent" : "hair", 1] });
   card(list, [x + 10, y + 10, w - 20, h - 20], { fill: ["stage", 1] });
   const ix = x + 26;
   const iw = w - 52;
   eyebrow(list, label, ix, y + 38, { max: iw - 120 });
-  lamp(list, ctx, ix + iw, y + 34, state, { since: person.since, boxed: false, size: 11 });
+  lamp(list, ctx, ix + iw, y + 34, state, { since: view.since, boxed: false, size: 11 });
   glyphBox(list, "movies", role, ix, y + 52, 34, state === "idle" ? "muted" : toneOf(state), 7);
-  list.text(person.name, ix + 44, y + 66, { size: 15, weight: 600, color: ["strong", 1], max: iw - 44 });
-  list.text(line, ix + 44, y + 82, { size: 11.5, mono: true, color: ["muted", 1], max: iw - 44 });
-  const queue = person.queue ?? {};
+  list.text(view.name, ix + 44, y + 66, { size: 15, weight: 600, color: ["strong", 1], max: iw - 44 });
+  list.text(view.line, ix + 44, y + 82, { size: 11.5, mono: true, color: ["muted", 1], max: iw - 44 });
+  const queue = view.queue ?? {};
   tally(list, [
     [`${(queue.running ?? 0) + (queue.responding ?? 0)}`, "accent"], ["running ", "muted"],
     [`${queue.queued ?? 0}`, "yellow"], ["queued ", "muted"],

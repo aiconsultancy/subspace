@@ -4,7 +4,7 @@
 // with even borders; the scene only positions, the renderers paint.
 
 import { formatDuration } from "../format.js";
-import { lookup, taskTook, toneOf } from "../model.js";
+import { lookup, officerLine, officerTags, taskTook, toneOf } from "../model.js";
 import { lower, statusWord, universeOf } from "../universe.js";
 import { fleetStatus } from "./landscape.js";
 
@@ -111,6 +111,25 @@ export function facts(list, x, y, w, entries, cols, gap = 12) {
     list.text(value, cx, cy + 28, { size: o.mono === false ? 14 : 13, mono: o.mono !== false, color: o.color ?? ["strong", 1], max: cellW });
   });
   return y + Math.ceil(entries.length / cols) * (34 + gap) - gap;
+}
+
+/** What a board shows for a value the console cannot read, such as a stopped team's numbers. */
+export const UNKNOWN = "—";
+
+/** `read()` while `ship` answers, else UNKNOWN: a board claims nothing about a ship it cannot read. */
+export const ifAnswering = (ship, read) => (ship.available ? read() : UNKNOWN);
+
+/**
+ * How a board shows an officer: their name, status (`state` and `since`),
+ * job queue and subtitle line, for `busy` crew. An officer whose `ship` does
+ * not answer is unreachable: no time, no queue (null) and "Not answering",
+ * whatever they last said. Without a ship (a fleet's admiral) they answer.
+ */
+export function officerView(officer, { busy = 0, ship = null, transport = true } = {}) {
+  if (ship && !ship.available) {
+    return { name: officer.name, state: "unreachable", since: null, queue: null, line: [...officerTags(officer, { transport }), "Not answering"].join(" · ") };
+  }
+  return { name: officer.name, state: officer.activity, since: officer.since, queue: officer.queue ?? {}, line: officerLine(officer, busy, { transport }) };
 }
 
 /** A line of words, each in its own tone, such as "1 running · 2 queued". */

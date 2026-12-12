@@ -433,3 +433,13 @@ test("a board's content ends above its footer band for the tier stack and hints,
     }
   }
 });
+
+test("officerView shows an officer once, and nothing they last said as live when their ship does not answer", async () => {
+  const { officerView, ifAnswering, UNKNOWN } = await import("../src/scene/board.js");
+  const officer = { name: "Lead", activity: "running", since: NOW - 60e3, model: "model-x", transport: "irc", queue: { running: 1 } };
+  assert.deepEqual(officerView(officer, { busy: 2, ship: { available: true } }), { name: "Lead", state: "running", since: NOW - 60e3, queue: { running: 1 }, line: "model-x · irc · Delegating 2 tasks" });
+  assert.deepEqual(officerView(officer, { busy: 2, ship: { available: false }, transport: false }), { name: "Lead", state: "unreachable", since: null, queue: null, line: "model-x · Not answering" });
+  assert.equal(officerView({ ...officer, queue: undefined }).queue.running, undefined, "an admiral without a queue reads as an empty one");
+  assert.equal(ifAnswering({ available: false }, () => "3"), UNKNOWN);
+  assert.equal(ifAnswering({ available: true }, () => "3"), "3");
+});
