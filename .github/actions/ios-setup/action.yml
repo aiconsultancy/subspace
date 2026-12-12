@@ -9,6 +9,11 @@ inputs:
   save-rust-cache:
     description: Save the Rust dependency cache after building the core.
     default: "false"
+  simulator-family:
+    description: >-
+      Start booting the newest simulator of this family (iPhone or iPad) and
+      export its SIMULATOR_ID, so the boot overlaps the build. Empty boots none.
+    default: ""
 outputs:
   cache-hit:
     description: Whether the XCFramework came from the cache.
@@ -21,6 +26,19 @@ runs:
       run: |
         sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
         xcodebuild -version
+    # The boot carries on while the steps below and the build run; a test
+    # step waits for it with `xcrun simctl bootstatus "$SIMULATOR_ID" -b`.
+    - name: Start booting one simulator
+      if: inputs.simulator-family != ''
+      shell: bash
+      working-directory: subspace-ios
+      env:
+        SIMULATOR_FAMILY: ${{ inputs.simulator-family }}
+      run: |
+        dest=$(python3 scripts/simulator-destination.py)
+        id=${dest##*,id=}
+        echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
+        xcrun simctl boot "$id"
     - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
       with:
         working_directory: subspace-ios

@@ -121,16 +121,13 @@ jobs:
         timeout-minutes: 20
         with:
           save-cache: "true"
+          simulator-family: iPhone
       - name: Build the app and test bundles once
         timeout-minutes: 8
         run: make build-tests SKIP_CORE=1
-      - name: Boot one simulator for every test plan
+      - name: Wait for the simulator, shared by every test plan
         timeout-minutes: 5
-        run: |
-          dest=$(python3 scripts/simulator-destination.py)
-          id=${dest##*,id=}
-          echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$id" -b
+        run: xcrun simctl bootstatus "$SIMULATOR_ID" -b
       - name: Run the Unit test plan
         timeout-minutes: 6
         run: make test-built PLAN=Unit

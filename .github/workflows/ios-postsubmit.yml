@@ -108,19 +108,17 @@ jobs:
       - name: Restore the XCFramework
         uses: ./.github/actions/ios-setup
         timeout-minutes: 15
+        with:
+          simulator-family: iPhone
       - name: Check layout, links and the checkers
         timeout-minutes: 3
         run: make lint-checks
       - name: Build the app and test bundles once
         timeout-minutes: 10
         run: make build-tests SKIP_CORE=1
-      - name: Boot one simulator
+      - name: Wait for the simulator
         timeout-minutes: 6
-        run: |
-          dest=$(python3 scripts/simulator-destination.py)
-          id=${dest##*,id=}
-          echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$id" -b
+        run: xcrun simctl bootstatus "$SIMULATOR_ID" -b
       - name: Run the Unit test plan
         timeout-minutes: 8
         run: make test-built PLAN=Unit
@@ -161,16 +159,14 @@ jobs:
       - name: Restore the XCFramework
         uses: ./.github/actions/ios-setup
         timeout-minutes: 15
+        with:
+          simulator-family: iPhone
       - name: Build the app and test bundles once
         timeout-minutes: 10
         run: make build-tests SKIP_CORE=1
-      - name: Boot one simulator
+      - name: Wait for the simulator
         timeout-minutes: 6
-        run: |
-          dest=$(python3 scripts/simulator-destination.py)
-          id=${dest##*,id=}
-          echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$id" -b
+        run: xcrun simctl bootstatus "$SIMULATOR_ID" -b
       - name: Run the tests, retrying a failure up to twice
         timeout-minutes: 25
         env:
@@ -197,18 +193,14 @@ jobs:
       - name: Restore the XCFramework
         uses: ./.github/actions/ios-setup
         timeout-minutes: 15
+        with:
+          simulator-family: iPad
       - name: Build the app and test bundles once
         timeout-minutes: 10
         run: make build-tests SKIP_CORE=1
-      - name: Boot one iPad simulator
+      - name: Wait for the simulator
         timeout-minutes: 6
-        env:
-          SIMULATOR_FAMILY: iPad
-        run: |
-          dest=$(python3 scripts/simulator-destination.py)
-          id=${dest##*,id=}
-          echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$id" -b
+        run: xcrun simctl bootstatus "$SIMULATOR_ID" -b
       - name: Run the Acceptance test plan on iPad
         timeout-minutes: 15
         run: make test-built PLAN=Acceptance RETRY=1
