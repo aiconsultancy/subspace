@@ -135,6 +135,8 @@ the query values, ordering and counts.
   Groups identify their tracker with `id`, `identifier` and `title`, or
   their milestone with `id` and `name`, following their existing API
   fields. Named groups are returned when they contain a matching issue.
+  Tracker groups follow the tracker's issue number, then its identifier,
+  so `EVC-9` comes before `EVC-10`.
   A tracker's total counts its direct children in the requested project,
   keeping the denominator in the same scope as the page.
 - Each issue's entry count uses the author and text filters. Its newest
@@ -157,8 +159,8 @@ entries for all selected issues. Screenshot and profile reads are batched
 and build the existing `IssueEvidence` DTOs. The existing project,
 entry and upload indexes support the reads.
 
-The REST issue list and group list and MCP `subspace_list_issues` share
-the `hasEvidence` filter. It checks for a live entry on the issue in the
+The REST issue list and group list and MCP `subspace_list_issues` and
+`subspace_group_issues` share the `hasEvidence` filter. It checks for a live entry on the issue in the
 caller's organisation.
 
 ### Verification

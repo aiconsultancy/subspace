@@ -335,8 +335,8 @@ Anyone who can read the project can read its evidence. The response includes
 and `nextCursor`. Use the same filters and the returned cursor to continue.
 `limit` defaults to 50 and accepts 1 to 200.
 
-- `groupBy` defaults to `tracker`. Tracker groups follow their identifier,
-  milestone groups follow their project order, and the `none` group comes
+- `groupBy` defaults to `tracker`. Tracker groups follow their issue
+  number, then identifier; milestone groups follow their project order, and the `none` group comes
   last for issues without a readable, non-archived tracker or a milestone,
   respectively.
   `groupBy=none` gives one `all` group, even for an empty project.
@@ -362,7 +362,8 @@ of its latest live entries in `evidence`. The preview uses the same
 evidence screenshot URLs inside `media`. Reads record no activity.
 
 `GET /api/v1/issues`, `GET /api/v1/issues/groups` and the MCP
-`subspace_list_issues` tool accept `hasEvidence`. Set it to `true` for
+`subspace_list_issues` and `subspace_group_issues` tools accept
+`hasEvidence`. Set it to `true` for
 issues with at least one live entry or `false` for issues without one. It
 combines with the other issue filters, including `includeArchived`.
 
