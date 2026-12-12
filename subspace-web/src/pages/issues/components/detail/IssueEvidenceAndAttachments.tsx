@@ -26,6 +26,7 @@ export function IssueEvidenceAndAttachments({
     evidence.status !== "unsupported" &&
     (evidence.status !== "ready" || canEdit || evidence.entries.length > 0);
 
+  // Keep a missing entry's draft open so it can be added as new evidence.
   const editorAvailable =
     editor !== null &&
     canEdit &&

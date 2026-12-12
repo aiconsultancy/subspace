@@ -16,7 +16,7 @@ interface IssueEvidenceEntryProps {
   readonly entry: IssueEvidence;
   readonly issueKey: string;
   readonly canEdit: boolean;
-  readonly removed: boolean;
+  readonly orphaned: boolean;
   readonly linkedPull: IssuePullRequest | undefined;
   readonly editing: boolean;
   readonly editorOpen: boolean;
@@ -31,7 +31,7 @@ export function IssueEvidenceEntry({
   entry,
   issueKey,
   canEdit,
-  removed,
+  orphaned,
   linkedPull,
   editing,
   editorOpen,
@@ -46,10 +46,11 @@ export function IssueEvidenceEntry({
 
   return (
     <article
-      aria-labelledby={removed ? undefined : titleId}
+      aria-label={orphaned ? `${entry.title} (removed)` : undefined}
+      aria-labelledby={orphaned ? undefined : titleId}
       className="flex min-w-0 flex-col gap-2.5 py-3 last:pb-0"
     >
-      {removed ? null : (
+      {orphaned ? null : (
         <>
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <h4
@@ -107,6 +108,7 @@ export function IssueEvidenceEntry({
         <IssueEvidenceForm
           issueKey={issueKey}
           entry={entry}
+          orphaned={orphaned}
           onClose={onClose}
         />
       ) : null}

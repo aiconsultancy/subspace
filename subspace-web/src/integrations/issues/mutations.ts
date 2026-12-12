@@ -22,7 +22,12 @@ import {
   setFollowing,
   setTodoDone,
 } from "./api.ts";
-import { refreshIssueEvidence, updateIssueEvidence } from "./evidence-cache.ts";
+import {
+  issueEvidenceQuery,
+  refreshIssueEvidence,
+  removeCachedEvidenceImage,
+  updateIssueEvidence,
+} from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
 import { useSessionMutation } from "./session-mutation.ts";
 import { issueUploadsFor } from "./uploads.ts";
@@ -35,7 +40,6 @@ import type {
   EditIssueBody,
   EditIssueEvidence,
   IssueDetail,
-  IssueEvidence,
   IssueSummary,
   IssueTodo,
   StateSummary,
@@ -54,10 +58,8 @@ export function useSaveIssueEvidence(key: string) {
       evidenceId === undefined
         ? undefined
         : queryClient
-            .getQueryData<readonly IssueEvidence[]>(
-              issueKeys.issueEvidence(key),
-            )
-            ?.find(({ id }) => id === evidenceId)?.media,
+            .getQueryData(issueEvidenceQuery(services, key).queryKey)
+            ?.items.find(({ id }) => id === evidenceId)?.media,
     mutationFn: async (change: EvidenceChange) =>
       change.evidenceId === undefined
         ? addIssueEvidence(api, key, change.fields)
@@ -127,16 +129,7 @@ export function useRemoveIssueEvidenceImage(key: string, evidenceId: string) {
     mutationFn: async (mediaId: string) =>
       removeIssueEvidenceImage(api, key, evidenceId, mediaId),
     onSuccess: (_saved, mediaId) => {
-      updateIssueEvidence(services, key, (entries) =>
-        entries.map((entry) =>
-          entry.id === evidenceId
-            ? {
-                ...entry,
-                media: entry.media.filter(({ id }) => id !== mediaId),
-              }
-            : entry,
-        ),
-      );
+      removeCachedEvidenceImage(services, key, evidenceId, mediaId);
       void refreshIssueEvidence(queryClient, key);
     },
     onError: (error) => {

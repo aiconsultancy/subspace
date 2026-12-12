@@ -31,12 +31,15 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
     submit,
     pending,
     blocked,
+    orphaned,
     files,
     problem,
     retryConflict,
   } = useIssueEvidenceEditor(props, form);
 
   const heading = entry === undefined ? "Add evidence" : "Edit evidence";
+  const defaultAction = entry === undefined ? "Add evidence" : "Save";
+  const action = orphaned ? "Add as new evidence" : defaultAction;
 
   useEffect(() => {
     titleInput.current?.focus();
@@ -68,6 +71,12 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
       <h4 id={id} className="text-sm font-semibold text-strong">
         {heading}
       </h4>
+      {orphaned ? (
+        <p role="alert" className="text-[13px] text-danger">
+          This evidence was removed. Add it as new evidence to keep your notes
+          and screenshots.
+        </p>
+      ) : null}
       <fieldset disabled={pending} className="flex min-w-0 flex-col gap-3">
         <FormField
           id={fieldId("title")}
@@ -145,7 +154,7 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={blocked}>
-              {entry === undefined ? "Add evidence" : "Save"}
+              {action}
             </Button>
           </div>
         </div>

@@ -28,12 +28,12 @@ export function useIssueEvidenceConflict(
     let latest: IssueEvidence | undefined;
 
     try {
-      const entries = await queryClient.query({
+      const { items } = await queryClient.query({
         ...issueEvidenceQuery(services, key),
         staleTime: 0,
       });
 
-      latest = entries.find(
+      latest = items.find(
         (candidate) =>
           candidate.id === entry.id && candidate.version >= version,
       );

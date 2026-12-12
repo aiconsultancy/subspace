@@ -32,7 +32,7 @@ export function ConfirmDialog({
     <AlertDialog.Root
       open={open}
       onOpenChange={(next) => {
-        if (!next && !busy) onCancel();
+        if (!next) onCancel();
       }}
     >
       <AlertDialog.Portal>
@@ -49,12 +49,7 @@ export function ConfirmDialog({
           </AlertDialog.Description>
           <div className="flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="aria-disabled:opacity-50"
-                aria-disabled={busy}
-              >
+              <Button size="sm" variant="ghost">
                 {cancel}
               </Button>
             </AlertDialog.Cancel>

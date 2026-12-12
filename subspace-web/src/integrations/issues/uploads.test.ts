@@ -181,14 +181,20 @@ describe("issue uploads", () => {
     await started.promise;
 
     remote = { ...without, media: [image] };
-    await expect(read()).resolves.toStrictEqual([remote]);
+    await expect(read()).resolves.toStrictEqual({
+      items: [remote],
+      more: false,
+    });
     remote = without;
-    await expect(read()).resolves.toStrictEqual([without]);
+    await expect(read()).resolves.toStrictEqual({
+      items: [without],
+      more: false,
+    });
     response.resolve();
 
     await expect.poll(() => uploads.entries(evidence)).toHaveLength(0);
     expect(
       queryClient.getQueryData(issueKeys.issueEvidence(evidence.key)),
-    ).toStrictEqual([without]);
+    ).toStrictEqual({ items: [without], more: false });
   });
 });

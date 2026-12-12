@@ -181,7 +181,7 @@ export async function uploadIssueEvidenceImage(
 }
 
 export async function fetchIssueEvidence(api: ApiClient, reference: string) {
-  const { items } = await collectPages(async (page) =>
+  const { items, more } = await collectPages(async (page) =>
     api.unwrap(
       api.client.GET("/api/v1/issues/{reference}/evidence", {
         params: { path: { reference }, query: page },
@@ -189,7 +189,7 @@ export async function fetchIssueEvidence(api: ApiClient, reference: string) {
     ),
   );
 
-  return items;
+  return { items, more };
 }
 
 export async function fetchIssuePullRequests(

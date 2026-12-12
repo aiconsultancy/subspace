@@ -53,7 +53,11 @@ export function IssueEvidenceGallery({
       mutation.mutateAsync(selected.image.id),
     );
 
-    setConfirmation({ ...selected, status: removed ? "removed" : "dismissed" });
+    setConfirmation((current) =>
+      current === selected
+        ? { ...selected, status: removed ? "removed" : "dismissed" }
+        : current,
+    );
   }
 
   function restoreFocus() {

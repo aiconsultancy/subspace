@@ -6,7 +6,11 @@ import type { ApiError } from "@/lib/api/errors.ts";
 
 export type IssueEvidenceEditor =
   | { readonly kind: "new" }
-  | { readonly kind: "edit"; readonly entry: IssueEvidence };
+  | {
+      readonly kind: "edit";
+      readonly entry: IssueEvidence;
+      readonly index: number;
+    };
 
 export type IssueEvidenceState =
   | { readonly status: "unsupported" }
@@ -19,6 +23,7 @@ export type IssueEvidenceState =
   | {
       readonly status: "ready";
       readonly entries: readonly IssueEvidence[];
+      readonly more: boolean;
       readonly refreshFailed: boolean;
     };
 
@@ -34,7 +39,12 @@ export function useIssueEvidenceState(key: string): IssueEvidenceState {
   if (failure?.kind === "notFound") return { status: "unsupported" };
 
   if (data !== undefined && failure?.kind !== "forbidden")
-    return { status: "ready", entries: data, refreshFailed: isRefetchError };
+    return {
+      status: "ready",
+      entries: data.items,
+      more: data.more,
+      refreshFailed: isRefetchError,
+    };
 
   if (failure === null) return { status: "loading" };
 

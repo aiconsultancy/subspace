@@ -69,11 +69,13 @@ export function IssueEvidencePanel({
   }
 
   function closeConfirmation(removed = false) {
-    if (confirmation !== null)
-      setConfirmation({
-        ...confirmation,
-        status: removed ? "removed" : "dismissed",
-      });
+    if (confirmation?.status !== "open") return;
+
+    setConfirmation((current) =>
+      current === confirmation
+        ? { ...confirmation, status: removed ? "removed" : "dismissed" }
+        : current,
+    );
   }
 
   switch (evidence.status) {
@@ -114,19 +116,24 @@ export function IssueEvidencePanel({
     }
   }
 
-  const { entries, refreshFailed } = evidence;
-  const edited = editor?.kind === "edit" ? editor.entry : undefined;
+  const { entries, more, refreshFailed } = evidence;
+  const edited = editor?.kind === "edit" ? editor : undefined;
 
-  // Keep the keyed form mounted if a refresh removes the entry being edited.
+  // Keep the keyed form in place if a refresh no longer lists its entry.
   const missing =
-    edited !== undefined && !entries.some(({ id }) => id === edited.id);
+    edited !== undefined && !entries.some(({ id }) => id === edited.entry.id);
 
-  const rows = missing ? [...entries, edited] : entries;
+  const rows = missing
+    ? entries.toSpliced(edited.index, 0, edited.entry)
+    : entries;
 
-  function confirmRemoval(button: HTMLButtonElement, index: number) {
-    const entry = entries[index];
+  function confirmRemoval(
+    button: HTMLButtonElement,
+    entry: EntryConfirmation["entry"],
+  ) {
+    const index = entries.findIndex(({ id }) => id === entry.id);
 
-    if (entry === undefined) return;
+    if (index === -1) return;
 
     const neighbours = [
       ...entries.slice(index + 1),
@@ -174,22 +181,22 @@ export function IssueEvidencePanel({
                 issueKey={issueKey}
                 entry={entry}
                 canEdit={canEdit && entry.canEdit}
-                removed={missing && entry.id === edited.id}
+                orphaned={missing && !more && entry.id === edited.entry.id}
                 linkedPull={linked?.find(
                   ({ url }) => url === entry.pullRequestUrl,
                 )}
-                editing={edited?.id === entry.id}
+                editing={edited?.entry.id === entry.id}
                 editorOpen={editor !== null}
                 onHeading={(node) => {
                   if (node === null) entryHeadings.current.delete(entry.id);
                   else entryHeadings.current.set(entry.id, node);
                 }}
                 onEdit={(button) => {
-                  openForm({ kind: "edit", entry }, button);
+                  openForm({ kind: "edit", entry, index }, button);
                 }}
                 onClose={closeForm}
                 onRemove={(button) => {
-                  confirmRemoval(button, index);
+                  confirmRemoval(button, entry);
                 }}
               />
             ))}

@@ -31,17 +31,25 @@ type FieldMessages = Partial<Record<IssueEvidenceField, string | undefined>>;
 export interface IssueEvidenceDraftProps {
   readonly issueKey: string;
   readonly entry?: IssueEvidence;
+  readonly orphaned?: boolean;
   readonly onClose: () => void;
 }
 
 /** Holds an evidence draft and keeps it through a failed write. */
 export function useIssueEvidenceEditor(
-  { issueKey, entry, onClose }: IssueEvidenceDraftProps,
+  {
+    issueKey,
+    entry,
+    orphaned: missing = false,
+    onClose,
+  }: IssueEvidenceDraftProps,
   form: RefObject<HTMLFormElement | null>,
 ) {
   const { sessionResets } = useServices();
   const [base, setBase] = useState(entry);
-  const current = entry ?? base;
+  const [removedAfterSave, setRemovedAfterSave] = useState(false);
+  const orphaned = missing || removedAfterSave;
+  const current = orphaned ? undefined : (entry ?? base);
 
   const [draft, setDraft] = useState<
     Partial<Record<IssueEvidenceField, string>>
@@ -51,6 +59,7 @@ export function useIssueEvidenceEditor(
   const [problem, setProblem] = useState<string | null>(null);
   const save = useSaveIssueEvidence(issueKey);
   const conflict = useIssueEvidenceConflict(issueKey, current);
+  const blocked = !orphaned && conflict.blocked;
 
   const { files, uploads, spaces, hasScreenshot, spacesAfterSave } =
     useEvidenceScreenshots(issueKey, current, form, !save.isPending);
@@ -65,7 +74,7 @@ export function useIssueEvidenceEditor(
   }
 
   async function submit() {
-    if (conflict.blocked || save.isPending) return;
+    if (blocked || save.isPending) return;
 
     const scope = sessionResets.scope();
 
@@ -128,9 +137,7 @@ export function useIssueEvidenceEditor(
       const available = spacesAfterSave(saved);
 
       if (available === null) {
-        setProblem(
-          "This evidence was removed. Copy your notes and add it again.",
-        );
+        setRemovedAfterSave(true);
 
         return;
       }
@@ -183,9 +190,10 @@ export function useIssueEvidenceEditor(
     change,
     submit,
     pending: save.isPending,
-    blocked: conflict.blocked,
+    blocked,
+    orphaned,
     files,
-    problem: problem ?? conflict.message,
-    retryConflict: conflict.retry,
+    problem: problem ?? (orphaned ? null : conflict.message),
+    retryConflict: orphaned ? undefined : conflict.retry,
   };
 }

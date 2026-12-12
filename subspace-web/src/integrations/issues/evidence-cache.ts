@@ -60,9 +60,11 @@ function evictRemovedEvidenceImages(
   }
 }
 
+type EvidenceList = Awaited<ReturnType<typeof fetchIssueEvidence>>;
+
 interface EvidenceListSnapshot {
   readonly entries: readonly IssueEvidence[];
-  readonly fetched: readonly IssueEvidence[] | undefined;
+  readonly fetched: EvidenceList | undefined;
   readonly removedMedia: Set<string>;
 }
 
@@ -70,12 +72,12 @@ const snapshots = new WeakMap<object, EvidenceListSnapshot>();
 const watched = new WeakSet<Services>();
 
 function evidenceList(queryClient: QueryClient, key: string) {
-  return queryClient.getQueryCache().find<readonly IssueEvidence[]>({
+  return queryClient.getQueryCache().find<EvidenceList>({
     queryKey: issueKeys.issueEvidence(key),
   });
 }
 
-/** A fetched list saw this image and a later fetched list omitted it. */
+/** A removal succeeded or a later read showed that the image was gone. */
 export function evidenceImageWasRemoved(
   queryClient: QueryClient,
   key: string,
@@ -95,7 +97,7 @@ export function evidenceEntryAfterSave(
   saved: IssueEvidence,
 ) {
   const query = evidenceList(queryClient, key);
-  const latest = query?.state.data?.find(({ id }) => id === saved.id);
+  const latest = query?.state.data?.items.find(({ id }) => id === saved.id);
 
   if (latest !== undefined) return latest;
 
@@ -104,7 +106,8 @@ export function evidenceEntryAfterSave(
 
   if (
     query?.state.status === "success" &&
-    fetched?.every(({ id }) => id !== saved.id)
+    fetched?.more === false &&
+    fetched.items.every(({ id }) => id !== saved.id)
   )
     return null;
 
@@ -113,17 +116,22 @@ export function evidenceEntryAfterSave(
 
 function trackRemovedMedia(
   before: readonly IssueEvidence[] | undefined,
-  after: readonly IssueEvidence[],
+  { items, more }: EvidenceList,
   removed: Set<string>,
 ) {
   const present = new Set(
-    after.flatMap(({ media }) => media.map(({ id }) => id)),
+    items.flatMap(({ media }) => media.map(({ id }) => id)),
   );
+
+  const readEntries = more ? new Set(items.map(({ id }) => id)) : undefined;
 
   for (const id of present) removed.delete(id);
 
-  for (const { media } of before ?? [])
+  for (const { id: entryId, media } of before ?? []) {
+    if (readEntries?.has(entryId) === false) continue;
+
     for (const { id } of media) if (!present.has(id)) removed.add(id);
+  }
 }
 
 /** Watches evidence writes and refreshes for as long as these services live. */
@@ -159,7 +167,7 @@ function watchIssueEvidence(services: Services) {
 
     if (event.type !== "updated" || event.action.type !== "success") return;
 
-    const after = queryClient.getQueryData<readonly IssueEvidence[]>(key);
+    const after = queryClient.getQueryData<EvidenceList>(key);
 
     if (after === undefined) return;
 
@@ -167,16 +175,16 @@ function watchIssueEvidence(services: Services) {
     const removedMedia = previous?.removedMedia ?? new Set<string>();
 
     if (!event.action.manual)
-      trackRemovedMedia(previous?.fetched, after, removedMedia);
+      trackRemovedMedia(previous?.fetched?.items, after, removedMedia);
 
     snapshots.set(query, {
-      entries: after,
+      entries: after.items,
       fetched: event.action.manual ? previous?.fetched : after,
       removedMedia,
     });
 
-    if (previous !== undefined && previous.entries !== after)
-      evictRemovedEvidenceImages(services, previous.entries, after);
+    if (previous !== undefined && previous.entries !== after.items)
+      evictRemovedEvidenceImages(services, previous.entries, after.items);
   });
 }
 
@@ -185,8 +193,31 @@ export function updateIssueEvidence(
   key: string,
   update: (entries: readonly IssueEvidence[]) => readonly IssueEvidence[],
 ) {
-  services.queryClient.setQueryData<readonly IssueEvidence[]>(
+  services.queryClient.setQueryData<EvidenceList>(
     issueKeys.issueEvidence(key),
-    (before) => (before === undefined ? undefined : update(before)),
+    (before) =>
+      before === undefined
+        ? undefined
+        : { ...before, items: update(before.items) },
+  );
+}
+
+/** Records a successful removal before a pending upload can settle. */
+export function removeCachedEvidenceImage(
+  services: Services,
+  key: string,
+  evidenceId: string,
+  mediaId: string,
+) {
+  const query = evidenceList(services.queryClient, key);
+
+  if (query !== undefined) snapshots.get(query)?.removedMedia.add(mediaId);
+
+  updateIssueEvidence(services, key, (entries) =>
+    entries.map((entry) =>
+      entry.id === evidenceId
+        ? { ...entry, media: entry.media.filter(({ id }) => id !== mediaId) }
+        : entry,
+    ),
   );
 }

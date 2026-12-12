@@ -155,7 +155,7 @@ describe("the evidence form", () => {
     await started.promise;
 
     const [save] = queryClient.getMutationCache().getAll();
-    const newSessionEntries = [issueEvidenceEntry];
+    const newSessionEntries = { items: [issueEvidenceEntry], more: false };
 
     await act(async () => {
       await services.auth.signOut();

@@ -10,6 +10,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
+import { pageCap } from "@/lib/api/pages.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -170,56 +171,96 @@ async function expectCapacityProblem(form: ReturnType<typeof within>) {
 }
 
 describe("evidence writes", { timeout: 15_000 }, () => {
-  it("keeps focus in the confirmation until a slow removal fails, then returns it to the opener", async () => {
-    const { article, user } = await openIssue();
-    const entry = within(article);
-    const response = Promise.withResolvers<void>();
-    const started = Promise.withResolvers<void>();
+  it.each([
+    {
+      label: "Remove screenshot",
+      openerName: `Remove ${imageName}`,
+      route: imageRemoval,
+      dismiss: "Escape",
+      keys: "{Escape}",
+      response: HttpResponse.json(
+        { detail: "You cannot remove this screenshot." },
+        { status: 403 },
+      ),
+      notice: "You cannot remove this screenshot.",
+      entryVisible: true,
+    },
+    {
+      label: "Remove evidence",
+      openerName: "Remove",
+      route: `${entryRoute}/remove`,
+      dismiss: "Cancel",
+      keys: "{Shift>}{Tab}{/Shift}{Enter}",
+      response: HttpResponse.json(issueEvidenceEntry),
+      notice: /the latest could not be read/u,
+      entryVisible: false,
+    },
+  ])(
+    "returns focus once when $dismiss closes a pending $label dialog",
+    async ({
+      label,
+      openerName,
+      route,
+      keys,
+      response,
+      notice,
+      entryVisible,
+    }) => {
+      const { article, user } = await openIssue();
+      const release = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
 
-    const opener = entry.getByRole("button", {
-      name: `Remove ${imageName}`,
-    });
+      const opener = within(article).getByRole("button", {
+        name: openerName,
+      });
 
-    onTestFinished(() => {
-      response.resolve();
-    });
-    server.use(
-      http.post(imageRemoval, async () => {
-        started.resolve();
-        await response.promise;
+      onTestFinished(() => {
+        release.resolve();
+      });
+      server.use(
+        http.post(route, async () => {
+          started.resolve();
+          await release.promise;
 
-        return HttpResponse.json(
-          { detail: "You cannot remove this screenshot." },
-          { status: 403 },
-        );
-      }),
-    );
-    await user.click(opener);
+          return response;
+        }),
+      );
+      await user.click(opener);
 
-    const dialog = screen.getByRole("alertdialog", {
-      name: "Remove screenshot?",
-    });
+      const dialog = screen.getByRole("alertdialog", {
+        name: `${label}?`,
+      });
 
-    const confirm = within(dialog).getByRole("button", {
-      name: "Remove screenshot",
-    });
+      const confirm = within(dialog).getByRole("button", { name: label });
 
-    await user.click(confirm);
-    await started.promise;
-    expect(confirm).toHaveAttribute("aria-disabled", "true");
-    await user.keyboard("{Escape}{Tab}");
-    expect(dialog).toBeVisible();
-    expect(dialog.contains(document.activeElement)).toBe(true);
+      await user.click(confirm);
+      await started.promise;
+      expect(confirm).toHaveAttribute("aria-disabled", "true");
+      const restored = vi.fn<() => void>();
+      opener.addEventListener("focus", restored);
 
-    response.resolve();
-    await waitFor(() => {
-      expect(dialog).not.toBeInTheDocument();
-      expect(opener).toHaveFocus();
-    });
-    expect(entry.getByRole("alert")).toHaveTextContent(
-      "You cannot remove this screenshot.",
-    );
-  });
+      await user.keyboard(keys);
+      await waitFor(() => {
+        expect(dialog).not.toBeInTheDocument();
+        expect(opener).toHaveFocus();
+      });
+
+      const heading = screen.getByRole("heading", {
+        name: /^Evidence/u,
+        level: 3,
+      });
+
+      heading.focus();
+
+      failListReads();
+      release.resolve();
+      await screen.findByText(notice);
+
+      expect(article.isConnected).toBe(entryVisible);
+      expect(heading).toHaveFocus();
+      expect(restored).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("keeps a successful upload visible when the list refresh fails", async () => {
     const issue = await openIssue();
@@ -315,7 +356,98 @@ describe("evidence writes", { timeout: 15_000 }, () => {
     ).toBeVisible();
   });
 
-  it("keeps screenshots staged when the entry disappears after a successful edit", async () => {
+  it("adds an orphaned draft and its staged screenshot as new evidence", async () => {
+    const issue = await openIssue();
+    const form = within(await openEdit(issue));
+
+    const created = {
+      ...issueEvidenceEntry,
+      id: "00000000-0000-4000-8000-000000000398",
+      title: "Recovered evidence",
+      note: "Keep these notes.",
+      media: [],
+    };
+
+    const added = {
+      ...image,
+      fileName: "staged.png",
+      url: image.url.replace(issueEvidenceEntry.id, created.id),
+    };
+
+    let remote: IssueEvidence[] = [];
+
+    const patch = vi.fn<() => Response>(
+      () => new HttpResponse(null, { status: 404 }),
+    );
+
+    const create = async ({ request }: { request: Request }) => {
+      const { title, note, pullRequestUrl, commitSha } = created;
+      await expect(request.json()).resolves.toStrictEqual({
+        title,
+        note,
+        pullRequestUrl,
+        commitSha,
+      });
+      remote = [created];
+
+      return HttpResponse.json(created, { status: 201 });
+    };
+
+    await issue.user.clear(
+      form.getByRole("textbox", { name: "What does it show?" }),
+    );
+    await issue.user.type(
+      form.getByRole("textbox", { name: "What does it show?" }),
+      created.title,
+    );
+    await issue.user.clear(form.getByRole("textbox", { name: "Notes" }));
+    await issue.user.type(
+      form.getByRole("textbox", { name: "Notes" }),
+      created.note,
+    );
+    await issue.user.upload(
+      form.getByLabelText("Add screenshots"),
+      screenshot(added.fileName),
+    );
+    server.use(
+      http.get(listRoute, () => evidenceList(...remote)),
+      http.patch(entryRoute, patch),
+      http.post(listRoute, create),
+      http.post(`${listRoute}/${created.id}/images`, () => {
+        remote = [{ ...created, media: [added] }];
+
+        return HttpResponse.json(added, { status: 201 });
+      }),
+    );
+    await act(async () => issue.queryClient.invalidateQueries({ queryKey }));
+
+    const orphan = await screen.findByRole("article", {
+      name: `${issueEvidenceEntry.title} (removed)`,
+    });
+
+    expect(within(orphan).getByRole("alert")).toHaveTextContent(
+      "This evidence was removed. Add it as new evidence to keep your notes and screenshots.",
+    );
+    expect(
+      form.queryByRole("button", { name: "Save" }),
+    ).not.toBeInTheDocument();
+    await form.findByRole("button", { name: "Remove staged.png" });
+    await issue.user.click(
+      form.getByRole("button", { name: "Add as new evidence" }),
+    );
+
+    const newEntry = within(
+      await screen.findByRole("article", { name: created.title }),
+    );
+
+    await expect(
+      newEntry.findByRole("button", { name: /^staged\.png/u }),
+    ).resolves.toBeVisible();
+    expect(orphan).not.toBeInTheDocument();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it("offers the same recovery when the entry disappears after a successful edit", async () => {
     const issue = await openIssue();
     const form = within(await openEdit(issue));
 
@@ -352,7 +484,68 @@ describe("evidence writes", { timeout: 15_000 }, () => {
     expect(
       form.getByRole("button", { name: "Remove staged.png" }),
     ).toBeVisible();
+    expect(
+      form.getByRole("button", { name: "Add as new evidence" }),
+    ).toBeEnabled();
     expect(upload).not.toHaveBeenCalled();
+  });
+
+  it("keeps editing and uploading to the original entry when a capped read omits it", async () => {
+    const issue = await openIssue();
+    const form = within(await openEdit(issue));
+
+    const cappedRead = vi.fn<({ request }: { request: Request }) => Response>(
+      ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get("cursor"));
+
+        return HttpResponse.json({
+          items: [
+            {
+              ...issueEvidenceEntry,
+              id: `check-${page}`,
+              title: `Other check ${page}`,
+              media: [],
+            },
+          ],
+          nextCursor: String(page + 1),
+        });
+      },
+    );
+
+    const patch = vi.fn<() => Response>(() =>
+      HttpResponse.json({ ...issueEvidenceEntry, version: 2 }),
+    );
+
+    const upload = vi.fn<() => Response>(() =>
+      HttpResponse.json({ ...image, fileName: "staged.png" }, { status: 201 }),
+    );
+
+    server.use(
+      http.get(listRoute, cappedRead),
+      http.patch(entryRoute, patch),
+      http.post(`${entryRoute}/images`, upload),
+    );
+    await act(async () => issue.queryClient.invalidateQueries({ queryKey }));
+    await screen.findByRole("article", { name: "Other check 0" });
+    expect(cappedRead).toHaveBeenCalledTimes(pageCap);
+    expect(issue.article).toHaveAccessibleName(issueEvidenceEntry.title);
+    expect(form.queryByRole("alert")).not.toBeInTheDocument();
+
+    await issue.user.type(
+      form.getByRole("textbox", { name: "Notes" }),
+      "My draft.",
+    );
+    await issue.user.upload(
+      form.getByLabelText("Add screenshots"),
+      screenshot("staged.png"),
+    );
+    await issue.user.click(form.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(upload).toHaveBeenCalledTimes(1);
+    });
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(issue.article).not.toBeInTheDocument();
   });
 
   it("keeps a successful edit visible when the list refresh fails", async () => {
@@ -410,9 +603,10 @@ describe("evidence writes", { timeout: 15_000 }, () => {
     response.resolve();
 
     await expectFailedRefresh();
-    expect(issue.queryClient.getQueryData(queryKey)).toStrictEqual([
-      { ...saved, media: withoutImage.media },
-    ]);
+    expect(issue.queryClient.getQueryData(queryKey)).toStrictEqual({
+      items: [{ ...saved, media: withoutImage.media }],
+      more: false,
+    });
   });
 
   it.each([
@@ -462,11 +656,21 @@ describe("evidence writes", { timeout: 15_000 }, () => {
       });
       listResponse.resolve();
       await expectFailedRefresh();
-      expect(issue.queryClient.getQueryData(queryKey)).toStrictEqual(result);
+      expect(issue.queryClient.getQueryData(queryKey)).toStrictEqual({
+        items: result,
+        more: false,
+      });
     },
   );
 
-  it("focuses the next entry's heading when another entry is being edited", async () => {
+  it("removes the selected entry and focuses its next neighbour with an orphaned row above it", async () => {
+    const selected = {
+      ...issueEvidenceEntry,
+      id: "00000000-0000-4000-8000-000000000397",
+      title: "Selected check",
+      media: [],
+    };
+
     const next = {
       ...issueEvidenceEntry,
       id: "00000000-0000-4000-8000-000000000399",
@@ -474,29 +678,42 @@ describe("evidence writes", { timeout: 15_000 }, () => {
       media: [],
     };
 
-    let items = [issueEvidenceEntry, next];
+    let items = [issueEvidenceEntry, selected, next];
+
+    const removal = vi.fn<() => Response>(() => {
+      items = [next];
+
+      return HttpResponse.json(selected);
+    });
 
     server.use(
       http.get(listRoute, () => evidenceList(...items)),
-      http.post(`${entryRoute}/remove`, () => {
-        items = [next];
-
-        return HttpResponse.json(issueEvidenceEntry);
-      }),
+      http.post(`${listRoute}/${selected.id}/remove`, removal),
     );
 
     const issue = await openIssue();
     const nextEntry = screen.getByRole("article", { name: next.title });
 
-    await openEdit({ ...issue, article: nextEntry });
+    const form = within(await openEdit(issue));
+    items = [selected, next];
+    await act(async () => issue.queryClient.invalidateQueries({ queryKey }));
+    await form.findByRole("button", { name: "Add as new evidence" });
     expect(screen.getByRole("button", { name: "Add evidence" })).toBeDisabled();
-    await remove(issue, "entry");
+    const selectedEntry = screen.getByRole("article", { name: selected.title });
+    await remove({ ...issue, article: selectedEntry }, "entry");
 
     await waitFor(() => {
       expect(
         within(nextEntry).getByRole("heading", { name: next.title }),
       ).toHaveFocus();
     });
+    expect(removal).toHaveBeenCalledTimes(1);
+    expect(selectedEntry).not.toBeInTheDocument();
+
+    await issue.user.click(form.getByRole("button", { name: "Cancel" }));
+    expect(
+      form.queryByRole("button", { name: "Add as new evidence" }),
+    ).not.toBeInTheDocument();
   });
 
   it.each([
@@ -532,7 +749,10 @@ describe("evidence writes", { timeout: 15_000 }, () => {
       await write(issue);
 
       await waitFor(() => {
-        expect(issue.queryClient.getQueryData(queryKey)).toStrictEqual(result);
+        expect(issue.queryClient.getQueryData(queryKey)).toStrictEqual({
+          items: result,
+          more: false,
+        });
       });
     },
   );
