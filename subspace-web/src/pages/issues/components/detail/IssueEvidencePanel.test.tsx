@@ -594,7 +594,9 @@ describe("the issue evidence panel", { timeout: 15_000 }, () => {
 
   it.each([
     [403, "Not allowed"],
+    [405, "This evidence did not load"],
     [500, "This evidence did not load"],
+    [501, "This evidence did not load"],
   ])(
     "lets an editor retry an evidence load that returned %i",
     async (status, heading) => {

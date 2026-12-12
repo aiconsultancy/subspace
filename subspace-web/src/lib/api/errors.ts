@@ -90,14 +90,6 @@ export function isApiError(
   );
 }
 
-/** Older APIs can refuse an optional route with 404, 405 or 501. */
-export function isEndpointUnavailable(error: unknown) {
-  return (
-    isApiError(error) &&
-    (error.status === 405 || error.status === 501 || error.kind === "notFound")
-  );
-}
-
 function readErrors(value: unknown) {
   if (!isRecord(value)) return {};
 

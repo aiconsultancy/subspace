@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { labels } from "@/mocks/fixtures/labels.ts";
 import { server } from "@/test/msw-server.ts";
 import { rowKeys } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -204,9 +205,19 @@ describe("Project evidence", () => {
     ).toBeVisible();
   });
 
-  it("clears the gap link's Type and evidence filters together", async () => {
+  it("clears every Issues filter together after following the gap link", async () => {
     const user = userEvent.setup();
     const { router } = await openPage("/project-evidence?project=MOB");
+    const reads: URLSearchParams[] = [];
+
+    const completedReads = () =>
+      reads.filter((params) => params.get("stateType") === "completed");
+
+    server.use(
+      http.get("*/api/v1/issues", ({ request }) => {
+        reads.push(new URL(request.url).searchParams);
+      }),
+    );
 
     await user.click(
       await content().findByRole("link", {
@@ -216,26 +227,54 @@ describe("Project evidence", () => {
     await user.click(
       await content().findByRole("button", { name: /^Filters\s*2$/u }),
     );
+    await act(async () =>
+      router.navigate({
+        to: "/issues",
+        search: (previous) => ({
+          ...previous,
+          priority: 2,
+          assignee: "me",
+          owner: "none",
+          label: labels.bug.id,
+          q: "cache",
+        }),
+      }),
+    );
+    await waitFor(() => {
+      expect(completedReads().at(-1)?.get("q")).toBe("cache");
+    });
+    const beforeClear = completedReads().length;
+
     await user.click(content().getByRole("button", { name: "Clear filters" }));
 
-    await expect(
-      content().findByRole("link", {
-        name: /Cache the last lists for reading offline/u,
-      }),
-    ).resolves.toBeInTheDocument();
-    expect(
-      content().getByRole("combobox", { name: "Type" }),
-    ).toHaveDisplayValue("Issues and trackers");
+    await content().findByRole("link", {
+      name: /Cache the last lists for reading offline/u,
+    });
     expect(
       content().queryByRole("button", { name: "Remove No evidence filter" }),
     ).not.toBeInTheDocument();
     expect(content().getByRole("button", { name: "Filters" })).toBeVisible();
+    expect(
+      content().getByRole("searchbox", { name: "Search issues" }),
+    ).toHaveValue("");
     const urlSearch = new URLSearchParams(router.state.location.searchStr);
 
     expect(Object.fromEntries(urlSearch)).toStrictEqual({
       project: "MOB",
       view: "done",
     });
+    expect(
+      completedReads()
+        .slice(beforeClear)
+        .map((query) => Object.fromEntries(query)),
+    ).toStrictEqual([
+      {
+        project: "MOB",
+        stateType: "completed",
+        order: "priority",
+        limit: "200",
+      },
+    ]);
   });
 
   it("shows a removable Has evidence chip for the true URL filter", async () => {

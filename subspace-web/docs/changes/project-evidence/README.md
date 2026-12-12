@@ -16,9 +16,10 @@ work, and see which completed issues still need evidence.
   The address keeps state, grouping, author and search. Groups fold and
   show how many of their issues match. **Show more** continues from the
   last loaded page using the first page's ordered group directory and totals.
-  A later page that reports a different directory or summary starts a
-  fresh load from the first page. When an issue crosses the cursor within
-  the same snapshot, its later row replaces its earlier row.
+  The loaded pages form a snapshot. A live issue change or a later page with
+  a different directory or summary restarts paging from page one. The current
+  rows stay visible until the new first page arrives. If the same issue
+  appears on two pages in a snapshot, its later row replaces its earlier row.
 - A row opens the issue and shows the latest evidence titles, author, date
   and pull request. Each screenshot tile opens the viewer for that issue's
   evidence screenshots. The thumbnails and viewer use the evidence
@@ -26,9 +27,9 @@ work, and see which completed issues still need evidence.
 - When the API counts completed work without evidence, the summary links
   to the project's **Done** view in Issues with **Type** set to **Issues**
   and the **No evidence** chip. Issues applies one filter record to its
-  query, panel, badge and chip. Type and evidence are in the address, and
-  the search and other filters stay local to the page. The badge counts
-  both filters from the gap link. **Clear filters** clears both, and
+  query, panel, badge and chip. All Issues filters and the search appear in
+  the address. My issues keeps its filters and search on the page. The badge
+  counts both filters from the gap link. **Clear filters** clears every filter, and
   removing the chip on its own keeps Type. Done shows all completed
   workflow states and accepts the same Type filter as the other views.
 - The `projectEvidence` capability in `/me.features` enables the menu item,

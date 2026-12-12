@@ -1,9 +1,8 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { projectEvidenceKeys } from "@/integrations/project-evidence/keys.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -68,14 +67,14 @@ async function openPagedEvidence(releasePage = Promise.resolve()) {
   const cursors: string[] = [];
 
   server.use(pagedResponse(full, cursors, releasePage));
-  const { services } = await renderApp(`${page}&groupBy=milestone`);
+  await renderApp(`${page}&groupBy=milestone`);
   await screen.findByRole("main");
 
   const initiallyShown = await content().findByRole("link", {
     name: streamIssue,
   });
 
-  return { cursors, initiallyShown, services };
+  return { cursors, initiallyShown };
 }
 
 function changedPages(...pages: readonly ProjectEvidence[]) {
@@ -137,23 +136,6 @@ describe("the project evidence queries", () => {
     expect(cursors).toStrictEqual(["second-page"]);
     expect(initiallyShown).not.toBeVisible();
     expect(milestoneDisclosure()).toBe(group);
-  });
-
-  it("replays the loaded cursor when a live refresh invalidates the query", async () => {
-    const user = userEvent.setup();
-    const { cursors, services } = await openPagedEvidence();
-
-    await user.click(content().getByRole("button", { name: "Show more" }));
-    await content().findByRole("link", { name: /^PLAT-2 /u });
-    expect(cursors).toStrictEqual(["second-page"]);
-
-    // The same invalidation used by live reconnects refetches all loaded pages.
-    await act(async () =>
-      services.queryClient.invalidateQueries({
-        queryKey: projectEvidenceKeys.project("PLAT"),
-      }),
-    );
-    expect(cursors).toStrictEqual(["second-page", "second-page"]);
   });
 
   it.each([

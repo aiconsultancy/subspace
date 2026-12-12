@@ -1,12 +1,15 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { http } from "msw";
-import { describe, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import { problem } from "@/mocks/http.ts";
 import { renderLive } from "@/test/live-transport.ts";
-import { send } from "@/test/mock-requests.ts";
+import { call, send } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
+
+import type { ProjectEvidence } from "@/integrations/project-evidence/types.ts";
 
 const page = "/project-evidence?project=PLAT";
 const pageEndpoint = "*/api/v1/projects/PLAT/evidence";
@@ -16,7 +19,111 @@ function content() {
   return within(screen.getByRole("main"));
 }
 
+async function newestEvidence() {
+  const { body: full } = await call<ProjectEvidence>(
+    "/projects/PLAT/evidence?groupBy=none",
+  );
+
+  const [first, second] = full.items;
+
+  if (first === undefined || second === undefined)
+    throw new Error("Missing evidence issues.");
+
+  return { full, first, second };
+}
+
+function serveTwoPages(
+  full: ProjectEvidence,
+  ordered: readonly ProjectEvidence["items"][number][],
+  nextCursor: string,
+  firstPageReady = Promise.resolve(),
+) {
+  const cursors: (string | null)[] = [];
+
+  server.use(
+    http.get(pageEndpoint, async ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get("cursor");
+
+      cursors.push(cursor);
+
+      if (cursor === null) await firstPageReady;
+
+      return HttpResponse.json({
+        ...full,
+        items: cursor === null ? ordered.slice(0, 1) : ordered.slice(1),
+        nextCursor: cursor === null ? nextCursor : null,
+      });
+    }),
+  );
+
+  return cursors;
+}
+
+function visibleIssueTargets() {
+  return content()
+    .getAllByRole("link", { name: /^PLAT-\d+ /u })
+    .map((link) => link.getAttribute("href"));
+}
+
 describe("live project evidence", () => {
+  it("restarts at page one after evidence is added to an issue on page two", async () => {
+    const user = userEvent.setup();
+    const { full, first, second } = await newestEvidence();
+    const firstTarget = "/issues/" + first.identifier;
+    const secondTarget = "/issues/" + second.identifier;
+
+    serveTwoPages(full, [first, second], "second-page");
+
+    const { live } = await renderLive(`${page}&groupBy=none`, {
+      api: "organisation",
+    });
+
+    await screen.findByRole("main");
+    await user.click(
+      await content().findByRole("button", { name: "Show more" }),
+    );
+    await content().findByRole("link", {
+      name: new RegExp(`^${second.identifier} `, "u"),
+    });
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+
+    const { promise: firstPageHeld, resolve: releaseFirstPage } =
+      Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      releaseFirstPage();
+    });
+
+    const cursors = serveTwoPages(
+      full,
+      [second, first],
+      "new-second-page",
+      firstPageHeld,
+    );
+
+    act(() => {
+      live.change("PLAT", second.id, second.identifier, "evidence.added");
+    });
+    await waitFor(() => {
+      expect(cursors).toStrictEqual([null]);
+    });
+    expect(visibleIssueTargets()).toStrictEqual([firstTarget, secondTarget]);
+
+    releaseFirstPage();
+    const more = await content().findByRole("button", { name: "Show more" });
+
+    expect(visibleIssueTargets()).toStrictEqual([secondTarget]);
+    await user.click(more);
+    await content().findByRole("link", {
+      name: new RegExp(`^${first.identifier} `, "u"),
+    });
+
+    expect(visibleIssueTargets()).toStrictEqual([secondTarget, firstTarget]);
+    expect(cursors).toStrictEqual([null, "new-second-page"]);
+  });
+
   it("refreshes on an issue update, retains rows through a failure and clears revoked data", async () => {
     const { live, services } = await renderLive(page);
 
@@ -33,7 +140,12 @@ describe("live project evidence", () => {
 
     expect(added.status).toBe(201);
     act(() => {
-      live.change("PLAT", issueEvidenceEntry.issueId, "PLAT-31");
+      live.change(
+        "PLAT",
+        issueEvidenceEntry.issueId,
+        "PLAT-31",
+        "issueUpdated",
+      );
     });
     await content().findByText("Refreshed evidence");
     expect(content().getByRole("link", { name: streamIssue })).toBe(issue);

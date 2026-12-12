@@ -1,10 +1,6 @@
 import { getRouteApi } from "@tanstack/react-router";
 
-import { useServices } from "@/app/services-context.ts";
-import { useLiveRefresh } from "@/integrations/live/hooks.ts";
-import { projectEvidenceKeys } from "@/integrations/project-evidence/keys.ts";
 import { useProjectEvidence } from "@/integrations/project-evidence/queries.ts";
-import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
 import { useProjectSelection } from "@/integrations/projects/selection.ts";
 
 import { defaultEvidenceFilters } from "./filters.ts";
@@ -17,10 +13,8 @@ const route = getRouteApi("/_shell/project-evidence/");
 export function useProjectEvidencePage() {
   const search = route.useSearch();
   const navigate = route.useNavigate();
-  const supported = useProjectEvidenceSupport();
   const directory = useProjectSelection(search.project);
   const { selection } = directory;
-  const { queryClient } = useServices();
 
   const filters = {
     state: search.state ?? defaultEvidenceFilters.state,
@@ -30,17 +24,9 @@ export function useProjectEvidencePage() {
   };
 
   const projectKey =
-    supported && selection.status === "selected" ? selection.project.key : null;
+    selection.status === "selected" ? selection.project.key : null;
 
   const list = useProjectEvidence(projectKey, filters);
-
-  // The shared access reset clears all reads under the per-project key.
-  useLiveRefresh(projectKey === null ? [] : [projectKey], () => {
-    if (projectKey !== null)
-      void queryClient.invalidateQueries({
-        queryKey: projectEvidenceKeys.project(projectKey),
-      });
-  });
 
   function handleFiltersChange(
     next: Partial<ProjectEvidenceFilters>,
@@ -59,7 +45,6 @@ export function useProjectEvidencePage() {
   }
 
   return {
-    supported,
     directory,
     filters,
     list,

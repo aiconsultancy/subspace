@@ -13,12 +13,14 @@ import type { Me } from "@/integrations/identity/types.ts";
 const endpoint = "*/api/v1/projects/:reference/evidence";
 
 describe("Project evidence availability", () => {
-  it("hides Project evidence everywhere when the capability is absent", async () => {
+  it("rejects the route before reading projects and hides links when the capability is absent", async () => {
     const { body: me } = await call<Me>("/me");
 
     const readEvidence = vi.fn<() => Response>(() =>
       problem(404, "No evidence endpoint."),
     );
+
+    const readProjects = vi.fn<() => undefined>();
 
     server.use(
       http.get("*/api/v1/me", () =>
@@ -30,21 +32,32 @@ describe("Project evidence availability", () => {
         }),
       ),
       http.get(endpoint, readEvidence),
+      http.get("*/api/v1/projects", readProjects),
     );
-    const { container, router } = await renderApp("/projects/PLAT");
 
+    const { container, router } = await renderApp(
+      "/project-evidence?project=PLAT",
+    );
+
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(router.state.matches.at(-1)?.status).toBe("notFound");
+    expect(document.title).toBe("Page not found · Subspace");
+    expect([
+      ...readProjects.mock.calls,
+      ...readEvidence.mock.calls,
+    ]).toHaveLength(0);
+    await expect(axe(container)).resolves.toHaveNoViolations();
+
+    await act(async () =>
+      router.navigate({
+        to: "/projects/$projectKey",
+        params: { projectKey: "PLAT" },
+      }),
+    );
     await screen.findByRole("link", { name: "View issues" });
     expect(
       screen.queryByRole("link", { name: "Project evidence" }),
     ).not.toBeInTheDocument();
-    await act(async () =>
-      router.navigate({ to: "/project-evidence", search: { project: "PLAT" } }),
-    );
-    await expect(
-      screen.findByRole("heading", { name: "Page not found" }),
-    ).resolves.toBeVisible();
-    expect(readEvidence).not.toHaveBeenCalled();
-    await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
   it.each([
