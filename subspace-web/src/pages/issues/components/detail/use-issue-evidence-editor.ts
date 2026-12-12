@@ -5,15 +5,11 @@ import {
   issueEvidenceFieldRules,
 } from "@/integrations/issues/evidence-fields.ts";
 import { useSaveIssueEvidence } from "@/integrations/issues/mutations.ts";
-import { useIssueUploadList } from "@/integrations/issues/uploads.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
-import {
-  evidenceScreenshotPolicy,
-  maxIssueEvidenceImages,
-} from "@/lib/files/attachment-rules.ts";
-import { formatFileSize } from "@/lib/files/file-kind.ts";
-import { usePendingIssueFiles } from "@/pages/issues/components/files/use-pending-issue-files.ts";
+
+import { useEvidenceScreenshots } from "./use-evidence-screenshots.ts";
+import { useIssueEvidenceConflict } from "./use-issue-evidence-conflict.ts";
 
 import type { IssueEvidenceField } from "@/integrations/issues/evidence-fields.ts";
 import type {
@@ -22,17 +18,13 @@ import type {
 } from "@/integrations/issues/types.ts";
 import type { RefObject } from "react";
 
+export { screenshotHint } from "./use-evidence-screenshots.ts";
+
 const fieldMap = Object.fromEntries(
   issueEvidenceFieldNames.map((field) => [field, field] as const),
 );
 
 type FieldMessages = Partial<Record<IssueEvidenceField, string | undefined>>;
-
-const screenshotSize = formatFileSize(
-  evidenceScreenshotPolicy.maxBytes,
-).replace(".0 MB", " MB");
-
-export const screenshotHint = `Or drop images here, or paste a screenshot. ${evidenceScreenshotPolicy.kindsLabel}, up to ${screenshotSize} each.`;
 
 export interface IssueEvidenceDraftProps {
   readonly issueKey: string;
@@ -51,34 +43,20 @@ export function useIssueEvidenceEditor(
     Partial<Record<IssueEvidenceField, string>>
   >({});
 
-  const [conflictVersion, setConflictVersion] = useState<number | null>(null);
   const [errors, setErrors] = useState<FieldMessages>({});
   const [problem, setProblem] = useState<string | null>(null);
   const save = useSaveIssueEvidence(issueKey);
+  const conflict = useIssueEvidenceConflict(issueKey, entry);
 
-  const { uploads, entries: queued } = useIssueUploadList(
-    entry === undefined
-      ? null
-      : { kind: "evidence", key: issueKey, evidenceId: entry.id },
+  const { files, uploads, checkAtSave } = useEvidenceScreenshots(
+    issueKey,
+    entry,
+    form,
+    !save.isPending,
   );
 
-  const files = usePendingIssueFiles(!save.isPending, {
-    scope: "page",
-    policy: evidenceScreenshotPolicy,
-    filesInFields: form,
-    limit: {
-      spaces:
-        maxIssueEvidenceImages - (entry?.media.length ?? 0) - queued.length,
-      message: `An evidence entry can have at most ${maxIssueEvidenceImages} screenshots.`,
-    },
-  });
-
   function valueOf(field: IssueEvidenceField) {
-    return (
-      draft[field] ??
-      (conflictVersion === null ? base.current : entry)?.[field] ??
-      ""
-    );
+    return draft[field] ?? (conflict.latest ?? base.current)?.[field] ?? "";
   }
 
   function change(field: IssueEvidenceField, value: string) {
@@ -87,6 +65,14 @@ export function useIssueEvidenceEditor(
   }
 
   async function submit() {
+    if (conflict.blocked || save.isPending) return;
+
+    const generation = uploads.generation;
+
+    const { entryGone, hasScreenshot, spaces } = checkAtSave();
+
+    if (entryGone) return;
+
     const title = valueOf("title").trim();
     const noteText = valueOf("note");
     const note = noteText.trim() ? noteText : null;
@@ -96,7 +82,7 @@ export function useIssueEvidenceEditor(
 
     if (!title) invalid.title = "Say what this evidence shows.";
 
-    if (note === null && files.accepted.length === 0 && !entry?.media.length)
+    if (note === null && files.accepted.length === 0 && !hasScreenshot)
       invalid.note = "Add a note or at least one screenshot.";
 
     if (!issueEvidenceFieldRules.pullRequestUrl.accepts(pullRequestUrl))
@@ -110,16 +96,27 @@ export function useIssueEvidenceEditor(
 
     if (Object.keys(invalid).length > 0) return;
 
+    if (files.accepted.length > spaces) {
+      setProblem(
+        spaces === 1
+          ? "Only 1 screenshot place is left. Remove staged screenshots to continue."
+          : `Only ${spaces} screenshot places are left. Remove staged screenshots to continue.`,
+      );
+
+      return;
+    }
+
     const body = { title, note, pullRequestUrl, commitSha };
+    const version = conflict.latest?.version ?? base.current?.version;
 
     try {
       let saved = entry;
 
       if (entry === undefined) {
-        saved = await save.mutateAsync({ fields: body });
+        saved = await save.mutateAsync({ fields: body, generation });
       } else if (Object.keys(draft).length > 0) {
         const edits: EditIssueEvidence = {
-          version: conflictVersion ?? base.current?.version ?? entry.version,
+          version: version ?? entry.version,
         };
 
         for (const field of issueEvidenceFieldNames)
@@ -128,21 +125,25 @@ export function useIssueEvidenceEditor(
         saved = await save.mutateAsync({
           evidenceId: entry.id,
           fields: edits,
+          generation,
         });
       }
 
-      if (saved === undefined) return;
+      if (generation !== uploads.generation || saved === undefined) return;
 
       uploads.send(
         { kind: "evidence", key: issueKey, evidenceId: saved.id },
         files.accepted,
+        generation,
       );
       onClose();
     } catch (error) {
+      if (generation !== uploads.generation) return;
+
       const failure = toApiError(error);
 
-      if (failure.kind === "versionConflict") {
-        setConflictVersion(failure.currentVersion);
+      if (failure.kind === "versionConflict" && entry !== undefined) {
+        await conflict.read(failure.currentVersion ?? entry.version + 1);
       } else {
         const { fields: invalidFields, others } = splitFieldErrors(
           failure,
@@ -160,23 +161,15 @@ export function useIssueEvidenceEditor(
     }
   }
 
-  const lastEditor =
-    entry?.version === conflictVersion
-      ? entry.updatedBy?.displayName
-      : undefined;
-
-  const conflict =
-    conflictVersion === null
-      ? null
-      : `${lastEditor ?? "Someone else"} changed this evidence while you were editing. Your changes are kept. Save again to apply them.`;
-
   return {
     errors,
     valueOf,
     change,
     submit,
     pending: save.isPending,
+    blocked: conflict.blocked,
     files,
-    problem: problem ?? conflict,
+    problem: problem ?? conflict.message,
+    retryConflict: conflict.retry,
   };
 }

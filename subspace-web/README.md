@@ -15,8 +15,8 @@ HTTPS URL and enter a commit. Choose, drop or paste PNG, JPEG, GIF or WebP
 screenshots. Each entry holds up to 12 screenshots of up to 10 MiB each.
 
 Open a screenshot tile and use the viewer to move through that entry’s
-screenshots. An editor can remove a screenshot directly or confirm
-permanent removal of an entry and all of its screenshots. See the
+screenshots. An editor can confirm permanent removal of one screenshot
+or an entry and all of its screenshots. See the
 [issue evidence change record](docs/changes/issue-evidence/README.md).
 
 ## Requirements

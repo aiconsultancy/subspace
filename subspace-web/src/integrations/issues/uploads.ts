@@ -12,14 +12,10 @@ import { useServices } from "@/app/services-context.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { uploadAttachment, uploadIssueEvidenceImage } from "./api.ts";
+import { refreshIssueEvidence, updateIssueEvidence } from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
-import { refreshIssueEvidence } from "./mutations.ts";
 
-import type {
-  Attachment,
-  IssueEvidenceImage,
-  IssueUploadTarget,
-} from "./types.ts";
+import type { IssueUploadTarget } from "./types.ts";
 import type { Services } from "@/app/services.ts";
 import type { ApiError, ApiErrorKind } from "@/lib/api/errors.ts";
 import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
@@ -44,6 +40,8 @@ export type IssueUpload = {
 );
 
 export interface IssueUploads {
+  /** Capture this before a save that will hand files to the queue. */
+  readonly generation: number;
   readonly subscribe: (listener: () => void) => () => void;
   /** The target's files being sent, or failed; the same list until it changes. */
   readonly entries: (target: IssueUploadTarget) => readonly IssueUpload[];
@@ -51,6 +49,7 @@ export interface IssueUploads {
   readonly send: (
     target: IssueUploadTarget,
     files: readonly CheckedFile[],
+    generation: number,
   ) => void;
   /** Sends a failed file again. */
   readonly retry: (target: IssueUploadTarget, id: number) => void;
@@ -66,29 +65,52 @@ interface QueuedFile {
 }
 
 interface UploadDestination {
+  /** Returns a cache update to apply if the upload is still current. */
   readonly upload: (
     file: CheckedFile,
     progress: UploadProgress,
-  ) => Promise<Attachment | IssueEvidenceImage>;
+  ) => Promise<(() => void) | null>;
   readonly refresh: () => Promise<void>;
 }
 
 function uploadDestination(
-  { api, queryClient }: Services,
+  services: Services,
   target: IssueUploadTarget,
 ): UploadDestination {
+  const { api, queryClient } = services;
   const { key } = target;
 
   if (target.kind === "evidence")
     return {
-      upload: async (file, progress) =>
-        uploadIssueEvidenceImage(api, key, target.evidenceId, file, progress),
+      upload: async (file, progress) => {
+        const image = await uploadIssueEvidenceImage(
+          api,
+          key,
+          target.evidenceId,
+          file,
+          progress,
+        );
+
+        return () => {
+          updateIssueEvidence(services, key, (entries) =>
+            entries.map((entry) =>
+              entry.id === target.evidenceId &&
+              !entry.media.some(({ id }) => id === image.id)
+                ? { ...entry, media: [...entry.media, image] }
+                : entry,
+            ),
+          );
+        };
+      },
       refresh: async () => refreshIssueEvidence(queryClient, key),
     };
 
   return {
-    upload: async (file, progress) =>
-      uploadAttachment(api, key, file, progress),
+    upload: async (file, progress) => {
+      await uploadAttachment(api, key, file, progress);
+
+      return null;
+    },
     refresh: async () =>
       queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
   };
@@ -170,13 +192,18 @@ function createIssueUploads(services: Services) {
     const destination = uploadDestination(services, target);
 
     try {
-      await destination.upload(file, (sent, total) => {
+      const apply = await destination.upload(file, (sent, total) => {
         replace(key, id, sending(file, id, Math.round((sent / total) * 100)));
       });
 
       if (!files.has(id)) return;
 
-      // The file leaves the list once it appears at its destination.
+      if (apply !== null) {
+        apply();
+        dismiss(key, id);
+      }
+
+      // Attachments still leave the list after refreshing their destination.
       await destination.refresh();
 
       dismiss(key, id);
@@ -195,6 +222,9 @@ function createIssueUploads(services: Services) {
   };
 
   const uploads: IssueUploads = {
+    get generation() {
+      return services.sessionResets.generation;
+    },
     subscribe: (listener) => {
       listeners.add(listener);
 
@@ -203,8 +233,8 @@ function createIssueUploads(services: Services) {
       };
     },
     entries: (target) => lists.get(targetKey(target)) ?? none,
-    send: (target, checked) => {
-      if (checked.length === 0) return;
+    send: (target, checked, generation) => {
+      if (generation !== uploads.generation || checked.length === 0) return;
 
       const started = checked.map((file) => ({
         queued: { target, file },

@@ -22,8 +22,8 @@ screenshots alongside the notes, pull request and commit.
 - The entry saves before screenshots are sent. Upload progress and
   retryable failures appear on the saved entry. Editors can also add
   screenshots when editing a saved entry.
-- People with permission to change an entry can edit it, remove individual
-  screenshots or confirm permanent removal of the entry. A stale edit
+- People with permission to change an entry can edit it or confirm permanent
+  removal of an individual screenshot or the whole entry. A stale edit
   refreshes the entry and keeps the editor's draft for a second save.
 - The Activity panel includes entries for evidence additions, edits and
   removals, including screenshot changes.

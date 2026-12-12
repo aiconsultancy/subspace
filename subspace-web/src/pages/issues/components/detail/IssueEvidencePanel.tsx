@@ -4,6 +4,7 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { useIssuePullRequests } from "@/integrations/issues/queries.ts";
 
 import { IssueEvidenceEntry } from "./IssueEvidenceEntry.tsx";
 import { IssueEvidenceForm } from "./IssueEvidenceForm.tsx";
@@ -35,6 +36,12 @@ export function IssueEvidencePanel({
 }: IssueEvidencePanelProps) {
   const addButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
+
+  const { data: linked } = useIssuePullRequests(
+    issueKey,
+    evidence.status === "ready" &&
+      evidence.entries.some(({ pullRequestUrl }) => pullRequestUrl !== null),
+  );
 
   function openForm(mode: IssueEvidenceEditor, button: HTMLButtonElement) {
     opener.current = button;
@@ -120,6 +127,9 @@ export function IssueEvidencePanel({
                 issueKey={issueKey}
                 entry={entry}
                 canEdit={canEdit && entry.canEdit}
+                linkedPull={linked?.find(
+                  ({ url }) => url === entry.pullRequestUrl,
+                )}
                 editing={editor?.kind === "edit" && editor.id === entry.id}
                 editorOpen={editor !== null}
                 onEdit={(button) => {

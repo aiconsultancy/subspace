@@ -5,6 +5,8 @@
  * The same shape serves the session resets, which skip access changes.
  */
 export interface AccessResets {
+  /** Changes whenever the registered data is forgotten. */
+  readonly generation: number;
   /** Adds a callback; the returned function removes it. */
   readonly register: (reset: () => void) => () => void;
   /** Runs every callback. One that throws does not stop the others. */
@@ -13,8 +15,12 @@ export interface AccessResets {
 
 export function createAccessResets(): AccessResets {
   const resets = new Set<() => void>();
+  let generation = 0;
 
   return {
+    get generation() {
+      return generation;
+    },
     register: (reset) => {
       resets.add(reset);
 
@@ -23,6 +29,8 @@ export function createAccessResets(): AccessResets {
       };
     },
     run: () => {
+      generation += 1;
+
       for (const reset of resets) {
         try {
           reset();

@@ -28,7 +28,7 @@ async function failedUpload() {
 
   const uploads = issueUploadsFor(services);
 
-  uploads.send(attachment, [notes]);
+  uploads.send(attachment, [notes], uploads.generation);
   await expect
     .poll(() => uploads.entries(attachment).map((entry) => entry.state))
     .toStrictEqual(["failed"]);
@@ -55,6 +55,17 @@ describe("issue uploads", () => {
     expect(uploads.entries(attachment)).toHaveLength(0);
   });
 
+  it("refuses a file passed to the queue with a previous session generation", async () => {
+    const { services, uploads } = await failedUpload();
+    const generation = uploads.generation;
+
+    await services.auth.signOut();
+    await signInAs(services, "contributor");
+    uploads.send(attachment, [notes], generation);
+
+    expect(uploads.entries(attachment)).toHaveLength(0);
+  });
+
   it("clears one evidence entry's uploads and keeps the issue's other uploads", async () => {
     const { uploads } = await failedUpload();
 
@@ -77,8 +88,8 @@ describe("issue uploads", () => {
       ),
     );
 
-    uploads.send(evidence, [screenshot]);
-    uploads.send(otherEvidence, [screenshot]);
+    uploads.send(evidence, [screenshot], uploads.generation);
+    uploads.send(otherEvidence, [screenshot], uploads.generation);
     await expect
       .poll(() =>
         [evidence, otherEvidence].map((target) =>

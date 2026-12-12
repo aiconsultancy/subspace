@@ -1,19 +1,18 @@
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { issueEvidencePullRequestUrl } from "@/integrations/issues/evidence-fields.ts";
 
-import type { IssueEvidence } from "@/integrations/issues/types.ts";
-
-function pullRequestLabel(url: URL) {
-  const match = /^\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/u.exec(url.pathname);
-
-  return match ? `${match[1]}#${match[2]}` : `${url.host}${url.pathname}`;
-}
+import type {
+  IssueEvidence,
+  IssuePullRequest,
+} from "@/integrations/issues/types.ts";
 
 /** Who added the evidence and when, with its pull request and commit. */
 export function IssueEvidenceByline({
   entry,
+  linkedPull,
 }: {
   readonly entry: IssueEvidence;
+  readonly linkedPull: IssuePullRequest | undefined;
 }) {
   const pull =
     entry.pullRequestUrl === null
@@ -40,7 +39,9 @@ export function IssueEvidenceByline({
             rel="noopener noreferrer"
             className="text-primary underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
           >
-            {pullRequestLabel(pull)}
+            {linkedPull === undefined
+              ? `${pull.host}${pull.pathname}`
+              : `${linkedPull.repository.fullName}#${linkedPull.number}`}
           </a>
         </span>
       )}

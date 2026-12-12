@@ -41,7 +41,7 @@ export function usePendingIssueFiles(
   const [locked, setLocked] = useState(false);
 
   const handleFiles = (files: readonly File[]) => {
-    if (locked) return;
+    if (!enabled || locked) return;
 
     setChosen((list) => {
       let spaces =
@@ -64,7 +64,7 @@ export function usePendingIssueFiles(
   };
 
   // Take locked drops too, so the browser does not open the file.
-  const drop = useFileDrop(enabled, handleFiles);
+  const drop = useFileDrop(enabled && !locked, handleFiles, true);
 
   usePastedFiles(enabled && !locked, handleFiles, scope, filesInFields);
 
@@ -75,7 +75,7 @@ export function usePendingIssueFiles(
   return {
     entries: chosen.map(({ entry }) => entry),
     accepted,
-    drop: { ...drop, dragging: drop.dragging && !locked },
+    drop,
     locked,
     handleFiles,
     handleRemove: (id: number) => {

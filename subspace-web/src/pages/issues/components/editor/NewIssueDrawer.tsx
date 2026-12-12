@@ -41,11 +41,19 @@ export function NewIssueDrawer({
       onOpenChange={onOpenChange}
       mode={{ kind: "create", projects, projectKey, stateId }}
       onSubmit={async (values, effective, _start, files) => {
+        const generation = uploads.generation;
+
         const issue = await create.mutateAsync(
           createBody(values, effective.stateId, effective.assigneeId),
         );
 
-        uploads.send({ key: issue.identifier, kind: "attachment" }, files);
+        if (generation !== uploads.generation) return;
+
+        uploads.send(
+          { key: issue.identifier, kind: "attachment" },
+          files,
+          generation,
+        );
         onOpenChange(false);
         await navigate({
           to: "/issues/$issueKey",

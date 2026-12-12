@@ -54,6 +54,7 @@ export function useAttachmentUploads(
     uploads.send(
       target,
       chosen.flatMap(({ checked }) => (checked === null ? [] : [checked])),
+      uploads.generation,
     );
   }
 

@@ -134,21 +134,26 @@ export function useAttachments(key: string, enabled: boolean) {
   });
 }
 
-export function useIssueEvidence(key: string) {
-  const { api } = useServices();
-
-  return useQuery({
+export function issueEvidenceQuery(api: ApiClient, key: string) {
+  return queryOptions({
     queryKey: issueKeys.issueEvidence(key),
     queryFn: async () => fetchIssueEvidence(api, key),
   });
 }
 
-export function useIssuePullRequests(key: string) {
+export function useIssueEvidence(key: string) {
+  const { api } = useServices();
+
+  return useQuery(issueEvidenceQuery(api, key));
+}
+
+export function useIssuePullRequests(key: string, enabled = true) {
   const { api } = useServices();
 
   return useQuery({
     queryKey: issueKeys.pullRequests(key),
     queryFn: async () => fetchIssuePullRequests(api, key),
+    enabled,
   });
 }
 

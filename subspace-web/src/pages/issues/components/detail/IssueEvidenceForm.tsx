@@ -24,8 +24,17 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
   const form = useRef<HTMLFormElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
 
-  const { errors, valueOf, change, submit, pending, files, problem } =
-    useIssueEvidenceEditor(props, form);
+  const {
+    errors,
+    valueOf,
+    change,
+    submit,
+    pending,
+    blocked,
+    files,
+    problem,
+    retryConflict,
+  } = useIssueEvidenceEditor(props, form);
 
   const heading = entry === undefined ? "Add evidence" : "Edit evidence";
 
@@ -135,7 +144,7 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
             <Button type="button" size="sm" variant="ghost" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" size="sm">
+            <Button type="submit" size="sm" disabled={blocked}>
               {entry === undefined ? "Add evidence" : "Save"}
             </Button>
           </div>
@@ -145,6 +154,17 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
             {problem}
           </p>
         ) : null}
+        {retryConflict === undefined ? null : (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="self-start"
+            onClick={retryConflict}
+          >
+            Retry reading evidence
+          </Button>
+        )}
       </fieldset>
     </form>
   );

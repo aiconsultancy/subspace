@@ -16,12 +16,14 @@ export const issueEvidenceFieldLimits = {
 
 /** A pull request link the evidence API accepts. */
 export function issueEvidencePullRequestUrl(value: string) {
+  if (!/^https:\/\//iu.test(value) || /[\s\p{Cc}]/u.test(value)) return null;
+
   const url = URL.parse(value);
 
   return url?.protocol === "https:" &&
+    url.hostname !== "" &&
     !url.username &&
-    !url.password &&
-    !/[\s\p{Cc}]/u.test(value)
+    !url.password
     ? url
     : null;
 }

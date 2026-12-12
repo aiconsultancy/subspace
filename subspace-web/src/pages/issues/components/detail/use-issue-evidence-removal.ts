@@ -26,11 +26,17 @@ export function useIssueEvidenceRemoval(
   const [problem, setProblem] = useState<string | null>(null);
 
   async function remove(write: () => Promise<unknown>) {
+    const generation = queue.generation;
+
     setProblem(null);
 
     try {
       await write();
+
+      return generation === queue.generation;
     } catch (error) {
+      if (generation !== queue.generation) return false;
+
       const failure = toApiError(error);
 
       setProblem(
@@ -38,18 +44,20 @@ export function useIssueEvidenceRemoval(
           ? "This evidence changed. Review it before removing it."
           : writeProblem(failure, "evidence"),
       );
+
+      return false;
     }
   }
 
   return {
     busy: entry.isPending || image.isPending,
     problem,
-    removeEntry: async (version: number) =>
-      remove(async () => {
-        await entry.mutateAsync(version);
+    removeEntry: async (version: number) => {
+      if (await remove(async () => entry.mutateAsync(version))) {
         queue.clearTarget(target);
         onRemoved();
-      }),
+      }
+    },
     removeImage: async (mediaId: string) =>
       remove(async () => image.mutateAsync(mediaId)),
   };

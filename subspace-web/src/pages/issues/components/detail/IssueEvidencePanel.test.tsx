@@ -151,9 +151,9 @@ describe("the issue evidence panel", { timeout: 15_000 }, () => {
     expect(panel.getByRole("article", { name: seededTitle })).toHaveTextContent(
       /Perseus \(agent\).*2 Dec 2026.*6dc8ea1/u,
     );
-    expect(
-      entry.getByRole("link", { name: "marsh/tracker#42" }),
-    ).toHaveAttribute("href", seededPullRequestUrl);
+    await expect(
+      entry.findByRole("link", { name: "marsh/tracker#42" }),
+    ).resolves.toHaveAttribute("href", seededPullRequestUrl);
     expect(entry.getByText("state change").tagName).toBe("STRONG");
     expect(
       panel.queryByRole("button", { name: /^(Add evidence|Edit|Remove)/u }),
@@ -451,13 +451,30 @@ describe("the issue evidence panel", { timeout: 15_000 }, () => {
     );
   });
 
-  it("removes a screenshot and updates Activity", async () => {
+  it("confirms screenshot removal, focuses the next Remove button and updates Activity", async () => {
     const { user } = await openIssue();
     const panel = await evidencePanel();
     const entry = within(panel.getByRole("article", { name: seededTitle }));
 
+    const remove = entry.getByRole("button", {
+      name: "Remove live-update-before.png",
+    });
+
+    await user.click(remove);
+
+    const dialog = within(
+      screen.getByRole("alertdialog", { name: "Remove screenshot?" }),
+    );
+
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(remove).toHaveFocus();
+    });
+    await user.click(remove);
     await user.click(
-      entry.getByRole("button", { name: "Remove live-update-before.png" }),
+      within(
+        screen.getByRole("alertdialog", { name: "Remove screenshot?" }),
+      ).getByRole("button", { name: "Remove screenshot" }),
     );
     await waitFor(() => {
       expect(
@@ -470,6 +487,40 @@ describe("the issue evidence panel", { timeout: 15_000 }, () => {
     await expect(
       screen.findByText("removed an evidence screenshot"),
     ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(
+        entry.getByRole("button", { name: "Remove live-update-after.png" }),
+      ).toHaveFocus();
+    });
+
+    await user.keyboard("{Enter}");
+    await user.click(
+      within(
+        screen.getByRole("alertdialog", { name: "Remove screenshot?" }),
+      ).getByRole("button", { name: "Remove screenshot" }),
+    );
+    await waitFor(() => {
+      expect(entry.getByRole("button", { name: "Edit" })).toHaveFocus();
+    });
+  });
+
+  it("shows the destination of a URL outside the issue's linked pull requests", async () => {
+    const url = "https://example.com/acme/shop/pull/12";
+
+    server.use(
+      http.get(listRoute, () =>
+        HttpResponse.json({
+          items: [{ ...issueEvidenceEntry, pullRequestUrl: url }],
+          nextCursor: null,
+        }),
+      ),
+    );
+    await openIssue();
+    const panel = await evidencePanel();
+
+    expect(
+      panel.getByRole("link", { name: "example.com/acme/shop/pull/12" }),
+    ).toHaveAttribute("href", url);
   });
 
   it("asks before permanently removing the entry", async () => {

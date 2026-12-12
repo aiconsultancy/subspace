@@ -170,7 +170,7 @@ for (const theme of ["dark", "light"] as const) {
       await expect(first).toBeVisible();
       await expect(second).toBeVisible();
       await expect(
-        added.getByRole("link", { name: "marsh/tracker#57" }),
+        added.getByRole("link", { name: "example.com/marsh/tracker/pull/57" }),
       ).toBeVisible();
       await expect(
         properties(page).getByRole("link", { name: "2 items" }),
@@ -209,9 +209,29 @@ for (const theme of ["dark", "light"] as const) {
         .getByRole("button", { name: "Remove keyboard-first.gif" })
         .focus();
       await page.keyboard.press("Enter");
+
+      const removeScreenshot = page.getByRole("alertdialog", {
+        name: "Remove screenshot?",
+      });
+
+      await expect(
+        removeScreenshot.getByRole("button", { name: "Cancel" }),
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
       await expect(first).toHaveCount(0);
 
-      await added.getByRole("button", { name: "Edit" }).focus();
+      await expect(
+        added.getByRole("button", { name: "Remove keyboard-second.gif" }),
+      ).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(
+        removeScreenshot.getByRole("button", { name: "Cancel" }),
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
+      await expect(second).toHaveCount(0);
+      await expect(added.getByRole("button", { name: "Edit" })).toBeFocused();
       await page.keyboard.press("Enter");
       const edit = added.getByRole("form", { name: "Edit evidence" });
 

@@ -53,6 +53,30 @@ async function upload(fileName: string, mediaType: string) {
 }
 
 describe("the issue evidence mock", () => {
+  it.each(["https:example.com/pull/1", "https:/example.com/pull/1"])(
+    "rejects a pull request URL without the literal HTTPS prefix (%s)",
+    async (pullRequestUrl) => {
+      const fields = { title: "Test link", pullRequestUrl };
+
+      await expect(
+        call(list, { method: "POST", body: fields }),
+      ).resolves.toMatchObject({
+        status: 400,
+        body: {
+          errors: { pullRequestUrl: ["Enter an HTTPS pull request URL."] },
+        },
+      });
+      await expect(
+        call(entry, { method: "PATCH", body: { ...fields, version: 1 } }),
+      ).resolves.toMatchObject({
+        status: 400,
+        body: {
+          errors: { pullRequestUrl: ["Enter an HTTPS pull request URL."] },
+        },
+      });
+    },
+  );
+
   it("checks sign-in, project scope and archived issues", async () => {
     expect((await get(list, null)).status).toBe(401);
     expect((await get("/issues/PLAT-999/evidence")).status).toBe(404);
