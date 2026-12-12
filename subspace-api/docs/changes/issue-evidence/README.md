@@ -167,12 +167,13 @@ caller's organisation.
 
 `tests/project-evidence.test.ts` runs the same REST and MCP scenarios on
 migrated SQLite and PostgreSQL databases. It covers group and summary
-counts, state and author filters, literal search, cursor ordering and
-precision, the six-entry preview, viewer and tenant scope, visible and
+counts, state and author filters, literal search alone and with an author
+filter, cursor ordering and precision across tracker and milestone groups,
+forged cursors, tracker order by issue number, the six-entry preview, viewer and tenant scope, visible and
 hidden parent links, media separation and unchanged activity. The issue
 list tests exercise both Boolean values on REST and MCP and verify the
 advertised MCP schema.
 
-The evidence suite passed 16 scenarios across the two engines. The web
-conventions passed 123 tests with the regenerated declaration at 1,050,476
-bytes.
+The evidence suite passed nine scenarios on each engine. The web
+conventions passed with the regenerated declaration at 1,050,476 bytes,
+within the 2 MiB limit for the generated types.
