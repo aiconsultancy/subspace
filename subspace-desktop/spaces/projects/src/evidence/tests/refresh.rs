@@ -1,11 +1,11 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use gpui_kit::{Context, TestAppContext, test::TestWindowExt as _};
+use gpui_kit::{Context, Task, TestAppContext, test::TestWindowExt as _};
 use serde_json::Value;
 use subspace_api_client::project_evidence::{ProjectEvidence, ProjectEvidenceRead};
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
-use super::{Filters, Read, complete, group, page, row};
+use super::{Filters, Read, complete, finish_read, group, page, row};
 use crate::{
     Projects, Tab,
     evidence::PageResponse,
@@ -14,6 +14,56 @@ use crate::{
 };
 
 const DELAY: Duration = Duration::from_secs(1);
+
+#[gpui_kit::test]
+fn explicit_refresh_reprobes_an_absent_endpoint_for_the_selected_project(cx: &mut TestAppContext) {
+    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    board.update(view, |board, cx| {
+        board.directory_task = Some(Task::ready(()));
+        complete(
+            board,
+            Read::Refresh(1),
+            Ok(ProjectEvidenceRead::Unsupported),
+            cx,
+        );
+        board.probe_evidence(cx);
+        board.refresh_evidence(cx);
+        assert!(board.evidence.pending.is_none());
+    });
+    settle(view);
+    for reply in [
+        ProjectEvidenceRead::Unsupported,
+        ProjectEvidenceRead::Page(page(group("all", Value::Null), vec![row(2, "all", 0)])),
+    ] {
+        view.update(|window, cx| {
+            assert!(!board.read(cx).evidence.visible());
+            window.click("projects-refresh", cx);
+            board.update(cx, |board, cx| {
+                assert_eq!(board.evidence.pending.as_ref().unwrap().read, Read::Reprobe);
+                let mut reply = Some(reply);
+                finish_read(
+                    board,
+                    |cursor| {
+                        assert_eq!(cursor, None);
+                        Ok(reply.take().expect("one probe per Refresh"))
+                    },
+                    cx,
+                );
+                assert!(board.evidence.pending.is_none());
+            });
+        });
+        settle(view);
+    }
+    view.update(|_, cx| {
+        let board = board.read(cx);
+        assert_eq!(board.selected.as_deref(), Some("project-sub"));
+        assert!(board.evidence.visible());
+        assert_eq!(
+            board.evidence.report().unwrap().items[0].identifier,
+            "TST-2"
+        );
+    });
+}
 
 #[gpui_kit::test]
 fn refresh_commits_two_pages_together_when_totals_change(cx: &mut TestAppContext) {

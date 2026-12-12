@@ -161,6 +161,42 @@ fn a_stale_continuation_restarts_without_hiding_rows_and_replaces_the_report(
 }
 
 #[gpui_kit::test]
+fn a_continuation_that_drops_a_group_keeps_the_visible_report_until_rebuilt(
+    cx: &mut TestAppContext,
+) {
+    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let mut first = page(group("old", Value::Null), vec![row(2, "old", 0)]);
+    first.next_cursor = Some("second".into());
+    let second = page(group("new", Value::Null), vec![row(3, "new", 0)]);
+    assert!(first.valid_rows() && second.valid_rows());
+    board.update(view, |board, cx| {
+        board.tab = Tab::Evidence;
+        board.evidence.seed_for_test(first);
+        complete(
+            board,
+            Read::More("second".into()),
+            Ok(ProjectEvidenceRead::Page(second.clone())),
+            cx,
+        );
+        assert_eq!(board.evidence.pending.as_ref().unwrap().read, Read::First);
+        hold_read(board, Read::First, cx);
+    });
+    assert_visible("project-evidence-row:TST-2", view);
+    view.update(|window, cx| {
+        let report = board.read(cx).evidence.report().unwrap();
+        assert!(report.valid_rows());
+        assert_eq!(report.next_cursor.as_deref(), Some("second"));
+        assert!(window.try_find("project-evidence-row:TST-3").is_none());
+    });
+    board.update(view, |board, cx| finish_pages(board, [second], cx));
+    assert_visible("project-evidence-row:TST-3", view);
+    view.update(|window, cx| {
+        assert!(board.read(cx).evidence.report().unwrap().valid_rows());
+        assert!(window.try_find("project-evidence-row:TST-2").is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn an_issue_crossing_the_cursor_renders_once_in_its_latest_group(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("old", Value::Null), vec![row(2, "old", 0)]);

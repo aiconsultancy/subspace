@@ -111,18 +111,7 @@ impl Evidence {
         true
     }
 
-    fn apply_page(&mut self, read: Read, mut pages: Pages, cx: &mut App) {
-        if let Read::More(cursor) = read {
-            let Some(previous) = self.pages.take() else {
-                return;
-            };
-            if !previous.accepts(&cursor, &pages.report) {
-                self.pages = Some(previous);
-                self.fail(Read::More(cursor), Error::InvalidResponse, cx);
-                return;
-            }
-            pages = previous.append(cursor, pages.report);
-        }
+    fn apply_page(&mut self, pages: Pages) {
         self.availability = Availability::Available;
         if let Some(current) = &mut self.pages
             && current.report == pages.report
@@ -175,6 +164,12 @@ impl Projects {
         self.read_evidence(Read::Refresh(pages), cx);
     }
 
+    pub(crate) fn reprobe_evidence(&mut self, cx: &mut Context<Self>) {
+        if self.evidence.availability == Availability::Unsupported && !self.editing_held() {
+            self.read_evidence(Read::Reprobe, cx);
+        }
+    }
+
     fn filter_evidence(&mut self, filters: Filters, cx: &mut Context<Self>) {
         if self.evidence.set_filters(filters) {
             self.refresh_evidence(cx);
@@ -182,8 +177,8 @@ impl Projects {
     }
 
     fn read_evidence(&mut self, read: Read, cx: &mut Context<Self>) {
-        if self.evidence.availability == Availability::Unsupported
-            || self.evidence.pending.is_some()
+        if self.evidence.pending.is_some()
+            || (self.evidence.availability == Availability::Unsupported && read != Read::Reprobe)
         {
             return;
         }
@@ -233,8 +228,19 @@ impl Projects {
         let Some(Pending { read, .. }) = self.evidence.pending.take() else {
             return;
         };
+        let result = match (&read, result) {
+            (Read::More(cursor), Ok(ReadResult::Loaded(pages))) => {
+                let Some(previous) = &self.evidence.pages else {
+                    return;
+                };
+                previous
+                    .append(cursor.clone(), pages.report)
+                    .map(|pages| pages.map_or(ReadResult::Restart, ReadResult::Loaded))
+            }
+            (_, result) => result,
+        };
         match result {
-            Ok(ReadResult::Loaded(pages)) => self.evidence.apply_page(read, pages, cx),
+            Ok(ReadResult::Loaded(pages)) => self.evidence.apply_page(pages),
             Ok(ReadResult::Restart) if self.evidence.take_restart() => {
                 self.read_evidence(Read::First, cx);
                 return;
@@ -247,6 +253,7 @@ impl Projects {
                     self.tab = Tab::Overview;
                 }
             }
+            Err(error) if read == Read::Reprobe && error.is_unreachable() => {}
             Err(error) => self.evidence.fail(read, error, cx),
         }
         self.continue_to_evidence_anchor(cx);

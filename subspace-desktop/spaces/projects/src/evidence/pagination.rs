@@ -10,6 +10,7 @@ pub(super) type PageResponse = Result<ProjectEvidenceRead, Error>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Read {
     First,
+    Reprobe,
     Refresh(usize),
     More(String),
 }
@@ -37,14 +38,21 @@ impl Pages {
         1 + self.cursors.len()
     }
 
-    pub(super) fn accepts(&self, cursor: &str, next: &ProjectEvidence) -> bool {
+    fn accepts(&self, cursor: &str, next: &ProjectEvidence) -> bool {
         next.next_cursor
             .as_deref()
             .is_none_or(|next| next != cursor && !self.cursors.contains(next))
     }
 
-    pub(super) fn append(mut self, cursor: String, next: ProjectEvidence) -> Self {
-        let rows = &mut self.report.items;
+    pub(super) fn append(
+        &self,
+        cursor: String,
+        mut next: ProjectEvidence,
+    ) -> Result<Option<Self>, Error> {
+        if !self.accepts(&cursor, &next) {
+            return Err(Error::InvalidResponse);
+        }
+        let mut rows = self.report.items.clone();
         let mut positions: HashMap<_, _> = rows
             .iter()
             .enumerate()
@@ -58,11 +66,16 @@ impl Pages {
                 rows.push(row);
             }
         }
-        self.report.groups = next.groups;
-        self.report.summary = next.summary;
-        self.report.next_cursor = next.next_cursor;
-        self.cursors.insert(cursor);
-        self
+        next.items = rows;
+        if !next.valid_rows() {
+            return Ok(None);
+        }
+        let mut cursors = self.cursors.clone();
+        cursors.insert(cursor);
+        Ok(Some(Self {
+            report: next,
+            cursors,
+        }))
     }
 }
 
@@ -73,7 +86,7 @@ impl Read {
         mut fetch: impl FnMut(Option<String>) -> F,
     ) -> Result<ReadResult, Error> {
         match self {
-            Self::First => read_prefix(1, restoring_row, fetch).await,
+            Self::First | Self::Reprobe => read_prefix(1, restoring_row, fetch).await,
             Self::Refresh(pages) => read_prefix(pages, restoring_row, fetch).await,
             Self::More(cursor) => match fetch(Some(cursor)).await? {
                 ProjectEvidenceRead::Page(page) => Ok(ReadResult::Loaded(Pages::first(page))),
@@ -102,22 +115,18 @@ async fn read_prefix<F: Future<Output = PageResponse>>(
                 break;
             };
             let next = match fetch(Some(cursor.clone())).await? {
-                ProjectEvidenceRead::Page(page) => page,
+                ProjectEvidenceRead::Page(page) => loaded.append(cursor, page)?,
                 ProjectEvidenceRead::Unsupported => return Ok(ReadResult::Unsupported),
-                // Back shares its restart budget with subsequent continuation reads.
-                ProjectEvidenceRead::StaleCursor if restoring_row => {
-                    return Ok(ReadResult::Restart);
-                }
-                ProjectEvidenceRead::StaleCursor if std::mem::take(&mut can_restart) => {
-                    continue 'refresh;
-                }
-                // Keep the new consistent prefix and its last valid cursor.
-                ProjectEvidenceRead::StaleCursor => break,
+                ProjectEvidenceRead::StaleCursor => None,
             };
-            if !loaded.accepts(&cursor, &next) {
-                return Err(Error::InvalidResponse);
+            match next {
+                Some(pages) => loaded = pages,
+                // Back shares its restart budget with subsequent continuation reads.
+                None if restoring_row => return Ok(ReadResult::Restart),
+                None if std::mem::take(&mut can_restart) => continue 'refresh,
+                // Keep the new consistent prefix and its last valid cursor.
+                None => break,
             }
-            loaded = loaded.append(cursor, next);
         }
         return Ok(ReadResult::Loaded(loaded));
     }

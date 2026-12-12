@@ -60,7 +60,7 @@ fn read_error(board: &Projects, tokens: &Tokens, cx: &Context<Projects>) -> Opti
     let (read, error) = board.evidence.error.as_ref()?;
     let message = match read {
         Read::More(_) => "Couldn’t load more issues.",
-        Read::First | Read::Refresh(_) => "Couldn’t load project evidence.",
+        Read::First | Read::Reprobe | Read::Refresh(_) => "Couldn’t load project evidence.",
     };
     let read = read.clone();
     Some(

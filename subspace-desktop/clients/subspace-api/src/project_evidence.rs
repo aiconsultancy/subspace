@@ -213,7 +213,8 @@ fn cursor_conflict(response: Response<Body>) -> Result<ProjectEvidenceRead, Erro
 }
 
 impl ProjectEvidence {
-    fn valid_rows(&self) -> bool {
+    /// Checks that every row belongs to a listed group and owns its evidence.
+    pub fn valid_rows(&self) -> bool {
         let groups: HashSet<_> = self.groups.iter().map(|group| group.key.as_str()).collect();
         self.items.iter().all(|row| {
             groups.contains(row.group_key.as_str())

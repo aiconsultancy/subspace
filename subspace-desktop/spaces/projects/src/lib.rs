@@ -312,6 +312,7 @@ impl Dashboard for Projects {
             self.show_documents(cx);
         }
         if self.write_task.is_none() {
+            self.reprobe_evidence(cx);
             self.refresh(cx);
             self.reload_milestone_issues(cx);
         }

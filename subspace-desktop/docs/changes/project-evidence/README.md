@@ -34,11 +34,14 @@ The full-size evidence viewer lives in Issues.
 The selected project's initial response also determines toolbar availability.
 The page disappears when the endpoint is absent, signalled by an unmarked
 404, a 405 or a 501. A project-level 404 leaves the page available and shows
-the error. When a continuation returns a stale-cursor problem, Projects
-keeps the visible report while it rebuilds from page one. The rows, group
-directory, totals and cursor update together. Back can restart once across
-refresh and continuation reads. The client rejects a row outside its page's
-group directory and Projects offers **Retry**. Each request asks for 10 issues to leave
+the error. Only **Refresh** checks a previously absent endpoint again for
+the selected project, once per action. When a continuation returns a
+stale-cursor problem, Projects keeps the visible report while it rebuilds
+from page one. A continuation whose group directory omits a retained row's
+group uses the same bounded rebuild. The rows, group directory, totals and
+cursor update together. Back can restart once across refresh and
+continuation reads. The client rejects a row outside its page's group
+directory and Projects offers **Retry**. Each request asks for 10 issues to leave
 room for evidence notes within the client's JSON limit. When an issue
 crosses the cursor, the later copy replaces the earlier one. A temporary
 failure keeps the last valid data. The account, access revision and
