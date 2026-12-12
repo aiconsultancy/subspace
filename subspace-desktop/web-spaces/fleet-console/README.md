@@ -17,6 +17,34 @@ the corner pulls back out. Everything on the map is also reachable from the
 inspector beside it with the keyboard. With the map focused (click it or Tab
 to it), Shift+P shows or hides the frame-time readout.
 
+### Movies and Business
+
+The fleet universe in Subspace's **Settings › Appearance** changes how the
+same tiers look. Space is the map above. Movies and Business draw each tier
+as a board of cards that fits the stage's width and scrolls up and down when
+it is taller than the stage (wheel, arrow, Page Up/Down, Home and End keys,
+and focusing an inspector row brings its card into view). Nothing scrolls
+sideways: columns drop to fewer as the stage narrows.
+
+| Tier | Movies | Business |
+| --- | --- | --- |
+| Fleets | Productions: a slate and one card per production with its sets | Engineering groups: one card per group with its teams |
+| Fleet | A production slate, the director's monitor, a card per set (two columns, then one) with its runners as film frames, and Dailies: takes per set over the last 12 hours | The group, the head of engineering and host load, an org chart of team cards (four columns, then two, then one), and Delivery: tasks finished per team per hour over the last 12 hours |
+| Ship | The set's slate and actor, a storyboard shot per runner, and Dailies per runner | The team and tech lead, an engineer card each, and a standup: Done, In progress, Up next and Needs a look over the last 12 hours |
+| Crew | The runner's slate, what is rolling now, the reel (every take in 24 hours), project cards, stand-ins and the take log | The engineer, the current task, pull request, issue and what is up next with helpers, a 24-hour worklog per project and the recent tasks |
+
+Statuses use each universe's words. Movies lamps read ROLLING, STANDBY
+(queued work only), IDLE, UNCERTAIN and UNAVAILABLE, and only ROLLING
+pulses. Business pills read In progress, Waiting, Idle, Needs a look and
+Unavailable, and fade in place when a status changes. Opening a tier in
+Movies snaps the clapstick shut, then the film rolls in; going back rolls
+the other way. Business slides the panels sideways and draws the org
+chart's line down into the card you opened. Reduced motion dissolves.
+
+Counts of finished work come from each context's retained outcomes (the
+newest eight) and its total; a count that may miss older outcomes shows
+`+`, as in `8+`.
+
 Long task updates and outcomes show a short preview in the crew inspector.
 Choose **Show full text** to read the complete text from the fleet, with its
 paragraphs, lists, emphasis and code. Expanded text stays open during updates
@@ -430,10 +458,12 @@ cancellation and source changes), and the package rules.
 | `src/sample.js`, `src/sample-source.js` | Sample fleets and their simulation |
 | `src/fleet-sources.js`, `src/fleet-store.js`, `src/fleet-manager.js` | Fleet sources and their merge, the page's fleet list, one connection per fleet |
 | `src/coalesce.js` | One settings refresh at a time, keeping a Retry asked for meanwhile |
-| `src/fleet-panel.js`, `src/fleet-form.js`, `src/scene/landscape.js` | Fleets panels and the Add / Edit form, the Fleets tier |
+| `src/fleet-panel.js`, `src/fleet-form.js`, `src/scene/landscape.js`, `src/fleet-totals.js` | Fleets panels and the Add / Edit form, the Fleets tier, totals across fleets |
 | `src/bridge.js`, `src/issues.js`, `src/alerts.js`, `src/effects.js` | Bridge wrapper, issue references, notifications, chat context |
 | `src/layout.js`, `src/camera.js`, `src/stars.js`, `src/geometry.js` | Tier layouts, navigation and warp camera, star field, point lists |
 | `src/scene/` | Builds each tier as a draw list both renderers read |
+| `src/universe.js`, `src/outcomes.js` | Words, statuses and role marks per universe; finished work over time for Dailies, Delivery, the standup and today's counts |
+| `src/scene/board.js`, `src/scene/movies/`, `src/scene/business/`, `src/board-scroll.js` | The Movies and Business boards: shared layout and cards, each universe's tiers and transition, and scrolling a tall board |
 | `src/gl/` | WebGL2 renderer, instance batching, shaders and helpers |
 | `src/canvas2d.js`, `src/overlay.js` | Canvas 2D fallback renderer, text overlay with dirty tracking |
 | `src/renderers.js` | Choosing WebGL2 or Canvas 2D, and switching to Canvas 2D on a fresh canvas when WebGL2 fails |
