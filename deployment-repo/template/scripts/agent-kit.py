@@ -38,14 +38,15 @@ ROOT = Path(__file__).resolve().parents[1]
 # The Subspace commit the kit comes from (scripts/update-pins.py moves it).
 PIN_FILE, PIN_KEY = "pins.json", "subspace"
 FILES = {
-    ".claude/skills/subspace-irc/SKILL.md": "agent-skills/subspace-irc/SKILL.md",
+    ".claude/skills/subspace-irc/SKILL.md": "agent-skills/skills/subspace-irc/SKILL.md",
     ".claude/skills/subspace-tracker/SKILL.md": "agent-skills/claude/subspace-tracker/SKILL.md",
-    ".agents/skills/subspace-irc/SKILL.md": "agent-skills/subspace-irc/SKILL.md",
+    ".agents/skills/subspace-irc/SKILL.md": "agent-skills/skills/subspace-irc/SKILL.md",
     ".agents/skills/subspace-tracker/SKILL.md": "agent-skills/codex/subspace-tracker/SKILL.md",
-    "agent-kit/bin/subspace_token.py": "agent-skills/bin/subspace_token.py",
-    "agent-kit/bin/subspace_irc.py": "agent-skills/bin/subspace_irc.py",
+    "agent-kit/bin/subspace_token.mjs": "agent-skills/bin/subspace_token.mjs",
+    "agent-kit/bin/subspace_irc.mjs": "agent-skills/bin/subspace_irc.mjs",
 }
-HELPERS = ("subspace_token.py", "subspace_irc.py")
+# The helpers run on Node.js 22 or later.
+HELPERS = ("subspace_token.mjs", "subspace_irc.mjs")
 
 
 def die(message):
@@ -112,7 +113,7 @@ def sync(source):
         if not path.is_file() or path.read_bytes() != data:
             path.write_bytes(data)
             print(f"updated {destination}")
-        if path.suffix == ".py":
+        if path.suffix == ".mjs":
             path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     print(f"The agent kit matches {repository} {commit[:12]}.")
 
@@ -213,11 +214,12 @@ def setup(name, dry_run, force):
         print("\nThis deployment has no hosted API: keep the fleet's tunnel running, and register the MCP server "
               "with ./install.sh skills from a Subspace checkout.")
     else:
-        token = "python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json"
+        token = "node agent-kit/bin/subspace_token.mjs --config agent-kit/agent.json"
         print(f"""
-Next, from this repository's root:
-  1. Sign in once in your browser:  {token} --login
-     Check it:                      {token} --me
+Next, from this repository's root (the helpers need Node.js 22 or later):
+  1. Sign in once:  {token} --login
+     (WorkOS opens your browser; for Microsoft Entra or device pairing it says what to do.)
+     Check it:      {token} --me
   2. Start Claude Code in this repository and allow the `subspace` server from .mcp.json when asked.
      For Codex, trust this repository when asked: project MCP servers load only in trusted projects.
   3. Agent sessions already running see the skills and the server only after they restart.""")

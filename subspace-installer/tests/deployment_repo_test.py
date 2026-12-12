@@ -1,5 +1,6 @@
 """Offline tests for deployment-repo/scaffold.py and the scripts it puts in a new deployment repository."""
 import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import io
 import json
@@ -11,6 +12,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -26,11 +29,11 @@ def load(name, path):
 
 scaffold = load("scaffold", ROOT / "deployment-repo/scaffold.py")
 KIT = {
-    "agent-skills/subspace-irc/SKILL.md": "irc skill\n",
+    "agent-skills/skills/subspace-irc/SKILL.md": "irc skill\n",
     "agent-skills/claude/subspace-tracker/SKILL.md": "claude tracker skill\n",
     "agent-skills/codex/subspace-tracker/SKILL.md": "codex tracker skill\n",
-    "agent-skills/bin/subspace_token.py": "# token helper\n",
-    "agent-skills/bin/subspace_irc.py": "# irc helper\n",
+    "agent-skills/bin/subspace_token.mjs": "// token helper\n",
+    "agent-skills/bin/subspace_irc.mjs": "// irc helper\n",
 }
 
 
@@ -54,6 +57,48 @@ def repository(path, files, tags):
         git("tag", "-a", "-m", tag, tag, cwd=path)
         commits[tag] = git("rev-parse", "HEAD", cwd=path)
     return commits
+
+
+class StubApi(BaseHTTPRequestHandler):
+    """A Subspace API with development sign-in only, recording the MCP requests it answers."""
+    requests = []
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/config.json":
+            self.reply(200, {"version": 1, "providers": [{"kind": "dev"}], "pairing": False})
+        else:
+            self.reply(404, {"error": "not found"})
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/api/v1/auth/dev/token":
+            self.reply(200, {"accessToken": "dev-token-example", "expiresIn": 3600})
+        elif self.path == "/mcp":
+            message = json.loads(body)
+            self.requests.append((self.headers.get("Authorization"), message))
+            self.reply(200, {"jsonrpc": "2.0", "id": message["id"], "result": {"tools": []}})
+        else:
+            self.reply(404, {"error": "not found"})
+
+
+def stub_api(test):
+    """Start a stub API on a loopback port for the test; returns its origin."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StubApi)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    test.addCleanup(server.server_close)
+    test.addCleanup(server.shutdown)
+    return f"http://127.0.0.1:{server.server_address[1]}"
 
 
 class ScaffoldTest(unittest.TestCase):
@@ -90,8 +135,8 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn(f"subspace: aiconsultancy/subspace subspace-desktop-v1.10.0 {self.commits['subspace-desktop-v1.10.0']}", output)
         self.assertIn(f"stargate: aiconsultancy/stargate v0.10.0 {self.stargate_commits['v0.10.0']}", output)
-        for path in ("pins.json", ".mcp.json", ".codex/config.toml", ".gitignore", "AGENTS.md",
-                     ".claude/skills/subspace-irc/SKILL.md", "agent-kit/bin/subspace_irc.py", "would run git init"):
+        for path in ("pins.json", ".mcp.json", ".codex/config.toml", ".gitignore", "AGENTS.md", "agent-kit/agent.json",
+                     ".claude/skills/subspace-irc/SKILL.md", "agent-kit/bin/subspace_irc.mjs", "would run git init"):
             self.assertIn(path, output)
         self.assertIn("warning: that Subspace commit has no WorkOS sign-in for local agents and no IRC sign-in", output)
         self.assertFalse(target.exists())
@@ -110,11 +155,14 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(pins["subspace"]["release"], "subspace-desktop-v1.2.0")
         self.assertEqual(pins["subspace"]["commit"], self.commits["subspace-desktop-v1.2.0"])
         self.assertEqual(pins["stargate"]["release"], "v0.10.0")
-        self.assertEqual(json.loads((target / "agent-kit/agent.json").read_text())["api_url"], "https://api.example.com")
+        # A client ID pins WorkOS sign-in, as before the helpers read the API's sign-in settings.
+        self.assertEqual(json.loads((target / "agent-kit/agent.json").read_text()),
+                         {"api_url": "https://api.example.com", "identity_provider": "workos",
+                          "workos_client_id": "client_EXAMPLE"})
         mcp = json.loads((target / ".mcp.json").read_text())["mcpServers"]["subspace"]
-        self.assertEqual(mcp["url"], "https://api.example.com/mcp")
-        self.assertIn("--config agent-kit/agent.json --header --mcp-endpoint https://api.example.com/mcp",
-                      mcp["headersHelper"])
+        self.assertEqual(mcp, {"type": "stdio", "command": "node", "args": [
+            "agent-kit/bin/subspace_token.mjs", "--config", "agent-kit/agent.json", "--mcp-stdio", "--mcp-endpoint",
+            "https://api.example.com/mcp"]})
         for path in (".codex/config.toml", "opencode.json"):
             self.assertIn('--config \\"$top/agent-kit/agent.json\\" --mcp-stdio', (target / path).read_text(), path)
         self.assertEqual((target / ".agents/skills/subspace-tracker/SKILL.md").read_text(),
@@ -145,33 +193,45 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(run("scripts/agent-kit.py", "sync").returncode, 0)
         self.assertEqual(run("scripts/agent-kit.py", "check").returncode, 0)
 
-    def test_the_mcp_registration_uses_the_repositorys_own_api_and_session(self):
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js 22 or later")
+    def test_the_mcp_registrations_use_the_repositorys_own_api_and_sign_in(self):
         target = self.base / "example-deployment"
         self.assertEqual(self.run_scaffold("--dir", str(target), "--name", "Example Org", "--api-url",
-                                           "https://api.example.com", "--workos-client-id", "client_EXAMPLE")[0], 0)
-        # The real helper in place of the fixture's copy, and a computer set up for another deployment.
-        shutil.copyfile(ROOT / "agent-skills/bin/subspace_token.py", target / "agent-kit/bin/subspace_token.py")
+                                           "https://api.example.com")[0], 0)
+        self.assertEqual(json.loads((target / "agent-kit/agent.json").read_text()), {"api_url": "https://api.example.com"})
+        # The real helper in place of the fixture's copy, this repository's API at a local stub, and a computer
+        # set up for another deployment.
+        shutil.copyfile(ROOT / "agent-skills/bin/subspace_token.mjs", target / "agent-kit/bin/subspace_token.mjs")
+        api = stub_api(self)
+        for path in ("agent-kit/agent.json", ".mcp.json", ".codex/config.toml", "opencode.json"):
+            (target / path).write_text((target / path).read_text().replace("https://api.example.com", api))
         home = self.base / "home"
         home.mkdir()
         (home / "agent.json").write_text(json.dumps({"identity_provider": "workos", "api_url": "https://other.example.com",
                                                      "workos_client_id": "client_OTHER"}))
-        helper = load("subspace_token_copy", target / "agent-kit/bin/subspace_token.py")
-        with patch.object(helper, "HOME", home):
-            store = helper.SessionStore(helper.load_config(str(target / "agent-kit/agent.json")))
-            with store.locked():
-                store.write_file(b"null")  # signed out for this API, and off any real Keychain
-        environment = {**os.environ, "SUBSPACE_HOME": str(home), "SUBSPACE_API_URL": "https://elsewhere.example.com"}
-        claude = json.loads((target / ".mcp.json").read_text())["mcpServers"]["subspace"]["headersHelper"]
-        result = subprocess.run(["sh", "-c", claude], cwd=target, env=environment, capture_output=True, text=True)
-        self.assertEqual(result.stderr, "subspace: WorkOS session unavailable. Run subspace_token.py --config "
-                                        "agent-kit/agent.json --login.\n")
-        command = json.loads((target / "opencode.json").read_text())["mcp"]["subspace"]["command"]
-        request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
-        result = subprocess.run(command, cwd=target / "fleet", env=environment, input=request, capture_output=True,
-                                text=True)
-        message = json.loads(result.stdout)["error"]["message"]
-        self.assertTrue(message.startswith("WorkOS session unavailable. Run subspace_token.py --config "), message)
-        self.assertTrue(message.endswith("/agent-kit/agent.json --login."), message)
+        environment = {**os.environ, "SUBSPACE_HOME": str(home), "SUBSPACE_API_URL": "https://elsewhere.example.com",
+                       "SUBSPACE_IDENTITY_PROVIDER": "workos"}
+        claude = json.loads((target / ".mcp.json").read_text())["mcpServers"]["subspace"]
+        codex = tomllib.loads((target / ".codex/config.toml").read_text())["mcp_servers"]["subspace"]
+        opencode = json.loads((target / "opencode.json").read_text())["mcp"]["subspace"]["command"]
+        # Claude Code starts the server at the repository's root; Codex and OpenCode in the session's folder.
+        registrations = (([claude["command"], *claude["args"]], target),
+                         ([codex["command"], *codex["args"]], target / "fleet"), (opencode, target / "fleet"))
+        for number, (command, folder) in enumerate(registrations, start=1):
+            request = {"jsonrpc": "2.0", "id": number, "method": "tools/list"}
+            result = subprocess.run(command, cwd=folder, env=environment, input=json.dumps(request) + "\n",
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {"jsonrpc": "2.0", "id": number, "result": {"tools": []}})
+            self.assertEqual(StubApi.requests[-1], ("Bearer dev-token-example", request))
+        # The registrations pin this repository's API: settings that name another send it no token.
+        (target / "agent-kit/agent.json").write_text(json.dumps({"api_url": stub_api(self)}))
+        answered = len(StubApi.requests)
+        result = subprocess.run(opencode, cwd=target, env=environment, input=json.dumps(request) + "\n",
+                                capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("The Subspace MCP URL is not the one in ", result.stderr)
+        self.assertEqual(len(StubApi.requests), answered)
 
     def test_the_gitignore_keeps_the_installers_secret_files_out(self):
         target = self.base / "example-deployment"
@@ -206,7 +266,7 @@ class ScaffoldTest(unittest.TestCase):
         code, output = self.run_scaffold("--dir", str(target), "--name", "Example Org")
         self.assertEqual(code, 0, output)
         self.assertTrue((target / ".git").is_dir())
-        self.assertTrue((target / "agent-kit/bin/subspace_irc.py").is_file())
+        self.assertTrue((target / "agent-kit/bin/subspace_irc.mjs").is_file())
         self.assertEqual(sorted(path.name for path in self.base.iterdir()), ["example-deployment", "stargate", "subspace"])
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(target.stat().st_mode) & 0o755, 0o755)
@@ -221,14 +281,24 @@ class ScaffoldTest(unittest.TestCase):
             self.assertFalse((target / path).exists(), path)
         self.assertTrue((target / ".claude/skills/subspace-irc/SKILL.md").is_file())
 
+    def test_a_pin_without_the_node_helpers_is_refused_before_anything_is_written(self):
+        (self.subspace / "agent-skills/bin/subspace_irc.mjs").unlink()
+        git("commit", "-q", "-am", "without the IRC helper", cwd=self.subspace)
+        target = self.base / "example-deployment"
+        code, _ = self.run_scaffold("--dir", str(target), "--name", "Example Org", "--subspace",
+                                    git("rev-parse", "HEAD", cwd=self.subspace))
+        self.assertIn("has no agent-skills/bin/subspace_irc.mjs, which the agent kit copies", str(code))
+        self.assertIn("--subspace <commit>", str(code))
+        self.assertFalse(target.exists())
+
     def test_refusals(self):
         occupied = self.base / "occupied"
         occupied.mkdir()
         (occupied / "notes.md").write_text("mine\n")
         for args, message in (
             (["--dir", str(occupied), "--name", "Example Org"], "not an empty folder"),
-            (["--dir", str(self.base / "new"), "--name", "Example Org", "--api-url", "https://api.example.com"],
-             "together"),
+            (["--dir", str(self.base / "new"), "--name", "Example Org", "--workos-client-id", "client_EXAMPLE"],
+             "goes with --api-url"),
             (["--dir", str(self.base / "new"), "--name", "Example Org", "--api-url", "http://api.example.com",
               "--workos-client-id", "client_EXAMPLE"], "HTTPS origin"),
             (["--dir", str(self.base / "new"), "--name", "@@NAME@@"], "one line"),

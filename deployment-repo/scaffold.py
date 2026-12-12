@@ -3,15 +3,16 @@
 
   python3 deployment-repo/scaffold.py --dir ../example-deployment --name "Example Org" --dry-run
   python3 deployment-repo/scaffold.py --dir ../example-deployment --name "Example Org" \\
-      --api-url https://api.example.com --workos-client-id client_EXAMPLE
+      --api-url https://api.example.com
 
 It pins the latest Subspace and Stargate releases (or --subspace and --stargate:
 a release tag or a full commit SHA), writes the skeleton (README.md,
 AGENTS.md, pins.json, fleet/, hosting/, desktop/, runbooks/, a .gitignore that
 keeps secrets out, the agent kit and its CI check), copies the agent skills
 and helpers at the Subspace pin, and runs git init. With a hosted API
-(--api-url and --workos-client-id) it also registers the API's MCP server for
-Claude Code, Codex and OpenCode. It never commits, pushes or creates a remote
+(--api-url) it also writes agent-kit/agent.json and registers the API's MCP
+server for Claude Code, Codex and OpenCode; the helpers read the API's sign-in
+settings from its /config.json. It never commits, pushes or creates a remote
 repository. It builds the repository beside --dir and moves it into place only
 once it is complete, so a failure leaves nothing behind. See
 docs/deployment-repository.md.
@@ -31,8 +32,12 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "template"
 UPSTREAM = HERE.parent  # this Subspace checkout, which may already have the pinned commit
-HOSTED_ONLY = {".mcp.json", ".codex/config.toml", "opencode.json", "agent-kit/agent.json"}
+HOSTED_ONLY = {".mcp.json", ".codex/config.toml", "opencode.json"}
 PLACEHOLDER = re.compile(r"@@[A-Z_]+@@")
+# What local agents need from a hosted API, by a marker in the pinned helpers' source.
+HOSTED_FEATURES = (("agent-skills/bin/subspace_token.mjs", "workos", "WorkOS sign-in for local agents"),
+                   ("agent-skills/bin/subspace_irc.mjs", "irc-credential", "IRC sign-in through the API"),
+                   ("agent-skills/bin/subspace_token.mjs", "--config", "settings bound to the repository"))
 
 
 def die(message):
@@ -46,14 +51,25 @@ def load(name, path):
     return module
 
 
+def upstream_file(commit, path):
+    """A file at the pinned Subspace commit, or None when this checkout cannot show it."""
+    shown = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=UPSTREAM, capture_output=True, text=True)
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def missing_kit(commit, paths):
+    """The agent kit's files that the pinned Subspace commit lacks, when this checkout has the commit."""
+    if subprocess.run(["git", "cat-file", "-e", commit + "^{commit}"], cwd=UPSTREAM, capture_output=True).returncode:
+        return []  # sync fetches it and says what it lacks
+    return [path for path in paths if upstream_file(commit, path) is None]
+
+
 def hosted_gaps(commit):
     """What a hosted API's agent kit needs that the pinned Subspace commit lacks, when this checkout has it."""
     gaps = []
-    for path, marker, what in (("agent-skills/bin/subspace_token.py", "workos", "WorkOS sign-in for local agents"),
-                               ("agent-skills/bin/subspace_irc.py", "irc-credential", "IRC sign-in through the API"),
-                               ("agent-skills/bin/subspace_token.py", "--config", "settings bound to the repository")):
-        shown = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=UPSTREAM, capture_output=True, text=True)
-        if shown.returncode == 0 and marker not in shown.stdout:
+    for path, marker, what in HOSTED_FEATURES:
+        text = upstream_file(commit, path)
+        if text is not None and marker not in text:
             gaps.append(what)
     return gaps
 
@@ -88,7 +104,9 @@ def main():
     parser.add_argument("--dir", required=True, type=Path, help="the new repository's folder (new or empty)")
     parser.add_argument("--name", required=True, help="whose deployment this is, for example your organisation")
     parser.add_argument("--api-url", default="", help="your hosted Subspace API's HTTPS origin")
-    parser.add_argument("--workos-client-id", default="", help="the WorkOS AuthKit client ID that API uses")
+    parser.add_argument("--workos-client-id", default="",
+                        help="optional: pin WorkOS sign-in with this AuthKit client ID (by default the helpers use "
+                             "the sign-in the API offers)")
     parser.add_argument("--subspace", metavar="REF", help="a Subspace release tag or commit (default: the latest release)")
     parser.add_argument("--stargate", metavar="REF", help="a Stargate release tag or commit (default: the latest release)")
     parser.add_argument("--no-git", action="store_true", help="do not run git init")
@@ -98,8 +116,8 @@ def main():
     name, api_url, client = args.name.strip(), args.api_url.strip().rstrip("/"), args.workos_client_id.strip()
     if not name or len(name) > 60 or "\n" in name or PLACEHOLDER.search(name):
         die("--name must be one line of at most 60 characters.")
-    if bool(api_url) != bool(client):
-        die("pass --api-url and --workos-client-id together, or neither (no hosted API).")
+    if client and not api_url:
+        die("--workos-client-id goes with --api-url.")
     if api_url and not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?", api_url):
         die("--api-url must be an HTTPS origin such as https://api.example.com.")
     if client and not re.fullmatch(r"client_[A-Za-z0-9]{1,121}", client):
@@ -110,13 +128,18 @@ def main():
 
     pins_module = load("update_pins", TEMPLATE / "scripts" / "update-pins.py")
     pins = json.loads((TEMPLATE / "pins.json").read_text())
-    values = {"NAME": name, "API_URL": api_url, "WORKOS_CLIENT_ID": client}
+    values = {"NAME": name, "API_URL": api_url}
     for project in ("subspace", "stargate"):
         resolved = pins_module.resolve(pins[project], getattr(args, project))
         values[f"{project.upper()}_RELEASE"] = resolved["release"]
         values[f"{project.upper()}_COMMIT"] = resolved["commit"]
         print(f"{project}: {pins[project]['repository']} {resolved['release'] or '(commit)'} {resolved['commit']}")
 
+    kit = load("agent_kit", TEMPLATE / "scripts" / "agent-kit.py")
+    missing = missing_kit(values["SUBSPACE_COMMIT"], sorted(set(kit.FILES.values())))
+    if missing:
+        die(f"that Subspace commit has no {', '.join(missing)}, which the agent kit copies. Pin a later commit on "
+            "main with --subspace <commit> until a release has them.")
     gaps = hosted_gaps(values["SUBSPACE_COMMIT"]) if api_url else []
     if gaps:
         print(f"warning: that Subspace commit has no {' and no '.join(gaps)}, so local agents cannot use your hosted "
@@ -130,11 +153,14 @@ def main():
         if left:
             die(f"template {relative} has an unknown placeholder {left.group(0)}.")
         rendered[relative] = (text, path.stat().st_mode & 0o111)
+    if api_url:
+        # The address is enough: the helpers read the rest from the API. A client ID pins WorkOS, as before.
+        settings = {"api_url": api_url, **({"identity_provider": "workos", "workos_client_id": client} if client else {})}
+        rendered["agent-kit/agent.json"] = (json.dumps(settings, indent=2) + "\n", 0)
     if args.dry_run:
         print(f"would create {target}:")
         for relative in rendered:
             print(f"  {relative}")
-        kit = load("agent_kit", TEMPLATE / "scripts" / "agent-kit.py")
         for relative in kit.FILES:
             print(f"  {relative}  (copied from Subspace {values['SUBSPACE_COMMIT'][:12]})")
         if not api_url:

@@ -486,9 +486,9 @@ answer it now.
     skills and the MCP registration so that people and their local agents
     can work with the fleet from their own machines. Offer to create it with
     the [scaffold](#keep-your-deployment-in-a-repository-of-your-own): ask
-    for its folder and name, and with a hosted API its address and WorkOS
-    client ID. Creating the private repository on GitHub and pushing to it
-    is outward-facing: ask for that separately. **Default: yes for a cloud
+    for its folder and name, and with a hosted API its address. Creating
+    the private repository on GitHub and pushing to it is outward-facing:
+    ask for that separately. **Default: yes for a cloud
     or hosted deployment, no for a trial on a local VM.**
 21. **Which toolchains do the repositories need?** The VM has Git, Bun, a
     C/C++ build toolchain, Python, Node 24 and the screenshot tools (Xvfb,
@@ -1480,7 +1480,7 @@ Create its skeleton from this checkout:
 
 ```sh
 python3 deployment-repo/scaffold.py --dir ../example-deployment --name "Example Org" \
-  --api-url https://api.example.com --workos-client-id client_EXAMPLE --dry-run
+  --api-url https://api.example.com --dry-run
 ```
 
 Without `--dry-run` it writes the pins (the latest releases unless you pass

@@ -11,15 +11,19 @@ Create it with the scaffold, from a checkout of this repository:
 
 ```sh
 python3 deployment-repo/scaffold.py --dir ../example-deployment --name "Example Org" \
-  --api-url https://api.example.com --workos-client-id client_EXAMPLE --dry-run
+  --api-url https://api.example.com --dry-run
 ```
 
-Drop `--dry-run` to create it. Leave out `--api-url` and
-`--workos-client-id` if you have no hosted Subspace API. The scaffold pins
-the latest Subspace and Stargate releases unless you pass `--subspace` or
-`--stargate` (a release tag, or a full commit SHA on `main`). It warns when
-the pinned Subspace commit is too old for local agents to sign in to a
-hosted API; pin a later commit on `main` until a release has it. It builds
+Drop `--dry-run` to create it. Leave out `--api-url` if you have no hosted
+Subspace API. The address is all the repository needs: the helpers read the
+API's sign-in settings from its `/config.json` and sign in the way it offers
+(device pairing, WorkOS, Microsoft Entra or development sign-in).
+`--workos-client-id` still pins WorkOS sign-in with that client ID. The
+scaffold pins the latest Subspace and Stargate releases unless you pass
+`--subspace` or `--stargate` (a release tag, or a full commit SHA on
+`main`). It stops when the pinned Subspace commit has no Node.js helpers for
+the agent kit, and warns when it is too old for local agents to sign in to a
+hosted API; pin a later commit on `main` until a release has them. It builds
 the repository beside the folder you named and moves it into place only
 when it is complete, so a failure, such as a failed fetch, leaves nothing
 behind and you can run it again. It runs `git init` and never commits,
@@ -36,9 +40,9 @@ pushes or creates a remote repository: you do that, for example with
 | `desktop/` | How your people get the desktop app, or the build settings for your own build |
 | `runbooks/` | How to operate, update and recover the deployment |
 | `.claude/skills/`, `.agents/skills/` | The Subspace skills for Claude Code and Codex, copied from the Subspace pin |
-| `agent-kit/bin/` | The token and IRC helpers, copied from the Subspace pin |
+| `agent-kit/bin/` | The token and IRC helpers (Node.js), copied from the Subspace pin |
 | `.mcp.json`, `.codex/config.toml`, `opencode.json` | The Subspace API's MCP server for Claude Code, Codex (trusted projects) and OpenCode in this repository |
-| `agent-kit/agent.json` | The API address and sign-in provider settings |
+| `agent-kit/agent.json` | The API address; the helpers read its sign-in settings from the API |
 | `scripts/` | `update-pins.py`, `agent-kit.py` (sync, check, setup) and the kit's tests |
 | `.github/workflows/agent-kit.yml` | Fails when a copied file differs from the Subspace pin |
 | `.gitignore` | Keeps keys, certificates, tokens, `.env` files, Terraform state and the files the installer writes secrets to (`fleet.secrets.json`, `fleet.secrets/`, `api.env`, `enrolment-token` and the like) out |
@@ -55,12 +59,16 @@ agents find them in a clone.
 
 ## Working with the fleet from your own machine
 
-Everyone who clones the repository runs, once per computer:
+Everyone who clones the repository runs, once per computer, with Python 3
+for the scripts and Node.js 22 or later for the helpers:
 
 ```sh
 python3 scripts/agent-kit.py setup --name "Your Name"
-python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json --login
+node agent-kit/bin/subspace_token.mjs --config agent-kit/agent.json --login
 ```
+
+`--login` opens the browser for WorkOS, and says what to do for Microsoft
+Entra (an `az login` command) or device pairing (Subspace Desktop).
 
 `setup` installs the helpers in `~/.subspace/bin/`, writes
 `~/.subspace/agent.json` from `agent-kit/agent.json` and saves the name
@@ -102,3 +110,14 @@ captains on IRC, always marked as acting for that person (see
 
 Pins only move forward through review, so what is deployed is always
 something the repository says, and going back is reverting a commit.
+
+A repository created before the helpers moved from Python to Node.js keeps
+naming `subspace_token.py` and `subspace_irc.py`: its scripts and MCP
+registrations come from the scaffold, not from the pin, so `sync` fails on a
+pin without them. When you move the pin past them, copy
+`scripts/agent-kit.py`, `scripts/test-agent-kit.py`, `.mcp.json`,
+`.codex/config.toml` and `opencode.json` from `deployment-repo/template/` at
+the new pin (with `@@API_URL@@` replaced by your API's address), change the
+helper command in `AGENTS.md` to `node agent-kit/bin/subspace_irc.mjs`,
+delete `agent-kit/bin/*.py`, then sync and commit. `agent-kit/agent.json`
+keeps working as it is.
