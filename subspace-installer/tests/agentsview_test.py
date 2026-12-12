@@ -119,6 +119,16 @@ class AgentsViewTests(unittest.TestCase):
             self.assertEqual(config.read_text(),
                              f'[agents.opencode]\n{values}dirs = ["new"]\n[vector]\nenabled = true\n')
 
+    def test_reader_copies_only_the_vector_tables_however_they_are_laid_out(self):
+        vector = '[vector]\nenabled = true\n  [vector.embeddings]\n  model = "fixture"\n'
+        for layout in (vector + '  [agents.opencode]\n  dirs = ["/srv/atlas"]\n',
+                       '[agents.opencode]\ndirs = ["/srv/atlas"]\n' + vector.replace("[vector]", "  [vector]")):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp) / "config.toml"
+                config.write_text(layout)
+                self.assertEqual(tomllib.loads(runtime.reader_config(config)),
+                                 {"vector": {"enabled": True, "embeddings": {"model": "fixture"}}})
+
     def test_source_update_refuses_sources_it_cannot_find_a_table_for(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "config.toml"
