@@ -91,6 +91,9 @@ export function cursorTime(column: SQLWrapper) {
 
 export const cursorTimeFromDate = (date: Date) => `${date.toISOString().slice(0, 23)}0000+00:00`;
 
+/** The ISO time, to the millisecond, of a cursor time. */
+export const isoFromCursorTime = (time: string) => `${time.slice(0, 23)}Z`;
+
 export function encodeCursor(time: string, id: string) {
   return Buffer.from(`${time}|${id}`, "utf8").toString("base64");
 }
@@ -109,7 +112,7 @@ export function readCursor(cursor?: string) {
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}\+00:00$/u.test(time) &&
       !time.startsWith("0000")
     ) {
-      const milliseconds = `${time.slice(0, 23)}Z`;
+      const milliseconds = isoFromCursorTime(time);
       const date = new Date(milliseconds);
       if (!Number.isNaN(date.valueOf()) && date.toISOString() === milliseconds)
         return Effect.succeed({ time, id, timeMs: date.getTime() } satisfies CursorPosition);

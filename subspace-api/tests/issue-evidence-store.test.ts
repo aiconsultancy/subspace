@@ -674,7 +674,11 @@ function evidenceScenarios(open: () => Promise<Harness>) {
     const f = h.fixture;
     const admin = await h.member(f.admin);
     const titles = ["First", "Second", "Third"];
-    for (const title of titles) await h.run(addEvidence(admin, f.issue, { title }));
+    for (const title of titles) {
+      // SQLite keeps milliseconds, and entries in the same one are ordered by their random UUIDs.
+      await Bun.sleep(2);
+      await h.run(addEvidence(admin, f.issue, { title }));
+    }
     const first = await h.run(listEvidence(admin, f.identifier, { limit: 2 }));
     expect(first.items.map(({ title }) => title)).toEqual(["Third", "Second"]);
     expect(first.nextCursor).not.toBeNull();

@@ -4,11 +4,13 @@ import { type Database } from "../../db";
 import { issueEvidence, uploads } from "../../schema";
 import { issueScopeReadsPostgres, issueScopeWritesPostgres } from "../issue-scope/postgres";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
+import { projectEvidencePage, type ProjectEvidenceRow } from "./project-query";
 import {
   entryImagesFilter,
   evidenceImagesFilter,
   evidenceRowScope,
   evidenceUploadKind,
+  latestEvidenceFilter,
   liveEvidenceFilter,
   newestEvidenceFirst,
   pendingEvidenceImageFilter,
@@ -29,12 +31,20 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
         .where(liveEvidenceFilter(issueEvidence, organisationId, issueId, after))
         .orderBy(...newestEvidenceFirst(issueEvidence))
         .limit(limit),
-    images: (organisationId, issueId, evidenceIds) =>
+    images: (organisationId, evidenceIds) =>
       db
         .select()
         .from(uploads)
-        .where(evidenceImagesFilter(uploads, organisationId, issueId, evidenceIds))
+        .where(evidenceImagesFilter(uploads, organisationId, evidenceIds))
         .orderBy(...uploadOrder(uploads)),
+    projectPage: (...args) =>
+      db.execute<ProjectEvidenceRow>(projectEvidencePage("postgres", ...args), "objects"),
+    latestEntries: (organisationId, issueIds) =>
+      db
+        .select()
+        .from(issueEvidence)
+        .where(latestEvidenceFilter(issueEvidence, organisationId, issueIds))
+        .orderBy(...newestEvidenceFirst(issueEvidence)),
     servedImage: (organisationId, issueId, evidenceId, mediaId) =>
       db
         .select()

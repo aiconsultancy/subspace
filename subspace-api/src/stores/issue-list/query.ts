@@ -29,6 +29,7 @@ type Tables =
   | "cycles"
   | "states"
   | "users"
+  | "issueEvidence"
   | "issueLabels"
   | "issueSubscriptions";
 type IssueQueryBindings = {
@@ -88,7 +89,16 @@ export function issueWhere(
   parent?: string,
 ) {
   const { tables, calendar, textId, nativeId } = bindings;
-  const { issues, projects, cycles, states, users, issueLabels, issueSubscriptions } = tables;
+  const {
+    issues,
+    projects,
+    cycles,
+    states,
+    users,
+    issueLabels,
+    issueSubscriptions,
+    issueEvidence,
+  } = tables;
   const org = member.organisationId;
   const self = nativeId(member.id);
   const personFilter = (column: AnyColumn, values?: readonly string[]) => {
@@ -145,6 +155,12 @@ export function issueWhere(
       eq(issueSubscriptions.userId, self),
       eq(issueSubscriptions.subscribed, true),
     )})`;
+  const liveEvidence = sql`(select 1 from ${issueEvidence}
+    where ${and(
+      eq(issueEvidence.organisationId, issues.organisationId),
+      eq(issueEvidence.issueId, issues.id),
+      isNull(issueEvidence.removedAt),
+    )})`;
   const q = filters.q?.trim().toLowerCase();
   return and(
     eq(issues.organisationId, org),
@@ -163,6 +179,11 @@ export function issueWhere(
       : filters.subscribed
         ? exists(subscription)
         : notExists(subscription),
+    filters.hasEvidence === undefined
+      ? undefined
+      : filters.hasEvidence
+        ? exists(liveEvidence)
+        : notExists(liveEvidence),
     filters.updatedSince
       ? gte(issues.updatedAt, new Date(filters.updatedSince.epochMilliseconds))
       : undefined,

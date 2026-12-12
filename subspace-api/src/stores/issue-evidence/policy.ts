@@ -69,10 +69,9 @@ const mayChange = (member: Member, row: IssueEvidenceRow) =>
   !member.agentRank || row.createdById === member.id;
 
 /** Builds entry DTOs with their ready screenshots and the profiles of the people they name. */
-function issueEvidenceDtos(
+export function issueEvidenceDtos(
   store: Pick<IssueEvidenceReadStore, "images" | "profiles">,
   member: Member,
-  issueId: string,
   rows: readonly IssueEvidenceRow[],
   writable: boolean,
 ) {
@@ -80,7 +79,7 @@ function issueEvidenceDtos(
     if (!rows.length) return [];
     const { organisationId } = member;
     const live = rows.filter((row) => row.removedAt === null).map((row) => row.id);
-    const images = live.length ? yield* store.images(organisationId, issueId, live) : [];
+    const images = live.length ? yield* store.images(organisationId, live) : [];
     const byEntry = Map.groupBy(images, (image) => image.evidenceId);
     const ids = [
       ...new Set(
@@ -107,13 +106,12 @@ function issueEvidenceDtos(
  * Whether the member may write to the issue's evidence at all: the write check, not failing, so
  * a reader sees `canEdit` false. A database failure still fails the read.
  */
-function writableFor(
-  store: IssueEvidenceReadStore,
+export function mayWriteEvidenceInProject(
+  store: Pick<IssueEvidenceReadStore, "requireProjectWrite">,
   member: Member,
-  issue: ScopedIssue,
   project: { readonly id: string; readonly initiativeId: string | null; archivedAt: Date | null },
 ) {
-  if (issue.archivedAt || project.archivedAt) return Effect.succeed(false);
+  if (project.archivedAt) return Effect.succeed(false);
   return store.requireProjectWrite(member, project).pipe(
     Effect.as(true),
     Effect.catchIf(
@@ -149,13 +147,8 @@ function changeableEntry(
 const changedValue = <T>(wanted: T | undefined, current: T) =>
   wanted !== undefined && wanted !== current ? wanted : undefined;
 
-function entryDto(
-  store: IssueEvidenceReadStore,
-  member: Member,
-  issueId: string,
-  row: IssueEvidenceRow,
-) {
-  return Effect.map(issueEvidenceDtos(store, member, issueId, [row], true), ([dto]) => dto!);
+function entryDto(store: IssueEvidenceReadStore, member: Member, row: IssueEvidenceRow) {
+  return Effect.map(issueEvidenceDtos(store, member, [row], true), ([dto]) => dto!);
 }
 
 export function listIssueEvidence(
@@ -174,10 +167,11 @@ export function listIssueEvidence(
     const limit = query.limit ?? 50;
     const rows = yield* store.entries(organisationId, issue.id, limit + 1, after);
     const items = rows.slice(0, limit);
-    const writable = yield* writableFor(store, member, issue, project);
+    const writable =
+      !issue.archivedAt && (yield* mayWriteEvidenceInProject(store, member, project));
     const last = items.at(-1);
     return {
-      items: yield* issueEvidenceDtos(store, member, issue.id, items, writable),
+      items: yield* issueEvidenceDtos(store, member, items, writable),
       nextCursor: rows.length > limit && last ? cursorAfter(filter, last.id) : null,
     };
   });
@@ -205,7 +199,7 @@ export function addIssueEvidence(
     yield* recordIssueActivity(store, member, issue.id, "evidence.added", {
       evidenceId: row.id,
     });
-    return yield* entryDto(store, member, issue.id, row);
+    return yield* entryDto(store, member, row);
   });
 }
 
@@ -232,7 +226,7 @@ export function editIssueEvidence(
       commitSha: changedValue(commitSha, row.commitSha),
     };
     if (Object.values(changed).every((value) => value === undefined))
-      return yield* entryDto(store, member, issue.id, row);
+      return yield* entryDto(store, member, row);
     const updated = yield* store.update(organisationId, issue.id, row.id, {
       ...changed,
       version: row.version + 1,
@@ -242,7 +236,7 @@ export function editIssueEvidence(
     yield* recordIssueActivity(store, member, issue.id, "evidence.edited", {
       evidenceId: row.id,
     });
-    return yield* entryDto(store, member, issue.id, updated);
+    return yield* entryDto(store, member, updated);
   });
 }
 
@@ -268,7 +262,7 @@ export function removeIssueEvidence(
     yield* recordIssueActivity(store, member, issue.id, "evidence.removed", {
       evidenceId: row.id,
     });
-    return yield* entryDto(store, member, issue.id, removed);
+    return yield* entryDto(store, member, removed);
   });
 }
 
@@ -351,7 +345,7 @@ export function removeIssueEvidenceImage(
       evidenceId: row.id,
       removedMediaId: image.id,
     });
-    return yield* entryDto(store, member, issue.id, row);
+    return yield* entryDto(store, member, row);
   });
 }
 

@@ -327,6 +327,46 @@ Removing a screenshot or its entry is final. The upload record stays, and the
 upload cleanup deletes its bytes. See the
 [issue evidence change record](docs/changes/issue-evidence/README.md).
 
+### Project evidence
+
+`GET /api/v1/projects/{reference}/evidence` takes a project key or UUID.
+Anyone who can read the project can read its evidence. The response includes
+`summary`, the full list of matching `groups`, one page of issue `items`
+and `nextCursor`. Use the same filters and the returned cursor to continue.
+`limit` defaults to 50 and accepts 1 to 200.
+
+- `groupBy` defaults to `tracker`. Tracker groups follow their issue
+  number, then identifier; milestone groups follow their project order, and the `none` group comes
+  last for issues without a readable, non-archived tracker or a milestone,
+  respectively.
+  `groupBy=none` gives one `all` group, even for an empty project.
+- `state` defaults to `all`. Use `completed` for completed issues or
+  `open` for triage, backlog, unstarted and started issues.
+- `addedBy` defaults to `anyone` and also accepts `people` and `agents`.
+  `q` finds a case-insensitive literal substring in a live entry's title or
+  note, or the issue's identifier or title. Author and text filters must
+  match the same entry when the text matches only the entry.
+
+`issuesWithEvidence`, `entries` and each row's `evidenceCount` reflect
+the filters. `issuesTotal` counts all non-archived issues in each group
+within this project, counting only direct children for a tracker.
+`completedWithoutEvidence` counts completed, non-archived work issues with
+no live evidence, regardless of `addedBy` and `q`. It is zero for
+`state=open`.
+
+Issues follow group order, then their newest live entry, with issue UUID
+breaking ties. Each item includes its state, its readable, non-archived parent, its
+milestone, `groupKey`, `evidenceCount`, `latestEvidenceAt` and up to six
+of its latest live entries in `evidence`. The preview uses the same
+`IssueEvidence` entries as the issue's own list, including `canEdit` and
+evidence screenshot URLs inside `media`. Reads record no activity.
+
+`GET /api/v1/issues`, `GET /api/v1/issues/groups` and the MCP
+`subspace_list_issues` and `subspace_group_issues` tools accept
+`hasEvidence`. Set it to `true` for
+issues with at least one live entry or `false` for issues without one. It
+combines with the other issue filters, including `includeArchived`.
+
 ## Frontend design approval
 
 Projects can set `requireFrontendDesignApproval` in the project update. It
