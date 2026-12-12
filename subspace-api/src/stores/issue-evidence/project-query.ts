@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { sqliteComparisonGlob, sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import { issueEvidence as sqliteEvidence } from "../../db/sqlite-schema";
 import { cursorTime, type CursorPosition } from "../../paging";
-import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-evidence-model";
+import type { ProjectEvidenceQuery } from "../../project-evidence-model";
 import { issueEvidence as postgresEvidence } from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableProjectIds } from "../initiative-access/postgres";
@@ -16,40 +16,6 @@ export type ProjectEvidenceFilters = Required<
 };
 type GroupOrder = [position: number, label: string, key: string];
 export type ProjectEvidencePosition = { group: GroupOrder; entry: CursorPosition };
-type Result = typeof ProjectEvidence.Type;
-type Group = Result["groups"][number];
-type Item = Result["items"][number];
-
-/** When the item or group key is null, its side of the left join has no row. */
-export type ProjectEvidenceRow = Result["summary"] & {
-  groupKey: Group["key"] | null;
-  groupPosition: number;
-  groupLabel: string;
-  groupTitle: string | null;
-  groupIssuesWithEvidence: number;
-  groupIssuesTotal: number;
-  id: Item["id"] | null;
-  identifier: Item["identifier"];
-  title: Item["title"];
-  type: Item["type"];
-  stateId: Item["state"]["id"];
-  stateName: Item["state"]["name"];
-  stateType: Item["state"]["type"];
-  parentId: string | null;
-  parentIdentifier: string;
-  parentTitle: string;
-  milestoneId: string | null;
-  milestoneName: string;
-  evidenceCount: number;
-  /** The newest matching live entry's time, as a cursor time. */
-  latest: string;
-  previewIds: string;
-  hasMore: number | null;
-};
-
-/** SQLite returns the newest matching entry's time as epoch milliseconds. */
-export type ProjectEvidenceSqliteRow = Omit<ProjectEvidenceRow, "latest"> & { latest: number };
-
 export const unassignedGroupPosition = 2147483647;
 
 const groupDimensions = {
@@ -93,7 +59,7 @@ function pageAfter(backend: "postgres" | "sqlite", after?: ProjectEvidencePositi
     c.latest < ${time} or (c.latest = ${time} and i.id > ${after.entry.id}))))`;
 }
 
-/** One result carries the summary, every matching group and the page with its preview IDs. */
+/** One result carries the summary, every matching group and the page with a lookahead item. */
 export function projectEvidencePage(
   backend: "postgres" | "sqlite",
   organisationId: string,
@@ -180,31 +146,26 @@ export function projectEvidencePage(
         cast(coalesce(sum(entries), 0) as integer) as entries,
         cast(coalesce(sum(completed_without_evidence), 0) as integer) as completed_without_evidence
       from totals
-    ), page_candidates as (
+    ), issue_page as (
       select i.*, c.latest, c.evidence_count
       from project_issues i join entry_counts c on c.issue_id = i.id
       where true ${pageAfter(backend, after)}
       order by i.group_position, i.group_label, i.group_key, c.latest desc, i.id
       limit ${limit + 1}
-    ), issue_page as (
-      select page_candidates.*, cast(count(*) over () > ${limit} as integer) as has_more
-      from page_candidates
-      order by group_position, group_label, group_key, latest desc, id
-      limit ${limit}
     ), previews as (
       select issue_id, ${previewIds} as ids
       from (
-        select e.id, e.issue_id, row_number() over (
-          partition by e.issue_id order by e.created_at desc, e.id desc
+        select m.id, m.issue_id, row_number() over (
+          partition by m.issue_id order by m.created_at desc, m.id desc
         ) as entry_rank
-        from matching_entries e join issue_page p on p.id = e.issue_id
+        from matching_entries m join issue_page p on p.id = m.issue_id
       ) ranked
       where entry_rank <= 6
       group by issue_id
     )
     select s.issues_with_evidence as "issuesWithEvidence", s.entries,
       s.completed_without_evidence as "completedWithoutEvidence",
-      ${ungrouped ? sql`'all'` : sql`g.group_key`} as "groupKey",
+      g.group_key as "groupKey",
       g.group_position as "groupPosition", g.group_label as "groupLabel", g.group_title as "groupTitle",
       cast(coalesce(g.issues_total, 0) as integer) as "groupIssuesTotal",
       cast(coalesce(g.issues_with_evidence, 0) as integer) as "groupIssuesWithEvidence",
@@ -212,7 +173,7 @@ export function projectEvidencePage(
       p.state_type as "stateType", p.parent_id as "parentId", p.parent_identifier as "parentIdentifier",
       p.parent_title as "parentTitle", p.milestone_id as "milestoneId",
       p.milestone_name as "milestoneName", cast(p.evidence_count as integer) as "evidenceCount",
-      ${latest} as latest, p.has_more as "hasMore", coalesce(v.ids, '[]') as "previewIds"
+      ${latest} as latest, coalesce(v.ids, '[]') as "previewIds"
     from summary s
     left join totals g on ${ungrouped ? sql`true` : sql`g.issues_with_evidence > 0`}
     left join issue_page p on p.group_key = g.group_key

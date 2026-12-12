@@ -4,7 +4,8 @@ import { type Database } from "../../db";
 import { issueEvidence, uploads } from "../../schema";
 import { issueScopeReadsPostgres, issueScopeWritesPostgres } from "../issue-scope/postgres";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
-import { projectEvidencePage, type ProjectEvidenceRow } from "./project-query";
+import { assembleProjectEvidencePage, type ProjectEvidenceRow } from "./project-page";
+import { projectEvidencePage } from "./project-query";
 import {
   entryImagesFilter,
   evidenceImagesFilter,
@@ -36,19 +37,28 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
         .from(uploads)
         .where(evidenceImagesFilter(uploads, organisationId, evidenceIds))
         .orderBy(...uploadOrder(uploads)),
-    projectPage: (...args) =>
-      db.execute<ProjectEvidenceRow>(projectEvidencePage("postgres", ...args), "objects"),
-    entriesByIds: (organisationId, entryIds) =>
+    projectPage: (organisationId, projectId, policy, filters, limit, after) =>
       db
-        .select()
-        .from(issueEvidence)
-        .where(
-          and(
-            eq(issueEvidence.organisationId, organisationId),
-            inArray(issueEvidence.id, entryIds),
-          ),
+        .execute<ProjectEvidenceRow>(
+          projectEvidencePage("postgres", organisationId, projectId, policy, filters, limit, after),
+          "objects",
         )
-        .orderBy(...newestEvidenceFirst(issueEvidence)),
+        .pipe(
+          Effect.flatMap((rows) =>
+            assembleProjectEvidencePage(rows, filters.groupBy, limit, (ids) =>
+              db
+                .select()
+                .from(issueEvidence)
+                .where(
+                  and(
+                    eq(issueEvidence.organisationId, organisationId),
+                    inArray(issueEvidence.id, ids),
+                  ),
+                )
+                .orderBy(...newestEvidenceFirst(issueEvidence)),
+            ),
+          ),
+        ),
     servedImage: (organisationId, issueId, evidenceId, mediaId) =>
       db
         .select()

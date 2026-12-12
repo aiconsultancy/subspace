@@ -366,7 +366,8 @@ export function relatedDecisionIds(rows: readonly DecisionJoin[]) {
 }
 
 export function searchPlan(term: string): SearchPlan {
-  const reference = term.toUpperCase();
+  // Lowercase first so the Kelvin sign normalises to the ASCII K in a reference.
+  const reference = term.toLowerCase().toUpperCase();
   if (decisionIdentifierPattern.test(reference))
     return { kind: "identifier", identifier: reference };
   if (/^D-[0-9]{0,10}$/u.test(reference)) {

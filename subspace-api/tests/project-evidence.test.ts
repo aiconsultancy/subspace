@@ -10,7 +10,7 @@ import { issueEvidence as sqliteEvidence, issues as sqliteIssues } from "../src/
 import type { IssueFields } from "../src/issue-contract";
 import type { IssueEvidence, IssueEvidenceImage } from "../src/issue-evidence-model";
 import type { Attachment, Image } from "../src/media-contract";
-import { cursorAfter, cursorTimeFromDate, encodeCursor } from "../src/paging";
+import { cursorAfter, cursorTime, cursorTimeFromDate, encodeCursor } from "../src/paging";
 import type { ProjectEvidence } from "../src/project-evidence-model";
 import type { Milestone, ProjectState } from "../src/projects";
 import { issueEvidence as postgresEvidence, issues as postgresIssues } from "../src/schema";
@@ -32,6 +32,17 @@ const png = Buffer.from(
 );
 const at = (second: number) => new Date(Date.UTC(2026, 2, 1, 0, 0, second));
 const identifiers = (items: readonly { identifier: string }[]) => items.map((i) => i.identifier);
+
+type PostgresPlan = { "Subplan Name"?: string; Plans?: PostgresPlan[] };
+
+function findSubplan(plan: PostgresPlan, name: string): PostgresPlan | undefined {
+  if (plan["Subplan Name"] === name) return plan;
+  for (const child of plan.Plans ?? []) {
+    const match = findSubplan(child, name);
+    if (match) return match;
+  }
+  return undefined;
+}
 
 async function openFixture(engine: "sqlite" | "postgres") {
   const database =
@@ -433,17 +444,38 @@ for (const engine of ["sqlite", "postgres"] as const) {
         addedBy: "anyone",
         q: "",
       };
-      const position = (issue: Issue, time: Date) =>
-        JSON.stringify([0, "", "all", encodeCursor(cursorTimeFromDate(time), issue.id)]);
+      const position = async (issue: Issue) => {
+        const time = engine === "postgres" ? cursorTime(sql`created_at`) : sql`created_at`;
+        const [row] = await api.query<{ latest: string | number }>(sql`
+          select ${time} as latest from issue_evidence
+          where issue_id = ${issue.id} and removed_at is null
+          order by created_at desc limit 1
+        `);
+        const { latest } = row!;
+        const anchor = typeof latest === "number" ? cursorTimeFromDate(new Date(latest)) : latest;
+        return JSON.stringify([0, "", "all", encodeCursor(anchor, issue.id)]);
+      };
       const query = "groupBy=none&limit=1";
-      for (const [filters, parameters] of [
-        [{ addedBy: "agents" }, "addedBy=agents"],
-        [{ q: "release" }, "q=release"],
-      ] as const) {
-        const oldCursor = cursorAfter({ ...oldScope, ...filters }, position(first, at(10)));
-        await request(`${projectPath}?${query}&${parameters}&cursor=${oldCursor}`, 400);
+      // The third issue has a live agent entry titled "Release check". The old
+      // query would use its newer human entry as the anchor for either filter.
+      const excluded = await evidence(third, "Additional human verification");
+      try {
+        await api.evidenceAt(excluded.id, at(11));
+        const anchor = await position(third);
+        for (const [filters, parameters] of [
+          [{ addedBy: "agents" }, "addedBy=agents"],
+          [{ q: "release" }, "q=release"],
+        ] as const) {
+          expect(identifiers((await read(`${query}&${parameters}`)).items)).toEqual([
+            third.identifier,
+          ]);
+          const oldCursor = cursorAfter({ ...oldScope, ...filters }, anchor);
+          await request(`${projectPath}?${query}&${parameters}&cursor=${oldCursor}`, 400);
+        }
+      } finally {
+        await remove(excluded);
       }
-      const oldCursor = cursorAfter(oldScope, position(third, at(9)));
+      const oldCursor = cursorAfter(oldScope, await position(third));
       const next = await read(`${query}&cursor=${oldCursor}`);
       expect(identifiers(next.items)).toEqual([loose.identifier]);
     });
@@ -830,9 +862,21 @@ for (const engine of ["sqlite", "postgres"] as const) {
         2,
       );
       const explain = engine === "postgres" ? sql`explain (format json)` : sql`explain query plan`;
-      for (const statement of [absence, page]) {
-        const plan = await api.query(sql`${explain} ${statement}`);
-        expect(JSON.stringify(plan)).toContain("issue_evidence_live_issue_created_idx");
+      const liveIndex = "issue_evidence_live_issue_created_idx";
+      const absencePlan = await api.query(sql`${explain} ${absence}`);
+      expect(JSON.stringify(absencePlan)).toContain(liveIndex);
+
+      if (engine === "postgres") {
+        const [row] = await api.query<{ "QUERY PLAN": { Plan: PostgresPlan }[] }>(
+          sql`${explain} ${page}`,
+        );
+        const matching = findSubplan(row!["QUERY PLAN"][0]!.Plan, "CTE matching_entries");
+        expect(matching).toBeDefined();
+        expect(JSON.stringify(matching)).toContain(liveIndex);
+      } else {
+        const plan = await api.query<{ detail: string }>(sql`${explain} ${page}`);
+        const matching = plan.find(({ detail }) => /^(SEARCH|SCAN) e\b/u.test(detail));
+        expect(matching?.detail).toContain(liveIndex);
       }
     });
 

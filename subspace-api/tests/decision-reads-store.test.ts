@@ -281,7 +281,7 @@ const decisionRows: DecisionSeed[] = [
   {
     id: ids.gamma,
     organisationId: ids.org,
-    identifier: "D-00003-NAV",
+    identifier: "D-00003-KV",
     projectId: ids.nav,
     recordedById: ids.pioneer,
     title: "Istanbul rollout",
@@ -308,7 +308,7 @@ const decisionRows: DecisionSeed[] = [
     decidedOn: "2026-12-01",
     status: "superseded",
     decision: "Remove 50% of the old board.",
-    context: "Follow up on D-00003-NAV.",
+    context: "Follow up on D-00003-KV.",
     supersededById: ids.alpha,
     madeByType: "human",
     madeByUserId: ids.ada,
@@ -647,16 +647,16 @@ function contract(harness: Harness) {
   test("finds decisions by short and full identifiers in any project of the organisation", () =>
     harness((reads) =>
       Effect.gen(function* () {
-        expect(identifiers(yield* reads.list({ q: "d-00003-nav" }))).toEqual(["D-00003-NAV"]);
-        expect(identifiers(yield* reads.list({ q: "D-00003-" }))).toEqual(["D-00003-NAV"]);
-        expect(identifiers(yield* reads.list({ q: "D-00003-N" }))).toEqual(["D-00003-NAV"]);
+        expect(identifiers(yield* reads.list({ q: "d-00003-kv" }))).toEqual(["D-00003-KV"]);
+        expect(identifiers(yield* reads.list({ q: "D-00003-" }))).toEqual(["D-00003-KV"]);
+        expect(identifiers(yield* reads.list({ q: "D-00003-K" }))).toEqual(["D-00003-KV"]);
         expect(identifiers(yield* reads.list({ q: "D-00001" }))).toEqual([
           "D-00001-OLD",
           "D-00001-NAV",
         ]);
         expect(identifiers(yield* reads.list({ q: "D-0000" }))).toEqual([
           "D-00004-NAV",
-          "D-00003-NAV",
+          "D-00003-KV",
           "D-00002-NAV",
           "D-00001-OLD",
           "D-00001-NAV",
@@ -672,15 +672,15 @@ function contract(harness: Harness) {
       }),
     ));
 
-  test("matches lower-case and mixed-case full references by identifier", () =>
+  test("lists and counts full references by identifier across case variants, including the Kelvin sign", () =>
     harness((reads) =>
       Effect.gen(function* () {
-        expect(identifiers(yield* reads.list({ q: "follow up on d-00003-nav" }))).toEqual([
+        expect(identifiers(yield* reads.list({ q: "follow up on d-00003-kv" }))).toEqual([
           "D-00004-NAV",
         ]);
-        for (const q of ["d-00003-nav", "  D-00003-nAv  "]) {
-          expect(identifiers(yield* reads.list({ q }))).toEqual(["D-00003-NAV"]);
-          expect(yield* reads.count({ q })).toMatchObject({ total: 1 });
+        for (const q of ["d-00003-kv", "  D-00003-kV  ", "D-00003-KV"]) {
+          expect(identifiers(yield* reads.list({ q }))).toEqual(["D-00003-KV"]);
+          expect(yield* reads.count({ q })).toMatchObject({ total: 1, rejected: 1 });
         }
       }),
     ));
@@ -691,12 +691,12 @@ function contract(harness: Harness) {
         expect(identifiers(yield* reads.list({ q: "ångström" }))).toEqual(["D-00001-NAV"]);
         expect(identifiers(yield* reads.list({ q: "ÅNGSTRÖM" }))).toEqual(["D-00001-NAV"]);
         expect(identifiers(yield* reads.list({ q: "Döner" }))).toEqual(["D-00002-NAV"]);
-        expect(identifiers(yield* reads.list({ q: "istanbul" }))).toEqual(["D-00003-NAV"]);
-        expect(identifiers(yield* reads.list({ q: "izmir" }))).toEqual(["D-00003-NAV"]);
-        expect(identifiers(yield* reads.list({ q: "İZMİR" }))).toEqual(["D-00003-NAV"]);
-        expect(identifiers(yield* reads.list({ q: "ΟΣ" }))).toEqual(["D-00003-NAV"]);
+        expect(identifiers(yield* reads.list({ q: "istanbul" }))).toEqual(["D-00003-KV"]);
+        expect(identifiers(yield* reads.list({ q: "izmir" }))).toEqual(["D-00003-KV"]);
+        expect(identifiers(yield* reads.list({ q: "İZMİR" }))).toEqual(["D-00003-KV"]);
+        expect(identifiers(yield* reads.list({ q: "ΟΣ" }))).toEqual(["D-00003-KV"]);
         expect(identifiers(yield* reads.list({ q: "  rollout  " }))).toEqual([
-          "D-00003-NAV",
+          "D-00003-KV",
           "D-00001-NAV",
         ]);
         expect(identifiers(yield* reads.list({ q: "keep" }))).toEqual([
@@ -728,7 +728,7 @@ function contract(harness: Harness) {
           status: 400,
           errors: { issue: ["Use an issue ID or identifier such as BIO-42."] },
         });
-        expect(identifiers(yield* reads.list({ madeByType: "agent" }))).toEqual(["D-00003-NAV"]);
+        expect(identifiers(yield* reads.list({ madeByType: "agent" }))).toEqual(["D-00003-KV"]);
         expect(identifiers(yield* reads.list({ madeByType: "human" }))).toEqual([
           "D-00004-NAV",
           "D-00002-NAV",
@@ -756,7 +756,7 @@ function contract(harness: Harness) {
         expect(identifiers(yield* reads.list({ project: "OLD" }))).toEqual(["D-00001-OLD"]);
         expect(identifiers(yield* reads.list({ project: ids.nav.toUpperCase() }))).toEqual([
           "D-00004-NAV",
-          "D-00003-NAV",
+          "D-00003-KV",
           "D-00002-NAV",
           "D-00001-NAV",
         ]);
