@@ -128,9 +128,23 @@ const TRACK_GAP = 6;
 export const timelineHeight = (rows) => rows * (TRACK_H + TRACK_GAP) + 14;
 
 /**
+ * The order a track's spans are painted in, which is also the order their
+ * hit regions are tried in reverse: work in flight first, then finished
+ * work from the longest to the shortest. Where spans overlap (another
+ * runner's take inside a long live span), the shorter, finished one is
+ * drawn on top and answers the hover.
+ */
+export const paintOrder = (spans) =>
+  spans
+    .map((span, i) => ({ span, i }))
+    .sort((a, b) => Number(b.span.live) - Number(a.span.live) || b.span.t1 - b.span.t0 - (a.span.t1 - a.span.t0) || a.i - b.i)
+    .map(({ span }) => span);
+
+/**
  * A timeline: one labelled track per row from `from` to `to`, its spans
  * placed by time, and the axis under it. Rows are {label, spans} with spans
- * from outcomes.spans. Each span is a hit region for its task's tooltip.
+ * from outcomes.spans. Each span is a hit region for its task's tooltip;
+ * overlapping spans keep finished work visible and hoverable (`paintOrder`).
  * Returns the bottom.
  */
 export function timeline(list, x, y, w, rows, { from, to, labelW = 88, ticks, quarters = false }) {
@@ -142,7 +156,7 @@ export function timeline(list, x, y, w, rows, { from, to, labelW = 88, ticks, qu
     list.text(row.label, x, ry + TRACK_H / 2, { size: 12, color: ["fg", 1], base: "middle", max: labelW });
     list.rrect(tx, ry, tw, TRACK_H, 2, { fill: ["stage", 1], stroke: ["line", 1] });
     if (quarters) for (let q = 1; q < 4; q += 1) list.segment(tx + (tw * q) / 4, ry + 1, tx + (tw * q) / 4, ry + TRACK_H - 1, ["line", 1]);
-    for (const span of row.spans) {
+    for (const span of paintOrder(row.spans)) {
       const sw = Math.max(2, at(span.t1) - at(span.t0));
       const x0 = Math.min(at(span.t0), tx + tw - sw);
       const tone = spanTone(span);
@@ -155,9 +169,18 @@ export function timeline(list, x, y, w, rows, { from, to, labelW = 88, ticks, qu
   return axisY + 4;
 }
 
-/** A time axis under a chart from x to x + w: the ticks spread evenly, the last ("now") in the accent. */
+/** Narrower than this between ticks, an axis keeps only its ends, so no labels run together. */
+const TICK_ROOM = 40;
+
+/**
+ * A time axis under a chart from x to x + w: the ticks spread evenly, the
+ * last ("now") in the accent; only the first and last when the chart is
+ * too narrow for the rest.
+ */
 export function axis(list, x, y, w, ticks) {
+  const crowded = w / (ticks.length - 1) < TICK_ROOM;
   ticks.forEach((label, i) => {
+    if (crowded && i > 0 && i < ticks.length - 1) return;
     const align = i === 0 ? "left" : i === ticks.length - 1 ? "right" : "center";
     list.text(label, x + (w * i) / (ticks.length - 1), y, { size: 10.5, mono: true, color: [i === ticks.length - 1 ? "accent" : "muted", 1], align });
   });

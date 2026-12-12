@@ -116,6 +116,31 @@ export const DELIVERY_ROW = 22;
 export const deliveryHeight = (rows) => 54 + rows * DELIVERY_ROW + 22;
 
 /**
+ * The width of each of Delivery's twelve hour cells across `gw` pixels, and
+ * the gap between them: 3 px, narrower when the chart is too narrow for it,
+ * so no cell is ever less than zero wide.
+ */
+export function deliveryCells(gw) {
+  const width = Math.max(0, gw);
+  const gap = Math.min(3, width / 48);
+  return { cellW: (width - 11 * gap) / 12, gap };
+}
+
+/**
+ * The failed (red) and unconfirmed (orange) marks in a Delivery cell at
+ * (cx, cy), `cellW` wide, as [tone, x, y, r]: side by side in the cell's
+ * corner when it is wide enough, else stacked down its middle, always inside
+ * the cell.
+ */
+export function cellMarks(cx, cy, cellW, { abandoned, uncertain }) {
+  const tones = [abandoned && "red", uncertain && "orange"].filter(Boolean);
+  if (!tones.length) return [];
+  if (cellW >= 16) return tones.map((tone, i) => [tone, cx + cellW - 5 - i * 6, cy + 5, 2.5]);
+  const r = Math.min(2.5, cellW / 2);
+  return tones.map((tone, i) => [tone, cx + cellW / 2, cy + 5 + i * 7, r]);
+}
+
+/**
  * The Delivery chart: finished tasks per team per hour over the last 12
  * hours, failed and unconfirmed ones marked, the current hour outlined.
  * `rows` are {label, members}. Returns the bottom.
@@ -145,17 +170,16 @@ export function delivery(list, ctx, x, y, w, rows) {
   const totalW = 104;
   const gx = x + 16 + labelW + 10;
   const gw = Math.max(12, x + w - 16 - totalW - 10 - gx);
-  const cellW = (gw - 11 * 3) / 12;
+  const { cellW, gap } = deliveryCells(gw);
   rows.forEach((row, r) => {
     const ry = y + 40 + r * DELIVERY_ROW;
     list.text(row.label, x + 16, ry + 9, { size: 12, color: ["fg", 1], base: "middle", max: labelW });
     const buckets = hourly(row.members, ctx.now, 12);
     buckets.forEach((bucket, i) => {
-      const cx = gx + i * (cellW + 3);
+      const cx = gx + i * (cellW + gap);
       list.rrect(cx, ry, cellW, 18, 2, { fill: ["stage", 1], stroke: [i === 11 ? "accent" : "line", 1] });
       if (bucket.done) list.rrect(cx, ry, cellW, 18, 2, { fill: ["green", shade(bucket.done)] });
-      if (bucket.abandoned) list.disk(cx + cellW - 5, ry + 5, 2.5, { fill: ["red", 1] });
-      if (bucket.uncertain) list.disk(cx + cellW - (bucket.abandoned ? 11 : 5), ry + 5, 2.5, { fill: ["orange", 1] });
+      for (const [tone, mx, my, mr] of cellMarks(cx, ry, cellW, bucket)) list.disk(mx, my, mr, { fill: [tone, 1] });
     });
     const done = buckets.reduce((sum, bucket) => sum + bucket.done, 0);
     const failed = buckets.reduce((sum, bucket) => sum + bucket.abandoned, 0);
