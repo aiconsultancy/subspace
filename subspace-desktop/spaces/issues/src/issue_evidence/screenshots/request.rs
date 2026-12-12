@@ -23,9 +23,10 @@ pub(super) enum UploadFailure {
 impl From<Error> for UploadFailure {
     fn from(error: Error) -> Self {
         match error {
-            Error::Unsupported | Error::UnexpectedStatus(405 | 501) => Self::Unsupported,
+            Error::Unsupported => Self::Unsupported,
             Error::UnexpectedStatus(409) => Self::AtCapacity,
             Error::UnexpectedStatus(code @ (400 | 413 | 415 | 422)) => Self::Refused(code),
+            Error::NotFound => Self::MissingEntry,
             error => Self::Failed(error),
         }
     }

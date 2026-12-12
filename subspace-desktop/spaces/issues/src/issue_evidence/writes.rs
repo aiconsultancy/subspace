@@ -65,7 +65,7 @@ impl IssueEvidenceWrites {
         let Some(dialog) = self
             .dialog
             .as_mut()
-            .filter(|dialog| dialog.phase != Submission::Saving)
+            .filter(|dialog| matches!(dialog.phase, Submission::Ready | Submission::Conflict))
         else {
             return uploads_changed;
         };
@@ -73,8 +73,7 @@ impl IssueEvidenceWrites {
             return uploads_changed;
         };
         let Some(current) = entries.iter().find(|row| row.id == entry) else {
-            dialog.phase = Submission::Unavailable;
-            dialog.notice = Some("This evidence entry is no longer available.".into());
+            dialog.entry_unavailable();
             return true;
         };
         if !current.can_edit {
@@ -208,7 +207,8 @@ impl Issues {
             },
             None => IssueEvidenceForm::Add(draft),
         };
-        self.issue_evidence.writes.dialog = Some(IssueEvidenceDialog::new(form, opener, cx));
+        self.issue_evidence.writes.dialog =
+            Some(IssueEvidenceDialog::new(form, opener, window, cx));
         cx.notify();
     }
 
@@ -254,7 +254,7 @@ impl Issues {
                 },
             ),
         };
-        let dialog = IssueEvidenceDialog::new(form, opener, cx);
+        let dialog = IssueEvidenceDialog::new(form, opener, window, cx);
         window.focus(&dialog.focus, cx);
         self.issue_evidence.writes.dialog = Some(dialog);
         cx.notify();
@@ -272,7 +272,9 @@ impl Issues {
             .as_ref()
             .is_some_and(|dialog| dialog.phase != Submission::Saving)
         {
-            self.close_issue_evidence_dialog(None, window, cx);
+            let focus =
+                (!self.issue_evidence.writes.available).then(|| self.issue_evidence.focus.clone());
+            self.close_issue_evidence_dialog(focus, window, cx);
         }
     }
 

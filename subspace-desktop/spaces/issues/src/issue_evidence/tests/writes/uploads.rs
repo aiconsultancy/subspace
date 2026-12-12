@@ -1,3 +1,4 @@
+mod limits;
 use gpui_kit::{
     ClipboardItem, Entity, Image, ImageFormat, TestAppContext, VisualTestContext,
     component::input::Paste,
@@ -5,12 +6,12 @@ use gpui_kit::{
 
 use super::{
     ADD, SUBMIT, click, fields,
-    fixture::{ENTRY_PATH, EvidenceFixture, PNG, fixture},
+    fixture::{EvidenceFixture, ISSUE, PATH, PNG, fixture},
     has_count, open, wait_for_evidence,
 };
 use crate::{
     Issues,
-    tests::{has, offline::settle_board, render},
+    tests::{has, label, offline::settle_board, render},
 };
 
 fn paste(cx: &mut VisualTestContext) {
@@ -87,7 +88,7 @@ fn pick_screenshot_batch(cx: &mut TestAppContext, count: usize, include_document
         .filter(|r| r.method == "POST")
         .skip(1)
     {
-        assert_eq!(request.path, format!("{ENTRY_PATH}/images"));
+        assert_eq!(request.path, format!("{PATH}/entry-a/images"));
     }
     count_reads() - initial_reads
 }
@@ -116,7 +117,7 @@ fn paste_targets_the_open_dialog_and_retry_keeps_images_out_of_attachments(
     cx: &mut TestAppContext,
 ) {
     let (api, state) = fixture(EvidenceFixture {
-        upload_refused: true,
+        upload_refused: Some(503),
         ..Default::default()
     });
     let (board, cx) = open(&api, cx);
@@ -124,11 +125,22 @@ fn paste_targets_the_open_dialog_and_retry_keeps_images_out_of_attachments(
     crate::tests::click_detail_control(&board, cx, ADD);
     fields(&board, cx, "Pasted capture", "");
     paste(cx);
+    assert_eq!(
+        label(cx, "issue-evidence-discard-draft:0").as_deref(),
+        Some("Remove pasted-image.png from the draft")
+    );
     click(cx, SUBMIT);
     has_count(&board, cx, 1);
     wait_for_evidence(&board, cx);
-    assert!(has(cx, "issue-evidence-retry-upload:0"));
-    state.lock().unwrap().upload_refused = false;
+    assert_eq!(
+        label(cx, "issue-evidence-retry-upload:0").as_deref(),
+        Some("Retry upload of pasted-image.png")
+    );
+    assert_eq!(
+        label(cx, "issue-evidence-dismiss-upload:0").as_deref(),
+        Some("Dismiss upload of pasted-image.png")
+    );
+    state.lock().unwrap().upload_refused = None;
     crate::tests::click_detail_control(&board, cx, "issue-evidence-retry-upload:0");
     settle_board(&board, cx, |board| {
         board
@@ -144,7 +156,7 @@ fn paste_targets_the_open_dialog_and_retry_keeps_images_out_of_attachments(
         b.hub
             .as_ref()
             .unwrap()
-            .comment_draft("1", None)
+            .comment_draft(ISSUE, None)
             .is_some_and(|draft| draft.attachments().len() == 1)
     });
     assert_eq!(
@@ -160,6 +172,12 @@ fn paste_targets_the_open_dialog_and_retry_keeps_images_out_of_attachments(
             .iter()
             .all(|r| r.method != "POST" || !r.path.ends_with("/attachments"))
     );
+}
+
+fn pick_paths(cx: &mut VisualTestContext, paths: Vec<std::path::PathBuf>) {
+    click(cx, "issue-evidence-pick-screenshots");
+    cx.simulate_path_prompt_response(|_| Some(paths));
+    render(cx);
 }
 
 fn assert_media_separation(board: &Entity<Issues>, cx: &mut VisualTestContext) {
@@ -190,7 +208,7 @@ fn assert_media_separation(board: &Entity<Issues>, cx: &mut VisualTestContext) {
                 .hub
                 .as_ref()
                 .unwrap()
-                .comment_draft("1", None)
+                .comment_draft(ISSUE, None)
                 .is_none()
         );
     });
@@ -216,7 +234,7 @@ fn editing_waits_for_a_screenshot_already_uploading_to_the_entry(cx: &mut TestAp
             let draft = dialog.form.draft_mut().unwrap();
             let screenshots = std::mem::take(&mut draft.screenshots);
             assert_eq!(screenshots.len(), 1);
-            board.queue_issue_evidence_screenshots("1", "entry-a", screenshots, cx);
+            board.queue_issue_evidence_screenshots(ISSUE, "entry-a", screenshots, cx);
             board.submit_issue_evidence(window, cx);
             assert_eq!(
                 board
@@ -244,3 +262,4 @@ fn editing_waits_for_a_screenshot_already_uploading_to_the_entry(cx: &mut TestAp
         entry.data.title == "Updated title" && entry.data.media.len() == 1
     }));
 }
+mod races;

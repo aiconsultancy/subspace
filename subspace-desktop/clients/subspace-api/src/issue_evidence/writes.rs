@@ -1,10 +1,15 @@
 use serde::Serialize;
+use ureq::{
+    Body,
+    http::{Response, StatusCode},
+};
+use uuid::Uuid;
 
-use super::{IssueEvidence, IssueEvidenceImage};
+use super::{IssueEvidence, IssueEvidenceImage, unmarked_not_found};
 use crate::{Backend, Client, Error, transport, uploads::ImageDeclaration};
 
 pub const MAX_ISSUE_EVIDENCE_IMAGES: usize = 12;
-pub const MAX_ISSUE_EVIDENCE_IMAGE_BYTES: usize = 10_000_000;
+pub const MAX_ISSUE_EVIDENCE_IMAGE_BYTES: usize = crate::uploads::MAX_IMAGE_BYTES;
 
 use super::{IssueEvidenceChanges, IssueEvidenceFields};
 
@@ -22,6 +27,7 @@ struct IssueEvidenceVersion {
 
 // qual:allow(coupling, oi) reason: "Evidence routes share the scoped JSON and multipart transports with independent response contracts."
 impl Client {
+    /// Add evidence to the issue identified by its UUID.
     pub fn add_issue_evidence(
         &self,
         issue: &str,
@@ -30,6 +36,7 @@ impl Client {
         self.write_issue_evidence(issue, &[], |agent, url| agent.post(url), Some(fields))
     }
 
+    /// Edit evidence on the issue identified by its UUID.
     pub fn edit_issue_evidence(
         &self,
         issue: &str,
@@ -45,6 +52,7 @@ impl Client {
         )
     }
 
+    /// Remove evidence from the issue identified by its UUID.
     pub fn remove_issue_evidence(
         &self,
         issue: &str,
@@ -59,6 +67,7 @@ impl Client {
         )
     }
 
+    /// Remove a screenshot from evidence on the issue identified by its UUID.
     pub fn remove_issue_evidence_image(
         &self,
         issue: &str,
@@ -80,6 +89,7 @@ impl Client {
         request: impl FnOnce(&ureq::Agent, &str) -> ureq::RequestBuilder<ureq::typestate::WithBody>,
         body: Option<&impl Serialize>,
     ) -> Result<IssueEvidence, Error> {
+        let issue = Uuid::parse_str(issue).map_err(|_| Error::InvalidRequest)?;
         let url = self.issue_evidence_url(issue, tail)?;
         let body = body
             .map(serde_json::to_vec)
@@ -93,8 +103,8 @@ impl Client {
             transport::READ_TIMEOUT,
         )
         .map_err(|_| Error::Network)?;
-        let saved: IssueEvidence = transport::read_json(transport::check_response(response)?)?;
-        if saved.issue_id != issue
+        let saved: IssueEvidence = transport::read_json(check_write_response(response)?)?;
+        if Uuid::parse_str(&saved.issue_id).ok() != Some(issue)
             || tail.first().is_some_and(|id| *id != saved.id)
             || saved.id.is_empty()
         {
@@ -104,6 +114,7 @@ impl Client {
         Ok(saved)
     }
 
+    /// Upload a screenshot to evidence on the issue identified by its UUID.
     pub fn upload_issue_evidence_image(
         &self,
         issue: &str,
@@ -117,11 +128,12 @@ impl Client {
         {
             return Err(Error::InvalidRequest);
         }
+        let issue = Uuid::parse_str(issue).map_err(|_| Error::InvalidRequest)?;
         let url = self.issue_evidence_url(issue, &[entry, "images"])?;
         let response = self
             .send_multipart(&url, declaration, bytes)
             .map_err(|_| Error::Network)?;
-        let image: IssueEvidenceImage = transport::read_json(transport::check_response(response)?)?;
+        let image: IssueEvidenceImage = transport::read_json(check_write_response(response)?)?;
         if image.id.is_empty() || !image.matches(declaration) {
             return Err(Error::InvalidResponse);
         }
@@ -129,15 +141,27 @@ impl Client {
         Ok(image)
     }
 
-    fn issue_evidence_url(&self, issue: &str, tail: &[&str]) -> Result<url::Url, Error> {
+    fn issue_evidence_url(&self, issue: Uuid, tail: &[&str]) -> Result<url::Url, Error> {
         self.current()?;
         if self.backend != Backend::Subspace {
             return Err(Error::Unsupported);
         }
-        let mut path = vec!["issues", issue, "evidence"];
+        let issue = issue.to_string();
+        let mut path = vec!["issues", &issue, "evidence"];
         path.extend_from_slice(tail);
         self.endpoint(&path, &[])
     }
+}
+
+fn check_write_response(response: Response<Body>) -> Result<Response<Body>, Error> {
+    if matches!(
+        response.status(),
+        StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+    ) || unmarked_not_found(&response)
+    {
+        return Err(Error::Unsupported);
+    }
+    transport::check_response(response)
 }
 
 impl IssueEvidenceImage {

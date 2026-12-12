@@ -1,3 +1,4 @@
+mod failures;
 mod fixture;
 mod removals;
 mod uploads;
@@ -6,7 +7,7 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, test::TestWindowExt as
 use serde_json::json;
 use subspace_framework::dashboard::Dashboard as _;
 
-use super::{PATH, entry, open, wait_for_evidence};
+use super::{entry, open, wait_for_evidence};
 use crate::{
     Issues,
     issue_evidence::dialog::Submission,
@@ -16,7 +17,7 @@ use crate::{
         render,
     },
 };
-use fixture::{EvidenceFixture, PNG, fixture};
+use fixture::{EvidenceFixture, PATH, PNG, fixture};
 
 const ADD: &str = "issue-evidence-add";
 const EDIT: &str = "issue-evidence-edit:entry-a";
@@ -229,20 +230,36 @@ fn read_only_shows_entries_without_actions_and_hides_empty_evidence(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn an_unsupported_write_route_hides_actions_and_keeps_reading(cx: &mut TestAppContext) {
-    let row = entry("entry-a", "Readable", &[], 0);
-    let (api, _) = fixture(EvidenceFixture {
-        row: Some(row),
-        write_refused: Some(501),
-        ..Default::default()
+fn editing_validates_only_the_changed_fields(cx: &mut TestAppContext) {
+    let mut row = entry("entry-a", "Saved title", &[], 0);
+    row["pullRequestUrl"] = json!("http://example.test/legacy\t");
+    row["commitSha"] = json!("legacy-sha");
+    let (api, board, cx) = open_with_row(cx, row);
+    crate::tests::click_detail_control(&board, cx, EDIT);
+    cx.update(|_, cx| {
+        let dialog = board
+            .read(cx)
+            .issue_evidence
+            .writes
+            .dialog
+            .as_ref()
+            .unwrap();
+        let draft = dialog.form.draft().unwrap();
+        assert_eq!(
+            draft.pull_request.read(cx).value().as_ref(),
+            "http://example.test/legacy"
+        );
     });
-    let (board, cx) = open(&api, cx);
-    wait_for_evidence(&board, cx);
-    crate::tests::click_detail_control(&board, cx, ADD);
-    fields(&board, cx, "Refused", "Fixture note");
+    fields(&board, cx, "Updated title", "**Cold-cache** replay passed.");
     click(cx, SUBMIT);
     has_count(&board, cx, 1);
-    assert!(has(cx, "issue-evidence-entry:entry-a"));
-    assert!(!has(cx, ADD));
-    assert!(!has(cx, EDIT));
+    let requests = api.mock.requests();
+    let patch = requests
+        .iter()
+        .find(|request| request.method == "PATCH")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&patch.body).unwrap(),
+        json!({"version":1, "title":"Updated title"})
+    );
 }

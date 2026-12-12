@@ -16,8 +16,10 @@ use super::{
 use crate::{Issues, media::intake::ingest};
 
 const IMAGE_REFUSAL: &str =
-    "Choose PNG, JPEG, GIF or WebP screenshots up to 10 MB and 4,096 px per side.";
+    "Choose PNG, JPEG, GIF or WebP screenshots up to 10 MiB and 4,096 px per side.";
 const CAPACITY_REFUSAL: &str = "Keep at most 12 screenshots per evidence entry.";
+const BYTE_BUDGET_REFUSAL: &str = "Too many screenshots are waiting. Retry or dismiss some first.";
+const MAX_WAITING_SCREENSHOT_BYTES: usize = 120 * 1024 * 1024;
 
 // qual:allow(coupling, oi) reason: "The evidence dialog owns native picker and clipboard intake and background preflight."
 impl Issues {
@@ -93,25 +95,13 @@ impl Issues {
         let Some(draft) = dialog.form.draft() else {
             return;
         };
-        if dialog.phase == Submission::Saving || draft.preparing {
+        if matches!(dialog.phase, Submission::Saving | Submission::Unavailable) || draft.preparing {
             return;
         }
-        let used = dialog
-            .form
-            .entry()
-            .and_then(|id| self.issue_evidence_entry(id))
-            .map_or(0, |row| {
-                row.data.media.len()
-                    + self
-                        .issue_evidence
-                        .writes
-                        .uploads
-                        .count(&scope.issue, &row.data.id)
-            });
-        let capacity = MAX_ISSUE_EVIDENCE_IMAGES.saturating_sub(used + draft.screenshots.len());
+        let budget = self.evidence_screenshot_budget(dialog.form.entry(), draft);
         let writes = &mut self.issue_evidence.writes;
         let next_id = writes.uploads.next_id;
-        writes.uploads.next_id += capacity as u64;
+        writes.uploads.next_id += budget.remaining_images as u64;
         let Some((origin, draft)) = self.issue_evidence_draft_mut() else {
             return;
         };
@@ -119,7 +109,7 @@ impl Issues {
         draft.refusal = None;
         cx.spawn(async move |this, cx| {
             let (images, refusal) = cx
-                .background_spawn(async move { prepare(batch, capacity, next_id) })
+                .background_spawn(async move { prepare(batch, budget, next_id) })
                 .await;
             _ = this.update(cx, |this, cx| {
                 if this.issue_evidence_scope_matches(&scope)
@@ -137,6 +127,30 @@ impl Issues {
         cx.notify();
     }
 
+    fn evidence_screenshot_budget(
+        &self,
+        entry: Option<&str>,
+        draft: &IssueEvidenceDraft,
+    ) -> AttachmentBudget {
+        let uploads = &self.issue_evidence.writes.uploads;
+        let used_slots = entry
+            .and_then(|id| self.issue_evidence_entry(id))
+            .map_or(0, |row| {
+                row.data.media.len() + uploads.count(&row.data.issue_id, &row.data.id)
+            });
+        let used_bytes: usize = uploads
+            .rows
+            .iter()
+            .map(|row| &row.screenshot)
+            .chain(&draft.screenshots)
+            .map(|screenshot| screenshot.file.bytes.len())
+            .sum();
+        AttachmentBudget::new(
+            MAX_ISSUE_EVIDENCE_IMAGES.saturating_sub(used_slots + draft.screenshots.len()),
+            MAX_WAITING_SCREENSHOT_BYTES.saturating_sub(used_bytes),
+        )
+    }
+
     pub(super) fn issue_evidence_draft_mut(
         &mut self,
     ) -> Option<(FocusHandle, &mut IssueEvidenceDraft)> {
@@ -147,26 +161,29 @@ impl Issues {
 
 fn prepare(
     batch: IngestionBatch,
-    capacity: usize,
+    mut budget: AttachmentBudget,
     first: u64,
 ) -> (Vec<IssueEvidenceScreenshot>, Option<&'static str>) {
-    let overflow = batch.sources.len() > capacity;
-    let mut refusal = batch.notice.map(|_| IMAGE_REFUSAL);
+    let capacity = budget.remaining_images;
+    let mut refusal = if batch.sources.len() > capacity {
+        Some(CAPACITY_REFUSAL)
+    } else {
+        batch.notice.map(|_| IMAGE_REFUSAL)
+    };
     let mut images = Vec::new();
     for source in batch.sources.into_iter().take(capacity) {
         match prepare_one(source, first + images.len() as u64) {
-            Some(image) => images.push(image),
-            None => refusal = Some(IMAGE_REFUSAL),
+            Some(image) if budget.accepts(image.file.bytes.len()) => {
+                budget.consume(image.file.bytes.len());
+                images.push(image);
+            }
+            Some(_) => refusal = Some(BYTE_BUDGET_REFUSAL),
+            None => {
+                refusal.get_or_insert(IMAGE_REFUSAL);
+            }
         }
     }
-    (
-        images,
-        if overflow {
-            Some(CAPACITY_REFUSAL)
-        } else {
-            refusal
-        },
-    )
+    (images, refusal)
 }
 
 fn prepare_one(source: AttachmentSource, id: u64) -> Option<IssueEvidenceScreenshot> {

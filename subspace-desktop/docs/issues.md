@@ -725,21 +725,29 @@ capabilities.
 
 **Add evidence** is available to people who can edit the issue, including when
 the section is empty. The form takes a title, optional Markdown notes, a pull
-request URL starting with `https://` and a 7–64 digit hexadecimal commit SHA.
+request URL starting with `https://` in any letter case and a 7–64 digit
+hexadecimal commit SHA. An edit validates the fields you change.
 Save requires notes or a screenshot. Choose several screenshots in the file
 picker or paste from the clipboard while the dialog is open. An entry can hold
-up to 12 screenshots, including uploads and failed rows awaiting Retry. Choose
-PNG, JPEG, GIF or WebP files up to 10,000,000 bytes and 4,096 pixels on either side.
+up to 12 screenshots, including retained uploads. Choose PNG, JPEG, GIF or
+WebP files up to 10 MiB (10,485,760 bytes) and 4,096 pixels on either side.
+The open draft and all retained uploads in the current account scope share a
+120 MiB limit.
 
 Use **Edit** or **Remove…** on an entry you can change. The command palette
 offers those actions and **Add evidence**. Each editable screenshot also has a
 remove action. Both removal actions ask for confirmation. A stale version
-keeps the draft and refreshes the entry before another save. On success the
-Space updates the visible entry and refreshes in the background. A 405 or 501
-from a write hides the write actions while evidence remains readable.
+keeps the draft and refreshes the entry before another save. An entry removed
+elsewhere makes its edit dialog unavailable and refreshes the list. If an Add
+reply is lost, the Space keeps the draft and refreshes Evidence so you can
+check before saving again. Successful writes update the visible entry and
+supersede older list reads. If the issue is offline, use the issue's **Retry**
+to reconnect. A 405, 501 or unmarked 404 from a write leaves evidence readable,
+keeps any active draft open with **Cancel** available and hides write actions.
 
 Save creates the entry before uploading screenshots to its own multipart
-route. On failure the upload stays under that entry with **Retry**. Screenshot
+route. Failed and paused uploads stay under that entry with **Dismiss** and,
+when writes are available, **Retry**. Screenshot
 bytes come from `GET /v1/issues/{id}/evidence/{entry}/images/{media}`.
 The shared preview cache and viewer apply the usual image limits. The viewer's
 position counts screenshots in one entry. Evidence screenshots are available

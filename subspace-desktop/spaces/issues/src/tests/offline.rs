@@ -146,7 +146,7 @@ fn metadata(path: &str) -> Option<Value> {
     }
     None
 }
-fn detail(identifier: &str) -> Value {
+pub(crate) fn detail(identifier: &str) -> Value {
     let mut issue = row(
         identifier,
         if identifier == "1" {

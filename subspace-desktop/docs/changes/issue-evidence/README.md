@@ -34,29 +34,44 @@ edit is open. Covering pages and other dialogs hide the evidence dialog
 commands.
 
 The desktop creates an entry before sending screenshots to its own multipart
-route. Pending and failed uploads stay with the entry. The app checks file
-type, byte and dimension limits before sending and counts pending and failed
-uploads toward the 12-screenshot limit. Failed uploads offer Retry. Editors can
-remove screenshots or confirm removal of the entry. The palette uses the same
-entry and screenshot actions.
+route. It accepts screenshots up to 10 MiB each and counts retained uploads
+towards the 12-screenshot entry limit. The current account scope can hold
+120 MiB across the open draft and retained upload rows, including rows from
+other issues. Failed and paused uploads offer Dismiss. Retry is available
+when the server and entry still allow writes. Editors can remove screenshots
+or confirm removal of the entry. The palette uses the same entry and
+screenshot actions.
 
-Edits and entry removals include the version. On a conflict, the dialog keeps
-its draft and refreshes before allowing another save. Successful writes update
-the visible entry immediately. Refresh failures retain the shown data. The
-app rejects completions from a previous issue or account. A write route that
-returns 405 or 501 hides editing actions and leaves the reader available.
+Edits validate the fields the person changed. Edits and entry removals include
+the version. On a conflict, the dialog keeps its draft and refreshes before
+allowing another save. An entry removed elsewhere is marked unavailable in
+the editor, and Evidence refreshes. If an Add reply is lost, the dialog keeps
+the draft, asks the person to check Evidence before saving again and refreshes
+the list.
+
+Successful writes update the visible entry immediately. Evidence replaces
+list results that started before a local write with a fresh read. Refresh
+failures retain the shown data, and an offline issue reconnects through its
+own Retry action. Navigating away retires the dialog and pending requests
+while keeping the recent issue cache. A 405, 501 or unmarked 404 from a write
+route keeps any active draft open with Save disabled. Evidence remains
+readable and write actions stay hidden after Cancel.
 
 ## Verification
 
 - The headless tests exercise section order, counts, quiet capability checks,
   issue-level 404s, read retirement, preview cancellation, link
   handling, accessible names, the timeline, viewer paging and focus return.
-- The client and loopback fixture tests exercise pagination, compatibility,
-  bounded screenshot bytes and route isolation in both directions.
-- Write tests cover note-only and screenshot saves, refused files, upload retry,
-  paste routing, version conflicts, read-only access and focus after removal.
-  The fixture exercises the JSON and multipart routes and keeps screenshot
-  bytes in a separate store.
+- The client and loopback fixture tests exercise pagination, write status
+  handling, issue UUID validation, case-insensitive HTTPS schemes, the 10 MiB
+  boundary and route isolation in both directions.
+- Write tests cover note-only and screenshot saves, a stale read during
+  a three-screenshot Add, a Saving dialog retired on navigation, lost
+  replies, missing edits, version conflicts and changed-field validation.
+- Upload and interaction tests cover the scoped byte budget, refused files,
+  Retry and Dismiss, unsupported writes, file-specific accessible names,
+  paste routing, read-only access, issue-level Retry when offline and focus
+  after removal. The fixture keeps screenshot bytes in a separate store.
 
 ## Board checklist for Issues
 

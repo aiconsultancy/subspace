@@ -1,3 +1,5 @@
+mod writes;
+
 use crate::{
     Client, Error,
     issue_evidence::{IssueEvidence, IssueEvidenceFields, IssueEvidenceRead},
@@ -7,6 +9,8 @@ use serde_json::{Value, json};
 use subspace_framework::client_test_support::Mock;
 
 use super::{client, page, person};
+
+const ISSUE: &str = "00000000-0000-4000-8000-000000000001";
 
 fn entry(id: &str, issue: &str) -> Value {
     json!({
@@ -26,7 +30,6 @@ fn nett_client(mock: &Mock) -> Client {
 
 #[test]
 fn list_reads_all_pages_and_fences_the_issue_identity() {
-    const ISSUE: &str = "00000000-0000-4000-8000-000000000001";
     const OTHER_ISSUE: &str = "00000000-0000-4000-8000-000000000002";
     let mock = Mock::new(|r| match r.path.as_str() {
         "/api/v1/issues/SUB-1/evidence?limit=50" => {
@@ -179,11 +182,11 @@ fn nett_refuses_evidence_writes_without_an_http_status() {
     let nett = nett_client(&mock);
     let fields = IssueEvidenceFields::new("Playback", "Passed.", "", "").unwrap();
     assert!(matches!(
-        nett.add_issue_evidence("1", &fields),
+        nett.add_issue_evidence(ISSUE, &fields),
         Err(Error::Unsupported)
     ));
     assert!(matches!(
-        nett.remove_issue_evidence_image("1", "entry", "image"),
+        nett.remove_issue_evidence_image(ISSUE, "entry", "image"),
         Err(Error::Unsupported)
     ));
     assert!(mock.requests().is_empty());
@@ -212,6 +215,7 @@ fn retiring_evidence_during_a_page_prevents_the_next_request() {
 fn evidence_fields_match_the_api_validation() {
     let valid = |url, sha| IssueEvidenceFields::new("Playback", "Passed.", url, sha).is_ok();
     assert!(valid("https://example.test/pull/42", "1aB34cD"));
+    assert!(valid("HtTpS://example.test/pull/42", "1aB34cD"));
     assert!(valid("", ""));
     for url in [
         "http://example.test",

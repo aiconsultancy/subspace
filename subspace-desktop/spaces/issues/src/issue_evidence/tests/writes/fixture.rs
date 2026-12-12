@@ -3,10 +3,11 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use subspace_framework::client_test_support::Request;
 
-use super::super::{PATH, entry, page};
-use crate::tests::offline::{Offline, offline_with};
+use super::super::{entry, page};
+use crate::tests::offline::{Offline, detail, offline_with_headers};
 
-pub(super) const ENTRY_PATH: &str = "/api/v1/issues/1/evidence/entry-a";
+pub(super) const ISSUE: &str = "00000000-0000-4000-8000-000000000001";
+pub(super) const PATH: &str = "/api/v1/issues/00000000-0000-4000-8000-000000000001/evidence";
 pub(super) const PNG: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0,
     0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 48, 78, 155, 9, 0, 2, 2, 1,
@@ -17,59 +18,73 @@ const SHA: &str = "812bceb7008dd353b8cdf5f6fd8e80fd582b114bcb7ee1b6dd05a529bc382
 #[derive(Default)]
 pub(super) struct EvidenceFixture {
     pub(super) row: Option<Value>,
-    pub(super) upload_refused: bool,
+    pub(super) upload_refused: Option<u16>,
     pub(super) write_refused: Option<u16>,
     pub(super) read_failed: bool,
     pub(super) viewer: bool,
     pub(super) conflict: bool,
     pub(super) missing_removal: bool,
+    pub(super) missing_edit: bool,
+    pub(super) drop_add_reply: bool,
 }
 
 impl EvidenceFixture {
     fn respond(&mut self, r: &Request) -> Option<(u16, String)> {
         let path = r.path.split('?').next()?;
+        let route = path.strip_prefix(PATH).unwrap_or(path);
+        let evidence = path.starts_with(PATH);
         let body = || serde_json::from_str::<Value>(&r.body).unwrap();
-        let reply = match (r.method.as_str(), path) {
-            ("GET", PATH) if self.read_failed => (503, json!({})),
-            ("GET", PATH) => (200, page(self.row.clone().into_iter().collect())),
-            ("POST", PATH) => {
+        let reply = match (r.method.as_str(), route) {
+            ("GET", "") if self.read_failed => (503, json!({})),
+            ("GET", "") => (200, page(self.row.clone().into_iter().collect())),
+            ("POST", "") => {
                 if let Some(code) = self.write_refused {
                     return Some((code, "{}".into()));
                 }
                 let body = body();
                 let mut row = entry("entry-a", body["title"].as_str().unwrap(), &[], 0);
+                row["issueId"] = json!(ISSUE);
                 row["note"] = body["note"].clone();
                 self.row = Some(row.clone());
-                (201, row)
+                (if self.drop_add_reply { 0 } else { 201 }, row)
             }
-            ("PATCH", ENTRY_PATH) if self.conflict => self.change_entry_elsewhere(),
-            ("PATCH", ENTRY_PATH) => {
-                let body = body();
-                let row = self.row.as_mut().unwrap();
-                assert_eq!(body["version"], row["version"]);
-                for key in ["title", "note", "pullRequestUrl", "commitSha"] {
-                    if let Some(value) = body.get(key) {
-                        row[key] = value.clone();
-                    }
+            ("PATCH", "/entry-a") => self.edit_entry(body()),
+            ("POST", "/entry-a/images") => {
+                if let Some(status) = self.upload_refused {
+                    return Some((status, "{}".into()));
                 }
-                row["version"] = json!(row["version"].as_u64().unwrap() + 1);
-                (200, row.clone())
+                (201, self.upload(r))
             }
-            ("POST", "/api/v1/issues/1/evidence/entry-a/images") if self.upload_refused => {
-                (503, json!({}))
-            }
-            ("POST", "/api/v1/issues/1/evidence/entry-a/images") => (201, self.upload(r)),
-            ("POST", "/api/v1/issues/1/evidence/entry-a/images/screenshot-1/remove") => {
+            ("POST", "/entry-a/images/screenshot-1/remove") => {
                 assert!(r.body.is_empty());
                 let row = self.row.as_mut().unwrap();
                 row["media"].as_array_mut().unwrap().remove(0);
                 (200, row.clone())
             }
-            ("POST", "/api/v1/issues/1/evidence/entry-a/remove") => self.remove_entry(body()),
-            ("GET", _) => self.read_other(path)?,
+            ("POST", "/entry-a/remove") => self.remove_entry(body()),
+            ("GET", _) if !evidence => self.read_other(path)?,
             _ => return None,
         };
         Some((reply.0, reply.1.to_string()))
+    }
+
+    fn edit_entry(&mut self, body: Value) -> (u16, Value) {
+        if self.conflict {
+            return self.change_entry_elsewhere();
+        }
+        if self.missing_edit {
+            self.row = None;
+            return (404, json!({"status":404, "title":"Evidence not found"}));
+        }
+        let row = self.row.as_mut().unwrap();
+        assert_eq!(body["version"], row["version"]);
+        for key in ["title", "note", "pullRequestUrl", "commitSha"] {
+            if let Some(value) = body.get(key) {
+                row[key] = value.clone();
+            }
+        }
+        row["version"] = json!(row["version"].as_u64().unwrap() + 1);
+        (200, row.clone())
     }
 
     fn change_entry_elsewhere(&mut self) -> (u16, Value) {
@@ -90,7 +105,7 @@ impl EvidenceFixture {
         assert_eq!(body["version"], row["version"]);
         if self.missing_removal {
             self.read_failed = true;
-            (404, json!({}))
+            (404, json!({"status":404, "title":"Evidence not found"}))
         } else {
             (200, row)
         }
@@ -98,6 +113,12 @@ impl EvidenceFixture {
 
     fn read_other(&self, path: &str) -> Option<(u16, Value)> {
         Some(match ("GET", path) {
+            ("GET", "/api/v1/issues/SUB-1") => {
+                let mut issue = detail("1");
+                issue["id"] = json!(ISSUE);
+                (200, issue)
+            }
+            ("GET", "/api/v1/issues/SUB-404") => (404, json!({})),
             ("GET", "/api/v1/projects") if self.viewer => (
                 200,
                 page(vec![json!({
@@ -110,7 +131,7 @@ impl EvidenceFixture {
                 page(vec![json!({
                     "mediaId":"fixture-attachment","kind":"file","fileName":"fixture.txt","contentType":"text/plain",
                     "sizeBytes":7,"sha256":"fixture","url":"/api/v1/issues/attachments/fixture-attachment",
-                    "issueId":"1", "version":1
+                    "issueId":ISSUE, "version":1
                 })]),
             ),
             _ => return None,
@@ -133,7 +154,7 @@ impl EvidenceFixture {
             .unwrap();
         let image = json!({
             "id":id, "fileName":name, "contentType":"image/png", "sizeBytes":PNG.len(),
-            "sha256":SHA, "url":format!("{ENTRY_PATH}/images/{id}")
+            "sha256":SHA, "url":format!("{PATH}/entry-a/images/{id}")
         });
         media.push(image.clone());
         image
@@ -141,10 +162,28 @@ impl EvidenceFixture {
 }
 
 pub(super) fn fixture(state: EvidenceFixture) -> (Offline, Arc<Mutex<EvidenceFixture>>) {
+    fixture_with(state, |_| {})
+}
+
+pub(super) fn fixture_with(
+    mut state: EvidenceFixture,
+    after_reply: impl Fn(&Request) + Send + Sync + 'static,
+) -> (Offline, Arc<Mutex<EvidenceFixture>>) {
+    if let Some(row) = &mut state.row {
+        row["issueId"] = json!(ISSUE);
+    }
     let state = Arc::new(Mutex::new(state));
     let remote = state.clone();
     (
-        offline_with(move |r| remote.lock().unwrap().respond(r)),
+        offline_with_headers(move |r| {
+            let (status, body) = remote.lock().unwrap().respond(r)?;
+            after_reply(r);
+            let mut headers = Vec::new();
+            if status == 404 && body.contains("Evidence not found") {
+                headers.push(("Content-Type".into(), "application/problem+json".into()));
+            }
+            Some((status, headers, body))
+        }),
         state,
     )
 }

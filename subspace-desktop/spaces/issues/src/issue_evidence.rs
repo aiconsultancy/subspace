@@ -58,6 +58,18 @@ struct EvidenceRequest {
     key: ReadKey,
     generation: ScopeGeneration,
     epoch: u64,
+    write_sequence: u64,
+}
+
+impl EvidenceRequest {
+    fn new(key: ReadKey, snapshot: &HubSnapshot, cache: &Cache) -> Self {
+        Self {
+            write_sequence: cache.write_sequence(&key.issue),
+            key,
+            generation: snapshot.generation(),
+            epoch: snapshot.scope_epoch(),
+        }
+    }
 }
 
 struct PendingRead {
@@ -101,6 +113,7 @@ struct CachedEvidence {
     issue: String,
     identifier: String,
     entries: Vec<Entry>,
+    write_sequence: u64,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -184,6 +197,7 @@ impl Cache {
 
     fn store(&mut self, key: &ReadKey, data: Vec<IssueEvidence>, cx: &mut Context<Issues>) -> bool {
         let previous = self.remove(&key.issue);
+        let write_sequence = previous.as_ref().map_or(0, |row| row.write_sequence);
         let mut changed = true;
         let entries = if let Some(previous) = previous {
             changed = !previous.entries.iter().map(|row| &row.data).eq(data.iter());
@@ -212,16 +226,23 @@ impl Cache {
             issue: key.issue.clone(),
             identifier: key.identifier.clone(),
             entries,
+            write_sequence,
         });
         self.rows.truncate(RECENT_ISSUES);
         changed
     }
 
-    fn entries_mut(&mut self, issue: &str) -> Option<&mut Vec<Entry>> {
+    fn write_sequence(&self, issue: &str) -> u64 {
         self.rows
-            .iter_mut()
+            .iter()
             .find(|row| row.issue == issue)
-            .map(|row| &mut row.entries)
+            .map_or(0, |row| row.write_sequence)
+    }
+
+    fn entries_for_write(&mut self, issue: &str) -> Option<&mut Vec<Entry>> {
+        let row = self.rows.iter_mut().find(|row| row.issue == issue)?;
+        row.write_sequence += 1;
+        Some(&mut row.entries)
     }
 }
 
@@ -244,23 +265,31 @@ impl Issues {
         {
             self.remove_issue_evidence(issue.identifier(), cx);
         }
-        let read = &mut self.issue_view.issue_evidence;
         let key = read_key(snapshot).filter(|_| shown);
+        let read = &self.issue_view.issue_evidence;
         if read.key == key {
             return;
         }
-        self.issue_evidence.pending = None;
         if read
             .key
             .as_ref()
-            .zip(key.as_ref())
-            .is_none_or(|(last, next)| last.issue != next.issue)
+            .is_some_and(|last| key.as_ref().is_none_or(|next| last.issue != next.issue))
         {
-            read.notice = EvidenceNotice::None;
-            self.issue_evidence.writes.leave_issue();
+            self.retire_issue_evidence_visit(cx);
+        } else {
+            self.issue_evidence.pending = None;
         }
-        read.key = key;
+        self.issue_view.issue_evidence.key = key;
         self.read_issue_evidence(cx);
+    }
+
+    pub(crate) fn retire_issue_evidence_visit(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = &self.issue_evidence.writes.dialog {
+            dialog.restore_focus_after_navigation(self.focus.clone(), cx);
+        }
+        self.issue_evidence.pending = None;
+        self.issue_evidence.writes.leave_issue();
+        self.issue_view.issue_evidence = Read::default();
     }
 
     fn read_issue_evidence(&mut self, cx: &mut Context<Self>) {
@@ -283,11 +312,7 @@ impl Issues {
         {
             return;
         }
-        let request = EvidenceRequest {
-            key,
-            generation: snapshot.generation(),
-            epoch: snapshot.scope_epoch(),
-        };
+        let request = EvidenceRequest::new(key, &snapshot, &self.issue_evidence.cache);
         let issue = request.key.issue.clone();
         let current = Arc::new(AtomicBool::new(true));
         let active = current.clone();
@@ -333,21 +358,21 @@ impl Issues {
             && current.scope_epoch() == request.epoch
             && read_key(&current).as_ref() == Some(&request.key)
         {
-            self.apply_evidence_result(&request.key, result, cx);
+            if request.write_sequence
+                == self.issue_evidence.cache.write_sequence(&request.key.issue)
+            {
+                self.apply_evidence_result(&request.key, result, cx);
+            } else {
+                self.read_issue_evidence(cx);
+            }
         }
     }
 
-    fn retry_issue_evidence(&mut self, cx: &mut Context<Self>) {
-        if self
-            .issue_view
+    fn issue_evidence_offline(&self) -> bool {
+        self.issue_view
             .snapshot
             .as_ref()
             .is_some_and(|issue| *issue.status() == IssueStatus::Error(ReadError::Network))
-        {
-            self.reload_detail(cx);
-        } else {
-            self.read_issue_evidence(cx);
-        }
     }
 
     fn apply_evidence_result(
@@ -427,7 +452,7 @@ impl Issues {
     }
 
     fn apply_issue_evidence_entry(&mut self, data: IssueEvidence, cx: &mut Context<Self>) {
-        if let Some(entries) = self.issue_evidence.cache.entries_mut(&data.issue_id) {
+        if let Some(entries) = self.issue_evidence.cache.entries_for_write(&data.issue_id) {
             if let Some(row) = entries.iter_mut().find(|row| row.data.id == data.id) {
                 row.replace(data, cx);
             } else {
@@ -440,7 +465,7 @@ impl Issues {
 
     fn drop_issue_evidence_entry(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(key) = &self.issue_view.issue_evidence.key
-            && let Some(entries) = self.issue_evidence.cache.entries_mut(&key.issue)
+            && let Some(entries) = self.issue_evidence.cache.entries_for_write(&key.issue)
         {
             entries.retain(|row| row.data.id != id);
             self.issue_evidence
@@ -459,7 +484,7 @@ impl Issues {
         cx: &mut Context<Self>,
     ) {
         if let Some(key) = &self.issue_view.issue_evidence.key
-            && let Some(entries) = self.issue_evidence.cache.entries_mut(&key.issue)
+            && let Some(entries) = self.issue_evidence.cache.entries_for_write(&key.issue)
             && let Some(entry) = entries.iter_mut().find(|row| row.data.id == id)
         {
             change(&mut entry.data.media);

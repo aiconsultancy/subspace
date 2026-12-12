@@ -93,10 +93,11 @@ impl Issues {
                 self.apply_issue_evidence_entry(saved, cx);
                 self.finish_issue_evidence_save(scope, &id, window, cx);
             }
-            (_, Err(Error::Unsupported | Error::UnexpectedStatus(405 | 501))) => {
-                self.disable_issue_evidence_writes(window, cx)
+            (_, Err(Error::Unsupported)) => {
+                self.mark_issue_evidence_writes_unavailable();
+                cx.notify();
             }
-            (_, Err(error)) => self.issue_evidence_write_failed(error, cx),
+            (_, Err(error)) => self.issue_evidence_write_failed(write, error, cx),
         }
         self.send_next_issue_evidence_screenshot(cx);
     }
@@ -142,38 +143,50 @@ impl Issues {
         self.refresh_issue_evidence(cx);
     }
 
-    fn issue_evidence_write_failed(&mut self, error: Error, cx: &mut Context<Self>) {
+    fn issue_evidence_write_failed(
+        &mut self,
+        write: &IssueEvidenceWrite,
+        error: Error,
+        cx: &mut Context<Self>,
+    ) {
         let Some(dialog) = &mut self.issue_evidence.writes.dialog else {
             return;
         };
-        if matches!(error, Error::UnexpectedStatus(409)) && dialog.form.versioned() {
-            dialog.phase = Submission::Conflict;
-            dialog.notice = Some("This evidence changed. Loading the latest version…".into());
+        let refresh = match (write, error) {
+            (IssueEvidenceWrite::Edit(..), Error::NotFound) => {
+                dialog.entry_unavailable();
+                true
+            }
+            (_, Error::UnexpectedStatus(409)) if dialog.form.versioned() => {
+                dialog.phase = Submission::Conflict;
+                dialog.notice = Some("This evidence changed. Loading the latest version…".into());
+                true
+            }
+            (IssueEvidenceWrite::Add(_), Error::Network) => {
+                dialog.phase = Submission::Ready;
+                dialog.notice = Some(
+                    "The entry may have been saved. Check Evidence before saving again.".into(),
+                );
+                true
+            }
+            (_, error) => {
+                dialog.phase = Submission::Ready;
+                dialog.notice = Some(error.to_string());
+                false
+            }
+        };
+        if refresh {
             self.refresh_issue_evidence(cx);
-        } else {
-            dialog.phase = Submission::Ready;
-            dialog.notice = Some(error.to_string());
         }
-        cx.notify();
-    }
-
-    pub(in crate::issue_evidence) fn disable_issue_evidence_writes(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.mark_issue_evidence_writes_unavailable();
-        let focus = self.issue_evidence.focus.clone();
-        self.close_issue_evidence_dialog(Some(focus), window, cx);
         cx.notify();
     }
 
     pub(in crate::issue_evidence) fn mark_issue_evidence_writes_unavailable(&mut self) {
         self.issue_evidence.writes.available = false;
-        self.issue_evidence.writes.uploads.pause();
+        self.issue_evidence.writes.uploads.pause_queued();
         if let Some(dialog) = &mut self.issue_evidence.writes.dialog {
             dialog.phase = Submission::Unavailable;
-            dialog.notice = Some("Writing evidence is unavailable on this service.".into());
+            dialog.notice = Some("This server does not accept evidence changes.".into());
         }
     }
 

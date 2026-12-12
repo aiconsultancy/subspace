@@ -109,11 +109,7 @@ fn a_manual_refresh_retires_the_old_read_at_the_same_timestamp(cx: &mut TestAppC
                 .clone();
             let snapshot = board.hub.as_ref().unwrap().snapshot();
             let key = board.issue_view.issue_evidence.key.clone().unwrap();
-            let request = EvidenceRequest {
-                key: key.clone(),
-                generation: snapshot.generation(),
-                epoch: snapshot.scope_epoch(),
-            };
+            let request = EvidenceRequest::new(key.clone(), &snapshot, &board.issue_evidence.cache);
             board.reload_detail(cx);
             let refreshed = board.issue_view.issue_evidence.key.as_ref().unwrap();
             assert_ne!(refreshed.revision, key.revision);
@@ -158,7 +154,7 @@ fn evidence_refresh_finishes_after_the_original_window_closes(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn retry_reloads_the_issue_when_the_issue_has_a_network_error(cx: &mut TestAppContext) {
+fn an_offline_issue_only_offers_the_issue_level_retry(cx: &mut TestAppContext) {
     let state = Arc::new(AtomicU16::new(1));
     let fixture = controlled(&state);
     let (board, cx) = open(&fixture, cx);
@@ -166,6 +162,8 @@ fn retry_reloads_the_issue_when_the_issue_has_a_network_error(cx: &mut TestAppCo
     state.store(503, Ordering::Release);
     super::reload(&board, cx);
     assert!(has(cx, super::ERROR_TEXT));
+    assert!(has(cx, "issue-evidence-retry"));
+    assert!(has_evidence_retry_command(&board, cx));
     let reads = || {
         fixture
             .mock
@@ -192,12 +190,14 @@ fn retry_reloads_the_issue_when_the_issue_has_a_network_error(cx: &mut TestAppCo
     wait_for_evidence(&board, cx);
     assert_eq!(reads(), before);
     assert_eq!(label(cx, ENTRY).as_deref(), Some("First read"));
+    assert!(!has(cx, "issue-evidence-retry"));
+    assert!(!has_evidence_retry_command(&board, cx));
     state.store(2, Ordering::Release);
     fixture
         .switches
         .offline_issue
         .store(false, Ordering::Release);
-    cx.update(|window, cx| window.click("issue-evidence-retry", cx));
+    cx.update(|window, cx| window.click("issue-offline-retry", cx));
     settle_board(&board, cx, |board| {
         board
             .issue_evidence_entry("entry-a")
@@ -205,4 +205,17 @@ fn retry_reloads_the_issue_when_the_issue_has_a_network_error(cx: &mut TestAppCo
     });
     wait_for_evidence(&board, cx);
     assert!(!has(cx, super::ERROR_TEXT));
+}
+
+fn has_evidence_retry_command(
+    board: &gpui_kit::Entity<crate::Issues>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> bool {
+    cx.update(|_, cx| {
+        board
+            .read(cx)
+            .palette_commands()
+            .iter()
+            .any(|command| command.label.as_ref() == "Retry loading evidence")
+    })
 }

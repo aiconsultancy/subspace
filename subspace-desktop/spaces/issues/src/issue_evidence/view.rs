@@ -55,7 +55,7 @@ pub(crate) fn section(
                         ),
                     )
                     .when(read.notice == EvidenceNotice::Failed, |panel| {
-                        panel.child(retry(issues.evidence_pending(), tokens, cx))
+                        panel.child(retry(issues, tokens, cx))
                     })
                     .when(
                         issues.can_open_issue_evidence_dialog() && issues.can_add_issue_evidence(),
@@ -132,14 +132,14 @@ fn screenshots(issues: &Issues, entry: &Entry, cx: &mut Context<Issues>) -> Div 
         }))
 }
 
-fn retry(loading: bool, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
+fn retry(issues: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
     let button = action_button(
         "issue-evidence-retry",
         Intent::Quiet,
         Some(IconName::RefreshCw),
         "Retry",
     )
-    .on_click(cx.listener(|this, _, _, cx| this.retry_issue_evidence(cx)));
+    .on_click(cx.listener(|this, _, _, cx| this.read_issue_evidence(cx)));
     v_flex()
         .gap_1()
         .child(feedback::empty_line(
@@ -147,10 +147,12 @@ fn retry(loading: bool, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
             "issue-evidence-error",
             "Couldn’t load evidence",
         ))
-        .child(if loading {
-            ActionState::Busy.apply(button)
-        } else {
-            button
+        .when(!issues.issue_evidence_offline(), |panel| {
+            panel.child(if issues.evidence_pending() {
+                ActionState::Busy.apply(button)
+            } else {
+                button
+            })
         })
 }
 

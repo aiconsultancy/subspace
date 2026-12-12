@@ -13,7 +13,7 @@ use subspace_framework::{
 
 use super::{
     super::{Entry, dialog::IssueEvidenceDraft},
-    UploadFailure, UploadState,
+    Upload, UploadFailure, UploadState,
 };
 use crate::{Issues, media::files::uploads::layout};
 
@@ -28,12 +28,14 @@ pub(in crate::issue_evidence) fn draft_rows(
     let mut rows = v_flex().gap_2().min_w_0();
     for screenshot in &draft.screenshots {
         let id = screenshot.id;
+        let file = screenshot.file.declaration.file_name();
         let button = action_button(
             format!("issue-evidence-discard-draft:{id}"),
             Intent::Quiet,
             Some(IconName::X),
             "Remove",
         )
+        .accessibility_label(format!("Remove {file} from the draft"))
         .disabled(saving)
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some((_, draft)) = this.issue_evidence_draft_mut() {
@@ -43,7 +45,7 @@ pub(in crate::issue_evidence) fn draft_rows(
         }));
         rows = rows.child(layout(
             ("issue-evidence-draft-image", &id.to_string()),
-            screenshot.file.declaration.file_name(),
+            file,
             "Ready to upload".into(),
             vec![button.into_any_element()],
             tokens,
@@ -87,44 +89,51 @@ pub(in crate::issue_evidence) fn upload_rows(
     rows.iter()
         .filter(move |row| row.issue == entry.data.issue_id && row.entry == entry.data.id)
         .map(move |row| {
-            let id = row.screenshot.id;
-            let mut actions = Vec::new();
-            if editable && row.state.retryable() {
-                actions.push(
-                    action_button(
-                        format!("issue-evidence-retry-upload:{id}"),
-                        Intent::Neutral,
-                        Some(IconName::RefreshCw),
-                        "Retry",
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.retry_issue_evidence_screenshot(id, cx)
-                    }))
-                    .into_any_element(),
-                );
-                actions.push(
-                    action_button(
-                        format!("issue-evidence-dismiss-upload:{id}"),
-                        Intent::Quiet,
-                        Some(IconName::X),
-                        "Dismiss",
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.issue_evidence.writes.uploads.remove(id);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                );
-            }
             layout(
-                ("issue-evidence-upload", &id.to_string()),
+                ("issue-evidence-upload", &row.screenshot.id.to_string()),
                 row.screenshot.file.declaration.file_name(),
                 upload_label(row.state),
-                actions,
+                upload_actions(row, editable, cx),
                 tokens,
             )
             .into_any_element()
         })
+}
+
+fn upload_actions(row: &Upload, editable: bool, cx: &mut Context<Issues>) -> Vec<AnyElement> {
+    if !row.state.stopped() {
+        return Vec::new();
+    }
+    let id = row.screenshot.id;
+    let file = row.screenshot.file.declaration.file_name();
+    let mut actions = Vec::new();
+    if editable {
+        actions.push(
+            action_button(
+                format!("issue-evidence-retry-upload:{id}"),
+                Intent::Neutral,
+                Some(IconName::RefreshCw),
+                "Retry",
+            )
+            .accessibility_label(format!("Retry upload of {file}"))
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.retry_issue_evidence_screenshot(id, cx)),
+            )
+            .into_any_element(),
+        );
+    }
+    actions.push(
+        action_button(
+            format!("issue-evidence-dismiss-upload:{id}"),
+            Intent::Quiet,
+            Some(IconName::X),
+            "Dismiss",
+        )
+        .accessibility_label(format!("Dismiss upload of {file}"))
+        .on_click(cx.listener(move |this, _, _, cx| this.dismiss_issue_evidence_screenshot(id, cx)))
+        .into_any_element(),
+    );
+    actions
 }
 
 fn upload_label(state: UploadState) -> String {

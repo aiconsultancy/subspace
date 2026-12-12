@@ -66,8 +66,16 @@ impl IssueEvidenceUploads {
     }
 
     pub(super) fn pause(&mut self) {
+        self.pause_matching(|state| matches!(state, UploadState::Queued | UploadState::Sending));
+    }
+
+    pub(super) fn pause_queued(&mut self) {
+        self.pause_matching(|state| state == UploadState::Queued);
+    }
+
+    fn pause_matching(&mut self, pause: impl Fn(UploadState) -> bool) {
         for row in &mut self.rows {
-            if matches!(row.state, UploadState::Queued | UploadState::Sending) {
+            if pause(row.state) {
                 row.state = UploadState::Paused;
             }
         }
@@ -96,10 +104,10 @@ impl IssueEvidenceUploads {
         })
     }
 
-    pub(super) fn retryable(&self, issue: &str) -> impl Iterator<Item = (&str, u64, &str)> {
+    pub(super) fn stopped(&self, issue: &str) -> impl Iterator<Item = (&str, u64, &str)> {
         self.rows
             .iter()
-            .filter(move |row| row.issue == issue && row.state.retryable())
+            .filter(move |row| row.issue == issue && row.state.stopped())
             .map(|row| {
                 (
                     row.entry.as_str(),
@@ -214,7 +222,10 @@ impl Issues {
                 uploads.remove(id);
                 self.apply_issue_evidence_image(entry, image, cx);
             }
-            Err(UploadFailure::Unsupported) => self.mark_issue_evidence_writes_unavailable(),
+            Err(UploadFailure::Unsupported) => {
+                row.state = UploadState::Paused;
+                self.mark_issue_evidence_writes_unavailable();
+            }
             Err(error) => row.state = UploadState::Failed(error),
         }
         self.send_next_issue_evidence_screenshot(cx);
@@ -230,7 +241,7 @@ impl Issues {
         };
         let uploads = &self.issue_evidence.writes.uploads;
         let Some(index) = uploads.rows.iter().position(|row| {
-            row.screenshot.id == id && row.issue == scope.issue && row.state.retryable()
+            row.screenshot.id == id && row.issue == scope.issue && row.state.stopped()
         }) else {
             return;
         };
@@ -245,10 +256,24 @@ impl Issues {
         self.send_next_issue_evidence_screenshot(cx);
         cx.notify();
     }
+
+    pub(super) fn dismiss_issue_evidence_screenshot(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(key) = &self.issue_view.issue_evidence.key else {
+            return;
+        };
+        let uploads = &mut self.issue_evidence.writes.uploads;
+        if uploads
+            .stopped(&key.issue)
+            .any(|(_, stopped, _)| stopped == id)
+        {
+            uploads.remove(id);
+            cx.notify();
+        }
+    }
 }
 
 impl UploadState {
-    fn retryable(self) -> bool {
+    fn stopped(self) -> bool {
         matches!(self, Self::Failed(_) | Self::Paused)
     }
 }

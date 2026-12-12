@@ -66,7 +66,8 @@ impl Issues {
                 }
                 let count = draft.screenshots.len();
                 check_capacity(count)?;
-                let fields = draft.fields(cx)?;
+                let [title, note, pull_request, commit] = draft.values(cx);
+                let fields = IssueEvidenceFields::new(&title, &note, &pull_request, &commit)?;
                 check_content(fields.note(), count)?;
                 Ok(Save::Send(IssueEvidenceWrite::Add(fields)))
             }
@@ -82,14 +83,9 @@ impl Issues {
                     + uploads.count(&row.data.issue_id, entry)
                     + draft.screenshots.len();
                 check_capacity(count)?;
-                let fields = draft.fields(cx)?;
-                let note = if basis.note() == fields.note() {
-                    row.data.note.as_deref()
-                } else {
-                    fields.note()
-                };
-                check_content(note, count)?;
-                Ok(save_draft(entry, fields, basis, *version))
+                let changes = draft.changes(basis, cx)?;
+                check_content(changes.note_after(row.data.note.as_deref()), count)?;
+                Ok(save_edit(entry, *version, changes))
             }
             IssueEvidenceForm::RemoveImage { entry, image, .. } => {
                 self.writable_evidence_entry(entry)?;
@@ -139,16 +135,10 @@ fn check_content(note: Option<&str>, count: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn save_draft(
-    id: &str,
-    fields: IssueEvidenceFields,
-    basis: &IssueEvidenceFields,
-    version: u32,
-) -> Save {
-    let edits = fields.changes_since(basis);
-    if edits.is_empty() {
+fn save_edit(id: &str, version: u32, changes: IssueEvidenceChanges) -> Save {
+    if changes.is_empty() {
         Save::Unchanged(id.into())
     } else {
-        Save::Send(IssueEvidenceWrite::Edit(id.into(), version, edits))
+        Save::Send(IssueEvidenceWrite::Edit(id.into(), version, changes))
     }
 }

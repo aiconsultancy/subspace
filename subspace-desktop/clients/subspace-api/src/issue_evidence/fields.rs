@@ -28,6 +28,11 @@ pub struct IssueEvidenceChanges {
 }
 
 impl IssueEvidenceChanges {
+    /// The note after this edit, retaining the current note if it was untouched.
+    pub fn note_after<'a>(&'a self, saved: Option<&'a str>) -> Option<&'a str> {
+        self.note.as_ref().map_or(saved, |note| note.as_deref())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.title.is_none()
             && self.note.is_none()
@@ -55,36 +60,32 @@ impl IssueEvidenceFields {
         pull_request: &str,
         commit: &str,
     ) -> Result<Self, &'static str> {
-        let title = title.trim();
-        if !valid_title(title) {
-            return Err("Enter a title of 1–200 characters on one line.");
-        }
-        if note.encode_utf16().count() > NOTE_LENGTH || note.contains('\0') {
-            return Err("Enter notes of up to 10,000 characters without NUL characters.");
-        }
-        let pull_request = pull_request.trim();
-        if !pull_request.is_empty() && !valid_pull_request(pull_request) {
-            return Err("Enter an https:// pull request URL with a hostname and no credentials.");
-        }
-        let commit = commit.trim();
-        if !commit.is_empty() && !valid_commit(commit) {
-            return Err("Enter a commit SHA of 7–64 hexadecimal characters.");
-        }
         Ok(Self {
-            title: title.into(),
-            note: (!note.trim().is_empty()).then(|| note.to_owned()),
-            pull_request_url: (!pull_request.is_empty()).then(|| pull_request.to_owned()),
-            commit_sha: (!commit.is_empty()).then(|| commit.to_ascii_lowercase()),
+            title: checked_title(title)?,
+            note: checked_note(note)?,
+            pull_request_url: checked_pull_request(pull_request)?,
+            commit_sha: checked_commit(commit)?,
         })
     }
 
-    pub fn changes_since(self, original: &Self) -> IssueEvidenceChanges {
-        IssueEvidenceChanges {
-            title: changed(&original.title, self.title),
-            note: changed(&original.note, self.note),
-            pull_request_url: changed(&original.pull_request_url, self.pull_request_url),
-            commit_sha: changed(&original.commit_sha, self.commit_sha),
-        }
+    /// Validate and encode the supplied edits against this basis.
+    pub fn edited(
+        &self,
+        title: Option<&str>,
+        note: Option<&str>,
+        pull_request: Option<&str>,
+        commit: Option<&str>,
+    ) -> Result<IssueEvidenceChanges, &'static str> {
+        Ok(IssueEvidenceChanges {
+            title: changed_field(&self.title, title, checked_title)?,
+            note: changed_field(&self.note, note, checked_note)?,
+            pull_request_url: changed_field(
+                &self.pull_request_url,
+                pull_request,
+                checked_pull_request,
+            )?,
+            commit_sha: changed_field(&self.commit_sha, commit, checked_commit)?,
+        })
     }
 
     pub fn note(&self) -> Option<&str> {
@@ -104,27 +105,63 @@ impl IssueEvidenceFields {
     }
 }
 
-fn changed<T: PartialEq>(previous: &T, value: T) -> Option<T> {
-    (previous != &value).then_some(value)
+fn changed_field<T: PartialEq>(
+    previous: &T,
+    input: Option<&str>,
+    check: impl FnOnce(&str) -> Result<T, &'static str>,
+) -> Result<Option<T>, &'static str> {
+    Ok(input
+        .map(check)
+        .transpose()?
+        .filter(|value| value != previous))
 }
 
 fn control(c: char) -> bool {
     c.is_ascii_control()
 }
 
-fn valid_title(title: &str) -> bool {
-    !title.is_empty() && title.encode_utf16().count() <= TITLE_LENGTH && !title.chars().any(control)
+fn checked_title(title: &str) -> Result<String, &'static str> {
+    let title = title.trim();
+    if title.is_empty() || title.encode_utf16().count() > TITLE_LENGTH || title.chars().any(control)
+    {
+        return Err("Enter a title of 1–200 characters on one line.");
+    }
+    Ok(title.into())
+}
+
+fn checked_note(note: &str) -> Result<Option<String>, &'static str> {
+    if note.encode_utf16().count() > NOTE_LENGTH || note.contains('\0') {
+        return Err("Enter notes of up to 10,000 characters without NUL characters.");
+    }
+    Ok((!note.trim().is_empty()).then(|| note.to_owned()))
+}
+
+fn checked_pull_request(value: &str) -> Result<Option<String>, &'static str> {
+    let value = value.trim();
+    if !value.is_empty() && !valid_pull_request(value) {
+        return Err("Enter an https:// pull request URL with a hostname and no credentials.");
+    }
+    Ok((!value.is_empty()).then(|| value.to_owned()))
 }
 
 fn valid_pull_request(value: &str) -> bool {
+    const SCHEME: &str = "https://";
     value.encode_utf16().count() <= URL_LENGTH
-        && value.starts_with("https://")
+        && value
+            .get(..SCHEME.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SCHEME))
         && !value.chars().any(|c| c.is_whitespace() || control(c))
         && url::Url::parse(value).is_ok_and(|url| {
             url.host_str().is_some() && url.username().is_empty() && url.password().is_none()
         })
 }
 
-fn valid_commit(commit: &str) -> bool {
-    SHA_LENGTH.contains(&commit.len()) && commit.bytes().all(|c| c.is_ascii_hexdigit())
+fn checked_commit(commit: &str) -> Result<Option<String>, &'static str> {
+    let commit = commit.trim();
+    if !commit.is_empty()
+        && (!SHA_LENGTH.contains(&commit.len()) || !commit.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err("Enter a commit SHA of 7–64 hexadecimal characters.");
+    }
+    Ok((!commit.is_empty()).then(|| commit.to_ascii_lowercase()))
 }

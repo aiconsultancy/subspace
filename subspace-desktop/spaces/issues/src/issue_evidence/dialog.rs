@@ -72,7 +72,9 @@ pub(crate) fn render(
                     fields::field_error(tokens, "issue-evidence-save-notice", notice)
                 }))
                 .when(
-                    pending.phase == Submission::Conflict && !board.evidence_pending(),
+                    pending.phase == Submission::Conflict
+                        && !board.evidence_pending()
+                        && !board.issue_evidence_offline(),
                     |body| {
                         body.child(
                             action_button(
@@ -81,7 +83,7 @@ pub(crate) fn render(
                                 Some(IconName::RefreshCw),
                                 "Retry refresh",
                             )
-                            .on_click(cx.listener(|this, _, _, cx| this.retry_issue_evidence(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.read_issue_evidence(cx))),
                         )
                     },
                 ),
@@ -143,7 +145,13 @@ fn editor(
                 .disabled(saving)
                 .on_paste(paste.clone()),
         ))
-        .child(draft_rows(draft, saving, &pending.focus, tokens, cx))
+        .child(draft_rows(
+            draft,
+            saving || pending.phase == Submission::Unavailable,
+            &pending.focus,
+            tokens,
+            cx,
+        ))
         .child(input(&draft.pull_request, "Pull request URL"))
         .child(input(&draft.commit, "Commit SHA"))
         .into_any_element()

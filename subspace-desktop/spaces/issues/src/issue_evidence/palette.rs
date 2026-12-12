@@ -1,3 +1,4 @@
+use gpui_kit::Context;
 use subspace_framework::dashboard::{PaletteCommand, PaletteOption, SubList};
 
 use super::{Entry, EvidenceNotice};
@@ -22,12 +23,13 @@ impl Issues {
         if self.has_issue_evidence_section()
             && self.issue_view.issue_evidence.notice == EvidenceNotice::Failed
             && !self.evidence_pending()
+            && !self.issue_evidence_offline()
         {
             let weak = self.weak.clone();
             commands.push(PaletteCommand::callback(
                 "Retry loading evidence",
                 move |_, cx| {
-                    _ = weak.update(cx, |this, cx| this.retry_issue_evidence(cx));
+                    _ = weak.update(cx, |this, cx| this.read_issue_evidence(cx));
                 },
             ));
         }
@@ -37,13 +39,11 @@ impl Issues {
             .iter()
             .filter(|entry| self.can_edit_issue_evidence(entry))
             .collect();
-        if !rows.is_empty() {
-            if can_open {
-                commands.extend(self.entry_commands(&rows));
-                commands.extend(self.screenshot_remove_command(&rows));
-            }
-            self.issue_evidence_upload_commands(&mut commands);
+        if can_open && !rows.is_empty() {
+            commands.extend(self.entry_commands(&rows));
+            commands.extend(self.screenshot_remove_command(&rows));
         }
+        self.issue_evidence_upload_commands(&mut commands);
         commands
     }
 
@@ -110,40 +110,46 @@ impl Issues {
         let Some(key) = &self.issue_view.issue_evidence.key else {
             return;
         };
-        let options: Vec<_> = self
-            .issue_evidence
-            .writes
-            .uploads
-            .retryable(&key.issue)
-            .filter(|(entry, _, _)| {
-                self.issue_evidence_entry(entry)
-                    .is_some_and(|entry| self.can_edit_issue_evidence(entry))
-            })
-            .map(|(_, id, file)| PaletteOption::new(id.to_string(), file.to_owned()))
-            .collect();
+        let mut retry = Vec::new();
+        let mut dismiss = Vec::new();
+        for (entry, id, file) in self.issue_evidence.writes.uploads.stopped(&key.issue) {
+            if let Some(entry) = self.issue_evidence_entry(entry) {
+                let option = PaletteOption::new(id.to_string(), file.to_owned());
+                if self.can_edit_issue_evidence(entry) {
+                    retry.push(option.clone());
+                }
+                dismiss.push(option);
+            }
+        }
+        commands.extend(self.upload_command(
+            "Retry evidence screenshot upload…",
+            retry,
+            Self::retry_issue_evidence_screenshot,
+        ));
+        commands.extend(self.upload_command(
+            "Dismiss evidence screenshot upload…",
+            dismiss,
+            Self::dismiss_issue_evidence_screenshot,
+        ));
+    }
+
+    fn upload_command(
+        &self,
+        label: &'static str,
+        options: Vec<PaletteOption>,
+        action: fn(&mut Self, u64, &mut Context<Self>),
+    ) -> Option<PaletteCommand> {
         if options.is_empty() {
-            return;
+            return None;
         }
         let weak = self.weak.clone();
-        commands.push(PaletteCommand::sub(
-            "Retry evidence screenshot upload…",
-            SubList::new("Screenshot upload", options.clone(), move |id, _, cx| {
-                if let Ok(id) = id.parse() {
-                    _ = weak.update(cx, |this, cx| this.retry_issue_evidence_screenshot(id, cx));
-                }
-            }),
-        ));
-        let weak = self.weak.clone();
-        commands.push(PaletteCommand::sub(
-            "Dismiss evidence screenshot upload…",
+        Some(PaletteCommand::sub(
+            label,
             SubList::new("Screenshot upload", options, move |id, _, cx| {
                 if let Ok(id) = id.parse() {
-                    _ = weak.update(cx, |this, cx| {
-                        this.issue_evidence.writes.uploads.remove(id);
-                        cx.notify();
-                    });
+                    _ = weak.update(cx, |this, cx| action(this, id, cx));
                 }
             }),
-        ));
+        ))
     }
 }

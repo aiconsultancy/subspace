@@ -92,7 +92,7 @@ class IssueEvidenceStore:
         if method == 'POST' and tail == ['images']:
             if len(entry['media']) >= 12:
                 raise Problem(409, 'Keep at most 12 screenshots per evidence entry.')
-            return 201, self.add_image(entry, *handler.read_multipart(image=True, limit=10_000_000))
+            return 201, self.add_image(entry, *handler.read_multipart(image=True))
         if method == 'POST' and len(tail) == 3 and tail[0] == 'images' and tail[2] == 'remove':
             if self.screenshots.pop((issue, entry['id'], tail[1]), None) is None:
                 raise Problem(404, 'Evidence screenshot not found.')
@@ -139,7 +139,7 @@ def checked_fields(payload, *, create=False):
 def https_url(value):
     try:
         url = urlsplit(value)
-        return (value.startswith('https://') and url.hostname and not url.username
+        return (value[:8].lower() == 'https://' and url.hostname and not url.username
                 and not url.password and not re.search(r'[\s\x00-\x1f\x7f]', value))
     except ValueError:
         return False
