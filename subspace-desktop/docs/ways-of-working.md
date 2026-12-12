@@ -23,8 +23,13 @@ BREAKING CHANGE: what changed and what callers or users must do.
 - **One logical change per commit.** A reviewer should be able to revert a
   commit without losing unrelated work. Keep formatting, renames and
   behaviour changes in separate commits.
-- **No merge noise.** Sync a branch by rebasing, not by repeated merges from
-  its base. Merge commits come from merging pull requests.
+- **No merge noise.** Before a pull request's review starts, sync a branch by
+  rebasing, not by repeated merges from its base. Once its review has started,
+  do not rebase, squash or amend it: take in `main` with a merge commit when
+  the branch needs it, so the reviews already made still stand. The one
+  rewrite still required removes content the repository must not hold. See
+  [Pull request review clearance](../../AGENTS.md#pull-request-review-clearance).
+  The other merge commits come from merging pull requests.
 
 ### Types
 
@@ -95,10 +100,15 @@ it. The repository's pull request template
   them a pull request is not ready to merge. `gh pr create --body` skips the
   template, so copy its sections into the body.
 - [ ] Complete the [thermo-nuclear review](../../AGENTS.md#required-thermo-nuclear-review)
-  and record the outcome and final head in the PR. For a documentation-only
-  diff, leave the review box unticked and mark the outcome N/A.
+  and record the outcome and the reviewed head in the PR. The evidence stays
+  valid through merges of `main` that resolved no conflict. For a
+  documentation-only diff, leave the review box unticked and mark the outcome
+  N/A.
 - [ ] Before merging, two independent reviews from two different allowed models
-  clear the final head at medium effort or higher. Record each review's model,
+  clear every commit on the branch at medium effort or higher. A merge of
+  `main` that resolved no conflict needs no review, and a conflict resolution
+  or the changed commits after a rewrite need only one of the two reviewers.
+  Record each review's model,
   method and actual effort under **Reviews**, one row per review run, including
   any that is not clear. Fresh, isolated read-only
   subagents and restricted CLI reviewers count.
@@ -126,12 +136,17 @@ it. The repository's pull request template
 
 ## Gates
 
-No CI tests the code on a pull request. The GitHub workflows release and sign
-(see [Releases](#releases)); the only one that builds the app, **Release
+No hosted check builds or tests the desktop app or the Framework on a pull
+request. The prek hooks are their gate; install them with `make hooks`. A pull
+request does run `lockfiles` and `private terms`, `Web app checks` when the
+web app or the API's OpenAPI document changes, and `iOS gate`, the iOS app's
+presubmit, which also tests the Rust the app shares with the desktop when a
+change touches it. The other GitHub workflows release and sign (see
+[Releases](#releases)); the only one that builds the desktop app, **Release
 macOS**, publishes a release from its draft and never runs for a pull request,
 and [Tear nightly](../../.github/workflows/tear-nightly.yml) explores the
-desktop's model tests on new seeds each night. The prek hooks are the gate;
-install them with `make hooks`.
+desktop's model tests on new seeds each night. [Merging](../../AGENTS.md#merging)
+says what must pass before a merge.
 
 | Hook | Runs |
 | --- | --- |

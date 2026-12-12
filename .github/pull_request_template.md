@@ -18,13 +18,13 @@ See [Ways of working](https://github.com/aiconsultancy/subspace/blob/main/subspa
 - [ ] Breaking changes (settings, config keys, CLI commands, MCP tools, stored state) are marked with `!` and a `BREAKING CHANGE:` footer
 - [ ] Dependency changes: `mise run audit` passes
 - [ ] No version, changelog entry or release tag changed by hand: Release Please's pull requests do that
-- [ ] **Before merging: first review clear** (Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5) at medium effort or higher for the final head, recorded under **Reviews**. See [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance) for exceptions
-- [ ] **Before merging: second review clear** (another of Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5, different from the first; or, when neither other is available, GPT-6.1 Terra, Claude Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash) at medium effort or higher for the final head, recorded under **Reviews**
+- [ ] **Before merging: first review clear** (Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5) at medium effort or higher, covering the commits that [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance) requires, recorded under **Reviews**
+- [ ] **Before merging: second review clear** (another of Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5, different from the first; or, when neither other is available, GPT-6.1 Terra, Claude Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash) at medium effort or higher, covering the same commits, recorded under **Reviews**
 - [ ] If this adds or changes a board: [board checklist](https://github.com/aiconsultancy/subspace/blob/main/subspace-framework/docs/board-checklist.md) is completed in the change record, with each item implemented or "not applicable because …"
 
 ## Thermo-nuclear review
 
-- [ ] Thermo-nuclear code quality review completed for the current PR head.
+- [ ] Thermo-nuclear code quality review completed, with evidence that is valid for the current PR head.
 
 **Reviewed head SHA (full commit SHA)**
 
@@ -34,19 +34,23 @@ See [Ways of working](https://github.com/aiconsultancy/subspace/blob/main/subspa
 
 Leave the checkbox unticked and enter `N/A (documentation only)` in the
 outcome field if the full diff changes only documentation. Leave the reviewed
-head and reviewer blank for that outcome. If the head or diff changes, clear
-the checkbox and update the evidence after reviewing the new diff.
+head and reviewer blank for that outcome. The evidence stays valid through
+merges of `main` that resolved no conflict. If the branch gains any other
+commit, clear the checkbox and update the evidence after reviewing the new
+commits.
 
 ## Reviews
 
-Both independent reviews must clear the final head before merging. Fresh, isolated read-only
+Both independent reviews must clear every commit on the branch before merging. A merge of `main`
+that resolved no conflict needs no review, and a conflict resolution or the changed commits after a
+rewrite need only one of the two reviewers. Fresh, isolated read-only
 subagents and restricted CLI reviewers count, under the conditions in
 [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance).
 Record the model, method and effort actually used, one row per review run,
 including any that is not clear. If the second review uses a
 fallback model, add a one-line reason naming why neither of the other two was available.
 
-| Reviewer | Effort | Method | Target and merge base | Reviewed range and final head | Verdict | Findings and resolution |
+| Reviewer | Effort | Method | Target and merge base | Reviewed range and head | Verdict | Findings and resolution |
 | --- | --- | --- | --- | --- | --- | --- |
 | First review (model) | | | | | | |
 | Second review (model) | | | | | | |
