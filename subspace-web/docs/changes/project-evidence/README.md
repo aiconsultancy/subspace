@@ -48,5 +48,25 @@ themes.
 
 ## Captures
 
-TODO(captures) — Add wide and phone captures in both themes and the Capn
-review cards.
+Playwright captures of the Platform API project (PLAT) with mock data at
+1,440 × 900 and 390 × 844. The baseline uses main (`d2b97b23d`) and the
+updated views use `c08d1974a`.
+
+- [Project evidence grouped by tracker in dark mode](evidence/project-evidence-dark-after.png).
+- [Project evidence grouped by tracker in light mode](evidence/project-evidence-light-after.png).
+- [Project evidence on a phone in dark mode](evidence/project-evidence-phone-dark-after.png).
+- [Project evidence on a phone in light mode](evidence/project-evidence-phone-light-after.png).
+- [Project evidence grouped by milestone](evidence/project-evidence-milestone-dark-after.png).
+- [The screenshot viewer opened from PLAT-31](evidence/project-evidence-viewer-dark-after.png).
+- [Project overview before the new action](evidence/project-overview-dark-before.png).
+- [Project evidence beside View issues on the project overview](evidence/project-overview-dark-after.png).
+- [Issues with the original Work menu order](evidence/issues-menu-dark-before.png).
+- [Done issues with the No evidence chip and the updated Work menu](evidence/issues-no-evidence-filter-dark-after.png).
+
+Review cards made with Capn from those captures:
+[wide dark](evidence/card-project-evidence-dark.png),
+[wide light](evidence/card-project-evidence-light.png),
+[phone themes](evidence/card-project-evidence-phone.png),
+[screenshot viewer](evidence/card-project-evidence-viewer.png),
+[overview action](evidence/card-project-overview-action.png) and
+[Work menu order](evidence/card-work-menu-order.png).
