@@ -203,7 +203,7 @@ describe("the issue board", () => {
     ).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("opens New issue in a column's state", async () => {
+  it("opens New issue in a column's state, with its files", async () => {
     const user = userEvent.setup();
 
     await board();
@@ -214,6 +214,9 @@ describe("the issue board", () => {
     expect(
       within(drawer).getByRole("combobox", { name: "State" }),
     ).toHaveDisplayValue("Todo");
+    expect(
+      within(drawer).getByRole("region", { name: "Files" }),
+    ).toBeInTheDocument();
   });
 
   it("moves a card from its Move to… menu", async () => {
