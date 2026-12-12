@@ -23,6 +23,7 @@ interface IssueEvidenceEntryProps {
   readonly onHeading: (heading: HTMLHeadingElement | null) => void;
   readonly onEdit: (opener: HTMLButtonElement) => void;
   readonly onClose: () => void;
+  readonly onRecover: (entry: IssueEvidence) => void;
   readonly onRemove: (opener: HTMLButtonElement) => void;
 }
 
@@ -38,6 +39,7 @@ export function IssueEvidenceEntry({
   onHeading,
   onEdit,
   onClose,
+  onRecover,
   onRemove,
 }: IssueEvidenceEntryProps) {
   const titleId = useId();
@@ -110,6 +112,7 @@ export function IssueEvidenceEntry({
           entry={entry}
           orphaned={orphaned}
           onClose={onClose}
+          onRecover={onRecover}
         />
       ) : null}
     </article>

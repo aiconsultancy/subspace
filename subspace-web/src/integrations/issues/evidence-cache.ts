@@ -90,7 +90,7 @@ export function evidenceImageWasRemoved(
   );
 }
 
-/** Uses the saved entry as a fallback when a successful read is unavailable. */
+/** Uses the saved entry as a fallback unless a complete read confirmed its removal. */
 export function evidenceEntryAfterSave(
   queryClient: QueryClient,
   key: string,
@@ -105,7 +105,6 @@ export function evidenceEntryAfterSave(
     query === undefined ? undefined : snapshots.get(query)?.fetched;
 
   if (
-    query?.state.status === "success" &&
     fetched?.more === false &&
     fetched.items.every(({ id }) => id !== saved.id)
   )

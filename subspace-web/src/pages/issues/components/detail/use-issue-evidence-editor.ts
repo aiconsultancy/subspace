@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import {
@@ -33,6 +33,7 @@ export interface IssueEvidenceDraftProps {
   readonly entry?: IssueEvidence;
   readonly orphaned?: boolean;
   readonly onClose: () => void;
+  readonly onRecover?: (entry: IssueEvidence) => void;
 }
 
 /** Holds an evidence draft and keeps it through a failed write. */
@@ -42,6 +43,7 @@ export function useIssueEvidenceEditor(
     entry,
     orphaned: missing = false,
     onClose,
+    onRecover,
   }: IssueEvidenceDraftProps,
   form: RefObject<HTMLFormElement | null>,
 ) {
@@ -50,6 +52,12 @@ export function useIssueEvidenceEditor(
   const [removedAfterSave, setRemovedAfterSave] = useState(false);
   const orphaned = missing || removedAfterSave;
   const current = orphaned ? undefined : (entry ?? base);
+  const latestOrphaned = useRef(orphaned);
+
+  // A refresh can confirm removal while a save is in flight.
+  useLayoutEffect(() => {
+    latestOrphaned.current = orphaned;
+  }, [orphaned]);
 
   const [draft, setDraft] = useState<
     Partial<Record<IssueEvidenceField, string>>
@@ -134,7 +142,10 @@ export function useIssueEvidenceEditor(
 
       if (!scope.current || saved === undefined) return;
 
-      const available = spacesAfterSave(saved);
+      const available =
+        current !== undefined && latestOrphaned.current
+          ? null
+          : spacesAfterSave(saved);
 
       if (available === null) {
         setRemovedAfterSave(true);
@@ -149,6 +160,11 @@ export function useIssueEvidenceEditor(
         setDraft({});
         conflict.clear();
         setProblem(lateProblem);
+
+        if (current === undefined) {
+          setRemovedAfterSave(false);
+          onRecover?.(saved);
+        }
 
         return;
       }

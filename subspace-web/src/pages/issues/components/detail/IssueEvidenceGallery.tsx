@@ -7,10 +7,15 @@ import { useRemoveIssueEvidenceImage } from "@/integrations/issues/mutations.ts"
 import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
 import { useTargetUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
 
-import { useIssueEvidenceRemoval } from "./use-issue-evidence-removal.ts";
+import {
+  closeEvidenceRemoval,
+  useEvidenceRemovalFocus,
+  useIssueEvidenceRemoval,
+} from "./use-issue-evidence-removal.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 import type { RefObject } from "react";
+import type { EvidenceRemovalConfirmation } from "./use-issue-evidence-removal.ts";
 
 interface IssueEvidenceGalleryProps {
   readonly issueKey: string;
@@ -20,11 +25,9 @@ interface IssueEvidenceGalleryProps {
   readonly editButton: RefObject<HTMLButtonElement | null>;
 }
 
-interface ScreenshotConfirmation {
+interface ScreenshotConfirmation extends EvidenceRemovalConfirmation {
   readonly image: IssueEvidence["media"][number];
   readonly earlier: ReadonlySet<string>;
-  readonly opener: HTMLButtonElement;
-  readonly status: "open" | "dismissed" | "removed";
 }
 
 /** One entry's screenshot tiles and upload progress. */
@@ -54,23 +57,14 @@ export function IssueEvidenceGallery({
     );
 
     setConfirmation((current) =>
-      current === selected
-        ? { ...selected, status: removed ? "removed" : "dismissed" }
-        : current,
+      closeEvidenceRemoval(current, selected, removed),
     );
   }
 
-  function restoreFocus() {
+  function focusAfterRemoval() {
     if (confirmation === null) return;
 
-    const { image, earlier, opener, status } = confirmation;
-
-    if (status !== "removed" && opener.isConnected && !opener.disabled) {
-      opener.focus();
-
-      return;
-    }
-
+    const { image, earlier } = confirmation;
     const ids = entry.media.map(({ id }) => id);
 
     const neighbours = [
@@ -86,6 +80,12 @@ export function IssueEvidenceGallery({
 
     (next ?? (edit?.disabled === false ? edit : heading.current))?.focus();
   }
+
+  const restoreFocus = useEvidenceRemovalFocus(
+    confirmation,
+    entry.media.some(({ id }) => id === confirmation?.image.id),
+    focusAfterRemoval,
+  );
 
   return (
     <>
@@ -143,11 +143,7 @@ export function IssueEvidenceGallery({
 
           if (confirmation !== null) void confirmRemoval(confirmation);
         }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-
-          restoreFocus();
-        }}
+        onCloseAutoFocus={restoreFocus}
       />
       <UploadList
         label="Screenshots being added"

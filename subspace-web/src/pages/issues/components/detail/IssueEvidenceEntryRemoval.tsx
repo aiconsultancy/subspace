@@ -1,42 +1,73 @@
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { useRemoveIssueEvidence } from "@/integrations/issues/mutations.ts";
 
-import { useIssueEvidenceRemoval } from "./use-issue-evidence-removal.ts";
+import {
+  closeEvidenceRemoval,
+  useEvidenceRemovalFocus,
+  useIssueEvidenceRemoval,
+} from "./use-issue-evidence-removal.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
+import type { Dispatch, SetStateAction } from "react";
+import type { EvidenceRemovalConfirmation } from "./use-issue-evidence-removal.ts";
 
-export interface EntryConfirmation {
+export interface EntryConfirmation extends EvidenceRemovalConfirmation {
   readonly entry: IssueEvidence;
-  readonly opener: HTMLButtonElement;
   readonly neighbours: readonly (HTMLHeadingElement | undefined)[];
-  readonly status: "open" | "dismissed" | "removed";
 }
 
 interface IssueEvidenceEntryRemovalProps {
   readonly issueKey: string;
   readonly selection: EntryConfirmation | null;
+  readonly present: boolean;
   readonly canEdit: boolean;
   readonly fallback: () => void;
-  readonly onClose: (removed?: boolean) => void;
+  readonly onSelectionChange: Dispatch<
+    SetStateAction<EntryConfirmation | null>
+  >;
 }
 
 /** Keeps the confirmation mounted when a successful write removes its entry. */
 export function IssueEvidenceEntryRemoval({
   issueKey,
   selection,
+  present,
   canEdit,
   fallback,
-  onClose,
+  onSelectionChange,
 }: IssueEvidenceEntryRemovalProps) {
   const mutation = useRemoveIssueEvidence(issueKey);
   const { busy, problem, remove } = useIssueEvidenceRemoval();
+
+  function focusAfterRemoval() {
+    const neighbour = selection?.neighbours.find(
+      (candidate) => candidate?.isConnected,
+    );
+
+    if (neighbour === undefined) fallback();
+    else neighbour.focus();
+  }
+
+  const restoreFocus = useEvidenceRemovalFocus(
+    selection,
+    present,
+    focusAfterRemoval,
+  );
+
+  function close(removed = false) {
+    if (selection?.status !== "open") return;
+
+    onSelectionChange((current) =>
+      closeEvidenceRemoval(current, selection, removed),
+    );
+  }
 
   async function confirmRemoval({ id, version }: IssueEvidence) {
     const removed = await remove(async () =>
       mutation.mutateAsync({ evidenceId: id, version }),
     );
 
-    onClose(removed);
+    close(removed);
   }
 
   return (
@@ -58,34 +89,13 @@ export function IssueEvidenceEntryRemoval({
         }
         cancel="Cancel"
         confirm="Remove evidence"
-        onCancel={onClose}
+        onCancel={close}
         onConfirm={(event) => {
           event.preventDefault();
 
           if (selection !== null) void confirmRemoval(selection.entry);
         }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-
-          const button = selection?.opener;
-
-          if (
-            selection?.status !== "removed" &&
-            button?.isConnected === true &&
-            !button.disabled
-          ) {
-            button.focus();
-
-            return;
-          }
-
-          const neighbour = selection?.neighbours.find(
-            (heading) => heading?.isConnected,
-          );
-
-          if (neighbour === undefined) fallback();
-          else neighbour.focus();
-        }}
+        onCloseAutoFocus={restoreFocus}
       />
     </>
   );

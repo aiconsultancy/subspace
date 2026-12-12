@@ -44,6 +44,8 @@ export function IssueEvidencePanel({
     null,
   );
 
+  const [orphanedEditor, setOrphanedEditor] = useState<IssueEvidenceEditor>();
+
   const { data: linked } = useIssuePullRequests(
     issueKey,
     evidence.status === "ready" &&
@@ -66,16 +68,6 @@ export function IssueEvidencePanel({
 
     if (opener.current?.isConnected) opener.current.focus();
     else focusPanel();
-  }
-
-  function closeConfirmation(removed = false) {
-    if (confirmation?.status !== "open") return;
-
-    setConfirmation((current) =>
-      current === confirmation
-        ? { ...confirmation, status: removed ? "removed" : "dismissed" }
-        : current,
-    );
   }
 
   switch (evidence.status) {
@@ -116,12 +108,21 @@ export function IssueEvidencePanel({
     }
   }
 
-  const { entries, more, refreshFailed } = evidence;
+  const { entries, more, refreshFailed, wasRemoved } = evidence;
   const edited = editor?.kind === "edit" ? editor : undefined;
 
   // Keep the keyed form in place if a refresh no longer lists its entry.
   const missing =
     edited !== undefined && !entries.some(({ id }) => id === edited.entry.id);
+
+  const orphaned =
+    edited !== undefined &&
+    (orphanedEditor === edited ||
+      (missing && !more && wasRemoved(edited.entry)));
+
+  const confirmedOrphan = orphaned ? edited : undefined;
+
+  if (orphanedEditor !== confirmedOrphan) setOrphanedEditor(confirmedOrphan);
 
   const rows = missing
     ? entries.toSpliced(edited.index, 0, edited.entry)
@@ -175,31 +176,49 @@ export function IssueEvidencePanel({
         ) : null}
         {rows.length > 0 ? (
           <div className="divide-y divide-line border-t border-line">
-            {rows.map((entry, index) => (
-              <IssueEvidenceEntry
-                key={entry.id}
-                issueKey={issueKey}
-                entry={entry}
-                canEdit={canEdit && entry.canEdit}
-                orphaned={missing && !more && entry.id === edited.entry.id}
-                linkedPull={linked?.find(
-                  ({ url }) => url === entry.pullRequestUrl,
-                )}
-                editing={edited?.entry.id === entry.id}
-                editorOpen={editor !== null}
-                onHeading={(node) => {
-                  if (node === null) entryHeadings.current.delete(entry.id);
-                  else entryHeadings.current.set(entry.id, node);
-                }}
-                onEdit={(button) => {
-                  openForm({ kind: "edit", entry, index }, button);
-                }}
-                onClose={closeForm}
-                onRemove={(button) => {
-                  confirmRemoval(button, entry);
-                }}
-              />
-            ))}
+            {rows.map((entry, index) => {
+              const editing = edited?.entry.id === entry.id;
+
+              // Keep the draft mounted when recovery changes the entry ID.
+              let rowKey = entry.id;
+
+              if (editing) rowKey = edited.originalId;
+              else if (entry.id === edited?.originalId)
+                rowKey = `previous-${entry.id}`;
+
+              return (
+                <IssueEvidenceEntry
+                  key={rowKey}
+                  issueKey={issueKey}
+                  entry={entry}
+                  canEdit={canEdit && entry.canEdit}
+                  orphaned={editing && orphaned}
+                  linkedPull={linked?.find(
+                    ({ url }) => url === entry.pullRequestUrl,
+                  )}
+                  editing={editing}
+                  editorOpen={editor !== null}
+                  onHeading={(node) => {
+                    if (node === null) entryHeadings.current.delete(entry.id);
+                    else entryHeadings.current.set(entry.id, node);
+                  }}
+                  onEdit={(button) => {
+                    openForm(
+                      { kind: "edit", entry, index, originalId: entry.id },
+                      button,
+                    );
+                  }}
+                  onRecover={(recovered) => {
+                    if (editing)
+                      onEditorChange({ ...edited, entry: recovered });
+                  }}
+                  onClose={closeForm}
+                  onRemove={(button) => {
+                    confirmRemoval(button, entry);
+                  }}
+                />
+              );
+            })}
           </div>
         ) : null}
         {editor?.kind === "new" ? (
@@ -208,9 +227,10 @@ export function IssueEvidencePanel({
         <IssueEvidenceEntryRemoval
           issueKey={issueKey}
           selection={confirmation}
+          present={entries.some(({ id }) => id === confirmation?.entry.id)}
           canEdit={canEdit}
           fallback={focusPanel}
-          onClose={closeConfirmation}
+          onSelectionChange={setConfirmation}
         />
       </Panel>
     </div>
