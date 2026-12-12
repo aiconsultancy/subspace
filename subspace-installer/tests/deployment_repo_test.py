@@ -30,10 +30,12 @@ def load(name, path):
 scaffold = load("scaffold", ROOT / "deployment-repo/scaffold.py")
 KIT = {
     "agent-skills/skills/subspace-irc/SKILL.md": "irc skill\n",
+    "agent-skills/skills/subspace-evidence/SKILL.md": "evidence skill\n",
     "agent-skills/claude/subspace-tracker/SKILL.md": "claude tracker skill\n",
     "agent-skills/codex/subspace-tracker/SKILL.md": "codex tracker skill\n",
     "agent-skills/bin/subspace_token.mjs": "// token helper\n",
     "agent-skills/bin/subspace_irc.mjs": "// irc helper\n",
+    "agent-skills/bin/subspace_evidence.mjs": "// evidence helper\n",
 }
 
 

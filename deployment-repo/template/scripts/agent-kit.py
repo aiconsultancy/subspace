@@ -39,8 +39,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PIN_FILE, PIN_KEY = "pins.json", "subspace"
 FILES = {
     ".claude/skills/subspace-irc/SKILL.md": "agent-skills/skills/subspace-irc/SKILL.md",
+    ".claude/skills/subspace-evidence/SKILL.md": "agent-skills/skills/subspace-evidence/SKILL.md",
     ".claude/skills/subspace-tracker/SKILL.md": "agent-skills/claude/subspace-tracker/SKILL.md",
     ".agents/skills/subspace-irc/SKILL.md": "agent-skills/skills/subspace-irc/SKILL.md",
+    ".agents/skills/subspace-evidence/SKILL.md": "agent-skills/skills/subspace-evidence/SKILL.md",
     ".agents/skills/subspace-tracker/SKILL.md": "agent-skills/codex/subspace-tracker/SKILL.md",
 }
 ENTRY_POINTS = ("subspace_irc.mjs", "subspace_token.mjs")

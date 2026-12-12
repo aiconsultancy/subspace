@@ -1073,10 +1073,11 @@ function Invoke-Skills {
         $plugin = $agent -in 'claude', 'codex' -and (Test-SubspacePlugin $agent)
         $registered = $true
         if ($dest) {
-            foreach ($skill in 'subspace-irc', 'subspace-tracker') { Remove-Item -Recurse -Force (Join-Path $dest $skill) -ErrorAction SilentlyContinue }
+            foreach ($skill in 'subspace-irc', 'subspace-evidence', 'subspace-tracker') { Remove-Item -Recurse -Force (Join-Path $dest $skill) -ErrorAction SilentlyContinue }
             if (-not $plugin) {
                 New-Item -ItemType Directory -Force -Path $dest | Out-Null
                 Copy-Item -Recurse (Join-Path $Root 'agent-skills\skills\subspace-irc') $dest
+                Copy-Item -Recurse (Join-Path $Root 'agent-skills\skills\subspace-evidence') $dest
                 Copy-Item -Recurse (Join-Path $Root "agent-skills\$agent\subspace-tracker") $dest
             }
         }
