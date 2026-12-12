@@ -30,7 +30,7 @@ const providers = ['pairing', 'workos', 'entra', 'dev'];
 const notSetUp = 'Subspace is not set up on this computer yet. Use the subspace-setup skill: it asks for your Subspace API address and connects this agent.';
 const routeFailure = "Subspace MCP request failed. Check this computer's route to the Subspace API.";
 const runFile = promisify(execFile);
-const hostedAgent = new HttpsAgent({ proxyEnv: process.env, keepAlive: true });
+const hostedAgent = new HttpsAgent({ proxyEnv: process.env, keepAlive: true, timeout: 5000 });
 
 function settingValue(value) {
   const trimmed = value?.trim();
@@ -91,6 +91,15 @@ function sameOrigin(value, apiUrl) {
   }
 }
 
+function matchesEndpoint(pin, address) {
+  try {
+    const url = new URL(pin);
+    return url.href === `${url.origin}/mcp` && url.origin === address;
+  } catch {
+    return false;
+  }
+}
+
 // Use a direct connection for loopback even when Node's global agents use an environment proxy.
 async function request(url, { method = 'GET', headers = {}, body, redirects = false } = {}) {
   const signal = AbortSignal.timeout(15_000);
@@ -100,11 +109,20 @@ async function request(url, { method = 'GET', headers = {}, body, redirects = fa
     const send = secure ? httpsRequest : httpRequest;
     const agent = loopback(address.hostname) ? false : secure ? hostedAgent : undefined;
     const response = await new Promise((fulfil, reject) => {
-      const connection = send(address, {
-        method, headers, signal, agent,
-      }, fulfil);
-      connection.on('error', reject);
-      connection.end(body);
+      const attempt = retry => {
+        let received = false;
+        const connection = send(address, { method, headers, signal, agent }, incoming => {
+          received = true;
+          fulfil(incoming);
+        });
+        connection.on('error', error => {
+          if (received) return;
+          if (retry && connection.reusedSocket && !signal.aborted) attempt(false);
+          else reject(error);
+        });
+        connection.end(body);
+      };
+      attempt(true);
     });
     const status = response.statusCode;
     if (!redirects || ![301, 302, 303, 307, 308].includes(status) || !response.headers.location) {
@@ -802,43 +820,48 @@ async function writeMessage(reply) {
   if (!process.stdout.write(`${JSON.stringify(reply)}\n`)) await once(process.stdout, 'drain');
 }
 
-async function forwardMcp(settings, line, target) {
-  const token = await accessToken(settings, { target });
-  let response;
-  try {
-    response = await request(settings.mcpUrl, {
-      method: 'POST', body: line, headers: {
-        ...jsonHeaders, Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}`,
-      },
-    });
-    if (response.statusCode === 202) {
-      response.resume();
-      return;
-    }
-    if (response.statusCode !== 200) {
-      response.destroy();
-      const hint = response.statusCode === 401 && settings.provider === 'pairing' ? ` ${pairingHint()}` : '';
-      throw new TokenError(`Subspace MCP endpoint returned HTTP ${response.statusCode}.${hint}`);
-    }
-    if (response.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
-      const reply = await json(response);
-      if (reply !== null) await writeMessage(reply);
-      return;
-    }
-    let data = [];
-    for await (const field of createInterface({ input: response, crlfDelay: Infinity })) {
-      if (field.startsWith('data:')) data.push(field.slice(5).replace(/^ /, ''));
-      if (field === '' && data.length) {
-        await writeMessage(JSON.parse(data.join('\n')));
-        data = [];
+function mcpForwarder(settings, target) {
+  let sessionId;
+  return async (message, line) => {
+    const token = await accessToken(settings, { target });
+    let response;
+    try {
+      response = await request(settings.mcpUrl, {
+        method: 'POST', body: line, headers: {
+          ...jsonHeaders, Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}`,
+          ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+        },
+      });
+      if (response.statusCode === 202) {
+        response.resume();
+        return;
       }
+      if (response.statusCode !== 200) {
+        response.destroy();
+        const hint = response.statusCode === 401 && settings.provider === 'pairing' ? ` ${pairingHint()}` : '';
+        throw new TokenError(`Subspace MCP endpoint returned HTTP ${response.statusCode}.${hint}`);
+      }
+      if (message.method === 'initialize') sessionId = response.headers['mcp-session-id'] ?? sessionId;
+      if (response.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
+        const reply = await json(response);
+        if (reply !== null) await writeMessage(reply);
+        return;
+      }
+      let data = [];
+      for await (const field of createInterface({ input: response, crlfDelay: Infinity })) {
+        if (field.startsWith('data:')) data.push(field.slice(5).replace(/^ /, ''));
+        if (field === '' && data.length) {
+          await writeMessage(JSON.parse(data.join('\n')));
+          data = [];
+        }
+      }
+      if (data.length) await writeMessage(JSON.parse(data.join('\n')));
+    } catch (error) {
+      throw error instanceof TokenError ? error : new TokenError(routeFailure);
+    } finally {
+      response?.destroy();
     }
-    if (data.length) await writeMessage(JSON.parse(data.join('\n')));
-  } catch (error) {
-    throw error instanceof TokenError ? error : new TokenError(routeFailure);
-  } finally {
-    response?.destroy();
-  }
+  };
 }
 
 function localMcp(message) {
@@ -854,6 +877,7 @@ function localMcp(message) {
 }
 
 async function mcpStdio(settings, target, settingsError) {
+  const forward = settings && mcpForwarder(settings, target);
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     let message;
     try {
@@ -865,7 +889,7 @@ async function mcpStdio(settings, target, settingsError) {
     const hasId = Object.hasOwn(message, 'id');
     try {
       if (settingsError) throw settingsError;
-      if (settings) await forwardMcp(settings, line, target);
+      if (forward) await forward(message, line);
       else if (hasId) await writeMessage({ jsonrpc: '2.0', id: message.id, result: localMcp(message) });
     } catch (error) {
       if (hasId) await writeMessage({ jsonrpc: '2.0', id: message.id, error: {
@@ -979,7 +1003,7 @@ async function main() {
     }
   }
   if (!settingsError && endpoint && (bridge || mode === 'header')
-      && endpoint !== `${input?.address ?? defaultApi}/mcp`) {
+      && !matchesEndpoint(endpoint, input?.address ?? defaultApi)) {
     throw new TokenError(configFile ? `The Subspace MCP URL is not the one in ${configFile}.`
       : 'The Subspace MCP URL changed. Run the local skills installer again.');
   }

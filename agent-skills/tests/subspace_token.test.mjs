@@ -173,6 +173,7 @@ async function listen(t, handler) {
     const entry = {
       path: req.url, body: raw && JSON.parse(raw), raw, auth: req.headers.authorization,
       accept: req.headers.accept, type: req.headers['content-type'], method: req.method,
+      sessionId: req.headers['mcp-session-id'],
     };
     requests.push(entry);
     const send = (payload, status = 200) => {
@@ -286,6 +287,15 @@ test('named settings bind the host and session, and both endpoint pins retain th
   assert.match(success(await run(f, [...args, '--header'])), /Bearer fixture\./);
   assert.equal(base.requests.length, 0);
   failure(await run(f, [...args, '--api-url', base.url, '--describe']), /cannot be used together/);
+});
+
+test('MCP registration pins accept a canonical endpoint and reject suffixes', async t => {
+  const f = fixture(t);
+  const args = ['--api-url', 'https://api.example.com', '--sign-in', 'dev', '--mcp-stdio', '--mcp-endpoint'];
+  assert.equal(success(await run(f, [...args, 'https://api.example.com:443/mcp'])), '');
+  for (const suffix of ['/', '?', '?query=1', '#', '#fragment']) {
+    failure(await run(f, [...args, 'https://api.example.com/mcp' + suffix]), /MCP URL changed/);
+  }
 });
 
 test('WorkOS PKCE validates the callback, then two processes rotate once and forward to MCP', async t => {
@@ -678,6 +688,39 @@ test('development stdio forwards JSON and SSE, drops 202 and failed notification
   assert.equal(base.requests.filter(entry => entry.path === '/api/v1/auth/dev/token').length, 1);
   assert.equal(success(await run(f, ['--logout'])), 'Cleared the development token cache.');
   assert.equal(existsSync(cache), false);
+});
+
+test('the bridge keeps the initialised MCP session for notifications, tool listing and card answers', async t => {
+  const f = fixture(t);
+  const sessionId = 'example-session';
+  const answer = 'subspace_answer_decision';
+  const base = await api(t, [dev], { handler(entry, send, res) {
+    if (entry.path !== '/mcp') return false;
+    const { id, method, params } = entry.body;
+    if (method === 'initialize') {
+      if (params.capabilities.extensions['io.modelcontextprotocol/ui']) res.setHeader('Mcp-Session-Id', sessionId);
+      send({ jsonrpc: '2.0', id, result: {} });
+    } else if (method === 'notifications/initialized') {
+      res.writeHead(202).end();
+    } else if (method === 'tools/list') {
+      send({ jsonrpc: '2.0', id, result: { tools: entry.sessionId === sessionId ? [{ name: answer }] : [] } });
+    } else if (params.name === answer && entry.sessionId === sessionId) {
+      send({ jsonrpc: '2.0', id, result: { answered: true } });
+    } else {
+      send({}, 404);
+    }
+    return true;
+  } });
+  const input = lines(rpc(1, 'initialize', { capabilities: { extensions: { 'io.modelcontextprotocol/ui': {} } } }),
+    rpc(undefined, 'notifications/initialized'), rpc(2), rpc(3, 'tools/call', { name: answer }));
+  const args = ['--api-url', base.url, '--mcp-stdio'];
+  const [, listed, called] = readLines(success(await run(f, args, { input })));
+  assert.deepEqual(listed.result.tools, [{ name: answer }]);
+  assert.deepEqual(called.result, { answered: true });
+  const [nextBridge] = readLines(success(await run(f, args, { input: lines(rpc(1)) })));
+  assert.deepEqual(nextBridge.result.tools, []);
+  assert.deepEqual(base.requests.filter(entry => entry.path === '/mcp').map(entry => entry.sessionId),
+    [undefined, sessionId, sessionId, sessionId, undefined]);
 });
 
 test('unconfigured bridge lets clients initialise locally and points to the setup skill', async t => {
