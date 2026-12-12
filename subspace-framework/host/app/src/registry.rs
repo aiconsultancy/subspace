@@ -27,6 +27,8 @@ pub(crate) use configured::{apply_running_config, desktop_sets, enables_a_board}
 /// Creates a board's view. Compiled-in boards use `DashboardHandle::new`;
 /// a configured board captures its own settings.
 pub type BoardFactory = Arc<dyn Fn(&mut Window, &mut App) -> DashboardHandle + Send + Sync>;
+/// Reads a board's run-time Settings fields each time Settings opens, with
+/// the app so their wording can follow app state such as the fleet universe.
 pub type BoardFieldSource = Arc<dyn Fn(&App) -> Option<BoardFields> + Send + Sync>;
 
 #[derive(Clone)]

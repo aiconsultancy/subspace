@@ -145,8 +145,10 @@ stale.
 - **How**: add the crate to the product's `Cargo.toml`, then
   `BoardRegistration::new::<subspace_name_board::Name>().description("…")`.
   Configured boards, such as web boards, use `BoardRegistration::configured`
-  with `with_configuration` and `with_field_source`; they get no agent tools,
-  search, features or background work of their own. A field source's
+  with `with_configuration` and `with_field_source`, or
+  `with_app_field_source` when the fields read app state such as the fleet
+  universe; they get no agent tools, search, features or background work of
+  their own. Settings calls the field source each time it opens. Its
   `BoardFields` lists the fields, notes and grants Settings shows;
   `with_app_secrets()` adds a read-only count of the secrets the board's app
   saved itself in its section's `secrets`, beside the declared fields, with
