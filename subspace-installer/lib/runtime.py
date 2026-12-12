@@ -93,8 +93,8 @@ STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
 # Stargate's latest release and the commit its tag names; every install gets exactly that commit. Agent
 # dispatch on the rear admiral's gateway needs v0.43.0 or later. scripts/stargate-pin.py checks the two
 # against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
-STARGATE_RELEASE = "v0.54.0"
-STARGATE_REF = "b37280620e225da5a4aa9b1552f1e714ec2275e8"
+STARGATE_RELEASE = "v0.57.0"
+STARGATE_REF = "9e99375e94ca858f136aaec3af888f2e39ede340"
 # The first merged Stargate change to coordinate automatic offers across shared initiatives.
 SHARED_FLEET_DISPATCH_REF = "84708e478cf5d079fa60f305b1511ee68d86678f"
 LAST_LEGACY_DISPATCH_RELEASE = (0, 54, 0)
