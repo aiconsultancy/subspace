@@ -1873,7 +1873,9 @@ class AgentDispatchTests(unittest.TestCase):
     def test_legacy_dispatch_block_uses_the_command_channel_and_stargate_defaults(self):
         self.enable()
         cfg = validate(self.config, self.secrets)
-        with patch.object(runtime, "stargate_has_assignment_requests", return_value=False):
+        # A Stargate from before assignment requests also predates the morning briefing.
+        with patch.object(runtime, "stargate_has_assignment_requests", return_value=False), \
+                patch.object(runtime, "stargate_has_morning_summary", return_value=False):
             block, environment = runtime.agent_dispatch_settings(cfg)
         self.assertEqual(block, {
             "enabled": True, "fleet": "example-fleet",
