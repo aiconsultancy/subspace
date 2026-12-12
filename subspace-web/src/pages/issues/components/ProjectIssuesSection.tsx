@@ -1,14 +1,14 @@
 import { Suspense, lazy } from "react";
 
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
+import { ProjectSelectionProblem } from "@/pages/projects/ProjectSelectionProblem.tsx";
 
 import { ProjectTabs } from "./board/ProjectTabs.tsx";
 import { IssueListSection } from "./list/IssueListSection.tsx";
-import { ProjectProblem } from "./list/ProjectProblem.tsx";
-import { ProjectSwitcher } from "./list/ProjectSwitcher.tsx";
 import { usePreviewGuards } from "./preview/use-preview-guards.ts";
 
 import type { IssueLayout } from "@/lib/issue-layout.ts";
+import type { ReactNode } from "react";
 import type { ListControls } from "@/pages/issues/use-list-controls.ts";
 import type { ProjectIssues } from "@/pages/issues/use-project-issues.ts";
 
@@ -23,6 +23,7 @@ export interface ProjectIssuesSectionProps {
   readonly page: ProjectIssues;
   readonly controls: ListControls;
   readonly layout: IssueLayout;
+  readonly before?: ReactNode;
   readonly onLayoutChange: (layout: IssueLayout) => void;
 }
 
@@ -35,6 +36,7 @@ export function ProjectIssuesSection({
   page,
   controls,
   layout,
+  before,
   onLayoutChange,
 }: ProjectIssuesSectionProps) {
   const { project } = page;
@@ -42,11 +44,9 @@ export function ProjectIssuesSection({
   usePreviewGuards();
 
   const problem = (
-    <ProjectProblem
-      loading={page.loadingDirectory}
-      error={page.directoryError}
-      noProjects={page.noProjects}
-      missing={page.missing}
+    <ProjectSelectionProblem
+      selection={page.selection}
+      loading={<Skeleton variant="rows" count={8} label="Loading issues" />}
       onRetry={page.handleRetry}
     />
   );
@@ -73,17 +73,11 @@ export function ProjectIssuesSection({
           onLayoutChange={onLayoutChange}
         />
       }
-      before={
-        page.loadingDirectory ? null : (
-          <ProjectSwitcher
-            projects={page.projects}
-            current={project?.key ?? null}
-          />
-        )
-      }
+      before={before}
       searchPlaceholder={project ? `Search ${project.name}` : "Search issues"}
       fields={page.fields}
       applied={page.applied}
+      filtered={page.filtered}
       ownerProjects={page.ownerProjects}
       instead={project ? board : problem}
       what="project"

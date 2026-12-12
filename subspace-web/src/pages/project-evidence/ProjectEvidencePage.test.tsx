@@ -5,6 +5,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { server } from "@/test/msw-server.ts";
+import { rowKeys } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { ProjectEvidence } from "@/integrations/project-evidence/types.ts";
@@ -145,6 +146,7 @@ describe("Project evidence", () => {
     expect(router.state.location.search).toMatchObject({
       project: "PLAT",
       view: "done",
+      type: "issue",
       hasEvidence: false,
     });
     expect(
@@ -175,6 +177,29 @@ describe("Project evidence", () => {
     await expect(
       content().findByRole("combobox", { name: "Project" }),
     ).resolves.toHaveValue("PLAT");
+  });
+
+  it("links to exactly the completed issues without evidence and shows the Type filter", async () => {
+    const user = userEvent.setup();
+    const { router } = await openPage("/project-evidence?project=MOB");
+
+    await user.click(
+      await content().findByRole("link", {
+        name: "2 completed issues have no evidence",
+      }),
+    );
+    await content().findByRole("link", { name: /MOB-7/u });
+    expect(rowKeys()).toHaveLength(2);
+    expect(rowKeys().toSorted()).toStrictEqual(["MOB-12", "MOB-7"]);
+    await user.click(content().getByRole("button", { name: /^Filters/u }));
+
+    const type = content().getByRole("combobox", { name: "Type" });
+
+    expect(type).toHaveDisplayValue("Issues");
+    await user.selectOptions(type, "");
+    await content().findByRole("link", { name: /MOB-13/u });
+    expect(type).toHaveDisplayValue("Issues and trackers");
+    expect(router.state.location.search).not.toHaveProperty("type");
   });
 
   it("shows a removable Has evidence chip for the true URL filter", async () => {
@@ -217,7 +242,7 @@ describe("Project evidence", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("has an accessible no-projects state even when the capability probe finds no project", async () => {
+  it("has an accessible no-projects state with an empty directory", async () => {
     server.use(
       http.get("*/api/v1/projects", () =>
         HttpResponse.json({ items: [], nextCursor: null }),

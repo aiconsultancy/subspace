@@ -1,7 +1,7 @@
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { UrlSearchBox } from "@/components/patterns/UrlSearchBox.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
-import { ProjectSelect } from "@/pages/issues/components/list/ProjectSelect.tsx";
+import { ProjectSelect } from "@/pages/projects/ProjectSelect.tsx";
 
 import {
   evidenceAuthors,
@@ -10,11 +10,10 @@ import {
 } from "./filters.ts";
 
 import type { ProjectEvidenceFilters as Filters } from "@/integrations/project-evidence/types.ts";
-import type { Project } from "@/integrations/projects/types.ts";
+import type { LoadedProjectSelection } from "@/integrations/projects/selection.ts";
 
 interface ProjectEvidenceFiltersProps {
-  readonly projects: readonly Project[];
-  readonly project: string | null;
+  readonly selection: LoadedProjectSelection;
   readonly filters: Filters;
   readonly onProject: (key: string) => void;
   readonly onChange: (filters: Partial<Filters>, replace?: boolean) => void;
@@ -22,8 +21,7 @@ interface ProjectEvidenceFiltersProps {
 
 /** The project picker, state tabs, grouping, author and search. */
 export function ProjectEvidenceFilters({
-  projects,
-  project,
+  selection,
   filters,
   onProject,
   onChange,
@@ -31,8 +29,7 @@ export function ProjectEvidenceFilters({
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <ProjectSelect
-        projects={projects}
-        current={project}
+        selection={selection}
         onSelect={onProject}
         className="max-w-full"
       />

@@ -1,36 +1,40 @@
 import { NativeSelect } from "@/components/ui/input.tsx";
-import type { Project } from "@/integrations/projects/types.ts";
+import { rememberProject } from "@/integrations/projects/selection.ts";
+
+import type { LoadedProjectSelection } from "@/integrations/projects/selection.ts";
 
 export interface ProjectSelectProps {
-  readonly projects: readonly Project[];
-  /** The open project; null when the URL names one the list lacks. */
-  readonly current: string | null;
+  readonly selection: LoadedProjectSelection;
   readonly className?: string;
   readonly onSelect: (key: string) => void;
 }
 
 /** Chooses the project whose work the page lists. */
 export function ProjectSelect({
-  projects,
-  current,
+  selection,
   className,
   onSelect,
 }: ProjectSelectProps) {
+  const current = selection.status === "selected" ? selection.project.key : "";
+
   return (
     <NativeSelect
       className={className}
       aria-label="Project"
-      value={current ?? ""}
+      value={current}
       onChange={(event) => {
-        onSelect(event.target.value);
+        const key = event.target.value;
+
+        rememberProject(key);
+        onSelect(key);
       }}
     >
-      {current === null ? (
+      {current === "" ? (
         <option value="" disabled hidden>
           Choose a project
         </option>
       ) : null}
-      {projects.map((project) => (
+      {selection.projects.map((project) => (
         <option key={project.key} value={project.key}>
           {`${project.key} · ${project.name}`}
         </option>

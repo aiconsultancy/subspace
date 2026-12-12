@@ -1,8 +1,9 @@
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { apiErrorFor, toApiError, unlessGone } from "@/lib/api/errors.ts";
-import { NoProjects } from "@/pages/issues/components/list/NoProjects.tsx";
+import { toApiError, unlessGone } from "@/lib/api/errors.ts";
+import { missingProjectError } from "@/integrations/projects/selection.ts";
+import { ProjectSelectionProblem } from "@/pages/projects/ProjectSelectionProblem.tsx";
 
 import { ProjectEvidenceResults } from "./ProjectEvidenceResults.tsx";
 
@@ -15,39 +16,35 @@ const loadingEvidence = (
 );
 
 export function ProjectEvidenceContent({ page }: { readonly page: Page }) {
-  const { directory, key, projectKey, list, filters, handleFiltersChange } =
-    page;
+  const { directory, list, filters, handleFiltersChange } = page;
+  const { selection } = directory;
 
-  if (directory.data === undefined) {
-    if (directory.error === null) return loadingEvidence;
-
+  if (selection.status !== "selected")
     return (
-      <ProblemState
-        error={toApiError(directory.error)}
-        what="project directory"
+      <ProjectSelectionProblem
+        selection={selection}
+        loading={loadingEvidence}
+        directoryLabel="project directory"
         onRetry={() => {
           void directory.refetch();
         }}
       />
     );
-  }
 
-  if (key === null) return <NoProjects />;
+  const results = unlessGone(list.data, list.error);
 
-  if (projectKey === null)
-    return <ProblemState error={apiErrorFor(404, null)} what="project" />;
-
-  const first = unlessGone(list.data, list.error)?.pages[0];
-
-  if (first === undefined) {
+  if (results === undefined) {
     if (list.error === null || list.isFetching) return loadingEvidence;
 
     const error = toApiError(list.error);
 
+    if (error.kind === "notFound" || error.kind === "forbidden")
+      return <ProblemState error={missingProjectError} what="project" />;
+
     return (
       <ProblemState
         error={error}
-        what={error.kind === "notFound" ? "project" : "project evidence"}
+        what="project evidence"
         onRetry={() => {
           void list.refetch();
         }}
@@ -57,11 +54,11 @@ export function ProjectEvidenceContent({ page }: { readonly page: Page }) {
 
   return (
     <>
-      <RefreshNotice failed={list.isRefetchError || directory.isRefetchError} />
+      <RefreshNotice failed={list.isRefetchError || directory.refreshFailed} />
       <ProjectEvidenceResults
-        project={projectKey}
+        project={selection.project.key}
         filters={filters}
-        first={first}
+        results={results}
         list={list}
         onClear={() => {
           handleFiltersChange({ state: "all", addedBy: "anyone", q: "" });

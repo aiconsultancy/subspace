@@ -12,6 +12,16 @@ import type { Page } from "@/lib/api/pages.ts";
 const list = "/projects/PLAT/evidence";
 
 describe("the project evidence mock", () => {
+  it("decodes the probe query before looking up the project", async () => {
+    const missing = "/projects/00000000-0000-0000-0000-000000000000/evidence";
+
+    await expect(call(`${missing}?groupBy=__probe__`)).resolves.toMatchObject({
+      status: 400,
+      body: { type: "about:blank" },
+    });
+    expect((await get(`${missing}?groupBy=tracker`)).status).toBe(404);
+  });
+
   it("checks sign-in and project scope and marks entries read-only for a viewer", async () => {
     expect((await get(list, null)).status).toBe(401);
     setPersona("viewer");

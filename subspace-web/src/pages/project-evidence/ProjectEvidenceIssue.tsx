@@ -30,7 +30,7 @@ export function ProjectEvidenceIssue({
   );
 
   return (
-    <article className="relative grid min-w-0 gap-x-4 gap-y-1 px-4 py-3 hover:bg-pane/50 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+    <article className="relative isolate grid min-w-0 gap-x-4 gap-y-1 px-4 py-3 hover:bg-pane/50 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
       <div className="flex min-w-0 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-xs text-muted-foreground">
@@ -65,17 +65,19 @@ export function ProjectEvidenceIssue({
           ))}
         </ul>
         {latest === undefined ? null : (
-          <IssueEvidenceByline
-            entry={latest}
-            prefix={
-              <span>
-                {evidenceCount} {evidenceCount === 1 ? "item" : "items"} ·
-              </span>
-            }
-          />
+          <div className="[&_a]:relative [&_a]:z-1">
+            <IssueEvidenceByline
+              entry={latest}
+              prefix={
+                <span>
+                  {evidenceCount} {evidenceCount === 1 ? "item" : "items"} ·
+                </span>
+              }
+            />
+          </div>
         )}
       </div>
-      <div className="pointer-events-none relative min-w-0 self-center [&_button]:pointer-events-auto">
+      <div className="pointer-events-none relative z-1 min-w-0 self-center [&_button]:pointer-events-auto">
         <FileTiles
           compact
           label={`Screenshots for ${identifier}`}

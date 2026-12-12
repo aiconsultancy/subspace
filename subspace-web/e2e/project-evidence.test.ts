@@ -4,6 +4,47 @@ import { expectNoViolations, expectTheme } from "./helpers.ts";
 
 const asAdmin = "?as=admin&latency=0";
 
+test("the project evidence row, screenshot and pull request each open their own target", async ({
+  context,
+  page,
+}) => {
+  const pullUrl = "https://example.com/marsh/tracker/pull/42";
+
+  await context.route(pullUrl, async (route) => {
+    await route.fulfill({
+      contentType: "text/plain",
+      body: "Example pull request",
+    });
+  });
+  await page.goto(`/project-evidence${asAdmin}&project=PLAT`);
+
+  const main = page.getByRole("main");
+
+  const row = main.getByRole("article").filter({
+    has: page.getByRole("link", { name: /^PLAT-31 /u }),
+  });
+
+  const [pull] = await Promise.all([
+    page.waitForEvent("popup"),
+    row
+      .getByRole("link", { name: "example.com/marsh/tracker/pull/42" })
+      .click(),
+  ]);
+
+  await expect(pull).toHaveURL(pullUrl);
+  await pull.close();
+  await expect(page).toHaveURL(/\/project-evidence/u);
+  await row.getByRole("button", { name: /^live-update-before\.png/u }).click();
+  await expect(
+    page
+      .getByRole("dialog")
+      .getByRole("img", { name: "live-update-before.png" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await row.click({ position: { x: 8, y: 8 } });
+  await expect(page).toHaveURL(/\/issues\/PLAT-31$/u);
+});
+
 for (const theme of ["dark", "light"] as const) {
   test(`Project evidence supports the keyboard journey in ${theme}`, async ({
     page,

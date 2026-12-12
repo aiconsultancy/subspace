@@ -13,16 +13,24 @@ work, and see which completed issues still need evidence.
 - Project evidence shares the last project chosen in the Issues picker.
   The address keeps state, grouping, author and search. Groups fold and
   show how many of their issues match. **Show more** continues from the
-  last loaded page while keeping the first page's group order.
+  last loaded page, keeping the order of groups already shown and adding
+  newly returned groups where the API places them.
 - A row opens the issue and shows the latest evidence titles, author, date
   and pull request. Each screenshot tile opens the viewer for that issue's
   evidence screenshots. The thumbnails and viewer use the evidence
   entry's own image URLs.
 - When the API counts completed work without evidence, the summary links
-  to the project's **Done** view in Issues with the **No evidence** chip.
-  Remove the chip to include completed work that has evidence.
+  to the project's **Done** view in Issues with **Type** set to **Issues**
+  and the **No evidence** chip. Remove the chip to include completed
+  issues that have evidence. Done shows all completed workflow states
+  and accepts the same Type filter as the other views.
 - APIs without the endpoint hide the menu item, the overview action and
-  the page content.
+  the page content. A single session probe sends an invalid grouping for
+  a dummy project reference so query validation runs before project lookup.
+  A 400 with the `urn:subspace:problem:invalid-request` type confirms the
+  endpoint. A 404, 405 or 501 hides it. Inconclusive replies, including the
+  shared validator's `about:blank` 400, leave it visible. Reads of a real
+  project's evidence report failures on the page.
 
 ## Delivery
 
@@ -50,7 +58,8 @@ themes.
 
 Playwright captures of the Platform API project (PLAT) with mock data at
 1,440 × 900 and 390 × 844. The baseline uses main (`d2b97b23d`) and the
-updated views use `c08d1974a`.
+updated views use `c08d1974a`. The current Issues toolbar shows one active
+Type filter when opened from the completion gap link.
 
 - [Project evidence grouped by tracker in dark mode](evidence/project-evidence-dark-after.png).
 - [Project evidence grouped by tracker in light mode](evidence/project-evidence-light-after.png).

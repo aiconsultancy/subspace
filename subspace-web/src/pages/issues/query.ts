@@ -48,7 +48,6 @@ export interface IssueFilters {
   readonly owner: string;
   /** A label id, or "" for any. */
   readonly label: string;
-  readonly hasEvidence?: boolean | undefined;
 }
 
 export const noFilters: IssueFilters = {
@@ -109,11 +108,7 @@ export function activeFilterCount(filters: IssueFilters) {
 
 /** True when a search or any filter narrows the list. */
 export function isFiltered(filters: IssueFilters) {
-  return (
-    filters.q.trim() !== "" ||
-    filters.hasEvidence !== undefined ||
-    activeFilterCount(filters) > 0
-  );
+  return filters.q.trim() !== "" || activeFilterCount(filters) > 0;
 }
 
 function filterQuery(filters: IssueFilters) {
@@ -131,9 +126,6 @@ function filterQuery(filters: IssueFilters) {
   if (filters.owner !== "") query.owner = [filters.owner];
 
   if (filters.label !== "") query.label = [filters.label];
-
-  if (filters.hasEvidence !== undefined)
-    query.hasEvidence = filters.hasEvidence ? "true" : "false";
 
   return query;
 }
@@ -166,6 +158,7 @@ export function projectIssuesQuery(
   projectKey: string,
   view: IssueView,
   applied: IssueFilters,
+  hasEvidence?: boolean,
 ): IssueQuery {
   const query: IssueQuery = {
     ...filterQuery(applied),
@@ -173,8 +166,8 @@ export function projectIssuesQuery(
     order: view === "backlog" ? "manual" : "priority",
   };
 
-  // The completed work count excludes trackers. Explicit Type filters still apply.
-  if (view === "done") query.type ??= "issue";
+  if (hasEvidence !== undefined)
+    query.hasEvidence = hasEvidence ? "true" : "false";
 
   const stateTypes = viewStateTypes[view];
 

@@ -7,6 +7,7 @@ import { NewIssueAction } from "./components/NewIssueAction.tsx";
 import { IssueListSection } from "./components/list/IssueListSection.tsx";
 import { ReadOnlyNote } from "./components/list/ReadOnlyNote.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
+import { isFiltered } from "./query.ts";
 import { useListControls } from "./use-list-controls.ts";
 import { useMyIssues } from "./use-my-issues.ts";
 
@@ -59,6 +60,7 @@ export function MyIssuesPage() {
           searchPlaceholder="Search issues"
           fields={page.fields}
           applied={page.applied}
+          filtered={isFiltered(page.applied)}
           ownerProjects={page.ownerProjects}
           what="list"
           loadingLabel="Loading your issues"

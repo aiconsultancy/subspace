@@ -1,5 +1,5 @@
 import { useLabels } from "@/integrations/issues/queries.ts";
-import { activeFilterCount, isFiltered } from "@/pages/issues/query.ts";
+import { activeFilterCount } from "@/pages/issues/query.ts";
 
 import { FiltersPanel } from "./FiltersPanel.tsx";
 import { IssueList } from "./IssueList.tsx";
@@ -22,6 +22,7 @@ export interface IssueListSectionProps {
   readonly fields: FilterFields;
   /** The filters as the list applies them (`applicableFilters`). */
   readonly applied: IssueFilters;
+  readonly filtered: boolean;
   /** The projects whose people the Owner filter offers. */
   readonly ownerProjects: readonly string[];
   /** Replaces the list (no projects, project not found). */
@@ -43,6 +44,7 @@ export function IssueListSection({
   searchPlaceholder,
   fields,
   applied,
+  filtered,
   ownerProjects,
   instead,
   what,
@@ -95,7 +97,7 @@ export function IssueListSection({
           loadingLabel={loadingLabel}
           skeletonRows={skeletonRows}
           emptyText={emptyText}
-          filtered={isFiltered(applied)}
+          filtered={filtered}
           onShowSubIssues={() => {
             controls.setSubIssues(true);
           }}

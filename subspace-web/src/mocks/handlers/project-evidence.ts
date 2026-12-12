@@ -36,7 +36,7 @@ function readFilters(
     (addedBy !== "anyone" && addedBy !== "people" && addedBy !== "agents") ||
     q.length > 200
   )
-    return problem(400, "Invalid project evidence filters.");
+    return problem(400, "The request contains invalid fields.");
 
   return { groupBy, state, addedBy, q };
 }
@@ -210,14 +210,14 @@ export const handlers = [
   http.get(
     "*/api/v1/projects/:reference/evidence",
     mockRoute(({ params, request }) => {
-      const project = readableProject(String(params["reference"]));
-
-      if (!project) return problem(404, "Project not found.");
-
       const url = new URL(request.url);
       const filters = readFilters(url.searchParams);
 
       if (filters instanceof Response) return filters;
+
+      const project = readableProject(String(params["reference"]));
+
+      if (!project) return problem(404, "Project not found.");
 
       const evidence = readProjectEvidence(project.key, filters);
       const page = paginate(evidence.items, url);

@@ -9,34 +9,30 @@ import { isApiError } from "@/lib/api/errors.ts";
 import { ProjectEvidenceIssue } from "./ProjectEvidenceIssue.tsx";
 
 import type { useProjectEvidence } from "@/integrations/project-evidence/queries.ts";
-import type {
-  ProjectEvidence,
-  ProjectEvidenceFilters,
-} from "@/integrations/project-evidence/types.ts";
+import type { ProjectEvidenceResult } from "@/integrations/project-evidence/results.ts";
+import type { ProjectEvidenceFilters } from "@/integrations/project-evidence/types.ts";
 
 interface ProjectEvidenceResultsProps {
   readonly project: string;
   readonly filters: ProjectEvidenceFilters;
-  readonly first: ProjectEvidence;
+  readonly results: ProjectEvidenceResult;
   readonly list: ReturnType<typeof useProjectEvidence>;
   readonly onClear: () => void;
 }
 
-/** The matching counts, ordered groups from page one and the cursor pager. */
+/** The matching counts, ordered groups and the cursor pager. */
 export function ProjectEvidenceResults({
   project,
   filters,
-  first,
+  results,
   list,
   onClear,
 }: ProjectEvidenceResultsProps) {
   const { issuesWithEvidence, entries, completedWithoutEvidence } =
-    first.summary;
-
-  const rows = list.data?.pages.flatMap((page) => page.items) ?? [];
+    results.summary;
 
   function evidenceRows() {
-    if (rows.length === 0) {
+    if (results.rows.length === 0) {
       const filtered =
         filters.state !== "all" ||
         filters.addedBy !== "anyone" ||
@@ -68,18 +64,16 @@ export function ProjectEvidenceResults({
           aria-label="Issues with evidence"
           className="divide-y divide-line rounded-lg border border-line"
         >
-          {rows.map((row) => (
+          {results.rows.map((row) => (
             <ProjectEvidenceIssue key={row.id} row={row} />
           ))}
         </section>
       );
 
-    const byGroup = Map.groupBy(rows, (row) => row.groupKey);
-
     const ungrouped =
       filters.groupBy === "tracker" ? "No tracker" : "No milestone";
 
-    return first.groups.map((group) => (
+    return results.groups.map(({ group, rows }) => (
       <FoldingGroup
         key={group.key}
         label={
@@ -102,7 +96,7 @@ export function ProjectEvidenceResults({
         }
       >
         <div className="divide-y divide-line">
-          {byGroup.get(group.key)?.map((row) => (
+          {rows.map((row) => (
             <ProjectEvidenceIssue key={row.id} row={row} />
           ))}
         </div>
@@ -132,7 +126,12 @@ export function ProjectEvidenceResults({
         {completedWithoutEvidence > 0 ? (
           <Link
             to="/issues"
-            search={{ project, view: "done", hasEvidence: false }}
+            search={{
+              project,
+              view: "done",
+              type: "issue",
+              hasEvidence: false,
+            }}
             className="rounded-sm underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
           >
             {completedWithoutEvidence === 1
@@ -144,10 +143,10 @@ export function ProjectEvidenceResults({
       {evidenceRows()}
       <ShowMore
         hasMore={list.hasNextPage}
-        loading={list.isFetchingNextPage}
+        loading={list.isFetching}
         problem={moreProblem()}
         onMore={() => {
-          void list.fetchNextPage();
+          void list.fetchNextPage({ cancelRefetch: false });
         }}
       />
     </>

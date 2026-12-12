@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button.tsx";
+import { readIssueType } from "@/lib/issue-type.ts";
 
 import { FilterSelect } from "./FilterSelect.tsx";
 
@@ -32,10 +33,6 @@ const ownerOptions: readonly Option[] = [
   { value: "me", label: "Owned by me" },
   { value: "none", label: "No owner" },
 ];
-
-function readType(value: string): IssueFilters["type"] {
-  return value === "issue" || value === "tracker" ? value : "";
-}
 
 function readAssignee(value: string): IssueFilters["assignee"] {
   return value === "me" || value === "none" ? value : "";
@@ -78,7 +75,7 @@ export function FiltersPanel({
         value={filters.type}
         options={typeOptions}
         onChange={(value) => {
-          onChange({ ...filters, type: readType(value) });
+          onChange({ ...filters, type: readIssueType(value) ?? "" });
         }}
       />
       <FilterSelect

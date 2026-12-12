@@ -4,6 +4,8 @@ import { noFilters } from "./query.ts";
 
 import { useSubIssues } from "./use-sub-issues.ts";
 
+import type { IssueFilters } from "./query.ts";
+
 /** The New issue drawer is open, starting in this state if one is named. */
 export interface NewIssueStart {
   readonly stateId?: string;
@@ -21,7 +23,9 @@ export function useListControls() {
 
   return {
     filters,
-    handleFiltersChange: setFilters,
+    handleFiltersChange: (next: IssueFilters) => {
+      setFilters(next);
+    },
     filtersOpen,
     handleToggleFilters: () => {
       setFiltersOpen((open) => !open);

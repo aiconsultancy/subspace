@@ -41,7 +41,7 @@ export function IssueEvidenceByline({
             href={pull.href}
             target="_blank"
             rel="noopener noreferrer"
-            className="relative z-10 text-primary underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+            className="text-primary underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
           >
             {linkedPull === undefined
               ? `${pull.host}${pull.pathname}`

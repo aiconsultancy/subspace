@@ -7,6 +7,7 @@ import { useProjectEvidencePage } from "./use-project-evidence-page.ts";
 /** A project's evidence and screenshots, grouped and filtered from the URL. */
 export function ProjectEvidencePage() {
   const page = useProjectEvidencePage();
+  const { selection } = page.directory;
 
   if (page.support !== "available") return <PageHeader title="Subspace" />;
 
@@ -18,10 +19,9 @@ export function ProjectEvidencePage() {
         width="full"
       />
       <div className="flex min-w-0 flex-col gap-3">
-        {page.directory.data !== undefined && page.key !== null ? (
+        {selection.status === "selected" || selection.status === "missing" ? (
           <ProjectEvidenceFilters
-            projects={page.projects}
-            project={page.projectKey}
+            selection={selection}
             filters={page.filters}
             onProject={page.handleProjectChange}
             onChange={page.handleFiltersChange}
