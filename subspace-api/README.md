@@ -379,6 +379,9 @@ upload cleanup deletes its bytes. See the
 
 ### Project evidence
 
+`GET /api/v1/me` includes `projectEvidence` in `features` when the
+project evidence route is available.
+
 `GET /api/v1/projects/{reference}/evidence` takes a project key or UUID.
 Anyone who can read the project can read its evidence. The response includes
 `summary`, the full list of matching `groups`, one page of issue `items`

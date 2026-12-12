@@ -1,20 +1,23 @@
 import { useRef } from "react";
 
 import { FileTiles } from "@/components/content/index.ts";
+import { evidenceScreenshotFile } from "@/components/content/types.ts";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useRemoveIssueEvidenceImage } from "@/integrations/issues/mutations.ts";
 import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
 import { useTargetUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
 
-import { useIssueEvidenceRemoval } from "./use-issue-evidence-removal.ts";
-import { useEvidenceItemFocus } from "./use-evidence-item-focus.ts";
+import {
+  useEvidenceItemFocus,
+  useIssueEvidenceRemoval,
+} from "./use-issue-evidence-state.ts";
 
+import type { RefObject } from "react";
 import type {
   EvidenceIssue,
   IssueEvidence,
-} from "@/integrations/issues/types.ts";
-import type { RefObject } from "react";
+} from "./use-issue-evidence-state.ts";
 
 interface IssueEvidenceGalleryProps {
   readonly issue: EvidenceIssue;
@@ -71,12 +74,7 @@ export function IssueEvidenceGallery({
           return id === undefined ? undefined : itemFocus(id);
         }}
         tiles={entry.media.map((image) => ({
-          file: {
-            name: image.fileName,
-            url: image.url,
-            contentType: image.contentType,
-            sizeBytes: image.sizeBytes,
-          },
+          file: evidenceScreenshotFile(image),
           action: canEdit ? (
             <Button
               ref={(button) => {

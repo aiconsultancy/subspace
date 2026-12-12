@@ -90,7 +90,7 @@ describe("issue queries", () => {
 
     expect(applicableFilters(filters, allFilterFields)).toStrictEqual(filters);
     expect(activeFilterCount(filters)).toBe(2);
-    expect(following).toStrictEqual({ ...filters, assignee: "" });
+    expect(following).toStrictEqual({ ...filters, assignee: undefined });
     expect(activeFilterCount(following)).toBe(1);
     expect(isFiltered(owned)).toBe(false);
   });
@@ -104,6 +104,11 @@ describe("issue queries", () => {
     expect(
       projectIssuesQuery("PLAT", "active", noFilters).stateType,
     ).toStrictEqual(["unstarted", "started"]);
+    expect(projectIssuesQuery("PLAT", "done", noFilters)).toStrictEqual({
+      project: "PLAT",
+      order: "priority",
+      stateType: ["completed"],
+    });
     expect(projectIssuesQuery("PLAT", "all", noFilters)).not.toHaveProperty(
       "stateType",
     );

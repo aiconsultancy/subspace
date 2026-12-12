@@ -1,5 +1,3 @@
-import { getRouteApi } from "@tanstack/react-router";
-
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import {
   liveProjectKeys,
@@ -20,28 +18,19 @@ import {
   projectChoices,
   viewOnlyInitiatives,
 } from "./access.ts";
-import { readFilters, searchFor } from "./filters.ts";
-
-import type { DecisionFilters } from "@/integrations/decisions/types.ts";
-
-const route = getRouteApi("/_shell/decisions/");
-
-export interface FilterChange {
-  readonly replace: boolean;
-}
+import { useDecisionFilters } from "./use-decision-filters.ts";
 
 /**
  * The decisions log's state: the filters from the address, the pages and
  * counts, what the person may do, and the live and access refreshes.
  */
 export function useDecisionLog() {
-  const search = route.useSearch();
-  const navigate = route.useNavigate();
+  const filterState = useDecisionFilters();
+  const { filters } = filterState;
   const identity = useIdentity();
   const { queryClient } = useServices();
   const directory = useProjectDirectory();
 
-  const filters = readFilters(search);
   const list = useDecisionList(filters);
   const counts = useDecisionCounts(filters);
   const projects = directory.data ?? [];
@@ -64,18 +53,10 @@ export function useDecisionLog() {
     void queryClient.resetQueries({ queryKey: decisionKeys.all });
   });
 
-  const change = (
-    next: Partial<DecisionFilters>,
-    { replace }: FilterChange,
-  ) => {
-    void navigate({ search: searchFor({ ...filters, ...next }), replace });
-  };
-
   return {
-    filters,
+    ...filterState,
     list,
     counts,
-    change,
     loggable: loggableProjects(identity, projects),
     viewOnly: viewOnlyInitiatives(identity),
     projectChoices: projectChoices(projects),

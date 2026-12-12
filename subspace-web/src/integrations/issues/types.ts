@@ -92,6 +92,8 @@ export type IssueUploadTarget =
       readonly key: string;
       readonly kind: "evidence";
       readonly evidenceId: string;
+      /** Lets a queued write using the stable issue ID refresh its project's evidence. */
+      readonly issueIdentifier?: string;
     };
 
 /** The query of `GET /issues`, writable for building. */
@@ -111,6 +113,9 @@ export type CreateIssueBody = NonNullable<
 export type EditIssueBody = NonNullable<
   operations["issues.editIssue"]["requestBody"]
 >["content"]["application/json"];
+
+export type MoveIssueBody =
+  operations["issues.moveIssue"]["requestBody"]["content"]["application/json"];
 
 /** The fields of an edit, without the version. */
 export type IssueChange = Omit<EditIssueBody, "version">;

@@ -178,18 +178,24 @@ diff_bytes="$(wc -c < "$review/in/pr.diff" | tr -d ' ')"
 
 # 5. The snapshot, straight from committed blobs. Symbolic links become plain
 #    files naming their target; paths that collide on a case-insensitive
-#    filesystem stop the review; large files are left out.
-python3 -I - "$head" "$review/tree" "$review/repo.git" <<'EOF' || die "could not build the snapshot"
-import os, subprocess, sys, unicodedata
-head, root, gitdir = sys.argv[1:]
+#    filesystem stop the review. Files over 10 MB, and images, PDFs and fonts
+#    (the media step 2 names, but not symbolic links) that the pull request
+#    does not change, become one-line placeholders without being read. Every
+#    blob read is written, and what is written may total at most 300 MB.
+python3 -I - "$head" "$base" "$review/tree" "$review/repo.git" "$media" <<'EOF' || die "could not build the snapshot"
+import os, re, subprocess, sys, unicodedata
+head, base, root, gitdir, media = sys.argv[1:]
 env = dict(os.environ, GIT_DIR=gitdir, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
 MAX_BLOB, MAX_TOTAL = 10_000_000, 300_000_000
-listing = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", head],
+media = re.compile(media, re.I)
+changed = set(subprocess.run(["git", "diff", "-z", "--name-only", "--no-renames", "--no-ext-diff", base, head],
+                             check=True, capture_output=True, env=env).stdout.split(b"\0"))
+listing = subprocess.run(["git", "ls-tree", "-r", "-l", "-z", "--full-tree", head],
                          check=True, capture_output=True, env=env).stdout.split(b"\0")
 blobs, seen, total = [], {}, 0
 for entry in filter(None, listing):
     meta, path = entry.split(b"\t", 1)
-    mode, kind, oid = meta.split()
+    mode, kind, oid, size = meta.split()
     if kind != b"blob":
         continue
     rel = os.fsdecode(path)
@@ -201,25 +207,26 @@ for entry in filter(None, listing):
         folded = unicodedata.normalize("NFC", prefix).casefold()
         if seen.setdefault(folded, prefix) != prefix:
             sys.exit(f"paths collide on this filesystem: {seen[folded]!r} and {prefix!r}")
-    blobs.append((mode, oid, rel))
+    blobs.append((mode, oid, int(size), rel, path in changed))
 batch = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
-for mode, oid, rel in blobs:
-    batch.stdin.write(oid + b"\n"); batch.stdin.flush()
-    size = int(batch.stdout.readline().split()[2])
-    total += min(size, MAX_BLOB)
-    if total > MAX_TOTAL:
-        sys.exit("the snapshot would exceed 300 MB")
+for mode, oid, size, rel, is_changed in blobs:
     if size > MAX_BLOB:
-        while size > 0:
-            size -= len(batch.stdout.read(min(size, 1 << 20)))
         data, mode = b"(file larger than 10 MB, not included in the snapshot)", b"100644"
+    elif mode != b"120000" and not is_changed and media.search(rel):
+        data, mode = b"(unchanged image, PDF or font, not included in the snapshot)", b"100644"
     else:
-        data = batch.stdout.read(size)
-    batch.stdout.read(1)
+        batch.stdin.write(oid + b"\n"); batch.stdin.flush()
+        data = batch.stdout.read(int(batch.stdout.readline().split()[2]))
+        batch.stdout.read(1)
+    if mode == b"120000":
+        data = b"symbolic link to: " + data
+    total += len(data)
+    if total > MAX_TOTAL:
+        sys.exit("the snapshot would exceed 300 MB, even with files over 10 MB and unchanged media left out")
     target = os.path.join(root, rel)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "wb") as out:
-        out.write(b"symbolic link to: " + data if mode == b"120000" else data)
+        out.write(data)
 batch.stdin.close(); batch.wait()
 EOF
 

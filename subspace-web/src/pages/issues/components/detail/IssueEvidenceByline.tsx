@@ -1,6 +1,7 @@
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { issueEvidencePullRequestUrl } from "@/integrations/issues/evidence-fields.ts";
 
+import type { ReactNode } from "react";
 import type {
   IssueEvidence,
   IssuePullRequest,
@@ -10,9 +11,11 @@ import type {
 export function IssueEvidenceByline({
   entry,
   linkedPull,
+  prefix,
 }: {
   readonly entry: IssueEvidence;
-  readonly linkedPull: IssuePullRequest | undefined;
+  readonly linkedPull?: IssuePullRequest | undefined;
+  readonly prefix?: ReactNode;
 }) {
   const pull =
     entry.pullRequestUrl === null
@@ -21,6 +24,7 @@ export function IssueEvidenceByline({
 
   return (
     <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs wrap-anywhere text-muted-foreground">
+      {prefix}
       <span>
         {entry.relayedCrew?.name ?? entry.createdBy.displayName}
         {entry.relayedCrew !== null || entry.createdBy.kind === "agent"

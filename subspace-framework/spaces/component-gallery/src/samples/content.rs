@@ -64,14 +64,14 @@ pub(crate) const ITEMS: &[Item] = &[
     Item {
         name: "reference_card::surface",
         source: "board-kit/dashboard/src/reference_card.rs",
-        used_in: "Channels issue and pull request cards, chips and status pills.",
+        used_in: "Channels issue, pull request and document tiles on the shared card surface and 2 px edge, chips and status pills.",
         samples: reference_cards,
         kit: None,
     },
     Item {
         name: "reference_card::frame",
         source: "board-kit/dashboard/src/reference_card.rs",
-        used_in: "Channels issue and pull request hover cards with a neutral outline and coloured status pills.",
+        used_in: "Channels issue, pull request, decision and document hover cards: the shared card surface and 2 px edge with a lifting shadow, and coloured status pills.",
         samples: reference_frames,
         kit: None,
     },

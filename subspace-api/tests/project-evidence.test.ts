@@ -24,7 +24,7 @@ import { isolatedSqliteDatabase } from "./local-sqlite";
 type Issue = typeof IssueFields.Type;
 type Evidence = typeof IssueEvidence.Type;
 type Page<T> = { items: T[] };
-type Person = { token: string; userId: string };
+type Person = { token: string; userId: string; features: string[] };
 const organisation = "example-evidence";
 const projectPath = "/projects/EVC/evidence";
 const png = Buffer.from(
@@ -289,6 +289,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
     }, 60_000);
 
     afterAll(async () => api?.close());
+
+    test("advertises project evidence to signed-in readers in /me", () => {
+      expect(admin.features).toContain("projectEvidence");
+      expect(viewer.features).toContain("projectEvidence");
+    });
 
     test("counts live entries and groups by tracker, milestone, or all issues", async () => {
       const outcome = await read();

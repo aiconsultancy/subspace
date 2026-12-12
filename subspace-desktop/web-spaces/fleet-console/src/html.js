@@ -2,9 +2,8 @@
 // came from the API goes through `esc`; markup is only ever built here and in
 // inspector.js, and written with innerHTML by chrome.js.
 
-import { roleGlyph } from "./universe.js";
+import { statusWord, universeOf } from "./universe.js";
 import { formatDuration, initials } from "./format.js";
-import { labelOf } from "./model.js";
 import { issueStateOf } from "./issues.js";
 
 export function esc(value) {
@@ -17,12 +16,13 @@ export function since(t, now) {
   return `<span data-since="${Math.round(t)}">${formatDuration(now - t)}</span>`;
 }
 
-export function chip(state, t, now) {
-  return `<span class="chip s-${esc(state)}">${esc(labelOf(state))}${Number.isFinite(t) ? ` · ${since(t, now)}` : ""}</span>`;
+/** A state and how long it has held, in the universe's words. */
+export function chip(state, t, now, universe = "space") {
+  return `<span class="chip s-${esc(state)}">${esc(statusWord(universe, state))}${Number.isFinite(t) ? ` · ${since(t, now)}` : ""}</span>`;
 }
 
 export function avatar(name, state, role, universe) {
-  const paths = roleGlyph(universe, role);
+  const paths = universeOf(universe).glyphs[role];
   const mark = paths ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths.map((points) => `<polyline points="${points.join(" ")}"/>`).join("")}</svg>` : esc(initials(name));
   return `<span class="av s-${esc(state)}${paths ? " role-mark" : ""}" aria-hidden="true">${mark}</span>`;
 }

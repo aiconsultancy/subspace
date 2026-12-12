@@ -6,7 +6,10 @@ import { uploadProjectAttachment } from "@/integrations/projects/api.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 
 import { uploadAttachment, uploadIssueEvidenceImage } from "./api.ts";
-import { applyEvidenceMedia, refreshIssueEvidence } from "./evidence-cache.ts";
+import {
+  applyEvidenceMedia,
+  refreshIssueEvidenceAfterWrite,
+} from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
 
 import type { EvidenceUploadJob } from "./evidence-uploads.ts";
@@ -39,7 +42,7 @@ export function destinationFor(
 
   switch (job.kind) {
     case "evidence": {
-      const { evidenceId, idempotencyKey } = job;
+      const { evidenceId, idempotencyKey, issueIdentifier } = job;
 
       return async (progress) => {
         const snapshot = await uploadIssueEvidenceImage(
@@ -53,7 +56,11 @@ export function destinationFor(
 
         return () => {
           applyEvidenceMedia(services, key, evidenceId, snapshot);
-          void refreshIssueEvidence(queryClient, key);
+          void refreshIssueEvidenceAfterWrite(
+            queryClient,
+            key,
+            issueIdentifier,
+          );
         };
       };
     }

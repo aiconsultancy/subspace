@@ -208,13 +208,23 @@ pub fn row_button(
 
 /// A bounded card whose contents set its height. The whole card opens the
 /// destination and keeps the native Button's focus and press behavior.
+// qual:api
 pub fn card_button(
     id: impl Into<ElementId>,
     name: impl Into<SharedString>,
     content: impl IntoElement,
 ) -> Button {
-    Button::new(id)
-        .outline()
+    bounded_card(Button::new(id), name, content).outline()
+}
+
+/// [`card_button`]'s card without Kit's outline, for a card that draws its
+/// own edge in a custom variant, such as a reference card tile.
+pub(crate) fn bounded_card(
+    button: Button,
+    name: impl Into<SharedString>,
+    content: impl IntoElement,
+) -> Button {
+    button
         .accessibility_label(name)
         .w_full()
         .h_auto()
