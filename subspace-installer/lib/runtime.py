@@ -1542,6 +1542,19 @@ def quota_proxy(cfg, home):
             "managementKeyFile": str(home / QUOTA_MANAGEMENT_KEY)}
 
 
+def quota_key_file_hash(path):
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return hashlib.sha256(stream.read(257)).hexdigest()
+    except OSError:
+        pass
+    return None
+
+
 def gateway_quota_keys(home, *, include_officer_homes):
     homes = [home] if not home.is_symlink() else []
     if include_officer_homes:
@@ -1549,15 +1562,8 @@ def gateway_quota_keys(home, *, include_officer_homes):
         homes.extend(path for path in (STATE / "agents").glob("*") if not path.is_symlink() and path.is_dir())
     for home in homes:
         key = home / QUOTA_MANAGEMENT_KEY
-        try:
-            if not stat.S_ISREG(key.lstat().st_mode):
-                continue
-            flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
-            with os.fdopen(os.open(key, flags), "rb") as stream:
-                if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    yield key, hashlib.sha256(stream.read(257)).hexdigest()
-        except OSError:
-            continue
+        if digest := quota_key_file_hash(key):
+            yield key, digest
 
 
 def quota_key_hash(key):
@@ -1568,11 +1574,26 @@ def remove_gateway_quota_keys(home, retired, *, include_officer_homes):
     if not retired:
         return
     for path, digest in gateway_quota_keys(home, include_officer_homes=include_officer_homes):
-        if digest in retired:
+        if digest not in retired:
+            continue
+        # Stage under the root-owned parent so the officer cannot replace the entry after hashing.
+        staging = Path(tempfile.mkdtemp(prefix=f".{QUOTA_MANAGEMENT_KEY}-", dir=path.parent.parent))
+        saved = staging / "entry"
+        try:
+            path.rename(saved)
+        except OSError as error:
+            staging.rmdir()
+            if not isinstance(error, FileNotFoundError):
+                print(f"Could not stage {path} for key cleanup: {error}", file=sys.stderr)
+            continue
+        if quota_key_file_hash(saved) not in retired:
             try:
-                path.unlink(missing_ok=True)
-            except IsADirectoryError:
-                pass
+                os.link(saved, path, follow_symlinks=False)
+            except OSError as error:
+                print(f"Could not restore {path}; moved file kept at {saved}: {error}", file=sys.stderr)
+                continue
+        saved.unlink()
+        staging.rmdir()
 
 
 def snapshot_quota_key(extra, previous, copies):
@@ -1584,12 +1605,13 @@ def snapshot_quota_key(extra, previous, copies):
     retired.update(known & copies)
     # A render can recreate the collector file without activating CLIProxyAPI.
     # Only an activating install can record that the previous key was installed for snapshots.
-    if previous_key:
+    state = previous.get("proxyManagementKeyState")
+    if previous_key and state != "pending":
         try:
             collector_key = private_file(ETC / QUOTA_MANAGEMENT_KEY, optional=True)
         except ValueError:
             collector_key = None
-        if previous.get("proxyManagementKeyState") != "snapshot" or collector_key != previous_key.encode("ascii"):
+        if state != "snapshot" or collector_key != previous_key.encode("ascii"):
             retired.add(quota_key_hash(previous_key))
     if retired:
         extra = {**extra, "retiredProxyManagementKeys": sorted(retired)}
@@ -4805,11 +4827,12 @@ def install_render(cfg, extra, prune, *, activate):
                  "proxyManagementKeyState": state}
         if retired := previous.get("retiredProxyManagementKeys"):
             extra["retiredProxyManagementKeys"] = retired
-    elif activate and collect:
+    if activate and collect:
         key = previous_key or extra["tokens"][name]
         copies = {digest for _, digest in gateway_quota_keys(gateway, include_officer_homes=True)}
         extra = snapshot_quota_key(extra, previous, copies)
-        extra = {**extra, "proxyManagementKeyState": "pending" if extra["tokens"][name] != key else "snapshot"}
+        pending = state == "pending" or extra["tokens"][name] != key
+        extra = {**extra, "proxyManagementKeyState": "pending" if pending else "snapshot"}
     elif collect and state == "snapshot" and extra["tokens"].get(name) == previous_key:
         extra = {**extra, "proxyManagementKeyState": state}
     if extra.get("proxyManagementKeyState") == "pending":

@@ -1606,6 +1606,91 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(activated["tokens"]["proxy-management-key"], replacement)
         self.assertEqual(activated["proxyManagementKeyState"], "snapshot")
 
+    def test_usage_collector_retry_rotates_a_pending_key_written_by_direct_polling(self):
+        config, private = self.usage_collector_fleet()
+        proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
+        snapshot = runtime.validate(config, private)
+        direct = runtime.validate({**config, "stargate": {"ref": "a" * 40}}, private)
+        cache = self.etc / "extra-secrets.json"
+        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}}
+        runtime.write(cache, runtime.json_text(extra))
+
+        runtime.install_render(snapshot, extra, False, activate=True)
+        pending = json.loads(cache.read_text())
+        self.assertEqual(pending["proxyManagementKeyState"], "pending")
+        replacement = pending["tokens"]["proxy-management-key"]
+
+        # Both installs stop before finalisation. The fixture stubs the direct gateway's key writer.
+        runtime.install_render(direct, pending, False, activate=True)
+        runtime.subprocess.run.assert_any_call(
+            ["runuser", "-u", runtime.GATEWAY, "--", str(runtime.APP / "lib/runtime.py"), "gateway-key"],
+            input=replacement, text=True, check=True,
+        )
+        gateway_key = self.state / "gateway/quota-management-key"
+        runtime.write(gateway_key, replacement)
+
+        runtime.install_render(snapshot, pending, False, activate=True)
+        runtime.finish_proxy_key_rotation()
+
+        installed = json.loads(cache.read_text())
+        active = installed["tokens"]["proxy-management-key"]
+        self.assertNotEqual(active, replacement)
+        self.assertEqual(installed["proxyManagementKeyState"], "snapshot")
+        self.assertEqual((self.etc / "quota-management-key").read_text(), active)
+        self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], active)
+        self.assertFalse(gateway_key.exists())
+
+    def test_usage_key_cleanup_preserves_replacements_during_removal(self):
+        gateway = self.state / "gateway"
+        home = self.state / "agents/ouzel"
+        home.mkdir(parents=True)
+        path = home / "quota-management-key"
+        replacement = home / "replacement"
+        key = MANAGEMENT_KEY["proxy-management-key"]
+        retired = {runtime.quota_key_hash(key)}
+        rename = Path.rename
+        sha256 = runtime.hashlib.sha256
+
+        for before, after in ((True, False), (True, True), (False, True)):
+            with self.subTest(before=before, after=after):
+                path.write_text(key)
+                if before:
+                    replacement.write_text("unrelated file")
+
+                def hash_with_replacement(contents):
+                    digest = sha256(contents)
+                    if replacement.exists():
+                        replacement.replace(path)
+                    return digest
+
+                def rename_with_replacement(source, target):
+                    result = rename(source, target)
+                    if after:
+                        source.write_text("newer file")
+                    return result
+
+                stderr = io.StringIO()
+                with (
+                    patch.object(runtime.hashlib, "sha256", hash_with_replacement),
+                    patch.object(Path, "rename", rename_with_replacement),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    runtime.remove_gateway_quota_keys(gateway, retired, include_officer_homes=True)
+
+                self.assertTrue(path.is_file())
+                self.assertEqual(path.read_text(), "newer file" if after else "unrelated file")
+                staged = list(home.parent.glob(".quota-management-key-*/entry"))
+                if before and after:
+                    self.assertEqual(len(staged), 1)
+                    self.assertEqual(staged[0].read_text(), "unrelated file")
+                    self.assertIn(str(staged[0]), stderr.getvalue())
+                    staged[0].unlink()
+                    staged[0].parent.rmdir()
+                else:
+                    self.assertEqual(staged, [])
+                    self.assertEqual(stderr.getvalue(), "")
+
     def test_usage_guard_keeps_the_management_key_away_from_a_native_rear_admirals_tools(self):
         config, private = crew_fleet("ouzel")
         config["rearAdmiral"]["harness"] = {"type": "claude-sdk", "family": "claude"}
