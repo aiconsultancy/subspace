@@ -21,24 +21,31 @@ export interface MoveNotice {
   readonly text: string;
 }
 
-type Actor = NonNullable<IssueDetail["lastActivity"]>["actor"];
+/**
+ * Who made the issue's newest change, as the API names them: only when its
+ * latest activity is a change to the issue itself (`issue.*`), as a later
+ * comment or to-do would name someone else.
+ */
+function changedBy(
+  activity: IssueDetail["lastActivity"] | undefined,
+  myId: string,
+) {
+  if (!activity?.kind.startsWith("issue.")) return null;
 
-/** Who made the issue's newest change, as the API names them. */
-function changedBy(actor: Actor | undefined, myId: string) {
-  if (actor === undefined) return null;
+  const { actor } = activity;
 
   if (actor.type === "integration") return actor.label;
 
   return actor.userId === myId ? "You" : actor.person.displayName;
 }
 
-/** The notice after a 409: who changed the issue, and where it is now. */
+/** The notice after a 409: who changed the issue (when known), and where it is now. */
 export function conflictText(
   key: string,
   current: IssueDetail | null,
   myId: string,
 ) {
-  const who = changedBy(current?.lastActivity?.actor, myId);
+  const who = changedBy(current?.lastActivity, myId);
   const where = current ? ` It is in ${current.state.name} now.` : "";
 
   return who === null || who === "You"

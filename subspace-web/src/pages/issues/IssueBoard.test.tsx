@@ -84,7 +84,7 @@ function editElsewhere(key: string) {
   const contributor = personaPeople.contributor;
 
   issue.version += 1;
-  recordActivity(issue, "updated", contributor.id);
+  recordActivity(issue, "issue.changed", contributor.id);
 }
 
 /** A card's draggable element. */
@@ -289,6 +289,23 @@ describe("the issue board", () => {
     );
     expect(cardsIn("Backlog")).toContain("PLAT-21");
     expect(stateName("PLAT-21")).toBe("Backlog");
+  });
+
+  it("names nobody when a comment came after the change", async () => {
+    await board();
+
+    editElsewhere("PLAT-21");
+    recordActivity(
+      issueRecord("PLAT-21"),
+      "comment.created",
+      personaPeople.viewer.id,
+    );
+
+    await moveByMenu("PLAT-21", "Todo");
+
+    await expect(screen.findByRole("alert")).resolves.toHaveTextContent(
+      "PLAT-21 changed before your move, so it was not moved. It is in Backlog now.",
+    );
   });
 
   it("shows the API's words when it refuses a move", async () => {
