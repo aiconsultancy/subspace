@@ -110,7 +110,13 @@ test.describe("creating an issue with files", () => {
     await drawer
       .getByRole("textbox", { name: "Summary" })
       .fill("People can't tell a reply is coming. Show who is typing.");
-    await drawer.getByLabel("Add files").setInputFiles({
+    // With the draft complete, Add files opens the picker without sending.
+    const chooser = page.waitForEvent("filechooser");
+
+    await drawer.getByRole("button", { name: "Add files" }).click();
+    await (
+      await chooser
+    ).setFiles({
       name: "typing-notes.md",
       mimeType: "text/markdown",
       buffer: Buffer.from("# Typing notes\n"),

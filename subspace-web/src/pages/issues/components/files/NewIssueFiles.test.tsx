@@ -89,8 +89,8 @@ async function openDrawer() {
   return { user, drawer, ...rendered };
 }
 
-/** Fills the required fields and creates the issue. */
-async function create(
+/** Fills the required fields, so the form could be sent. */
+async function fillIn(
   user: ReturnType<typeof userEvent.setup>,
   drawer: HTMLElement,
 ) {
@@ -98,9 +98,30 @@ async function create(
   await user.paste("Show who is typing");
   await user.click(within(drawer).getByRole("textbox", { name: "Summary" }));
   await user.paste("People can't tell a reply is coming. Show who is typing.");
+}
+
+/** Fills the required fields and creates the issue. */
+async function create(
+  user: ReturnType<typeof userEvent.setup>,
+  drawer: HTMLElement,
+) {
+  await fillIn(user, drawer);
   await user.click(
     within(drawer).getByRole("button", { name: "Create issue" }),
   );
+}
+
+/** Counts requests to create an issue, letting each through. */
+function countCreates() {
+  const creates = vi.fn<() => void>();
+
+  server.use(
+    http.post("*/api/v1/issues", () => {
+      creates();
+    }),
+  );
+
+  return creates;
 }
 
 async function attachmentsPanel() {
@@ -224,6 +245,29 @@ describe("files on a new issue", () => {
     expect(
       within(drawer).getByRole("list", { name: "Files to add" }),
     ).toHaveTextContent(/screenshot-\d{4}-\d{2}-\d{2}-\d{6}\.png/u);
+  });
+
+  it("does not create the issue when Add files or Remove is pressed", async () => {
+    const creates = countCreates();
+    const { user, drawer } = await openDrawer();
+
+    await fillIn(user, drawer);
+    await user.click(within(drawer).getByRole("button", { name: "Add files" }));
+    await user.upload(within(drawer).getByLabelText("Add files"), [
+      file("first.md"),
+      file("archive.zip"),
+    ]);
+    await user.click(
+      within(drawer).getByRole("button", { name: "Remove first.md" }),
+    );
+    await user.click(
+      within(drawer).getByRole("button", { name: "Dismiss archive.zip" }),
+    );
+
+    expect(
+      within(drawer).getByRole("button", { name: "Create issue" }),
+    ).toBeEnabled();
+    expect(creates).not.toHaveBeenCalled();
   });
 
   it("asks before discarding a draft with files chosen", async () => {

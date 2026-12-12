@@ -32,6 +32,7 @@ export function AttachmentDropZone({
       )}
     >
       <Button
+        type="button"
         variant="outline"
         size="sm"
         onClick={() => {

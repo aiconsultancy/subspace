@@ -63,6 +63,7 @@ export function UploadList({
             ) : null}
             {entry.state === "failed" && entry.canRetry && onRetry ? (
               <Button
+                type="button"
                 variant="ghost"
                 size="xs"
                 aria-label={`Retry ${entry.name}`}
@@ -75,6 +76,7 @@ export function UploadList({
             ) : null}
             {entry.state === "sending" ? null : (
               <Button
+                type="button"
                 variant="ghost"
                 size="xs"
                 aria-label={`${entry.state === "chosen" ? "Remove" : "Dismiss"} ${entry.name}`}
