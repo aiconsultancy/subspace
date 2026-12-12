@@ -63,6 +63,12 @@ describe("the description excerpt", () => {
     ).toBe("Why Lists read their rows again. See the note. one two");
   });
 
+  it("keeps underscores inside words", () => {
+    expect(
+      plainExcerpt("Rename `user_id` to _member_id_ and **keep** snake_case."),
+    ).toBe("Rename user_id to member_id and keep snake_case.");
+  });
+
   it("ends a long text at a word", () => {
     const text = plainExcerpt("word ".repeat(100), 30);
 
