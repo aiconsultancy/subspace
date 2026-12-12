@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { expectNoViolations } from "./helpers.ts";
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 const asAdmin = "?as=admin&latency=0";
 const title = "Stream issue changes to the web app over server-sent events";
@@ -15,6 +15,27 @@ async function openIssue(page: Page, key = "PLAT-31", query = asAdmin) {
   await expect(
     page.getByRole("region", { name: "Activity" }).getByRole("list").first(),
   ).toBeVisible();
+}
+
+/** Where an element is on the screen. */
+async function edges(locator: Locator) {
+  return locator.evaluate((element) => {
+    const { left, right, top } = element.getBoundingClientRect();
+
+    return { left, right, top };
+  });
+}
+
+/** The comments header's parts and the comment box, for their positions. */
+async function commentsHeader(page: Page) {
+  const activity = page.getByRole("region", { name: "Activity" });
+
+  return {
+    heading: await edges(activity.getByRole("heading", { name: "Comments" })),
+    whose: await edges(activity.getByRole("group", { name: "Whose comments" })),
+    order: await edges(activity.getByRole("group", { name: "Comment order" })),
+    box: await edges(activity.getByRole("textbox", { name: "Add a comment" })),
+  };
 }
 
 function properties(page: Page) {
@@ -446,6 +467,31 @@ test.describe("comment order on the issue page", () => {
         globalThis.localStorage.getItem("subspace.comments.order"),
       ),
     ).toBe("oldest");
+  });
+
+  test("puts the filter after the heading and the order at the right edge", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const { heading, whose, order, box } = await commentsHeader(page);
+
+    expect(whose.left).toBeGreaterThan(heading.right);
+    expect(whose.left - heading.right).toBeLessThan(16);
+    expect(Math.abs(order.top - whose.top)).toBeLessThan(2);
+    expect(Math.abs(order.right - box.right)).toBeLessThan(1);
+  });
+
+  test("puts the order on its own line at the right edge on a phone", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openIssue(page);
+
+    const { whose, order, box } = await commentsHeader(page);
+
+    expect(order.top).toBeGreaterThan(whose.top + 10);
+    expect(Math.abs(order.right - box.right)).toBeLessThan(1);
   });
 
   for (const [stored, label] of [

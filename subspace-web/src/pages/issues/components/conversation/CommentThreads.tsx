@@ -31,8 +31,9 @@ const emptyText: Readonly<Record<CommentFilter, string>> = {
 
 /**
  * The issue's comment threads under "Comments", in the chosen order, with
- * the choice of whose to show and how many threads each choice shows, and
- * the choice of order; a note when it shows none. The comment box goes
+ * the choice of whose to show and how many threads each choice shows
+ * beside the heading, and the choice of order at the row's right edge; a
+ * note when it shows none. The comment box goes
  * under the header, above the threads, when the newest come first, and
  * under the threads when the oldest do.
  */
@@ -54,18 +55,19 @@ export function CommentThreads({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
         <h4 className="text-sm font-semibold text-strong">Comments</h4>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-          <ToggleTabs
-            label="Whose comments"
-            items={commentFilters.map((choice) => ({
-              ...choice,
-              count: filterThreads(threads, choice.id).length,
-            }))}
-            current={filter}
-            onSelect={onFilterChange}
-          />
+        <ToggleTabs
+          label="Whose comments"
+          items={commentFilters.map((choice) => ({
+            ...choice,
+            count: filterThreads(threads, choice.id).length,
+          }))}
+          current={filter}
+          onSelect={onFilterChange}
+        />
+        {/* At the right edge, and right-aligned on its own line when the row wraps. */}
+        <div className="ml-auto min-w-0">
           <ToggleTabs
             label="Comment order"
             items={commentOrders}
