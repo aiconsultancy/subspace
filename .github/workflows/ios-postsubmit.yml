@@ -182,7 +182,7 @@ jobs:
     if: github.event_name != 'push'
     needs: xcframework
     runs-on: macos-26
-    timeout-minutes: 40
+    timeout-minutes: 70
     permissions:
       contents: read
     defaults:
@@ -195,8 +195,9 @@ jobs:
       - name: Restore the XCFramework
         uses: ./.github/actions/ios-setup
         timeout-minutes: 15
+      # About 17 minutes per device.
       - name: Capture iPhone and iPad screenshots
-        timeout-minutes: 25
+        timeout-minutes: 50
         run: make capture SKIP_CORE=1 OUT="$RUNNER_TEMP/captures"
       - name: Upload the captures
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -265,10 +266,8 @@ jobs:
             cop=$(jq -r 'last // {} | .login // empty' <<< "$commits")
           fi
 
-          delimiter="EOF_$(openssl rand -hex 8)"
+          body="$RUNNER_TEMP/red-main.md"
           {
-            echo "red=true"
-            echo "body<<$delimiter"
             echo "iOS postsubmit failed on [\`${HEAD_SHA:0:9}\`]($COMMIT_URL) ($EVENT): [run]($RUN_URL)."
             echo
             echo "Failed jobs:"
@@ -289,6 +288,13 @@ jobs:
               echo "Build cop: whoever made the most recent merge, until someone else takes this issue."
             fi
             echo "Fix forward with a small pull request, or revert if a fix is not quick. The next green run closes this issue."
+          } > "$body"
+          cat "$body" | tee -a "$GITHUB_STEP_SUMMARY"
+          delimiter="EOF_$(openssl rand -hex 8)"
+          {
+            echo "red=true"
+            echo "body<<$delimiter"
+            cat "$body"
             echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
