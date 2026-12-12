@@ -4,6 +4,7 @@ import { onBackend } from "./db/selected";
 import { CurrentMember, type Member } from "./identity";
 import {
   Comment,
+  ArchiveComment,
   CommentLocation,
   EditComment,
   RemoveComment,
@@ -84,6 +85,12 @@ export const commentGroup = HttpApiGroup.make("comments")
       success: Comment,
       error: endpointErrors,
     }),
+    HttpApiEndpoint.patch("archiveComment", "/issues/:reference/comments/:commentId", {
+      params,
+      payload: ArchiveComment,
+      success: Comment,
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.get("locateComment", "/issue-comments/:commentId/location", {
       params: { commentId: Uuid },
       success: CommentLocation,
@@ -128,6 +135,16 @@ export const commentHandlers = (
           changeComment(member, params.reference, params.commentId, {
             ...payload,
             action: "resolve",
+          }),
+        ),
+      ),
+    )
+    .handle("archiveComment", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          changeComment(member, params.reference, params.commentId, {
+            ...payload,
+            action: "archive",
           }),
         ),
       ),

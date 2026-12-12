@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "12cdb490-2659-4d1b-938b-d857fd44df22",
+  "prevIds": [
+    "f87f83d6-007e-4fc3-a4a8-3cd16e1171e0"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issue_comments",
+        "archived_at"
+      ],
+      "writes": [
+        "s|col|public.issue_comments.archived_at",
+        "n|col|public.issue_comments.archived_at",
+        "e|col|public.issue_comments.archived_at"
+      ],
+      "reads": [
+        "n|tbl|public.issue_comments",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_comments",
+        "name": "archived_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

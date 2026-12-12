@@ -999,6 +999,7 @@ export const comments = pgTable(
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
     resolvedById: uuid("resolved_by_id"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
   },
   (table) => [
     unique().on(table.organisationId, table.issueId, table.id),

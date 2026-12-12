@@ -16,7 +16,7 @@ type ScopeProblem = ReturnType<typeof problem<404>>;
 export type CommentRow = typeof comments.$inferSelect;
 /** The columns a new comment inserts. Each backend adds its canonical IDs. */
 export type CommentInsert = typeof comments.$inferInsert;
-/** The columns one edit, removal or resolution writes. The store records the new version. */
+/** The columns one edit, removal, resolution or archival change writes. The store records the new version. */
 export type CommentUpdate = Partial<typeof comments.$inferInsert>;
 /** A comment with the user who wrote it. */
 export type CommentRecord = {
@@ -44,6 +44,8 @@ export type IssueCommentReadStore = {
   readonly issueByReference: (reference: string) => Query<CommentIssue | undefined, ScopeProblem>;
   /** The comments on an issue, or the one comment with `commentId`, each with its author. */
   readonly commentRows: (issueId?: string, commentId?: string) => Query<readonly CommentRecord[]>;
+  /** All comments in the active or archived discussion on an issue. */
+  readonly discussionRows: (issueId: string, archived: boolean) => Query<readonly CommentRecord[]>;
   /** A root and its direct replies, including removed comments, each with its author. */
   readonly threadRows: (issueId: string, rootId: string) => Query<readonly CommentRecord[]>;
   /** The live root comment that a reply names as its parent. */

@@ -354,6 +354,7 @@ describe("requests on the agent listener", () => {
           "initiativeMembershipRoles",
           "projectMembershipRoles",
           "decisionLifecycle",
+          "issueThreadArchive",
           "fleetOfferRotation",
         ],
         initiativeAccessMode: "organisation",

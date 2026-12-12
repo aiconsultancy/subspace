@@ -293,6 +293,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
         "initiativeMembershipRoles",
         "projectMembershipRoles",
         "decisionLifecycle",
+        "issueThreadArchive",
         "fleetOfferRotation",
       ],
       initiativeAccessMode: accessMode,

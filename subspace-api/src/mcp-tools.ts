@@ -66,6 +66,7 @@ import {
   IssueQuery,
   NewIssue,
   RemoveComment,
+  ArchiveComment,
   ResolveComment,
 } from "./issue-contract";
 import {
@@ -377,6 +378,13 @@ export const mcpTools = {
     Schema.Struct({ ...comment, ...RemoveComment.fields }),
     (member, { issue, commentId, ...input }) =>
       changeComment(member, issue, commentId, { ...input, action: "remove" }),
+  ),
+  subspace_set_comment_archive: tool(
+    "Archive or restore a root discussion thread. Only humans with write access may use this.",
+    false,
+    Schema.Struct({ ...issue, rootId: Uuid, ...ArchiveComment.fields }),
+    (member, { issue, rootId, ...input }) =>
+      changeComment(member, issue, rootId, { ...input, action: "archive" }),
   ),
   subspace_set_comment_resolution: tool(
     "Resolve or reopen a root comment.",
@@ -788,9 +796,9 @@ export const mcpTools = {
     (member, args) => setIssueArchived(member, args.issue, false, args.version),
   ),
   subspace_list_comments: tool(
-    "List an issue's root comments.",
+    "List an issue's root comments. Set archived to true for archived threads only.",
     true,
-    IssuePage,
+    Schema.Struct({ ...IssuePage.fields, archived: Schema.optional(Schema.Boolean) }),
     (member, { issue, ...query }) => issueComments(member, issue, query),
   ),
   subspace_list_comment_replies: tool(

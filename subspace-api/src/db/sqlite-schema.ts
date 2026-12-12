@@ -1161,6 +1161,7 @@ export const comments = sqliteTable(
     deletedAt: timestamp("deleted_at"),
     resolvedAt: timestamp("resolved_at"),
     resolvedById: uuid("resolved_by_id"),
+    archivedAt: timestamp("archived_at"),
   },
   (t) => [
     primaryKey({ columns: [t.id] }),
