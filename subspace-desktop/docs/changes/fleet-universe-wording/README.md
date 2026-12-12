@@ -39,6 +39,12 @@ Console, rather than in every label.
 - Decisions' **Made by**, the compact issue tile and the crew detail header
   show the maker's or member's role mark with the shared avatar. Crew have a
   mark in Movies and Business; in Space they read as people, as before.
+- A count of one names one member: *1 of 1 runner busy*.
+- Channel search finds a fleet's own channels by the title the navigator
+  shows, such as `studio`, as well as by their IRC names.
+- Fleet Console's Settings note names the fleet and its Settings page in
+  the universe's words, read each time Settings opens. A Settings field
+  source can read app state for this (`with_app_field_source`).
 - Business Fleet Console's heading has no accent stripe.
 - Saving a new universe updates the Settings sidebar and the Channels
   navigator without a restart.
@@ -81,3 +87,6 @@ covered by the node suite.
 - [x] Fleet Console forms, panels and alerts; Business heading stripe.
 - [x] Role marks on Made by, the compact tile and the crew header.
 - [x] Captures and review cards.
+- [x] Review fixes: channel search by shown title, the Fleet Console
+  Settings note, singular counts, the diff header after a universe save,
+  the remaining "fleet" labels and the Fleet API token doc.

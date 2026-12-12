@@ -50,7 +50,7 @@ With `account_connections_only` enabled, Channels shows the account's IRC
 networks first. Open **Manual network settings** to manage saved networks
 or switch a saved connection with **Use account sign-in**. Fleets shows
 the status of API-assigned fleets and puts token controls under
-**Manage Fleet token**.
+**Manage Fleet API token**.
 
 ### A WorkOS build
 
