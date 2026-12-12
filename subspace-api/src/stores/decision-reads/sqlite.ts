@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
+import { sqliteLiteralSearch } from "../../db/literal-search";
 import { sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import { decisionRevisions, decisions, issues, projects, users } from "../../db/sqlite-schema";
 import { cursorTimeFromDate, encodeCursor, readCursor } from "../../paging";
@@ -113,15 +114,13 @@ function relatedSummariesSqlite(
     : Effect.succeed(new Map<string, DecisionSummaryRow>());
 }
 
-// `instr` matches literally and both sides use the same comparison key.
 function searchConditionSqlite(search: SearchPlan) {
   switch (search.kind) {
     case "identifier":
       return eq(decisions.identifier, search.identifier);
     case "prefix":
       return sql`instr(${decisions.identifier}, ${search.prefix}) = 1`;
-    case "text": {
-      const needle = sqliteComparisonKey(search.needle);
+    case "text":
       return or(
         ...[
           decisions.titleKey,
@@ -130,9 +129,8 @@ function searchConditionSqlite(search: SearchPlan) {
           decisions.whyKey,
           decisions.implicationsKey,
           decisions.alternativesKey,
-        ].map((column) => sql`instr(${column}, ${needle}) > 0`),
+        ].map(sqliteLiteralSearch(sqliteComparisonKey(search.needle))),
       );
-    }
   }
 }
 
