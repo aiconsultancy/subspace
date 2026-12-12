@@ -51,6 +51,12 @@ class CheckPush(unittest.TestCase):
             ("subspace-framework", ("mise", "run", "check")),
         ])
 
+    def test_agent_skills(self):
+        self.assertEqual(self.checks("agent-skills/bin/subspace_token.mjs", "agent-skills/README.md"), [
+            ("agent-skills", ("mise", "exec", "node@22", "--", "node", "--test", "tests/")),
+        ])
+        self.assertEqual(self.checks("agent-skills/README.md", "agent-skills/skills/example/SKILL.MD"), [])
+
     def test_web_app(self):
         web = [("subspace-web", ("mise", "run", "deps")), ("subspace-web", ("mise", "run", "check"))]
         self.assertEqual(self.checks("subspace-web/src/main.tsx", "subspace-web/README.md"), web)

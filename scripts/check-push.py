@@ -28,6 +28,9 @@ def changed_paths():
 
 def project_checks(paths):
     files = [PurePosixPath(path) for path in paths]
+    if any(file.parts[0] == "agent-skills" and file.suffix.lower() != ".md" for file in files):
+        yield "agent-skills", ("mise", "exec", "node@22", "--", "node", "--test", "tests/")
+
     if any(
         file.parts[0] == "subspace-ios"
         and file != PurePosixPath("subspace-ios", "prek.toml")
