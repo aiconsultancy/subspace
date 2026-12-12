@@ -1,0 +1,9 @@
+{
+  "title": "Movies fleet tier: the production board replaces the roster",
+  "description": "Slate, director's monitor, a card per set with its runners as film frames, and Dailies.",
+  "background": "#212730",
+  "panels": [
+    { "image": "movies-fleet-before.png" },
+    { "image": "movies-fleet-after.png" }
+  ]
+}

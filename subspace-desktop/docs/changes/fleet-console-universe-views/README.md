@@ -87,6 +87,39 @@ Every Movies and Business tier was checked in a browser on the sample
 fleets at 1,440 pixels wide, and the Fleets tier at 700 pixels in Movies
 and Space.
 
+### Screenshot evidence
+
+Review cards, made with Capn from the captures beside them (each card's JSON
+spec sits next to it):
+
+- [Movies fleet tier](evidence/movies-fleet-review.png): before, an
+  `origin/main` build, [the roster](evidence/movies-fleet-before.png); after,
+  [the production board](evidence/movies-fleet-after.png).
+- [Business fleet tier](evidence/business-fleet-review.png): before, an
+  `origin/main` build, [the roster](evidence/business-fleet-before.png); after,
+  [the engineering group board](evidence/business-fleet-after.png).
+
+The captures use the Twilight Two theme and the live, fictional aurora fleet
+in a 1440 × 900 window, with the fixture held still. Each universe was
+captured from this branch and from an `origin/main` checkout with the same
+settings and steps:
+
+```sh
+CAPTURE_THEME="Twilight Two" CAPTURE_FLEET_API=1 CAPTURE_FLEET=1 CAPTURE_FLEET_TICK=0 \
+CAPTURE_STATE='{"app.dashboard":"fleet-console","app.window":"[40,40,1440,900]","app.fleet-universe":"movies"}' \
+make capture OUT=dist/capture STEPS='wait:9000;shot:movies-fleet-after'
+```
+
+For Business, set `"app.fleet-universe":"business"` and name the shot
+`business-fleet-after`; the `origin/main` captures are named `…-before`. The
+captures are at twice the window's size; each was scaled to 1600 pixels wide
+(`sips --resampleWidth 1600`) before committing.
+
+The set and team, and runner and engineer tiers have no capture: in the
+capture build, `click:` steps forwarded to Fleet Console's page do not reach
+it, on `origin/main` as on this branch, so the capture cannot open a set or
+team. The browser check under Delivery covers those tiers.
+
 ## Tasks
 
 - [x] Words for statuses and terms per universe.
