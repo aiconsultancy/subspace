@@ -6,7 +6,7 @@ import { openFileViewer, updateFileViewer } from "./file-viewer-store.ts";
 import { FileViewerHost } from "./FileViewerHost.tsx";
 import { entryKey } from "./viewer-entry.ts";
 
-import type { ReactNode, RefObject } from "react";
+import type { FocusEventHandler, ReactNode, RefObject } from "react";
 import type { ViewerItem } from "./types.ts";
 
 /** One tile: what it opens, and anything shown under it. */
@@ -20,6 +20,15 @@ export interface EntryTilesProps {
   readonly label: string;
   readonly compact: boolean;
   /** Receives focus if the viewer's opener disappears. */
+  readonly tileFocus?:
+    | ((index: number) =>
+        | {
+            handleBlur: FocusEventHandler<HTMLLIElement>;
+            handleFocus: FocusEventHandler<HTMLLIElement>;
+          }
+        | undefined)
+    | undefined;
+  /** Receives focus if the viewer's opener disappears. */
   readonly viewerFallback?: RefObject<HTMLElement | null> | undefined;
 }
 
@@ -29,6 +38,7 @@ export function EntryTiles({
   label,
   compact,
   viewerFallback,
+  tileFocus,
 }: EntryTilesProps) {
   const owner = useId();
   const items = useMemo(() => tiles.map((tile) => tile.item), [tiles]);
@@ -50,7 +60,14 @@ export function EntryTiles({
           )}
         >
           {tiles.map(({ item, action }, index) => (
-            <li key={entryKey(item)} className="flex min-w-0 flex-col gap-1">
+            // Observe focus from the tile controls so the gallery can restore it.
+            // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+            <li
+              key={entryKey(item)}
+              onBlur={tileFocus?.(index)?.handleBlur}
+              onFocus={tileFocus?.(index)?.handleFocus}
+              className="flex min-w-0 flex-col gap-1"
+            >
               <EntryTile
                 item={item}
                 compact={compact}

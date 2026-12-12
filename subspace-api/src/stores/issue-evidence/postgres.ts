@@ -3,12 +3,16 @@ import { Effect } from "effect";
 import { type Database } from "../../db";
 import { issueEvidence, uploads } from "../../schema";
 import { issueScopeReadsPostgres, issueScopeWritesPostgres } from "../issue-scope/postgres";
+import { discardPendingUpload } from "../uploads/query";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
 import { assembleProjectEvidencePage, type ProjectEvidenceRow } from "./project-page";
 import { projectEvidencePage } from "./project-query";
 import {
+  deletedEvidenceImageKey,
   entryImagesFilter,
   evidenceImagesFilter,
+  evidenceImageReplayFilter,
+  evidenceReplayFilter,
   evidenceRowScope,
   evidenceUploadKind,
   liveEvidenceFilter,
@@ -79,6 +83,18 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
   return {
     ...postgresIssueEvidenceReadStore(db),
     ...issueScopeWritesPostgres(db),
+    replayEntry: (...scope) =>
+      db
+        .select()
+        .from(issueEvidence)
+        .where(evidenceReplayFilter(issueEvidence, ...scope))
+        .pipe(Effect.map(([row]) => row)),
+    replayImage: (...scope) =>
+      db
+        .select()
+        .from(uploads)
+        .where(evidenceImageReplayFilter(uploads, ...scope))
+        .pipe(Effect.map(([row]) => row)),
     insert: (organisationId, issueId, entry) =>
       db
         .insert(issueEvidence)
@@ -92,6 +108,15 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
         .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
         .returning()
         .pipe(Effect.map(([row]) => row)),
+    discardPendingImage: (row) =>
+      db.execute(discardPendingUpload(uploads, row)).pipe(Effect.asVoid),
+    incrementMediaRevision: (organisationId, issueId, evidenceId, count) =>
+      db
+        .update(issueEvidence)
+        .set({ mediaRevision: sql`${issueEvidence.mediaRevision} + ${count}` })
+        .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
+        .returning()
+        .pipe(Effect.map(([row]) => row!)),
     markRemoved: (organisationId, issueId, evidenceId, change) =>
       db
         .update(issueEvidence)
@@ -132,7 +157,7 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
     deleteImages: (organisationId, evidenceId, mediaId) =>
       db
         .update(uploads)
-        .set({ state: "deleted" })
+        .set({ state: "deleted", idempotencyKey: deletedEvidenceImageKey(uploads) })
         .where(entryImagesFilter(uploads, organisationId, evidenceId, mediaId))
         .pipe(Effect.asVoid),
   };

@@ -9,12 +9,13 @@
 import { useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { destinationFor } from "./upload-destinations.ts";
 
 import type { IssueUploadTarget } from "./types.ts";
-import type { UploadDestination } from "./upload-destinations.ts";
+import type { UploadJob } from "./upload-destinations.ts";
 import type { Services } from "@/app/services.ts";
 import type { ApiError, ApiErrorKind } from "@/lib/api/errors.ts";
 import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
@@ -23,6 +24,7 @@ export type IssueUpload = {
   readonly id: number;
   readonly name: string;
   readonly size: number;
+  readonly idempotencyKey?: string | undefined;
 } & (
   | {
       readonly state: "sending";
@@ -54,11 +56,6 @@ export interface IssueUploads {
   readonly clearTarget: (target: IssueUploadTarget) => void;
 }
 
-interface QueuedFile {
-  readonly target: IssueUploadTarget;
-  readonly file: CheckedFile;
-}
-
 let lastId = 0;
 
 /** A new id for a file on its way to an issue, unique in the page. */
@@ -76,6 +73,7 @@ const retryable: ReadonlySet<ApiErrorKind> = new Set([
   "server",
   "unavailable",
   "unknown",
+  "uploadInProgress",
 ]);
 
 /** One upload list per target: its kind, its issue or project, and its evidence entry if any. */
@@ -87,21 +85,26 @@ function targetKey(target: IssueUploadTarget) {
   ]);
 }
 
-function sending(file: CheckedFile, id: number, percent = 0): IssueUpload {
+function uploadIdentity(job: UploadJob, id: number) {
+  const { file } = job;
+
   return {
     id,
     name: file.file.name,
     size: file.file.size,
-    state: "sending",
-    percent,
+    idempotencyKey: job.kind === "evidence" ? job.idempotencyKey : undefined,
   };
+}
+
+function sending(job: UploadJob, id: number, percent = 0): IssueUpload {
+  return { ...uploadIdentity(job, id), state: "sending", percent };
 }
 
 function createIssueUploads(services: Services) {
   let lists: ReadonlyMap<string, readonly IssueUpload[]> = new Map();
   const listeners = new Set<() => void>();
   // The files of the entries being sent or failed, to send again.
-  const files = new Map<number, QueuedFile>();
+  const files = new Map<number, UploadJob>();
 
   const update = (
     key: string,
@@ -131,18 +134,15 @@ function createIssueUploads(services: Services) {
     update(key, (list) => list.filter((entry) => entry.id !== id));
   };
 
-  const transmit = async (
-    id: number,
-    { target, file }: QueuedFile,
-    destination: UploadDestination,
-  ) => {
+  const transmit = async (id: number, job: UploadJob) => {
     if (!files.has(id)) return;
 
-    const key = targetKey(target);
+    const key = targetKey(job);
+    const destination = destinationFor(services, job);
 
     try {
-      const settle = await destination(file, (sent, total) => {
-        replace(key, id, sending(file, id, Math.round((sent / total) * 100)));
+      const settle = await destination((sent, total) => {
+        replace(key, id, sending(job, id, Math.round((sent / total) * 100)));
       });
 
       if (!files.has(id)) return;
@@ -153,21 +153,16 @@ function createIssueUploads(services: Services) {
       const error = toApiError(error_);
 
       replace(key, id, {
-        id,
-        name: file.file.name,
-        size: file.file.size,
+        ...uploadIdentity(job, id),
         state: "failed",
         error,
         // The evidence upload endpoint refuses a write when the entry is full.
         canRetry:
           retryable.has(error.kind) ||
-          (target.kind === "evidence" && error.kind === "refused"),
+          error.status === 408 ||
+          (job.kind === "evidence" && error.kind === "refused"),
       });
     }
-  };
-
-  const start = (id: number, queued: QueuedFile) => {
-    void transmit(id, queued, destinationFor(services, queued.target));
   };
 
   const uploads: IssueUploads = {
@@ -182,10 +177,14 @@ function createIssueUploads(services: Services) {
     send: (target, checked) => {
       if (checked.length === 0) return;
 
-      const started = checked.map((file) => ({
-        queued: { target, file },
-        entry: sending(file, nextUploadId()),
-      }));
+      const started = checked.map((file) => {
+        const queued: UploadJob =
+          target.kind === "evidence"
+            ? { ...target, file, idempotencyKey: crypto.randomUUID() }
+            : { ...target, file };
+
+        return { queued, entry: sending(queued, nextUploadId()) };
+      });
 
       for (const { queued, entry } of started) files.set(entry.id, queued);
 
@@ -194,7 +193,7 @@ function createIssueUploads(services: Services) {
         ...started.map(({ entry }) => entry),
       ]);
 
-      for (const { queued, entry } of started) start(entry.id, queued);
+      for (const { queued, entry } of started) void transmit(entry.id, queued);
     },
     retry: (target, id) => {
       const key = targetKey(target);
@@ -204,8 +203,8 @@ function createIssueUploads(services: Services) {
       if (queued === undefined || entry?.state !== "failed" || !entry.canRetry)
         return;
 
-      replace(key, id, sending(queued.file, id));
-      start(id, queued);
+      replace(key, id, sending(queued, id));
+      void transmit(id, queued);
     },
     dismiss: (target, id) => {
       dismiss(targetKey(target), id);

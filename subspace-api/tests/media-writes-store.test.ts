@@ -718,7 +718,9 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
     };
     const reserve = () =>
       run(({ writes }) => writes.reserve(uploader, "MED-2", "file", file, true));
-    const first = await reserve();
+    const firstReservation = await reserve();
+    if (firstReservation.kind !== "reserved") throw new Error("Expected a new reservation.");
+    const first = firstReservation.row;
     await expect(reserve()).rejects.toMatchObject({
       status: 409,
       detail: "This attachment is already being saved.",
@@ -732,13 +734,18 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
     );
     expect(await rowOf(data.plain, data.removedFile)).toMatchObject({ state: "removed" });
 
-    const retry = await reserve();
+    const retryReservation = await reserve();
+    if (retryReservation.kind !== "reserved") throw new Error("Expected a new reservation.");
+    const retry = retryReservation.row;
     expect(retry.id).not.toBe(first.id);
     expect(await run(({ writes }) => writes.publish(uploader, retry))).toMatchObject({
       state: "ready",
     });
     await run(({ writes }) => writes.discardPending(retry));
-    expect(await reserve()).toMatchObject({ id: retry.id, state: "ready" });
+    expect(await reserve()).toMatchObject({
+      kind: "replay",
+      published: { id: retry.id, state: "ready" },
+    });
   });
 
   test("refuses unknown, foreign, archived and retired targets without writing", async () => {
