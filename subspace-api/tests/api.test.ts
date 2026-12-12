@@ -1321,6 +1321,7 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       { title: " " },
       { title: "Shown", pullRequestUrl: "http://example.com/pull/1" },
       { title: "Shown", pullRequestUrl: "https://user:secret@example.com/pull/1" },
+      { title: "Shown", pullRequestUrl: "https:example.com/acme/shop/pull/12" },
       { title: "Shown", commitSha: "abc" },
       { title: "Shown", commitSha: "not-hexadecimal" },
       { title: "x".repeat(201) },

@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "0feeee6f-626f-47c4-b248-af5a65687123",
+  "id": "f87f83d6-007e-4fc3-a4a8-3cd16e1171e0",
   "prevIds": [
     "d0797f12-caf9-4906-90db-bcf31ef772cc"
   ],
@@ -774,6 +774,16 @@
         ],
         "nullsNotDistinct": false,
         "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_evidence",
+        "name": "issue_evidence_source",
+        "value": "\"source\" in ('rest', 'mcp')",
+        "entityType": "checks"
       }
     },
     {

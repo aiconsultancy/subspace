@@ -50,12 +50,17 @@ import { mediaWriteStorePostgres } from "./stores/media-writes/postgres";
 import { mediaWriteStoreSqlite } from "./stores/media-writes/sqlite";
 import { pageOf, PageQuery, Ref, Uuid } from "./validation";
 
-/** Runs a read on the selected engine: a PostgreSQL statement or a SQLite read snapshot. */
+const readOnly = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
+
+/**
+ * Runs a read in one snapshot on the selected engine, so the access check and the rows it guards
+ * see the same state even when the issue moves between them.
+ */
 export const readIssueEvidenceWith = <A, E>(
   read: (store: IssueEvidenceReadStore) => Effect.Effect<A, E>,
 ) =>
   onBackend({
-    postgres: (db) => read(postgresIssueEvidenceReadStore(db)),
+    postgres: (db) => db.transaction((tx) => read(postgresIssueEvidenceReadStore(tx)), readOnly),
     sqlite: ({ db }) =>
       sqliteReadSnapshot(db.transaction((tx) => read(sqliteIssueEvidenceReadStore(tx)))),
   });

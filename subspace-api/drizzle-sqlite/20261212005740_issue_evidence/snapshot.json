@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "66b31e1f-79cf-4d14-9ee1-69da44f4da08",
+  "id": "a88506af-9b38-47fc-b343-1c5cf7104e0a",
   "prevIds": [
     "0fb4a914-e71a-433f-b024-1dbe0100625c"
   ],
@@ -12355,7 +12355,7 @@
     },
     {
       "table": "issue_evidence",
-      "name": "issue_evidence_source_enum",
+      "name": "issue_evidence_source",
       "value": "\"source\" in ('rest', 'mcp')",
       "entityType": "checks"
     },

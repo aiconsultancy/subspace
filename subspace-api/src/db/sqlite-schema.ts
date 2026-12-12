@@ -1265,7 +1265,7 @@ export const issueEvidence = sqliteTable(
       t.issueId,
       t.createdAt,
     ),
-    enumCheck("issue_evidence", t.source, issueEvidenceSources),
+    enumCheck("issue_evidence", t.source, issueEvidenceSources, "issue_evidence_source"),
     jsonCheck("issue_evidence", t.relayedCrew, "object"),
     foreignKey({
       columns: [t.organisationId, t.issueId],

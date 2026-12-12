@@ -10,12 +10,14 @@ with issue attachments.
 ## Specification
 
 An issue holds evidence entries. Each has a one-line title of up to 200
-characters, an optional Markdown note of up to 10,000, an optional https pull
-request URL and an optional commit of 7 to 64 hexadecimal characters, stored
-in lower case. An entry holds up to 12 PNG, JPEG, GIF or WebP screenshots of
+characters, an optional Markdown note of up to 10,000, an optional pull
+request URL that starts with `https://` and names a host, and an optional
+commit of 7 to 64 hexadecimal characters, stored in lower case. An entry holds up to 12 PNG, JPEG, GIF or WebP screenshots of
 at most 10 MiB each. The README's Issue evidence section lists the routes.
 
-- Anyone who can read the issue reads its evidence. Writes need the to-do
+- Anyone who can read the issue reads its evidence. A read runs in one
+  snapshot on both engines, so the access check and the entries it guards see
+  the issue in the same project even while it moves. Writes need the to-do
   checks: project write access, and 409 while the issue or its project is
   archived. An agent changes only the entries it added and their screenshots
   (403 otherwise). A person with write access changes any.

@@ -15,7 +15,8 @@ CREATE TABLE "issue_evidence" (
 	"removed_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "issue_evidence_organisation_id_issue_id_id_unique" UNIQUE("organisation_id","issue_id","id")
+	CONSTRAINT "issue_evidence_organisation_id_issue_id_id_unique" UNIQUE("organisation_id","issue_id","id"),
+	CONSTRAINT "issue_evidence_source" CHECK ("source" in ('rest', 'mcp'))
 );
 --> statement-breakpoint
 ALTER TABLE "uploads" ADD COLUMN "evidence_id" uuid;--> statement-breakpoint

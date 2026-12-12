@@ -703,7 +703,7 @@ describe("validated values", () => {
           source: "github",
         }),
       ),
-    ).toContain("CHECK constraint failed: issue_evidence_source_enum");
+    ).toContain("CHECK constraint failed: issue_evidence_source");
   });
 
   test("a user's role must be admin or member", async () => {

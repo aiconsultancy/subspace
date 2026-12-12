@@ -43,8 +43,9 @@ export const IssueEvidence = Schema.Struct({
 }).annotate({ identifier: "IssueEvidence" });
 
 const httpsUrl = (value: string) => {
-  // A link carries no whitespace or control character.
-  if (/\s/u.test(value) || hasControl(value)) return false;
+  // A link carries no whitespace or control character, and names its host after "https://", so a
+  // browser never reads it as a path on Subspace's own origin.
+  if (/\s/u.test(value) || hasControl(value) || !/^https:\/\//iu.test(value)) return false;
   try {
     const url = new URL(value);
     return url.protocol === "https:" && url.hostname !== "" && !url.username && !url.password;
