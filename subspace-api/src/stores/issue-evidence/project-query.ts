@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { sqliteComparisonGlob } from "../../db/sqlite-lowercase";
 import { cursorTime, type CursorPosition } from "../../paging";
-import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-evidence";
+import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-evidence-model";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableProjectIds } from "../initiative-access/postgres";
 import { readableProjectIdsSqlite } from "../initiative-access/sqlite";
@@ -38,8 +38,12 @@ export type ProjectEvidenceRow = Result["summary"] & {
   milestoneId: string | null;
   milestoneName: string;
   evidenceCount: number;
-  latest: string | number;
+  /** The newest live entry's time, as a cursor time. */
+  latest: string;
 };
+
+/** SQLite returns the newest entry's time as epoch milliseconds; its store converts it. */
+export type ProjectEvidenceSqliteRow = Omit<ProjectEvidenceRow, "latest"> & { latest: number };
 
 const groupDimensions = {
   tracker: {

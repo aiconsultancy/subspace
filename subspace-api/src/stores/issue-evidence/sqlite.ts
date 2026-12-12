@@ -5,9 +5,10 @@ import {
   type AppendSqliteIssueActivity,
   type SqliteIssueTransaction,
 } from "../issue-activity/sqlite";
+import { cursorTimeFromDate } from "../../paging";
 import { issueScopeReadsSqlite, issueScopeWritesSqlite } from "../issue-scope/sqlite";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
-import { projectEvidencePage, type ProjectEvidenceRow } from "./project-query";
+import { projectEvidencePage, type ProjectEvidenceSqliteRow } from "./project-query";
 import {
   entryImagesFilter,
   evidenceImagesFilter,
@@ -41,9 +42,15 @@ export function sqliteIssueEvidenceReadStore(tx: SqliteIssueTransaction): IssueE
         .where(evidenceImagesFilter(uploads, organisationId, evidenceIds))
         .orderBy(...uploadOrder(uploads)),
     projectPage: (organisationId, ...args) =>
-      tx.all<ProjectEvidenceRow>(
-        projectEvidencePage("sqlite", organisationId.toLowerCase(), ...args),
-      ),
+      tx
+        .all<ProjectEvidenceSqliteRow>(
+          projectEvidencePage("sqlite", organisationId.toLowerCase(), ...args),
+        )
+        .pipe(
+          Effect.map((rows) =>
+            rows.map((row) => ({ ...row, latest: cursorTimeFromDate(new Date(row.latest)) })),
+          ),
+        ),
     latestEntries: (organisationId, issueIds) =>
       tx
         .select()

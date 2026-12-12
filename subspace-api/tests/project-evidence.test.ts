@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { IssueFields } from "../src/issue-contract";
 import type { IssueEvidence, IssueEvidenceImage } from "../src/issue-evidence-model";
 import type { Attachment, Image } from "../src/media-contract";
-import type { ProjectEvidence } from "../src/project-evidence";
+import type { ProjectEvidence } from "../src/project-evidence-model";
 import type { Milestone, ProjectState } from "../src/projects";
 import { storage } from "../src/storage";
 import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";

@@ -3,15 +3,15 @@ import type { Member } from "../../identity";
 import {
   cursorAfter,
   cursorAnchor,
-  cursorTimeFromDate,
   encodeCursor,
+  isoFromCursorTime,
   readCursor,
 } from "../../paging";
 import { problem } from "../../problems";
-import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-evidence";
+import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-evidence-model";
 import { readProjectWith } from "../project-access/policy";
 import type { IssueEvidenceReadStore } from "./contract";
-import { canEditProjectEvidence, issueEvidenceDtos } from "./policy";
+import { issueEvidenceDtos, mayWriteEvidenceInProject } from "./policy";
 import type { ProjectEvidencePosition, ProjectEvidenceRow } from "./project-query";
 
 type Result = typeof ProjectEvidence.Type;
@@ -43,9 +43,6 @@ const readPosition = (scope: object, cursor?: string) =>
     return { group: [position, label, key], entry } satisfies ProjectEvidencePosition;
   });
 
-const sortTime = (row: ItemRow) =>
-  typeof row.latest === "number" ? cursorTimeFromDate(new Date(row.latest)) : row.latest;
-
 const groupDto = (
   row: ProjectEvidenceRow,
   key: string,
@@ -74,7 +71,7 @@ const itemDto = (row: ItemRow, evidence: Item["evidence"]): Item => ({
   milestone: row.milestoneId ? { id: row.milestoneId, name: row.milestoneName } : null,
   groupKey: row.groupKey,
   evidenceCount: row.evidenceCount,
-  latestEvidenceAt: `${sortTime(row).slice(0, 23)}Z`,
+  latestEvidenceAt: isoFromCursorTime(row.latest),
   evidence,
 });
 
@@ -104,6 +101,7 @@ export function readProjectEvidence(
       limit + 1,
       after,
     );
+    // The summary rows always yield one row, even for a project without issues.
     const { issuesWithEvidence, entries, completedWithoutEvidence } = rows[0]!;
     const groups = new Map<string, Group>();
     const selected: ItemRow[] = [];
@@ -122,7 +120,7 @@ export function readProjectEvidence(
         )
       : [];
     const writable =
-      evidenceRows.length > 0 && (yield* canEditProjectEvidence(store, member, project));
+      evidenceRows.length > 0 && (yield* mayWriteEvidenceInProject(store, member, project));
     const evidence = yield* issueEvidenceDtos(store, member, evidenceRows, writable);
     const byIssue = Map.groupBy(evidence, (entry) => entry.issueId);
     return {
@@ -137,7 +135,7 @@ export function readProjectEvidence(
                 last.groupPosition,
                 last.groupLabel,
                 last.groupKey,
-                encodeCursor(sortTime(last), last.id),
+                encodeCursor(last.latest, last.id),
               ]),
             )
           : null,

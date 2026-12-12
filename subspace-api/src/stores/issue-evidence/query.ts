@@ -62,6 +62,9 @@ export const evidenceImagesFilter = (
 
 export const uploadOrder = (uploads: Uploads) => [asc(uploads.createdAt), asc(uploads.id)];
 
+/** How many of each issue's newest live entries a project evidence page shows. */
+export const issueEvidencePreviewSize = 6;
+
 /** Rank the page's live entries once, then look up only the retained UUIDs. */
 export const latestEvidenceFilter = (
   evidence: Evidence,
@@ -80,7 +83,7 @@ export const latestEvidenceFilter = (
           inArray(evidence.issueId, [...issueIds]),
           isNull(evidence.removedAt),
         )}
-      ) ranked where ranked.entry_rank <= 6)`,
+      ) ranked where ranked.entry_rank <= ${issueEvidencePreviewSize})`,
   );
 
 /**

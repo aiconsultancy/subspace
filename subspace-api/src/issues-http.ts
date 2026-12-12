@@ -38,7 +38,8 @@ import {
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
 import { endpointErrors } from "./problems";
 import { listPeople, PeopleQuery } from "./initiative-people";
-import { ProjectEvidence, projectEvidence, ProjectEvidenceQuery } from "./project-evidence";
+import { projectEvidence } from "./project-evidence";
+import { ProjectEvidence, ProjectEvidenceQuery } from "./project-evidence-model";
 import { editProject } from "./project-updates";
 import {
   assignProject,

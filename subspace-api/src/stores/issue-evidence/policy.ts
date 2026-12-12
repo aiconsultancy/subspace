@@ -106,7 +106,7 @@ export function issueEvidenceDtos(
  * Whether the member may write to the issue's evidence at all: the write check, not failing, so
  * a reader sees `canEdit` false. A database failure still fails the read.
  */
-export function canEditProjectEvidence(
+export function mayWriteEvidenceInProject(
   store: Pick<IssueEvidenceReadStore, "requireProjectWrite">,
   member: Member,
   project: { readonly id: string; readonly initiativeId: string | null; archivedAt: Date | null },
@@ -167,7 +167,8 @@ export function listIssueEvidence(
     const limit = query.limit ?? 50;
     const rows = yield* store.entries(organisationId, issue.id, limit + 1, after);
     const items = rows.slice(0, limit);
-    const writable = !issue.archivedAt && (yield* canEditProjectEvidence(store, member, project));
+    const writable =
+      !issue.archivedAt && (yield* mayWriteEvidenceInProject(store, member, project));
     const last = items.at(-1);
     return {
       items: yield* issueEvidenceDtos(store, member, items, writable),
