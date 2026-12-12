@@ -24,13 +24,15 @@ import { createOverlay } from "./overlay.js";
 import { readPalette, themeToCssVars } from "./theme.js";
 import { REFRESH_MS } from "./issues.js";
 import { createIssueBinding } from "./issue-binding.js";
-import { allCrew, lookup } from "./model.js";
+import { lookup } from "./model.js";
+import { landscapeTotals, totalBadge } from "./fleet-totals.js";
 import { createAlertWatcher, createNotifier, createWatcherSet } from "./alerts.js";
 import { coalesce } from "./coalesce.js";
 import { crewContext, describeLandscape, describeTier } from "./effects.js";
 import { createChrome } from "./chrome.js";
 import { isSpace, lower, universeKey, wordsFor } from "./universe.js";
 import { bindStage } from "./stage-input.js";
+import { createBoardScroll } from "./board-scroll.js";
 import { crewPanel, fleetPanel, shipPanel, tooltip } from "./inspector.js";
 import { createInspectorView, selectionSignature, waitingPanel } from "./panel.js";
 import { ambientFps, createGovernor, LEVELS } from "./quality.js";
@@ -74,6 +76,10 @@ const app = {
   palette: null,
   hover: null,
   focusHover: null,
+  /** Whether the last frame moves by itself (Space's ambient motion, a pulse, a fade). */
+  animated: false,
+  /** A node to scroll into view on a board, when its inspector row takes focus. */
+  reveal: null,
   hits: [],
   W: 800,
   H: 560,
@@ -94,6 +100,7 @@ const landscape = () => (app.manager?.list().length ?? 0) >= 2;
 const inSpace = () => isSpace(app.universe);
 const nav = createNavigator({ reduced, start: clock(), landscape, universe: () => app.universe });
 const governor = createGovernor({ pinned: pinnedLevel });
+const boardScroll = createBoardScroll();
 const stats = createFrameStats();
 const perfToggle = createPerfToggle({ forced: preview.perf });
 /** Ambient motion slows down after this long without pointer or keyboard input. */
@@ -122,6 +129,7 @@ function applyUniverse(theme) {
   root.dataset.universe = universe;
   if (app.universe === universe) return;
   app.universe = universe;
+  boardScroll.reset();
   if (nav.state.warp) nav.jump(nav.target(), clock());
   if (!inSpace()) nav.state.intro = null;
   chrome.hideTip();
@@ -254,25 +262,6 @@ function onFleetChange(id, event) {
   scheduleData();
 }
 
-/** Totals across fleets for the Fleets tier's toolbar. */
-function landscapeTotals() {
-  const totals = { fleets: 0, answering: 0, shipsOnline: 0, shipsTotal: 0, busy: 0, people: 0 };
-  for (const fleet of fleetsView()) {
-    totals.fleets += 1;
-    const status = fleetStatus(fleet);
-    const data = fleet.state.fleet;
-    if (!data || status.bad) continue;
-    totals.answering += 1;
-    totals.shipsOnline += data.ships.filter((ship) => ship.available).length;
-    totals.shipsTotal += data.ships.length;
-    for (const ship of data.ships) {
-      totals.busy += ship.crew?.busy ?? 0;
-      totals.people += ship.crew?.people ?? 0;
-    }
-  }
-  return totals;
-}
-
 const connectionDisplay = () => fleetConnectionDisplay({
   sample: app.sample, reason: app.reason, fleets: nav.state.sel.level === -1 ? fleetsView() : null,
   active: activeFleet(), connection: app.connection, now: Date.now(), universe: app.universe,
@@ -335,22 +324,6 @@ function fleetClick(target) {
     return true;
   }
   return false;
-}
-
-/** The tab badge across fleets: uncertain crew, unavailable ships, and fleets that cannot be read. */
-function totalBadge() {
-  let total = 0;
-  for (const fleet of fleetsView()) {
-    if (fleetStatus(fleet).bad) {
-      total += 1;
-      continue;
-    }
-    const data = fleet.state.fleet;
-    if (!data) continue;
-    total += data.ships.filter((ship) => !ship.available).length;
-    total += allCrew(data, fleet.state.ships).filter((entry) => entry.view.state === "uncertain").length;
-  }
-  return total > 0 ? String(Math.min(total, 9999)) : null;
 }
 
 const notifier = createNotifier({ send: (message) => app.bridge.notify(message), universe: () => app.universe });
@@ -424,6 +397,8 @@ function sceneContext(t) {
     focus: null,
     bracket: 0,
     issueBadge,
+    issues,
+    scroll: boardScroll.get,
     emptyTitle: "Fleet Console",
     emptyDetail: activeEndpoint() ? `Stargate API · ${activeEndpoint()}` : "",
     emptyMessage: description.banner ? description.banner.title : "Connecting to Stargate…",
@@ -441,7 +416,7 @@ function frame() {
   overlayOnly = false;
   const busy = nav.busy();
   const packets = inSpace() && livePackets(app.state, Date.now()).length > 0;
-  const ambient = inSpace() && !reduced();
+  const ambient = app.animated && !reduced();
   const continuous = busy || packets || ambient;
   const ambientOnly = !busy && !packets && ambient;
   if (continuous) governor.observeCallback(callbackInterval);
@@ -466,12 +441,15 @@ function frame() {
   }
   if (overlay.render(composed)) stats.overlay();
   app.hits = composed.interactive ? composed.hits : [];
+  app.animated = composed.animated;
+  if (!composed.space && boardScroll.afterFrame(composed, nav.state.sel, app.H, app.reveal)) requestRender();
+  app.reveal = null;
   const work = performance.now() - now;
   if (continuous && !textOnly) {
     stats.frame(drawnInterval, work);
     if (governor.sample({ interval: drawnInterval, target, work, gpu: lastGpu }, now)) applyQuality();
   }
-  if (nav.busy() || packets || ambient) rafId = requestAnimationFrame(frame);
+  if (nav.busy() || packets || (composed.animated && !reduced())) rafId = requestAnimationFrame(frame);
   else lastCallback = null;
 }
 
@@ -519,8 +497,8 @@ function updateChrome() {
   const sel = nav.state.sel;
   chrome.crumbs(app.state.fleet, app.state.ships, sel, activeFleet()?.name ?? "Fleet Console", landscape());
   chrome.depth(sel, landscape());
-  if (sel.level === -1) chrome.landscapeStats(landscapeTotals());
-  else chrome.stats(app.state.fleet, app.state.ships, serverNow());
+  if (sel.level === -1) chrome.landscapeStats(landscapeTotals(fleetsView()));
+  else chrome.stats(app.state.fleet, app.state.ships, sel, serverNow());
 }
 
 function onSelection() {
@@ -588,6 +566,11 @@ bindStage({
     ? landscapeTooltip(hit, fleetsView(), app.universe)
     : app.state.fleet ? tooltip(inspectorModel(), hit) : "",
   chrome, go, fleet: currentFleetId,
+  scroll: (dy) => {
+    if (inSpace()) return false;
+    if (!nav.busy() && boardScroll.by(nav.state.sel, dy)) requestRender();
+    return true;
+  },
 });
 
 document.addEventListener("keydown", (event) => {
@@ -652,6 +635,7 @@ document.addEventListener("focusin", (event) => {
     kind === "ship" ? `ship:${row.dataset.ship}` : kind === "crew" ? `crew:${row.dataset.ship}:${row.dataset.crew}` : kind === "fleet" && nav.state.sel.level === -1 ? `fleet:${row.dataset.fleet}` : null;
   if (next !== app.focusHover) {
     app.focusHover = next;
+    app.reveal = next;
     requestRender();
   }
 });
@@ -782,7 +766,7 @@ function applyData() {
     if (fleet.streaming && !fleetComplete(fleet.state)) continue;
     watchers.for(fleet).observe(fleet.state.fleet, fleet.state.ships);
   }
-  setBadge(totalBadge());
+  setBadge(totalBadge(fleetsView()));
   shareContext();
 }
 
@@ -968,8 +952,8 @@ setInterval(() => {
   if (document.hidden) return;
   chrome.tickTimes(serverNow());
   if (app.connection.retryAt) updateConnection();
-  // Running times tick once a second; only the labels need redrawing for that.
-  if (reduced()) requestRender(true);
+  // Running times tick once a second; when nothing moves, only the labels need redrawing for that.
+  if (!app.animated || reduced()) requestRender(true);
 }, 1000);
 
 setInterval(() => {

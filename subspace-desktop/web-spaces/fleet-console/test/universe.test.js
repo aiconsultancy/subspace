@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createNavigator, fleetTier } from "../src/camera.js";
+import { CLAP_MS, createNavigator, fleetTier } from "../src/camera.js";
 import { describeTier } from "../src/effects.js";
 import { crewPanel, fleetPanel, shipPanel } from "../src/inspector.js";
 import { buildTier, composeFrame } from "../src/scene/index.js";
@@ -60,10 +60,29 @@ test("Business uses engineering roles and a reusable panel transition", async ()
     const frame = composeFrame(nav.state, { ...context, reduced }, nav.state.warp.dur / 2, 0.016);
     assert.equal(frame.space, false);
     assert.equal(frame.gate, null);
-    assert.equal(frame.layers.length, 2);
-    assert.equal(frame.layers[0].transform.ty, 0);
-    assert.equal(frame.layers[0].transform.tx === 0, reduced);
+    assert.equal(frame.layers.length, reduced ? 3 : 4, "paper, both panels and, unless reduced, the org line");
+    assert.equal(frame.layers[1].transform.ty, 0);
+    assert.equal(frame.layers[1].transform.tx === 0, reduced);
+    const landed = nav.state.warp.dur;
+    nav.tick(landed);
+    nav.go(production, landed);
+    assert.equal(composeFrame(nav.state, { ...context, reduced }, landed + nav.state.warp.dur / 2, 0.016).layers.length, 3, "going back draws no line");
   }
+});
+
+test("Movies snaps the clapstick shut before rolling in, and rolls back with no clap", async () => {
+  const state = await loadedState();
+  const ctx = { ...state, universe: "movies", W: 900, H: 600, now: NOW, reduced: false };
+  const nav = createNavigator({ universe: () => "movies", reduced: () => false });
+  nav.jump(production, 0);
+  nav.go(set, 0);
+  const clap = composeFrame(nav.state, ctx, CLAP_MS / 2, 0.016);
+  assert.equal(clap.layers.length, 1, "only the tier being left, its clapstick closing");
+  assert.equal(composeFrame(nav.state, ctx, CLAP_MS + 10, 0.016).layers.length, 3);
+  const landed = nav.state.warp.dur;
+  nav.tick(landed);
+  nav.go(production, landed);
+  assert.equal(composeFrame(nav.state, ctx, landed + 10, 0.016).layers.length, 3, "going back rolls at once");
 });
 
 test("Business headings have even borders and no accent stripe", async () => {

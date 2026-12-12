@@ -1,4 +1,5 @@
 // The stage and its two renderers share CSS-pixel hit regions.
+import { keyDelta, wheelDelta } from "./board-scroll.js";
 import { fleetTier } from "./camera.js";
 
 function hitAt(hits, x, y) {
@@ -17,7 +18,19 @@ function position(event, stage) {
   return [event.clientX - box.left, event.clientY - box.top];
 }
 
-export function bindStage({ stage, canvas, hits, hover, tip, chrome, go, fleet }) {
+/**
+ * `scroll(dy)` scrolls a tier taller than the stage and says whether it took
+ * the gesture; a tier that cannot scroll leaves the page its wheel and keys.
+ */
+export function bindStage({ stage, canvas, hits, hover, tip, chrome, go, fleet, scroll }) {
+  stage.addEventListener("wheel", (event) => {
+    if (!event.ctrlKey && scroll(wheelDelta(event, stage.clientHeight))) event.preventDefault();
+  }, { passive: false });
+  stage.addEventListener("keydown", (event) => {
+    if (event.target !== stage || event.altKey || event.ctrlKey || event.metaKey) return;
+    const dy = keyDelta(event.key, stage.clientHeight);
+    if (dy !== null && scroll(dy)) event.preventDefault();
+  });
   stage.addEventListener("pointermove", (event) => {
     if (event.target.closest(".depth")) return;
     const [x, y] = position(event, stage);

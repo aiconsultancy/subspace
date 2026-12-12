@@ -1,9 +1,10 @@
 // Composes one frame for the renderers: the background, the star field, one
 // or two tier layers with their camera transforms and alpha, and the gate
-// ring during a warp. The renderers only draw what this returns.
+// ring during a warp. Movies and Business draw boards instead of the map:
+// their tiers can be taller than the stage and scroll, and each board has its
+// own transition. The renderers only draw what this returns.
 
-import { bracketOffset, clamp, easeOut, introFrame, warpFrame } from "../camera.js";
-import { isSpace } from "../universe.js";
+import { bracketOffset, introFrame, warpFrame } from "../camera.js";
 import { focusFor } from "../layout.js";
 import { createList } from "./list.js";
 import { buildFleetTier } from "./fleet.js";
@@ -11,14 +12,18 @@ import { buildShipTier } from "./ship.js";
 import { buildCrewTier } from "./crew.js";
 import { buildLandscapeTier } from "./landscape.js";
 import { drawFrame } from "./common.js";
-import { buildRosterTier, moviesLayers } from "./roster.js";
+import { moviesBoard } from "./movies/index.js";
+import { businessBoard } from "./business/index.js";
+
+// Movies and Business draw boards; Space, as any other universe, the map.
+const BOARDS = { movies: moviesBoard, business: businessBoard };
 
 /** Draw one tier into a fresh list. `extra` overrides context fields (bracket, focus, hover). */
 export function buildTier(selection, ctx, extra = {}) {
   const list = createList();
+  const board = BOARDS[ctx.universe];
   if (selection.level === -1) {
-    if (!isSpace(ctx.universe)) buildRosterTier(list, { ...ctx, ...extra }, selection);
-    else buildLandscapeTier(list, { ...ctx, ...extra });
+    (board?.landscape ?? buildLandscapeTier)(list, { ...ctx, ...extra });
     return list;
   }
   // Each tier draws its own fleet's data; only the streamed fleet has packets.
@@ -26,7 +31,7 @@ export function buildTier(selection, ctx, extra = {}) {
   const tierCtx = data
     ? { ...ctx, ...extra, fleet: data.fleet, ships: data.ships, unavailableSince: data.unavailableSince, packets: data.active ? ctx.packets : [], title: data.name, emptyTitle: data.name, emptyMessage: data.emptyMessage ?? ctx.emptyMessage, emptyDetail: data.emptyDetail ?? ctx.emptyDetail }
     : { ...ctx, ...extra };
-  if (!isSpace(ctx.universe)) buildRosterTier(list, tierCtx, selection);
+  if (board) board.tier(list, tierCtx, selection);
   else if (!tierCtx.fleet) {
     drawFrame(list, tierCtx, tierCtx.emptyTitle ?? "Fleet Console", "[fleet]", tierCtx.emptyDetail ?? "");
     list.text(tierCtx.emptyMessage ?? "Connecting to Stargate…", ctx.W / 2, ctx.H / 2, { size: 13, weight: 500, color: ["muted", 1], align: "center", max: ctx.W - 48 });
@@ -36,16 +41,51 @@ export function buildTier(selection, ctx, extra = {}) {
   return list;
 }
 
-// A short panel slide for non-spatial scenes. Reduced motion keeps the dissolve.
-function panelLayers(warp, ctx, t, layer) {
-  const progress = easeOut(clamp((t - warp.t0) / warp.dur));
-  const from = warp.dir > 0 ? warp.parent : warp.child;
-  const to = warp.dir > 0 ? warp.child : warp.parent;
-  const distance = ctx.reduced ? 0 : 32 * warp.dir;
-  return [
-    layer(from, -distance * progress, 1 - progress),
-    layer(to, distance * (1 - progress), progress),
-  ];
+const IDENTITY = Object.freeze({ s: 1, tx: 0, ty: 0 });
+
+/** How far a board tier is scrolled: what the person asked for, kept within its content. */
+const scrollOf = (ctx, selection, list) => Math.max(0, Math.min(ctx.scroll?.(selection) ?? 0, list.extent - ctx.H));
+
+/** Hit regions moved with a layer. */
+const offsetHits = (hits, dx, dy) =>
+  dx || dy ? hits.map((hit) => (hit.rect ? { ...hit, rect: [hit.rect[0] + dx, hit.rect[1] + dy, hit.rect[2], hit.rect[3]] } : { ...hit, x: hit.x + dx, y: hit.y + dy })) : hits;
+
+/** A thin thumb at the stage's right edge while a tier is taller than the stage. */
+function scrollThumb(ctx, extent, scroll) {
+  const list = createList();
+  const h = Math.max(28, (ctx.H * ctx.H) / extent);
+  list.rrect(ctx.W - 7, 4 + ((ctx.H - 8 - h) * scroll) / (extent - ctx.H), 3, h, 1.5, { fill: ["muted", 0.45] });
+  return list.items;
+}
+
+/**
+ * A board's frame: its still background, then either the transition between
+ * two tiers (each at its own scroll) or the tier at rest, scrolled, with its
+ * hit regions and whether it moves by itself.
+ */
+function composeBoard(board, nav, ctx, t) {
+  const frame = { space: false, layers: [], gate: null, vp: { x: ctx.W / 2, y: ctx.H / 2 }, tunnel: 0, velocity: 0, interactive: false, hits: [], animated: false, extent: 0 };
+  const background = board.background?.(ctx);
+  if (background) frame.layers.push({ transform: IDENTITY, alpha: 1, items: background });
+  if (nav.warp) {
+    // `place` draws one tier for the transition, moved by (dx, dy) and faded to `alpha`.
+    const place = (selection, dx, dy, alpha, extra = {}) => {
+      const list = buildTier(selection, ctx, { hover: null, ...extra });
+      const ty = dy - scrollOf(ctx, selection, list);
+      return { transform: { s: 1, tx: dx, ty }, alpha, items: list.items, hits: offsetHits(list.hits, dx, ty) };
+    };
+    frame.layers.push(...board.transition(nav.warp, ctx, t, place));
+    return frame;
+  }
+  const list = buildTier(nav.sel, ctx);
+  const scroll = scrollOf(ctx, nav.sel, list);
+  frame.layers.push({ transform: { s: 1, tx: 0, ty: -scroll }, alpha: 1, items: list.items });
+  if (list.extent > ctx.H) frame.layers.push({ transform: IDENTITY, alpha: 1, items: scrollThumb(ctx, list.extent, scroll) });
+  frame.interactive = true;
+  frame.hits = offsetHits(list.hits, 0, -scroll);
+  frame.animated = list.animated;
+  frame.extent = list.extent;
+  return frame;
 }
 
 /** Node order of the parent tier, which decides where the focus node sits. */
@@ -60,25 +100,17 @@ function parentIds(parent, ctx) {
 
 /**
  * @param {object} nav  the navigator's state
- * @param {object} ctx  scene context: W, H, now, clock, anim, reduced, dark, fleet, ships, packets, hover…
+ * @param {object} ctx  scene context: W, H, now, clock, anim, reduced, dark, fleet, ships, packets, hover, scroll…
  * @param {number} t    animation time (performance.now)
  * @param {number} dt   seconds since the last frame
  */
 export function composeFrame(nav, ctx, t, dt) {
+  const board = BOARDS[ctx.universe];
+  if (board) return composeBoard(board, nav, ctx, t);
   const C = { x: ctx.W / 2, y: ctx.H / 2 };
-  const space = isSpace(ctx.universe);
-  const frame = { space, layers: [], gate: null, vp: C, tunnel: 0, velocity: 0, interactive: false, hits: [] };
+  // The map moves all the time unless motion is reduced.
+  const frame = { space: true, layers: [], gate: null, vp: C, tunnel: 0, velocity: 0, interactive: false, hits: [], animated: !ctx.reduced, extent: 0 };
   const warp = nav.warp;
-  if (warp && !space) {
-    const film = ctx.universe === "movies";
-    const layers = film ? moviesLayers : panelLayers;
-    frame.layers = layers(warp, ctx, t, (selection, offset, alpha) => ({
-      transform: { s: 1, tx: film ? 0 : offset, ty: film ? offset : 0 },
-      alpha,
-      items: buildTier(selection, ctx, { hover: null }).items,
-    }));
-    return frame;
-  }
   if (warp) {
     const F = focusFor(warp.parent, warp.child, ctx.W, ctx.H, parentIds(warp.parent, ctx), ctx.avoid ?? []);
     const wf = warpFrame(warp, t, F, ctx.W, ctx.H, ctx.reduced);
@@ -99,7 +131,7 @@ export function composeFrame(nav, ctx, t, dt) {
     }
     return frame;
   }
-  if (nav.intro !== null && !ctx.reduced && space) {
+  if (nav.intro !== null && !ctx.reduced) {
     const intro = introFrame(nav.intro, t, ctx.W, ctx.H);
     frame.velocity = intro.velocity;
     const list = buildTier(nav.sel, ctx, { bracket: intro.bracket, hover: null });
