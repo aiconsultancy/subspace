@@ -2310,11 +2310,12 @@ def configure_decision_outcome_dms(answers, rear, ref):
     answers["decisionOutcomeDms"] = True
 
 
-def rear_harness_type(rear):
+def rear_harness_type(rear, *, config=None):
     # The installed fleet's harness types stay in effect when setup changes models or effort.
-    previous = read_json(INPUTS / "fleet.json", {})
-    harness = previous.get("harness") or {}
-    officer = previous.get("rearAdmiral") or {}
+    if config is None:
+        config = read_json(INPUTS / "fleet.json", {})
+    harness = config.get("harness") or {}
+    officer = config.get("rearAdmiral") or {}
     role_type = (harness.get("rearAdmiral") or {}).get("type", harness.get("type", "opencode"))
     return (officer.get("harness") or {}).get("type", role_type) if officer.get("id") == rear else role_type
 
@@ -4260,9 +4261,6 @@ def configure(args, staging):
         return run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block, stargate_api, token,
                           history, dispatch_token if dispatch is None else dispatch)
 
-    def planned_inputs():
-        return planned_run_inputs(answers, members, secret_store, stargate_ref, stargate_api=stargate_api)
-
     def write_inputs(*args):
         config, private = inputs(*args)
         write_fleet(config_path, config)
@@ -4303,16 +4301,19 @@ def configure(args, staging):
     elif answers["api"] and (INPUTS / "api.env").is_file() and dev_auth_enabled() and api_healthy():
         problems += local_name_problems(answers, members, api_reader(answers))
     require_names(problems)
+    planned_config, planned_private = planned_run_inputs(
+        answers, members, secret_store, stargate_ref, stargate_api=stargate_api,
+    )
+    teams_user = teams_metadata_user(answers, planned_config)
     if args.dry_run:
         if external_database(answers):
             database_checks(answers, args.migrate)
-        config, private = planned_inputs()
-        write_fleet(config_path, config)
-        write_json(secrets_path, private)
-        if answers["agentDispatch"] and not config["agentDispatch"]["enabled"]:
+        write_fleet(config_path, planned_config)
+        write_json(secrets_path, planned_private)
+        if answers["agentDispatch"] and not planned_config["agentDispatch"]["enabled"]:
             say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
         with tempfile.TemporaryDirectory(prefix="subspace-planned-secrets-") as scratch:
-            installer(config_path, dry_run=True, secrets_dir=planned_secrets(config, Path(scratch)))
+            installer(config_path, dry_run=True, secrets_dir=planned_secrets(planned_config, Path(scratch)))
         ownership_check(answers, members, read_json(config_path, {}), adopt=bool(args.initiative))
         if answers["toolchains"] == "derive":
             propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
@@ -4322,7 +4323,6 @@ def configure(args, staging):
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
-    planned_config, planned_private = planned_inputs()
     preflight(planned_config, planned_private)
     local_signing = local_signed_api(planned_config)
     # Key Vault first: if its writes or the publish fail, the next run reads the values back from it.
@@ -4344,14 +4344,18 @@ def configure(args, staging):
     else:
         # Never proxy the API while changing its sign-in settings, even if setup is interrupted.
         ingress.quiesce(write_private=write_private, run=run)
-    if answers["api"]:
-        # The API comes first: its token and registration go into the fleet's inputs.
-        if local_signing:
-            try:
-                runtime.directory(runtime.STATE, 0o755)
-                runtime.account(GATEWAY_USER, runtime.STATE / "gateway")
-            except runtime.Invalid as error:
-                raise SetupError(str(error)) from None
+    # Reserve the gateway UIDs needed by isolation before the installer starts services.
+    gateway_homes = {}
+    if local_signing or teams_user == GATEWAY_USER:
+        gateway_homes[GATEWAY_USER] = runtime.STATE / "gateway"
+    if teams_user and teams_user != GATEWAY_USER:
+        gateway_homes[teams_user] = runtime.STATE / "agents" / rear
+    for user, home in gateway_homes.items():
+        try:
+            runtime.directory(runtime.STATE, 0o755)
+            runtime.account(user, home)
+        except runtime.Invalid as error:
+            raise SetupError(str(error)) from None
 
     irc_ref = irc_source() if local_irc else None
     # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
@@ -4359,8 +4363,7 @@ def configure(args, staging):
     # Keep the agents away from operator-only ports and cloud metadata before any service starts.
     # This never blocks the operator, so it applies at once and is never rolled back.
     run(HERE / "lockdown.sh", "isolate",
-        *isolation_args(answers, read_json(INPUTS / FLEET_CONFIG, {}) or {}, api_access(answers, local_signing),
-                        ingress))
+        *isolation_args(answers, planned_config, api_access(answers, local_signing), ingress))
     api_block, token, history = None, "", None
     if answers["api"]:
         run(HERE / "docker.sh")
@@ -4639,28 +4642,33 @@ def officer_users(config):
     return users
 
 
-def metadata_users(answers, config):
-    """Users besides root and the operator that may reach the cloud metadata service.
+def teams_metadata_user(answers, config):
+    """The user whose gateway serves Teams, from the fleet configuration being installed."""
+    if not config.get("stakeholders", {}).get("teams"):
+        return None
+    rear = config["rearAdmiral"]["id"]
+    if rear_harness_type(rear, config=config) == "opencode":
+        return GATEWAY_USER
+    # With a Claude Agent SDK rear admiral, the gateway runs as the rear admiral's own user.
+    require(not answers.get("keyVault"),
+            "Teams signs in through Stargate's gateway user, which here is the rear admiral's own user, so "
+            "the rear admiral could use the VM's Key Vault identity. Use an OpenCode rear admiral, or keep "
+            "Key Vault and Teams on separate VMs.")
+    return f"ss-{rear}"
 
-    Stargate's Teams bot signs in with the VM's managed identity, so its gateway user needs it.
-    """
+
+def metadata_users(answers, config):
+    """Users besides root and the operator that may reach the cloud metadata service."""
     users = list(answers.get("metadataUsers", []))
-    if config.get("stakeholders", {}).get("teams"):
-        checks = read_json(FLEET_ETC / "gateway-checks.json", []) if (FLEET_ETC / "gateway-checks.json").is_file() else []
-        gateway = next((user for user, path in checks if str(path).endswith("/gateway.json")), None)
-        require(gateway, "Teams is configured, but no primary Stargate gateway is installed.")
-        # With a Claude Agent SDK rear admiral, the gateway runs as the rear admiral's own user.
-        require(not answers.get("keyVault") or gateway == GATEWAY_USER,
-                "Teams signs in through Stargate's gateway user, which here is the rear admiral's own user, so "
-                "the rear admiral could use the VM's Key Vault identity. Use an OpenCode rear admiral, or keep "
-                "Key Vault and Teams on separate VMs.")
-        users.append(gateway)
+    if teams_user := teams_metadata_user(answers, config):
+        users.append(teams_user)
+    users = list(dict.fromkeys(users))
     for user in users:
         try:
             pwd.getpwnam(user)
         except KeyError:
             raise SetupError(f"The metadata user {user} does not exist on this VM.") from None
-    return list(dict.fromkeys(users))
+    return users
 
 
 # Rename ----------------------------------------------------------------------

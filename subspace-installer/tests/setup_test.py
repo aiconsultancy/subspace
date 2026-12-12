@@ -2218,18 +2218,15 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual((error.startswith(f"There is no initiative {missing}"), recorded), (True, workspace))
 
     def test_teams_with_key_vault_needs_a_separate_gateway_user(self):
-        config = {"stakeholders": {"teams": {"botClientId": "x"}}}
-        etc = Path(self.directory.name) / "etc"
-        etc.mkdir()
-        answers = {"metadataUsers": [], "keyVault": "example-vault"}
-        with patch.object(fleet_setup, "FLEET_ETC", etc), patch.object(fleet_setup.pwd, "getpwnam"):
-            fleet_setup.write_json(etc / "gateway-checks.json", [["ss-atlas", "/var/lib/x/gateway.json"]])
-            with self.assertRaises(fleet_setup.SetupError):
-                fleet_setup.metadata_users(answers, config)
-            fleet_setup.write_json(etc / "gateway-checks.json", [["ss-fleet-gateway", "/var/lib/x/gateway.json"]])
-            self.assertEqual(fleet_setup.metadata_users(answers, config), ["ss-fleet-gateway"])
-            self.assertEqual(fleet_setup.metadata_users({"metadataUsers": []}, config), ["ss-fleet-gateway"])
-            self.assertEqual(fleet_setup.metadata_users({"metadataUsers": []}, {}), [])
+        config = {"rearAdmiral": {"id": "atlas"}, "stakeholders": {"teams": {"botClientId": "x"}},
+                  "harness": {"rearAdmiral": {"type": "claude-sdk"}}}
+        answers = {"keyVault": "example-vault"}
+        with self.assertRaisesRegex(fleet_setup.SetupError, "could use the VM's Key Vault identity"):
+            fleet_setup.teams_metadata_user(answers, config)
+        self.assertEqual(fleet_setup.teams_metadata_user({}, config), "ss-atlas")
+        config["rearAdmiral"]["harness"] = {"type": "opencode"}
+        self.assertEqual(fleet_setup.teams_metadata_user(answers, config), runtime.GATEWAY)
+        self.assertIsNone(fleet_setup.teams_metadata_user(answers, {}))
 
 
 class TrackerOwnershipTests(unittest.TestCase):
@@ -2837,7 +2834,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
             program = "\n".join([
                 *functions, render,
                 "protected=(3000 5432 3001) uids=(0 1000) port_uids=(3000:900 3001:901 3001:902)",
-                "metadata_uids=() protect_metadata=false", f"render_isolation {out}",
+                "metadata_uids=(900) protect_metadata=true", f"render_isolation {out}",
             ])
             subprocess.run(["bash", "-c", program], check=True)
             rules = [line.strip() for line in out.read_text().splitlines()]
@@ -2853,6 +2850,8 @@ class AgentDispatchSetupTests(unittest.TestCase):
         self.assertLess(rules.index(accepts[-1]), rules.index(reject))
         self.assertIn('oifname { "docker0", "br-*" } tcp dport { 3000,5432,3001 } meta skuid != { 0,1000 } '
                       'reject with tcp reset', rules)
+        self.assertIn('ip daddr 169.254.169.254 meta skuid != { 0,1000,900 } reject', rules)
+        self.assertIn('ip6 daddr fd00:ec2::254 meta skuid != { 0,1000,900 } reject', rules)
 
 
 class ExternalDatabaseTests(unittest.TestCase):
@@ -4164,6 +4163,78 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertEqual(error, "stop here")
         self.assertEqual(order[:4], ["check", "remove", "lockdown.sh isolate", "install"])
         self.assertNotIn("api", order)
+
+    def test_hosted_setup_grants_teams_metadata_to_the_shared_gateway_before_install(self):
+        config_path = fleet_setup.INPUTS / "fleet.json"
+        teams = {"botClientId": "00000000-0000-4000-8000-000000000001",
+                 "tenantId": "00000000-0000-4000-8000-000000000002",
+                 "users": ["00000000-0000-4000-8000-000000000003"],
+                 "attachmentFileHosts": ["example-files.sharepoint.com"]}
+        fleet_setup.write_json(config_path, {"stakeholders": {"teams": teams}})
+        database = "history.example.com/agentsview?sslmode=verify-full"
+        writer_url = f"postgresql://publisher:fixture@{database}"
+        reader_url = f"postgresql://reader:fixture@{database}"
+        writer_path, reader_path = self.root / "writer-url", self.root / "reader-url"
+        fleet_setup.write_private(writer_path, writer_url + "\n")
+        fleet_setup.write_private(reader_path, reader_url + "\n")
+        common = ["--inputs", str(fleet_setup.INPUTS), "--non-interactive", "--operator", "operator"]
+        first = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
+                 "--api-url", "https://subspace.example.com", "--api-enrolment-token-file", str(self.token_file),
+                 "--irc", "remote", "--irc-host", "irc.example.com", "--irc-auth", "password",
+                 "--agentsview-database-url-file", str(writer_path), "--agentsview-reader-url-file", str(reader_path),
+                 "--repositories", "https://git.example.com/example/project.git", *CREW]
+        events = []
+        users = {"operator"}
+
+        def find_user(user):
+            if user not in users:
+                raise KeyError(user)
+
+        def account(user, home):
+            self.assertEqual((user, home), (runtime.GATEWAY, runtime.STATE / "gateway"))
+            users.add(user)
+            events.append("account")
+
+        def run(*command, **_):
+            if command[0] == fleet_setup.HERE / "lockdown.sh" and command[1] in ("isolate", "apply"):
+                self.assertEqual(command[2:], ("--operator", "operator", "--protect-metadata",
+                                              "--metadata-user", runtime.GATEWAY))
+                events.append(command[1])
+            if command[0] == fleet_setup.HERE / "audit.sh":
+                events.append("audit")
+            return ""
+
+        def install(config, *, dry_run=False, **_):
+            events.append("check" if dry_run else "install")
+            cfg = fleet_setup.read_json(config)
+            private = fleet_setup.read_json(config.with_name("fleet.secrets.json"))
+            rendered = validate(cfg, private, check_files=False)
+            self.assertEqual(rendered["integrations"]["teams"], teams)
+            self.assertEqual(cfg["api"], {"url": "https://subspace.example.com", "enrolment": True})
+            self.assertNotIn("apiToken", private)
+            self.assertEqual(private["agentsviewDatabaseUrl"], writer_url)
+            self.assertEqual(private["agentsviewReaderUrl"], reader_url)
+            self.assertEqual(cfg["irc"]["auth"], "password")
+            self.assertEqual(cfg["officerNames"], "plain")
+            self.assertEqual(len(rendered["members"][1]["crew"]), 4)
+
+        with patch.object(fleet_setup.os, "geteuid", return_value=0), patch.object(fleet_setup, "say"), \
+                patch.object(fleet_setup.pwd, "getpwnam", side_effect=find_user), \
+                patch.object(runtime, "directory"), patch.object(runtime, "account", side_effect=account), \
+                patch.object(fleet_setup, "stargate_files", return_value={runtime.SUBSPACE_AGENTS_FILE}), \
+                patch.object(fleet_setup, "hosted_checks"), patch.object(fleet_setup, "hosted_name_problems", return_value=[]), \
+                patch.object(runtime.agentsview, "check_writer") as writer, \
+                patch.object(runtime.agentsview, "check_reader") as reader, \
+                patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "installer", side_effect=install):
+            fleet_setup.setup(fleet_setup.parse_args([*common, *first, "--dry-run"]))
+            self.assertEqual(events, ["check"])
+            self.assertEqual(users, {"operator"})
+            for options in (first, []):
+                events.clear()
+                fleet_setup.setup(fleet_setup.parse_args([*common, *options]))
+                self.assertEqual(events, ["check", "account", "isolate", "install", "apply", "audit"])
+            self.assertEqual(writer.call_count, 3)
+            self.assertEqual(reader.call_count, 3)
 
     def test_a_rerun_of_an_installed_fleet_with_fleet_checkout_keeps_its_fleet_api(self):
         # An installed hosted fleet whose fleet.json has fleetCheckout, which needs api.enrolment and stargate.api.
