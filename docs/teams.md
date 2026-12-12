@@ -131,11 +131,18 @@ resource-specific consent permission and publish the updated package by
 
 With an OpenCode rear admiral, setup gives the shared Stargate gateway
 (`ss-fleet-gateway`) access to the metadata service before starting it.
-The officer accounts, including crew running as their captains, stay
-blocked. Setup uses the fleet configuration to set the same policy on an
-initial install and on updates. Teams replies and file downloads use this
-access to get managed identity tokens. Watch the gateway on the VM
-(`./install.sh ssh`):
+With a Claude Agent SDK rear admiral, setup gives access to the rear
+admiral's own Linux account, which runs the gateway. Other officer
+accounts stay blocked, including crew running as their captains. Setup
+uses the fleet configuration for both the first install and updates.
+Teams replies and file downloads use this access to get managed identity
+tokens.
+
+To use Teams with the installer's Key Vault integration on the same VM,
+use an OpenCode rear admiral. The Claude Agent SDK rear admiral shares the
+gateway's access to the VM's managed identity.
+
+Watch the gateway on the VM (`./install.sh ssh`):
 
 ```sh
 sudo journalctl --namespace=subspace-fleet -u subspace-fleet-gateway.service -f

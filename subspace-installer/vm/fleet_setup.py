@@ -2316,8 +2316,8 @@ def rear_harness_type(rear, *, config=None):
         config = read_json(INPUTS / "fleet.json", {})
     harness = config.get("harness") or {}
     officer = config.get("rearAdmiral") or {}
-    role_type = (harness.get("rearAdmiral") or {}).get("type", harness.get("type", "opencode"))
-    return (officer.get("harness") or {}).get("type", role_type) if officer.get("id") == rear else role_type
+    fleet_type = harness.get("type", "opencode")
+    return (officer.get("harness") or {}).get("type", fleet_type) if officer.get("id") == rear else fleet_type
 
 
 def check_usage_guard_source(answers, rear, ref):
@@ -4345,17 +4345,17 @@ def configure(args, staging):
         # Never proxy the API while changing its sign-in settings, even if setup is interrupted.
         ingress.quiesce(write_private=write_private, run=run)
     # Reserve the gateway UIDs needed by isolation before the installer starts services.
-    gateway_homes = {}
-    if local_signing or teams_user == GATEWAY_USER:
-        gateway_homes[GATEWAY_USER] = runtime.STATE / "gateway"
-    if teams_user and teams_user != GATEWAY_USER:
-        gateway_homes[teams_user] = runtime.STATE / "agents" / rear
-    for user, home in gateway_homes.items():
-        try:
+    try:
+        if local_signing or teams_user:
             runtime.directory(runtime.STATE, 0o755)
-            runtime.account(user, home)
-        except runtime.Invalid as error:
-            raise SetupError(str(error)) from None
+        if local_signing or teams_user == GATEWAY_USER:
+            runtime.account(GATEWAY_USER, runtime.STATE / "gateway")
+        if teams_user and teams_user != GATEWAY_USER:
+            agents = runtime.STATE / "agents"
+            runtime.directory(agents, 0o711)
+            runtime.account(teams_user, agents / rear)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
 
     irc_ref = irc_source() if local_irc else None
     # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
@@ -4627,18 +4627,20 @@ def agentsview_service_users():
 
 
 def officer_users(config):
-    """The rear admiral's and captains' Linux users that exist, from the fleet's configuration."""
+    """Configured officers whose Linux accounts belong to the fleet."""
     people = [config.get("rearAdmiral") or {}, *(config.get("captains") or [])]
     users = []
     for person in people:
         agent_id = person.get("id") if isinstance(person, dict) else None
         if not (isinstance(agent_id, str) and NAME_ID.fullmatch(agent_id)):
             continue
+        user = f"ss-{agent_id}"
         try:
-            pwd.getpwnam(f"ss-{agent_id}")
+            current = pwd.getpwnam(user)
         except KeyError:
             continue  # Not yet created: setup isolates again once the installer has run.
-        users.append(f"ss-{agent_id}")
+        if runtime.account_matches(user, runtime.STATE / "agents" / agent_id, current):
+            users.append(user)
     return users
 
 

@@ -2157,19 +2157,25 @@ def directory(path, mode, owner="root", group=None):
         path.chmod(mode)
 
 
+def account_matches(user, home, current):
+    """Whether this Linux account still matches its fleet registration."""
+    try:
+        uid = (STATE / "identity" / user).read_text().strip()
+    except FileNotFoundError:
+        return False
+    return uid == str(current.pw_uid) and current.pw_dir == str(home)
+
+
 def account(user, home, mode=0o700, group=None):
     registry = STATE / "identity"
     directory(registry, 0o700)
-    record = registry / user
-    previous = record.read_text().strip() if record.exists() else None
     try:
         current = pwd.getpwnam(user)
     except KeyError:
         run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", user)
         current = pwd.getpwnam(user)
-        write(record, f"{current.pw_uid}\n")
-        previous = str(current.pw_uid)
-    require(previous == str(current.pw_uid) and current.pw_dir == str(home), f"Linux user {user} is outside this fleet. Resolve the account collision.")
+        write(registry / user, f"{current.pw_uid}\n")
+    require(account_matches(user, home, current), f"Linux user {user} is outside this fleet. Resolve the account collision.")
     directory(home, mode, user, group)
     return home
 
