@@ -63,8 +63,11 @@ not in this plugin.
    exists, or in Claude Code the plugin's address setting above shows an
    address, this computer's agents already use that API (`api_url` in the
    file), and the installer keeps them there rather than moving them to the
-   new fleet. Tell the person, and ask whether their agents should move to
-   the new fleet or stay where they are.
+   new fleet. If instead `~/.subspace/agents.env` names a fleet
+   (`SUBSPACE_TARGET`), they use that installed fleet's API. Tell the
+   person, and ask whether their agents should move to the new fleet or
+   stay where they are. A further fleet that shares another fleet's API
+   (`--api-target`) needs no change: they stay.
 2. **Get the repository.** If the current folder is a Subspace checkout (it
    has `INSTALL.md` and `install.sh`), use it. Otherwise check that `git`
    works, ask the person where to keep the repository (suggest a `subspace`
@@ -102,12 +105,11 @@ not in this plugin.
    `echo '{"api_url": "", "sign_in": "auto"}' | claude plugin configure subspace@subspace --values-stdin`
    (or `/plugin configure subspace@subspace`).
 
-   `<target>` below is the fleet whose API the agents use: the install's
-   `--target` (`subspace-fleet` if it had none), or for a fleet installed
-   with `--api-target`, that fleet. Run `install.sh skills` with
-   `--target <target>`. It finds the plugin: it leaves the skills, and in
-   Claude Code the MCP server too, to the plugin, and saves which fleet to
-   use and the person's name, which the plugin's server reads. In Codex it
+   `<target>` below is the install's `--target` (`subspace-fleet` if it
+   had none). Run `install.sh skills` with `--target <target>`. It finds
+   the plugin: it leaves the skills, and in Claude Code the MCP server too,
+   to the plugin, and saves which fleet to use and the person's name, which
+   the plugin's server reads. In Codex it
    registers the server with `codex mcp`. `INSTALL.md` says when this
    computer also needs the `--setup` from "Sign in and save the settings"
    first, such as for a hosted API.
