@@ -15,8 +15,8 @@ export const uploadCleanupSqlite = (db: Pick<SqliteDatabase, "all" | "run">): Up
     db
       .all<Pick<UploadIdentity, "id">>(discardUpload(uploads, row, leaseUntil))
       .pipe(Effect.map((rows) => rows.length > 0)),
-  acknowledge: (row) =>
-    db.run(markUploadPurged(uploads, row, epochMilliseconds)).pipe(Effect.asVoid),
+  acknowledge: (row, expiration) =>
+    db.run(markUploadPurged(uploads, row, expiration, epochMilliseconds)).pipe(Effect.asVoid),
 });
 
 export function purgeUploadsSqlite(db: SqliteDatabase) {

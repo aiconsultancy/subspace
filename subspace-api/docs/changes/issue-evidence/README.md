@@ -206,7 +206,9 @@ publication steps for its single screenshot. A failed write leaves no visible
 changes. A write lease sets a two-minute deadline for the PUT. An unknown
 PUT outcome has a one-hour reconciliation window. Once the lease clears or
 expires, the sweeper can claim an eligible row, delete its blob and
-acknowledge the purge after deletion succeeds. Discarding an unpublished
+acknowledge the purge after deletion succeeds. If the lease extends past the
+claim's cutoff during deletion, the row stays unpurged so a later sweep can
+remove a late PUT once the extended lease expires. Discarding an unpublished
 chat upload releases its client UUID so the caller can retry. Evidence
 screenshots and chat-to-issue attachment copies finish after a disconnect.
 Ordinary uploads can be interrupted before publication once their current

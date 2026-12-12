@@ -520,6 +520,56 @@ function scenarios(
       ),
     ));
 
+  test("rechecks the lease when acknowledging a purge claimed before its lease was extended", () =>
+    run((harness) =>
+      withBlobs((blobs) =>
+        Effect.gen(function* () {
+          const data = fixture([
+            {
+              fileName: "late.txt",
+              state: "pending",
+              ageMs: 2 * hour,
+              writeLeaseUntil: new Date(Date.now() - 1),
+            },
+          ]);
+          const row = byName(data, "late.txt");
+          const key = uploadObjectKey(row);
+          const holdUntil = new Date(Date.now() + UNCERTAIN_WRITE_WINDOW);
+          const extendDuringRemoval: BlobStore = {
+            ...blobs,
+            delete: async (name) => {
+              expect((await Effect.runPromise(harness.rows))[0]?.state).toBe("deleted");
+              expect(await Effect.runPromise(harness.chats.cleanup.discard(row, holdUntil))).toBe(
+                true,
+              );
+              await blobs.delete(name);
+              // The acknowledgement must use the claim's cutoff even after the lease expires.
+              setSystemTime(holdUntil.valueOf());
+            },
+          };
+          yield* harness.insert(data);
+          yield* putBlobs(blobs, data);
+          try {
+            yield* harness.purge.pipe(Effect.provideService(Storage, extendDuringRemoval));
+            expect((yield* harness.rows)[0]).toMatchObject({
+              state: "deleted",
+              purgedAt: null,
+              writeLeaseUntil: holdUntil,
+            });
+            expect(yield* Effect.promise(() => hasBlob(blobs, key))).toBe(false);
+            expect(yield* Effect.promise(() => blobs.put(key, fixtureBytes))).toBe("written");
+
+            yield* harness.purge.pipe(Effect.provideService(Storage, blobs));
+            expect(yield* snapshot(harness, blobs)).toEqual({
+              "late.txt": { state: "deleted", purged: true, blob: false },
+            });
+          } finally {
+            setSystemTime();
+          }
+        }),
+      ),
+    ));
+
   test("scans only the oldest 100 eligible uploads before retrying the remainder", () =>
     run((harness) =>
       withBlobs((blobs) =>

@@ -711,6 +711,13 @@ for clients and the backing database and take credentials from runtime configura
 Update streams return 429 at the configured limits and 503 while the listener
 reconnects. Clients can retry with backoff and refresh their issue data over REST.
 
+### File storage
+
+For S3-compatible storage, a client timeout cannot prove that the bucket has
+stopped processing an accepted PUT. As a backstop, set a bucket lifecycle rule
+to expire abandoned objects under the `<organisation ID>-` upload key prefix,
+with a filter that excludes uploads you need to keep.
+
 ## The web app
 
 The API serves the browser app built from [`subspace-web/`](../subspace-web/)

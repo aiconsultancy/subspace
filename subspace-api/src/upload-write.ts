@@ -71,9 +71,10 @@ export function writeReservedUploads<
             ({ row }) =>
               Effect.gen(function* () {
                 const leaseUntil = uncertainWrite?.id === row.id ? uncertainWrite.leaseUntil : null;
+                const expiration = new Date();
                 const deleted = yield* cleanup.discard(row, leaseUntil);
                 if (deleted && leaseUntil === null)
-                  yield* deleteUploadBlob(row, cleanup.acknowledge(row));
+                  yield* deleteUploadBlob(row, cleanup.acknowledge(row, expiration));
               }).pipe(
                 Effect.catch(() => Effect.logWarning("An unpublished blob could not be removed.")),
               ),

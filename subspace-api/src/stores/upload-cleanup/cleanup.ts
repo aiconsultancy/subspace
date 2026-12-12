@@ -8,7 +8,7 @@ type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 export type UploadCleanup = {
   /** Discards a pending upload or updates the lease on a deleted upload still awaiting purge. */
   readonly discard: (row: UploadIdentity, leaseUntil: Date | null) => Query<boolean>;
-  readonly acknowledge: (row: UploadIdentity) => Query<void>;
+  readonly acknowledge: (row: UploadIdentity, expiration: Date) => Query<void>;
 };
 
 type UploadCleanupStore = {
@@ -32,7 +32,7 @@ export function purgeUploadsWith(metadata: UploadCleanupStore) {
       (row) =>
         Effect.gen(function* () {
           if (yield* metadata.claim(row, expiration, pendingCutoff)) {
-            yield* deleteUploadBlob(row, metadata.acknowledge(row));
+            yield* deleteUploadBlob(row, metadata.acknowledge(row, expiration));
           }
         }).pipe(
           Effect.catch(() => Effect.logWarning("An expired or deleted file could not be purged.")),

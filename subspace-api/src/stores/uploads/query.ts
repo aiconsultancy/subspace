@@ -95,9 +95,19 @@ export const eligibleUploads = (table: UploadTable, expiration: Date, pendingCut
   order by ${table.createdAt} asc limit 100
 `;
 
-export const markUploadPurged = (table: UploadTable, row: UploadIdentity, now: SQL) => sql`
+export const markUploadPurged = (
+  table: UploadTable,
+  row: UploadIdentity,
+  expiration: Date,
+  now: SQL,
+) => sql`
   update ${table} set ${sql.identifier(table.purgedAt.name)} = ${now}
-  where ${and(uploadRowFilter(table, row), eq(table.state, "deleted"), isNull(table.purgedAt))}
+  where ${and(
+    uploadRowFilter(table, row),
+    eq(table.state, "deleted"),
+    isNull(table.purgedAt),
+    or(isNull(table.writeLeaseUntil), lte(table.writeLeaseUntil, expiration)),
+  )}
 `;
 
 export const claimUploadStatement = (

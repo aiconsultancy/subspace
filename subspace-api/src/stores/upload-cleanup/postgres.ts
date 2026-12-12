@@ -16,7 +16,8 @@ export const uploadCleanupPostgres = (db: Pick<EffectPgDatabase, "execute">): Up
     db
       .execute<Pick<UploadIdentity, "id">>(discardUpload(uploads, row, leaseUntil), "objects")
       .pipe(Effect.map((rows) => rows.length > 0)),
-  acknowledge: (row) => db.execute(markUploadPurged(uploads, row, sql`now()`)).pipe(Effect.asVoid),
+  acknowledge: (row, expiration) =>
+    db.execute(markUploadPurged(uploads, row, expiration, sql`now()`)).pipe(Effect.asVoid),
 });
 
 export function purgeUploadsPostgres(db: EffectPgDatabase) {
