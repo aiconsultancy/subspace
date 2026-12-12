@@ -36,9 +36,13 @@ The page disappears when the endpoint is absent, signalled by an unmarked
 404, a 405 or a 501. A project-level 404 leaves the page available and shows
 the error. Load More and Refresh check each response against the first page's
 group directory and summary. If either changes, the page keeps the visible
-rows while it requests a fresh first page. When an issue crosses the cursor,
-the later copy replaces the earlier one. A temporary failure keeps the last
-valid data. The account, access revision and selection fence replies.
+rows while it requests a fresh first page. Back can restart once across
+refresh and continuation reads. A row outside its page's group directory
+produces an error with **Retry**. Each request asks for 20 issues to leave
+room for evidence notes within the client's JSON limit. When an issue
+crosses the cursor, the later copy replaces the earlier one. A temporary
+failure keeps the last valid data. The account, access revision and
+selection fence replies.
 Projects keeps previews in memory for the selected project. Screenshots load
 from their evidence entry's route and use the shared bounded thumbnail
 decoder. Up to three visible thumbnail requests can run together. When an

@@ -1,0 +1,108 @@
+use gpui_kit::{Context, TestAppContext, point, px, test::TestWindowExt as _};
+use serde_json::json;
+use subspace_api_client::documents::DocumentContent;
+use subspace_framework::dashboard::{full_text::Hit, icon_button::IconButtonSize};
+
+use super::{Read, finish_read, hold_read};
+use crate::{
+    Projects, Tab,
+    view::{
+        scroll_state,
+        tests::{Page, narrow, settle},
+    },
+};
+
+#[gpui_kit::test]
+fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestAppContext) {
+    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    board.update(view, |board, cx| {
+        board.tab = Tab::Evidence;
+        hold_read(board, Read::Refresh(1), cx);
+        open_search_milestone(board, cx);
+        assert!(board.milestone_pages.detail.as_ref().unwrap().from == Tab::Evidence);
+    });
+    settle(view);
+    board.update(view, |board, cx| {
+        finish_read(board, |_| Ok(None), cx);
+        assert!(board.milestone_pages.detail.is_some());
+    });
+    settle(view);
+    view.update(|window, cx| window.click("milestone-back", cx));
+    settle(view);
+    view.update(|window, cx| {
+        let board = board.read(cx);
+        assert!(board.tab == Tab::Overview);
+        assert!(board.milestone_pages.detail.is_none());
+        assert!(window.try_find("project-evidence-loading").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn milestone_back_restores_the_document_reader_and_its_scroll(cx: &mut TestAppContext) {
+    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    for tab in [Tab::Overview, Tab::Documents] {
+        board.update(view, |board, cx| {
+            board.tab = tab;
+            board.documents.reader = Some(DocumentContent {
+                issue_id: None,
+                title: "Fixture notes".into(),
+                content: "Project evidence notes.\n\n".repeat(60),
+                revision: 1,
+            });
+            cx.notify();
+        });
+        settle(view);
+        let offset = point(px(0.), px(-240.));
+        board.update(view, |board, cx| {
+            board.documents.reader_scroll.set_offset(offset);
+            open_search_milestone(board, cx);
+        });
+        settle(view);
+        view.update(|window, cx| window.click("milestone-back", cx));
+        settle(view);
+        view.update(|window, cx| {
+            let board = board.read(cx);
+            let (id, scroll) = scroll_state(board);
+            assert!(board.tab == tab);
+            assert!(board.milestone_pages.detail.is_none());
+            assert_eq!(
+                board.documents.reader.as_ref().unwrap().title,
+                "Fixture notes"
+            );
+            assert!(window.try_find("project-document-back").is_some());
+            assert_eq!(id, "project-document-reader-scroll");
+            assert_eq!(scroll.offset(), offset);
+        });
+    }
+}
+
+fn open_search_milestone(board: &mut Projects, cx: &mut Context<Projects>) {
+    let record = board.record.as_mut().unwrap().as_mut().unwrap();
+    record.milestones = Ok(vec![
+        serde_json::from_value(json!({
+            "id": "delivery", "name": "First delivery", "status": "next", "version": 1
+        }))
+        .unwrap(),
+    ]);
+    board.projects = Some(Ok(vec![record.project.clone()]));
+    board.open_search_hit(&milestone_hit(), cx);
+}
+
+fn milestone_hit() -> Hit {
+    serde_json::from_value(json!({
+        "target": {
+            "scope": {
+                "app": "fixture", "board": "projects", "endpoint": "https://example.com",
+                "tenant": "fixture", "account": "fixture"
+            },
+            "id": "delivery"
+        },
+        "document": {
+            "id": "delivery", "title": "First delivery", "body": "", "metadata": "",
+            "parent_id": "project-sub", "kind": "milestone", "navigation": "delivery",
+            "refreshed_at": 0
+        },
+        "excerpt": "First delivery", "score": 1.0
+    }))
+    .unwrap()
+}

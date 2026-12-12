@@ -22,10 +22,24 @@ use pagination::{PageResponse, Pages, Read, ReadResult, Snapshot};
 
 use crate::{Projects, Tab, requests::ProjectScope};
 
+// 20 issues × 6 entries × 10,000 three-byte characters is about 3.6 MB, under the 8 MiB JSON cap.
+const EVIDENCE_PAGE_SIZE: u32 = 20;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Filters {
     group_by: ProjectEvidenceGroupBy,
     state: ProjectEvidenceState,
+}
+
+impl Filters {
+    fn query(self, cursor: Option<String>) -> ProjectEvidenceQuery {
+        let mut query = ProjectEvidenceQuery::default();
+        query.group_by = self.group_by;
+        query.state = self.state;
+        query.page.limit = EVIDENCE_PAGE_SIZE;
+        query.page.cursor = cursor;
+        query
+    }
 }
 
 #[derive(Default)]
@@ -190,11 +204,7 @@ impl Projects {
                 let scope = target.clone();
                 executor.spawn(async move {
                     scope.run_scoped(|client, project| {
-                        let mut query = ProjectEvidenceQuery::default();
-                        query.group_by = filters.group_by;
-                        query.state = filters.state;
-                        query.page.cursor = cursor;
-                        client.project_evidence(&project, &query)
+                        client.project_evidence(&project, &filters.query(cursor))
                     })
                 })
             },
@@ -210,9 +220,10 @@ impl Projects {
         cx: &mut Context<Self>,
     ) {
         let snapshot = self.evidence.snapshot_for(&read);
+        let restoring_row = self.evidence.restoring_row();
         let request = read.clone();
         let task = cx.spawn(async move |board, cx| {
-            let result = request.read_with(snapshot, fetch).await;
+            let result = request.read_with(snapshot, restoring_row, fetch).await;
             _ = board.update(cx, |board, cx| {
                 if scope.current(board) {
                     board.finish_evidence(result, cx);
@@ -229,10 +240,11 @@ impl Projects {
         };
         match result {
             Ok(ReadResult::Loaded(pages)) => self.evidence.apply_page(read, pages, cx),
-            Ok(ReadResult::Restart) => {
+            Ok(ReadResult::Restart) if self.evidence.take_restart() => {
                 self.read_evidence(Read::First, cx);
                 return;
             }
+            Ok(ReadResult::Restart) => self.evidence.fail(Read::First, Error::InvalidResponse, cx),
             Ok(ReadResult::Unsupported) => {
                 self.evidence.reset(cx);
                 self.evidence.availability = Availability::Unsupported;

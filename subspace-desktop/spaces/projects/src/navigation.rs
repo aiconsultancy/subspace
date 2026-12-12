@@ -9,6 +9,13 @@ pub(crate) enum Destination {
 
 // qual:allow(coupling, oi) reason: "A page transition closes the current reader and starts the read owned by its destination."
 impl Projects {
+    pub(super) fn project_page(&self) -> Tab {
+        self.milestone_pages
+            .detail
+            .as_ref()
+            .map_or(self.tab, |detail| detail.from)
+    }
+
     pub(crate) fn close_milestone(&mut self, cx: &mut Context<Self>) {
         if let Some(detail) = &self.milestone_pages.detail {
             self.show_page(Destination::Page(detail.from), cx);
@@ -31,12 +38,13 @@ impl Projects {
             Destination::Page(tab) => (self.available_page(tab), None),
             Destination::EvidenceReturn(place) => (Tab::Evidence, Some(place)),
         };
-        if place.is_none() && tab == self.tab && self.milestone_pages.detail.is_none() {
+        let previous = self.project_page();
+        if place.is_none() && tab == previous && self.milestone_pages.detail.is_none() {
             return;
         }
         self.milestone_pages.detail = None;
         self.milestone_pages.preview = None;
-        if tab != self.tab || tab == Tab::Evidence {
+        if tab != previous {
             self.documents.close_page();
         }
         self.tab = tab;

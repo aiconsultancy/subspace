@@ -74,7 +74,7 @@ impl Projects {
 
     pub(crate) fn open_milestone(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.milestone(id).is_some() && self.editor.is_none() {
-            self.show_milestone(id, self.tab, cx);
+            self.show_milestone(id, self.project_page(), cx);
         }
     }
 

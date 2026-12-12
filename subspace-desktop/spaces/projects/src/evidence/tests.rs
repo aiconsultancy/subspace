@@ -1,3 +1,4 @@
+mod milestone;
 mod navigation;
 mod reads;
 mod refresh;
@@ -254,16 +255,17 @@ fn finish_read(
 ) {
     let read = board.evidence.pending.as_ref().unwrap().read.clone();
     let snapshot = board.evidence.snapshot_for(&read);
-    let result = read_ready(read, snapshot, fetch);
+    let result = read_ready(read, snapshot, board.evidence.restoring_row(), fetch);
     board.finish_evidence(result, cx);
 }
 
 pub(super) fn read_ready(
     read: Read,
     snapshot: Option<Snapshot>,
+    restoring_row: bool,
     mut fetch: impl FnMut(Option<String>) -> PageResponse,
 ) -> Result<ReadResult, subspace_api_client::Error> {
-    let mut read = pin!(read.read_with(snapshot, |cursor| ready(fetch(cursor))));
+    let mut read = pin!(read.read_with(snapshot, restoring_row, |cursor| ready(fetch(cursor))));
     match read.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(result) => result,
         Poll::Pending => panic!("the fixture pages are ready"),

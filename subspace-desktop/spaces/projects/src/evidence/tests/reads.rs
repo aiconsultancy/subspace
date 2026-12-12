@@ -1,16 +1,28 @@
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
-use serde_json::{Value, json};
-use subspace_api_client::Error;
-use subspace_framework::dashboard::{full_text::Hit, icon_button::IconButtonSize};
+use serde_json::Value;
+use subspace_api_client::{Client, Error};
+use subspace_framework::{client_test_support::Mock, dashboard::icon_button::IconButtonSize};
 
 use super::{
-    Availability, Read, assert_visible, complete, finish_pages, finish_read, group, hold_read,
-    page, row,
+    Availability, Filters, Read, assert_visible, complete, finish_pages, group, hold_read, page,
+    row,
 };
 use crate::{
     Tab,
     view::tests::{Page, narrow, settle},
 };
+
+#[test]
+fn project_evidence_requests_twenty_issues_per_page() {
+    let mock = Mock::new(|_| (501, String::new()));
+    let client = Client::loopback(&mock.base_url(), None).unwrap();
+    let query = Filters::default().query(None);
+    assert!(client.project_evidence("TST", &query).unwrap().is_none());
+    assert_eq!(
+        mock.requests()[0].path,
+        "/v1/projects/TST/evidence?limit=20&groupBy=tracker&state=all&addedBy=anyone"
+    );
+}
 
 #[gpui_kit::test]
 fn the_page_shows_loading_error_and_empty_then_hides_when_unsupported(cx: &mut TestAppContext) {
@@ -110,37 +122,6 @@ fn a_first_page_with_an_unknown_group_shows_an_invalid_response(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn a_continuation_with_an_unknown_group_restarts_without_committing_the_page(
-    cx: &mut TestAppContext,
-) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
-    let mut first = page(group("all", Value::Null), vec![row(2, "all", 0)]);
-    first.next_cursor = Some("second".into());
-    let invalid = page(group("all", Value::Null), vec![row(3, "missing", 0)]);
-    board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
-        board.evidence.seed_for_test(first);
-        complete(board, Read::More("second".into()), Ok(Some(invalid)), cx);
-        let evidence = &board.evidence;
-        assert_eq!(
-            evidence.pending.as_ref().map(|p| &p.read),
-            Some(&Read::First)
-        );
-        assert_eq!(evidence.report().unwrap().items.len(), 1);
-        hold_read(board, Read::First, cx);
-    });
-    assert_visible("project-evidence-row:TST-2", view);
-    board.update(view, |board, cx| {
-        finish_pages(
-            board,
-            [page(group("new", Value::Null), vec![row(3, "new", 0)])],
-            cx,
-        );
-    });
-    assert_visible("project-evidence-row:TST-3", view);
-}
-
-#[gpui_kit::test]
 fn a_changed_continuation_restarts_without_hiding_rows_and_drops_the_old_group(
     cx: &mut TestAppContext,
 ) {
@@ -233,56 +214,4 @@ fn a_missing_project_shows_the_error_and_keeps_project_evidence_available(cx: &m
         window.click("project-evidence-retry", cx);
         assert!(board.read(cx).evidence.pending.is_some());
     });
-}
-
-#[gpui_kit::test]
-fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
-    board.update(view, |board, cx| {
-        let record = board.record.as_mut().unwrap().as_mut().unwrap();
-        record.milestones = Ok(vec![
-            serde_json::from_value(json!({
-                "id": "delivery", "name": "First delivery", "status": "next", "version": 1
-            }))
-            .unwrap(),
-        ]);
-        board.projects = Some(Ok(vec![record.project.clone()]));
-        board.tab = Tab::Evidence;
-        hold_read(board, Read::Refresh(1), cx);
-        board.open_search_hit(&milestone_hit(), cx);
-        assert!(board.milestone_pages.detail.as_ref().unwrap().from == Tab::Evidence);
-    });
-    settle(view);
-    board.update(view, |board, cx| {
-        finish_read(board, |_| Ok(None), cx);
-        assert!(board.milestone_pages.detail.is_some());
-    });
-    settle(view);
-    view.update(|window, cx| window.click("milestone-back", cx));
-    settle(view);
-    view.update(|window, cx| {
-        let board = board.read(cx);
-        assert!(board.tab == Tab::Overview);
-        assert!(board.milestone_pages.detail.is_none());
-        assert!(window.try_find("project-evidence-loading").is_none());
-    });
-}
-
-fn milestone_hit() -> Hit {
-    serde_json::from_value(json!({
-        "target": {
-            "scope": {
-                "app": "fixture", "board": "projects", "endpoint": "https://example.com",
-                "tenant": "fixture", "account": "fixture"
-            },
-            "id": "delivery"
-        },
-        "document": {
-            "id": "delivery", "title": "First delivery", "body": "", "metadata": "",
-            "parent_id": "project-sub", "kind": "milestone", "navigation": "delivery",
-            "refreshed_at": 0
-        },
-        "excerpt": "First delivery", "score": 1.0
-    }))
-    .unwrap()
 }

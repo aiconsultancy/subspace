@@ -19,13 +19,13 @@ fn refresh_restarts_once_and_keeps_the_new_consistent_prefix() {
     let mut second = fresh.clone();
     second.items = page(group("c", Value::Null), vec![row(4, "c", 0)]).items;
     second.next_cursor = Some("new-third".into());
-    let mut invalid = second.clone();
-    invalid.items[0].group_key = "missing".into();
-    invalid.next_cursor = None;
+    let mut stale = second.clone();
+    stale.summary.entries += 1;
+    stale.next_cursor = None;
 
     let mut requests = Vec::new();
-    let mut replies = [first, reordered, fresh, second, invalid].into_iter();
-    let result = read_ready(Read::Refresh(3), None, |cursor| {
+    let mut replies = [first, reordered, fresh, second, stale].into_iter();
+    let result = read_ready(Read::Refresh(3), None, false, |cursor| {
         requests.push(cursor);
         Ok(Some(replies.next().expect("only one restart")))
     });
@@ -55,4 +55,19 @@ fn refresh_restarts_once_and_keeps_the_new_consistent_prefix() {
     assert_eq!(pages.report.groups[0].key, "c");
     assert_eq!(pages.report.summary.entries, 9);
     assert_eq!(pages.report.next_cursor.as_deref(), Some("new-third"));
+}
+
+#[test]
+fn refresh_rejects_an_unknown_group_even_when_the_directory_changes() {
+    let mut first = page(group("all", Value::Null), vec![row(2, "all", 0)]);
+    first.next_cursor = Some("second".into());
+    let invalid = page(group("new", Value::Null), vec![row(3, "missing", 0)]);
+    let mut replies = [first, invalid].into_iter();
+    let result = read_ready(Read::Refresh(2), None, false, |_| {
+        Ok(Some(replies.next().expect("malformed pages stop the read")))
+    });
+    assert!(matches!(
+        result,
+        Err(subspace_api_client::Error::InvalidResponse)
+    ));
 }

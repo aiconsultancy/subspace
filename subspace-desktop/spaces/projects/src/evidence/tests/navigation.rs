@@ -1,3 +1,5 @@
+mod back_failures;
+
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{

@@ -23,8 +23,22 @@ impl Evidence {
             Some(RowAnchor {
                 issue: place.row?,
                 pending: Rc::new(Cell::new(true)),
+                can_restart: true,
             })
         });
+    }
+
+    pub(super) fn restoring_row(&self) -> bool {
+        self.anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.pending.get())
+    }
+
+    pub(super) fn take_restart(&mut self) -> bool {
+        self.anchor
+            .as_mut()
+            .filter(|anchor| anchor.pending.get())
+            .is_none_or(|anchor| std::mem::take(&mut anchor.can_restart))
     }
 
     pub(super) fn committed_row_anchor(&self) -> Option<&RowAnchor> {
@@ -141,6 +155,7 @@ impl<'a> Place<'a> {
 pub(super) struct RowAnchor {
     issue: String,
     pending: Rc<Cell<bool>>,
+    can_restart: bool,
 }
 
 impl RowAnchor {

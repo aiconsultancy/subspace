@@ -88,18 +88,22 @@ impl Read {
     pub(super) async fn read_with<F: Future<Output = PageResponse>>(
         self,
         snapshot: Option<Snapshot>,
+        restoring_row: bool,
         mut fetch: impl FnMut(Option<String>) -> F,
     ) -> Result<ReadResult, Error> {
+        let mut fetch = |cursor| {
+            let request = fetch(cursor);
+            async move { request.await?.map(validate_page).transpose() }
+        };
         match self {
-            Self::First => read_prefix(1, fetch).await,
-            Self::Refresh(pages) => read_prefix(pages, fetch).await,
+            Self::First => read_prefix(1, restoring_row, fetch).await,
+            Self::Refresh(pages) => read_prefix(pages, restoring_row, fetch).await,
             Self::More(cursor) => {
+                let snapshot = snapshot.ok_or(Error::InvalidResponse)?;
                 let Some(page) = fetch(Some(cursor)).await? else {
                     return Ok(ReadResult::Unsupported);
                 };
-                if snapshot.is_some_and(|snapshot| snapshot.matches(&page))
-                    && groups_cover_rows(&page)
-                {
+                if snapshot.matches(&page) {
                     Ok(ReadResult::Loaded(Pages::first(page)))
                 } else {
                     Ok(ReadResult::Restart)
@@ -111,6 +115,7 @@ impl Read {
 
 async fn read_prefix<F: Future<Output = PageResponse>>(
     depth: usize,
+    restoring_row: bool,
     mut fetch: impl FnMut(Option<String>) -> F,
 ) -> Result<ReadResult, Error> {
     let mut can_restart = true;
@@ -118,9 +123,6 @@ async fn read_prefix<F: Future<Output = PageResponse>>(
         let Some(first) = fetch(None).await? else {
             return Ok(ReadResult::Unsupported);
         };
-        if !groups_cover_rows(&first) {
-            return Err(Error::InvalidResponse);
-        }
         let snapshot = Snapshot::from(&first);
         let mut loaded = Pages::first(first);
         for _ in 1..depth {
@@ -130,12 +132,13 @@ async fn read_prefix<F: Future<Output = PageResponse>>(
             let Some(next) = fetch(Some(cursor.clone())).await? else {
                 return Ok(ReadResult::Unsupported);
             };
-            if !snapshot.matches(&next) || !groups_cover_rows(&next) {
-                if std::mem::take(&mut can_restart) {
-                    continue 'refresh;
-                }
+            match (snapshot.matches(&next), restoring_row) {
+                (true, _) => {}
+                // Back shares its restart budget with subsequent continuation reads.
+                (false, true) => return Ok(ReadResult::Restart),
+                (false, false) if std::mem::take(&mut can_restart) => continue 'refresh,
                 // Keep the new consistent prefix and its last valid cursor.
-                break;
+                (false, false) => break,
             }
             if !loaded.accepts(&cursor, &next) {
                 return Err(Error::InvalidResponse);
@@ -146,11 +149,13 @@ async fn read_prefix<F: Future<Output = PageResponse>>(
     }
 }
 
-fn groups_cover_rows(page: &ProjectEvidence) -> bool {
+fn validate_page(page: ProjectEvidence) -> Result<ProjectEvidence, Error> {
     let groups: HashSet<_> = page.groups.iter().map(|group| group.key.as_str()).collect();
-    page.items
+    let covers_rows = page
+        .items
         .iter()
-        .all(|row| groups.contains(row.group_key.as_str()))
+        .all(|row| groups.contains(row.group_key.as_str()));
+    covers_rows.then_some(page).ok_or(Error::InvalidResponse)
 }
 
 #[cfg(test)]
