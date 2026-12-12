@@ -512,8 +512,9 @@ fi
 if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
     ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
 fi
-# Render needs the previously installed management key before it saves the new integration secrets.
-python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$scratch/extra-secrets.json" "$prune_secrets"
+render=(install-render "$etc/fleet.json" "$etc/secrets.json" "$scratch/extra-secrets.json" "$prune_secrets")
+if "$no_systemd"; then render+=(no-systemd); fi
+python3 "$app/lib/runtime.py" "${render[@]}"
 python3 "$app/lib/runtime.py" check
 if ! "$no_systemd"; then
     # Swap for the engines' swap allowances, before they start (lib/memory.py). A problem is reported, never fatal.
@@ -531,6 +532,7 @@ start_services
 if "$no_systemd"; then
     printf 'Captains with crew pin their root session once their OpenCode engine runs (runtime.py commission).\n'
 else
+    python3 "$app/lib/runtime.py" finish-proxy-key-rotation
     rm -f -- "$state/pending"
     # Crew need their captain's root session, created on the running engine. The gateway serves a
     # captain with crew only once its pin is rendered, so it keeps serving the rest meanwhile.

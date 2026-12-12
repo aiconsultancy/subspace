@@ -385,10 +385,11 @@ class InstalledFleet(unittest.TestCase):
         self.events = []
         real_durable = sessions.write_durable
 
-        def write(path, content, mode=0o600, group="root"):
+        def write(path, content, mode=0o600, group="root", **_):
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists() or path.read_text() != content:
                 path.write_text(content)
+                path.chmod(mode)
                 self.events.append(("write", path.name))
 
         def durable(path, text):
@@ -1404,7 +1405,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotIn("usageGuardFile",
                          runtime.crew_options(cfg, cfg["members"][1], self.state, 4097, "ses_fixture"))
 
-    def test_usage_collector_rotates_the_direct_polling_key_and_removes_only_legacy_copies(self):
+    def usage_collector_fleet(self):
         config, private = crew_fleet("ouzel")
         app = Path(self.root.name) / "app"
         config["stargate"] = {"ref": "b" * 40}
@@ -1414,6 +1415,12 @@ class InstalledFleet(unittest.TestCase):
         collector_source = checkout / "src/backends/quota/collector-snapshot.ts"
         collector_source.parent.mkdir(parents=True)
         collector_source.touch()
+        return config, private
+
+    def test_usage_collector_rotates_the_direct_polling_key_and_removes_only_legacy_copies(self):
+        config, private = self.usage_collector_fleet()
+        app = runtime.APP
+        checkout = runtime.stargate_checkout(config["stargate"]["ref"])
         config["stakeholders"] = {"slack": {"appId": "AFIXTURE1", "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}}
         config["usage"] = {"reportChannel": "CFIXTURE1"}
         extra = {"cloud": {}, "tokens": MANAGEMENT_KEY, "slack": {"atlas": {
@@ -1428,8 +1435,8 @@ class InstalledFleet(unittest.TestCase):
 
         def render():
             runtime.subprocess.run.reset_mock()
-            previous = json.loads(cache.read_text()) if cache.exists() else {}
-            runtime.render(runtime.validate(config, private), extra, previous_extra=previous)
+            runtime.install_render(runtime.validate(config, private), extra, False, activate=True)
+            runtime.finish_proxy_key_rotation()
             return json.loads((self.etc / "stargate.json").read_text())
 
         settings = render()
@@ -1541,6 +1548,63 @@ class InstalledFleet(unittest.TestCase):
         self.assertFalse(collector_key.exists())
         self.assertFalse(collector_path.exists())
         self.assertEqual(set((self.etc / "retired-units").read_text().splitlines()), {service, timer})
+
+    def test_usage_collector_maintenance_render_keeps_the_running_proxy_key(self):
+        config, private = self.usage_collector_fleet()
+        proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
+        cfg = runtime.validate(config, private)
+        cache = self.etc / "extra-secrets.json"
+        collector_key = self.etc / "quota-management-key"
+        proxy = self.etc / "proxy.json"
+        runtime.install_render(cfg, {"tokens": MANAGEMENT_KEY, "cloud": {}}, False, activate=True)
+        installed = cache.read_text()
+        running_key = json.loads(proxy.read_text())["management"]["secret-key"]
+        gateway_key = self.state / "gateway/quota-management-key"
+        runtime.write(gateway_key, running_key)
+        collector_key.unlink()
+
+        # Checkout activation and recovery render the installed secrets without restarting the proxy.
+        runtime.render(cfg, json.loads(installed))
+
+        self.assertEqual(cache.read_text(), installed)
+        self.assertEqual(gateway_key.read_text(), running_key)
+        self.assertEqual(collector_key.read_text(), running_key)
+        self.assertEqual(json.loads(proxy.read_text())["management"]["secret-key"], running_key)
+
+    def test_usage_collector_installer_retry_reuses_pending_replacement(self):
+        config, private = self.usage_collector_fleet()
+        proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
+        cfg = runtime.validate(config, private)
+        cache = self.etc / "extra-secrets.json"
+        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}}
+        runtime.write(cache, runtime.json_text(extra))
+        runtime.render_proxy.side_effect = OSError("Proxy config write failed")
+
+        with self.assertRaisesRegex(OSError, "Proxy config write failed"):
+            runtime.install_render(cfg, extra, False, activate=True)
+
+        saved = json.loads(cache.read_text())
+        replacement = saved["tokens"]["proxy-management-key"]
+        self.assertNotEqual(replacement, MANAGEMENT_KEY["proxy-management-key"])
+        self.assertEqual(saved["proxyManagementKeyState"], "pending")
+        self.assertFalse((self.etc / "quota-management-key").exists())
+        (self.state / "pending").unlink()
+
+        runtime.render_proxy.side_effect = self.render_proxy
+        staged = runtime.extra_snapshot(cfg, None, saved, prune=True)
+        self.assertEqual(staged["tokens"]["proxy-management-key"], replacement)
+        runtime.install_render(cfg, staged, True, activate=True)
+        self.assertEqual(json.loads(cache.read_text())["proxyManagementKeyState"], "pending")
+        self.assertEqual((self.etc / "quota-management-key").read_text(), replacement)
+        self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], replacement)
+        self.assertTrue((self.state / "pending").exists())
+
+        runtime.finish_proxy_key_rotation()
+        activated = json.loads(cache.read_text())
+        self.assertEqual(activated["tokens"]["proxy-management-key"], replacement)
+        self.assertEqual(activated["proxyManagementKeyState"], "snapshot")
 
     def test_usage_guard_keeps_the_management_key_away_from_a_native_rear_admirals_tools(self):
         config, private = crew_fleet("ouzel")

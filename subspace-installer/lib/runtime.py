@@ -1564,6 +1564,17 @@ def quota_key_hash(key):
     return hashlib.sha256(key.encode("ascii")).hexdigest()
 
 
+def remove_gateway_quota_keys(home, retired, *, include_officer_homes):
+    if not retired:
+        return
+    for path, digest in gateway_quota_keys(home, include_officer_homes=include_officer_homes):
+        if digest in retired:
+            try:
+                path.unlink(missing_ok=True)
+            except IsADirectoryError:
+                pass
+
+
 def snapshot_quota_key(extra, previous, copies):
     name = "proxy-management-key"
     key = extra["tokens"][name]
@@ -1571,19 +1582,20 @@ def snapshot_quota_key(extra, previous, copies):
     known = {quota_key_hash(value) for value in (key, previous_key) if value}
     retired = set(previous.get("retiredProxyManagementKeys", []))
     retired.update(known & copies)
-    # A previous key without a matching collector file may have been readable by a gateway.
+    # A render can recreate the collector file without activating CLIProxyAPI.
+    # Only an activating install can record that the previous key was installed for snapshots.
     if previous_key:
         try:
             collector_key = private_file(ETC / QUOTA_MANAGEMENT_KEY, optional=True)
         except ValueError:
             collector_key = None
-        if collector_key != previous_key.encode("ascii"):
+        if previous.get("proxyManagementKeyState") != "snapshot" or collector_key != previous_key.encode("ascii"):
             retired.add(quota_key_hash(previous_key))
     if retired:
         extra = {**extra, "retiredProxyManagementKeys": sorted(retired)}
         if quota_key_hash(key) in retired:
             extra["tokens"] = {**extra["tokens"], name: secrets.token_hex(32)}
-    return extra, retired
+    return extra
 
 
 def usage_guard_settings(cfg, home, collector_uid=None):
@@ -2151,7 +2163,9 @@ def extra_snapshot(cfg, directory, previous, prune):
         configured = [slack_tokens[agent][name] for agent in slack_members(cfg)]
         require(len(set(configured)) == len(configured), f"Each Slack bot needs its own {name}: two officers share one.")
     retired = previous.get("retiredProxyManagementKeys", [])
-    if ("proxy-management-key",) in files:
+    if previous.get("proxyManagementKeyState") == "pending":
+        tokens["proxy-management-key"] = previous["tokens"]["proxy-management-key"]
+    elif ("proxy-management-key",) in files:
         key = pattern(files["proxy-management-key",].decode("ascii").strip(), r"[a-zA-Z0-9_=-]{20,256}", "proxy management key")
         if quota_key_hash(key) not in retired:
             tokens["proxy-management-key"] = key
@@ -2523,6 +2537,11 @@ def stargate_has_subspace_agents(cfg):
 def stargate_has_usage_collector(cfg):
     source = stargate_checkout(cfg["stargate"]["ref"]) / "src/backends/quota/collector-snapshot.ts"
     return source.is_file()
+
+
+def collects_usage(cfg):
+    return (cfg["usageGuard"]["enabled"] and "reportChannel" not in cfg["integrations"]["usage"]
+            and stargate_has_usage_collector(cfg))
 
 
 def stargate_has_officer_model(cfg):
@@ -4136,6 +4155,10 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     if dirty.exists() and not recovering:
         print("Fleet checkout waits for the current installer changes to be applied.")
         return
+    extra = read_json(ETC / "extra-secrets.json", private=True)
+    if extra.get("proxyManagementKeyState") == "pending":
+        print("Fleet checkout waits for the installer to finish the proxy key rotation.")
+        return
     previous = progress["previous"]
     saved = progress["staged"]
     sources = ETC / "repository-sources.json"
@@ -4236,7 +4259,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     def activate(rows, restart=True, recovering=False):
         nonlocal restart_attempted
         candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=rows)
-        render(candidate, read_json(ETC / "extra-secrets.json", private=True))
+        render(candidate, extra)
         run(APP / "lib/runtime.py", "check")
         if not restart:
             return
@@ -4767,7 +4790,56 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def render(cfg, extra, prune=False, *, previous_extra=None):
+def install_render(cfg, extra, prune, *, activate):
+    """Save installer credentials before rendering and keep any replacement until activation."""
+    cache = ETC / "extra-secrets.json"
+    previous = read_json(cache, private=True) if cache.exists() else {}
+    name = "proxy-management-key"
+    previous_key = previous.get("tokens", {}).get(name)
+    state = previous.get("proxyManagementKeyState")
+    collect = collects_usage(cfg)
+    gateway = STATE / "gateway"
+    if state == "pending":
+        require(activate, "Run the installer with systemd activation to finish the pending proxy key rotation.")
+        extra = {**extra, "tokens": {**extra["tokens"], name: previous_key},
+                 "proxyManagementKeyState": state}
+        if retired := previous.get("retiredProxyManagementKeys"):
+            extra["retiredProxyManagementKeys"] = retired
+    elif activate and collect:
+        key = previous_key or extra["tokens"][name]
+        copies = {digest for _, digest in gateway_quota_keys(gateway, include_officer_homes=True)}
+        extra = snapshot_quota_key(extra, previous, copies)
+        extra = {**extra, "proxyManagementKeyState": "pending" if extra["tokens"][name] != key else "snapshot"}
+    elif collect and state == "snapshot" and extra["tokens"].get(name) == previous_key:
+        extra = {**extra, "proxyManagementKeyState": state}
+    if extra.get("proxyManagementKeyState") == "pending":
+        # A retry must restart CLIProxyAPI even when all rendered files already match.
+        (STATE / "pending").touch()
+    write(cache, json_text(extra), durable=True)
+    render(cfg, extra, prune)
+    quota_enabled = cfg["usageGuard"]["enabled"] or "reportChannel" in cfg["integrations"]["usage"]
+    if activate and previous_key and not quota_enabled and state != "pending":
+        rear = cfg["members"][0]
+        home = gateway if rear["harness"]["type"] == "opencode" else STATE / "agents" / rear["id"]
+        remove_gateway_quota_keys(home, {quota_key_hash(previous_key)}, include_officer_homes=False)
+
+
+def finish_proxy_key_rotation():
+    cache = ETC / "extra-secrets.json"
+    extra = read_json(cache, private=True)
+    state = extra.get("proxyManagementKeyState")
+    if state in {"pending", "snapshot"}:
+        remove_gateway_quota_keys(STATE / "gateway", extra.get("retiredProxyManagementKeys", []),
+                                  include_officer_homes=True)
+    if state == "pending":
+        if (ETC / "usage-collector.json").exists():
+            extra["proxyManagementKeyState"] = "snapshot"
+        else:
+            del extra["proxyManagementKeyState"]
+        write(cache, json_text(extra), pending=False, durable=True)
+
+
+def render(cfg, extra, prune=False):
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -4782,18 +4854,7 @@ def render(cfg, extra, prune=False, *, previous_extra=None):
     write(ETC / "session-roots.json",
           json_text({**recorded_roots(), **{agent_id: root["mode"] for agent_id, root in roots.items()}}))
     guard_enabled = cfg["usageGuard"]["enabled"]
-    collect_usage = (guard_enabled and "reportChannel" not in cfg["integrations"]["usage"]
-                     and stargate_has_usage_collector(cfg))
-    previous = extra if previous_extra is None else previous_extra
-    previous_key = previous.get("tokens", {}).get("proxy-management-key")
-    if collect_usage:
-        copies = {digest for _, digest in gateway_quota_keys(STATE / "gateway", include_officer_homes=True)}
-        extra, legacy_quota_keys = snapshot_quota_key(extra, previous, copies)
-    else:
-        legacy_quota_keys = {quota_key_hash(previous_key)} if previous_key else set()
-    # Keep retired fingerprints before removing any copies, so retries cannot reinstall a retired key.
-    if previous_extra is not None or extra != previous:
-        write(ETC / "extra-secrets.json", json_text(extra))
+    collect_usage = collects_usage(cfg)
     tokens = {**extra["tokens"], **extra.get("slack", {}).get(cfg["members"][0]["id"], {})}
     if not management_key_wanted(cfg):
         tokens.pop("proxy-management-key", None)
@@ -4978,13 +5039,6 @@ def render(cfg, extra, prune=False, *, previous_extra=None):
                     ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "gateway-key"],
                     input=tokens["proxy-management-key"], text=True, check=True,
                 )
-            elif legacy_quota_keys:
-                for path, digest in gateway_quota_keys(home, include_officer_homes=collect_usage):
-                    if digest in legacy_quota_keys:
-                        try:
-                            path.unlink(missing_ok=True)
-                        except IsADirectoryError:
-                            pass
             if guard_enabled:
                 directory(usage_guard_file().parent, 0o755, user)
                 writable.append(usage_guard_file().parent)
@@ -5284,16 +5338,19 @@ def compose(args):
 
 def main(args):
     verb, *tail = args
+    if verb == "finish-proxy-key-rotation":
+        finish_proxy_key_rotation()
+        return
     if verb == "usage-guard-summary":
         config = read_json(ETC / "fleet.json", private=True)
         configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
         print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
         return
     # install.sh --dry-run --no-systemd: the plan says what a run that leaves systemd and swap alone would do.
-    managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
+    managed = not (verb in {"plan", "install-render"} and tail[-1:] == ["no-systemd"])
     if not managed:
         tail = tail[:-1]
-    if verb in {"prepare", "plan", "render"}:
+    if verb in {"prepare", "plan", "render", "install-render"}:
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
         installed = ETC / "fleet.json"
@@ -5311,25 +5368,28 @@ def main(args):
         if saved_config is not None or not installed.exists():
             check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
-        require_usage_guard_source(cfg, installed_only=verb == "render")
-        if cfg["incidentMonitoring"] and verb != "render":
+        rendering = verb in {"render", "install-render"}
+        require_usage_guard_source(cfg, installed_only=rendering)
+        if cfg["incidentMonitoring"] and not rendering:
             require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
-        require_peer_message_source(cfg, installed_only=verb == "render")
-        require_slack_participant_source(cfg, installed_only=verb == "render")
-        require_officer_tool_sources(cfg, installed_only=verb == "render")
+        require_peer_message_source(cfg, installed_only=rendering)
+        require_slack_participant_source(cfg, installed_only=rendering)
+        require_officer_tool_sources(cfg, installed_only=rendering)
         if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
             require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"],
-                                       installed_only=verb == "render")
-        if verb == "render":
+                                       installed_only=rendering)
+        if rendering:
             # Say once per install which captains keep a root other than the workspace, and why.
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            if len(tail) == 4:
-                previous = read_json(cache, private=True) if cache.exists() else {}
-                render(cfg, read_json(tail[2], private=True), prune, previous_extra=previous)
+            if verb == "install-render":
+                install_render(cfg, read_json(tail[2], private=True), prune, activate=managed)
             else:
-                render(cfg, read_json(cache, private=True), prune)
+                extra = read_json(cache, private=True)
+                require(extra.get("proxyManagementKeyState") != "pending",
+                        "Run the installer to finish the pending proxy key rotation.")
+                render(cfg, extra, prune)
             return
         directory = Path(tail[-2]) if tail[-2] else None
         previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}
