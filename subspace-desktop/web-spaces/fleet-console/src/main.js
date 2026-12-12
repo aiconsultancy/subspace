@@ -365,10 +365,8 @@ function applyQuality() {
   root.dataset.quality = String(governor.level);
 }
 
-function issueBadge(shipId, memberId) {
-  const member = app.state.ships[shipId]?.crewMembers.find((entry) => entry.id === memberId);
-  return issues.badgeFor(member);
-}
+/** Issues as the scene sees them: badges are for the active fleet's crew. */
+const sceneIssues = issues.forScene((shipId, memberId) => app.state.ships[shipId]?.crewMembers.find((entry) => entry.id === memberId));
 
 /** A fleet's data for a tier that shows it. */
 function stateFor(selection) {
@@ -412,8 +410,7 @@ function sceneContext(t) {
     hover: app.hover ?? app.focusHover,
     focus: null,
     bracket: 0,
-    issueBadge,
-    issues,
+    issues: sceneIssues,
     scroll: boardScroll.get,
     emptyTitle: "Fleet Console",
     emptyDetail: activeEndpoint() ? `Stargate API · ${activeEndpoint()}` : "",

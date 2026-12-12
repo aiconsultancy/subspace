@@ -66,16 +66,19 @@ export function createIssueBinding({ getBridge, onChange }) {
       return resolver?.get(id) ?? null;
     },
     /**
-     * A member's first linked issue: its identifier and tone, with its title
-     * and state once the board answers; null when the board has no such issue.
+     * An issue by identifier: its identifier and tone, with its title and
+     * state once the board answers; null when the board has no such issue.
      */
-    issueFor(member) {
-      const id = this.idsFor(member)[0];
-      if (!id) return null;
+    describe(id) {
+      if (!enabled || !id) return null;
       const answer = resolver.get(id);
       if (answer && answer.state !== "available" && answer.state !== "pending") return null;
       const summary = answer?.state === "available" ? answer.summary : null;
       return { id, title: summary?.title ?? null, state: summary?.state?.name ?? null, tone: summary ? issueStateOf(summary.state?.kind).tone : "muted" };
+    },
+    /** A member's first linked issue, as `describe` tells it. */
+    issueFor(member) {
+      return this.describe(this.idsFor(member)[0]);
     },
     /** The canvas badge for a member: its first linked issue, toned by state. */
     badgeFor(member) {
@@ -90,6 +93,19 @@ export function createIssueBinding({ getBridge, onChange }) {
     },
     refresh() {
       resolver?.refresh();
+    },
+    /**
+     * What the scene may ask about issues, and nothing else: a member's badge
+     * by ship and member id (found with `memberAt`), their first issue, the
+     * issue a task names and an issue by identifier.
+     */
+    forScene(memberAt) {
+      return Object.freeze({
+        badge: (shipId, memberId) => this.badgeFor(memberAt(shipId, memberId)),
+        issueFor: (member) => this.issueFor(member),
+        taskIssue: (task) => this.taskIssue(task),
+        describe: (id) => this.describe(id),
+      });
     },
   };
 }

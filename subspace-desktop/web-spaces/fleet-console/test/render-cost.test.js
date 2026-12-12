@@ -9,7 +9,7 @@ import { loadedState, NOW } from "./fixtures.js";
 
 async function context(overrides = {}) {
   const state = await loadedState();
-  return { W: 1000, H: 640, now: NOW, clock: NOW, anim: 1000, reduced: false, dark: true, fleet: state.fleet, ships: state.ships, packets: [], unavailableSince: state.unavailableSince, hover: null, issueBadge: () => null, ...overrides };
+  return { W: 1000, H: 640, now: NOW, clock: NOW, anim: 1000, reduced: false, dark: true, fleet: state.fleet, ships: state.ships, packets: [], unavailableSince: state.unavailableSince, hover: null, issues: null, ...overrides };
 }
 
 function landedNav() {

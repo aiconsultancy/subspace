@@ -92,11 +92,11 @@ function projectCard(list, ctx, [x, y, w, h], context, member) {
   const taskW = w - 28 - (nextW ? nextW + 10 : 0);
   if (context.current) {
     const issueId = ctx.issues?.taskIssue(context.current) ?? null;
-    const issue = issueId ? ctx.issues.issueFor(member) : null;
+    const issue = issueId ? ctx.issues.describe(issueId) : null;
     card(list, [x + 14, boxY, taskW, 50], { fill: null });
     list.text(issueId ?? MOVIES.terms.current, x + 24, boxY + 18, { size: 11.5, mono: true, color: ["fg", 1], max: taskW * 0.5 });
-    if (issue?.id === issueId && issue.state) list.text(issue.state, x + 14 + taskW - 10, boxY + 18, { size: 11.5, color: [issue.tone, 1], align: "right", max: taskW * 0.45 });
-    list.text(issue?.id === issueId && issue.title ? issue.title : context.current.summary, x + 24, boxY + 38, { size: 12.5, color: ["strong", 1], max: taskW - 20 });
+    if (issue?.state) list.text(issue.state, x + 14 + taskW - 10, boxY + 18, { size: 11.5, color: [issue.tone, 1], align: "right", max: taskW * 0.45 });
+    list.text(issue?.title || context.current.summary, x + 24, boxY + 38, { size: 12.5, color: ["strong", 1], max: taskW - 20 });
   }
   if (nextW) {
     const nx = x + w - 14 - nextW;

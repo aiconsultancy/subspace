@@ -161,3 +161,23 @@ test("the issue binding uses sample answers, the bridge, or nothing at all", asy
   assert.deepEqual(live.idsFor(starbuck), ["FLT-212"]);
   assert.ok(changes >= 1);
 });
+
+test("describe tells an issue by identifier, issueFor is a member's first, and the scene gets only what it reads", async () => {
+  const { createIssueBinding } = await import("../src/issue-binding.js");
+  const { sampleFleet } = await import("./fixtures.js");
+  const starbuck = sampleFleet().ships.galactica.crewMembers[0];
+  const sample = createIssueBinding({ getBridge: () => null, onChange: () => {} });
+  assert.equal(sample.describe("FLT-212"), null, "nothing before a source is chosen");
+  await sample.setup(true);
+  assert.deepEqual(sample.issueFor(starbuck), sample.describe(sample.idsFor(starbuck)[0]));
+  assert.equal(sample.describe(null), null);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sample.describe("FLT-212").id, "FLT-212");
+  const scene = sample.forScene((ship, member) => (ship === "galactica" && member === starbuck.id ? starbuck : null));
+  assert.deepEqual(Object.keys(scene).sort(), ["badge", "describe", "issueFor", "taskIssue"]);
+  assert.ok(Object.isFrozen(scene));
+  assert.deepEqual(scene.badge("galactica", starbuck.id), sample.badgeFor(starbuck));
+  assert.equal(scene.badge("galactica", "nobody"), null);
+  assert.deepEqual(scene.issueFor(starbuck), sample.issueFor(starbuck));
+  assert.equal(scene.taskIssue({ summary: "Fix FLT-212 now" }), "FLT-212");
+});

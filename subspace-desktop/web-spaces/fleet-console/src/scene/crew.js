@@ -112,7 +112,7 @@ export function buildCrewTier(list, ctx, selection) {
   for (const card of cards) drawCard(list, ctx, L, card);
   const { C } = L;
   drawDial(list, ctx, view, C.x, C.y, L.r, false);
-  drawIssueBadge(list, ctx.issueBadge?.(ship.id, view.id), C.x + 22, C.y - L.R - 15);
+  drawIssueBadge(list, ctx.issues?.badge(ship.id, view.id), C.x + 22, C.y - L.R - 15);
   const ly = C.y + L.R + 38;
   list.text(view.name, C.x, ly, { size: 14, weight: 600, color: ["strong", 1], align: "center" });
   list.text(`${labelOf(view.state)} · ${dur(ctx, view.since)}${view.task ? ` · ${view.task.phase}` : ""}`, C.x, ly + 17, { size: 11, weight: 500, mono: true, color: [toneOf(view.state), 1], align: "center", max: ctx.W * 0.6 });
