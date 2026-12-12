@@ -31,4 +31,76 @@ describe("URL search", () => {
 
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
+
+  it("keeps typing queued when an older submission reaches the address", () => {
+    vi.useFakeTimers();
+
+    try {
+      const onSearch = vi.fn<(text: string) => void>();
+
+      const { rerender } = render(
+        <UrlSearchBox label="Search evidence" value="" onSearch={onSearch} />,
+      );
+
+      const field = screen.getByRole("searchbox", { name: "Search evidence" });
+
+      fireEvent.change(field, { target: { value: "deploy" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      fireEvent.change(field, { target: { value: "deployment" } });
+      rerender(
+        <UrlSearchBox
+          label="Search evidence"
+          value="deploy"
+          onSearch={onSearch}
+        />,
+      );
+
+      expect(field).toHaveValue("deployment");
+      expect(onSearch).toHaveBeenCalledExactlyOnceWith("deploy");
+      act(() => {
+        vi.runAllTimers();
+      });
+      expect(onSearch.mock.calls).toStrictEqual([["deploy"], ["deployment"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows an external change when nothing is queued", () => {
+    const onSearch = vi.fn<(text: string) => void>();
+
+    const { rerender } = render(
+      <UrlSearchBox
+        label="Search evidence"
+        value="deploy"
+        onSearch={onSearch}
+      />,
+    );
+
+    rerender(
+      <UrlSearchBox label="Search evidence" value="" onSearch={onSearch} />,
+    );
+
+    expect(
+      screen.getByRole("searchbox", { name: "Search evidence" }),
+    ).toHaveValue("");
+    expect(onSearch).not.toHaveBeenCalled();
+  });
+
+  it("submits a cleared draft even when the address still shows the old empty value", () => {
+    const onSearch = vi.fn<(text: string) => void>();
+
+    render(
+      <UrlSearchBox label="Search evidence" value="" onSearch={onSearch} />,
+    );
+
+    const field = screen.getByRole("searchbox", { name: "Search evidence" });
+
+    fireEvent.change(field, { target: { value: "deploy" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+
+    expect(onSearch.mock.calls).toStrictEqual([["deploy"], [""]]);
+  });
 });
