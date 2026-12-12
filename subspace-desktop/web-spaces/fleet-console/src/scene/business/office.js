@@ -3,7 +3,7 @@
 
 import { crewView, shipCounts } from "../../model.js";
 import { wordsFor } from "../../universe.js";
-import { GAP, answering, card, columnsFor, contentBox, eyebrow, footRoom, glyphBox, gridLayout, landscapeEntry } from "../board.js";
+import { END_PAD, GAP, answering, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, landscapeEntry } from "../board.js";
 import { segments, statusPill } from "./parts.js";
 
 const TEAM_ROW = 34;
@@ -48,5 +48,5 @@ export function officeTier(list, ctx) {
   const grid = gridLayout(box.x, top, box.w, fleets.length, columnsFor(box.w, [[1000, 3], [560, 2], [0, 1]]), 12, (i) => cardHeight(entries[i]));
   fleets.forEach((fleet, i) => groupCard(list, ctx, grid.rects[i], fleet, entries[i]));
   if (!fleets.length) list.text(`No ${words.fleets.toLowerCase()} yet`, box.x, top + 20, { size: 13, color: ["muted", 1] });
-  list.extent = (fleets.length ? grid.bottom : top + 30) + footRoom(ctx);
+  list.extent = (fleets.length ? grid.bottom : top + 30) + END_PAD;
 }

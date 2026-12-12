@@ -5,7 +5,7 @@ import { formatDuration } from "../../format.js";
 import { crewView, labelOf, toneOf } from "../../model.js";
 import { DAY_MS, outcomesBetween, outcomesOf, taskStart } from "../../outcomes.js";
 import { termsFor, wordsFor } from "../../universe.js";
-import { GAP, card, contentBox, eyebrow, footRoom, gitLine, monoWidth, subagentText, tookAgo } from "../board.js";
+import { END_PAD, GAP, card, contentBox, eyebrow, gitLine, monoWidth, subagentText, tookAgo } from "../board.js";
 import { SIDE_W, filmStrip, frame, lamp, lampWord, slate } from "./parts.js";
 
 const REEL_W = 330;
@@ -191,5 +191,5 @@ export function runnerTier(list, ctx, ship, member, clap) {
   cy = standIns(list, ctx, colX, cy + 12, colW, view.subagents);
   const top = Math.max(cy, wide ? captionY + 16 : 0) + GAP + 12;
   const bottom = takeLog(list, ctx, box.x, top, box.w, member);
-  list.extent = bottom + footRoom(ctx);
+  list.extent = bottom + END_PAD;
 }

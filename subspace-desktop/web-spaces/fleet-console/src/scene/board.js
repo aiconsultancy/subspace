@@ -40,11 +40,14 @@ export function gridLayout(x, y, w, count, cols, gap, heightOf) {
   return { rects, cellW, bottom: count ? top - gap : y };
 }
 
-/** Room below the content for the tier stack and frame readout in the stage's lower corners. */
-export function footRoom(ctx) {
-  const reach = (ctx.avoid ?? []).filter((box) => box.y0 > ctx.H / 2).map((box) => ctx.H - box.y0);
-  return Math.max(24, ...reach);
-}
+/** Space left under a board's last card. */
+export const END_PAD = 24;
+
+/**
+ * How much of the stage a board shows: its height above the footer band
+ * that holds the tier stack and hints (`ctx.foot`). A board scrolls within it.
+ */
+export const boardView = (ctx) => Math.max(1, ctx.H - (ctx.foot ?? 0));
 
 /** The width of a word set in the mono font. */
 export const monoWidth = (text, size) => String(text).length * size * MONO_EM;

@@ -6,7 +6,7 @@ import { formatDuration } from "../../format.js";
 import { captainLine, crewView, shipCounts, shipState, toneOf } from "../../model.js";
 import { HALF_DAY_MS, standup } from "../../outcomes.js";
 import { termsFor, wordsFor } from "../../universe.js";
-import { GAP, card, columnsFor, contentBox, eyebrow, footRoom, gitLine, glyph, glyphBox, gridLayout, monoWidth } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, glyphBox, gridLayout, monoWidth } from "../board.js";
 import { TEAM_COLUMNS, doneToday, officerCard } from "./group.js";
 import { statusPill } from "./parts.js";
 
@@ -109,7 +109,7 @@ export function teamTier(list, ctx, ship) {
     card(list, [box.x, y, box.w, 64], { r: 8, stroke: ["red", 1] });
     statusPill(list, ctx, box.x + box.w - 16, y + 22, `ship:${ship.id}`, shipState(ship, detail));
     list.text(ship.error ?? "No answer from the gateway", box.x + 16, y + 44, { size: 13, color: ["red", 1], max: box.w - 32 });
-    list.extent = y + 64 + footRoom(ctx);
+    list.extent = y + 64 + END_PAD;
     return;
   }
   const grid = gridLayout(box.x, y, box.w, members.length, columnsFor(box.w, TEAM_COLUMNS), 12, () => ENGINEER_H);
@@ -117,5 +117,5 @@ export function teamTier(list, ctx, ship) {
   if (!members.length) list.text(detail ? `No ${words.crew.toLowerCase()}` : "Reading the team…", box.x, y + 20, { size: 12.5, color: ["muted", 1] });
   y = (members.length ? grid.bottom : y + 30) + 16;
   const bottom = standupBoard(list, ctx, box.x, y, box.w, members);
-  list.extent = bottom + footRoom(ctx);
+  list.extent = bottom + END_PAD;
 }

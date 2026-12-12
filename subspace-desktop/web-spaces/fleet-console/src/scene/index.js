@@ -12,6 +12,7 @@ import { buildShipTier } from "./ship.js";
 import { buildCrewTier } from "./crew.js";
 import { buildLandscapeTier } from "./landscape.js";
 import { drawFrame } from "./common.js";
+import { boardView } from "./board.js";
 import { moviesBoard } from "./movies/index.js";
 import { businessBoard } from "./business/index.js";
 
@@ -44,17 +45,18 @@ export function buildTier(selection, ctx, extra = {}) {
 const IDENTITY = Object.freeze({ s: 1, tx: 0, ty: 0 });
 
 /** How far a board tier is scrolled: what the person asked for, kept within its content. */
-const scrollOf = (ctx, selection, list) => Math.max(0, Math.min(ctx.scroll?.(selection) ?? 0, list.extent - ctx.H));
+const scrollOf = (ctx, selection, list) => Math.max(0, Math.min(ctx.scroll?.(selection) ?? 0, list.extent - boardView(ctx)));
 
 /** Hit regions moved with a layer. */
 const offsetHits = (hits, dx, dy) =>
   dx || dy ? hits.map((hit) => (hit.rect ? { ...hit, rect: [hit.rect[0] + dx, hit.rect[1] + dy, hit.rect[2], hit.rect[3]] } : { ...hit, x: hit.x + dx, y: hit.y + dy })) : hits;
 
-/** A thin thumb at the stage's right edge while a tier is taller than the stage. */
+/** A thin thumb at the stage's right edge while a tier is taller than the board's view. */
 function scrollThumb(ctx, extent, scroll) {
   const list = createList();
-  const h = Math.max(28, (ctx.H * ctx.H) / extent);
-  list.rrect(ctx.W - 7, 4 + ((ctx.H - 8 - h) * scroll) / (extent - ctx.H), 3, h, 1.5, { fill: ["muted", 0.45] });
+  const view = boardView(ctx);
+  const h = Math.min(view - 8, Math.max(28, (view * view) / extent));
+  list.rrect(ctx.W - 7, 4 + ((view - 8 - h) * scroll) / (extent - view), 3, h, 1.5, { fill: ["muted", 0.45] });
   return list.items;
 }
 
@@ -80,7 +82,7 @@ function composeBoard(board, nav, ctx, t) {
   const list = buildTier(nav.sel, ctx);
   const scroll = scrollOf(ctx, nav.sel, list);
   frame.layers.push({ transform: { s: 1, tx: 0, ty: -scroll }, alpha: 1, items: list.items });
-  if (list.extent > ctx.H) frame.layers.push({ transform: IDENTITY, alpha: 1, items: scrollThumb(ctx, list.extent, scroll) });
+  if (list.extent > boardView(ctx)) frame.layers.push({ transform: IDENTITY, alpha: 1, items: scrollThumb(ctx, list.extent, scroll) });
   frame.interactive = true;
   frame.hits = offsetHits(list.hits, 0, -scroll);
   frame.animated = list.animated;

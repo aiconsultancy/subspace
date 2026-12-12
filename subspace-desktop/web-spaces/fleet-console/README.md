@@ -23,7 +23,9 @@ The fleet universe in Subspace's **Settings › Appearance** changes how the
 same tiers look. Space is the map above. Movies and Business draw each tier
 as a board of cards that fits the stage's width and scrolls up and down when
 it is taller than the stage (wheel, arrow, Page Up/Down, Home and End keys,
-and focusing an inspector row brings its card into view). Nothing scrolls
+and focusing an inspector row brings its card into view). The tier stack
+and hints sit in a band along the stage's foot, and a board scrolls in the
+stage above it, so nothing on a board is ever under them. Nothing scrolls
 sideways: columns drop to fewer as the stage narrows.
 
 | Tier | Movies | Business |

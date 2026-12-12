@@ -54,6 +54,9 @@ const clock = () => performance.now() / slowmo;
 const root = document.documentElement;
 const chrome = createChrome(() => app.universe);
 const stage = document.getElementById("stage");
+const hintBox = stage.querySelector(".hint");
+/** Space in a board's footer band above the tier stack and hints. */
+const FOOT_PAD = 8;
 const labels = document.getElementById("labels");
 const reducedQuery = matchMedia("(prefers-reduced-motion: reduce)");
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
@@ -80,6 +83,8 @@ const app = {
   animated: false,
   /** A node to scroll into view on a board, when its inspector row takes focus. */
   reveal: null,
+  /** The height of a board's footer band: the tier stack and hints. 0 in Space. */
+  foot: 0,
   hits: [],
   W: 800,
   H: 560,
@@ -129,6 +134,7 @@ function applyUniverse(theme) {
   root.dataset.universe = universe;
   if (app.universe === universe) return;
   app.universe = universe;
+  measureAvoid();
   boardScroll.reset();
   if (nav.state.warp) nav.jump(nav.target(), clock());
   if (!inSpace()) nav.state.intro = null;
@@ -186,13 +192,21 @@ function fallbackToCanvas() {
   requestRender();
 }
 
-/** The tier stack's box on the stage, and the frame-time readout's when shown: the Fleets tier's labels keep clear of them. */
+/**
+ * The tier stack's box on the stage, and the frame-time readout's when shown:
+ * the Fleets tier's labels keep clear of them. On a board, the tier stack and
+ * hints sit in a footer band along the stage's foot: its height is `app.foot`,
+ * and the board scrolls in the stage above it.
+ */
 function measureAvoid() {
   const box = stage.getBoundingClientRect();
   app.avoid = [chrome.el.depth, stage.querySelector(".perf-hud:not([hidden])")].flatMap((element) => {
     const rect = element?.getBoundingClientRect();
     return rect?.width && rect.height ? [{ x0: rect.left - box.left - 8, y0: rect.top - box.top - 8, x1: rect.right - box.left + 8, y1: rect.bottom - box.top + 8 }] : [];
   });
+  const tops = inSpace() ? [] : [chrome.el.depth, hintBox].map((element) => element.getBoundingClientRect()).filter((rect) => rect.height).map((rect) => rect.top);
+  app.foot = tops.length ? Math.ceil(box.bottom - Math.min(...tops)) + FOOT_PAD : 0;
+  stage.style.setProperty("--board-foot", `${app.foot}px`);
 }
 
 new ResizeObserver(() => {
@@ -210,6 +224,7 @@ const avoidObserver = new ResizeObserver(() => {
   requestRender();
 });
 avoidObserver.observe(chrome.el.depth);
+avoidObserver.observe(hintBox);
 
 // ---------- frame loop ----------
 
@@ -391,6 +406,7 @@ function sceneContext(t) {
     unavailableSince: app.state.unavailableSince,
     fleets: fleetsView(),
     avoid: app.avoid ?? [],
+    foot: app.foot,
     stateFor: app.manager ? stateFor : null,
     sample: app.sample,
     hover: app.hover ?? app.focusHover,
@@ -442,7 +458,7 @@ function frame() {
   if (overlay.render(composed)) stats.overlay();
   app.hits = composed.interactive ? composed.hits : [];
   app.animated = composed.animated;
-  if (!composed.space && boardScroll.afterFrame(composed, nav.state.sel, app.H, app.reveal)) requestRender();
+  if (!composed.space && boardScroll.afterFrame(composed, nav.state.sel, app.H - app.foot, app.reveal)) requestRender();
   app.reveal = null;
   const work = performance.now() - now;
   if (continuous && !textOnly) {

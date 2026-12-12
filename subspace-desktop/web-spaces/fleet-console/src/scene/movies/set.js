@@ -5,7 +5,7 @@ import { formatDuration } from "../../format.js";
 import { captainLine, crewView, shipCounts, shipState, toneOf } from "../../model.js";
 import { HALF_DAY_MS, countSince, countText, currentTasks, outcomesBetween, spans, startOfDay } from "../../outcomes.js";
 import { statusWord, termsFor, wordsFor } from "../../universe.js";
-import { GAP, card, columnsFor, contentBox, eyebrow, footRoom, gitLine, glyph, gridLayout, monoWidth } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, gridLayout, monoWidth } from "../board.js";
 import { MONITOR_H, SIDE_W, dailies, lamp, monitor, slate } from "./parts.js";
 
 const SHOT_H = 282;
@@ -98,7 +98,7 @@ export function setTier(list, ctx, ship, index, clap) {
     card(list, [box.x, y + GAP, box.w, 64], { stroke: ["red", 1] });
     lamp(list, ctx, box.x + box.w - 14, y + GAP + 22, shipState(ship, detail));
     list.text(ship.error ?? "No answer from the gateway", box.x + 16, y + GAP + 44, { size: 13, color: ["red", 1], max: box.w - 32 });
-    list.extent = y + GAP + 64 + footRoom(ctx);
+    list.extent = y + GAP + 64 + END_PAD;
     return;
   }
   const rect = side ? [box.x + slateW + GAP, box.y, SIDE_W, y - box.y] : [box.x, y + GAP, box.w, MONITOR_H];
@@ -116,5 +116,5 @@ export function setTier(list, ctx, ship, index, clap) {
   const lanes = members.map((member) => ({ label: member.name, spans: spans([...outcomesBetween(member, from, ctx.now), ...currentTasks(member)], from, ctx.now) }));
   const top = (members.length ? grid.bottom : y + 44) + GAP;
   const bottom = lanes.length ? dailies(list, ctx, box.x, top, box.w, lanes, `Takes on this ${words.ship.toLowerCase()}, last 12 hours`) : top;
-  list.extent = bottom + footRoom(ctx);
+  list.extent = bottom + END_PAD;
 }

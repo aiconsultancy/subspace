@@ -33,6 +33,12 @@ export function bindStage({ stage, canvas, hits, hover, tip, chrome, go, fleet, 
   });
   stage.addEventListener("pointermove", (event) => {
     if (event.target.closest(".depth")) return;
+    if (event.target.closest(".board-foot")) {
+      // A board's footer band covers the stage under it: nothing there is hovered.
+      hover(null);
+      chrome.hideTip();
+      return;
+    }
     const [x, y] = position(event, stage);
     const hit = hitAt(hits(), x, y);
     hover(hit?.id ?? null);
@@ -45,7 +51,7 @@ export function bindStage({ stage, canvas, hits, hover, tip, chrome, go, fleet, 
     chrome.hideTip();
   });
   stage.addEventListener("click", (event) => {
-    if (event.target.closest(".depth")) return;
+    if (event.target.closest(".depth, .board-foot")) return;
     const hit = hitAt(hits(), ...position(event, stage));
     if (hit?.kind === "fleet") go(fleetTier(hit.fleet));
     else if (hit?.kind === "ship") go({ level: 1, fleet: fleet(), ship: hit.ship, crew: null });

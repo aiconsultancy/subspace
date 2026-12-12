@@ -43,7 +43,9 @@ standup and delivery per hour. Space stays as it is.
   columns to one, Business teams from four to two to one, and text
   truncates or wraps. A board taller than the stage scrolls up and down with
   the wheel and the arrow, Page Up, Page Down, Home and End keys, and
-  focusing an inspector row brings its card into view. Nothing scrolls
+  focusing an inspector row brings its card into view. The tier stack and
+  hints sit in a footer band along the stage's foot, and the board scrolls
+  in the stage above it, so no card or text is under them. Nothing scrolls
   sideways.
 - **Data.** Everything shown comes from the Fleet API. Counts of finished
   work use each context's retained outcomes and its total; a count that may
@@ -68,13 +70,14 @@ standup and delivery per hour. Space stays as it is.
 
 ## Delivery
 
-`mise run test` in the Space folder runs 481 tests, all passing. New tests
+`mise run test` in the Space folder runs 482 tests, all passing. New tests
 cover the column steps for sets and teams, no drawing or hit target past the
 stage's sides at seven widths, even borders, inspector reach for every set,
 team, runner and engineer, words per universe, the outcome selectors behind
 Dailies, Delivery and the standup, text wrapping, board scrolling, status
-fades, the toolbar's counts, the clapstick phase, the org line, and Space
-frames unchanged.
+fades, the toolbar's counts, the clapstick phase, the org line, content
+ending above the footer band at several stage sizes, and Space frames
+unchanged.
 
 Space was compared with the code on `main` before this change, on the sample fleet at
 three widths, with and without reduced motion: its frames, inspector panels,

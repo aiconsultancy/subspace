@@ -6,7 +6,7 @@ import { formatDuration } from "../../format.js";
 import { crewView, labelOf, taskTook, toneOf } from "../../model.js";
 import { DAY_MS, currentTasks, outcomesBetween, outcomesOf, spans } from "../../outcomes.js";
 import { termsFor, wordsFor } from "../../universe.js";
-import { GAP, card, columnsFor, contentBox, eyebrow, footRoom, glyphBox, gridLayout, monoWidth, prTone, subagentText, timeline, timelineHeight } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, monoWidth, prTone, subagentText, timeline, timelineHeight } from "../board.js";
 import { statusPill } from "./parts.js";
 
 const HEAD_H = 92;
@@ -153,5 +153,5 @@ export function engineerTier(list, ctx, ship, member) {
   issueCard(list, ctx, trio.rects[1], member);
   nextCard(list, ctx, trio.rects[2], view);
   y = worklog(list, ctx, box.x, trio.bottom + GAP, box.w, member, view) + GAP;
-  list.extent = taskTable(list, ctx, box.x, y, box.w, member) + footRoom(ctx);
+  list.extent = taskTable(list, ctx, box.x, y, box.w, member) + END_PAD;
 }

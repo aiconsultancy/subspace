@@ -279,3 +279,32 @@ test("the toolbar counts the open set or team on a board, and the whole fleet in
   assert.match(text(runner, "business"), /Up next \d+ Done, 24h \d+\+? Helpers \d+$/);
   assert.equal(text({ ...set, ship: "resolute" }, "movies"), "Set Unavailable");
 });
+
+test("a board's content ends above its footer band for the tier stack and hints, at scroll 0 and at the end", async () => {
+  const state = await loadedState();
+  const bottomOf = (item) => (item.k === "rrect" ? item.y + item.h : item.k === "text" ? item.y + (item.lines - 1) * item.lh : -Infinity);
+  for (const universe of BOARDS) {
+    for (const [W, H, foot] of [[1100, 800, 44], [700, 600, 44], [360, 640, 84], [1100, 300, 44]]) {
+      for (const selection of [{ ...production, level: -1 }, production, set, runner]) {
+        for (const scroll of [0, Infinity]) {
+          const nav = createNavigator({ universe: () => universe, reduced: () => true });
+          nav.jump(selection, 0);
+          const ctx = { ...state, universe, W, H, foot, now: NOW, reduced: true, fleets: fleetsOf(state), scroll: () => scroll };
+          const frame = composeFrame(nav.state, ctx, 1000, 0.016);
+          const view = H - foot;
+          const where = `${universe} level ${selection.level} at ${W}x${H}, scrolled ${scroll ? "to the end" : "to the top"}`;
+          const tier = frame.layers.find((layer) => layer.items.some((item) => item.k === "text"));
+          const fits = frame.extent <= view;
+          if (scroll === Infinity || fits) {
+            for (const item of tier.items) assert.ok(bottomOf(item) + tier.transform.ty <= view + 0.5, `${where}: ${item.k} "${item.s ?? ""}" under the band`);
+          }
+          if (!fits) {
+            const [thumb] = frame.layers.at(-1).items;
+            assert.equal(thumb.x, W - 7, `${where}: a scroll thumb`);
+            assert.ok(thumb.y + thumb.h <= view, `${where}: the thumb stays above the band`);
+          }
+        }
+      }
+    }
+  }
+});

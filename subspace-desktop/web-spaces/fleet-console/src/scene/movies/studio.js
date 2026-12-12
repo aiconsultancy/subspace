@@ -3,7 +3,7 @@
 
 import { shipCounts, shipState } from "../../model.js";
 import { wordsFor } from "../../universe.js";
-import { GAP, answering, card, columnsFor, contentBox, footRoom, gridLayout, landscapeEntry } from "../board.js";
+import { END_PAD, GAP, answering, card, columnsFor, contentBox, gridLayout, landscapeEntry } from "../board.js";
 import { filmStrip, frame, lamp, slate, stripLayout } from "./parts.js";
 
 const FRAME_H = 40;
@@ -53,5 +53,5 @@ export function studioTier(list, ctx, clap) {
   const grid = gridLayout(box.x, top + GAP, box.w, fleets.length, columnsFor(box.w, [[720, 2], [0, 1]]), 12, (i, w) => cardHeight(entries[i], w));
   fleets.forEach((fleet, i) => productionCard(list, ctx, grid.rects[i], fleet, entries[i]));
   if (!fleets.length) list.text(`No ${words.fleets.toLowerCase()} yet`, box.x, top + GAP + 20, { size: 13, color: ["muted", 1] });
-  list.extent = (fleets.length ? grid.bottom : top + GAP + 30) + footRoom(ctx);
+  list.extent = (fleets.length ? grid.bottom : top + GAP + 30) + END_PAD;
 }

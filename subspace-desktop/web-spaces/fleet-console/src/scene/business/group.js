@@ -6,7 +6,7 @@ import { formatPercent, formatUptime } from "../../format.js";
 import { captainLine, crewView, shipCounts, shipState } from "../../model.js";
 import { countSince, countText, startOfDay } from "../../outcomes.js";
 import { crewCount, termsFor, wordsFor } from "../../universe.js";
-import { GAP, card, columnsFor, contentBox, eyebrow, footRoom, glyphBox, gridLayout, meter, tally } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, meter, tally } from "../board.js";
 import { delivery, engineerRow, segments, statusPill } from "./parts.js";
 
 /** Column counts for team cards: four, then two, then one. */
@@ -137,5 +137,5 @@ export function groupTier(list, ctx) {
   fleet.ships.forEach((ship, i) => teamCard(list, ctx, grid.rects[i], ship, ctx.ships[ship.id]));
   const rows = fleet.ships.map((ship) => ({ label: ship.name, members: ship.available ? (ctx.ships[ship.id]?.crewMembers ?? []) : [] }));
   const bottom = delivery(list, ctx, box.x, grid.bottom + 16, box.w, rows);
-  list.extent = bottom + footRoom(ctx);
+  list.extent = bottom + END_PAD;
 }

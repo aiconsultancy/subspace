@@ -6,7 +6,7 @@ import { formatDuration, formatUptime } from "../../format.js";
 import { captainLine, crewView, shipCounts, shipState, toneOf } from "../../model.js";
 import { HALF_DAY_MS, currentTasks, outcomesBetween, spans } from "../../outcomes.js";
 import { crewCount, statusWord, termsFor, wordsFor } from "../../universe.js";
-import { GAP, card, columnsFor, contentBox, eyebrow, footRoom, glyph, gridLayout, monoWidth } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyph, gridLayout, monoWidth } from "../board.js";
 import { MONITOR_H, SIDE_W, dailies, filmStrip, frame, lamp, monitor, slate, stripLayout } from "./parts.js";
 
 const FRAME_H = 44;
@@ -123,5 +123,5 @@ export function productionTier(list, ctx, clap) {
   const grid = gridLayout(box.x, y + GAP, box.w, fleet.ships.length, cols, 12, (i, w) => setCardHeight(fleet.ships[i], ctx.ships[fleet.ships[i].id], w));
   fleet.ships.forEach((ship, i) => drawSetCard(list, ctx, grid.rects[i], ship, ctx.ships[ship.id], i));
   const bottom = dailies(list, ctx, box.x, grid.bottom + GAP, box.w, setLanes(fleet, ctx.ships, ctx.now), `Takes across the ${words.fleet.toLowerCase()}, last 12 hours`, 72);
-  list.extent = bottom + footRoom(ctx);
+  list.extent = bottom + END_PAD;
 }
