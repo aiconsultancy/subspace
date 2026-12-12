@@ -550,69 +550,130 @@ class RenderTests(unittest.TestCase):
         kernel = os.environ.get("SUBSPACE_KERNEL_TEST") == "1"
         program = r"""
 state=$1; isolation=$state/isolation.nft; live=$state/live.nft
-kernel=$2; stop_fails=false; invalid=false
+kernel=$2; gateway_unit=subspace-fleet-gateway.service
+failure=$3; running_uid=''
 die() { echo "$*" >&2; exit 1; }
 say() { :; }
 """ + functions + r"""
 lock_state() { :; }
-install_boot_unit() { :; }
+install_boot_unit() {
+    if [[ $failure == boot-unit && -f $state/original ]]; then
+        check_metadata "$live" 900 blocked || die 'New policy is not live before boot-unit installation.'
+        cmp -s "$isolation" "$state/original" || die 'Boot policy changed before boot-unit installation.'
+        return 1
+    fi
+}
 sync() { :; }
 id() {
-    case $3 in operator) echo 1000 ;; old) echo 900 ;; new) echo 901 ;; esac
+    case $3 in operator) echo 1000 ;; ss-atlas) echo 900 ;; ss-fleet-gateway) echo 901 ;; reader) echo 902 ;; esac
 }
+running_service_uid() { printf '%s\n' "$running_uid"; }
 nft() {
-    if [[ $1 == -c ]] && "$invalid"; then return 1; fi
+    if [[ -f $state/original ]]; then
+        if [[ $1 == -c && $failure == validation ]]; then return 1; fi
+        if [[ $1 == -f && $failure == live-load && $2 != *.previous ]]; then return 1; fi
+    fi
     if "$kernel"; then
         command nft "$@"
+        if [[ $1 == -f ]]; then
+            command nft -nn list chain inet subspace_isolation output > "$live"
+        fi
     elif [[ $1 == -f ]]; then
         cp "$2" "$live"
     fi
 }
-check_rules() {
-    local applied
-    applied=$(metadata_rules "$isolation")
-    [[ $(grep -c "\b$1\b" <<<"$applied") == 2 && $applied != *"$2"* ]] || return 1
-    if "$kernel"; then
-        applied=$(nft -nn list chain inet subspace_isolation output)
-    else
-        applied=$(metadata_rules "$live")
-    fi
-    [[ $(grep -c "\b$1\b" <<<"$applied") == 2 && $applied != *"$2"* ]]
+check_metadata() {
+    local rules matches
+    rules=$(awk '$1 ~ /^ip6?$/ && $2 == "daddr" && /skuid != .* reject/' "$1")
+    [[ $(wc -l <<<"$rules") -eq 2 ]] || die "Expected IPv4 and IPv6 metadata rules in $1."
+    matches=$(grep -cw "$2" <<<"$rules" || true)
+    if [[ $3 == exempt && $matches == 2 || $3 == blocked && $matches == 0 ]]; then return; fi
+    die "Expected UID $2 to be $3 for IPv4 and IPv6 in $1."
+}
+check_policy() {
+    check_metadata "$isolation" "$@"
+    check_metadata "$live" "$@"
 }
 systemctl() {
-    [[ $* == 'stop subspace-fleet-gateway.service' ]] || return 1
-    check_rules 900 901 || return 1
-    echo stop >> "$state/events"
-    ! "$stop_fails"
+    [[ $2 == "$gateway_unit" && ( $1 == stop || $1 == start ) ]] || return 1
+    check_policy 900 exempt
+    cmp -s "$isolation" "$state/original" || die "Expected original boot policy during gateway $1."
+    echo "$1" >> "$state/events"
+    [[ $1 != stop || $failure != stop ]]
 }
 options=(--operator operator --protect-metadata)
-handoff=(--handoff subspace-fleet-gateway.service "${options[@]}" --metadata-user new)
-isolate "${options[@]}" --metadata-user old
-# Preparation can end here. An unrelated port change must leave the live and boot metadata rules alone.
-isolate --keep-metadata "${options[@]}" --operator-only-port 3001
-check_rules 900 901
-grep -q 'dport.*3001' "$isolation"
-invalid=true
-if isolate "${handoff[@]}"; then exit 1; fi
-check_rules 900 901
-test ! -e "$state/events"
-invalid=false
-stop_fails=true
-if isolate "${handoff[@]}"; then exit 1; fi
-check_rules 900 901
-stop_fails=false
-isolate "${handoff[@]}"
-check_rules 901 900
-# An unchanged rerun reloads the same rules without stopping the current gateway.
-isolate "${handoff[@]}"
-[[ $(wc -l < "$state/events") -eq 2 ]]
+prepare=(--keep-metadata any "${options[@]}")
+handoff=(--handoff "$gateway_unit" "${options[@]}" --metadata-user ss-fleet-gateway)
+if [[ $failure == first-install ]]; then
+    isolate "${prepare[@]}" --metadata-user reader
+    check_policy 900 blocked
+    check_policy 902 exempt
+    exit 0
+fi
+isolate "${options[@]}" --metadata-user ss-atlas --metadata-user reader
+running_uid=900
+case $failure in
+    explicit-removal)
+        isolate "${prepare[@]}" --operator-only-port 3001
+        check_policy 900 exempt
+        check_policy 902 blocked
+        grep -q 'dport.*3001' "$isolation"
+        running_uid=''
+        isolate "${prepare[@]}"
+        check_policy 900 blocked
+        exit 0
+        ;;
+    key-vault-switch)
+        isolate --keep-metadata ss-fleet-gateway "${options[@]}"
+        check_policy 900 blocked
+        check_policy 901 blocked
+        check_policy 902 blocked
+        isolate "${handoff[@]}"
+        check_policy 900 blocked
+        running_uid=901
+        isolate --keep-metadata ss-fleet-gateway "${options[@]}"
+        check_policy 901 exempt
+        test ! -e "$state/events"
+        exit 0
+        ;;
+    reordered)
+        cp "$isolation" "$state/original"
+        isolate --handoff "$gateway_unit" "${options[@]}" --metadata-user reader --metadata-user ss-atlas
+        check_policy 900 exempt
+        check_policy 902 exempt
+        test ! -e "$state/events"
+        exit 0
+        ;;
+esac
+cp "$isolation" "$state/original"
+if [[ $failure == success ]]; then
+    isolate "${handoff[@]}"
+    check_policy 900 blocked
+    check_policy 901 exempt
+    running_uid=901
+    isolate "${handoff[@]}"
+    [[ $(cat "$state/events") == stop ]]
+else
+    if isolate "${handoff[@]}"; then die "Expected $failure to fail."; fi
+    cmp -s "$isolation" "$state/original"
+    check_policy 900 exempt
+    check_policy 901 blocked
+    check_policy 902 exempt
+    case $failure in
+        validation) test ! -e "$state/events" ;;
+        stop) [[ $(cat "$state/events") == stop ]] ;;
+        *) [[ $(cat "$state/events") == $'stop\nstart' ]] ;;
+    esac
+fi
 """
-        with tempfile.TemporaryDirectory() as root:
-            command = ["bash", "-eu", "-c", program, "bash", root, str(kernel).lower()]
-            if kernel:
-                command = ["unshare", "--net", *command]
-            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        for scenario in ("explicit-removal", "key-vault-switch", "first-install", "reordered",
+                         "validation", "stop", "live-load", "boot-unit", "success"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as root:
+                command = ["bash", "-eu", "-c", program, "bash", root, str(kernel).lower(), scenario]
+                if kernel:
+                    command = ["unshare", "--net", *command]
+                result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_lockdown_accepts_distinct_private_ports_in_either_order(self):
         source = (VM / "lockdown.sh").read_text()

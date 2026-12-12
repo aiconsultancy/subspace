@@ -23,6 +23,9 @@
 # operators; --port-user also lets one service user reach one of those ports,
 # such as Stargate's gateway user the API for agent dispatch. --protect-metadata
 # does the same for the cloud metadata service, plus any --metadata-user accounts.
+# Guided setup prefixes the isolate options with --keep-metadata any|USER to
+# retain the running gateway's exemption during preparation, or --handoff SERVICE
+# to stop it before changing its access during activation.
 #
 # The inbound firewall and sshd hardening (`apply`, table inet subspace_lockdown)
 # can lock you out, so a change stays pending: `apply` schedules a rollback
@@ -51,6 +54,7 @@ sshd_conf=/etc/ssh/sshd_config.d/00-subspace-lockdown.conf
 backup=$state/sshd-previous.conf
 rollback_unit=subspace-lockdown-rollback
 private_ingress_unit=subspace-private-network.service
+gateway_unit=subspace-fleet-gateway.service
 boot_unit=/etc/systemd/system/subspace-lockdown.service
 stable=/usr/local/sbin/subspace-lockdown
 self=$(realpath -- "${BASH_SOURCE[0]}")
@@ -146,15 +150,40 @@ parse() {
 
 isolation_wanted() { "$protect_metadata" || (( ${#protected[@]} )); }
 
-metadata_rules() {
-    # Select the UID restrictions on destination addresses written by render_isolation.
-    awk '$1 ~ /^ip6?$/ && $2 == "daddr" && / meta skuid != / && $NF == "reject"' "$1"
+metadata_access() {
+    # Report one state per address family for a UID in an installer-rendered policy.
+    awk -v uid="$2" '
+        $1 ~ /^ip6?$/ && $2 == "daddr" && / meta skuid != / && $NF == "reject" {
+            family = $1
+            access[family] = "blocked"
+            sub(/^.* meta skuid != /, "")
+            sub(/ reject$/, "")
+            count = split($0, parts, /[{},[:space:]]+/)
+            for (i = 1; i <= count; i++)
+                if (parts[i] == uid) access[family] = "exempt"
+        }
+        END {
+            print access["ip"] ? access["ip"] : "open"
+            print access["ip6"] ? access["ip6"] : "open"
+        }
+    ' "$1"
 }
+
+running_service_uid() {
+    local pid
+    pid=$(systemctl show -p MainPID --value "$1") || return 1
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 0
+    # The loaded unit can already name the replacement account. Read the
+    # running process's filesystem UID, which nft matches on its sockets.
+    awk '/^Uid:/ { print $5; found=1 } END { exit !found }' "/proc/$pid/status"
+}
+
+reset_isolation() { printf 'add table inet subspace_isolation\ndelete table inet subspace_isolation\n'; }
 
 render_isolation() {
     local entry
     {
-        printf 'add table inet subspace_isolation\ndelete table inet subspace_isolation\n'
+        reset_isolation
         isolation_wanted || return 0
         printf 'table inet subspace_isolation {\n'
         printf '    chain output {\n'
@@ -171,9 +200,7 @@ render_isolation() {
             printf '        oifname { "docker0", "br-*" } tcp dport { %s } meta skuid != { %s } reject with tcp reset\n' \
                 "$(unique_list "${protected[@]}")" "$(unique_list "${uids[@]}")"
         fi
-        if [[ -n ${2:-} ]]; then
-            printf '%s\n' "$2"
-        elif "$protect_metadata"; then
+        if "$protect_metadata"; then
             printf '        ip daddr 169.254.169.254 meta skuid != { %s } reject\n' \
                 "$(unique_list "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})"
             printf '        ip6 daddr fd00:ec2::254 meta skuid != { %s } reject\n' \
@@ -385,27 +412,53 @@ UNIT
 }
 
 load_isolation() {
-    # load_isolation STAGED [SERVICE]: validate before stopping a service that is changing metadata access.
-    nft -c -f "$1" || die 'The generated agent isolation rules are invalid; nothing changed.'
-    lock_state
-    if [[ -n ${2:-} && -f $isolation ]]; then
-        local previous next
-        previous=$(metadata_rules "$isolation")
-        next=$(metadata_rules "$1")
-        if [[ $next != "$previous" ]]; then
-            systemctl stop "$2" || die "Could not stop $2 for the metadata rule change; nothing changed."
+    # The caller holds the state lock through the live and boot policy update.
+    local staged=$1 service=${2:-} previous=$1.previous uid before after stopped=false
+    local had_policy=false persisted=false
+    nft -c -f "$staged" || die 'The generated agent isolation rules are invalid; nothing changed.'
+    if [[ -f $isolation ]]; then
+        cp -p -- "$isolation" "$previous"
+        had_policy=true
+    else
+        reset_isolation > "$previous"
+    fi
+    if [[ -n $service ]]; then
+        uid=$(running_service_uid "$service") || die "Could not determine the running UID of $service."
+        if [[ -n $uid ]]; then
+            before=$(metadata_access "$previous" "$uid")
+            after=$(metadata_access "$staged" "$uid")
+            # An exemption and an unrestricted rule set both allow this UID.
+            if [[ ${before//exempt/open} != "${after//exempt/open}" ]]; then
+                systemctl stop "$service" || die "Could not stop $service for the metadata rule change; nothing changed."
+                stopped=true
+            fi
         fi
     fi
-    mv -f -- "$1" "$isolation"
-    nft -f "$isolation"
-    install_boot_unit || die 'Could not install the boot unit.'
-    sync
+    # The add/delete/recreate batch changes the live table atomically. Keep the
+    # old boot policy until the live load and boot-unit installation succeed.
+    if nft -f "$staged" && install_boot_unit && mv -f -- "$staged" "$isolation"; then
+        persisted=true
+        if sync; then return; fi
+    fi
+    nft -f "$previous" || say 'Could not reload the previous agent isolation rules.'
+    if "$persisted"; then
+        if "$had_policy"; then
+            mv -f -- "$previous" "$isolation" || say 'Could not restore the previous boot isolation policy.'
+        else
+            rm -f -- "$isolation" || say 'Could not remove the new boot isolation policy.'
+        fi
+        sync || say 'Could not sync the restored boot isolation policy.'
+    fi
+    if "$stopped"; then
+        systemctl start "$service" || say "Could not restart $service."
+    fi
+    die 'Could not load and persist agent isolation.'
 }
 
 isolate() (
-    local staging handoff='' metadata='' keep_metadata=false
+    local staging handoff='' keep_metadata='' uid allowed_uid access
     case ${1:-} in
-        --keep-metadata) keep_metadata=true; shift ;;
+        --keep-metadata) keep_metadata=${2:?}; shift 2 ;;
         --handoff) handoff=${2:?}; shift 2 ;;
     esac
     command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables; }
@@ -414,11 +467,19 @@ isolate() (
     staging=$(mktemp -d "$state/isolate.XXXXXX")
     trap 'rm -rf -- "$staging"' EXIT
     lock_state
-    if "$keep_metadata" && [[ -f $isolation ]]; then
-        # Keep the existing metadata rules while setting up ports for the new configuration.
-        metadata=$(metadata_rules "$isolation")
+    if [[ -n $keep_metadata && -f $isolation ]] && "$protect_metadata"; then
+        # If the running account cannot be confirmed, revoke every stale exemption.
+        uid=$(running_service_uid "$gateway_unit") || uid=''
+        allowed_uid=$uid
+        if [[ $keep_metadata != any ]]; then
+            allowed_uid=$(id -u -- "$keep_metadata" 2>/dev/null) || allowed_uid=''
+        fi
+        if [[ -n $uid && $uid == "$allowed_uid" ]]; then
+            access=$(metadata_access "$isolation" "$uid")
+            if [[ $access == $'exempt\nexempt' ]]; then metadata_uids+=("$uid"); fi
+        fi
     fi
-    render_isolation "$staging/isolation.nft" "$metadata"
+    render_isolation "$staging/isolation.nft"
     load_isolation "$staging/isolation.nft" "$handoff"
     if isolation_wanted; then
         say 'agent isolation loaded: only root and the operators reach operator-only ports and cloud metadata.'

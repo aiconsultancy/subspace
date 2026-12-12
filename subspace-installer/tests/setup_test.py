@@ -2849,7 +2849,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
     def test_lockdown_admits_only_the_named_users_to_each_protected_port(self):
         script = Path(fleet_setup.HERE) / "lockdown.sh"
         source = script.read_text()
-        functions = re.findall(r"^(?:unique_list|isolation_wanted)\(\).*$", source, re.M)
+        functions = re.findall(r"^(?:unique_list|isolation_wanted|reset_isolation)\(\).*$", source, re.M)
         render = re.search(r"^render_isolation\(\) \{.*?^\}$", source, re.M | re.S).group(0)
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "isolation.nft"
@@ -4190,12 +4190,13 @@ class HostedApiSetupTests(unittest.TestCase):
         self.check_hosted_teams_setup("opencode", runtime.GATEWAY, "gateway")
 
     def test_hosted_setup_defers_an_explicit_shared_gateway_metadata_grant_until_activation(self):
-        self.check_hosted_teams_setup("opencode", runtime.GATEWAY, "gateway", explicit=(runtime.GATEWAY, "metadata-reader"))
+        self.check_hosted_teams_setup("opencode", runtime.GATEWAY, "gateway",
+                                      explicit=(runtime.GATEWAY, "metadata-reader"), key_vault=True)
 
     def test_hosted_setup_grants_teams_metadata_to_the_claude_sdk_account_at_activation(self):
         self.check_hosted_teams_setup("claude-sdk", "ss-atlas", "agents/atlas")
 
-    def check_hosted_teams_setup(self, harness, gateway_user, home_path, *, explicit=()):
+    def check_hosted_teams_setup(self, harness, gateway_user, home_path, *, explicit=(), key_vault=False):
         config_path = fleet_setup.INPUTS / "fleet.json"
         state = self.root / "state"
         home = state / home_path
@@ -4219,6 +4220,8 @@ class HostedApiSetupTests(unittest.TestCase):
                  "--repositories", "https://git.example.com/example/project.git", *CREW]
         if explicit:
             first += ["--metadata-user", ",".join(explicit)]
+        if key_vault:
+            first += ["--key-vault", "example-vault"]
         events = []
         users = {"operator": SimpleNamespace(pw_uid=1000), "root": SimpleNamespace(pw_uid=0)}
         early_rules = ["--operator", "operator", "--protect-metadata"]
@@ -4237,7 +4240,8 @@ class HostedApiSetupTests(unittest.TestCase):
 
         def run(*command, **_):
             if command[:2] == (fleet_setup.HERE / "lockdown.sh", "isolate"):
-                self.assertEqual(command[2:], ("--keep-metadata", *early_rules))
+                retained = runtime.GATEWAY if key_vault else "any"
+                self.assertEqual(command[2:], ("--keep-metadata", retained, *early_rules))
                 events.append("isolate")
             if command[:2] == (fleet_setup.HERE / "lockdown.sh", "apply"):
                 self.assertEqual(command[2:], tuple(activation_rules))
@@ -4272,6 +4276,7 @@ class HostedApiSetupTests(unittest.TestCase):
                 self.assertEqual(isolation, activation_rules)
 
         with patch.object(fleet_setup.os, "geteuid", return_value=0), patch.object(fleet_setup, "say"), \
+                patch.object(fleet_setup, "KeyVault", **{"return_value.get.return_value": None}), \
                 patch.object(runtime, "STATE", state), patch.object(runtime, "run", side_effect=useradd), \
                 patch.object(runtime.pwd, "getpwnam", users.__getitem__), \
                 patch.object(runtime.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=0)), \

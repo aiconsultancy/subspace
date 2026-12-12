@@ -4356,11 +4356,13 @@ def configure(args, staging):
     # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
     # same PostgreSQL (a second database), so the fleet installer runs once with both.
     # Keep the agents away from operator-only ports and cloud metadata before any service starts.
-    # Keep the running gateway's metadata policy and defer the planned account until it is provisioned.
+    # Keep only the running gateway's exemption. With Key Vault, only the shared gateway may keep it.
+    # Defer the planned Teams account until the installer has provisioned it.
     early_metadata = [user for user in answers["metadataUsers"] if user != teams_user]
     isolation = isolation_args({**answers, "metadataUsers": early_metadata}, planned_config,
                                api_access(answers, local_signing), ingress)
-    run(HERE / "lockdown.sh", "isolate", "--keep-metadata", *isolation)
+    run(HERE / "lockdown.sh", "isolate", "--keep-metadata",
+        runtime.GATEWAY if answers.get("keyVault") else "any", *isolation)
     api_block, token, history = None, "", None
     if answers["api"]:
         run(HERE / "docker.sh")
