@@ -5,16 +5,14 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
-import {
-  issueEvidenceEntry,
-  issueEvidencePullRequest,
-} from "@/mocks/fixtures/issues-evidence.ts";
+import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import { send } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 const listRoute = "*/api/v1/issues/PLAT-31/evidence";
 const seededTitle = issueEvidenceEntry.title;
+const seededPullRequestUrl = issueEvidenceEntry.pullRequestUrl;
 const panelName = /^Evidence/u;
 const initialLoad = { timeout: 4000 };
 
@@ -24,6 +22,9 @@ const attachmentsHint =
 const [seededImage] = issueEvidenceEntry.media;
 
 if (seededImage === undefined) throw new Error("Missing screenshot fixture.");
+
+if (seededPullRequestUrl === null)
+  throw new Error("Missing pull request fixture.");
 
 async function openIssue(
   key = "PLAT-31",
@@ -152,7 +153,7 @@ describe("the issue evidence panel", { timeout: 15_000 }, () => {
     );
     expect(
       entry.getByRole("link", { name: "marsh/tracker#42" }),
-    ).toHaveAttribute("href", issueEvidencePullRequest.url);
+    ).toHaveAttribute("href", seededPullRequestUrl);
     expect(entry.getByText("state change").tagName).toBe("STRONG");
     expect(
       panel.queryByRole("button", { name: /^(Add evidence|Edit|Remove)/u }),
@@ -198,7 +199,7 @@ describe("the issue evidence panel", { timeout: 15_000 }, () => {
     await form.findByRole("option", { name: "marsh/tracker#42 · merged" });
     await user.selectOptions(
       form.getByRole("combobox", { name: "Pull request" }),
-      issueEvidencePullRequest.url,
+      seededPullRequestUrl,
     );
     await user.click(form.getByRole("button", { name: "Add evidence" }));
 

@@ -5,7 +5,7 @@
  */
 import { HttpResponse, http } from "msw";
 
-import { issuePullRequestFixtures } from "@/mocks/fixtures/issues-evidence.ts";
+import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
 import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
@@ -304,10 +304,8 @@ export const handlers = [
 
       if (!issue) return notFound();
 
-      const pullRequest = issuePullRequestFixtures.get(issue.id);
-
       return pageResponse(
-        pullRequest === undefined ? [] : [pullRequest],
+        issuePullRequests[keyOf(issue)] ?? [],
         new URL(request.url),
       );
     }),

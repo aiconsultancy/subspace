@@ -89,15 +89,28 @@ function lastActivityOf(issue: IssueRecord) {
 /** The linked pull requests' counts, for the issues the fixtures link. */
 function pullRequestSummaryOf(issue: IssueRecord) {
   const linked = issuePullRequests[keyOf(issue)];
+  const first = linked?.[0];
 
-  if (!linked) return null;
+  if (!linked || !first) return null;
+
+  let lastObservedAt = first.lastObservedAt;
+
+  for (const pull of linked) {
+    if (pull.lastObservedAt > lastObservedAt)
+      lastObservedAt = pull.lastObservedAt;
+  }
 
   return {
-    total: linked.open + linked.merged + linked.closed,
-    ...linked,
-    closingPending: linked.open,
+    total: linked.length,
+    open: linked.filter(({ state }) => state === "open").length,
+    merged: linked.filter(({ state }) => state === "merged").length,
+    closed: linked.filter(({ state }) => state === "closed").length,
+    closingPending: linked.filter(
+      ({ state, referenceKind }) =>
+        state === "open" && referenceKind === "closes",
+    ).length,
     checksState: null,
-    lastObservedAt: issue.updatedAt,
+    lastObservedAt,
   };
 }
 

@@ -9,6 +9,7 @@ import { setPersona } from "@/mocks/state.ts";
 import { call, get, send } from "@/test/mock-requests.ts";
 
 import type {
+  IssueDetail,
   IssueEvidence,
   IssuePullRequest,
 } from "@/integrations/issues/types.ts";
@@ -87,9 +88,13 @@ describe("the issue evidence mock", () => {
     ).toBe(403);
   });
 
-  it.each(["PLAT-2", "MOB-2"])(
-    "offers the pull request linked to the %s fixture",
-    async (key) => {
+  it.each([
+    ["PLAT-2", 39],
+    ["MOB-2", 40],
+    ["PLAT-31", 42],
+  ] as const)(
+    "offers and summarises the pull request linked to the %s fixture",
+    async (key, number) => {
       const { body: evidence } = await call<Page<IssueEvidence>>(
         `/issues/${key}/evidence`,
       );
@@ -99,10 +104,18 @@ describe("the issue evidence mock", () => {
       );
 
       expect(status).toBe(200);
-      expect(pulls.items).toHaveLength(1);
+      expect(pulls.items).toMatchObject([{ number, state: "merged" }]);
       expect(
         evidence.items.map(({ pullRequestUrl }) => pullRequestUrl),
       ).toStrictEqual(pulls.items.map(({ url }) => url));
+      await expect(
+        call<Pick<IssueDetail, "pullRequestSummary">>(`/issues/${key}`),
+      ).resolves.toMatchObject({
+        status: 200,
+        body: {
+          pullRequestSummary: { total: 1, open: 0, merged: 1, closed: 0 },
+        },
+      });
     },
   );
 
