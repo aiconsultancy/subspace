@@ -382,7 +382,7 @@ export function decisionFilterPlan(filters: DecisionFilters) {
   const { project, issue, madeByType, assigneeId, tag, q } = filters;
   if (issue !== undefined && !isUuid(issue) && !/^.+-[1-9][0-9]*$/u.test(issue))
     return Effect.fail(validationProblem("issue", "Use an issue ID or identifier such as BIO-42."));
-  const search = q?.trim().toLowerCase();
+  const search = q?.trim();
   const plan: DecisionFilterPlan = {
     project:
       project === undefined

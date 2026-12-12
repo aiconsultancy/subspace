@@ -28,7 +28,7 @@ export function issueConditions(db: Db, member: Member, filters: IssueFilter, pa
           textId: (column) => sql`${column}::text`,
           cycleNumber: sql`${schema.cycles.number}::text`,
           stateName: sql`lower(${schema.states.name})`,
-          search: (column, q) => sql`strpos(lower(${column}), ${q}) > 0`,
+          search: (q) => (column) => sql`strpos(lower(${column}), lower(${q})) > 0`,
           searchColumns: [
             schema.issues.identifier,
             schema.issues.title,

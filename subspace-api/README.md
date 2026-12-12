@@ -382,7 +382,9 @@ and `nextCursor`. Use the same filters and the returned cursor to continue.
   `open` for triage, backlog, unstarted and started issues.
 - `addedBy` defaults to `anyone` and also accepts `people` and `agents`.
   `q` finds a case-insensitive literal substring in a live entry's title or
-  note, or the issue's identifier or title. Author and text filters must
+  note, or the issue's identifier or title. PostgreSQL applies its `lower()`
+  to the text and the search term. SQLite uses the comparison rules of the
+  bundled PostgreSQL image. Author and text filters must
   match the same entry when the text matches only the entry.
 
 `issuesWithEvidence`, `entries` and each row's `evidenceCount` reflect
@@ -404,6 +406,7 @@ evidence screenshot URLs inside `media`. Reads record no activity.
 `hasEvidence`. Set it to `true` for
 issues with at least one live entry or `false` for issues without one. It
 combines with the other issue filters, including `includeArchived`.
+Issue search with `q` uses the same literal, case-insensitive comparison.
 
 ## Frontend design approval
 
@@ -2461,7 +2464,8 @@ Decision and document revisions are available through the versioned REST routes.
 `GET /api/v1/decisions` sorts by creation time and ID, newest first. It
 filters by `issue`, `project`, `status`, `madeByType`, and the exact
 lower-case `tag`. Use `q` to search the title, decision, context, why,
-implications and alternatives without matching case. An identifier query
+implications and alternatives with the same literal, case-insensitive
+comparison as issue search. An identifier query
 such as `D-00042-EXA` matches that reference only. `D-00042` matches the same
 decision number across projects, and `D-0004` matches the start of a reference.
 Follow `nextCursor` to read the next page of the same query.

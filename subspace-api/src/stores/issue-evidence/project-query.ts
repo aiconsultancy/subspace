@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { sqliteComparisonGlob } from "../../db/sqlite-lowercase";
+import { sqliteComparisonGlob, sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import { cursorTime, type CursorPosition } from "../../paging";
 import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-evidence-model";
 import type { InitiativePolicy } from "../initiative-access/policy";
@@ -65,11 +65,13 @@ const groupDimensions = {
 function entrySearch(backend: "postgres" | "sqlite", q: string) {
   if (!q) return sql`true`;
   if (backend === "postgres") {
-    return sql`(strpos(lower(i.identifier), ${q}) > 0 or strpos(lower(i.title), ${q}) > 0
-      or strpos(lower(e.title), ${q}) > 0 or strpos(lower(e.note), ${q}) > 0)`;
+    const needle = sql`lower(${q})`;
+    return sql`(strpos(lower(i.identifier), ${needle}) > 0 or strpos(lower(i.title), ${needle}) > 0
+      or strpos(lower(e.title), ${needle}) > 0 or strpos(lower(e.note), ${needle}) > 0)`;
   }
-  const pattern = sqliteComparisonGlob(q);
-  return sql`(instr(lower(i.identifier), ${q}) > 0 or instr(i.title_key, ${q}) > 0
+  const needle = sqliteComparisonKey(q);
+  const pattern = sqliteComparisonGlob(needle);
+  return sql`(instr(lower(i.identifier), ${needle}) > 0 or instr(i.title_key, ${needle}) > 0
     or e.title glob ${pattern} or e.note glob ${pattern})`;
 }
 

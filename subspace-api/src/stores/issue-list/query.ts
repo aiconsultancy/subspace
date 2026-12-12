@@ -38,7 +38,7 @@ type IssueQueryBindings = {
   textId: (column: AnyColumn) => SQLWrapper;
   cycleNumber: SQLWrapper;
   stateName: SQLWrapper;
-  search: (column: SQLWrapper, q: string) => SQL;
+  search: (q: string) => (column: SQLWrapper) => SQL;
   searchColumns: readonly SQLWrapper[];
   nativeId: (id: string) => string;
 };
@@ -161,7 +161,7 @@ export function issueWhere(
       eq(issueEvidence.issueId, issues.id),
       isNull(issueEvidence.removedAt),
     )})`;
-  const q = filters.q?.trim().toLowerCase();
+  const q = filters.q?.trim();
   return and(
     eq(issues.organisationId, org),
     visibleProjectFilter(policy, projects.id, projects.initiativeId),
@@ -236,7 +236,7 @@ export function issueWhere(
         inArray(issueLabels.labelId, filters.label.map(nativeId)),
       )})`)
       : undefined,
-    q ? or(...bindings.searchColumns.map((column) => bindings.search(column, q))) : undefined,
+    q ? or(...bindings.searchColumns.map(bindings.search(q))) : undefined,
     dueFilter(),
   );
 }

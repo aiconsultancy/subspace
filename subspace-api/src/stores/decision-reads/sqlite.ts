@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
+import { sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import { decisionRevisions, decisions, issues, projects, users } from "../../db/sqlite-schema";
 import { cursorTimeFromDate, encodeCursor, readCursor } from "../../paging";
 import * as schema from "../../db/sqlite-schema";
@@ -112,15 +113,15 @@ function relatedSummariesSqlite(
     : Effect.succeed(new Map<string, DecisionSummaryRow>());
 }
 
-// `instr` matches literally, so `%` and `_` in a query are ordinary characters. The keys hold the
-// PostgreSQL lowercase mapping, and the needle is lowercased in JavaScript as PostgreSQL receives it.
+// `instr` matches literally and both sides use the same comparison key.
 function searchConditionSqlite(search: SearchPlan) {
   switch (search.kind) {
     case "identifier":
       return eq(decisions.identifier, search.identifier);
     case "prefix":
       return sql`instr(${decisions.identifier}, ${search.prefix}) = 1`;
-    case "text":
+    case "text": {
+      const needle = sqliteComparisonKey(search.needle);
       return or(
         ...[
           decisions.titleKey,
@@ -129,8 +130,9 @@ function searchConditionSqlite(search: SearchPlan) {
           decisions.whyKey,
           decisions.implicationsKey,
           decisions.alternativesKey,
-        ].map((column) => sql`instr(${column}, ${search.needle}) > 0`),
+        ].map((column) => sql`instr(${column}, ${needle}) > 0`),
       );
+    }
   }
 }
 

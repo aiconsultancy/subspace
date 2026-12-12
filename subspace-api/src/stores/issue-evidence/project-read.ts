@@ -91,7 +91,7 @@ export function readProjectEvidence(
     const { organisationId } = member;
     const { project, policy } = yield* readProjectWith(store, member, reference);
     const { groupBy = "tracker", state = "all", addedBy = "anyone", limit = 50, cursor } = query;
-    const filters = { groupBy, state, addedBy, q: query.q?.trim().toLowerCase() ?? "" };
+    const filters = { groupBy, state, addedBy, q: query.q?.trim() ?? "" };
     const scope = {
       org: organisationId,
       actor: member.id,

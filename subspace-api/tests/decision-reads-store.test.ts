@@ -287,7 +287,8 @@ const decisionRows: DecisionSeed[] = [
     title: "Istanbul rollout",
     decidedOn: "2026-12-01",
     status: "rejected",
-    decision: "Ship in İzmir first.",
+    decision: "Ship in İZMİR first.",
+    context: "Check ΟΣ before shipping.",
     madeByType: "agent",
     madeByAgentName: "Pioneer",
     madeByAgentRank: "captain",
@@ -678,6 +679,8 @@ function contract(harness: Harness) {
         expect(identifiers(yield* reads.list({ q: "Döner" }))).toEqual(["D-00002-NAV"]);
         expect(identifiers(yield* reads.list({ q: "istanbul" }))).toEqual(["D-00003-NAV"]);
         expect(identifiers(yield* reads.list({ q: "izmir" }))).toEqual(["D-00003-NAV"]);
+        expect(identifiers(yield* reads.list({ q: "İZMİR" }))).toEqual(["D-00003-NAV"]);
+        expect(identifiers(yield* reads.list({ q: "ΟΣ" }))).toEqual(["D-00003-NAV"]);
         expect(identifiers(yield* reads.list({ q: "  rollout  " }))).toEqual([
           "D-00003-NAV",
           "D-00001-NAV",

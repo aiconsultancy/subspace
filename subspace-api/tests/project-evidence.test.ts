@@ -413,6 +413,31 @@ for (const engine of ["sqlite", "postgres"] as const) {
       }
     });
 
+    test("finds exact Unicode titles and treats search metacharacters literally", async () => {
+      const { id } = await request<{ id: string }>("/projects", 201, "POST", {
+        key: "TXT",
+        name: "Example search project",
+        initiativeId,
+      });
+      const path = `/projects/${id}/evidence`;
+      const metacharacters = "[%_*?]\\";
+      for (const title of ["İZMİR", "ΟΣ", metacharacters]) {
+        const byIssue = await createIssue(title, { projectId: id });
+        await evidence(byIssue, "Issue title check");
+        const byEntry = await createIssue("Evidence title check", { projectId: id });
+        await evidence(byEntry, title);
+        const needles = title === metacharacters ? [title, ...title] : [title];
+        for (const needle of needles) {
+          const q = `q=${encodeURIComponent(needle)}`;
+          const listed = await request<Page<Issue>>(`/issues?project=TXT&${q}`);
+          expect(identifiers(listed.items)).toEqual([byIssue.identifier]);
+          const result = await read(q, admin, path);
+          expect(identifiers(result.items).sort()).toEqual(identifiers([byIssue, byEntry]).sort());
+          expect(result.summary.entries).toBe(2);
+        }
+      }
+    });
+
     test("pages across tracker groups with an equal-time tie and returns the newest six live entries", async () => {
       const expected = [...[first.id, second.id].sort(), third.id, loose.id, cancelled.id];
       const ids: string[] = [];

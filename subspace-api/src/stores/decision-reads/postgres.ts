@@ -138,7 +138,7 @@ function searchCondition(search: SearchPlan) {
           decisions.why,
           decisions.implications,
           decisions.alternatives,
-        ].map((column) => sql`strpos(lower(${column}), ${search.needle}) > 0`),
+        ].map((column) => sql`strpos(lower(${column}), lower(${search.needle})) > 0`),
       );
   }
 }
