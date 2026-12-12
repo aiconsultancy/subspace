@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-api-client"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2631,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-client-irc"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-client-route"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "core-foundation",
  "rustls",
@@ -2709,7 +2709,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-irc-core"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "hex",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-issues-core"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "subspace-api-client",
@@ -2770,7 +2770,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-proxy-fixture"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "rcgen",
  "rustls",
