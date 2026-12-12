@@ -44,12 +44,13 @@ runs:
         path: subspace-ios/Generated
         key: ${{ steps.key.outputs.key }}
     # On a miss, restore the dependencies that main compiled for the iOS
-    # targets, so only the core and its path crates build.
+    # targets, so only the core and its path crates build. The shared key
+    # lets the presubmit and postsubmit jobs use one cache.
     - if: steps.restore.outputs.cache-hit != 'true'
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: subspace-ios/core -> target
-        key: ${{ steps.key.outputs.rust }}
+        shared-key: ios-core-${{ steps.key.outputs.rust }}
         cache-bin: false
         save-if: ${{ inputs.save-rust-cache }}
     - name: Build the XCFramework

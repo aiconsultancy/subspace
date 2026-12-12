@@ -64,6 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: subspace-ios/core -> target
+          shared-key: ios-core-host
           cache-bin: false
       - name: Test, lint and format-check the core
         timeout-minutes: 15
@@ -75,7 +76,7 @@ jobs:
   xcframework:
     name: XCFramework
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -85,7 +86,7 @@ jobs:
       # Saved from main, every pull request and the jobs below restore it.
       - name: Restore or build the XCFramework
         uses: ./.github/actions/ios-setup
-        timeout-minutes: 15
+        timeout-minutes: 25
         with:
           save-cache: "true"
           save-rust-cache: "true"

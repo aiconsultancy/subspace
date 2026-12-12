@@ -28,9 +28,16 @@ jobs:
       app: ${{ steps.areas.outputs.app }}
       core: ${{ steps.areas.outputs.core }}
     steps:
+      # The selection reads only the Cargo manifests and the script, and the
+      # diff needs no file contents, so skip the screenshots and the rest.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            **/Cargo.toml
+            subspace-ios/scripts/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       # The checkout is the pull request merged into its base, so the first
       # parent is the base it will merge into.
@@ -79,6 +86,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: subspace-ios/core -> target
+          shared-key: ios-core-host
           cache-bin: false
           save-if: false
       - name: Test, lint and format-check the core
@@ -93,7 +101,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: macos-26
-    timeout-minutes: 25
+    # About 7 minutes with the XCFramework restored, 12 when a core change
+    # builds it from main's dependency cache. A cold build of the core takes
+    # 13 minutes on its own.
+    timeout-minutes: 35
     permissions:
       contents: read
     defaults:
@@ -107,7 +118,7 @@ jobs:
       # core's inputs, so its later pushes that change only Swift restore it.
       - name: Restore or build the XCFramework
         uses: ./.github/actions/ios-setup
-        timeout-minutes: 12
+        timeout-minutes: 20
         with:
           save-cache: "true"
       - name: Build the app and test bundles once
