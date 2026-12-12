@@ -2224,17 +2224,21 @@ The guard uses the fleet's loopback CLIProxyAPI management route. The
 installer generates a separate private management key if it has none.
 When the installed Stargate supports `usage collect` and
 `usage.reportChannel` is absent, `subspace-fleet-usage-collect.timer` runs
-a collector once a minute. The collector runs as the proxy UID and holds
-the CLIProxyAPI management key. The proxy user owns the collector
-configuration and key files, both with mode `0600`. Hiding the proxy's auth
-directory is defence in depth within the proxy's own trust boundary. The
-management API can still return OAuth files to the collector.
+a collector once a minute. The installer pins and installs the Stargate
+code as root. The collector runs as the proxy UID, which owns the OAuth
+files. CLIProxyAPI offers no scoped management key. The proxy user owns
+the collector configuration and key files, both with mode `0600`. Hiding
+the proxy's auth directory is defence in depth within the proxy's own
+trust boundary. The management API can still return OAuth files to the
+collector.
 The collector publishes a quota snapshot under
 `/run/subspace-fleet-usage/`. The gateway reads snapshots owned by the proxy
 user and accepts readings up to two minutes old. It keeps the crew policy
-in its existing, separate state file. An upgrade to this mode rotates the
-key and removes old copies from gateway and officer homes. Agent-reachable
-gateways no longer hold the management key in snapshot mode.
+in its existing, separate state file. The installer records key exposure
+before publishing a management key to a gateway or officer home. When
+activating snapshot mode, it replaces any exposed key. Once CLIProxyAPI
+restarts with the replacement, earlier copies are inert. Operators may
+delete them from gateway and officer homes.
 
 Fleets with Slack quota reports or a Stargate revision without `usage collect`
 keep direct quota polling from the gateway. The crew plugin reads the

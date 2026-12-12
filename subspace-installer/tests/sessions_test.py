@@ -1417,7 +1417,7 @@ class InstalledFleet(unittest.TestCase):
         collector_source.touch()
         return config, private
 
-    def test_usage_collector_rotates_the_direct_polling_key_and_removes_only_legacy_copies(self):
+    def test_usage_collector_rotates_the_direct_polling_key_and_leaves_home_files(self):
         config, private = self.usage_collector_fleet()
         app = runtime.APP
         checkout = runtime.stargate_checkout(config["stargate"]["ref"])
@@ -1459,7 +1459,7 @@ class InstalledFleet(unittest.TestCase):
             ["runuser", "-u", "ss-atlas", "--", str(app / "lib/runtime.py"), "gateway-key"],
             input=key, text=True, check=True,
         )
-        # The render fixture stubs runuser. Stage the copies left by both gateway types and a retired officer.
+        # The render fixture stubs runuser. Create copies left by both gateway types and a retired officer.
         retired_key = self.state / "agents/retired/quota-management-key"
         for path in (gateway_key, officer_key, retired_key):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1477,7 +1477,7 @@ class InstalledFleet(unittest.TestCase):
         settings = render()
         lookup.assert_called_with(runtime.PROXY)
         for path in (gateway_key, officer_key, retired_key):
-            self.assertFalse(path.exists(), path)
+            self.assertEqual(path.read_text(), key, path)
         self.assertEqual(unrelated.read_text(), "captain's file\n")
         self.assertFalse(any(call.args[0][-1] == "gateway-key" for call in runtime.subprocess.run.call_args_list))
         self.assertNotIn("quotaWatch", settings)
@@ -1530,17 +1530,11 @@ class InstalledFleet(unittest.TestCase):
             extra = runtime.extra_snapshot(runtime.validate(config, private), app, installed, False)
         self.assertEqual(extra["tokens"]["proxy-management-key"], rotated)
         (self.state / "pending").unlink()
-        gateway_key.mkdir()
-        directory_entry = gateway_key / "keep"
-        directory_entry.touch()
         self.assertEqual(render(), settings)
-        self.assertTrue(directory_entry.is_file())
         self.assertEqual(cache.read_text(), installed_text)
         self.assertEqual([path.stat().st_ino for path in (collector_key, collector_path)], inodes)
         self.assertFalse((self.state / "pending").exists())
 
-        directory_entry.unlink()
-        gateway_key.rmdir()
         config["stargate"]["ref"] = "a" * 40
         settings = render()
         self.assertIn("proxy", settings["usageGuard"])
@@ -1572,7 +1566,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(collector_key.read_text(), running_key)
         self.assertEqual(json.loads(proxy.read_text())["management"]["secret-key"], running_key)
 
-    def test_usage_collector_installer_retry_reuses_pending_replacement(self):
+    def test_usage_collector_installer_retry_reuses_unexposed_pending_replacement(self):
         config, private = self.usage_collector_fleet()
         proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
         self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
@@ -1589,6 +1583,7 @@ class InstalledFleet(unittest.TestCase):
         replacement = saved["tokens"]["proxy-management-key"]
         self.assertNotEqual(replacement, MANAGEMENT_KEY["proxy-management-key"])
         self.assertEqual(saved["proxyManagementKeyState"], "pending")
+        self.assertNotIn(runtime.quota_key_hash(replacement), saved["exposedProxyManagementKeys"])
         self.assertFalse((self.etc / "quota-management-key").exists())
         (self.state / "pending").unlink()
 
@@ -1606,7 +1601,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(activated["tokens"]["proxy-management-key"], replacement)
         self.assertEqual(activated["proxyManagementKeyState"], "snapshot")
 
-    def test_usage_collector_retry_rotates_a_pending_key_written_by_direct_polling(self):
+    def test_usage_collector_retry_rotates_a_published_pending_key_after_gateway_copy_is_deleted(self):
         config, private = self.usage_collector_fleet()
         proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
         self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
@@ -1621,14 +1616,23 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(pending["proxyManagementKeyState"], "pending")
         replacement = pending["tokens"]["proxy-management-key"]
 
-        # Both installs stop before finalisation. The fixture stubs the direct gateway's key writer.
-        runtime.install_render(direct, pending, False, activate=True)
-        runtime.subprocess.run.assert_any_call(
-            ["runuser", "-u", runtime.GATEWAY, "--", str(runtime.APP / "lib/runtime.py"), "gateway-key"],
-            input=replacement, text=True, check=True,
-        )
         gateway_key = self.state / "gateway/quota-management-key"
-        runtime.write(gateway_key, replacement)
+        gateway_key.parent.mkdir(exist_ok=True)
+
+        def publish(command, **kwargs):
+            if command[-1] == "gateway-key":
+                recorded = json.loads(cache.read_text())
+                self.assertEqual(recorded["proxyManagementKeyState"], "pending")
+                self.assertIn(runtime.quota_key_hash(replacement), recorded["exposedProxyManagementKeys"])
+                runtime.write.assert_any_call(cache, runtime.json_text(recorded), pending=False, durable=True)
+                self.assertEqual(kwargs["input"], replacement)
+                gateway_key.write_text(kwargs["input"])
+
+        # Both installs stop before finalisation. The direct gateway publishes the pending key.
+        with patch.object(runtime.subprocess.run, "side_effect", publish):
+            runtime.install_render(direct, pending, False, activate=True)
+        self.assertEqual(gateway_key.read_text(), replacement)
+        gateway_key.unlink()
 
         runtime.install_render(snapshot, pending, False, activate=True)
         runtime.finish_proxy_key_rotation()
@@ -1640,56 +1644,6 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual((self.etc / "quota-management-key").read_text(), active)
         self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], active)
         self.assertFalse(gateway_key.exists())
-
-    def test_usage_key_cleanup_preserves_replacements_during_removal(self):
-        gateway = self.state / "gateway"
-        home = self.state / "agents/ouzel"
-        home.mkdir(parents=True)
-        path = home / "quota-management-key"
-        replacement = home / "replacement"
-        key = MANAGEMENT_KEY["proxy-management-key"]
-        retired = {runtime.quota_key_hash(key)}
-        rename = Path.rename
-        sha256 = runtime.hashlib.sha256
-
-        for before, after in ((True, False), (True, True), (False, True)):
-            with self.subTest(before=before, after=after):
-                path.write_text(key)
-                if before:
-                    replacement.write_text("unrelated file")
-
-                def hash_with_replacement(contents):
-                    digest = sha256(contents)
-                    if replacement.exists():
-                        replacement.replace(path)
-                    return digest
-
-                def rename_with_replacement(source, target):
-                    result = rename(source, target)
-                    if after:
-                        source.write_text("newer file")
-                    return result
-
-                stderr = io.StringIO()
-                with (
-                    patch.object(runtime.hashlib, "sha256", hash_with_replacement),
-                    patch.object(Path, "rename", rename_with_replacement),
-                    contextlib.redirect_stderr(stderr),
-                ):
-                    runtime.remove_gateway_quota_keys(gateway, retired, include_officer_homes=True)
-
-                self.assertTrue(path.is_file())
-                self.assertEqual(path.read_text(), "newer file" if after else "unrelated file")
-                staged = list(home.parent.glob(".quota-management-key-*/entry"))
-                if before and after:
-                    self.assertEqual(len(staged), 1)
-                    self.assertEqual(staged[0].read_text(), "unrelated file")
-                    self.assertIn(str(staged[0]), stderr.getvalue())
-                    staged[0].unlink()
-                    staged[0].parent.rmdir()
-                else:
-                    self.assertEqual(staged, [])
-                    self.assertEqual(stderr.getvalue(), "")
 
     def test_usage_guard_keeps_the_management_key_away_from_a_native_rear_admirals_tools(self):
         config, private = crew_fleet("ouzel")

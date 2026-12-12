@@ -630,7 +630,6 @@ def check_shape(phase):
             assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
             assert (info.st_uid, info.st_gid) == (proxy.pw_uid, proxy.pw_gid)
         assert collector["snapshotFile"] == guard["snapshotFile"] != guard["stateFile"]
-        assert not Path("/var/lib/subspace-fleet/gateway/quota-management-key").exists()
     for worker in CREW:
         try:
             pwd.getpwnam(f"ss-ouzel-{worker}")

@@ -1542,82 +1542,18 @@ def quota_proxy(cfg, home):
             "managementKeyFile": str(home / QUOTA_MANAGEMENT_KEY)}
 
 
-def quota_key_file_hash(path):
-    try:
-        if not stat.S_ISREG(path.lstat().st_mode):
-            return None
-        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
-        with os.fdopen(os.open(path, flags), "rb") as stream:
-            if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                return hashlib.sha256(stream.read(257)).hexdigest()
-    except OSError:
-        pass
-    return None
-
-
-def gateway_quota_keys(home, *, include_officer_homes):
-    homes = [home] if not home.is_symlink() else []
-    if include_officer_homes:
-        # A previous native rear admiral used its officer home, even if it has since left the roster.
-        homes.extend(path for path in (STATE / "agents").glob("*") if not path.is_symlink() and path.is_dir())
-    for home in homes:
-        key = home / QUOTA_MANAGEMENT_KEY
-        if digest := quota_key_file_hash(key):
-            yield key, digest
-
-
 def quota_key_hash(key):
     return hashlib.sha256(key.encode("ascii")).hexdigest()
 
 
-def remove_gateway_quota_keys(home, retired, *, include_officer_homes):
-    if not retired:
-        return
-    for path, digest in gateway_quota_keys(home, include_officer_homes=include_officer_homes):
-        if digest not in retired:
-            continue
-        # Stage under the root-owned parent so the officer cannot replace the entry after hashing.
-        staging = Path(tempfile.mkdtemp(prefix=f".{QUOTA_MANAGEMENT_KEY}-", dir=path.parent.parent))
-        saved = staging / "entry"
-        try:
-            path.rename(saved)
-        except OSError as error:
-            staging.rmdir()
-            if not isinstance(error, FileNotFoundError):
-                print(f"Could not stage {path} for key cleanup: {error}", file=sys.stderr)
-            continue
-        if quota_key_file_hash(saved) not in retired:
-            try:
-                os.link(saved, path, follow_symlinks=False)
-            except OSError as error:
-                print(f"Could not restore {path}; moved file kept at {saved}: {error}", file=sys.stderr)
-                continue
-        saved.unlink()
-        staging.rmdir()
-
-
-def snapshot_quota_key(extra, previous, copies):
-    name = "proxy-management-key"
-    key = extra["tokens"][name]
-    previous_key = previous.get("tokens", {}).get(name)
-    known = {quota_key_hash(value) for value in (key, previous_key) if value}
-    retired = set(previous.get("retiredProxyManagementKeys", []))
-    retired.update(known & copies)
-    # A render can recreate the collector file without activating CLIProxyAPI.
-    # Only an activating install can record that the previous key was installed for snapshots.
-    state = previous.get("proxyManagementKeyState")
-    if previous_key and state != "pending":
-        try:
-            collector_key = private_file(ETC / QUOTA_MANAGEMENT_KEY, optional=True)
-        except ValueError:
-            collector_key = None
-        if state != "snapshot" or collector_key != previous_key.encode("ascii"):
-            retired.add(quota_key_hash(previous_key))
-    if retired:
-        extra = {**extra, "retiredProxyManagementKeys": sorted(retired)}
-        if quota_key_hash(key) in retired:
-            extra["tokens"] = {**extra["tokens"], name: secrets.token_hex(32)}
-    return extra
+def exposed_proxy_keys(extra):
+    if "exposedProxyManagementKeys" in extra:
+        return set(extra["exposedProxyManagementKeys"])
+    # Older records cannot establish whether the installed key reached a home.
+    exposed = set(extra.get("retiredProxyManagementKeys", []))
+    if key := extra.get("tokens", {}).get("proxy-management-key"):
+        exposed.add(quota_key_hash(key))
+    return exposed
 
 
 def usage_guard_settings(cfg, home, collector_uid=None):
@@ -2039,6 +1975,11 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
     if path.exists() and not path.is_symlink():
         info = path.stat()
         if info.st_uid == 0 and info.st_gid == gid and stat.S_IMODE(info.st_mode) == mode and path.read_text() == content:
+            if durable:
+                # A previous process may have stopped between replacing the file and syncing its directory.
+                with path.open("rb") as stream:
+                    os.fsync(stream.fileno())
+                sessions.sync_directory(path.parent)
             return
     if pending:
         (STATE / "pending").touch()
@@ -2054,11 +1995,7 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
             stream.close()
             os.replace(temp, path)
             if durable:
-                descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
+                sessions.sync_directory(path.parent)
         finally:
             temp.unlink(missing_ok=True)
 
@@ -2184,16 +2121,16 @@ def extra_snapshot(cfg, directory, previous, prune):
     for name in SLACK_TOKEN_FILES:
         configured = [slack_tokens[agent][name] for agent in slack_members(cfg)]
         require(len(set(configured)) == len(configured), f"Each Slack bot needs its own {name}: two officers share one.")
-    retired = previous.get("retiredProxyManagementKeys", [])
+    previous_key = previous.get("tokens", {}).get("proxy-management-key")
     if previous.get("proxyManagementKeyState") == "pending":
-        tokens["proxy-management-key"] = previous["tokens"]["proxy-management-key"]
+        tokens["proxy-management-key"] = previous_key
     elif ("proxy-management-key",) in files:
         key = pattern(files["proxy-management-key",].decode("ascii").strip(), r"[a-zA-Z0-9_=-]{20,256}", "proxy management key")
-        if quota_key_hash(key) not in retired:
+        if key == previous_key or quota_key_hash(key) not in exposed_proxy_keys(previous):
             tokens["proxy-management-key"] = key
-        elif "proxy-management-key" in previous["tokens"]:
+        elif previous_key:
             # A secrets directory can still contain the key from before the snapshot upgrade.
-            tokens["proxy-management-key"] = previous["tokens"]["proxy-management-key"]
+            tokens["proxy-management-key"] = previous_key
     if enrolled(cfg):
         if (ENROLMENT_TOKEN,) in files:
             try:
@@ -2233,8 +2170,7 @@ def extra_snapshot(cfg, directory, previous, prune):
     for parts, contents in files.items():
         if len(parts) == 3:
             cloud.setdefault(parts[0], {})[parts[2]] = base64.b64encode(contents).decode("ascii")
-    return {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical,
-            **({"retiredProxyManagementKeys": retired} if retired else {})}
+    return {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical}
 
 
 def directory(path, mode, owner="root", group=None):
@@ -4819,42 +4755,34 @@ def install_render(cfg, extra, prune, *, activate):
     name = "proxy-management-key"
     previous_key = previous.get("tokens", {}).get(name)
     state = previous.get("proxyManagementKeyState")
+    exposed = exposed_proxy_keys(previous)
     collect = collects_usage(cfg)
-    gateway = STATE / "gateway"
+    extra = {**extra, "tokens": extra["tokens"].copy(), "exposedProxyManagementKeys": sorted(exposed)}
+    for field in ("proxyManagementKeyState", "retiredProxyManagementKeys"):
+        extra.pop(field, None)
     if state == "pending":
         require(activate, "Run the installer with systemd activation to finish the pending proxy key rotation.")
-        extra = {**extra, "tokens": {**extra["tokens"], name: previous_key},
-                 "proxyManagementKeyState": state}
-        if retired := previous.get("retiredProxyManagementKeys"):
-            extra["retiredProxyManagementKeys"] = retired
+        extra["tokens"][name] = previous_key
+    key = extra["tokens"].get(name)
     if activate and collect:
-        key = previous_key or extra["tokens"][name]
-        copies = {digest for _, digest in gateway_quota_keys(gateway, include_officer_homes=True)}
-        extra = snapshot_quota_key(extra, previous, copies)
-        pending = state == "pending" or extra["tokens"][name] != key
-        extra = {**extra, "proxyManagementKeyState": "pending" if pending else "snapshot"}
-    elif collect and state == "snapshot" and extra["tokens"].get(name) == previous_key:
-        extra = {**extra, "proxyManagementKeyState": state}
-    if extra.get("proxyManagementKeyState") == "pending":
+        if quota_key_hash(key) in exposed:
+            key = extra["tokens"][name] = secrets.token_hex(32)
+        state = "pending" if state == "pending" or (previous_key and key != previous_key) else "snapshot"
+    elif state != "pending" and (not collect or key != previous_key):
+        state = None
+    if state:
+        extra["proxyManagementKeyState"] = state
+    if state == "pending":
         # A retry must restart CLIProxyAPI even when all rendered files already match.
         (STATE / "pending").touch()
     write(cache, json_text(extra), durable=True)
     render(cfg, extra, prune)
-    quota_enabled = cfg["usageGuard"]["enabled"] or "reportChannel" in cfg["integrations"]["usage"]
-    if activate and previous_key and not quota_enabled and state != "pending":
-        rear = cfg["members"][0]
-        home = gateway if rear["harness"]["type"] == "opencode" else STATE / "agents" / rear["id"]
-        remove_gateway_quota_keys(home, {quota_key_hash(previous_key)}, include_officer_homes=False)
 
 
 def finish_proxy_key_rotation():
     cache = ETC / "extra-secrets.json"
     extra = read_json(cache, private=True)
-    state = extra.get("proxyManagementKeyState")
-    if state in {"pending", "snapshot"}:
-        remove_gateway_quota_keys(STATE / "gateway", extra.get("retiredProxyManagementKeys", []),
-                                  include_officer_homes=True)
-    if state == "pending":
+    if extra.get("proxyManagementKeyState") == "pending":
         if (ETC / "usage-collector.json").exists():
             extra["proxyManagementKeyState"] = "snapshot"
         else:
@@ -5058,9 +4986,13 @@ def render(cfg, extra, prune=False):
             settings.update(integrations)
             writable.extend(paths)
             if not collect_usage and (guard_enabled or "quotaWatch" in settings):
+                key = tokens["proxy-management-key"]
+                exposed = exposed_proxy_keys(extra) | {quota_key_hash(key)}
+                key_state = {**extra, "exposedProxyManagementKeys": sorted(exposed)}
+                write(ETC / "extra-secrets.json", json_text(key_state), pending=False, durable=True)
                 subprocess.run(
                     ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "gateway-key"],
-                    input=tokens["proxy-management-key"], text=True, check=True,
+                    input=key, text=True, check=True,
                 )
             if guard_enabled:
                 directory(usage_guard_file().parent, 0o755, user)
