@@ -2,7 +2,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 use subspace_api_client::documents::{DocumentSummary, link_markdown, linked_markdown, previews};
 use subspace_framework::core::text::safe_url;
@@ -31,15 +31,37 @@ pub(crate) fn markdown_with_tiles(
     (rich(id, source, cx), tiles)
 }
 
-fn rich(id: String, source: String, cx: &Context<Issues>) -> RichText {
+/// Markdown that follows document links and refuses unsafe and search links.
+fn rich(id: String, source: impl Into<SharedString>, cx: &Context<Issues>) -> RichText {
     let owner = cx.weak_entity();
     rich_text_prepared(id, source, move |url, _, cx| {
         owner
             .update(cx, |this, cx| this.follow_document_url(url, cx))
             .unwrap_or(false)
-            || safe_url(url).is_none()
-            || url.starts_with("subspace-search:")
+            || refused(url)
     })
+}
+
+/// Markdown for an evidence note, which also opens tracker links in place:
+/// the issue page shows it, so no reader covers the issue that opens.
+pub(crate) fn issue_markdown(
+    id: String,
+    source: impl Into<SharedString>,
+    cx: &Context<Issues>,
+) -> RichText {
+    let owner = cx.weak_entity();
+    rich_text_prepared(id, source, move |url, _, cx| {
+        owner
+            .update(cx, |this, cx| {
+                this.follow_document_url(url, cx) || this.open_issue_link(url, cx)
+            })
+            .unwrap_or(false)
+            || refused(url)
+    })
+}
+
+fn refused(url: &str) -> bool {
+    safe_url(url).is_none() || url.starts_with("subspace-search:")
 }
 
 pub(crate) fn section(

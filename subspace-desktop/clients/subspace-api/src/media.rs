@@ -1,7 +1,7 @@
 //! Media metadata and bounded bytes use the same private API transport as JSON.
 use crate::{
     Client, Error, PageRequest,
-    model::{IssueMedia, Page},
+    model::{IssueMedia, MediaBinding, Page},
     transport,
     uploads::AttachmentProtocol,
 };
@@ -120,27 +120,37 @@ impl Client {
         if !supported_image(&media.content_type) {
             return Err(Error::InvalidRequest);
         }
+        let limit = limit.min(MAX_IMAGE_BYTES);
+        if let MediaBinding::IssueEvidence { issue, entry } = &media.binding {
+            return self.fetch_issue_evidence_image(issue, entry, media, limit);
+        }
         if self.backend == crate::Backend::Nett {
-            return self.nett_media_bytes(media, limit.min(MAX_IMAGE_BYTES));
+            return self.nett_media_bytes(media, limit);
         }
         let route = if media.is_subspace_file() {
             "attachments"
         } else {
             "media"
         };
-        self.fetch_media(route, media, limit.min(MAX_IMAGE_BYTES))
+        self.fetch_media(&["issues", route, &media.media_id], media, limit)
     }
 
     /// A text attachment's bytes from the attachment read, under the same
     /// rules as image bytes.
     pub fn fetch_text(&self, media: &IssueMedia, limit: usize) -> Result<Vec<u8>, Error> {
-        if !readable_text(&media.content_type) {
+        if !readable_text(&media.content_type)
+            || matches!(media.binding, MediaBinding::IssueEvidence { .. })
+        {
             return Err(Error::InvalidRequest);
         }
         if self.backend == crate::Backend::Nett {
             return self.nett_media_bytes(media, limit.min(MAX_TEXT_BYTES));
         }
-        self.fetch_media("attachments", media, limit.min(MAX_TEXT_BYTES))
+        self.fetch_media(
+            &["issues", "attachments", &media.media_id],
+            media,
+            limit.min(MAX_TEXT_BYTES),
+        )
     }
 
     /// A listed attachment's bytes, for saving, with exact type, length
@@ -153,9 +163,15 @@ impl Client {
             }
             AttachmentProtocol::SubspaceFiles if media.is_subspace_file() => {
                 let max = protocol.max_bytes(&media.content_type);
-                self.fetch_media("attachments", media, limit.min(max))
+                self.fetch_media(
+                    &["issues", "attachments", &media.media_id],
+                    media,
+                    limit.min(max),
+                )
             }
-            AttachmentProtocol::SubspaceFiles if media.kind == "image" => {
+            AttachmentProtocol::SubspaceFiles
+                if media.binding == MediaBinding::Subspace && media.kind == "image" =>
+            {
                 self.fetch_image(media, limit)
             }
             _ => Err(Error::InvalidRequest),
@@ -163,12 +179,17 @@ impl Client {
     }
 
     /// Exact stored type, `nosniff`, a bounded body and the declared length.
-    fn fetch_media(&self, route: &str, media: &IssueMedia, limit: usize) -> Result<Vec<u8>, Error> {
+    pub(crate) fn fetch_media(
+        &self,
+        path: &[&str],
+        media: &IssueMedia,
+        limit: usize,
+    ) -> Result<Vec<u8>, Error> {
         if media.size_bytes <= 0 {
             return Err(Error::InvalidRequest);
         }
         let limit = limit.min(media.size_bytes as usize);
-        let url = transport::endpoint(&self.base, &["issues", route, &media.media_id], &[])?;
+        let url = transport::endpoint(&self.base, path, &[])?;
         let bytes = transport::get_bytes(
             &self.agent,
             &url,

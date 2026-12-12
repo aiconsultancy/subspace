@@ -192,11 +192,11 @@ pub(super) fn fact_row(
 pub(super) fn grid() -> Div {
     v_flex().gap_0p5().w_full().min_w_0()
 }
-/// The issue page behind an open decision: it stays visible, but blocks the
+/// The issue page behind a modal: it stays visible, but blocks the
 /// pointer and is hidden from assistive technology, like an inert subtree
 /// behind a modal dialog. Focus containment lives with the panel. The docks
 /// and the pane's head wait behind it the same way.
-pub(crate) fn behind_decision(page: Stateful<Div>, modal: bool) -> Stateful<Div> {
+pub(crate) fn behind_modal(page: Stateful<Div>, modal: bool) -> Stateful<Div> {
     if modal {
         page.relative()
             .role(Role::Group)

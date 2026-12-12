@@ -1,4 +1,7 @@
 //! Preview admission and fetch/decode lifecycle for the current issue.
+#[cfg(test)]
+mod tests;
+
 use super::{MediaView, Preview, key};
 use crate::Issues;
 use gpui_kit::{AppContext as _, Context};
@@ -69,6 +72,9 @@ impl MediaView {
 // qual:allow(coupling, oi) reason: "Image tasks coordinate board state and the async hub admission boundary."
 impl Issues {
     pub(super) fn ensure_image(&mut self, media: IssueMedia, cx: &mut Context<Self>) {
+        if !self.current_image(&media) {
+            return;
+        }
         let Some(request) = self.media.request(key(&media)) else {
             return;
         };
@@ -108,19 +114,37 @@ impl Issues {
                 }
                 Err(_) => Preview::Failed,
             };
-            let _ = this.update(cx, |this, cx| this.finish_image(&request, preview, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.finish_image(&request, &media, preview, cx)
+            });
         });
         self.media.tasks.insert(id, task);
     }
 
-    fn finish_image(&mut self, request: &Request, preview: Preview, cx: &mut Context<Self>) {
-        if self.media_current(request) {
+    fn finish_image(
+        &mut self,
+        request: &Request,
+        media: &IssueMedia,
+        preview: Preview,
+        cx: &mut Context<Self>,
+    ) {
+        if self.media_current(request) && self.current_image(media) {
             self.media.record(request, preview);
             self.media.tasks.remove(&request.id);
             self.ensure_viewer_image(cx);
             // Let visible tiles ask again now that a slot is free.
             cx.notify();
         }
+    }
+
+    fn current_image(&self, media: &IssueMedia) -> bool {
+        media.evidence_entry().is_none_or(|entry| {
+            self.issue_evidence_images(entry).is_some_and(|images| {
+                images.iter().any(|image| {
+                    image.media.media_id == media.media_id && image.media.sha256 == media.sha256
+                })
+            })
+        })
     }
 
     fn media_current(&self, request: &Request) -> bool {

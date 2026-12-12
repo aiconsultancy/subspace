@@ -59,8 +59,12 @@ fn content(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) -
     .bg(tokens.bg)
     .text_color(tokens.fg);
     if let Some(open) = &issues.issue_view.snapshot {
+        let page = v_flex()
+            .id("issue-page")
+            .size_full()
+            .child(issue::render(issues, open, &tokens, window, cx));
         return root
-            .child(issue::render(issues, open, &tokens, window, cx))
+            .child(issue::panel::behind_modal(page, issues.media.is_open()).test_support())
             .children(crate::media::view::viewer(issues, cx))
             .children(issues.menu_anchors.view())
             .into_any_element();

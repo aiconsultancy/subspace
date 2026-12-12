@@ -31,6 +31,14 @@ pub struct IssueMedia {
 }
 
 impl IssueMedia {
+    /// Evidence screenshots belong to their entry, outside the attachment list.
+    pub fn evidence_entry(&self) -> Option<&str> {
+        match &self.binding {
+            MediaBinding::IssueEvidence { entry, .. } => Some(entry),
+            _ => None,
+        }
+    }
+
     /// Whether this is a NETT standalone attachment, which can be saved and
     /// removed from the Attachments panel.
     pub fn is_standalone(&self) -> bool {
@@ -94,4 +102,6 @@ pub(crate) enum MediaBinding {
     /// A NETT standalone attachment on `issue`, read through a file grant
     /// and removed with its version.
     Standalone { issue: String },
+    /// Subspace evidence screenshots are only readable through their entry.
+    IssueEvidence { issue: String, entry: String },
 }

@@ -16,7 +16,7 @@ use subspace_framework::{
     lucide::IconName,
 };
 
-use super::{Preview, key, tile, visible_request};
+use super::{Preview, TilePlacement, key, tile, visible_request};
 use crate::Issues;
 
 const THUMBNAIL_WIDTH_REMS: f32 = 3.75;
@@ -60,13 +60,17 @@ pub(crate) fn panel(
             IconName::Images,
             &tokens,
         ));
-    panel = panel.child(
-        h_flex().items_start().gap_2().flex_wrap().children(
-            gallery
-                .into_iter()
-                .map(|image| tile(issues, image.media.clone(), &image.alt_text, false, cx)),
-        ),
-    );
+    panel = panel.child(h_flex().items_start().gap_2().flex_wrap().children(
+        gallery.into_iter().map(|image| {
+            tile(
+                issues,
+                image.media.clone(),
+                &image.alt_text,
+                TilePlacement::Images,
+                cx,
+            )
+        }),
+    ));
     if images.is_loading() || images.is_failed() || images.has_more() {
         panel = panel.child(more_images(images.is_loading(), images.is_failed(), cx));
     }

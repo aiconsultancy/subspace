@@ -47,6 +47,12 @@ pub enum ActivityKind {
     DecisionLogged,
     #[serde(rename = "review.submitted")]
     ReviewSubmitted,
+    #[serde(rename = "evidence.added")]
+    EvidenceAdded,
+    #[serde(rename = "evidence.edited")]
+    EvidenceEdited,
+    #[serde(rename = "evidence.removed")]
+    EvidenceRemoved,
     #[serde(rename = "item.created")]
     ItemCreated,
     #[serde(rename = "item.edited")]
@@ -127,11 +133,21 @@ pub struct LastActivity {
 struct ActivityData {
     completed_item_count: Option<u32>,
     decision_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added_media_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed_media_id: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for ActivityData {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let data = serde_json::Value::deserialize(deserializer)?;
+        let media_id = |key| {
+            data.get(key)
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| crate::transport::validate_segments(std::iter::once(*id)).is_ok())
+                .map(str::to_owned)
+        };
         Ok(Self {
             completed_item_count: data
                 .get("completedItemCount")
@@ -142,6 +158,8 @@ impl<'de> Deserialize<'de> for ActivityData {
                 .and_then(serde_json::Value::as_str)
                 .filter(|id| uuid::Uuid::parse_str(id).is_ok())
                 .map(str::to_owned),
+            added_media_id: media_id("addedMediaId"),
+            removed_media_id: media_id("removedMediaId"),
         })
     }
 }
@@ -153,6 +171,12 @@ impl LastActivity {
     }
     pub fn decision_id(&self) -> Option<&str> {
         self.data.decision_id.as_deref()
+    }
+    pub fn added_media_id(&self) -> Option<&str> {
+        self.data.added_media_id.as_deref()
+    }
+    pub fn removed_media_id(&self) -> Option<&str> {
+        self.data.removed_media_id.as_deref()
     }
     // qual:allow(dry, boilerplate) reason: "DTO readers keep the wire contract immutable."
     pub fn kind(&self) -> ActivityKind {

@@ -92,9 +92,9 @@ impl<T: Clone> Cache<T> {
         self.issues.clear();
         self.bytes = 0;
     }
-    pub fn retain(&mut self, mut keep: impl FnMut(&str, &T) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&str, &str, &T) -> bool) {
         self.entries
-            .retain(|_, entry| keep(&entry.issue, &entry.value));
+            .retain(|key, entry| keep(key, &entry.issue, &entry.value));
         self.recount();
     }
     #[cfg(test)]

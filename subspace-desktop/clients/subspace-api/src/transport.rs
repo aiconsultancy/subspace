@@ -3,7 +3,7 @@ mod post;
 pub(crate) use post::post_json_bytes;
 pub(super) use post::{post_json, put_json};
 use serde::de::DeserializeOwned;
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 use subspace_framework::core::Secret;
 use ureq::{
     Body,
@@ -12,6 +12,7 @@ use ureq::{
 use url::Url;
 
 pub(crate) const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const PAGE_SIZE: u32 = 50;
 const MAX_SEGMENT_BYTES: usize = 256;
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const USER_AGENT: &str = concat!("Subspace/", env!("CARGO_PKG_VERSION"));
@@ -53,6 +54,32 @@ impl Error {
     /// network's proxy that refused the route. Either way nothing was read.
     pub fn is_unreachable(&self) -> bool {
         matches!(self, Self::Network | Self::ProxyRefused)
+    }
+}
+
+pub(crate) fn hidden_endpoint(error: Error) -> bool {
+    matches!(error, Error::NotFound | Error::UnexpectedStatus(405 | 501))
+}
+
+pub(super) fn collect_pages<T>(
+    mut read: impl FnMut(&crate::PageRequest) -> Result<crate::model::Page<T>, Error>,
+) -> Result<Vec<T>, Error> {
+    let mut request = crate::PageRequest {
+        limit: PAGE_SIZE,
+        cursor: None,
+    };
+    let mut items = Vec::new();
+    let mut cursors = HashSet::new();
+    loop {
+        let page = read(&request)?;
+        items.extend(page.items);
+        let Some(cursor) = page.next_cursor.filter(|cursor| !cursor.is_empty()) else {
+            return Ok(items);
+        };
+        if !cursors.insert(cursor.clone()) {
+            return Err(Error::InvalidResponse);
+        }
+        request.cursor = Some(cursor);
     }
 }
 
@@ -130,6 +157,14 @@ pub(crate) fn get<T: DeserializeOwned>(
     url: &Url,
     jwt: Option<&Secret>,
 ) -> Result<T, Error> {
+    read_json(check_response(get_response(agent, url, jwt)?)?)
+}
+
+pub(super) fn get_response(
+    agent: &ureq::Agent,
+    url: &Url,
+    jwt: Option<&Secret>,
+) -> Result<Response<Body>, Error> {
     prepare(url);
     send_get(agent, url, jwt, READ_TIMEOUT, None)
 }
@@ -172,17 +207,23 @@ pub(crate) fn get_within<T: DeserializeOwned>(
 ) -> Result<T, Error> {
     prepare(url);
     let left = deadline.saturating_duration_since(std::time::Instant::now());
-    send_get(agent, url, jwt, left, Some(deadline))
+    read_json(check_response(send_get(
+        agent,
+        url,
+        jwt,
+        left,
+        Some(deadline),
+    )?)?)
 }
 
 /// One GET within `timeout`, carrying `deadline` to the agent's admission.
-fn send_get<T: DeserializeOwned>(
+fn send_get(
     agent: &ureq::Agent,
     url: &Url,
     jwt: Option<&Secret>,
     timeout: Duration,
     deadline: Option<std::time::Instant>,
-) -> Result<T, Error> {
+) -> Result<Response<Body>, Error> {
     let mut request = agent
         .get(url.as_str())
         .header("User-Agent", USER_AGENT)
@@ -193,7 +234,7 @@ fn send_get<T: DeserializeOwned>(
     if let Some(deadline) = deadline {
         request = request.extension(crate::nett::flow::Deadline(deadline));
     }
-    let response = request
+    request
         .config()
         .timeout_global(Some(timeout))
         .timeout_recv_body(Some(timeout))
@@ -201,8 +242,7 @@ fn send_get<T: DeserializeOwned>(
         .max_redirects_will_error(false)
         .build()
         .call()
-        .map_err(|error| crate::route::blocking_failure(&error))?;
-    read_json(check_response(response)?)
+        .map_err(|error| crate::route::blocking_failure(&error))
 }
 
 pub(crate) fn prepare(url: &Url) {
@@ -291,15 +331,18 @@ pub(crate) fn is_access_challenge(response: &Response<Body>) -> bool {
                 .iter()
                 .any(|marker| path.contains(marker))
     });
-    let problem = header(response, "content-type")
-        .split(';')
-        .next()
-        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/problem+json"));
     (response.status().is_redirection() && access_host)
         || (matches!(
             response.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-        ) && !problem)
+        ) && !is_problem_response(response))
+}
+
+pub(super) fn is_problem_response(response: &Response<Body>) -> bool {
+    header(response, "content-type")
+        .split(';')
+        .next()
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/problem+json"))
 }
 
 pub(crate) fn header<'a>(response: &'a Response<Body>, name: &str) -> &'a str {

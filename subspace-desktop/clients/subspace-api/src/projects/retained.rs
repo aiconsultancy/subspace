@@ -88,7 +88,7 @@ impl Client {
     }
 
     fn fetch_planning_projects(&self) -> Result<Vec<PlanningProject>, Error> {
-        self.planning_pages(&["projects"], &[("includeArchived".into(), "true".into())])
+        self.get_pages(&["projects"], &[("includeArchived".into(), "true".into())])
     }
 
     pub fn cached_projects(&self) -> Vec<Restored<PlanningProject>> {
@@ -111,7 +111,7 @@ impl Client {
 
     pub fn project_milestones(&self, id: &str) -> Result<Vec<Milestone>, Error> {
         let cache = Cache::for_client(self, Source::Projects);
-        let result = self.planning_pages(&["projects", id, "milestones"], &[]);
+        let result = self.get_pages(&["projects", id, "milestones"], &[]);
         if let Some(cache) = cache {
             store_milestones(&cache, id, &result);
         }
@@ -145,7 +145,7 @@ impl Client {
     fn fetch_planning_record(&self, id: &str) -> Result<PlanningRecord, Error> {
         self.current()?;
         let project = self.get(&["projects", id], &[])?;
-        let milestones = self.planning_pages(&["projects", id, "milestones"], &[]);
+        let milestones = self.get_pages(&["projects", id, "milestones"], &[]);
         let update = self.latest_project_update(id);
         Ok(PlanningRecord {
             project,

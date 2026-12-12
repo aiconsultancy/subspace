@@ -13,6 +13,7 @@ mod filter_menu;
 mod fixture;
 mod inbox;
 mod initiative;
+mod issue_evidence;
 mod keys;
 mod lines;
 mod link;
@@ -82,6 +83,7 @@ pub struct Issues {
     /// The signed-in person's notifications, where the service has them.
     inbox: inbox::Inbox,
     issue_view: detail::IssueView,
+    issue_evidence: issue_evidence::EvidenceState,
     /// The fixed Subspace API scope id.
     profile: String,
     access: Access,

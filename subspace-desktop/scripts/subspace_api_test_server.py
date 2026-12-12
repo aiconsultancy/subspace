@@ -21,6 +21,7 @@ from subspace_api_fixture_attachments import (
     AttachmentHandler, AttachmentStore, FIXTURE_PLAN, MediaBytes, descriptor, fixture_png,
 )
 from subspace_api_fixture_decision_comments import decision_comments, seed_conversation
+from subspace_api_fixture_evidence import IssueEvidenceStore
 from subspace_api_fixture_http import Problem, instant, number, page
 from subspace_api_fixture_notifications import NotificationStore, notification_route
 from subspace_api_fixture_parents import parent_candidates
@@ -1060,6 +1061,7 @@ class Fixture(IssueWrites, AttachmentStore):
         self.comments = [root, comment(root['issueId'], 'The connection check passed.', root['id'], now, GRACE)]
         self.issues[0]['commentCount'] = 2
         self.events = {r['id']: [activity(r, created)] for r in self.issues}
+        self.issue_evidence = IssueEvidenceStore({row['identifier']: row for row in self.issues}, ADA, now)
         self.decisions = seed_decisions(self.projects[0], self.issues[0], self.issues[3], now)
         shared = self.decisions[uid('decision-shared-queue')]
         self.decision_conversations = {
@@ -2089,6 +2091,9 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         if method == 'GET' and suffix == '/documents':
             rows = [EXAMPLE_ISSUE_DOCUMENT] if row['identifier'] == 'SUB-1' else []
             return 200, page(rows, query, row['id'] + suffix)
+        evidence = fixture.issue_evidence.route(method, row['id'], suffix, query)
+        if evidence is not None:
+            return evidence
         media = self.issue_media_route(method, row, suffix, query)
         if media is not None:
             return media
@@ -2260,6 +2265,8 @@ def main():
                         help='Refuse chat uploads whose file name starts with PREFIX (default status 413; 409 and 503 leave the upload unclear, so the app offers Check upload).')
     parser.add_argument('--no-updates-stream', action='store_true',
                         help='Answer the updates stream with 404, as an API without it does.')
+    parser.add_argument('--no-evidence', action='store_true',
+                        help='Answer issue evidence routes with 404, as an API without them does.')
     parser.add_argument('--change-after', type=float, metavar='SECONDS',
                         help='Retitle SUB-1 SECONDS after its first detail read.')
     parser.add_argument('--decision-scenario', choices=DECISION_SCENARIOS, default='normal',
@@ -2302,6 +2309,7 @@ def main():
                        initiatives_delay=args.initiatives_delay, fleet_irc_port=args.fleet_irc_port,
                        headscale_settings=args.headscale_settings, fleet_checkout=args.fleet_checkout,
                        phone_pairing=args.phone_pairing) as server:
+        server.fixture.issue_evidence.available = not args.no_evidence
         if args.direct_project_role:
             server.direct_project_role = args.direct_project_role
             server.memberships = False

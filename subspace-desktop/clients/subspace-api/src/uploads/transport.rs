@@ -1,5 +1,10 @@
 use super::{AttachmentAttempt, AttachmentProtocol, ImageDeclaration, UploadError};
-use crate::{Client, media::ImageMetadata, model::IssueMedia, transport};
+use crate::{
+    Client,
+    media::ImageMetadata,
+    model::{IssueMedia, MediaBinding},
+    transport,
+};
 use std::time::Duration;
 use ureq::http::StatusCode;
 
@@ -146,6 +151,7 @@ impl Client {
     }
 
     pub fn delete_media(&self, media: &IssueMedia) -> Result<(), UploadError> {
+        refuse_evidence(media)?;
         if let AttachmentProtocol::NettStandalone = self.attachment_protocol() {
             return self.nett_delete_media(media);
         }
@@ -172,9 +178,17 @@ impl Client {
             .map_err(|_| UploadError::Cleanup)
     }
 
-    pub(crate) fn restore_attachment(&self, issue: &str, id: &str) -> Result<(), UploadError> {
+    pub(crate) fn restore_attachment(
+        &self,
+        issue: &str,
+        media: &IssueMedia,
+    ) -> Result<(), UploadError> {
+        refuse_evidence(media)?;
         let url = self
-            .endpoint(&["issues", issue, "attachments", id, "restore"], &[])
+            .endpoint(
+                &["issues", issue, "attachments", &media.media_id, "restore"],
+                &[],
+            )
             .map_err(|_| UploadError::Removed)?;
         let response = self.media_write("POST", &url, "application/json", b"{}")?;
         transport::read_json::<bool>(response)
@@ -183,6 +197,7 @@ impl Client {
     }
 
     pub(crate) fn remove_issue_attachment(&self, media: &IssueMedia) -> Result<(), UploadError> {
+        refuse_evidence(media)?;
         if let AttachmentProtocol::NettStandalone = self.attachment_protocol() {
             return self.nett_delete_media(media);
         }
@@ -224,6 +239,13 @@ impl Client {
         let response = request.send(body).map_err(|_| UploadError::Checking)?;
         classify(response)
     }
+}
+
+fn refuse_evidence(media: &IssueMedia) -> Result<(), UploadError> {
+    if matches!(media.binding, MediaBinding::IssueEvidence { .. }) {
+        return Err(UploadError::UnsupportedFile);
+    }
+    Ok(())
 }
 
 impl AttachmentAttempt {

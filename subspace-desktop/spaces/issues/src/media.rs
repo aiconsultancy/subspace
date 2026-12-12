@@ -10,13 +10,17 @@ mod viewer;
 
 use crate::Issues;
 use gpui_kit::{Context, FocusHandle, RenderImage, ScrollAnchor, Task};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use subspace_api_client::{
     hub::{HubSnapshot, IssueStatus, ScopeGeneration},
     model::IssueMedia,
 };
 
 const MEMORY_LIMIT: usize = 128 * 1024 * 1024;
+const EVIDENCE_PREVIEW: &str = "evidence:";
 pub(crate) const VIEWER_CONTEXT: &str = "IssueImageViewer";
 gpui_kit::actions!(
     issue_media,
@@ -60,6 +64,7 @@ pub(crate) struct MediaView {
     removed_attachments_open: bool,
     anchors: HashMap<String, ScrollAnchor>,
     focus: HashMap<String, FocusHandle>,
+    evidence_focus: HashMap<String, FocusHandle>,
 }
 impl Default for MediaView {
     fn default() -> Self {
@@ -74,14 +79,32 @@ impl Default for MediaView {
             removed_attachments_open: false,
             anchors: HashMap::new(),
             focus: HashMap::new(),
+            evidence_focus: HashMap::new(),
         }
     }
 }
 fn key(media: &IssueMedia) -> String {
-    format!("{}:{}", media.media_id, media.sha256)
+    if let Some(entry) = media.evidence_entry() {
+        format!(
+            "{EVIDENCE_PREVIEW}{entry}:{}:{}",
+            media.media_id, media.sha256
+        )
+    } else {
+        format!("issue:{}:{}", media.media_id, media.sha256)
+    }
 }
 
 impl MediaView {
+    pub(crate) fn retain_evidence_previews<'a>(
+        &mut self,
+        media: impl Iterator<Item = &'a IssueMedia>,
+    ) {
+        let current: HashSet<_> = media.map(key).collect();
+        let keep = |id: &str| !id.starts_with(EVIDENCE_PREVIEW) || current.contains(id);
+        self.tasks.retain(|id, _| keep(id));
+        self.cache.retain(|id, _, _| keep(id));
+    }
+
     /// Whether the attachment panel is open beside the issue page.
     pub(crate) fn text_open(&self) -> bool {
         self.text.is_some()
@@ -92,7 +115,7 @@ impl MediaView {
         self.issue = issue.into();
         self.cache.open(issue);
         self.cache
-            .retain(|owner, preview| owner != issue || !matches!(preview, Preview::Evicted));
+            .retain(|_, owner, preview| owner != issue || !matches!(preview, Preview::Evicted));
     }
 
     pub(crate) fn close_issue(&mut self) {
@@ -105,6 +128,7 @@ impl MediaView {
         self.text = None;
         self.anchors.clear();
         self.focus.clear();
+        self.evidence_focus.clear();
         self.issue.clear();
         self.revision = None;
     }
@@ -113,7 +137,7 @@ impl MediaView {
         if self.revision == Some(revision) {
             return;
         }
-        self.cache.retain(|owner, preview| {
+        self.cache.retain(|_, owner, preview| {
             owner != issue || !matches!(preview, Preview::Failed | Preview::Loading)
         });
         self.tasks.clear();
@@ -168,10 +192,26 @@ impl Issues {
         if *issue.status() == IssueStatus::Loaded {
             self.read_image_anchor();
             self.media_anchors(snapshot, cx);
+            self.evidence_tile_focus(cx);
             self.load_media_lists(issue);
             self.follow_viewer(issue);
             self.ensure_viewer_image(cx);
             self.read_text(cx);
+        }
+    }
+
+    pub(crate) fn clear_evidence_previews(&mut self) {
+        self.media.retain_evidence_previews(std::iter::empty());
+    }
+
+    fn evidence_tile_focus(&mut self, cx: &Context<Self>) {
+        let ids: HashSet<_> = self.issue_evidence_focus_ids().map(str::to_owned).collect();
+        self.media.evidence_focus.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.media
+                .evidence_focus
+                .entry(id)
+                .or_insert_with(|| cx.focus_handle());
         }
     }
 

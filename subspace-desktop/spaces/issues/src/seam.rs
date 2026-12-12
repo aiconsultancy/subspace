@@ -45,6 +45,8 @@ impl Issues {
         self.document = None;
         self.editor = None;
         self.issue_view = Default::default();
+        self.reset_issue_evidence(cx);
+        self.media.clear();
         // The page goes, and with it where its Back went: after an account
         // change that may be a view, such as a decision, of the old account.
         // The arrival stays, as a link opening now polls the hub first and
@@ -206,6 +208,7 @@ impl Issues {
         // Document reads belong to the Space and can outlast the hub snapshot.
         self.document = None;
         self.issue_view.documents = Default::default();
+        self.reset_issue_evidence(cx);
         self.initiatives
             .update(cx, |catalog, cx| catalog.refresh(cx));
         cx.notify();
@@ -282,6 +285,7 @@ impl Issues {
             self.menu = None;
             self.close_detail(cx);
             self.media.clear();
+            self.reset_issue_evidence(cx);
             self.activity.drop_content();
         }
         self.access = access;

@@ -1,6 +1,6 @@
 pub(crate) mod evidence;
 mod view;
-pub(crate) use view::{markdown_with_tiles, reader, section};
+pub(crate) use view::{issue_markdown, markdown_with_tiles, reader, section};
 
 use std::time::Instant;
 
