@@ -61,6 +61,7 @@ test -x "$app/bin/subspace-crew-mapping"
 python3 /installer/tests/fixture.py check_shape "$work" uncommissioned
 python3 /installer/tests/fixture.py officer_file_tools "$work"
 python3 -B /installer/tests/policy_test.py
+python3 -B /installer/tests/agentsview_test.py
 python3 -B /installer/tests/crew_mapping_test.py
 python3 -B /installer/tests/fleet_checkout_test.py
 python3 -B /installer/tests/private_network_test.py
