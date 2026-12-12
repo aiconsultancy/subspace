@@ -21,7 +21,9 @@ is about.
 - A `layout` search parameter (`list` or `board`) wins for that visit and
   is not saved; the view tabs and the project select keep it. Choosing a
   layout then saves it and drops the parameter.
-- The board uses the page's full width; the list keeps its width.
+- The list and the board both use the page's full width, so the toolbar
+  (views, layout switch, project, search and filters) stays in place when
+  the layout changes.
 
 ### The board
 
