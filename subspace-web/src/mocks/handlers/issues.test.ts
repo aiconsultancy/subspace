@@ -4,7 +4,7 @@ import { call, request } from "@/test/mock-requests.ts";
 
 import { relateToWholeProject } from "@/test/issues.ts";
 
-import { issueLabels } from "@/mocks/fixtures/issues.ts";
+import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
 import { setPersona } from "@/mocks/state.ts";
 
 interface Row {
@@ -26,6 +26,15 @@ function at<T>(items: readonly T[], index: number): T {
   if (item === undefined) throw new Error(`Nothing at ${String(index)}`);
 
   return item;
+}
+
+/** A workflow state's id by its name. */
+function stateId(name: string, project = "PLAT") {
+  const state = workflows[project]?.find((item) => item.name === name);
+
+  if (state === undefined) throw new Error(`No state ${name}`);
+
+  return state.id;
 }
 
 describe("the issue mock", () => {
@@ -126,6 +135,72 @@ describe("the issue mock", () => {
     });
 
     expect(refused.status).toBe(403);
+  });
+
+  it("moves an issue between states as the API does", async () => {
+    const moved = await call<Row & { lastActivity: unknown }>(
+      "/issues/PLAT-31",
+      { method: "PATCH", body: { version: 1, stateId: stateId("In review") } },
+    );
+
+    expect(moved).toMatchObject({
+      status: 200,
+      body: {
+        version: 2,
+        state: { name: "In review" },
+        lastActivity: {
+          kind: "issue.changed",
+          actor: { type: "human", person: { displayName: "Ada Kim" } },
+        },
+      },
+    });
+
+    const stale = await call<{ detail: string; currentVersion: number }>(
+      "/issues/PLAT-31",
+      { method: "PATCH", body: { version: 1, stateId: stateId("Done") } },
+    );
+
+    expect(stale).toMatchObject({
+      status: 409,
+      body: { detail: "The issue version is stale.", currentVersion: 2 },
+    });
+
+    const duplicate = await call<{ detail: string }>("/issues/PLAT-31", {
+      method: "PATCH",
+      body: { version: 2, stateId: stateId("Duplicate") },
+    });
+
+    expect(duplicate).toMatchObject({
+      status: 400,
+      body: { detail: "Select a writable state from this project." },
+    });
+
+    const elsewhere = await call<{ detail: string }>("/issues/PLAT-31", {
+      method: "PATCH",
+      body: { version: 2, stateId: stateId("Todo", "MOB") },
+    });
+
+    expect(elsewhere.status).toBe(400);
+
+    const tracker = await call<{ detail: string }>("/issues/PLAT-1", {
+      method: "PATCH",
+      body: { version: 1, stateId: stateId("Done") },
+    });
+
+    expect(tracker).toMatchObject({
+      status: 400,
+      body: {
+        detail: "Tracker state is derived. Confirm moving its open children.",
+      },
+    });
+  });
+
+  it("names linked pull requests in an issue's row", async () => {
+    const { body } = await call<{
+      pullRequestSummary: { total: number; open: number } | null;
+    }>("/issues/PLAT-4");
+
+    expect(body.pullRequestSummary).toMatchObject({ total: 3, open: 1 });
   });
 
   it("keeps an estimate off a tracker, as the API does", async () => {

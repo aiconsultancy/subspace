@@ -1,10 +1,13 @@
 import { Icon } from "@/components/patterns/Icon.tsx";
-
-import { IssueRow } from "./IssueRow.tsx";
+import { RowPreview } from "@/pages/issues/components/preview/RowPreview.tsx";
 
 import type { IssueGroupModel } from "@/pages/issues/tree.ts";
 
-/** One state's rows in a bordered, folding section; closed groups start folded. */
+/**
+ * One state's rows in a bordered, folding section; closed groups start
+ * folded. On a page that mounts the preview's guards, each row opens the
+ * issue's preview.
+ */
 export function IssueGroup({ group }: { readonly group: IssueGroupModel }) {
   return (
     <details
@@ -24,7 +27,7 @@ export function IssueGroup({ group }: { readonly group: IssueGroupModel }) {
       </summary>
       <div className="overflow-x-auto">
         {group.rows.map((row) => (
-          <IssueRow key={row.issue.id} row={row} />
+          <RowPreview key={row.issue.id} row={row} />
         ))}
       </div>
     </details>

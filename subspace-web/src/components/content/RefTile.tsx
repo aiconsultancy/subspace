@@ -1,19 +1,14 @@
 import { useEffect, useId, useRef } from "react";
 
-import {
-  REF_CARD_ID,
-  closeRefCard,
-  openRefCard,
-  scheduleRefCardClose,
-  useRefCard,
-} from "./ref-card-store.ts";
+import { REF_CARD_ID, refCards } from "./ref-card-store.ts";
 import { RefCardFloat } from "./RefCardFloat.tsx";
 import { RefKindMark } from "./RefKindMark.tsx";
 import { RefLink } from "./RefLink.tsx";
 import { RefSheet } from "./RefSheet.tsx";
+import { useHoverCardTrigger } from "./use-hover-card-trigger.ts";
 import { useOnNavigate } from "./use-on-navigate.ts";
 
-import type { MouseEvent, PointerEvent, SyntheticEvent } from "react";
+import type { MouseEvent, SyntheticEvent } from "react";
 import type { ResolvedRef } from "@/integrations/refs/types.ts";
 
 export interface RefTileProps {
@@ -27,15 +22,6 @@ export interface RefTileProps {
 const TILE_CLASSES =
   "ref-tile mx-px inline-flex items-center gap-1 rounded-[5px] bg-link/8 px-[5px] align-baseline leading-[inherit] font-semibold whitespace-nowrap text-link no-underline hover:bg-link/14 hover:text-link-hover hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring";
 
-/** True when the focus came from the keyboard, not a click or tap. */
-function focusIsVisible(element: Element) {
-  try {
-    return element.matches(":focus-visible");
-  } catch {
-    return true;
-  }
-}
-
 /**
  * A resolved key: a link with its mark and label. Hovering it with a
  * mouse or pen, or focusing it from the keyboard, opens its card; a tap
@@ -43,20 +29,14 @@ function focusIsVisible(element: Element) {
  */
 export function RefTile({ target, label, revision }: RefTileProps) {
   const tile = useId();
-  const open = useRefCard();
-  const mode = open?.tile === tile ? open.mode : null;
+
+  const { mode, triggerRef } = useHoverCardTrigger(refCards, tile, REF_CARD_ID);
+
   const link = useRef<HTMLAnchorElement>(null);
   const pointer = useRef<string>("mouse");
 
-  useEffect(
-    () => () => {
-      closeRefCard(tile);
-    },
-    [tile],
-  );
-
   useOnNavigate(mode !== null, () => {
-    closeRefCard(tile);
+    refCards.close(tile);
   });
 
   useEffect(() => {
@@ -68,11 +48,11 @@ export function RefTile({ target, label, revision }: RefTileProps) {
       // Consumed, so a dialog underneath does not close on the same press.
       event.preventDefault();
       event.stopPropagation();
-      closeRefCard(tile);
+      refCards.close(tile);
     }
 
     function onTouch(event: globalThis.PointerEvent) {
-      if (event.pointerType === "touch") closeRefCard(tile);
+      if (event.pointerType === "touch") refCards.close(tile);
     }
 
     document.addEventListener("keydown", onKeyDown, true);
@@ -83,14 +63,6 @@ export function RefTile({ target, label, revision }: RefTileProps) {
       document.removeEventListener("pointerdown", onTouch, true);
     };
   }, [mode, tile]);
-
-  function onPointerEnter(event: PointerEvent) {
-    if (event.pointerType !== "touch") openRefCard(tile, "hover");
-  }
-
-  function onPointerLeave(event: PointerEvent) {
-    if (event.pointerType !== "touch") scheduleRefCardClose(tile);
-  }
 
   // The card and sheet render inside this tile's React tree, so their
   // Events bubble here too; only the link's own events count.
@@ -106,34 +78,26 @@ export function RefTile({ target, label, revision }: RefTileProps) {
 
     if (pointer.current === "touch") {
       event.preventDefault();
-      openRefCard(tile, "sheet");
+      refCards.open(tile, "sheet");
 
       return;
     }
 
-    closeRefCard(tile);
+    refCards.close(tile);
   }
 
   function closeSheet() {
-    closeRefCard(tile);
+    refCards.close(tile);
     link.current?.focus();
   }
 
   return (
     <span
-      onPointerEnter={onPointerEnter}
-      onPointerLeave={onPointerLeave}
+      ref={triggerRef}
       onPointerDownCapture={(event) => {
         if (fromLink(event)) pointer.current = event.pointerType;
       }}
       onClickCapture={onClickCapture}
-      onFocus={(event) => {
-        if (fromLink(event) && focusIsVisible(event.target))
-          openRefCard(tile, "focus");
-      }}
-      onBlur={(event) => {
-        if (fromLink(event) && mode === "focus") closeRefCard(tile);
-      }}
     >
       <RefLink
         kind={target.kind}

@@ -13,6 +13,8 @@ export interface NewIssueActionProps {
   readonly projects: readonly Project[];
   /** The project to preselect. */
   readonly projectKey: string | null;
+  /** The state a new issue starts in, else the project's default. */
+  readonly stateId?: string | undefined;
 }
 
 /** The list pages' header action: New issue, and the drawer it opens. */
@@ -22,6 +24,7 @@ export function NewIssueAction({
   onOpenChange,
   projects,
   projectKey,
+  stateId,
 }: NewIssueActionProps) {
   if (!canCreate) return null;
 
@@ -40,6 +43,7 @@ export function NewIssueAction({
         onOpenChange={onOpenChange}
         projects={projects}
         projectKey={projectKey}
+        stateId={stateId}
       />
     </>
   );

@@ -28,7 +28,7 @@ export function MyIssuesPage() {
         actions={
           <NewIssueAction
             canCreate={page.canCreate}
-            open={controls.creating}
+            open={controls.creating !== null}
             onOpenChange={controls.handleCreatingChange}
             projects={page.editable}
             projectKey={null}

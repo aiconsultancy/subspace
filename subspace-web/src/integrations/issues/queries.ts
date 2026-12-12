@@ -30,12 +30,19 @@ import type { ApiClient } from "@/lib/api/client.ts";
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { IssueQuery } from "./types.ts";
 
-/** The rows of an issue list. Refreshes and new filters keep the last rows on screen. */
+/**
+ * The rows of an issue list. Refreshes and new filters keep the last rows
+ * on screen; another project's rows (or its empty answer) do not stand in
+ * for this project's.
+ */
 export function issueListQuery(api: ApiClient, query: IssueQuery) {
   return queryOptions({
     queryKey: issueKeys.list(query),
     queryFn: async () => fetchIssues(api, query),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[2].project === query.project
+        ? previous
+        : undefined,
   });
 }
 

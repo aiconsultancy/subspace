@@ -42,7 +42,8 @@ export const fieldOrder: readonly EditorField[] = [
   "labelIds",
 ];
 
-export function newValues(projectId: string): EditorValues {
+/** A new issue's values; `stateId` starts it in a state, else the default. */
+export function newValues(projectId: string, stateId = ""): EditorValues {
   return {
     projectId,
     title: "",
@@ -50,7 +51,7 @@ export function newValues(projectId: string): EditorValues {
     description: "",
     type: "issue",
     parentId: "",
-    stateId: "",
+    stateId,
     priority: "0",
     assigneeId: "",
     labelIds: [],

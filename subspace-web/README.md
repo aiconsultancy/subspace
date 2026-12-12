@@ -129,6 +129,19 @@ forgotten, and the sign-in page says so. If the API has stopped pairing or
 now expects another token audience, the key is kept and the sign-in page
 says that pairing has changed; with no answer, the key is kept too.
 
+## Project issues: list or board
+
+A project's issues show as a list grouped by state or as a board with a
+column per state; **List | Board** in the toolbar switches. The choice is
+saved in this browser under `localStorage` `subspace.issues.layout`
+(`list` or `board`; the list until one is chosen). A link can carry
+`layout=list` or `layout=board` to open one for that visit without
+changing the saved choice. On the board, people who may edit the project
+move a card to another state by dragging it or with its **Move to…** menu.
+Resting the pointer on a card or row, or focusing it from the keyboard,
+shows a preview of the issue. My issues is always a list. Details:
+[the change record](docs/changes/issue-board/README.md).
+
 ## Checks
 
 ```sh

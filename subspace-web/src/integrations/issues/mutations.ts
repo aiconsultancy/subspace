@@ -25,7 +25,9 @@ import type {
   CreateIssueBody,
   EditIssueBody,
   IssueDetail,
+  IssueSummary,
   IssueTodo,
+  StateSummary,
 } from "./types.ts";
 
 /** Lists, counts and tracker lists may show the issue: read them again. */
@@ -187,5 +189,71 @@ export function useRestoreAttachment(key: string) {
     mutationFn: async (id: string) => restoreAttachment(api, key, id),
     onSuccess: async () =>
       queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
+  });
+}
+
+export interface StateMove {
+  readonly issue: Pick<IssueSummary, "id" | "identifier" | "state" | "version">;
+  readonly state: StateSummary;
+}
+
+/** Changes one issue in every cached list that shows it. */
+function patchListed(
+  queryClient: QueryClient,
+  id: string,
+  patch: (issue: IssueSummary) => IssueSummary,
+) {
+  queryClient.setQueriesData<readonly IssueSummary[]>(
+    { queryKey: issueKeys.lists },
+    (rows) => rows?.map((row) => (row.id === id ? patch(row) : row)),
+  );
+}
+
+/**
+ * Moves an issue to another state, sending the version it started from.
+ * Every cached list shows the new state at once; a failure puts the old
+ * one back (unless a newer version arrived meanwhile) and reads the issue
+ * again. 409s and refusals are left to the caller.
+ */
+export function useMoveIssue() {
+  const { api, queryClient } = useServices();
+
+  return useMutation({
+    mutationFn: async ({ issue, state }: StateMove) =>
+      editIssue(api, issue.identifier, {
+        stateId: state.id,
+        version: issue.version,
+      }),
+    onMutate: async ({ issue, state }) => {
+      await queryClient.cancelQueries({ queryKey: issueKeys.lists });
+      patchListed(queryClient, issue.id, (row) =>
+        row.version === issue.version ? { ...row, state } : row,
+      );
+    },
+    onSuccess: (saved: IssueDetail) => {
+      queryClient.setQueryData(issueKeys.detail(saved.identifier), saved);
+      patchListed(queryClient, saved.id, (row) =>
+        row.version < saved.version
+          ? {
+              ...row,
+              state: saved.state,
+              version: saved.version,
+              updatedAt: saved.updatedAt,
+            }
+          : row,
+      );
+    },
+    onError: (_error, { issue }) => {
+      patchListed(queryClient, issue.id, (row) =>
+        row.version === issue.version ? { ...row, state: issue.state } : row,
+      );
+    },
+    onSettled: async (_saved, _error, { issue }) =>
+      Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: issueKeys.detail(issue.identifier),
+        }),
+        refreshLists(queryClient),
+      ]),
   });
 }
