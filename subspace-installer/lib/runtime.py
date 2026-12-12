@@ -1542,6 +1542,20 @@ def quota_proxy(cfg, home):
             "managementKeyFile": str(home / QUOTA_MANAGEMENT_KEY)}
 
 
+def remove_gateway_quota_keys(home, *, include_officer_homes):
+    homes = [home]
+    if include_officer_homes:
+        # A previous native rear admiral used its officer home, even if it has since left the roster.
+        homes.extend(path for path in (STATE / "agents").glob("*") if not path.is_symlink() and path.is_dir())
+    for home in homes:
+        key = home / QUOTA_MANAGEMENT_KEY
+        try:
+            if not stat.S_ISDIR(key.lstat().st_mode):
+                key.unlink()
+        except (FileNotFoundError, IsADirectoryError):
+            pass
+
+
 def usage_guard_settings(cfg, home, collector_uid=None):
     rear, *captains = cfg["members"]
     source = ({"proxy": quota_proxy(cfg, home)} if collector_uid is None else
@@ -2470,8 +2484,8 @@ def stargate_has_subspace_agents(cfg):
 
 
 def stargate_has_usage_collector(cfg):
-    cli = stargate_checkout(cfg["stargate"]["ref"]) / "src/app/cli.ts"
-    return cli.is_file() and "return runUsageCollector(" in cli.read_text()
+    source = stargate_checkout(cfg["stargate"]["ref"]) / "src/backends/quota/collector-snapshot.ts"
+    return source.is_file()
 
 
 def stargate_has_officer_model(cfg):
@@ -3417,8 +3431,10 @@ def usage_collector_units(cfg, management_key):
     service = serve_unit(
         USAGE_COLLECTOR, description, f"{APP}/bin/bun {entrypoint} usage collect --config {config}",
         PROXY, [f"{PREFIX}proxy.service"], oneshot=True, toolchain=False,
+        # The collector reads quota over HTTP. Hide the proxy's home before any OAuth files exist there.
         service_options=[f"RuntimeDirectory={USAGE_SNAPSHOT_DIR}", "RuntimeDirectoryMode=0755",
-                         "RuntimeDirectoryPreserve=yes", "TimeoutStartSec=15s"],
+                         "RuntimeDirectoryPreserve=yes", "TimeoutStartSec=15s",
+                         f"InaccessiblePaths={STATE / 'proxy'}"],
     )
     timer = f"{PREFIX}{USAGE_COLLECTOR}.timer"
     write(SYSTEMD / timer, "\n".join([
@@ -4503,7 +4519,7 @@ def allocate_ports(cfg):
     return ports
 
 
-def stakeholder_settings(cfg, tokens, backend, user, data, environment, *, quota_reports=True):
+def stakeholder_settings(cfg, tokens, backend, user, data, environment):
     integrations = cfg["integrations"]
     settings, writable = {}, []
     if slack := integrations["slack"]:
@@ -4525,7 +4541,7 @@ def stakeholder_settings(cfg, tokens, backend, user, data, environment, *, quota
         if hosts := teams.get("attachmentFileHosts"):
             settings["teams"][0]["attachmentFileHosts"] = hosts
     usage = integrations["usage"]
-    if quota_reports and "reportChannel" in usage:
+    if "reportChannel" in usage:
         settings["quotaWatch"] = {
             "proxy": quota_proxy(cfg, data.parent),
             "stateFile": str(data / "quota.json"), "providers": usage["providers"],
@@ -4730,7 +4746,8 @@ def render(cfg, extra, prune=False):
           json_text({**recorded_roots(), **{agent_id: root["mode"] for agent_id, root in roots.items()}}))
     tokens = {**extra["tokens"], **extra.get("slack", {}).get(cfg["members"][0]["id"], {})}
     guard_enabled = cfg["usageGuard"]["enabled"]
-    collect_usage = guard_enabled and stargate_has_usage_collector(cfg)
+    collect_usage = (guard_enabled and "reportChannel" not in cfg["integrations"]["usage"]
+                     and stargate_has_usage_collector(cfg))
     if not management_key_wanted(cfg):
         tokens.pop("proxy-management-key", None)
     units = [render_proxy(cfg, tokens)]
@@ -4906,20 +4923,16 @@ def render(cfg, extra, prune=False):
             # Slack and Teams keep their own sessions; a pinned root has one chat owner, the rear admiral's IRC.
             stakeholder_backend = {key: value for key, value in registrations[rear["id"]]["backend"].items()
                                    if key != "sessionID"}
-            integrations, paths = stakeholder_settings(cfg, tokens, stakeholder_backend, user, data, environment,
-                                                       quota_reports=not collect_usage)
+            integrations, paths = stakeholder_settings(cfg, tokens, stakeholder_backend, user, data, environment)
             settings.update(integrations)
             writable.extend(paths)
-            if collect_usage and "reportChannel" in cfg["integrations"]["usage"]:
-                print("subspace-fleet: usage.reportChannel is inactive in snapshot mode. "
-                      "The usage guard still posts IRC notices.", file=sys.stderr)
             if not collect_usage and (guard_enabled or "quotaWatch" in settings):
                 subprocess.run(
                     ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "gateway-key"],
                     input=tokens["proxy-management-key"], text=True, check=True,
                 )
             else:
-                (home / QUOTA_MANAGEMENT_KEY).unlink(missing_ok=True)
+                remove_gateway_quota_keys(home, include_officer_homes=collect_usage)
             if guard_enabled:
                 directory(usage_guard_file().parent, 0o755, user)
                 writable.append(usage_guard_file().parent)

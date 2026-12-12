@@ -1403,21 +1403,24 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotIn("usageGuardFile",
                          runtime.crew_options(cfg, cfg["members"][1], self.state, 4097, "ses_fixture"))
 
-    def test_usage_collector_replaces_direct_mode_and_retires_on_downgrade(self):
+    def test_usage_collector_preserves_slack_reports_and_removes_legacy_keys_on_upgrade(self):
         config, private = crew_fleet("ouzel")
         app = Path(self.root.name) / "app"
-        config["stargate"] = {"ref": "a" * 40}
+        config["stargate"] = {"ref": "b" * 40}
         self.start(patch.object(runtime, "APP", app))
-        cli = runtime.stargate_checkout("b" * 40) / "src/app/cli.ts"
-        cli.parent.mkdir(parents=True)
-        cli.write_text("return runUsageCollector(p.slice(1), configPath);\n")
-        config["rearAdmiral"]["slack"] = {"appId": "AFIXTURE1", "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}
+        checkout = runtime.stargate_checkout(config["stargate"]["ref"])
+        collector_source = checkout / "src/backends/quota/collector-snapshot.ts"
+        collector_source.parent.mkdir(parents=True)
+        collector_source.touch()
+        config["stakeholders"] = {"slack": {"appId": "AFIXTURE1", "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}}
         config["usage"] = {"reportChannel": "CFIXTURE1"}
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "slack": {"atlas": {
             "slack-app-token": "xapp-1-fixture", "slack-bot-token": "xoxb-1-fixture"}}}
         gateway_key = self.state / "gateway/quota-management-key"
+        officer_key = self.state / "agents/atlas/quota-management-key"
         service = "subspace-fleet-usage-collect.service"
         timer = "subspace-fleet-usage-collect.timer"
+        key = MANAGEMENT_KEY["proxy-management-key"]
 
         def render():
             runtime.subprocess.run.reset_mock()
@@ -1426,27 +1429,39 @@ class InstalledFleet(unittest.TestCase):
 
         settings = render()
         self.assertEqual(settings["usageGuard"]["proxy"], settings["quotaWatch"]["proxy"])
+        self.assertEqual(settings["quotaWatch"]["report"]["channel"], "CFIXTURE1")
+        self.assertEqual(settings["usageGuard"]["proxy"]["managementKeyFile"], str(gateway_key))
         self.assertFalse((self.systemd / service).exists())
         self.assertFalse((self.systemd / timer).exists())
-        key = MANAGEMENT_KEY["proxy-management-key"]
+        runtime.render_firewall.assert_called_with(ANY, ANY, None)
         runtime.subprocess.run.assert_any_call(
             ["runuser", "-u", runtime.GATEWAY, "--", str(app / "lib/runtime.py"), "gateway-key"],
             input=key, text=True, check=True,
         )
-        # The render fixture stubs runuser. Stage the file an earlier installer left in the gateway home.
-        gateway_key.parent.mkdir()
-        gateway_key.write_text(key)
-        gateway_key.chmod(0o600)
 
+        config["rearAdmiral"]["harness"] = {"type": "claude-sdk", "family": "claude"}
+        settings = render()
+        self.assertNotIn("usageGuard", settings)
+        self.assertEqual(settings["quotaWatch"]["proxy"]["managementKeyFile"], str(officer_key))
+        runtime.subprocess.run.assert_any_call(
+            ["runuser", "-u", "ss-atlas", "--", str(app / "lib/runtime.py"), "gateway-key"],
+            input=key, text=True, check=True,
+        )
+        # The render fixture stubs runuser. Stage the copies left by both gateway types and a retired officer.
+        retired_key = self.state / "agents/retired/quota-management-key"
+        for path in (gateway_key, officer_key, retired_key):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(key)
+            path.chmod(0o600)
         # Use the test process's IDs to exercise the real owner-only file writer without root.
         proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
         lookup = self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
-        config["stargate"]["ref"] = "b" * 40
-        with contextlib.redirect_stderr(io.StringIO()) as notice:
-            settings = render()
-        self.assertIn("usage.reportChannel is inactive in snapshot mode", notice.getvalue())
+        config["rearAdmiral"].pop("harness")
+        config.pop("usage")
+        settings = render()
         lookup.assert_called_with(runtime.PROXY)
-        self.assertFalse(gateway_key.exists())
+        for path in (gateway_key, officer_key, retired_key):
+            self.assertFalse(path.exists(), path)
         self.assertFalse(any(call.args[0][-1] == "gateway-key" for call in runtime.subprocess.run.call_args_list))
         self.assertNotIn("quotaWatch", settings)
         guard = settings["usageGuard"]
@@ -1463,6 +1478,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(collector["proxy"]["baseURL"], "http://127.0.0.1:8317")
         self.assertEqual(collector["snapshotFile"], guard["snapshotFile"])
         collector_key = Path(collector["proxy"]["managementKeyFile"])
+        self.assertEqual(collector_key, self.etc / "quota-management-key")
         self.assertEqual(collector_key.read_text(), key)
         for path in (collector_key, collector_path):
             info = path.lstat()
@@ -1475,7 +1491,8 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(snapshot_dir.parent, Path("/run"))
         for line in ("Type=oneshot", f"User={runtime.PROXY}", f"RuntimeDirectory={snapshot_dir.name}",
                      "RuntimeDirectoryMode=0755", "RuntimeDirectoryPreserve=yes",
-                     f"ExecStart={app}/bin/bun {cli.parents[1] / 'main.ts'} usage collect --config {collector_path}"):
+                     f"InaccessiblePaths={self.state / 'proxy'}",
+                     f"ExecStart={app}/bin/bun {checkout / 'src/main.ts'} usage collect --config {collector_path}"):
             self.assertIn(line, unit)
         self.assertNotIn("[Install]", unit)
         self.assertTrue({"OnActiveSec=1s", "OnUnitActiveSec=1min", "WantedBy=timers.target"} <=
@@ -1484,15 +1501,20 @@ class InstalledFleet(unittest.TestCase):
 
         inodes = [path.stat().st_ino for path in (collector_key, collector_path)]
         (self.state / "pending").unlink()
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(render(), settings)
+        gateway_key.mkdir()
+        directory_entry = gateway_key / "keep"
+        directory_entry.touch()
+        self.assertEqual(render(), settings)
+        self.assertTrue(directory_entry.is_file())
         self.assertEqual([path.stat().st_ino for path in (collector_key, collector_path)], inodes)
         self.assertFalse((self.state / "pending").exists())
 
+        directory_entry.unlink()
+        gateway_key.rmdir()
         config["stargate"]["ref"] = "a" * 40
         settings = render()
         self.assertIn("proxy", settings["usageGuard"])
-        self.assertIn("quotaWatch", settings)
+        self.assertNotIn("quotaWatch", settings)
         self.assertFalse(collector_key.exists())
         self.assertFalse(collector_path.exists())
         self.assertEqual(set((self.etc / "retired-units").read_text().splitlines()), {service, timer})
