@@ -365,8 +365,9 @@ export function relatedDecisionIds(rows: readonly DecisionJoin[]) {
   ];
 }
 
-export function searchPlan(search: string): SearchPlan {
-  const reference = search.toUpperCase();
+export function searchPlan(term: string): SearchPlan {
+  // Lowercase first so the Kelvin sign normalises to the ASCII K in a reference.
+  const reference = term.toLowerCase().toUpperCase();
   if (decisionIdentifierPattern.test(reference))
     return { kind: "identifier", identifier: reference };
   if (/^D-[0-9]{0,10}$/u.test(reference)) {
@@ -375,14 +376,15 @@ export function searchPlan(search: string): SearchPlan {
     return { kind: "prefix", prefix: reference.length >= 7 ? `${reference}-` : reference };
   }
   if (/^D-[0-9]{5,10}-(?:[A-Z])?$/u.test(reference)) return { kind: "prefix", prefix: reference };
-  return { kind: "text", needle: search };
+  // The text predicate applies the database's case mapping to the original term.
+  return { kind: "text", needle: term };
 }
 
 export function decisionFilterPlan(filters: DecisionFilters) {
   const { project, issue, madeByType, assigneeId, tag, q } = filters;
   if (issue !== undefined && !isUuid(issue) && !/^.+-[1-9][0-9]*$/u.test(issue))
     return Effect.fail(validationProblem("issue", "Use an issue ID or identifier such as BIO-42."));
-  const search = q?.trim().toLowerCase();
+  const search = q?.trim();
   const plan: DecisionFilterPlan = {
     project:
       project === undefined

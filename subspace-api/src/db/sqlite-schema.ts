@@ -1266,6 +1266,9 @@ export const issueEvidence = sqliteTable(
       t.issueId,
       t.createdAt,
     ),
+    index("issue_evidence_live_issue_created_idx")
+      .on(t.organisationId, t.issueId, t.createdAt, t.id)
+      .where(sql`${t.removedAt} is null`),
     enumCheck("issue_evidence", t.source, issueEvidenceSources, "issue_evidence_source"),
     jsonCheck("issue_evidence", t.relayedCrew, "object"),
     foreignKey({

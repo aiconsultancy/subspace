@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql, type SQLWrapper } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 
@@ -20,6 +20,23 @@ export const evidenceRowScope = (
     eq(evidence.id, evidenceId.toLowerCase()),
   );
 
+const liveEvidenceScope = (
+  evidence: Evidence,
+  organisationId: string | SQLWrapper,
+  issueId: string | SQLWrapper,
+) =>
+  and(
+    eq(evidence.organisationId, organisationId),
+    eq(evidence.issueId, issueId),
+    isNull(evidence.removedAt),
+  );
+
+export const liveEvidenceForIssue = (
+  evidence: Evidence,
+  organisationId: string | SQLWrapper,
+  issueId: SQLWrapper,
+) => sql`(select 1 from ${evidence} where ${liveEvidenceScope(evidence, organisationId, issueId)})`;
+
 /**
  * An issue's live entries. A cursor names the last entry seen, and the next page compares with
  * that entry's own stored creation time, so neither engine's timestamp precision is lost.
@@ -31,9 +48,7 @@ export const liveEvidenceFilter = (
   after?: string,
 ) =>
   and(
-    eq(evidence.organisationId, organisationId),
-    eq(evidence.issueId, issueId),
-    isNull(evidence.removedAt),
+    liveEvidenceScope(evidence, organisationId, issueId),
     after === undefined
       ? undefined
       : sql`(${evidence.createdAt}, ${evidence.id}) < (
@@ -61,30 +76,6 @@ export const evidenceImagesFilter = (
   );
 
 export const uploadOrder = (uploads: Uploads) => [asc(uploads.createdAt), asc(uploads.id)];
-
-/** How many of each issue's newest live entries a project evidence page shows. */
-export const issueEvidencePreviewSize = 6;
-
-/** Rank the page's live entries once, then look up only the retained UUIDs. */
-export const latestEvidenceFilter = (
-  evidence: Evidence,
-  organisationId: string,
-  issueIds: readonly string[],
-) =>
-  inArray(
-    evidence.id,
-    sql`(select ranked.id from (
-        select ${evidence.id}, row_number() over (
-          partition by ${evidence.issueId} order by ${sql.join(newestEvidenceFirst(evidence), sql`, `)}
-        ) as entry_rank
-        from ${evidence}
-        where ${and(
-          eq(evidence.organisationId, organisationId),
-          inArray(evidence.issueId, [...issueIds]),
-          isNull(evidence.removedAt),
-        )}
-      ) ranked where ranked.entry_rank <= ${issueEvidencePreviewSize})`,
-  );
 
 /**
  * A ready screenshot, found by the entry route's three IDs. Removing an entry deletes its

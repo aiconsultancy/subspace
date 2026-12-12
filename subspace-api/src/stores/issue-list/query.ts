@@ -22,6 +22,7 @@ import type { IssueFilter } from "../../issue-filter";
 import { today } from "../../validation";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { visibleProjectFilter } from "../initiative-access/query";
+import { liveEvidenceForIssue } from "../issue-evidence/query";
 
 type Tables =
   | "issues"
@@ -38,7 +39,7 @@ type IssueQueryBindings = {
   textId: (column: AnyColumn) => SQLWrapper;
   cycleNumber: SQLWrapper;
   stateName: SQLWrapper;
-  search: (column: SQLWrapper, q: string) => SQL;
+  search: (q: string) => (column: SQLWrapper) => SQL;
   searchColumns: readonly SQLWrapper[];
   nativeId: (id: string) => string;
 };
@@ -155,13 +156,8 @@ export function issueWhere(
       eq(issueSubscriptions.userId, self),
       eq(issueSubscriptions.subscribed, true),
     )})`;
-  const liveEvidence = sql`(select 1 from ${issueEvidence}
-    where ${and(
-      eq(issueEvidence.organisationId, issues.organisationId),
-      eq(issueEvidence.issueId, issues.id),
-      isNull(issueEvidence.removedAt),
-    )})`;
-  const q = filters.q?.trim().toLowerCase();
+  const liveEvidence = liveEvidenceForIssue(issueEvidence, issues.organisationId, issues.id);
+  const q = filters.q?.trim();
   return and(
     eq(issues.organisationId, org),
     visibleProjectFilter(policy, projects.id, projects.initiativeId),
@@ -236,7 +232,7 @@ export function issueWhere(
         inArray(issueLabels.labelId, filters.label.map(nativeId)),
       )})`)
       : undefined,
-    q ? or(...bindings.searchColumns.map((column) => bindings.search(column, q))) : undefined,
+    q ? or(...bindings.searchColumns.map(bindings.search(q))) : undefined,
     dueFilter(),
   );
 }

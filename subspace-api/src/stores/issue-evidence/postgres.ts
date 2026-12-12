@@ -1,16 +1,16 @@
-import { count, sql } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { issueEvidence, uploads } from "../../schema";
 import { issueScopeReadsPostgres, issueScopeWritesPostgres } from "../issue-scope/postgres";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
-import { projectEvidencePage, type ProjectEvidenceRow } from "./project-query";
+import { assembleProjectEvidencePage, type ProjectEvidenceRow } from "./project-page";
+import { projectEvidencePage } from "./project-query";
 import {
   entryImagesFilter,
   evidenceImagesFilter,
   evidenceRowScope,
   evidenceUploadKind,
-  latestEvidenceFilter,
   liveEvidenceFilter,
   newestEvidenceFirst,
   pendingEvidenceImageFilter,
@@ -37,14 +37,28 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
         .from(uploads)
         .where(evidenceImagesFilter(uploads, organisationId, evidenceIds))
         .orderBy(...uploadOrder(uploads)),
-    projectPage: (...args) =>
-      db.execute<ProjectEvidenceRow>(projectEvidencePage("postgres", ...args), "objects"),
-    latestEntries: (organisationId, issueIds) =>
+    projectPage: (organisationId, projectId, policy, filters, limit, after) =>
       db
-        .select()
-        .from(issueEvidence)
-        .where(latestEvidenceFilter(issueEvidence, organisationId, issueIds))
-        .orderBy(...newestEvidenceFirst(issueEvidence)),
+        .execute<ProjectEvidenceRow>(
+          projectEvidencePage("postgres", organisationId, projectId, policy, filters, limit, after),
+          "objects",
+        )
+        .pipe(
+          Effect.flatMap((rows) =>
+            assembleProjectEvidencePage(rows, filters.groupBy, limit, (ids) =>
+              db
+                .select()
+                .from(issueEvidence)
+                .where(
+                  and(
+                    eq(issueEvidence.organisationId, organisationId),
+                    inArray(issueEvidence.id, ids),
+                  ),
+                )
+                .orderBy(...newestEvidenceFirst(issueEvidence)),
+            ),
+          ),
+        ),
     servedImage: (organisationId, issueId, evidenceId, mediaId) =>
       db
         .select()

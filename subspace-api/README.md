@@ -370,7 +370,9 @@ upload cleanup deletes its bytes. See the
 `GET /api/v1/projects/{reference}/evidence` takes a project key or UUID.
 Anyone who can read the project can read its evidence. The response includes
 `summary`, the full list of matching `groups`, one page of issue `items`
-and `nextCursor`. Use the same filters and the returned cursor to continue.
+and `nextCursor`. Use the same filters, including the same search text after
+trimming, and the returned cursor to continue. A cursor whose group position
+does not match the requested grouping returns 400.
 `limit` defaults to 50 and accepts 1 to 200.
 
 - `groupBy` defaults to `tracker`. Tracker groups follow their issue
@@ -382,7 +384,9 @@ and `nextCursor`. Use the same filters and the returned cursor to continue.
   `open` for triage, backlog, unstarted and started issues.
 - `addedBy` defaults to `anyone` and also accepts `people` and `agents`.
   `q` finds a case-insensitive literal substring in a live entry's title or
-  note, or the issue's identifier or title. Author and text filters must
+  note, or the issue's identifier or title. PostgreSQL applies its `lower()`
+  to the text and the search term. SQLite uses the comparison rules of the
+  bundled PostgreSQL image. Author and text filters must
   match the same entry when the text matches only the entry.
 
 `issuesWithEvidence`, `entries` and each row's `evidenceCount` reflect
@@ -392,18 +396,20 @@ within this project, counting only direct children for a tracker.
 no live evidence, regardless of `addedBy` and `q`. It is zero for
 `state=open`.
 
-Issues follow group order, then their newest live entry, with issue UUID
-breaking ties. Each item includes its state, its readable, non-archived parent, its
-milestone, `groupKey`, `evidenceCount`, `latestEvidenceAt` and up to six
-of its latest live entries in `evidence`. The preview uses the same
-`IssueEvidence` entries as the issue's own list, including `canEdit` and
-evidence screenshot URLs inside `media`. Reads record no activity.
+Issues follow group order, then the time of their newest matching live
+entry, newest first, with issue UUID breaking ties. `latestEvidenceAt` and
+the pagination cursor use that entry's time. Each item includes its state,
+its readable, non-archived parent, its milestone, `groupKey`, `evidenceCount`
+and up to six of its newest matching live entries in `evidence`. The preview
+uses the same `IssueEvidence` entries as the issue's own list, including
+`canEdit` and evidence screenshot URLs inside `media`. Reads record no activity.
 
 `GET /api/v1/issues`, `GET /api/v1/issues/groups` and the MCP
 `subspace_list_issues` and `subspace_group_issues` tools accept
 `hasEvidence`. Set it to `true` for
 issues with at least one live entry or `false` for issues without one. It
 combines with the other issue filters, including `includeArchived`.
+Issue search with `q` uses the same literal, case-insensitive comparison.
 
 ## Frontend design approval
 
@@ -2461,7 +2467,8 @@ Decision and document revisions are available through the versioned REST routes.
 `GET /api/v1/decisions` sorts by creation time and ID, newest first. It
 filters by `issue`, `project`, `status`, `madeByType`, and the exact
 lower-case `tag`. Use `q` to search the title, decision, context, why,
-implications and alternatives without matching case. An identifier query
+implications and alternatives with the same literal, case-insensitive
+comparison as issue search. An identifier query
 such as `D-00042-EXA` matches that reference only. `D-00042` matches the same
 decision number across projects, and `D-0004` matches the start of a reference.
 Follow `nextCursor` to read the next page of the same query.

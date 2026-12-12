@@ -1,14 +1,23 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Database as Sqlite } from "bun:sqlite";
+import { Database as Sqlite, type SQLQueryBindings } from "bun:sqlite";
+import { sql, type SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { SQLiteDialect } from "drizzle-orm/sqlite-core";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { issueEvidence as sqliteEvidence, issues as sqliteIssues } from "../src/db/sqlite-schema";
 import type { IssueFields } from "../src/issue-contract";
 import type { IssueEvidence, IssueEvidenceImage } from "../src/issue-evidence-model";
 import type { Attachment, Image } from "../src/media-contract";
+import { cursorAfter, cursorTime, cursorTimeFromDate, encodeCursor } from "../src/paging";
 import type { ProjectEvidence } from "../src/project-evidence-model";
 import type { Milestone, ProjectState } from "../src/projects";
+import { issueEvidence as postgresEvidence, issues as postgresIssues } from "../src/schema";
 import { storage } from "../src/storage";
+import { projectEvidencePage } from "../src/stores/issue-evidence/project-query";
+import { projectEvidenceRevision } from "../src/stores/issue-evidence/project-revision";
+import { liveEvidenceForIssue } from "../src/stores/issue-evidence/query";
 import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
@@ -24,6 +33,17 @@ const png = Buffer.from(
 );
 const at = (second: number) => new Date(Date.UTC(2026, 2, 1, 0, 0, second));
 const identifiers = (items: readonly { identifier: string }[]) => items.map((i) => i.identifier);
+
+type PostgresPlan = { "Subplan Name"?: string; Plans?: PostgresPlan[] };
+
+function findSubplan(plan: PostgresPlan, name: string): PostgresPlan | undefined {
+  if (plan["Subplan Name"] === name) return plan;
+  for (const child of plan.Plans ?? []) {
+    const match = findSubplan(child, name);
+    if (match) return match;
+  }
+  return undefined;
+}
 
 async function openFixture(engine: "sqlite" | "postgres") {
   const database =
@@ -54,6 +74,16 @@ async function openFixture(engine: "sqlite" | "postgres") {
     );
     return {
       ...api,
+      async query<T extends object = Record<string, unknown>>(statement: SQL): Promise<T[]> {
+        if ("client" in database) {
+          const query = new PgDialect().sqlToQuery(statement);
+          return (await database.client.query<T>(query.sql, query.params)).rows;
+        }
+        const query = new SQLiteDialect().sqlToQuery(statement);
+        return sqlite!
+          .query<T, SQLQueryBindings[]>(query.sql)
+          .all(...(query.params as SQLQueryBindings[]));
+      },
       async evidenceAt(id: string, time: Date) {
         // PostgreSQL continuations must retain the part of the timestamp a JS Date drops.
         if ("client" in database) {
@@ -362,12 +392,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         completedWithoutEvidence: 2,
       });
       expect(agents.items[0]?.evidenceCount).toBe(1);
-      expect(agents.items[0]?.evidence.map(({ id }) => id)).toEqual(
-        entries
-          .slice(1)
-          .reverse()
-          .map(({ id }) => id),
-      );
+      expect(agents.items[0]?.evidence.map(({ id }) => id)).toEqual([entries[1]!.id]);
       const people = await read("addedBy=people");
       expect(people.items.map(({ id }) => id).sort()).toEqual(
         [first.id, second.id, loose.id, cancelled.id].sort(),
@@ -379,6 +404,187 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
     });
 
+    test("orders agents-only issues by their latest agent entry and reports its time", async () => {
+      const { items } = await read("groupBy=none&addedBy=agents");
+      expect(items.map(({ id, latestEvidenceAt }) => ({ id, latestEvidenceAt }))).toEqual([
+        { id: third.id, latestEvidenceAt: at(9).toISOString() },
+        { id: first.id, latestEvidenceAt: at(1).toISOString() },
+      ]);
+    });
+
+    test("keeps agents-only ordering and cursor results after a person adds evidence", async () => {
+      const query = "groupBy=none&addedBy=agents&limit=1";
+      const firstPage = await read(query);
+      expect(identifiers(firstPage.items)).toEqual([third.identifier]);
+      expect(firstPage.nextCursor).not.toBeNull();
+      const continuation = `${query}&cursor=${encodeURIComponent(firstPage.nextCursor!)}`;
+      const secondPage = await read(continuation);
+      expect(identifiers(secondPage.items)).toEqual([first.identifier]);
+      expect(secondPage.nextCursor).toBeNull();
+
+      const humanEntry = await evidence(first, "Additional human verification");
+      try {
+        await api.evidenceAt(humanEntry.id, at(11));
+        expect(await read(query)).toEqual(firstPage);
+        expect(await read(continuation)).toEqual(secondPage);
+      } finally {
+        await remove(humanEntry);
+      }
+    });
+
+    test("rejects earlier cursors that lack a result revision", async () => {
+      const [user] = await api.query<{ organisation_id: string }>(sql`
+        select organisation_id from users where id = ${admin.userId}
+      `);
+      const oldScope = {
+        org: user!.organisation_id,
+        actor: admin.userId,
+        projectEvidence: projectId,
+        groupBy: "none",
+        state: "all",
+        addedBy: "anyone",
+        q: "",
+      };
+      const position = async (issue: Issue) => {
+        const time = engine === "postgres" ? cursorTime(sql`created_at`) : sql`created_at`;
+        const [row] = await api.query<{ latest: string | number }>(sql`
+          select ${time} as latest from issue_evidence
+          where issue_id = ${issue.id} and removed_at is null
+          order by created_at desc limit 1
+        `);
+        const { latest } = row!;
+        const anchor = typeof latest === "number" ? cursorTimeFromDate(new Date(latest)) : latest;
+        return JSON.stringify([0, "", "all", encodeCursor(anchor, issue.id)]);
+      };
+      const query = "groupBy=none&limit=1";
+      // The third issue has a live agent entry titled "Release check". The old
+      // query would use its newer human entry as the anchor for either filter.
+      const excluded = await evidence(third, "Additional human verification");
+      try {
+        await api.evidenceAt(excluded.id, at(11));
+        const anchor = await position(third);
+        for (const [filters, parameters] of [
+          [{ addedBy: "agents" }, "addedBy=agents"],
+          [{ q: "release" }, "q=release"],
+        ] as const) {
+          expect(identifiers((await read(`${query}&${parameters}`)).items)).toEqual([
+            third.identifier,
+          ]);
+          const oldCursor = cursorAfter({ ...oldScope, ...filters }, anchor);
+          await request(`${projectPath}?${query}&${parameters}&cursor=${oldCursor}`, 400);
+        }
+      } finally {
+        await remove(excluded);
+      }
+      const oldCursor = cursorAfter(oldScope, await position(third));
+      await request(`${projectPath}?${query}&cursor=${oldCursor}`, 400);
+    });
+
+    test("pages a text search by matching entry times and previews", async () => {
+      const { id } = await request<{ id: string }>("/projects", 201, "POST", {
+        key: "PAG",
+        name: "Text pagination",
+        initiativeId,
+      });
+      const path = `/projects/${id}/evidence`;
+      const higher = await createIssue("Higher-ranked issue", { projectId: id });
+      const lower = await createIssue("Lower-ranked issue", { projectId: id });
+      const newestMatch = await evidence(higher, "Inspected");
+      const olderMatch = await evidence(lower, "Inspected");
+      const excluded = await evidence(lower, "Unrelated entry");
+      await api.evidenceAt(newestMatch.id, at(2));
+      await api.evidenceAt(olderMatch.id, at(1));
+      await api.evidenceAt(excluded.id, at(3));
+
+      const query = "q=inspected&limit=1";
+      const firstPage = await read(query, admin, path);
+      expect(firstPage.nextCursor).not.toBeNull();
+      const nextPage = await read(
+        `${query}&cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+        admin,
+        path,
+      );
+      expect(
+        [...firstPage.items, ...nextPage.items].map(({ id, latestEvidenceAt, evidence }) => ({
+          id,
+          latestEvidenceAt,
+          previewIds: evidence.map((entry) => entry.id),
+        })),
+      ).toEqual([
+        { id: higher.id, latestEvidenceAt: at(2).toISOString(), previewIds: [newestMatch.id] },
+        { id: lower.id, latestEvidenceAt: at(1).toISOString(), previewIds: [olderMatch.id] },
+      ]);
+      expect(nextPage.nextCursor).toBeNull();
+    });
+
+    test.each([
+      { key: "CRS", change: "an issue crosses the cursor", seconds: [9, 8, 10], order: [2, 0, 1] },
+      { key: "SWP", change: "two issues swap places", seconds: [8, 9, 7], order: [1, 0, 2] },
+      {
+        key: "TIM",
+        change: "a time changes within the same order",
+        seconds: [9, 8, 6],
+        order: [0, 1, 2],
+      },
+    ])(
+      "rejects a continuation when $change and totals stay the same",
+      async ({ key, seconds, order }) => {
+        const { id } = await request<{ id: string }>("/projects", 201, "POST", {
+          key,
+          name: "Cursor revision",
+          initiativeId,
+        });
+        const path = `/projects/${id}/evidence`;
+        const fixtures: { issue: Issue; entry: Evidence }[] = [];
+        for (const second of [9, 8, 7]) {
+          const issue = await createIssue(`Issue ${second}`, { projectId: id });
+          const entry = await evidence(issue, "Release check");
+          await api.evidenceAt(entry.id, at(second));
+          fixtures.push({ issue, entry });
+        }
+
+        const filters = "q=release";
+        const firstPage = await read(`${filters}&limit=1`, admin, path);
+        expect(firstPage.items.map(({ id }) => id)).toEqual([fixtures[0]!.issue.id]);
+        expect(firstPage.nextCursor).not.toBeNull();
+        const continuation = `${filters}&limit=1&cursor=${encodeURIComponent(firstPage.nextCursor!)}`;
+        const nextPage = await read(continuation, admin, path);
+        expect(nextPage.items.map(({ id }) => id)).toEqual([fixtures[1]!.issue.id]);
+
+        for (const [index, fixture] of fixtures.entries()) {
+          if (seconds[index] === 9 - index) continue;
+          const replacement = await evidence(fixture.issue, "New release check");
+          await api.evidenceAt(replacement.id, at(seconds[index]!));
+          await remove(fixture.entry);
+        }
+        const fresh = await read(filters, admin, path);
+        expect(fresh.items.map(({ id }) => id)).toEqual(
+          order.map((index) => fixtures[index]!.issue.id),
+        );
+        expect(fresh.summary).toEqual(firstPage.summary);
+        expect(fresh.groups).toEqual(firstPage.groups);
+        await expect(request(`${path}?${continuation}`, 409)).resolves.toMatchObject({
+          type: "urn:subspace:problem:stale-cursor",
+          status: 409,
+          detail: "The results changed. Load them again from the first page.",
+        });
+      },
+    );
+
+    test("keeps revision arithmetic exact beyond the range of a single SQL integer", async () => {
+      const [row] = await api.query<{ revision: string }>(sql`
+        with ordered_issues(rn, number, time_residue) as (
+          values (2199023255550, 9223372036854775807, 1000000006),
+            (2199023255551, 9007199254740993, 999999937)
+        ), revision as (${projectEvidenceRevision(engine)})
+        select revision from revision
+      `);
+      const weightedNumbers =
+        2199023255550n * 9223372036854775807n + 2199023255551n * 9007199254740993n;
+      const weightedTimes = 2199023255550n * 1000000006n + 2199023255551n * 999999937n;
+      expect(row?.revision).toBe(`2.${weightedNumbers}.${weightedTimes}`);
+    });
+
     test("searches live titles and notes and issue keys and titles with literal, case-insensitive matching", async () => {
       for (const [needle, count] of [
         ["  étalon [*?]  ", 1],
@@ -388,12 +594,18 @@ for (const engine of ["sqlite", "postgres"] as const) {
       ] as const) {
         const result = await read(`q=${encodeURIComponent(needle)}`);
         expect(identifiers(result.items)).toEqual([first.identifier]);
+        expect(result.items[0]?.evidence).toHaveLength(Math.min(count, 6));
         expect(result.summary).toEqual({
           issuesWithEvidence: 1,
           entries: count,
           completedWithoutEvidence: 2,
         });
       }
+      const byNote = await read("q=ñandú&addedBy=agents");
+      expect(byNote.items[0]).toMatchObject({
+        latestEvidenceAt: at(1).toISOString(),
+        evidence: [{ id: entries[1]!.id }],
+      });
       // When the text matches the issue, every entry by the chosen authors counts.
       const key = encodeURIComponent(first.identifier);
       const byAgents = await read(`q=${key}&addedBy=agents`);
@@ -401,6 +613,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(byAgents.items[0]?.evidenceCount).toBe(1);
       const byPeople = await read(`q=${key}&addedBy=people`);
       expect(byPeople.items[0]?.evidenceCount).toBe(6);
+      expect(byPeople.items[0]?.evidence.map(({ id }) => id)).toEqual(
+        entries
+          .filter((_, index) => index !== 1)
+          .reverse()
+          .map(({ id }) => id),
+      );
       for (const query of ["q=Discarded", "q=Archived", "q=ñandú&addedBy=people"]) {
         const result = await read(query);
         expect(result.items).toEqual([]);
@@ -410,6 +628,31 @@ for (const engine of ["sqlite", "postgres"] as const) {
           entries: 0,
           completedWithoutEvidence: 2,
         });
+      }
+    });
+
+    test("finds exact Unicode titles and treats search metacharacters literally", async () => {
+      const { id } = await request<{ id: string }>("/projects", 201, "POST", {
+        key: "TXT",
+        name: "Example search project",
+        initiativeId,
+      });
+      const path = `/projects/${id}/evidence`;
+      const metacharacters = "[%_*?]\\";
+      for (const title of ["İZMİR", "ΟΣ", metacharacters]) {
+        const byIssue = await createIssue(title, { projectId: id });
+        await evidence(byIssue, "Issue title check");
+        const byEntry = await createIssue("Evidence title check", { projectId: id });
+        await evidence(byEntry, title);
+        const needles = title === metacharacters ? [title, ...title] : [title];
+        for (const needle of needles) {
+          const q = `q=${encodeURIComponent(needle)}`;
+          const listed = await request<Page<Issue>>(`/issues?project=TXT&${q}`);
+          expect(identifiers(listed.items)).toEqual([byIssue.identifier]);
+          const result = await read(q, admin, path);
+          expect(identifiers(result.items).sort()).toEqual(identifiers([byIssue, byEntry]).sort());
+          expect(result.summary.entries).toBe(2);
+        }
       }
     });
 
@@ -453,24 +696,49 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(byMilestone.items.at(-1)?.groupKey).toBe("none");
       const anchor = (await read("limit=1")).nextCursor!;
       await request(`${projectPath}?state=open&cursor=${encodeURIComponent(anchor)}`, 400);
-      // A cursor whose group fields were changed is refused before it reaches the database.
-      const [scope, position] = JSON.parse(Buffer.from(anchor, "base64url").toString("utf8")) as [
-        string,
-        string,
-      ];
-      const [order, label, key, timeAndId] = JSON.parse(position) as [
-        number,
-        string,
-        string,
-        string,
-      ];
-      for (const [badLabel, badKey] of [
-        [`${label}\0`, key],
-        [label, "not-a-group"],
-      ]) {
-        const forged = JSON.stringify([order, badLabel, badKey, timeAndId]);
-        const cursor = Buffer.from(JSON.stringify([scope, forged])).toString("base64url");
-        await request(`${projectPath}?limit=1&cursor=${encodeURIComponent(cursor)}`, 400);
+    });
+
+    test("rejects cursor group tuples that do not match the grouping", async () => {
+      const lastPosition = 2147483647;
+      const cases = [
+        ["tracker", [1, "zzz", trackerA.id]],
+        ["tracker", [2, "X-2", trackerA.id]],
+        ["tracker", [2, "EVC-02", trackerA.id]],
+        ["tracker", [2, "EVC-3", trackerA.id]],
+        ["tracker", [2, `${trackerA.identifier}\0`, trackerA.id]],
+        ["tracker", [2, trackerA.identifier, "not-a-group"]],
+        ["tracker", [0, trackerA.identifier, trackerA.id]],
+        ["tracker", [0, "", "none"]],
+        ["tracker", [lastPosition, trackerA.identifier, "none"]],
+        ["tracker", [0, "", "all"]],
+        ["milestone", [1, "zzz", early.id]],
+        ["milestone", [0, "", "none"]],
+        ["milestone", [lastPosition, "zzz", "none"]],
+        ["milestone", [0, "", "all"]],
+        ["none", [0, "zzz", "all"]],
+        ["none", [1, "", "all"]],
+        ["none", [lastPosition, "", "none"]],
+        ["none", [0, "", trackerA.id]],
+      ] as const;
+      for (const groupBy of ["tracker", "milestone", "none"]) {
+        const query = `groupBy=${groupBy}&limit=1`;
+        const { nextCursor } = await read(query);
+        expect(nextCursor).not.toBeNull();
+        const [scope, position] = JSON.parse(Buffer.from(nextCursor!, "base64url").toString()) as [
+          string,
+          string,
+        ];
+        const anchor = JSON.parse(position) as [number, string, string, string, string];
+        const [, , , timeAndId, revision] = anchor;
+        for (const [grouping, tuple] of cases) {
+          if (groupBy !== grouping) continue;
+          const forged = JSON.stringify([...tuple, timeAndId, revision]);
+          const cursor = Buffer.from(JSON.stringify([scope, forged])).toString("base64url");
+          await request(`${projectPath}?${query}&cursor=${encodeURIComponent(cursor)}`, 400);
+        }
+        const invalidRevision = JSON.stringify([...anchor.slice(0, 4), "invalid"]);
+        const cursor = Buffer.from(JSON.stringify([scope, invalidRevision])).toString("base64url");
+        await request(`${projectPath}?${query}&cursor=${cursor}`, 400);
       }
     });
 
@@ -567,6 +835,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         tools: { name: string; description: string; inputSchema: object }[];
       }>("tools/list");
       const list = tools.result.tools.find(({ name }) => name === "subspace_list_issues");
+      const group = tools.result.tools.find(({ name }) => name === "subspace_group_issues");
       expect(list?.description).toContain("Set hasEvidence");
       expect(list?.inputSchema).toMatchObject({
         properties: {
@@ -580,6 +849,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
                 }),
               }),
             ]),
+          },
+        },
+      });
+      expect(group?.inputSchema).toMatchObject({
+        properties: {
+          filters: {
+            properties: {
+              hasEvidence: {
+                anyOf: expect.arrayContaining([expect.objectContaining({ type: "boolean" })]),
+              },
+            },
           },
         },
       });
@@ -604,6 +884,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
           `/issues/groups?${query}&groupBy=stateType`,
         );
         expect(groups.groups.reduce((total, group) => total + group.count, 0)).toBe(count);
+        const grouped = await rpc("tools/call", {
+          name: "subspace_group_issues",
+          arguments: { filters: { project: "EVC", hasEvidence, groupBy: "stateType" } },
+        });
+        expect(grouped.result).toMatchObject({ structuredContent: groups, isError: false });
       }
       const withArchived = await request<Page<Issue>>(
         "/issues?project=EVC&hasEvidence=true&includeArchived=true",
@@ -611,7 +896,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(withArchived.items.map(({ id }) => id)).toContain(archived.id);
     });
 
-    test("orders tracker groups by issue number", async () => {
+    test("orders tracker groups and issue pages by tracker number", async () => {
       const ordered = await request<{ id: string }>("/projects", 201, "POST", {
         key: "ORD",
         name: "Ordered trackers",
@@ -634,9 +919,77 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const child = await add(`Work under ${tracker.identifier}`, { parentId: tracker.id });
         await evidence(child, "Release check");
       }
-      expect(Number(low.identifier.split("-")[1])).toBeLessThan(10);
-      const result = await read("", admin, `/projects/${ordered.id}/evidence`);
-      expect(result.groups.map(({ key }) => key)).toEqual([low.id, high.id]);
+      expect(identifiers([low, high])).toEqual(["ORD-2", "ORD-11"]);
+      const path = `/projects/${ordered.id}/evidence`;
+      const firstPage = await read("limit=1", admin, path);
+      expect(firstPage.groups.map(({ key }) => key)).toEqual([low.id, high.id]);
+      expect(firstPage.items.map(({ groupKey }) => groupKey)).toEqual([low.id]);
+      expect(firstPage.nextCursor).not.toBeNull();
+      const secondPage = await read(
+        `limit=1&cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+        admin,
+        path,
+      );
+      expect(secondPage.items.map(({ groupKey }) => groupKey)).toEqual([high.id]);
+      expect(secondPage.nextCursor).toBeNull();
+    });
+
+    test("plans evidence counts and absence checks with the live index after a long removal history", async () => {
+      const seedId = entries[0]!.id;
+      const [seed] = await api.query<{ organisation_id: string }>(sql`
+        select organisation_id from issue_evidence where id = ${seedId}
+      `);
+      const org = seed!.organisation_id;
+      const id =
+        engine === "postgres"
+          ? sql`gen_random_uuid()`
+          : sql`printf('00000000-0000-4000-8000-%012x', n)`;
+      await api.query(sql`
+        with recursive history(n) as (select 1 union all select n + 1 from history where n < 2000)
+        insert into issue_evidence (id, organisation_id, issue_id, title, created_by_id, removed_by_id, removed_at)
+        select ${id}, organisation_id, ${removedOnly.id}, 'Retired entry', created_by_id, created_by_id, created_at
+        from issue_evidence cross join history where issue_evidence.id = ${seedId}
+      `);
+      await api.query(sql`analyze issue_evidence`);
+
+      const issues = engine === "postgres" ? postgresIssues : sqliteIssues;
+      const issueEvidence = engine === "postgres" ? postgresEvidence : sqliteEvidence;
+      const liveEvidence = liveEvidenceForIssue(issueEvidence, issues.organisationId, issues.id);
+      const absence = sql`
+        select ${issues.id} from ${issues}
+        where ${issues.organisationId} = ${org} and ${issues.projectId} = ${projectId}
+          and not exists ${liveEvidence}
+      `;
+      const page = projectEvidencePage(
+        engine,
+        org,
+        projectId,
+        null,
+        {
+          groupBy: "tracker",
+          state: "all",
+          addedBy: "anyone",
+          q: "",
+        },
+        2,
+      );
+      const explain = engine === "postgres" ? sql`explain (format json)` : sql`explain query plan`;
+      const liveIndex = "issue_evidence_live_issue_created_idx";
+      const absencePlan = await api.query(sql`${explain} ${absence}`);
+      expect(JSON.stringify(absencePlan)).toContain(liveIndex);
+
+      if (engine === "postgres") {
+        const [row] = await api.query<{ "QUERY PLAN": { Plan: PostgresPlan }[] }>(
+          sql`${explain} ${page}`,
+        );
+        const matching = findSubplan(row!["QUERY PLAN"][0]!.Plan, "CTE matching_entries");
+        expect(matching).toBeDefined();
+        expect(JSON.stringify(matching)).toContain(liveIndex);
+      } else {
+        const plan = await api.query<{ detail: string }>(sql`${explain} ${page}`);
+        const matching = plan.find(({ detail }) => /^(SEARCH|SCAN) e\b/u.test(detail));
+        expect(matching?.detail).toContain(liveIndex);
+      }
     });
 
     test("returns only evidence screenshots, serves their bytes, and records no read activity", async () => {
