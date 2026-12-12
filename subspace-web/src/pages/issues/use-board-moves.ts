@@ -67,13 +67,13 @@ export function useBoardMoves() {
   const mutation = useMoveIssue();
   const [notice, setNotice] = useState<MoveNotice | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  // The cards with a write in flight: a ref to refuse a second move at
-  // Once, and state to render them as busy.
+  /* The cards with a write in flight: the ref refuses a second move at
+     once, and the state renders them busy. */
   const inFlight = useRef(new Set<string>());
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
 
-  function settle(id: string, busy: boolean) {
-    if (busy) inFlight.current.add(id);
+  function setInFlight(id: string, flying: boolean) {
+    if (flying) inFlight.current.add(id);
     else inFlight.current.delete(id);
 
     setPending(new Set(inFlight.current));
@@ -89,9 +89,9 @@ export function useBoardMoves() {
   }
 
   async function move(issue: IssueSummary, state: StateSummary) {
-    settle(issue.id, true);
+    setInFlight(issue.id, true);
     await write(issue, state);
-    settle(issue.id, false);
+    setInFlight(issue.id, false);
   }
 
   /** Sends the move and reports how it went; never throws. */
