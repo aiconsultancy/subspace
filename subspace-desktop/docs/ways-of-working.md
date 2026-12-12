@@ -79,7 +79,8 @@ it. The repository's pull request template
 (`.github/pull_request_template.md` at the repository root) repeats it.
 
 - [ ] Commits are conventional (`type(scope)!: summary`), one logical change
-  each, rebased with no merge noise. See [Commits](#commits).
+  each. Once review has started, the branch takes in `main` by a merge, not a
+  rebase. See [Commits](#commits).
 - [ ] Pre-push checks pass for the changed projects. See [Gates](#gates).
 - [ ] The change has a record under `docs/changes/<slug>/` with intent, spec,
   delivery and tasks. See [change records](changes/README.md).

@@ -35,10 +35,24 @@ folder. `make check` enforces this and requires subsystem guidance files.
 
 ## Testing
 
-`Unit` covers feature and service logic on a simulator. `Smoke` launches the
-app through the UI test runner. Area ownership is recorded in
-`TestPlans/tiers.json`. Add or update a test with every behaviour change; run
-`make check`, `make test` and, for launch or presentation changes, `make smoke`.
+`Unit` covers feature and service logic on a simulator. `Smoke` and
+`Acceptance` launch the app through the UI test runner. Area ownership is
+recorded in `TestPlans/tiers.json`. Add or update a test with every behaviour
+change.
+
+| Tier | Command | Where it runs | Blocks a merge |
+| --- | --- | --- | --- |
+| Layout and documentation | `make lint-checks` | Push hook and presubmit | Yes |
+| Mobile core | `make core-test`, `make core-tear` | Presubmit, when the core or the Rust it shares changes | Yes |
+| Build and Unit | `make build`, `make test` | Presubmit | Yes |
+| Smoke and Acceptance | `make smoke`, `make acceptance` | Postsubmit on `main`, and nightly | No |
+| Device | [Device runbook](../docs/changes/subspace-ios/acceptance-matrix.md#device-only-runbook) | By hand, as each feature goes live | No |
+
+Presubmit is the required `iOS gate` check. It should finish within about ten
+minutes, so a slower check belongs in postsubmit. Before pushing, run
+`make lint-checks` and `make test`. Run `make smoke` as well only for a change
+to launch, navigation or a screen that a Smoke test drives. A postsubmit
+failure opens a `red-main` issue; see [Merging](../AGENTS.md#merging).
 These targets build the shared core first; use `make lint-checks` for checks
 that do not require Cargo or Xcode.
 

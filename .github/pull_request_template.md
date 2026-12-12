@@ -8,7 +8,7 @@
 Run through this before opening the pull request and again before merging.
 See [Ways of working](https://github.com/aiconsultancy/subspace/blob/main/subspace-desktop/docs/ways-of-working.md#before-opening-or-merging-a-pull-request).
 
-- [ ] Commits are conventional (`type(scope)!: summary`), one logical change each, rebased with no merge noise
+- [ ] Commits are conventional (`type(scope)!: summary`), one logical change each. Once review has started, the branch takes in `main` by a merge, not a rebase
 - [ ] Pre-push checks pass for the changed projects. Markdown-only changes run documentation checks where configured.
 - [ ] Change record under `subspace-desktop/docs/changes/<slug>/` (intent, spec, delivery, tasks)
 - [ ] New or moved pages under `docs/` are linked from `docs/README.md`; guides, `docs/mcp.md` and `docs/cli.md` match the behaviour
