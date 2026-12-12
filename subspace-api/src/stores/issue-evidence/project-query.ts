@@ -48,7 +48,8 @@ export type ProjectEvidenceSqliteRow = Omit<ProjectEvidenceRow, "latest"> & { la
 const groupDimensions = {
   tracker: {
     key: sql`case when p.type = 'tracker' then cast(p.id as text) end`,
-    position: sql`case when p.type = 'tracker' then 0 else 1 end`,
+    // Trackers follow their issue number, so EVC-9 comes before EVC-10; `none` comes last.
+    position: sql`case when p.type = 'tracker' then p.number else 2147483647 end`,
     label: sql`case when p.type = 'tracker' then p.identifier else '' end`,
     title: sql`case when p.type = 'tracker' then p.title end`,
   },

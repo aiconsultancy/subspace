@@ -611,6 +611,34 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(withArchived.items.map(({ id }) => id)).toContain(archived.id);
     });
 
+    test("orders tracker groups by issue number", async () => {
+      const ordered = await request<{ id: string }>("/projects", 201, "POST", {
+        key: "ORD",
+        name: "Ordered trackers",
+        initiativeId,
+      });
+      const add = (title: string, fields: object = {}) =>
+        request<Issue>("/issues", 201, "POST", {
+          projectId: ordered.id,
+          title,
+          summary: "Example work",
+          ...fields,
+        });
+      const low = await add("Low tracker", { type: "tracker" });
+      let high = low;
+      // Create issues until the next tracker's number has two digits.
+      while (Number(high.identifier.split("-")[1]) < 10)
+        high = await add(`Filler ${high.identifier}`);
+      high = await add("High tracker", { type: "tracker" });
+      for (const tracker of [high, low]) {
+        const child = await add(`Work under ${tracker.identifier}`, { parentId: tracker.id });
+        await evidence(child, "Release check");
+      }
+      expect(Number(low.identifier.split("-")[1])).toBeLessThan(10);
+      const result = await read("", admin, `/projects/${ordered.id}/evidence`);
+      expect(result.groups.map(({ key }) => key)).toEqual([low.id, high.id]);
+    });
+
     test("returns only evidence screenshots, serves their bytes, and records no read activity", async () => {
       const upload = async <T>(
         path: string,
