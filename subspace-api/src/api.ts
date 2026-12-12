@@ -175,6 +175,7 @@ import { purgeUploads } from "./media";
 import { stakeholderGroup, stakeholderHandlers } from "./stakeholders";
 import { Storage, storage } from "./storage";
 import { todoGroup, todoHandlers } from "./todos";
+import { issueEvidenceGroup, issueEvidenceHandlers } from "./issue-evidence";
 import { viewGroup, viewHandlers } from "./views";
 import { workflowGroup, workflowHandlers } from "./workflow";
 import {
@@ -512,6 +513,7 @@ const api = HttpApi.make("subspace")
     githubEventGroup,
     slackDecisionGroup,
     todoGroup,
+    issueEvidenceGroup,
     mcpGroup,
     agentGroup,
     agentCredentialGroup,
@@ -538,6 +540,7 @@ export const documentedApi = api.add(devGroup);
 export const agentApi = HttpApi.make("subspace").add(
   ...groups,
   todoGroup,
+  issueEvidenceGroup,
   mcpGroup,
   agentGroup,
   auditGroup,
@@ -886,6 +889,7 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "githubWebhook", githubEventHandlers),
     HttpApiBuilder.group(api, "slackDecisionRelay", slackDecisionHandlers),
     HttpApiBuilder.group(api, "todos", todoHandlers),
+    HttpApiBuilder.group(api, "issueEvidence", issueEvidenceHandlers),
     HttpApiBuilder.group(api, "mcp", mcpHandlersWithout(hiddenTools)),
     HttpApiBuilder.group(api, "agents", agentHandlers),
     HttpApiBuilder.group(api, "audit", auditHandlers),

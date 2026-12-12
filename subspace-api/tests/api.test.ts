@@ -1302,4 +1302,110 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       first!.id,
     ]);
   });
+
+  test("issue evidence entries and their screenshots, apart from attachments", async () => {
+    const issue = await createIssue("Issue with evidence");
+    type Screenshot = { id: string; fileName: string; url: string };
+    type Evidence = {
+      id: string;
+      title: string;
+      note: string | null;
+      commitSha: string | null;
+      media: Screenshot[];
+      version: number;
+      canEdit: boolean;
+    };
+    const path = `/issues/${issue.identifier}/evidence`;
+    for (const invalid of [
+      {},
+      { title: " " },
+      { title: "Shown", pullRequestUrl: "http://example.com/pull/1" },
+      { title: "Shown", pullRequestUrl: "https://user:secret@example.com/pull/1" },
+      { title: "Shown", pullRequestUrl: "https:example.com/acme/shop/pull/12" },
+      { title: "Shown", commitSha: "abc" },
+      { title: "Shown", commitSha: "not-hexadecimal" },
+      { title: "x".repeat(201) },
+      { title: "Shown", note: "x".repeat(10_001) },
+    ])
+      await json(400, path, admin, "POST", invalid);
+
+    const entry = await json<Evidence>(201, path, admin, "POST", {
+      title: "  Checkout works on mobile  ",
+      note: "Tested on two phones.",
+      pullRequestUrl: "https://example.com/acme/shop/pull/12",
+      commitSha: "ABCDEF1",
+    });
+    expect(entry).toMatchObject({
+      title: "Checkout works on mobile",
+      commitSha: "abcdef1",
+      media: [],
+      version: 1,
+      canEdit: true,
+    });
+
+    const upload = await multipart(
+      `${path}/${entry.id}/images`,
+      "mobile.gif",
+      new Blob([gif], { type: "image/gif" }),
+    );
+    expect(upload.status).toBe(201);
+    const screenshot = (await upload.json()) as Screenshot;
+    expect(screenshot.url).toBe(
+      `${version}/issues/${issue.id}/evidence/${entry.id}/images/${screenshot.id}`,
+    );
+    const notImage = await multipart(
+      `${path}/${entry.id}/images`,
+      "notes.txt",
+      new Blob(["Plain notes"], { type: "text/plain" }),
+    );
+    expect(notImage.status).toBe(400);
+
+    const served = await request(screenshot.url.slice(version.length), {}, ordinary);
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("image/gif");
+    expect(served.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(Buffer.from(await served.arrayBuffer())).toEqual(gif);
+    expect((await request(screenshot.url.slice(version.length), {}, other)).status).toBe(404);
+
+    // The screenshot is not an attachment: neither listed nor served by the attachment routes.
+    const attachments = `/issues/${issue.id}`;
+    expect(await json<Page<Item>>(200, `${attachments}/images`, admin)).toMatchObject({
+      items: [],
+    });
+    expect(await json<Page<Item>>(200, `${attachments}/attachments`, admin)).toMatchObject({
+      items: [],
+    });
+    expect((await request(`/issues/media/${screenshot.id}`, {}, admin)).status).toBe(404);
+    expect((await request(`/issues/attachments/${screenshot.id}`, {}, admin)).status).toBe(404);
+
+    await json(400, `${path}/${entry.id}`, ordinary, "PATCH", {
+      version: 1,
+      pullRequestUrl: "https:example.com/acme/shop/pull/12",
+    });
+    const edited = await json<Evidence>(200, `${path}/${entry.id}`, ordinary, "PATCH", {
+      version: 1,
+      note: null,
+    });
+    expect(edited).toMatchObject({ note: null, version: 2, media: [{ id: screenshot.id }] });
+    expect(
+      await json(409, `${path}/${entry.id}`, admin, "PATCH", { version: 1, title: "Stale" }),
+    ).toMatchObject({ currentVersion: 2 });
+    expect(await json<Page<Evidence>>(200, path, ordinary)).toMatchObject({
+      items: [{ id: entry.id, media: [{ id: screenshot.id }] }],
+      nextCursor: null,
+    });
+
+    expect(
+      await json<Evidence>(
+        200,
+        `${path}/${entry.id}/images/${screenshot.id}/remove`,
+        admin,
+        "POST",
+      ),
+    ).toMatchObject({ media: [] });
+    expect((await request(screenshot.url.slice(version.length), {}, admin)).status).toBe(404);
+    await json(200, `${path}/${entry.id}/remove`, admin, "POST", { version: 2 });
+    expect(await json<Page<Evidence>>(200, path, admin)).toMatchObject({ items: [] });
+    await json(404, `/issues/${issue.id}/evidence`, other);
+  });
 });

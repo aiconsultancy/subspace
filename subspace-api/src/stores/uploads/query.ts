@@ -5,8 +5,12 @@ import type { UploadIdentity } from "../chat-uploads/contract";
 import type { NewUpload } from "../media-writes/contract";
 
 type UploadTable = typeof postgres.uploads | typeof sqlite.uploads;
+type UploadKind = (typeof postgres.uploads.$inferSelect)["kind"];
+
+/** The upload kinds an issue's attachment routes see: its images and files, never evidence. */
+export const attachmentKinds = ["image", "file"] as const satisfies readonly UploadKind[];
 type Scope = UploadIdentity & {
-  readonly kind?: (typeof postgres.uploads.$inferSelect)["kind"];
+  readonly kind?: UploadKind;
   readonly issueId?: string | null;
 };
 

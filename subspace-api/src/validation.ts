@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 
-const hasControl = (value: string) =>
+/** Whether the text holds a control character. */
+export const hasControl = (value: string) =>
   Array.from(value).some(
     (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
   );

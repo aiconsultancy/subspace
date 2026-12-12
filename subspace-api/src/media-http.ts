@@ -34,7 +34,8 @@ import { pageOf, PageQuery, Ref, Uuid } from "./validation";
 const chatParams = { reference: ChatUploadId };
 const issueParams = { reference: Ref };
 const mediaParams = { id: Uuid };
-const imageFile = Schema.Struct({ file: Multipart.SingleFileSchema }).pipe(
+/** One image file, as the issue and evidence image routes take it. */
+export const imageFile = Schema.Struct({ file: Multipart.SingleFileSchema }).pipe(
   HttpApiSchema.asMultipart({ maxParts: 1, maxFileSize: "10 MiB" }),
 );
 const attachmentFile = Schema.Struct({ file: Multipart.SingleFileSchema }).pipe(

@@ -654,6 +654,56 @@ describe("validated values", () => {
         insert(client, "uploads", upload({ kind: "image", issue_id: issueId, size_bytes: 0 })),
       ),
     ).toContain("CHECK constraint failed: upload_size");
+
+    // An evidence screenshot names its issue and entry; no other kind names an entry.
+    const evidenceId = id();
+    insert(client, "issue_evidence", {
+      id: evidenceId,
+      organisation_id: organisationId,
+      issue_id: issueId,
+      title: "Checkout works",
+      created_by_id: userId,
+    });
+    insert(
+      client,
+      "uploads",
+      upload({ kind: "evidence", issue_id: issueId, evidence_id: evidenceId }),
+    );
+    const refusals: Row[] = [
+      { kind: "evidence", issue_id: issueId },
+      { kind: "evidence", evidence_id: evidenceId },
+      { kind: "evidence", issue_id: issueId, evidence_id: evidenceId, client_id: id() },
+      { kind: "evidence", issue_id: issueId, evidence_id: evidenceId, expires_at: 1 },
+      { kind: "image", issue_id: issueId, evidence_id: evidenceId },
+      { kind: "file", issue_id: issueId, evidence_id: evidenceId },
+      { kind: "chat", client_id: id(), expires_at: 1, evidence_id: evidenceId },
+    ];
+    for (const refused of refusals)
+      expect(failure(() => insert(client, "uploads", upload(refused)))).toContain(
+        "CHECK constraint failed: upload_ownership",
+      );
+    // The entry must belong to the screenshot's issue.
+    const otherIssueId = seedIssue(client, organisationId, project, userId, { number: 2 });
+    expect(
+      failure(() =>
+        insert(
+          client,
+          "uploads",
+          upload({ kind: "evidence", issue_id: otherIssueId, evidence_id: evidenceId }),
+        ),
+      ),
+    ).toContain("FOREIGN KEY constraint failed");
+    expect(
+      failure(() =>
+        insert(client, "issue_evidence", {
+          organisation_id: organisationId,
+          issue_id: issueId,
+          title: "Unknown route",
+          created_by_id: userId,
+          source: "github",
+        }),
+      ),
+    ).toContain("CHECK constraint failed: issue_evidence_source");
   });
 
   test("a user's role must be admin or member", async () => {
