@@ -433,6 +433,25 @@ for (const engine of ["sqlite", "postgres"] as const) {
       );
       const anchor = (await read("limit=1")).nextCursor!;
       await request(`${projectPath}?state=open&cursor=${encodeURIComponent(anchor)}`, 400);
+      // A cursor whose group fields were changed is refused before it reaches the database.
+      const [scope, position] = JSON.parse(Buffer.from(anchor, "base64url").toString("utf8")) as [
+        string,
+        string,
+      ];
+      const [order, label, key, timeAndId] = JSON.parse(position) as [
+        number,
+        string,
+        string,
+        string,
+      ];
+      for (const [badLabel, badKey] of [
+        [`${label}\0`, key],
+        [label, "not-a-group"],
+      ]) {
+        const forged = JSON.stringify([order, badLabel, badKey, timeAndId]);
+        const cursor = Buffer.from(JSON.stringify([scope, forged])).toString("base64url");
+        await request(`${projectPath}?limit=1&cursor=${encodeURIComponent(cursor)}`, 400);
+      }
     });
 
     test("lets a project viewer read with canEdit false and hides the project from other readers", async () => {

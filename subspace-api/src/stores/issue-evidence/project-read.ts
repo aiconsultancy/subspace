@@ -8,6 +8,7 @@ import {
   readCursor,
 } from "../../paging";
 import { problem } from "../../problems";
+import { isUuid } from "../../validation";
 import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-evidence-model";
 import { readProjectWith } from "../project-access/policy";
 import type { IssueEvidenceReadStore } from "./contract";
@@ -30,6 +31,8 @@ const decodePosition = Schema.decodeUnknownOption(
   ),
 );
 const invalidPosition = () => problem(400, "The cursor position is invalid.");
+/** A group key is a tracker or milestone UUID, or the `none` or `all` group. */
+const isGroupKey = (key: string) => key === "none" || key === "all" || isUuid(key);
 
 const readPosition = (scope: object, cursor?: string) =>
   Effect.gen(function* () {
@@ -38,6 +41,9 @@ const readPosition = (scope: object, cursor?: string) =>
     const parsed = decodePosition(anchor);
     if (Option.isNone(parsed)) return yield* Effect.fail(invalidPosition());
     const [position, label, key, timeAndId] = parsed.value;
+    // PostgreSQL refuses a NUL in a text parameter, so a forged label would fail as a 500.
+    if (!isGroupKey(key) || label.length > 200 || label.includes("\0"))
+      return yield* Effect.fail(invalidPosition());
     const entry = yield* readCursor(timeAndId);
     if (!entry) return yield* Effect.fail(invalidPosition());
     return { group: [position, label, key], entry } satisfies ProjectEvidencePosition;
