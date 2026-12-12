@@ -365,3 +365,15 @@ Connection: close
         .unwrap();
     assert!(first.contains("/me/initiatives"), "{first}");
 }
+
+#[tokio::test]
+async fn an_unrevoked_refusal_reports_sign_in_needed_not_unknown() {
+    let (client, _) = client(
+        b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"about:blank\"}",
+    )
+    .await;
+    assert!(matches!(
+        client.list_issues(filters(), Cancellation::new()).await,
+        Err(ServiceError::SignInNeeded)
+    ));
+}

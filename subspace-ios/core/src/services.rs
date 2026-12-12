@@ -36,6 +36,8 @@ pub enum ServiceError {
     Unknown,
     #[error("Too soon to ask again; try later")]
     RetryLater,
+    #[error("Sign in under Settings › Account, then reload")]
+    SignInNeeded,
 }
 
 pub(crate) fn service_error(error: Error) -> ServiceError {
@@ -46,8 +48,8 @@ pub(crate) fn service_error(error: Error) -> ServiceError {
         Error::NotFound => ServiceError::NotFound,
         Error::MissingRoot => ServiceError::MissingRoot,
         Error::RootMismatch => ServiceError::RootMismatch,
-        Error::SignInNeeded
-        | Error::InvalidResponse
+        Error::SignInNeeded => ServiceError::SignInNeeded,
+        Error::InvalidResponse
         | Error::InvalidRequest
         | Error::UnexpectedStatus(_)
         | Error::SigningFailed
