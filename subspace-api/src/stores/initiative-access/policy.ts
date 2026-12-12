@@ -295,6 +295,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
         "decisionLifecycle",
         "issueThreadArchive",
         "fleetOfferRotation",
+        "projectEvidence",
       ],
       initiativeAccessMode: accessMode,
       accessStatus: waiting ? ("waitingForInitiative" as const) : ("available" as const),
