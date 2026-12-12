@@ -16,6 +16,7 @@ from unittest.mock import patch
 VM = Path(__file__).resolve().parents[1] / "vm"
 sys.path.insert(0, str(VM))
 import fleet_setup  # noqa: E402
+import fixture  # noqa: E402
 import private_network  # noqa: E402
 from private_network import IngressPlan, Network, PrivateNetworkError, check_certificate, check_running_api  # noqa: E402
 
@@ -746,7 +747,8 @@ class RenderTests(unittest.TestCase):
 
 
 class AuditTests(unittest.TestCase):
-    def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None):
+    def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
+              isolation="", key_vault=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -759,10 +761,13 @@ case ${0##*/} in
     nft) case "$*" in
              *'chain inet subspace_lockdown prerouting') echo 'tcp dport 9443 ip saddr != { 10.0.0.0/8 } drop' ;;
              *'table inet subspace_lockdown') echo 'policy drop' ;;
+             '-n list table inet subspace_isolation') printf '%s\\n' "$AUDIT_ISOLATION" ;;
              *) exit 1 ;;
          esac ;;
     python3) if [[ $3 == listeners ]]; then exec /usr/bin/python3 -B "$AUDIT_HELPER" listeners "$4";
+             elif [[ $3 == metadata-uids ]]; then exec "$AUDIT_PYTHON" "$@";
              else test "$AUDIT_GUARD" = yes; fi ;;
+    getent) if [[ $* == 'passwd 0' ]]; then echo 'root:x:0:0:root:/root:/bin/bash'; else exit 2; fi ;;
     openssl) test "$AUDIT_NEAR_EXPIRY" = no ;;
     docker) case $1 in
                 ps) echo mock-id ;;
@@ -773,15 +778,19 @@ case ${0##*/} in
 esac
 ''')
             mock.chmod(0o755)
-            for command in ("ss", "jq", "nft", "python3", "docker", "ip", "systemctl", "curl", "sshd", "openssl"):
+            for command in ("ss", "jq", "nft", "python3", "getent", "docker", "ip", "systemctl", "curl", "sshd", "openssl"):
                 (bin_dir / command).symlink_to("fixture")
-            (root / "answers.json").touch(mode=0o600)
+            answers = root / "answers.json"
+            answers.touch(mode=0o600)
+            if key_vault:
+                answers.write_text('{"keyVault": "https://vault.example.com"}')
             (root / "subspace-private-network").mkdir()
             (root / "subspace-private-network/tls.pem").touch(mode=0o600)
             if web_listeners is not None:
                 (root / "subspace-fleet").mkdir()
                 (root / "subspace-fleet/web-listeners").write_text(web_listeners)
             program = (VM / "audit.sh").read_text().replace("export PATH=", f'export PATH="{bin_dir}":', 1)
+            program = re.sub(r"^here=.*$", 'here="$AUDIT_VM"', program, flags=re.M)
             program = re.sub(r"^\(\( EUID == 0 \)\).*$", "", program, flags=re.M)
             # Use only fixtures, never live host files or firewall. The fixture owns its answers, not root.
             program = program.replace('/root/fleet', str(root)).replace('[[ $owner != root ]]',
@@ -791,9 +800,32 @@ esac
             return subprocess.run(["bash", "-c", program], text=True, capture_output=True, env={
                 **os.environ, "AUDIT_CHOICE": choice, "AUDIT_GUARD": "yes" if guard else "no",
                 "AUDIT_HELPER": str(VM / "private_network.py"),
+                "AUDIT_VM": str(VM), "AUDIT_PYTHON": sys.executable, "AUDIT_ISOLATION": isolation,
                 "AUDIT_SOCKETS": sockets, "AUDIT_PUBLISHED": published or "{}",
                 "AUDIT_NEAR_EXPIRY": "yes" if near_expiry else "no",
             })
+
+    def test_metadata_requires_the_live_jump_and_every_endpoint_rule(self):
+        with tempfile.TemporaryDirectory() as folder:
+            isolation = fixture.render_isolation(Path(folder) / "isolation.nft", operators=[], metadata_users=[],
+                                                 protected=[])
+        # nft lists an inet default reject in its shorter form.
+        isolation = isolation.split("table inet subspace_isolation {", 1)[1]
+        isolation = "table inet subspace_isolation {" + isolation.replace(" with icmpx port-unreachable", "")
+        passed = "PASS  Only these users can reach the cloud metadata service: root."
+        result = self.audit("", choice="", isolation=isolation, key_vault=True)
+        self.assertIn(passed, result.stdout)
+        for missing in ("jump metadata_destinations", "ip daddr 100.100.100.200", "ip6 daddr fd00:ec2::254"):
+            with self.subTest(missing=missing):
+                partial = "\n".join(line for line in isolation.splitlines() if missing not in line)
+                result = self.audit("", choice="", isolation=partial, key_vault=True)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("FAIL  Cloud metadata protection is missing or incomplete.", result.stdout)
+                self.assertNotIn(passed, result.stdout)
+        partial = isolation.replace("fd00:ec2::254 meta skuid != 0", "fd00:ec2::254 meta skuid != { 0, 64502 }")
+        result = self.audit("", choice="", isolation=partial)
+        self.assertIn("WARN  Cloud metadata protection is missing or incomplete.", result.stdout)
+        self.assertNotIn(passed, result.stdout)
 
     def test_recorded_listener_pair_passes_and_an_unexpected_listener_or_publish_fails(self):
         allowed = ('tcp LISTEN 0 20 10.20.1.4:443 0.0.0.0:* users:(("haproxy",pid=123,fd=6))\n'

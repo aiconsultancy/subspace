@@ -4,14 +4,20 @@ from ipaddress import IPv4Network, IPv6Network, get_mixed_type_key, ip_address, 
 from pathlib import Path
 import re
 import socket
+import sys
 from urllib.parse import urlsplit
 
 LINK_LOCAL_V4 = IPv4Network("169.254.0.0/16")
 METADATA_V4 = IPv4Network("169.254.169.254/32")
-METADATA_OUTSIDE_V4_LINK_LOCAL = tuple(map(ip_address, (
-    "100.100.100.200",
-    "fd00:42::42", "fd00:a9fe:a9fe::1", "fd00:c1::a9fe:a9fe", "fd00:ec2::254", "fd20:ce::254", "fe80::a9fe:a9fe",
-)))
+METADATA_DNS = ip_address("fd20:ce::254")
+METADATA_ADDRESSES = (
+    METADATA_V4.network_address,
+    METADATA_DNS,
+    *map(ip_address, (
+        "100.100.100.200", "169.254.0.23", "169.254.10.10", "169.254.42.42",
+        "fd00:42::42", "fd00:a9fe:a9fe::1", "fd00:c1::a9fe:a9fe", "fd00:ec2::254", "fe80::a9fe:a9fe",
+    )),
+)
 PRIVATE_V4 = f"10.0.0.0/8, 100.64.0.0/10, {LINK_LOCAL_V4}, 172.16.0.0/12, 192.168.0.0/16"
 PRIVATE_V6 = "fc00::/7, fe80::/10"
 
@@ -38,11 +44,49 @@ def cidr_endpoint(value):
     if ipv6 is not None and network.version != 6:
         raise ValueError("Use square brackets only for IPv6.")
     # Keep a subnet allowance from exposing cloud instance credentials implicitly.
-    if isinstance(network, IPv4Network) and network.overlaps(LINK_LOCAL_V4) and network != METADATA_V4:
+    if network == METADATA_V4:
+        return network, port
+    if isinstance(network, IPv4Network) and network.overlaps(LINK_LOCAL_V4):
         raise ValueError(f"Only {METADATA_V4} may be allowed in the {LINK_LOCAL_V4} metadata range.")
-    if any(address in network for address in METADATA_OUTSIDE_V4_LINK_LOCAL):
+    if any(address in network for address in METADATA_ADDRESSES):
         raise ValueError("A CIDR must exclude cloud metadata addresses.")
     return network, port
+
+
+def metadata_rules(uids):
+    """Rules for the regular metadata chain, in evaluation order."""
+    ids = ", ".join(map(str, sorted(set(uids))))
+    if "," in ids:
+        ids = f"{{ {ids} }}"
+    # nft versions differ in how they display protocol names. The audit uses numeric output.
+    ruleset = [f"ip6 daddr {METADATA_DNS} meta l4proto {{ {socket.IPPROTO_TCP}, {socket.IPPROTO_UDP} }} "
+               "th dport 53 return"]
+    for address in METADATA_ADDRESSES:
+        family = "ip" if address.version == 4 else "ip6"
+        # An explicit inet reject is listed by nft as simply "reject".
+        ruleset.append(f"{family} daddr {address} meta skuid != {ids} reject with icmpx port-unreachable")
+    return ruleset
+
+
+def metadata_uids(ruleset):
+    """Return the shared UID allow-list only when the live policy is complete."""
+    chains = dict(re.findall(r"^[ \t]*chain (\w+) \{\n(.*?)^[ \t]*\}", ruleset, re.M | re.S))
+    output = chains.get("output", "").strip().splitlines()
+    if [line.strip() for line in output[:2]] != [
+        "type filter hook output priority -110; policy accept;",
+        "jump metadata_destinations",
+    ]:
+        return []
+    rules = [line.strip() for line in chains.get("metadata_destinations", "").splitlines()]
+    match = re.search(r" meta skuid != ([0-9]+|\{ [0-9, ]+ \}) reject(?: with icmpx port-unreachable)?$",
+                      "\n".join(rules), re.M)
+    if not match:
+        return []
+    uids = [int(uid) for uid in re.findall(r"[0-9]+", match[1])]
+    reject = " with icmpx port-unreachable"
+    if [line.removesuffix(reject) for line in rules] == [line.removesuffix(reject) for line in metadata_rules(uids)]:
+        return uids
+    return []
 
 
 def destinations(destination, port, uid=None):
@@ -157,3 +201,15 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
         "}",
         "",
     ])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "metadata-rules":
+        print("\n".join(metadata_rules(map(int, sys.argv[2:]))))
+    elif sys.argv[1:] == ["metadata-uids"]:
+        uids = metadata_uids(sys.stdin.read())
+        if not uids:
+            sys.exit(1)
+        print(*uids)
+    else:
+        sys.exit("Use metadata-rules UID... or metadata-uids.")

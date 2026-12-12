@@ -2828,19 +2828,13 @@ class AgentDispatchSetupTests(unittest.TestCase):
         self.assertNotIn("--port-user", args)
 
     def test_lockdown_restricts_metadata_and_protected_ports_to_their_named_users(self):
-        script = Path(fleet_setup.HERE) / "lockdown.sh"
-        source = script.read_text()
-        functions = re.findall(r"^(?:unique_list|isolation_wanted)\(\).*$", source, re.M)
-        render = re.search(r"^render_isolation\(\) \{.*?^\}$", source, re.M | re.S).group(0)
         with tempfile.TemporaryDirectory() as directory:
-            out = Path(directory) / "isolation.nft"
-            program = "\n".join([
-                *functions, render,
-                "protected=(3000 5432 3001) uids=(0 1000) port_uids=(3000:900 3001:901 3001:902)",
-                "metadata_uids=(900 1000) protect_metadata=true", f"render_isolation {out}",
-            ])
-            subprocess.run(["bash", "-c", program], check=True)
-            rules = [line.strip() for line in out.read_text().splitlines()]
+            rendered = fixture.render_isolation(
+                Path(directory) / "isolation.nft", operators=[1000], metadata_users=[900, 1000],
+                protected=[3000, 5432, 3001], port_users=["3000:900", "3001:901", "3001:902"],
+            )
+        output, metadata = rendered.split("    chain metadata_destinations {\n")
+        rules = [line.strip() for line in output.splitlines()]
         accepts = [rule for rule in rules if rule.endswith("accept") and "dport" in rule]
         self.assertEqual(accepts, [
             'oifname "lo" tcp dport 3000 meta skuid 900 accept',
@@ -2853,17 +2847,21 @@ class AgentDispatchSetupTests(unittest.TestCase):
         self.assertLess(rules.index(accepts[-1]), rules.index(reject))
         self.assertIn('oifname { "docker0", "br-*" } tcp dport { 3000,5432,3001 } meta skuid != { 0,1000 } '
                       'reject with tcp reset', rules)
-        ipv6_metadata = ("ip6 daddr { fd00:42::42, fd00:a9fe:a9fe::1, fd00:c1::a9fe:a9fe, "
-                         "fd00:ec2::254, fd20:ce::254, fe80::a9fe:a9fe }")
-        for destinations in (
-            "ip daddr 169.254.169.254",
-            "ip daddr { 100.100.100.200, 169.254.0.23, 169.254.10.10, 169.254.42.42 }",
-            ipv6_metadata,
-        ):
-            rule = f"{destinations} meta skuid != {{ 0,1000,900 }} reject"
-            self.assertLess(rules.index(rule), rules.index(accepts[0]))
-        dns = "ip6 daddr fd20:ce::254 meta l4proto { tcp, udp } th dport 53 return"
-        self.assertLess(rules.index(dns), rules.index(f"{ipv6_metadata} meta skuid != {{ 0,1000,900 }} reject"))
+        self.assertLess(rules.index("jump metadata_destinations"), rules.index(accepts[0]))
+        self.assertNotIn("return", output)
+        dns = "ip6 daddr fd20:ce::254 meta l4proto { 6, 17 } th dport 53 return"
+        chain_rules = [line.strip() for line in metadata.splitlines() if line.strip() != "}"]
+        self.assertEqual(chain_rules[0], dns)
+        destinations = {
+            "ip daddr 169.254.169.254", "ip daddr 100.100.100.200", "ip daddr 169.254.0.23",
+            "ip daddr 169.254.10.10", "ip daddr 169.254.42.42", "ip6 daddr fd00:42::42",
+            "ip6 daddr fd00:a9fe:a9fe::1", "ip6 daddr fd00:c1::a9fe:a9fe", "ip6 daddr fd00:ec2::254",
+            "ip6 daddr fd20:ce::254", "ip6 daddr fe80::a9fe:a9fe",
+        }
+        self.assertEqual(set(chain_rules[1:]), {
+            f"{destination} meta skuid != {{ 0, 900, 1000 }} reject with icmpx port-unreachable"
+            for destination in destinations
+        })
 
 
 class ExternalDatabaseTests(unittest.TestCase):

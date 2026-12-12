@@ -23,6 +23,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import fixture  # noqa: E402
 import network  # noqa: E402
 
 # The web server's and a client's UIDs (and GIDs): unused numbers, with no account behind them.
@@ -55,7 +56,7 @@ def serve(port, text, host="127.0.0.1"):
 
 def echo(host, port):
     """A UDP server that answers each datagram with itself."""
-    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM)
     server.bind((host, port))
 
     def answer():
@@ -78,7 +79,8 @@ GET = ("import sys, urllib.request, urllib.error\n"
        "try:\n    print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())\n"
        "except urllib.error.HTTPError as error:\n    print(error.code)\n")
 CONNECT = "import socket, sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3).close()"
-DATAGRAM = ("import socket, sys\nudp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\nudp.settimeout(2)\n"
+DATAGRAM = ("import socket, sys\nfamily = socket.AF_INET6 if ':' in sys.argv[1] else socket.AF_INET\n"
+            "udp = socket.socket(family, socket.SOCK_DGRAM)\nudp.settimeout(2)\n"
             "udp.connect((sys.argv[1], int(sys.argv[2])))\nudp.send(b'ping')\nassert udp.recv(16) == b'ping'\n")
 
 
@@ -113,6 +115,40 @@ class OfficerEgressKernelTests(unittest.TestCase):
                 ):
                     with self.subTest(uid=uid, address=address, port=port):
                         result = as_user(uid, CONNECT, address, port)
+                        self.assertEqual(result.returncode == 0, permitted, result.stderr)
+
+
+@unittest.skipUnless(READY, "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host with nftables and iproute2.")
+class MetadataIsolationKernelTests(unittest.TestCase):
+    def test_dns_exception_still_applies_operator_port_restrictions(self):
+        meta_v4 = str(network.METADATA_V4.network_address)
+        dns = str(network.METADATA_DNS)
+        ip("link", "set", "lo", "up")
+        ip("addr", "add", f"{meta_v4}/32", "dev", "lo")
+        ip("addr", "add", f"{dns}/128", "dev", "lo")
+        self.addCleanup(subprocess.run, ["nft", "delete", "table", "inet", "subspace_isolation"], check=False)
+        self.addCleanup(echo(dns, 53).close)
+        with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_INET6) as tcp_dns, \
+                socket.socket(socket.AF_INET6) as metadata_v6, socket.socket() as metadata_v4:
+            for server, address, port in ((tcp_dns, dns, 53), (metadata_v6, dns, ALLOWED),
+                                          (metadata_v4, meta_v4, ALLOWED)):
+                server.bind((address, port))
+                server.listen()
+            path = Path(folder) / "isolation.nft"
+            for protected in ([], [53]):
+                fixture.render_isolation(path, operators=[], metadata_users=[WEB], protected=protected)
+                subprocess.run(["nft", "-c", "-f", str(path)], check=True)
+                subprocess.run(["nft", "-f", str(path)], check=True)
+                live = subprocess.check_output(["nft", "-n", "list", "table", "inet", "subspace_isolation"], text=True)
+                self.assertEqual(network.metadata_uids(live), [ROOT, WEB])
+                for uid, code, address, port, permitted in (
+                    (CLIENT, CONNECT, dns, 53, not protected), (ROOT, CONNECT, dns, 53, True),
+                    (CLIENT, DATAGRAM, dns, 53, True),
+                    (CLIENT, CONNECT, dns, ALLOWED, False), (WEB, CONNECT, dns, ALLOWED, True),
+                    (CLIENT, CONNECT, meta_v4, ALLOWED, False), (WEB, CONNECT, meta_v4, ALLOWED, True),
+                ):
+                    with self.subTest(protected=protected, uid=uid, address=address, port=port, code=code):
+                        result = as_user(uid, code, address, port)
                         self.assertEqual(result.returncode == 0, permitted, result.stderr)
 
 

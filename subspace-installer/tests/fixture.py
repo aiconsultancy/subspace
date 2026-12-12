@@ -48,6 +48,23 @@ def legacy_names(config):
     return config
 
 
+def render_isolation(path, *, operators, metadata_users, protected, port_users=()):
+    """Render the lockdown rules without installing them on the test host."""
+    script = Path(__file__).resolve().parents[1] / "vm" / "lockdown.sh"
+    source = script.read_text()
+    helpers = re.findall(r"^(?:unique_list|isolation_wanted)\(\).*$", source, re.M)
+    render = re.search(r"^render_isolation\(\) \{.*?^\}$", source, re.M | re.S).group()
+    arrays = [f"{name}=({' '.join(map(str, values))})" for name, values in (
+        ("uids", (0, *operators)), ("metadata_uids", metadata_users), ("protected", protected),
+        ("port_uids", port_users),
+    )]
+    subprocess.run(["bash", "-euc", "\n".join([
+        *helpers, render, *arrays, 'self=$1 stable=/usr/local/sbin/subspace-lockdown protect_metadata=true',
+        'render_isolation "$2"',
+    ]), "bash", str(script), str(path)], check=True)
+    return path.read_text()
+
+
 class IRC(socketserver.StreamRequestHandler):
     def handle(self):
         nick = "*"
