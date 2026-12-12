@@ -60,6 +60,21 @@ grep -Fxq 'subspace-fleet-crew-mapping.socket' "$etc/units"
 test -x "$app/bin/subspace-crew-mapping"
 python3 /installer/tests/fixture.py check_shape "$work" uncommissioned
 python3 /installer/tests/fixture.py officer_file_tools "$work"
+# Every Stargate source marker the installer probes is in the pinned release. A probe that finds nothing
+# leaves a setting out, which for the morning briefing turns it on, so a pin bump must not pass unnoticed.
+pinned=$(dirname "$(dirname "$(jq -r .entrypoint "$etc/gateway.json")")")
+python3 -B - "$app/lib" "${pinned##*/stargate-}" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import runtime
+
+cfg = {"stargate": {"ref": sys.argv[2]}}
+for probe in ("stargate_has_subspace_agents", "stargate_has_officer_model", "stargate_has_pull_request_repositories",
+              "stargate_has_assignment_requests", "stargate_has_morning_summary"):
+    if not getattr(runtime, probe)(cfg):
+        sys.exit(f"{probe} finds nothing in the pinned Stargate {sys.argv[2]}: update its marker.")
+PY
 python3 -B /installer/tests/policy_test.py
 python3 -B /installer/tests/crew_mapping_test.py
 python3 -B /installer/tests/fleet_checkout_test.py

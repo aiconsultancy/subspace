@@ -93,8 +93,8 @@ STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
 # Stargate's latest release and the commit its tag names; every install gets exactly that commit. Agent
 # dispatch on the rear admiral's gateway needs v0.43.0 or later. scripts/stargate-pin.py checks the two
 # against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
-STARGATE_RELEASE = "v0.54.0"
-STARGATE_REF = "b37280620e225da5a4aa9b1552f1e714ec2275e8"
+STARGATE_RELEASE = "v0.57.0"
+STARGATE_REF = "9e99375e94ca858f136aaec3af888f2e39ede340"
 # The first merged Stargate change to coordinate automatic offers across shared initiatives.
 SHARED_FLEET_DISPATCH_REF = "84708e478cf5d079fa60f305b1511ee68d86678f"
 LAST_LEGACY_DISPATCH_RELEASE = (0, 54, 0)
@@ -1329,7 +1329,7 @@ def require_officer_tool_sources(cfg, installed_only=False):
     if "morningSummary" in dispatch:
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
         if dispatch["morningSummary"] is False:
-            path, marker = "src/config/composition.ts", "morningSummary: Schema.optional"
+            path, marker = MORNING_SUMMARY_SOURCE, MORNING_SUMMARY_MARKER
         else:
             path = "src/app/morning-summary.ts"
             active = dispatch.get("enabled") or dispatch.get("decisionOutcomeDms")
@@ -2492,6 +2492,17 @@ ASSIGNMENT_REQUESTS_MARKER = "assignmentRequests: Schema.optional"
 def stargate_has_assignment_requests(cfg):
     schema = stargate_checkout(cfg["stargate"]["ref"]) / ASSIGNMENT_REQUESTS_SOURCE
     return schema.is_file() and ASSIGNMENT_REQUESTS_MARKER in schema.read_text()
+
+
+MORNING_SUMMARY_SOURCE = "src/config/composition.ts"
+MORNING_SUMMARY_MARKER = "morningSummary: Schema.optional"
+
+
+def stargate_has_morning_summary(cfg):
+    """Whether the installed gateway takes agentDispatch.morningSummary. From v0.55.0 Stargate posts a Starbase
+    briefing when the setting is absent, so the installer writes false to keep its documented default, off."""
+    schema = stargate_checkout(cfg["stargate"]["ref"]) / MORNING_SUMMARY_SOURCE
+    return schema.is_file() and MORNING_SUMMARY_MARKER in schema.read_text()
 
 
 def require_assignment_requests_source(ref, repo):
@@ -4514,6 +4525,8 @@ def agent_dispatch_settings(cfg):
         block["morningSummary"] = summary
         if summary and not signed:
             block["morningSummary"] = {**summary, "socketPath": str(agent_socket(rear["id"]))}
+    elif stargate_has_morning_summary(cfg):
+        block["morningSummary"] = False
     if supports_assignment_requests and dispatch["enabled"]:
         block["readyOffers"] = dispatch["readyOffers"]
         block["assignmentRequests"] = {
