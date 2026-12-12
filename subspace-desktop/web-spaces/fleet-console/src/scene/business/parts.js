@@ -6,7 +6,7 @@ import { formatDuration } from "../../format.js";
 import { toneOf } from "../../model.js";
 import { hourly } from "../../outcomes.js";
 import { statusWord, UNIVERSES } from "../../universe.js";
-import { card, eyebrow, glyph, monoWidth } from "../board.js";
+import { axis, card, glyph, memberWhat, monoWidth, sectionHead } from "../board.js";
 import { createList } from "../list.js";
 
 const BUSINESS = UNIVERSES.business;
@@ -91,19 +91,12 @@ export function segments(list, x, y, w, states, h = 6) {
   });
 }
 
-/** What an engineer row says beside the name: the issue, the queue or the status, and its tone. */
-export function engineerWhat(ctx, member, view) {
-  if (view.state === "running") return { text: ctx.issues?.issueFor(member)?.id ?? statusWord("business", "running"), tone: "accent" };
-  if (view.state === "queued") return { text: `${view.queuedCount} waiting`, tone: "yellow" };
-  return { text: statusWord("business", view.state), tone: view.state === "idle" ? "muted" : toneOf(view.state) };
-}
-
 /** A row for one engineer: their glyph in their tone, name, and what they are on. */
 export function engineerRow(list, ctx, [x, y, w, h], ship, member, view) {
   const id = `crew:${ship.id}:${view.id}`;
   if (ctx.hover === id) list.rrect(x - 4, y, w + 8, h, 4, { fill: ["select", 1] });
   list.hit({ id, kind: "crew", ship: ship.id, crew: view.id, rect: [x - 4, y, w + 8, h] });
-  const what = engineerWhat(ctx, member, view);
+  const what = memberWhat(ctx, member, view);
   glyph(list, "business", "crew", x + 7, y + h / 2, 14, [what.tone === "muted" ? "muted" : what.tone, 1]);
   list.text(view.name, x + 22, y + h / 2 - 2, { size: 12, color: ["fg", 1], max: w - 22 });
   list.run([{ s: what.text, size: 10.5, weight: 500, mono: true, color: [what.tone, 1] }, { s: formatDuration(ctx.now - (view.since ?? ctx.now)), size: 10.5, weight: 500, mono: true, color: ["muted", 1] }], x + 22, y + h / 2 + 12, { gap: 6, max: w - 22 });
@@ -125,10 +118,8 @@ export const deliveryHeight = (rows) => 54 + rows * DELIVERY_ROW + 22;
 export function delivery(list, ctx, x, y, w, rows) {
   const terms = BUSINESS.terms;
   card(list, [x, y, w, deliveryHeight(rows.length)], { r: 8 });
-  eyebrow(list, terms.timeline, x + 16, y + 24, { color: ["fg", 1] });
   const legend = w >= 820;
-  const captionX = x + 30 + monoWidth(terms.timeline, 10) * 1.15;
-  list.text("Finished tasks per team per hour, last 12 hours", captionX, y + 24, { size: 12.5, color: ["muted", 1], max: Math.max(40, x + w - (legend ? 330 : 16) - captionX) });
+  sectionHead(list, x + 16, y + 24, terms.timeline, "Finished tasks per team per hour, last 12 hours", { stretch: 1.15, right: x + w - (legend ? 330 : 16) });
   if (legend) {
     let lx = x + w - 312;
     list.text("fewer", lx, y + 24, { size: 11, mono: true, color: ["muted", 1] });
@@ -165,10 +156,6 @@ export function delivery(list, ctx, x, y, w, rows) {
     const failed = buckets.reduce((sum, bucket) => sum + bucket.abandoned, 0);
     list.text(`${done}${failed ? ` · ${failed} failed` : ""}`, x + w - 16, ry + 9, { size: 11, mono: true, color: ["muted", 1], align: "right", base: "middle", max: totalW });
   });
-  const axisY = y + 40 + rows.length * DELIVERY_ROW + 12;
-  ["−12h", "−9h", "−6h", "−3h", "now"].forEach((label, i) => {
-    const align = i === 0 ? "left" : i === 4 ? "right" : "center";
-    list.text(label, gx + (gw * i) / 4, axisY, { size: 10.5, mono: true, color: [i === 4 ? "accent" : "muted", 1], align });
-  });
+  axis(list, gx, y + 40 + rows.length * DELIVERY_ROW + 12, gw, ["−12h", "−9h", "−6h", "−3h", "now"]);
   return y + deliveryHeight(rows.length);
 }

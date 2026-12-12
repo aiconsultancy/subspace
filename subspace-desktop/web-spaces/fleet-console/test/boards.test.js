@@ -9,9 +9,10 @@ import { keyDelta, createBoardScroll, wheelDelta } from "../src/board-scroll.js"
 import { createNavigator, fleetTier } from "../src/camera.js";
 import { describeTier } from "../src/effects.js";
 import { crewPanel, fleetPanel, shipPanel } from "../src/inspector.js";
-import { DAY_MS, HOUR_MS, countSince, countText, hourly, outcomesOf, spans, standup } from "../src/outcomes.js";
+import { DAY_MS, HOUR_MS, countSince, countText, hourly, memberSpans, outcomesOf, spans, standup } from "../src/outcomes.js";
 import { wrapText } from "../src/overlay.js";
-import { columnsFor, gridLayout } from "../src/scene/board.js";
+import { fleetBusy, officerLine, shipCounts } from "../src/model.js";
+import { answering, boardTier, columnsFor, gridLayout, landscapeEntry, memberWhat, tookAgo, tookParts } from "../src/scene/board.js";
 import { createFades } from "../src/scene/business/parts.js";
 import { buildTier, composeFrame } from "../src/scene/index.js";
 import { statusWord, universeOf } from "../src/universe.js";
@@ -183,6 +184,79 @@ test("spans clip outcomes to the window and run live tasks until now", () => {
     ["edge", from, edge.finishedAt, false],
     ["live", live.startedAt, NOW, true],
   ]);
+});
+
+test("memberSpans lays every member's outcomes and work in flight on one window", () => {
+  const live = { id: "live", status: "running", startedAt: NOW - HOUR_MS };
+  const a = { contexts: [context("a", [task("a1", "completed", NOW - 2 * HOUR_MS)], { current: live })] };
+  const b = { contexts: [context("b", [task("b1", "abandoned", NOW - 3 * HOUR_MS), task("old", "completed", NOW - 2 * DAY_MS)])] };
+  const from = NOW - 12 * HOUR_MS;
+  assert.deepEqual(memberSpans([a, b], from, NOW).map((span) => [span.task.id, span.project, span.live]), [["a1", "a", false], ["live", "a", true], ["b1", "b", false]]);
+  assert.deepEqual(memberSpans([], from, NOW), []);
+});
+
+test("an officer's line and a fleet's busy crew read the same on every board", async () => {
+  const state = await loadedState();
+  const admiral = { ...state.fleet.admiral, model: "model-x", transport: "irc", activity: "running", queue: {} };
+  assert.equal(officerLine(admiral, 3), "model-x · irc · Delegating 3 tasks");
+  assert.equal(officerLine(admiral, 1, { transport: false }), "model-x · Delegating 1 task");
+  assert.equal(officerLine({ ...admiral, model: null, backend: "opencode", transport: null }, 0), "opencode · Running a job");
+  const busy = fleetBusy(state.fleet, state.ships);
+  assert.ok(busy > 0);
+  assert.equal(busy, state.fleet.ships.reduce((sum, ship) => sum + shipCounts(ship, state.ships[ship.id]).busy, 0));
+  assert.equal(fleetBusy({ ships: [] }, {}), 0);
+});
+
+test("tookParts and tookAgo say how long an outcome took and how long ago it ended, as far as known", () => {
+  const done = task("t", "completed", NOW - HOUR_MS);
+  assert.deepEqual(tookParts(done, NOW), { took: "10m", ago: "1h 00m ago" });
+  assert.equal(tookAgo(done, NOW), "10m · 1h 00m ago");
+  assert.deepEqual(tookParts({ id: "x", status: "abandoned" }, NOW), { took: null, ago: null });
+  assert.equal(tookAgo({ id: "x", status: "abandoned" }, NOW), "");
+});
+
+test("memberWhat says the issue, what waits in the board's words, or the state", () => {
+  const issues = { issueFor: () => ({ id: "FLT-9" }) };
+  const running = { state: "running" };
+  const queued = { state: "queued", queuedCount: 2 };
+  assert.deepEqual(memberWhat({ universe: "movies", issues }, {}, running), { text: "FLT-9", tone: "accent" });
+  assert.deepEqual(memberWhat({ universe: "business" }, {}, running), { text: "In progress", tone: "accent" });
+  assert.deepEqual(memberWhat({ universe: "movies" }, {}, queued), { text: "2 queued", tone: "yellow" });
+  assert.deepEqual(memberWhat({ universe: "business" }, {}, queued), { text: "2 waiting", tone: "yellow" });
+  assert.deepEqual(memberWhat({ universe: "business" }, {}, { state: "idle" }), { text: "Idle", tone: "muted" });
+});
+
+test("boardTier sends each tier to its renderer, and a missing fleet, ship or member to the empty board", async () => {
+  const state = await loadedState();
+  const calls = [];
+  const tier = boardTier({
+    fleet: () => calls.push("fleet"),
+    ship: (list, ctx, ship) => calls.push(`ship ${ship.id}`),
+    member: (list, ctx, ship, member) => calls.push(`member ${ship.id} ${member.id}`),
+    reading: "Reading…",
+  });
+  const list = () => ({ calls: [], rrect() {}, text(...args) { this.calls.push(args[0]); } });
+  const ctx = { ...state, W: 900, H: 600, now: NOW };
+  tier(list(), ctx, production);
+  tier(list(), ctx, set);
+  tier(list(), ctx, runner);
+  assert.deepEqual(calls, ["fleet", "ship galactica", "member galactica starbuck"]);
+  const empty = list();
+  tier(empty, { ...ctx, fleet: null }, production);
+  assert.ok(empty.calls.includes("Fleet Console"), "no fleet: the empty board");
+  const reading = list();
+  tier(reading, { ...ctx, ships: {} }, runner);
+  assert.ok(reading.calls.includes("Reading…"), "a member whose crew is still being read");
+  assert.equal(calls.length, 3);
+});
+
+test("a landscape entry carries its host and status lines, and the boards count who answers from the entries", async () => {
+  const state = await loadedState();
+  const entries = fleetsOf(state).map((fleet) => landscapeEntry(fleet, "movies"));
+  assert.match(entries[0].host, / · Stargate /);
+  assert.equal(entries[1].host, "https://down.example.com");
+  assert.equal(entries[1].statusTone, "red");
+  assert.equal(answering(entries), "1 of 2 answering");
 });
 
 test("standup sorts the team's work into done, in progress, up next and needs a look", () => {

@@ -2,11 +2,10 @@
 // issue and what is up next, the worklog of the last day per project, and
 // the finished tasks as a table.
 
-import { formatDuration } from "../../format.js";
-import { crewView, labelOf, taskTook, toneOf } from "../../model.js";
-import { DAY_MS, currentTasks, outcomesBetween, outcomesOf, spans } from "../../outcomes.js";
+import { crewView, labelOf, toneOf } from "../../model.js";
+import { DAY_MS, memberSpans, outcomesOf } from "../../outcomes.js";
 import { UNIVERSES } from "../../universe.js";
-import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, monoWidth, prTone, subagentText, timeline, timelineHeight } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyphBox, gridLayout, monoWidth, prTone, sectionHead, subagentText, timeline, timelineHeight, tookParts } from "../board.js";
 import { statusPill } from "./parts.js";
 
 const BUSINESS = UNIVERSES.business;
@@ -58,8 +57,7 @@ function prCard(list, ctx, rect, view) {
     list.text(`#${pr.number} · ${pr.title}`, x + 16, y + 52, { size: 13, color: ["strong", 1], max: w - 32, lines: 2, lh: 17 });
   }
   list.text(view.branch ?? "no worktree yet", x + 16, y + 96, { size: 11.5, mono: true, color: [view.branch ? "fg" : "muted", 1], max: w - 32 });
-  const git = view.git;
-  if (git) list.text(`+${git.ahead} ahead · ${git.behind} behind · ${git.changedFiles} file${git.changedFiles === 1 ? "" : "s"}`, x + 16, y + 116, { size: 11, mono: true, color: ["muted", 1], max: w - 32 });
+  if (view.git) list.text(gitLine(view.git, null), x + 16, y + 116, { size: 11, mono: true, color: ["muted", 1], max: w - 32 });
 }
 
 function issueCard(list, ctx, rect, member) {
@@ -100,13 +98,11 @@ function nextCard(list, ctx, rect, view) {
 /** The worklog: one lane per project over the last 24 hours. Returns the bottom. */
 function worklog(list, ctx, x, y, w, member, view) {
   const from = ctx.now - DAY_MS;
-  const entries = [...outcomesBetween(member, from, ctx.now), ...currentTasks(member)];
-  const projects = view.contexts.map((context) => context.project);
-  const rows = projects.map((project) => ({ label: project ?? "Default project", spans: spans(entries.filter((entry) => entry.project === project), from, ctx.now) }));
+  const lanes = memberSpans([member], from, ctx.now);
+  const rows = view.contexts.map(({ project }) => ({ label: project ?? "Default project", spans: lanes.filter((span) => span.project === project) }));
   const h = 46 + timelineHeight(rows.length);
   card(list, [x, y, w, h], { r: 8 });
-  eyebrow(list, BUSINESS.terms.worklog, x + 16, y + 24, { color: ["fg", 1] });
-  list.text("Tasks per project, last 24 hours", x + 30 + monoWidth(BUSINESS.terms.worklog, 10), y + 24, { size: 12.5, color: ["muted", 1], max: w - 140 });
+  sectionHead(list, x + 16, y + 24, BUSINESS.terms.worklog, "Tasks per project, last 24 hours", { max: w - 140 });
   timeline(list, x + 16, y + 38, w - 32, rows, { from, to: ctx.now, labelW: Math.min(120, w * 0.22), quarters: true, ticks: ["−24h", "−18h", "−12h", "−6h", "now"] });
   return y + h;
 }
@@ -131,11 +127,10 @@ function taskTable(list, ctx, x, y, w, member) {
   rows.forEach(({ task, project }, i) => {
     const ry = y + 44 + i * ROW_H;
     list.hit({ id: `row:${task.id}`, kind: "recent", ref: task, rect: [x + 1, ry, w - 2, ROW_H] });
-    const took = taskTook(task);
-    const end = task.finishedAt ?? task.updatedAt;
+    const { took, ago } = tookParts(task, ctx.now);
     const cells = wide
-      ? [[task.summary, "strong", false], [project ?? "—", "fg", true], [labelOf(task.status), toneOf(task.status), true], [took === null ? "—" : formatDuration(took), "muted", true], [Number.isFinite(end) ? `${formatDuration(ctx.now - end)} ago` : "—", "muted", true]]
-      : [[task.summary, "strong", false], [labelOf(task.status), toneOf(task.status), true], [took === null ? "—" : formatDuration(took), "muted", true]];
+      ? [[task.summary, "strong", false], [project ?? "—", "fg", true], [labelOf(task.status), toneOf(task.status), true], [took ?? "—", "muted", true], [ago ?? "—", "muted", true]]
+      : [[task.summary, "strong", false], [labelOf(task.status), toneOf(task.status), true], [took ?? "—", "muted", true]];
     cells.forEach(([text, tone, mono], c) => list.text(text, starts[c][0], ry + 18, { size: mono ? 11.5 : 12.5, mono, color: [tone, 1], max: starts[c][1] }));
     if (i) list.segment(x + 12, ry, x + w - 12, ry, ["line", 0.6]);
   });

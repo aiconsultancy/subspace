@@ -4,8 +4,7 @@
 // motion dissolves instead, with no line.
 
 import { clamp, easeOut } from "../../camera.js";
-import { lookup } from "../../model.js";
-import { emptyBoard } from "../board.js";
+import { boardTier } from "../board.js";
 import { createList } from "../list.js";
 import { engineerTier } from "./engineer.js";
 import { groupTier } from "./group.js";
@@ -16,15 +15,6 @@ import { teamTier } from "./team.js";
 const SLIDE_PX = 32;
 const DROP = 26;
 
-function tier(list, ctx, selection) {
-  if (!ctx.fleet) return emptyBoard(list, ctx);
-  if (selection.level === 0) return groupTier(list, ctx);
-  const { ship, member } = lookup(ctx.fleet, ctx.ships, selection);
-  if (!ship) return emptyBoard(list, ctx);
-  if (selection.level === 1) return teamTier(list, ctx, ship);
-  if (member) engineerTier(list, ctx, ship, member);
-  else emptyBoard(list, { ...ctx, emptyTitle: ship.name, emptyMessage: "Reading the team…", emptyDetail: "" });
-}
 
 /** The hit id of the node `child` opens from its parent tier. */
 export function childId(child) {
@@ -62,4 +52,9 @@ export function panelSlide(warp, ctx, t, place) {
   return layers;
 }
 
-export const businessBoard = Object.freeze({ background: paper, landscape: officeTier, tier, transition: panelSlide });
+export const businessBoard = Object.freeze({
+  background: paper,
+  landscape: officeTier,
+  tier: boardTier({ fleet: groupTier, ship: teamTier, member: engineerTier, reading: "Reading the team…" }),
+  transition: panelSlide,
+});

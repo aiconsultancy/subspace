@@ -2,10 +2,10 @@
 // the last day's takes, a card per project, the stand-ins and the take log.
 
 import { formatDuration } from "../../format.js";
-import { crewView, labelOf, toneOf } from "../../model.js";
+import { crewView, labelOf, taskEnd, toneOf } from "../../model.js";
 import { DAY_MS, outcomesBetween, outcomesOf, taskStart } from "../../outcomes.js";
 import { UNIVERSES } from "../../universe.js";
-import { END_PAD, GAP, card, contentBox, eyebrow, gitLine, monoWidth, subagentText, tookAgo } from "../board.js";
+import { END_PAD, GAP, card, contentBox, eyebrow, gitLine, monoWidth, sectionHead, subagentText, tookAgo } from "../board.js";
 import { SIDE_W, filmStrip, frame, lamp, lampWord, slate } from "./parts.js";
 
 const MOVIES = UNIVERSES.movies;
@@ -41,7 +41,7 @@ function reel(list, ctx, cx, cy, size, member, view) {
   }
   const angle = (t) => -Math.PI / 2 - ((ctx.now - t) / DAY_MS) * Math.PI * 2;
   for (const { task } of outcomesBetween(member, ctx.now - DAY_MS, ctx.now)) {
-    const a1 = angle(task.finishedAt ?? task.updatedAt ?? ctx.now);
+    const a1 = angle(taskEnd(task));
     const a0 = Math.min(a1 - 0.04, angle(Math.max(ctx.now - DAY_MS, taskStart(task))));
     list.arc(cx, cy, R, a0, a1, [toneOf(task.status), 1], 8 * k);
     const mid = (a0 + a1) / 2;
@@ -80,7 +80,7 @@ function projectCard(list, ctx, [x, y, w, h], context, member) {
   const pr = context.pullRequest;
   if (!busy) {
     const last = context.lastOutcome;
-    const parts = [git?.branch ?? "no worktree yet", gitLine(git, null), last ? `last take ${labelOf(last.status).toLowerCase()} ${formatDuration(ctx.now - (last.finishedAt ?? last.updatedAt ?? ctx.now))} ago` : "no takes yet", "nothing queued"];
+    const parts = [git?.branch ?? "no worktree yet", gitLine(git, null), last ? `last take ${labelOf(last.status).toLowerCase()} ${formatDuration(ctx.now - taskEnd(last))} ago` : "no takes yet", "nothing queued"];
     list.text(parts.filter(Boolean).join(" · "), x + 14, y + 50, { size: 11.5, mono: true, color: ["muted", 1], max: w - 28 });
     return;
   }
@@ -130,9 +130,7 @@ function standIns(list, ctx, x, y, w, subagents) {
 
 /** The take log: the last eight takes on a strip, newest first. Returns the bottom. */
 function takeLog(list, ctx, x, y, w, member) {
-  const terms = MOVIES.terms;
-  eyebrow(list, terms.log, x, y, { color: ["fg", 1] });
-  list.text("Last 8 takes, newest first.", x + 14 + monoWidth(terms.log, 10), y, { size: 12.5, color: ["muted", 1], max: w - 100 });
+  sectionHead(list, x, y, MOVIES.terms.log, "Last 8 takes, newest first.", { max: w - 100 });
   const takes = outcomesOf(member).slice(0, 8);
   if (!takes.length) {
     list.text("No takes yet.", x, y + 26, { size: 12.5, color: ["muted", 1] });
@@ -165,12 +163,12 @@ function runnerFacts(ctx, ship, member, view) {
 }
 
 /** The crew tier. */
-export function runnerTier(list, ctx, ship, member, clap) {
+export function runnerTier(list, ctx, ship, member) {
   const view = crewView(member);
   const box = contentBox(ctx.W);
   const side = box.w >= 900;
   const slateW = side ? box.w - SIDE_W - GAP : box.w;
-  let y = slate(list, box.x, box.y, slateW, { label: MOVIES.words.runner, title: view.name, titleSize: 22, entries: runnerFacts(ctx, ship, member, view), clap, minH: side ? 130 : 0 });
+  let y = slate(list, box.x, box.y, slateW, { label: MOVIES.words.runner, title: view.name, titleSize: 22, entries: runnerFacts(ctx, ship, member, view), clap: ctx.clap, minH: side ? 130 : 0 });
   const panel = side ? [box.x + slateW + GAP, box.y, SIDE_W, y - box.y] : [box.x, y + GAP, box.w, 130];
   nowPanel(list, ctx, panel, view);
   if (!side) y = panel[1] + panel[3];

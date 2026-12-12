@@ -4,8 +4,8 @@
 // with even borders; the scene only positions, the renderers paint.
 
 import { formatDuration } from "../format.js";
-import { taskTook, toneOf } from "../model.js";
-import { universeOf } from "../universe.js";
+import { lookup, taskTook, toneOf } from "../model.js";
+import { lower, statusWord, universeOf } from "../universe.js";
 import { fleetStatus } from "./landscape.js";
 
 export const GAP = 16;
@@ -58,6 +58,18 @@ export const fitSize = (text, width, size, least = 16) => Math.max(least, Math.m
 /** A small capitalised label over a value or a section. */
 export function eyebrow(list, text, x, y, o = {}) {
   return list.text(String(text).toUpperCase(), x, y, { size: 10, weight: 500, mono: true, color: o.color ?? ["muted", 1], max: o.max ?? null, align: o.align ?? "left" });
+}
+
+/**
+ * A section's heading on a board: its word as an eyebrow at (x, y) and a
+ * caption `gap` past the word's width, stretched by `stretch`. The caption
+ * ends by `right` (at least 40 px wide) or is `max` wide. Returns the caption's x.
+ */
+export function sectionHead(list, x, y, word, caption, { gap = 14, stretch = 1, right = null, max = null } = {}) {
+  eyebrow(list, word, x, y, { color: ["fg", 1] });
+  const captionX = x + gap + monoWidth(word, 10) * stretch;
+  list.text(caption, captionX, y, { size: 12.5, color: ["muted", 1], max: max ?? Math.max(40, right - captionX) });
+  return captionX;
 }
 
 /** A card: fill and an even border, dashed for work that waits. */
@@ -139,11 +151,16 @@ export function timeline(list, x, y, w, rows, { from, to, labelW = 88, ticks, qu
     }
   });
   const axisY = y + rows.length * (TRACK_H + TRACK_GAP) + 10;
+  axis(list, tx, axisY, tw, ticks);
+  return axisY + 4;
+}
+
+/** A time axis under a chart from x to x + w: the ticks spread evenly, the last ("now") in the accent. */
+export function axis(list, x, y, w, ticks) {
   ticks.forEach((label, i) => {
     const align = i === 0 ? "left" : i === ticks.length - 1 ? "right" : "center";
-    list.text(label, tx + (tw * i) / (ticks.length - 1), axisY, { size: 10.5, mono: true, color: [i === ticks.length - 1 ? "accent" : "muted", 1], align });
+    list.text(label, x + (w * i) / (ticks.length - 1), y, { size: 10.5, mono: true, color: [i === ticks.length - 1 ? "accent" : "muted", 1], align });
   });
-  return axisY + 4;
 }
 
 /**
@@ -156,6 +173,23 @@ export function emptyBoard(list, ctx) {
   list.text(ctx.emptyTitle ?? "Fleet Console", box.x + 18, box.y + 34, { size: 19, weight: 650, color: ["strong", 1], max: box.w - 36 });
   list.text(ctx.emptyMessage ?? "Connecting to Stargate…", box.x + 18, box.y + 58, { size: 13, color: ["muted", 1], max: box.w - 36 });
   if (ctx.emptyDetail) list.text(ctx.emptyDetail, box.x + 18, box.y + 78, { size: 11.5, mono: true, color: ["muted", 1], max: box.w - 36 });
+}
+
+/**
+ * A board's tier dispatcher: the fleet, ship and member tiers it draws, and
+ * what a member's tier says while its ship's crew is still being read. Each
+ * renderer reads what it needs from `ctx` (the slate's `clap` included).
+ */
+export function boardTier({ fleet, ship, member, reading }) {
+  return (list, ctx, selection) => {
+    if (!ctx.fleet) return emptyBoard(list, ctx);
+    if (selection.level === 0) return fleet(list, ctx);
+    const found = lookup(ctx.fleet, ctx.ships, selection);
+    if (!found.ship) return emptyBoard(list, ctx);
+    if (selection.level === 1) return ship(list, ctx, found.ship);
+    if (found.member) return member(list, ctx, found.ship, found.member);
+    return emptyBoard(list, { ...ctx, emptyTitle: found.ship.name, emptyMessage: reading, emptyDetail: "" });
+  };
 }
 
 /** The git line under a branch: "+3 ahead · 7 files · PR #318 open". */
@@ -174,26 +208,61 @@ export const subagentText = (sub, now) => (sub.updatedAt === null ? sub.title : 
 /** A pull request's tone by state. */
 export const prTone = (state) => ({ open: "green", merged: "magenta", closed: "red" })[state] ?? "muted";
 
-/** "21m · 54m ago": how long an outcome took and how long ago it ended, as far as known. */
-export function tookAgo(task, now) {
+/** How long an outcome took ("21m") and how long ago it ended ("54m ago"), each null when unknown. */
+export function tookParts(task, now) {
   const took = taskTook(task);
   const end = task.finishedAt ?? task.updatedAt;
-  return [took !== null ? formatDuration(took) : null, Number.isFinite(end) ? `${formatDuration(now - end)} ago` : null].filter(Boolean).join(" · ");
+  return { took: took !== null ? formatDuration(took) : null, ago: Number.isFinite(end) ? `${formatDuration(now - end)} ago` : null };
+}
+
+/** "21m · 54m ago": how long an outcome took and how long ago it ended, as far as known. */
+export function tookAgo(task, now) {
+  const { took, ago } = tookParts(task, now);
+  return [took, ago].filter(Boolean).join(" · ");
 }
 
 /**
- * A fleet on a landscape board: its status line, the state its lamp or
- * status shows (null while it connects) and its data when it answered.
+ * What a crew member's frame or row says beside their name, and its tone:
+ * the issue they are on (else the running word), how much waits, or their state.
+ */
+export function memberWhat(ctx, member, view) {
+  if (view.state === "running") return { text: ctx.issues?.issueFor(member)?.id ?? statusWord(ctx.universe, "running"), tone: "accent" };
+  if (view.state === "queued") return { text: `${view.queuedCount} ${lower(universeOf(ctx.universe).terms.waiting)}`, tone: "yellow" };
+  return { text: statusWord(ctx.universe, view.state), tone: view.state === "idle" ? "muted" : toneOf(view.state) };
+}
+
+const NO_ANSWER = "No answer from the gateway";
+
+/** A ship card's body when its ship does not answer: why, near the top, and its captain at the foot. */
+export function unansweredCard(list, ctx, [x, y, w, h], ship, { errorY, footY }) {
+  list.text(ship.error ?? NO_ANSWER, x + 12, y + errorY, { size: 12.5, color: ["red", 1], max: w - 24, lines: 2 });
+  list.text(`${universeOf(ctx.universe).words.captain} ${ship.captain.name}`, x + 12, y + h - footY, { size: 12, color: ["muted", 1], max: w - 24 });
+}
+
+/**
+ * A ship tier's last block when its ship does not answer: a red card at `y`
+ * with its state, drawn by `mark(right, y)`, and why. Sets the tier's extent.
+ */
+export function unansweredBlock(list, ctx, [x, y, w], ship, { r, inset, mark }) {
+  card(list, [x, y, w, 64], { r, stroke: ["red", 1] });
+  mark(x + w - inset, y + 22);
+  list.text(ship.error ?? NO_ANSWER, x + 16, y + 44, { size: 13, color: ["red", 1], max: w - 32 });
+  list.extent = y + 64 + END_PAD;
+}
+
+/**
+ * A fleet on a landscape board: its status, the state its lamp or status
+ * shows (null while it connects), its data when it answered, and the two
+ * lines under its name: the host it runs on (else its address) and the
+ * status in its tone.
  */
 export function landscapeEntry(fleet, universe) {
   const status = fleetStatus(fleet, universe);
   const data = status.bad ? null : fleet.state.fleet;
   const state = status.bad ? "unreachable" : !data ? null : status.busy > 0 ? "running" : "idle";
-  return { status, state, data };
+  const host = data ? `${data.host.hostname} · Stargate ${data.gateway.version}` : fleet.entry.endpoint;
+  return { status, state, data, host, statusTone: status.tone === "accent" ? "fg" : status.tone };
 }
 
-/** "2 of 3 answering": how many fleets a landscape board can read. */
-export function answering(fleets, universe) {
-  const reachable = fleets.filter((fleet) => landscapeEntry(fleet, universe).data).length;
-  return `${reachable} of ${fleets.length} answering`;
-}
+/** "2 of 3 answering": how many of a landscape board's fleets (as `landscapeEntry`) it can read. */
+export const answering = (entries) => `${entries.filter((entry) => entry.data).length} of ${entries.length} answering`;

@@ -3,10 +3,10 @@
 // someone to look at.
 
 import { formatDuration } from "../../format.js";
-import { captainLine, crewView, shipCounts, shipState, toneOf } from "../../model.js";
-import { HALF_DAY_MS, standup } from "../../outcomes.js";
+import { crewView, officerLine, shipCounts, shipState, toneOf } from "../../model.js";
+import { HALF_DAY_MS, standup, taskStart } from "../../outcomes.js";
 import { UNIVERSES } from "../../universe.js";
-import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, glyphBox, gridLayout, monoWidth } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, glyphBox, gridLayout, sectionHead, unansweredBlock } from "../board.js";
 import { TEAM_COLUMNS, doneToday, officerCard } from "./group.js";
 import { statusPill } from "./parts.js";
 
@@ -37,7 +37,7 @@ function standupItem(list, ctx, rect, { task, member }, tone) {
   card(list, rect, { r: 6, fill: ["stage", 1], stroke: [tone === "red" ? "red" : "line", 1] });
   list.hit({ id: `standup:${task.id}`, kind: "recent", ref: task, rect });
   const key = ctx.issues?.taskIssue(task) ?? task.kind;
-  const when = formatDuration(ctx.now - (task.finishedAt ?? task.startedAt ?? task.createdAt ?? ctx.now));
+  const when = formatDuration(ctx.now - (task.finishedAt ?? taskStart(task)));
   list.text(key, x + 10, y + 18, { size: 11, mono: true, color: [tone === "red" ? "red" : "fg", 1], max: w * 0.45 });
   list.text(`${member.name} · ${when}`, x + w - 10, y + 18, { size: 10.5, mono: true, color: ["muted", 1], align: "right", max: w * 0.52 });
   list.text(task.summary, x + 10, y + 38, { size: 12, color: ["strong", 1], max: w - 20, lines: 2, lh: 16 });
@@ -57,8 +57,7 @@ function standupBoard(list, ctx, x, y, w, members) {
   const heightOf = (i) => 30 + Math.max(1, Math.min(SHOWN, columns[i].items.length)) * (ITEM_H + 8) + (columns[i].items.length > SHOWN ? 18 : 0) + (columns[i].note ? 34 : 0);
   const grid = gridLayout(x + 16, y + 44, w - 32, columns.length, cols, 12, heightOf);
   card(list, [x, y, w, grid.bottom + 12 - y], { r: 8 });
-  eyebrow(list, terms.standup, x + 16, y + 26, { color: ["fg", 1] });
-  list.text("What the team finished, is doing, has next and needs you to look at.", x + 30 + monoWidth(terms.standup, 10), y + 26, { size: 12.5, color: ["muted", 1], max: w - 46 - monoWidth(terms.standup, 10) });
+  sectionHead(list, x + 16, y + 26, terms.standup, "What the team finished, is doing, has next and needs you to look at.", { right: x + w - 16 });
   columns.forEach((column, i) => {
     const [cx, cy, cw] = grid.rects[i];
     list.disk(cx + 4, cy + 8, 3.5, { fill: [column.tone, 1] });
@@ -105,14 +104,10 @@ export function teamTier(list, ctx, ship) {
     list.text(value, fx, box.y + 100, { size: 12, mono: true, color: ["strong", 1], max: (teamW - 32) / 3 - 6 });
   });
   const leadRect = wide ? [box.x + teamW + 16, box.y, box.w - teamW - 16, headH] : [box.x, box.y + headH + GAP, box.w, headH];
-  officerCard(list, ctx, leadRect, { id: `captain:${ship.id}`, role: "captain", label: words.captain, person: captain, line: [captain.model ?? captain.backend, captain.transport, captainLine(captain, counts.busy)].filter(Boolean).join(" · "), hit: { kind: "captain", ship: ship.id } });
+  officerCard(list, ctx, leadRect, { id: `captain:${ship.id}`, role: "captain", label: words.captain, person: captain, line: officerLine(captain, counts.busy), hit: { kind: "captain", ship: ship.id } });
   let y = leadRect[1] + headH + 16;
   if (!ship.available) {
-    card(list, [box.x, y, box.w, 64], { r: 8, stroke: ["red", 1] });
-    statusPill(list, ctx, box.x + box.w - 16, y + 22, `ship:${ship.id}`, shipState(ship, detail));
-    list.text(ship.error ?? "No answer from the gateway", box.x + 16, y + 44, { size: 13, color: ["red", 1], max: box.w - 32 });
-    list.extent = y + 64 + END_PAD;
-    return;
+    return unansweredBlock(list, ctx, [box.x, y, box.w], ship, { r: 8, inset: 16, mark: (right, my) => statusPill(list, ctx, right, my, `ship:${ship.id}`, shipState(ship, detail)) });
   }
   const grid = gridLayout(box.x, y, box.w, members.length, columnsFor(box.w, TEAM_COLUMNS), 12, () => ENGINEER_H);
   members.forEach((member, i) => engineerCard(list, ctx, grid.rects[i], ship, member));

@@ -3,10 +3,10 @@
 // and the Dailies across the production.
 
 import { formatDuration, formatUptime } from "../../format.js";
-import { captainLine, crewView, shipCounts, shipState, toneOf } from "../../model.js";
-import { HALF_DAY_MS, currentTasks, outcomesBetween, spans } from "../../outcomes.js";
-import { crewCount, statusWord, UNIVERSES } from "../../universe.js";
-import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyph, gridLayout, monoWidth } from "../board.js";
+import { captainLine, crewView, fleetBusy, officerLine, shipCounts, shipState } from "../../model.js";
+import { HALF_DAY_MS, memberSpans } from "../../outcomes.js";
+import { crewCount, UNIVERSES } from "../../universe.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyph, gridLayout, memberWhat, monoWidth, unansweredCard } from "../board.js";
 import { MONITOR_H, SIDE_W, dailies, filmStrip, frame, lamp, monitor, slate, stripLayout } from "./parts.js";
 
 const MOVIES = UNIVERSES.movies;
@@ -19,13 +19,6 @@ export function slateDate(time) {
   const date = new Date(time);
   const two = (n) => String(n).padStart(2, "0");
   return `${two(date.getDate())} · ${two(date.getMonth() + 1)} · ${two(date.getFullYear() % 100)}`;
-}
-
-/** What a runner's frame says under its name: the scene, the queue or the state, and its tone. */
-export function runnerWhat(ctx, member, view) {
-  if (view.state === "running") return { text: ctx.issues?.issueFor(member)?.id ?? statusWord("movies", "running"), tone: "accent" };
-  if (view.state === "queued") return { text: `${view.queuedCount} queued`, tone: "yellow" };
-  return { text: statusWord("movies", view.state), tone: view.state === "idle" ? "muted" : toneOf(view.state) };
 }
 
 /** The runners of a set as views, or null when its detail has not arrived. */
@@ -51,11 +44,7 @@ function drawSetCard(list, ctx, [x, y, w, h], ship, detail, index) {
   eyebrow(list, stage, x + 12, y + 29);
   const nameX = x + 22 + monoWidth(stage, 10);
   list.text(ship.name, nameX, y + 30, { size: 18, weight: 650, color: ["strong", 1], max: Math.max(20, left - nameX - 10) });
-  if (!ship.available) {
-    list.text(ship.error ?? "No answer from the gateway", x + 12, y + 62, { size: 12.5, color: ["red", 1], max: w - 24, lines: 2 });
-    list.text(`${words.captain} ${ship.captain.name}`, x + 12, y + h - 16, { size: 12, color: ["muted", 1], max: w - 24 });
-    return;
-  }
+  if (!ship.available) return unansweredCard(list, ctx, [x, y, w, h], ship, { errorY: 62, footY: 16 });
   const captain = ship.captain;
   const counts = shipCounts(ship, detail);
   const running = captain.activity === "running";
@@ -82,7 +71,7 @@ function drawRunnerFrame(list, ctx, rect, ship, member, view) {
   frame(list, rect, view.state, ctx.hover === id);
   list.hit({ id, kind: "crew", ship: ship.id, crew: view.id, rect });
   list.text(view.name, x + 6, y + 16, { size: 11, weight: 600, color: ["strong", 1], max: w - 12 });
-  const what = runnerWhat(ctx, member, view);
+  const what = memberWhat(ctx, member, view);
   const time = formatDuration(ctx.now - (view.since ?? ctx.now));
   list.text(time, x + w - 6, y + h - 8, { size: 10.5, mono: true, color: ["muted", 1], align: "right" });
   list.text(what.text, x + 6, y + h - 8, { size: 10.5, mono: true, color: [what.tone, 1], max: Math.max(10, w - 18 - time.length * 6.3) });
@@ -91,14 +80,11 @@ function drawRunnerFrame(list, ctx, rect, ship, member, view) {
 /** The Dailies' lanes: one per set, every runner's takes and what is rolling, over the last 12 hours. */
 export function setLanes(fleet, ships, now) {
   const from = now - HALF_DAY_MS;
-  return fleet.ships.map((ship) => {
-    const members = ship.available ? (ships[ship.id]?.crewMembers ?? []) : [];
-    return { label: ship.name, spans: spans(members.flatMap((member) => [...outcomesBetween(member, from, now), ...currentTasks(member)]), from, now) };
-  });
+  return fleet.ships.map((ship) => ({ label: ship.name, spans: memberSpans(ship.available ? (ships[ship.id]?.crewMembers ?? []) : [], from, now) }));
 }
 
 /** The fleet tier: the slate and monitor, the sets, then the Dailies. */
-export function productionTier(list, ctx, clap) {
+export function productionTier(list, ctx) {
   const fleet = ctx.fleet;
   const words = MOVIES.words;
   const box = contentBox(ctx.W);
@@ -113,11 +99,10 @@ export function productionTier(list, ctx, clap) {
     ["OpenCode", fleet.gateway.opencodeVersion ?? "—"],
     ["Up", formatUptime(fleet.host.uptimeSec)],
   ];
-  let y = slate(list, box.x, box.y, slateW, { label: words.fleet, title: ctx.title ?? fleet.name, entries, clap, minH: side ? MONITOR_H : 0 });
+  let y = slate(list, box.x, box.y, slateW, { label: words.fleet, title: ctx.title ?? fleet.name, entries, clap: ctx.clap, minH: side ? MONITOR_H : 0 });
   if (admiral) {
-    const busy = fleet.ships.reduce((sum, ship) => sum + shipCounts(ship, ctx.ships[ship.id]).busy, 0);
     const rect = side ? [box.x + slateW + GAP, box.y, SIDE_W, y - box.y] : [box.x, y + GAP, box.w, MONITOR_H];
-    monitor(list, ctx, rect, { label: MOVIES.terms.monitor, role: "admiral", person: admiral, line: [admiral.model ?? admiral.backend, admiral.transport, captainLine(admiral, busy)].filter(Boolean).join(" · "), hot: ctx.hover === "admiral" });
+    monitor(list, ctx, rect, { label: MOVIES.terms.monitor, role: "admiral", person: admiral, line: officerLine(admiral, fleetBusy(fleet, ctx.ships)), hot: ctx.hover === "admiral" });
     list.hit({ id: "admiral", kind: "admiral", rect });
     if (!side) y = rect[1] + rect[3];
   }

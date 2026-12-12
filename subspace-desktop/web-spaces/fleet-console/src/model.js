@@ -152,6 +152,17 @@ export function captainLine(captain, busy = 0) {
   return "Waiting for work";
 }
 
+/**
+ * An officer's subtitle on a board: their model (else backend), transport
+ * unless left out, and what they are doing for `busy` crew.
+ */
+export function officerLine(officer, busy, { transport = true } = {}) {
+  return [officer.model ?? officer.backend, transport ? officer.transport : null, captainLine(officer, busy)].filter(Boolean).join(" · ");
+}
+
+/** How many crew are busy across a fleet's ships. */
+export const fleetBusy = (fleet, ships) => fleet.ships.reduce((sum, ship) => sum + shipCounts(ship, ships[ship.id]).busy, 0);
+
 /** Every crew member across available ships with ship detail, as {ship, member, view}. */
 export function allCrew(fleet, ships) {
   if (!fleet) return [];

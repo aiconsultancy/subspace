@@ -20,9 +20,8 @@ function groupCard(list, ctx, rect, fleet, entry) {
   glyphBox(list, "business", "admiral", x + 14, y + 14, 32, entry.state === "running" ? "accent" : entry.status.bad ? "red" : "muted", 7);
   if (entry.state) statusPill(list, ctx, x + w - 14, y + 26, id, entry.state);
   list.text(fleet.name, x + 56, y + 36, { size: 17, weight: 650, color: ["strong", 1], max: Math.max(20, w - 200) });
-  const host = entry.data ? `${entry.data.host.hostname} · Stargate ${entry.data.gateway.version}` : fleet.entry.endpoint;
-  list.text(host, x + 14, y + 66, { size: 11.5, mono: true, color: ["muted", 1], max: w - 28 });
-  list.text(entry.status.text, x + 14, y + 84, { size: 12, color: [entry.status.tone === "accent" ? "fg" : entry.status.tone, 1], max: w - 28 });
+  list.text(entry.host, x + 14, y + 66, { size: 11.5, mono: true, color: ["muted", 1], max: w - 28 });
+  list.text(entry.status.text, x + 14, y + 84, { size: 12, color: [entry.statusTone, 1], max: w - 28 });
   (entry.data?.ships ?? []).forEach((ship, i) => {
     const ry = y + 96 + i * TEAM_ROW;
     const detail = fleet.state.ships[ship.id];
@@ -44,7 +43,7 @@ export function officeTier(list, ctx) {
   card(list, [box.x, box.y, box.w, 86], { r: 8 });
   eyebrow(list, "Fleet Console", box.x + 16, box.y + 26);
   list.text(words.fleets, box.x + 16, box.y + 56, { size: 24, weight: 700, color: ["strong", 1], max: box.w * 0.55 });
-  const summary = `${answering(fleets, "business")}${ctx.sample ? " · sample data" : ""}`;
+  const summary = `${answering(entries)}${ctx.sample ? " · sample data" : ""}`;
   list.text(summary, box.x + box.w - 16, box.y + 56, { size: 12, mono: true, color: ["muted", 1], align: "right", max: box.w * 0.4 });
   const top = box.y + 86 + GAP;
   const grid = gridLayout(box.x, top, box.w, fleets.length, columnsFor(box.w, [[1000, 3], [560, 2], [0, 1]]), 12, (i) => cardHeight(entries[i]));

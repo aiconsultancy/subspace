@@ -3,10 +3,10 @@
 // team, and the Delivery chart.
 
 import { formatPercent, formatUptime } from "../../format.js";
-import { captainLine, crewView, shipCounts, shipState } from "../../model.js";
+import { captainLine, crewView, fleetBusy, officerLine, shipCounts, shipState } from "../../model.js";
 import { countSince, countText, startOfDay } from "../../outcomes.js";
 import { crewCount, UNIVERSES } from "../../universe.js";
-import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, meter, tally } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, meter, tally, unansweredCard } from "../board.js";
 import { delivery, engineerRow, segments, statusPill } from "./parts.js";
 
 const BUSINESS = UNIVERSES.business;
@@ -84,11 +84,7 @@ function teamCard(list, ctx, rect, ship, detail) {
   statusPill(list, ctx, x + w - 12, y + 26, id, state);
   list.text(ship.name, x + 48, y + 32, { size: 16, weight: 650, color: ["strong", 1], max: Math.max(20, w - 160) });
   const captain = ship.captain;
-  if (!ship.available) {
-    list.text(ship.error ?? "No answer from the gateway", x + 12, y + 64, { size: 12.5, color: ["red", 1], max: w - 24, lines: 2 });
-    list.text(`${words.captain} ${captain.name}`, x + 12, y + h - 14, { size: 12, color: ["muted", 1], max: w - 24 });
-    return;
-  }
+  if (!ship.available) return unansweredCard(list, ctx, rect, ship, { errorY: 64, footY: 14 });
   const members = detail?.crewMembers ?? [];
   const counts = shipCounts(ship, detail);
   list.run([{ s: captain.name, size: 13, weight: 500, color: ["strong", 1] }, { s: `· ${words.captain}`, size: 12, weight: 400, color: ["muted", 1] }], x + 12, y + 62, { gap: 5, max: w - 24 });
@@ -128,8 +124,7 @@ export function groupTier(list, ctx) {
     : { group: [box.x, box.y, box.w, headH], head: [box.x, box.y + headH + GAP, box.w, headH], host: [box.x, box.y + 2 * (headH + GAP), box.w, 106] };
   groupCard(list, rects.group, fleet, ctx.title ?? fleet.name);
   if (admiral) {
-    const busy = fleet.ships.reduce((sum, ship) => sum + shipCounts(ship, ctx.ships[ship.id]).busy, 0);
-    officerCard(list, ctx, rects.head, { id: "admiral", role: "admiral", label: words.admiral, person: admiral, line: [admiral.model ?? admiral.backend, admiral.transport, captainLine(admiral, busy)].filter(Boolean).join(" · "), hit: { kind: "admiral" } });
+    officerCard(list, ctx, rects.head, { id: "admiral", role: "admiral", label: words.admiral, person: admiral, line: officerLine(admiral, fleetBusy(fleet, ctx.ships)), hit: { kind: "admiral" } });
   }
   hostCard(list, rects.host, fleet.host);
   const top = rects.host[1] + rects.host[3];

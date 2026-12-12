@@ -2,10 +2,10 @@
 // storyboard with one shot per runner, and the Dailies per runner.
 
 import { formatDuration } from "../../format.js";
-import { captainLine, crewView, shipCounts, shipState, toneOf } from "../../model.js";
-import { HALF_DAY_MS, countSince, countText, currentTasks, outcomesBetween, spans, startOfDay } from "../../outcomes.js";
+import { crewView, officerLine, shipCounts, shipState, toneOf } from "../../model.js";
+import { HALF_DAY_MS, countSince, countText, memberSpans, outcomesBetween, startOfDay } from "../../outcomes.js";
 import { statusWord, UNIVERSES } from "../../universe.js";
-import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, gridLayout, monoWidth } from "../board.js";
+import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, gridLayout, monoWidth, sectionHead, unansweredBlock } from "../board.js";
 import { MONITOR_H, SIDE_W, dailies, lamp, monitor, slate } from "./parts.js";
 
 const MOVIES = UNIVERSES.movies;
@@ -78,7 +78,8 @@ export function takesToday(members, now) {
 }
 
 /** The ship tier. */
-export function setTier(list, ctx, ship, index, clap) {
+export function setTier(list, ctx, ship) {
+  const index = ctx.fleet.ships.indexOf(ship);
   const words = MOVIES.words;
   const box = contentBox(ctx.W);
   const detail = ctx.ships[ship.id];
@@ -95,27 +96,21 @@ export function setTier(list, ctx, ship, index, clap) {
     ["Queue", `${counts.queued} waiting`],
     [MOVIES.terms.today, takesToday(members, ctx.now)],
   ];
-  let y = slate(list, box.x, box.y, slateW, { label: `${words.ship} · Stage ${index + 1}`, title: ship.name, entries, clap, minH: side ? MONITOR_H : 0 });
+  let y = slate(list, box.x, box.y, slateW, { label: `${words.ship} · Stage ${index + 1}`, title: ship.name, entries, clap: ctx.clap, minH: side ? MONITOR_H : 0 });
   if (!ship.available) {
-    card(list, [box.x, y + GAP, box.w, 64], { stroke: ["red", 1] });
-    lamp(list, ctx, box.x + box.w - 14, y + GAP + 22, shipState(ship, detail));
-    list.text(ship.error ?? "No answer from the gateway", box.x + 16, y + GAP + 44, { size: 13, color: ["red", 1], max: box.w - 32 });
-    list.extent = y + GAP + 64 + END_PAD;
-    return;
+    return unansweredBlock(list, ctx, [box.x, y + GAP, box.w], ship, { r: 6, inset: 14, mark: (right, my) => lamp(list, ctx, right, my, shipState(ship, detail)) });
   }
   const rect = side ? [box.x + slateW + GAP, box.y, SIDE_W, y - box.y] : [box.x, y + GAP, box.w, MONITOR_H];
-  monitor(list, ctx, rect, { label: words.captain, role: "captain", person: captain, line: [captain.model ?? captain.backend, captainLine(captain, counts.busy)].filter(Boolean).join(" · "), hot: ctx.hover === `captain:${ship.id}` });
+  monitor(list, ctx, rect, { label: words.captain, role: "captain", person: captain, line: officerLine(captain, counts.busy, { transport: false }), hot: ctx.hover === `captain:${ship.id}` });
   list.hit({ id: `captain:${ship.id}`, kind: "captain", ship: ship.id, rect });
   if (!side) y = rect[1] + rect[3];
   y += GAP + 8;
-  eyebrow(list, MOVIES.terms.storyboard, box.x, y, { color: ["fg", 1] });
-  list.text(`One panel per ${words.runner.toLowerCase()}. Open a panel to see the ${words.runner.toLowerCase()}'s reel.`, box.x + 18 + monoWidth(MOVIES.terms.storyboard, 10), y, { size: 12.5, color: ["muted", 1], max: box.w - 120 });
+  sectionHead(list, box.x, y, MOVIES.terms.storyboard, `One panel per ${words.runner.toLowerCase()}. Open a panel to see the ${words.runner.toLowerCase()}'s reel.`, { gap: 18, max: box.w - 120 });
   const cols = columnsFor(box.w, [[880, 4], [520, 2], [0, 1]]);
   const grid = gridLayout(box.x, y + 12, box.w, members.length, cols, 12, () => SHOT_H);
   members.forEach((member, i) => drawShot(list, ctx, grid.rects[i], ship, member, i));
   if (!members.length) list.text(detail ? `No ${words.crew.toLowerCase()}` : "Reading the set…", box.x, y + 34, { size: 12.5, color: ["muted", 1] });
-  const from = ctx.now - HALF_DAY_MS;
-  const lanes = members.map((member) => ({ label: member.name, spans: spans([...outcomesBetween(member, from, ctx.now), ...currentTasks(member)], from, ctx.now) }));
+  const lanes = members.map((member) => ({ label: member.name, spans: memberSpans([member], ctx.now - HALF_DAY_MS, ctx.now) }));
   const top = (members.length ? grid.bottom : y + 44) + GAP;
   const bottom = lanes.length ? dailies(list, ctx, box.x, top, box.w, lanes, `Takes on this ${words.ship.toLowerCase()}, last 12 hours`) : top;
   list.extent = bottom + END_PAD;

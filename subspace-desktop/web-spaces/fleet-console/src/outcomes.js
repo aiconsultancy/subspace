@@ -91,6 +91,9 @@ export function spans(entries, from, now) {
   return result;
 }
 
+/** Spans from `from` to `now` of every outcome and task in flight across `members`. */
+export const memberSpans = (members, from, now) => spans(members.flatMap((member) => [...outcomesBetween(member, from, now), ...currentTasks(member)]), from, now);
+
 /**
  * Outcomes per hour for the last `hours` hours, oldest first. Bucket i covers
  * [now - (hours - i) h, now - (hours - i - 1) h). Each bucket counts completed

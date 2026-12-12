@@ -4,9 +4,8 @@
 // rolls the other way with no clap. Reduced motion dissolves instead.
 
 import { clamp, easeOut } from "../../camera.js";
-import { lookup } from "../../model.js";
 import { UNIVERSES } from "../../universe.js";
-import { emptyBoard } from "../board.js";
+import { boardTier } from "../board.js";
 import { createList } from "../list.js";
 import { productionTier } from "./production.js";
 import { runnerTier } from "./runner.js";
@@ -18,16 +17,6 @@ const RAIL = 22;
 const HOLE_STEP = 22;
 const ROLL_PX = 48;
 
-function tier(list, ctx, selection) {
-  if (!ctx.fleet) return emptyBoard(list, ctx);
-  const clap = ctx.clap ?? null;
-  if (selection.level === 0) return productionTier(list, ctx, clap);
-  const { ship, member } = lookup(ctx.fleet, ctx.ships, selection);
-  if (!ship) return emptyBoard(list, ctx);
-  if (selection.level === 1) return setTier(list, ctx, ship, ctx.fleet.ships.indexOf(ship), clap);
-  if (member) runnerTier(list, ctx, ship, member, clap);
-  else emptyBoard(list, { ...ctx, emptyTitle: ship.name, emptyMessage: "Reading the set…", emptyDetail: "" });
-}
 
 /** The film's edges, scrolling with the roll. */
 function rails(ctx, progress, dir) {
@@ -65,4 +54,8 @@ export function filmRoll(warp, ctx, t, place) {
   ];
 }
 
-export const moviesBoard = Object.freeze({ landscape: (list, ctx) => studioTier(list, ctx, ctx.clap ?? null), tier, transition: filmRoll });
+export const moviesBoard = Object.freeze({
+  landscape: studioTier,
+  tier: boardTier({ fleet: productionTier, ship: setTier, member: runnerTier, reading: "Reading the set…" }),
+  transition: filmRoll,
+});

@@ -6,7 +6,7 @@ import { formatDuration } from "../../format.js";
 import { labelOf, toneOf } from "../../model.js";
 import { HALF_DAY_MS } from "../../outcomes.js";
 import { statusWord, UNIVERSES } from "../../universe.js";
-import { card, eyebrow, facts, fitSize, glyphBox, monoWidth, tally, timeline, timelineHeight } from "../board.js";
+import { card, eyebrow, facts, fitSize, glyphBox, monoWidth, sectionHead, tally, timeline, timelineHeight } from "../board.js";
 
 const MOVIES = UNIVERSES.movies;
 
@@ -146,10 +146,8 @@ export const dailiesHeight = (rows) => 46 + timelineHeight(rows);
 export function dailies(list, ctx, x, y, w, rows, caption, labelW = 88) {
   const word = MOVIES.terms.timeline;
   card(list, [x, y, w, dailiesHeight(rows.length)]);
-  eyebrow(list, word, x + 16, y + 24, { color: ["fg", 1] });
   const legend = w >= 760;
-  const captionX = x + 30 + monoWidth(word, 10) * 1.15;
-  list.text(caption, captionX, y + 24, { size: 12.5, color: ["muted", 1], max: Math.max(40, x + w - (legend ? 380 : 16) - captionX) });
+  sectionHead(list, x + 16, y + 24, word, caption, { stretch: 1.15, right: x + w - (legend ? 380 : 16) });
   if (legend) {
     let right = x + w - 16;
     for (const state of [...LEGEND].reverse()) {
