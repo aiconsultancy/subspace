@@ -3182,6 +3182,11 @@ site, run `sudo subspace-setup`, not `install.sh` alone, so the lockdown
 admits the web server to the API's port, or stops admitting it. A VM without
 `subspace-setup`'s lockdown has no such exception to change.
 
+Lockdown checks the complete isolation table with nftables before replacing
+the saved policy. It then loads that file into the live firewall. If the
+live load or boot-unit setup fails, lockdown restores the previous saved
+and live policy. On a first install, it removes the new policy on failure.
+
 ## Configuration reference
 
 | Field | Meaning and default |
@@ -3375,8 +3380,9 @@ addresses outside it (`100.100.100.200`, `fd00:42::42`, `fd00:a9fe:a9fe::1`,
 single-address CIDR `169.254.169.254/32` explicitly allows that destination on
 the chosen TCP port in the fleet egress table. When VM metadata protection is
 enabled, its separate isolation table still reserves metadata access for
-root, operators and configured metadata users. DNS on port 53 at
-`fd20:ce::254` can still pass through the isolation table.
+root, operators and configured metadata users. The table checks metadata
+before the operator-only port rules. DNS on port 53 at `fd20:ce::254`
+skips the metadata restriction and still goes through the port rules.
 
 The shared Stargate gateway keeps its IRC and API routes. A native Claude
 gateway shares its officer's Linux user and retains access to its configured

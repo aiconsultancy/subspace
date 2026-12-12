@@ -1,5 +1,6 @@
-"""Render host-local service access and officer egress rules."""
+"""Render host-local service access, agent isolation and officer egress rules."""
 
+import argparse
 from ipaddress import IPv4Network, IPv6Network, get_mixed_type_key, ip_address, ip_network
 from pathlib import Path
 import re
@@ -137,6 +138,37 @@ def egress_rules(officers, dns, allowed):
 DOCKER_BRIDGES = ("docker0", "br-*")
 
 
+def isolation_rules(operators, *, protected=(), port_users=(), metadata_users=None):
+    """Render the lockdown table. A metadata user list enables metadata protection, even when empty."""
+    ruleset = ["add table inet subspace_isolation", "delete table inet subspace_isolation"]
+    if not protected and metadata_users is None:
+        return "\n".join([*ruleset, ""])
+
+    admins = {0, *operators}
+    ruleset += [
+        "table inet subspace_isolation {",
+        "    chain output {",
+        # Match local traffic before Docker's DNAT rewrites published loopback ports.
+        "        type filter hook output priority -110; policy accept;",
+    ]
+    if metadata_users is not None:
+        ruleset.append("        jump metadata_destinations")
+    if protected:
+        ports = ", ".join(map(str, dict.fromkeys(protected)))
+        uids = ", ".join(map(str, sorted(admins)))
+        bridges = ", ".join(f'"{bridge}"' for bridge in DOCKER_BRIDGES)
+        ruleset.extend(f'        oifname "lo" tcp dport {port} meta skuid {uid} accept' for port, uid in port_users)
+        for interfaces in ('"lo"', f"{{ {bridges} }}"):
+            ruleset.append(f"        oifname {interfaces} tcp dport {{ {ports} }} "
+                           f"meta skuid != {{ {uids} }} reject with tcp reset")
+    ruleset.append("    }")
+    if metadata_users is not None:
+        ruleset += ["    chain metadata_destinations {",
+                    *(f"        {rule}" for rule in metadata_rules(admins.union(metadata_users))),
+                    "    }"]
+    return "\n".join([*ruleset, "}", ""])
+
+
 def web_rules(uid, dns, allowed):
     """The connections the web server's UID opens to this host (any of its addresses) and its containers (Docker's
     bridges), TCP and UDP: DNS to the resolvers and its allowed (address, port, _) TCP destinations, nothing else.
@@ -204,16 +236,20 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 2 and sys.argv[1] == "metadata-rules":
-        print("\n".join(metadata_rules(map(int, sys.argv[2:]))))
-    elif len(sys.argv) > 2 and sys.argv[1] == "check-metadata-rules":
-        if sys.stdin.read().splitlines() != metadata_rules(map(int, sys.argv[2:])):
-            sys.exit(1)
-        print("valid")
+    if sys.argv[1:2] == ["isolation-rules"]:
+        parser = argparse.ArgumentParser(prog="network.py isolation-rules")
+        parser.add_argument("operators", type=int, nargs="+")
+        parser.add_argument("--protected", type=int, nargs="*", default=[])
+        parser.add_argument("--port-users", nargs="*", default=[])
+        parser.add_argument("--metadata-users", type=int, nargs="*")
+        args = parser.parse_args(sys.argv[2:])
+        port_users = (tuple(map(int, entry.split(":"))) for entry in args.port_users)
+        print(isolation_rules(args.operators, protected=args.protected, port_users=port_users,
+                              metadata_users=args.metadata_users), end="")
     elif sys.argv[1:] == ["metadata-uids"]:
         uids = metadata_uids(sys.stdin.read())
         if not uids:
             sys.exit(1)
         print(*uids)
     else:
-        sys.exit("Use metadata-rules UID..., check-metadata-rules UID... or metadata-uids.")
+        sys.exit("Use isolation-rules UID... or metadata-uids.")

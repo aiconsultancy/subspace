@@ -24,7 +24,6 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-import fixture  # noqa: E402
 import network  # noqa: E402
 
 # The web server's and a client's UIDs (and GIDs): unused numbers, with no account behind them.
@@ -137,7 +136,7 @@ class MetadataIsolationKernelTests(unittest.TestCase):
                 server.listen()
             path = Path(folder) / "isolation.nft"
             for protected in ([], [53]):
-                fixture.render_isolation(path, operators=[], metadata_users=[WEB], protected=protected)
+                path.write_text(network.isolation_rules([], metadata_users=[WEB], protected=protected))
                 subprocess.run(["nft", "-c", "-f", str(path)], check=True)
                 subprocess.run(["nft", "-f", str(path)], check=True)
                 live = subprocess.check_output(["nft", "-n", "list", "table", "inet", "subspace_isolation"], text=True)
@@ -184,7 +183,8 @@ class LockdownMetadataKernelTests(unittest.TestCase):
             source = source.replace(original, str(replacement))
         self.script.write_text(source)
         self.script.chmod(0o755)
-        self.addCleanup(subprocess.run, ["nft", "delete", "table", "inet", "subspace_isolation"], check=False)
+        self.addCleanup(subprocess.run, ["nft", "delete", "table", "inet", "subspace_isolation"],
+                        stderr=subprocess.DEVNULL, check=False)
         result = self.isolate(self.script)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -200,27 +200,76 @@ class LockdownMetadataKernelTests(unittest.TestCase):
         previous = saved.read_text(), self.live_rules()
         installed = self.installed.resolve(strict=True)
         renderer = self.renderer.read_text()
-        for output in ("", "# Missing metadata rules\n"):
+        for output in ("", "table inet subspace_isolation {\n"):
             with self.subTest(output=output):
                 self.renderer.write_text(
-                    'import sys\nif sys.argv[1] == "metadata-rules":\n'
+                    'import sys\nif sys.argv[1] == "isolation-rules":\n'
                     f"    print({output!r}, end='')\n    sys.exit(0)\n" + renderer
                 )
                 result = self.isolate(self.script, "--metadata-user", "daemon")
                 self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn("cloud metadata rules", result.stderr)
+                self.assertIn("generated agent isolation rules are invalid", result.stderr)
                 self.assertEqual((saved.read_text(), self.live_rules()), previous)
                 self.assertEqual(self.installed.resolve(strict=True), installed)
 
     def test_failed_isolation_load_keeps_saved_rules_and_command(self):
         saved = self.state / "isolation.nft"
         previous = saved.read_text(), self.live_rules(), self.installed.resolve(strict=True)
-        nft = self.installed.parent / "nft"
-        nft.write_text(f'#!/bin/sh\n[ "$1" != -f ] || exit 1\nexec {shutil.which("nft")} "$@"\n')
+        work = self.installed.parent
+        nft = work / "nft"
+        failed = work / "failed-load.nft"
+        restored = work / "reloaded.nft"
+        nft.write_text(f"""#!/bin/sh
+set -e
+if [ "$1" = -f ]; then
+    if [ ! -f "{failed}" ]; then
+        cat "{saved}" > "{failed}"
+        exit 1
+    fi
+    cat "$2" > "{restored}"
+fi
+exec {shutil.which("nft")} "$@"
+""")
         nft.chmod(0o755)
         result = self.isolate(self.script, "--metadata-user", "daemon")
         self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotEqual(failed.read_text(), previous[0])
+        self.assertEqual(restored.read_text(), previous[0])
         self.assertEqual((saved.read_text(), self.live_rules(), self.installed.resolve(strict=True)), previous)
+        self.assertIn("Could not load agent isolation", result.stderr)
+
+    def test_failed_boot_unit_install_restores_saved_and_live_rules(self):
+        work = self.installed.parent
+        saved = self.state / "isolation.nft"
+        previous = saved.read_text(), self.live_rules()
+        systemctl = work / "systemctl"
+        failed = work / "boot-unit-failure.nft"
+        systemctl.write_text(f"""#!/bin/sh
+set -e
+if [ "$1" = enable ]; then
+    {shutil.which("nft")} -n list table inet subspace_isolation > "{failed}"
+    exit 1
+fi
+""")
+        for initial in (False, True):
+            with self.subTest(initial=initial):
+                if initial:
+                    saved.unlink()
+                    self.installed.unlink()
+                    (work / "subspace-lockdown.service").unlink()
+                    failed.unlink()
+                    subprocess.run(["nft", "delete", "table", "inet", "subspace_isolation"], check=True)
+                result = self.isolate(self.script, "--metadata-user", "daemon")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Could not install the boot unit", result.stderr)
+                self.assertEqual(network.metadata_uids(failed.read_text()),
+                                 sorted({ROOT, pwd.getpwnam("nobody").pw_uid, pwd.getpwnam("daemon").pw_uid}))
+                if initial:
+                    self.assertFalse(saved.exists())
+                    live = subprocess.run(["nft", "list", "table", "inet", "subspace_isolation"], capture_output=True)
+                    self.assertNotEqual(live.returncode, 0)
+                else:
+                    self.assertEqual((saved.read_text(), self.live_rules()), previous)
 
     def test_replaced_bootstrap_keeps_the_staged_renderer_and_command(self):
         bootstrap = self.script.parents[1]

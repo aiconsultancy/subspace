@@ -18,7 +18,7 @@
 #
 # Agent isolation (`isolate`, table inet subspace_isolation) only limits what
 # users other than root and the operators can connect to, so it cannot lock
-# you out: it applies at once, loads at boot and is never rolled back.
+# you out: it applies at once, loads at boot and survives inbound lockdown rollback.
 # --operator-only-port keeps a loopback or container port to root and the
 # operators; --port-user also lets one service user reach one of those ports,
 # such as Stargate's gateway user the API for agent dispatch. --protect-metadata
@@ -95,7 +95,7 @@ ssh_listen_ports() {
 parse() {
     # parse OPTIONS...: set the option globals shared by isolate and apply.
     operators=() v4=() v6=() allow=() protected=() ssh_ports=() metadata_users=() port_users=()
-    uids=(0) metadata_uids=() port_uids=()
+    operator_uids=() metadata_uids=() port_uids=()
     tailscale=false cloudflare=false protect_metadata=false
     private_ip=''
     local user source uid
@@ -127,7 +127,7 @@ parse() {
     for user in "${operators[@]}"; do
         [[ $user =~ ^[a-z_][a-z0-9_.-]{0,31}$ && $user != root ]] || die "Invalid operator $user."
         uid=$(id -u -- "$user" 2>/dev/null) || die "No Linux user $user."
-        uids+=("$uid")
+        operator_uids+=("$uid")
     done
     for user in ${metadata_users[@]+"${metadata_users[@]}"}; do
         [[ $user =~ ^[a-z_][a-z0-9_.-]{0,31}$ && $user != root ]] || die "Invalid metadata user $user."
@@ -147,41 +147,13 @@ parse() {
 isolation_wanted() { "$protect_metadata" || (( ${#protected[@]} )); }
 
 render_isolation() {
-    local entry metadata checked renderer=${self%/*}/../lib/network.py
-    {
-        printf 'add table inet subspace_isolation\ndelete table inet subspace_isolation\n'
-        isolation_wanted || return 0
-        printf 'table inet subspace_isolation {\n'
-        printf '    chain output {\n'
-        # Before Docker's DNAT (priority -100), so published loopback ports are matched whether
-        # or not Docker's userland proxy is in use. Container traffic is forwarded, so it does
-        # not pass through this chain.
-        printf '        type filter hook output priority -110; policy accept;\n'
-        if "$protect_metadata"; then
-            printf '        jump metadata_destinations\n'
-        fi
-        if (( ${#protected[@]} )); then
-            for entry in ${port_uids[@]+"${port_uids[@]}"}; do
-                printf '        oifname "lo" tcp dport %s meta skuid %s accept\n' "${entry%%:*}" "${entry#*:}"
-            done
-            printf '        oifname "lo" tcp dport { %s } meta skuid != { %s } reject with tcp reset\n' \
-                "$(unique_list "${protected[@]}")" "$(unique_list "${uids[@]}")"
-            printf '        oifname { "docker0", "br-*" } tcp dport { %s } meta skuid != { %s } reject with tcp reset\n' \
-                "$(unique_list "${protected[@]}")" "$(unique_list "${uids[@]}")"
-        fi
-        printf '    }\n'
-        if "$protect_metadata"; then
-            local -a allowed_uids=("${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})
-            metadata=$(python3 -B "$renderer" metadata-rules "${allowed_uids[@]}") &&
-                [[ -n $metadata ]] || die 'Could not generate the cloud metadata rules.'
-            checked=$(python3 -B "$renderer" check-metadata-rules "${allowed_uids[@]}" <<< "$metadata") &&
-                [[ $checked == valid ]] || die 'The generated cloud metadata rules are invalid; nothing changed.'
-            printf '    chain metadata_destinations {\n'
-            printf '        %s\n' "${metadata//$'\n'/$'\n        '}"
-            printf '    }\n'
-        fi
-        printf '}\n'
-    } > "$1"
+    local -a metadata=()
+    if "$protect_metadata"; then
+        metadata=(--metadata-users ${metadata_uids[@]+"${metadata_uids[@]}"})
+    fi
+    python3 -B "${self%/*}/../lib/network.py" isolation-rules "${operator_uids[@]}" \
+        --protected ${protected[@]+"${protected[@]}"} --port-users ${port_uids[@]+"${port_uids[@]}"} \
+        ${metadata[@]+"${metadata[@]}"}
 }
 
 private_ingress_rules() {
@@ -364,7 +336,7 @@ start_private_ingress() {
 run_change() (
     local action=$1 source=${self%/vm/lockdown.sh} staging bundle version
     shift
-    # Run both the shell and Python renderers from the bundle we will install.
+    # Run the command and its renderer from the bundle we will install.
     if [[ $source == "$state"/run.*/installer-* ]]; then
         "$action" "${source%/*}" "$@"
         return
@@ -415,23 +387,53 @@ UNIT
         systemctl daemon-reload && systemctl enable --quiet subspace-lockdown.service
 }
 
-load_isolation() {
-    # load_isolation STAGED: check, keep and load agent isolation. It never blocks root or the operators.
-    nft -c -f "$1" || die 'The generated agent isolation rules are invalid; nothing changed.'
+load_isolation() (
+    local next previous error='Could not load agent isolation.' loaded=false
     lock_state
-    nft -f "$1"
-    mv -f -- "$1" "$isolation"
-    install_boot_unit || die 'Could not install the boot unit.'
+    next=$(mktemp "$isolation.XXXXXX")
+    trap 'rm -f -- "$next"' EXIT
+    render_isolation > "$next" || die 'Could not generate the agent isolation rules.'
+    if [[ ! -s $next ]] || ! nft -c -f "$next"; then
+        die 'The generated agent isolation rules are invalid; nothing changed.'
+    fi
+
+    previous=$next.previous
+    if [[ -f $isolation ]] && ! cp -p -- "$isolation" "$previous"; then
+        rm -f -- "$previous"
+        die 'Could not back up the saved agent isolation rules.'
+    fi
+    if ! mv -fT -- "$next" "$isolation"; then
+        rm -f -- "$previous"
+        die 'Could not save the agent isolation rules.'
+    fi
+    if nft -f "$isolation"; then
+        loaded=true
+        error='Could not install the boot unit.'
+        if install_boot_unit; then
+            rm -f -- "$previous"
+            sync
+            return
+        fi
+    fi
+
+    if [[ -f $previous ]]; then
+        mv -fT -- "$previous" "$isolation" || die "$error Could not restore the saved policy from $previous."
+        nft -f "$isolation" || die "$error Could not reload the previous policy."
+    else
+        rm -f -- "$isolation" || die "$error Could not remove the saved policy."
+        if "$loaded"; then
+            delete_table subspace_isolation || die "$error Could not remove the live policy."
+        fi
+    fi
     sync
-}
+    die "$error"
+)
 
 isolate() {
-    local staging=$1
-    shift
+    shift  # The staged command supplies its run directory to both actions.
     command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables; }
     parse "$@"
-    render_isolation "$staging/isolation.nft"
-    load_isolation "$staging/isolation.nft"
+    load_isolation
     if isolation_wanted; then
         say 'agent isolation loaded: only root and the operators reach operator-only ports and cloud metadata.'
     else
@@ -459,8 +461,9 @@ apply() {
 
     lock_state
     if isolation_wanted || [[ -f $isolation ]]; then
-        render_isolation "$staging/isolation.nft"
-        load_isolation "$staging/isolation.nft"
+        load_isolation
+    else
+        install_boot_unit || die 'Could not install the boot unit.'
     fi
     if [[ -z $private_ip ]]; then stop_private_ingress stop; fi
     cancel_rollback
@@ -469,7 +472,6 @@ apply() {
             nft -f "$rules"
             printf '%s\n' "$id" > "$state/rules.id"
             printf '%s\n' "$id" > "$state/applied.id"
-            install_boot_unit
             sync
             say "unchanged; the confirmed lockdown stays in place (ID $id)."
             return
@@ -480,7 +482,7 @@ apply() {
     mv -f -- "$staging/rules.nft.new" "$pending"
     printf '%s\n' "$id" > "$state/pending.id"
     printf '%s\n' "$id" > "$state/applied.id"
-    if ! install_boot_unit || ! sync; then
+    if ! sync; then
         rollback
         die 'Could not prepare lockdown recovery.'
     fi
@@ -551,8 +553,8 @@ boot() {
 }
 
 delete_table() {
-    if nft list table inet subspace_lockdown >/dev/null 2>&1; then
-        nft delete table inet subspace_lockdown
+    if nft list table inet "$1" >/dev/null 2>&1; then
+        nft delete table inet "$1"
     fi
 }
 
@@ -570,7 +572,7 @@ rollback() {
         if [[ -f $rules ]]; then
             nft -f "$rules"
         else
-            delete_table
+            delete_table subspace_lockdown
         fi
         if sshd -t; then reload_sshd; fi
         sync
@@ -583,7 +585,7 @@ rollback() {
         return
     else
         stop_private_ingress disable --now
-        delete_table
+        delete_table subspace_lockdown
         rm -f -- "$rules" "$state/rules.id" "$sshd_conf" "$backup"
         if [[ ! -f $isolation ]]; then
             systemctl disable --quiet subspace-lockdown.service || true

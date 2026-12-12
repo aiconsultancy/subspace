@@ -34,6 +34,7 @@ import fixture  # noqa: E402
 import fleet_records  # noqa: E402
 import fleet_setup  # noqa: E402
 import irc_accounts  # noqa: E402
+import network  # noqa: E402
 import roles  # noqa: E402
 import runtime  # noqa: E402
 from runtime import irc_officer, validate  # noqa: E402
@@ -2828,11 +2829,10 @@ class AgentDispatchSetupTests(unittest.TestCase):
         self.assertNotIn("--port-user", args)
 
     def test_lockdown_restricts_metadata_and_protected_ports_to_their_named_users(self):
-        with tempfile.TemporaryDirectory() as directory:
-            rendered = fixture.render_isolation(
-                Path(directory) / "isolation.nft", operators=[1000], metadata_users=[900, 1000],
-                protected=[3000, 5432, 3001], port_users=["3000:900", "3001:901", "3001:902"],
-            )
+        rendered = network.isolation_rules(
+            [1000], metadata_users=[900, 1000],
+            protected=[3000, 5432, 3001], port_users=[(3000, 900), (3001, 901), (3001, 902)],
+        )
         output, metadata = rendered.split("    chain metadata_destinations {\n")
         rules = [line.strip() for line in output.splitlines()]
         accepts = [rule for rule in rules if rule.endswith("accept") and "dport" in rule]
@@ -2841,13 +2841,14 @@ class AgentDispatchSetupTests(unittest.TestCase):
             'oifname "lo" tcp dport 3001 meta skuid 901 accept',
             'oifname "lo" tcp dport 3001 meta skuid 902 accept',
         ])
-        reject = 'oifname "lo" tcp dport { 3000,5432,3001 } meta skuid != { 0,1000 } reject with tcp reset'
+        reject = 'oifname "lo" tcp dport { 3000, 5432, 3001 } meta skuid != { 0, 1000 } reject with tcp reset'
         self.assertIn(reject, rules)
         # The exceptions come before the reject, so they win; container addresses get no exceptions.
         self.assertLess(rules.index(accepts[-1]), rules.index(reject))
-        self.assertIn('oifname { "docker0", "br-*" } tcp dport { 3000,5432,3001 } meta skuid != { 0,1000 } '
+        self.assertIn('oifname { "docker0", "br-*" } tcp dport { 3000, 5432, 3001 } meta skuid != { 0, 1000 } '
                       'reject with tcp reset', rules)
-        self.assertLess(rules.index("jump metadata_destinations"), rules.index(accepts[0]))
+        port_rules = [i for i, rule in enumerate(rules) if "dport" in rule]
+        self.assertLess(rules.index("jump metadata_destinations"), min(port_rules))
         self.assertNotIn("return", output)
         dns = "ip6 daddr fd20:ce::254 meta l4proto { 6, 17 } th dport 53 return"
         chain_rules = [line.strip() for line in metadata.splitlines() if line.strip() != "}"]

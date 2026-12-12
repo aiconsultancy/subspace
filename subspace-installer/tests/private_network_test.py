@@ -15,8 +15,9 @@ from unittest.mock import patch
 
 VM = Path(__file__).resolve().parents[1] / "vm"
 sys.path.insert(0, str(VM))
+sys.path.insert(0, str(VM.parent / "lib"))
 import fleet_setup  # noqa: E402
-import fixture  # noqa: E402
+import network  # noqa: E402
 import private_network  # noqa: E402
 from private_network import IngressPlan, Network, PrivateNetworkError, check_certificate, check_running_api  # noqa: E402
 
@@ -806,9 +807,7 @@ esac
             })
 
     def test_metadata_requires_the_live_jump_and_every_endpoint_rule(self):
-        with tempfile.TemporaryDirectory() as folder:
-            isolation = fixture.render_isolation(Path(folder) / "isolation.nft", operators=[], metadata_users=[],
-                                                 protected=[])
+        isolation = network.isolation_rules([], metadata_users=[])
         # nft lists an inet default reject in its shorter form.
         isolation = isolation.split("table inet subspace_isolation {", 1)[1]
         isolation = "table inet subspace_isolation {" + isolation.replace(" with icmpx port-unreachable", "")
