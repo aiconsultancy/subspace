@@ -57,4 +57,17 @@ hover.
 
 ## Captures
 
-Captures are added by the reviewer before the pull request opens.
+Captures of PLAT-31 from the mock API at 1,440 px wide, before (`main`)
+and after:
+
+- The issue page in the dark theme: [before](evidence/issue-dark-before.png),
+  [after, with the Evidence panel and its Properties row](evidence/issue-dark-after.png).
+- The issue page in the light theme: [before](evidence/issue-light-before.png),
+  [after](evidence/issue-light-after.png).
+- [Adding evidence](evidence/evidence-add-dark-after.png), with a title and
+  a note filled in.
+- [An entry's screenshots in the viewer](evidence/evidence-viewer-dark-after.png).
+
+Review cards made with Capn from those captures:
+[dark](evidence/card-issue-dark.png), [light](evidence/card-issue-light.png),
+[adding](evidence/card-add-form.png) and [viewer](evidence/card-viewer.png).
