@@ -7,12 +7,35 @@ import {
   useState,
 } from "react";
 
+import type { RouterHistory } from "@tanstack/react-router";
+
 const searchDelayMs = 300;
 
 /** Owns a filter's draft until it is applied or cleared with the other filters. */
 export function useSearchDraft(
   value: string,
   onSearch: (text: string) => void,
+) {
+  return useDraftController(value, onSearch, null);
+}
+
+/** A draft kept in the address, cancelled as soon as history leaves its page. */
+export function useUrlSearchDraft(
+  value: string,
+  onSearch: (text: string) => void,
+) {
+  return useDraftController(value, onSearch, useRouter().history);
+}
+
+/**
+ * The one owner of a draft's timer and every way it is cancelled: a reset
+ * or clear, the controller or its field unmounting, and, for an address
+ * draft, history leaving the page or moving Back or Forward.
+ */
+function useDraftController(
+  value: string,
+  onSearch: (text: string) => void,
+  history: RouterHistory | null,
 ) {
   const [draft, setDraft] = useState({
     value,
@@ -22,6 +45,7 @@ export function useSearchDraft(
   });
 
   const pendingSearch = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const sourcePath = useRef(history?.location.pathname);
   const { text, submitted, editing } = draft;
 
   const reset = useCallback((next?: string) => {
@@ -56,7 +80,11 @@ export function useSearchDraft(
 
     setDraft({ ...draft, submitted: search, editing: false });
 
-    if (search !== value || search !== submitted) onSearch(search);
+    const onSourcePage =
+      history === null || history.location.pathname === sourcePath.current;
+
+    if (onSourcePage && (search !== value || search !== submitted))
+      onSearch(search);
   }
 
   const submitLater = useEffectEvent(submit);
@@ -75,8 +103,29 @@ export function useSearchDraft(
     };
   }, [text, editing]);
 
+  useEffect(
+    () =>
+      history?.subscribe(({ location, action }) => {
+        if (
+          location.pathname !== sourcePath.current ||
+          (action.type !== "PUSH" && action.type !== "REPLACE")
+        )
+          reset();
+      }),
+    [history, reset],
+  );
+
+  // The field's ref: when the field unmounts, its queued search goes too.
+  const field = useCallback(
+    () => () => {
+      reset();
+    },
+    [reset],
+  );
+
   return {
     text,
+    field,
     edit: (next: string) => {
       setDraft({ ...draft, text: next, editing: true });
     },
@@ -86,37 +135,7 @@ export function useSearchDraft(
     clear: () => {
       reset("");
     },
-    cancel: reset,
   };
 }
 
-export type SearchDraft = ReturnType<typeof useSearchDraft>;
-
-/** Cancels a URL draft as soon as history leaves the page that owns it. */
-export function useUrlSearchDraft(
-  value: string,
-  onSearch: (text: string) => void,
-) {
-  const { history } = useRouter();
-  const sourcePath = useRef(history.location.pathname);
-
-  const search = useSearchDraft(value, (text) => {
-    if (history.location.pathname === sourcePath.current) onSearch(text);
-  });
-
-  const { cancel } = search;
-
-  useEffect(
-    () =>
-      history.subscribe(({ location, action }) => {
-        if (
-          location.pathname !== sourcePath.current ||
-          (action.type !== "PUSH" && action.type !== "REPLACE")
-        )
-          cancel();
-      }),
-    [history, cancel],
-  );
-
-  return search;
-}
+export type SearchDraft = ReturnType<typeof useDraftController>;
