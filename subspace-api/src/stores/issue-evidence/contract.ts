@@ -151,6 +151,10 @@ export type IssueEvidenceStore = IssueEvidenceReadStore &
       evidenceId: string | null,
       images: readonly NewIssueEvidenceImage[],
     ) => Query<readonly IssueEvidenceImageRow[]>;
+    readonly renewImageLease: (
+      row: Pick<IssueEvidenceImageRow, "id" | "organisationId">,
+      lease: Date,
+    ) => Query<boolean>;
     /** Publishes pending reservations for this issue and attaches them to their entry. */
     readonly publishImages: (
       organisationId: string,

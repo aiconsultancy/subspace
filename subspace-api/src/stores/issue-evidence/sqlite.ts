@@ -21,6 +21,7 @@ import {
   evidenceUploadKind,
   liveEvidenceFilter,
   newestEvidenceFirst,
+  pendingEvidenceImage,
   pendingEvidenceImagesFilter,
   servedEvidenceImageFilter,
   uploadOrder,
@@ -154,6 +155,13 @@ export function sqliteIssueEvidenceStore(
           })),
         )
         .returning(),
+    renewImageLease: (row, writeLeaseUntil) =>
+      tx
+        .update(uploads)
+        .set({ writeLeaseUntil })
+        .where(pendingEvidenceImage(uploads, row))
+        .returning({ id: uploads.id })
+        .pipe(Effect.map((rows) => rows.length === 1)),
     publishImages: (organisationId, issueId, reservedFor, evidenceId, mediaIds) =>
       tx
         .update(uploads)

@@ -56,6 +56,16 @@ async function fixture(engine: "sqlite" | "postgres") {
         using client = new Sqlite(db.path, { readonly: true });
         return client.query<T, { $1: string }>(statement).all({ $1: issueId });
       },
+      async execute(statement: string, ...params: (number | string)[]) {
+        if ("url" in db) {
+          await db.client.query(statement, params);
+        } else {
+          using client = new Sqlite(db.path);
+          client
+            .query(statement)
+            .run(Object.fromEntries(params.map((value, i) => [`$${i + 1}`, value])));
+        }
+      },
       async trackIssueTouches() {
         const table = "CREATE TABLE evidence_test_touches (issue_id text NOT NULL);";
         const insert = "INSERT INTO evidence_test_touches VALUES (NEW.id);";
@@ -487,6 +497,114 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const deleteBlob = spyOn(api.store, "delete");
       await api.purge();
       for (const [key] of writes.mock.calls) expect(deleteBlob).not.toHaveBeenCalledWith(key);
+    });
+
+    test.each([1, 2])("rechecks screenshot source access after copy %d", async (revokeAfter) => {
+      const me = (token: string) =>
+        request<{ userId: string }>("/me", 200, "GET", undefined, token);
+      const [owner, caller] = await Promise.all([me(admin), me(person)]);
+      const [org] = await api.rows<{ organisation_id: string }>(
+        "SELECT organisation_id FROM users WHERE id = $1",
+        owner.userId,
+      );
+      const organisationId = org!.organisation_id;
+      const sourceInitiative = crypto.randomUUID();
+      const destinationInitiative = crypto.randomUUID();
+      for (const id of [sourceInitiative, destinationInitiative]) {
+        await api.execute(
+          "INSERT INTO initiatives (id, organisation_id, owner_id, name) VALUES ($1, $2, $3, $4)",
+          id,
+          organisationId,
+          owner.userId,
+          `Example initiative ${id}`,
+        );
+        await api.execute(
+          "INSERT INTO initiative_memberships (organisation_id, initiative_id, user_id, role) VALUES ($1, $2, $3, 'contributor')",
+          organisationId,
+          id,
+          caller.userId,
+        );
+      }
+      const makeIssue = async (initiativeId: string, key: string) => {
+        const { id } = await request<{ id: string }>("/projects", 201, "POST", {
+          key,
+          name: "Example test project",
+          initiativeId,
+        });
+        return request<Issue>("/issues", 201, "POST", {
+          projectId: id,
+          title: "Work",
+          summary: "Example work",
+        });
+      };
+      const source = await makeIssue(sourceInitiative, revokeAfter === 1 ? "SRB" : "SRP");
+      const target = await makeIssue(destinationInitiative, revokeAfter === 1 ? "DTB" : "DTP");
+      const first = await stage();
+      const second = await stage();
+      for (const { id } of [first, second])
+        await api.execute(
+          "UPDATE uploads SET source_issue_id = $1, chat_source_verified = true WHERE client_id = $2",
+          source.id,
+          id,
+        );
+
+      const sourceEvidence = await add(source.identifier, "Source record", {
+        uploads: [first.reference],
+      });
+      const blobs = await api.blobNames();
+      const put = api.store.put;
+      let copies = 0;
+      const reads = spyOn(api.store, "get");
+      spyOn(api.store, "put").mockImplementation(async (...args) => {
+        const result = await put(...args);
+        if (++copies === revokeAfter)
+          await api.execute(
+            "DELETE FROM initiative_memberships WHERE initiative_id = $1 AND user_id = $2",
+            sourceInitiative,
+            caller.userId,
+          );
+        return result;
+      });
+      await api.execute(
+        "UPDATE organisations SET initiative_access_mode = 'scoped' WHERE id = $1",
+        organisationId,
+      );
+      try {
+        await refusal(
+          "add_issue_evidence",
+          {
+            issue: target.identifier,
+            title: "Access changed",
+            uploads: [first.reference, second.reference],
+          },
+          404,
+        );
+        expect(reads).toHaveBeenCalledTimes(revokeAfter);
+        expect((await list(target.identifier)).items).toEqual([]);
+        expect(await api.blobNames()).toEqual(blobs);
+        const inaccessible = await refusal(
+          "view_image",
+          {
+            kind: "evidence",
+            reference: sourceEvidence.media[0]!.id,
+          },
+          404,
+        );
+        const missing = await refusal(
+          "view_image",
+          {
+            kind: "evidence",
+            reference: crypto.randomUUID(),
+          },
+          404,
+        );
+        expect(inaccessible).toEqual(missing);
+      } finally {
+        await api.execute(
+          "UPDATE organisations SET initiative_access_mode = 'organisation' WHERE id = $1",
+          organisationId,
+        );
+      }
     });
 
     test("replays keyed MCP adds and screenshot edits and returns typed refusals", async () => {
