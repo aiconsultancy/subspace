@@ -1622,6 +1622,22 @@ class CaptainPolicyTests(unittest.TestCase):
         self.assertIn("vireo has no crew, so keeps the standard policy", runtime.captain_tools_line(cfg))
         self.assertIn("Captain tools: standard", runtime.captain_tools_line(captain_fleet()))
 
+    def test_crew_readiness_guidance_reaches_standard_and_delegate_captains(self):
+        for tools in ("standard", "delegate"):
+            with self.subTest(tools=tools):
+                cfg = captain_fleet(tools)
+                _, captain, solo = cfg["members"]
+                documents = roles.role_documents(cfg, captain, None, Path("/h"))
+                self.assertIn("### Keep work moving", documents["instructions"])
+                self.assertIn("escalate in the original thread", documents["instructions"])
+                skill = documents["skills"]["fleet-captain"]
+                self.assertLess(skill.index("`inspect`"), skill.index("`dispatch`"))
+                self.assertLess(skill.index("`workspace`"), skill.index("`dispatch`"))
+                self.assertIn('op: "stash"', skill)
+                self.assertIn("checkpoint OID", skill)
+                self.assertNotIn("### Keep work moving", roles.role_documents(
+                    cfg, solo, None, Path("/h"))["instructions"])
+
     def test_the_delegate_guidance_follows_captain_tools_not_the_permissions(self):
         own = [{"action": "*", "resource": "*", "effect": "allow"}]
         for harness in ({}, {"permissions": own}):
