@@ -13,8 +13,13 @@ import type {
 import type { PasteScope } from "./use-pasted-files.ts";
 import type { RefObject } from "react";
 
+/** A file picked, dropped or pasted, with the result of its checks. */
+export type StagedFile = ReturnType<typeof chooseFile>;
+
 interface PendingIssueFilesOptions {
   readonly scope: PasteScope;
+  /** Files staged by an earlier form for the same draft. */
+  readonly initial?: readonly StagedFile[];
   readonly policy?: UploadPolicy;
   readonly filesInFields?: RefObject<HTMLElement | null>;
   readonly limit?: { readonly spaces: number; readonly message: string };
@@ -32,11 +37,10 @@ export function usePendingIssueFiles(
     policy = attachmentPolicy,
     filesInFields,
     limit,
+    initial = [],
   }: PendingIssueFilesOptions,
 ) {
-  const [chosen, setChosen] = useState<
-    readonly ReturnType<typeof chooseFile>[]
-  >([]);
+  const [chosen, setChosen] = useState<readonly StagedFile[]>(initial);
 
   const [locked, setLocked] = useState(false);
 
@@ -73,6 +77,7 @@ export function usePendingIssueFiles(
 
   return {
     entries: chosen.map(({ entry }) => entry),
+    staged: chosen,
     accepted,
     drop,
     locked,

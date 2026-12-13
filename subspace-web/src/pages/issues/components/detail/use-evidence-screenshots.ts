@@ -14,6 +14,7 @@ import type {
   IssueEvidenceImage,
 } from "@/integrations/issues/types.ts";
 import type { IssueUpload } from "@/integrations/issues/uploads.ts";
+import type { StagedFile } from "@/pages/issues/components/files/use-pending-issue-files.ts";
 
 function screenshotSpaces(
   ready: readonly IssueEvidenceImage[],
@@ -49,6 +50,7 @@ export function useEvidenceScreenshots(
   entry: IssueEvidence | undefined,
   form: RefObject<HTMLFormElement | null>,
   enabled: boolean,
+  initial: readonly StagedFile[] = [],
 ) {
   const { queryClient } = useServices();
 
@@ -69,6 +71,7 @@ export function useEvidenceScreenshots(
     scope: "page",
     policy: evidenceScreenshotPolicy,
     filesInFields: form,
+    initial,
     limit: {
       spaces,
       message: `An evidence entry can have at most ${maxIssueEvidenceImages} screenshots.`,
