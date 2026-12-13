@@ -32,7 +32,14 @@ MINGW* | MSYS* | CYGWIN* | Windows_NT)
     bash "$root/scripts/test-ghostty-offline-env.sh"
     bash "$root/scripts/test-terminal-deps.sh"
     python3 "$root/scripts/test-prereleases.py"
-    python3 -B "$root/scripts/test-release-files.py"
+    # These fixtures change CARGO_HOME and run outside the workspace.
+    # A global Cargo shim can lose its real binary in that environment.
+    (
+        if cargo_bin=$(rustup which cargo 2>/dev/null) && [[ -x "$cargo_bin" ]]; then
+            export PATH="$(dirname "$cargo_bin"):$PATH"
+        fi
+        python3 -B "$root/scripts/test-release-files.py"
+    )
     bash "$root/scripts/test-check-licences.sh"
     bash "$root/scripts/test-release-assets.sh"
     bash "$root/scripts/test-prerelease-products.sh"

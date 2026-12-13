@@ -1175,9 +1175,20 @@ def repository_checks(value):
 toolchain_config = toolchains.toolchain_config
 
 
-def maintenance_config(value):
-    options = fields(value, "maintenance", "mirrorCalendar toolsCalendar pruneCalendar logDays worktreeDays")
+def maintenance_config(value, repositories=(), tools=()):
+    options = fields(value, "maintenance", "mirrorCalendar toolsCalendar pruneCalendar logDays worktreeDays mbxMinFreeGiB prekRepositories")
     result = {}
+    if "mbxMinFreeGiB" in options:
+        minimum = options["mbxMinFreeGiB"]
+        require(type(minimum) is int and 1 <= minimum <= 10000 and "mr-boxington" in tools,
+                "mbxMinFreeGiB requires 1 to 10000 GiB and mr-boxington in toolchains.")
+        result.update(mbxMinFreeGiB=minimum, cacheCalendar="hourly")
+    if "prekRepositories" in options:
+        repos = options["prekRepositories"]
+        require(isinstance(repos, list) and all(isinstance(r, str) and r in repositories for r in repos)
+                and (not repos or "prek" in tools or "github:j178/prek" in tools),
+                "prekRepositories requires known repository IDs and prek in toolchains.")
+        result["prekRepositories"] = list(dict.fromkeys(repos))
     for key, fallback in (("mirrorCalendar", "hourly"), ("toolsCalendar", "weekly"), ("pruneCalendar", "daily")):
         calendar = options.get(key, fallback)
         if calendar is not False:
@@ -1924,6 +1935,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     check_officer_slack(agents, integrations["slack"])
     compatible_ref = (shared_fleet_dispatch_ref(STARGATE_RELEASE, STARGATE_REF)
                       if dispatch and dispatch["enabled"] and dispatch["readyOffers"] else STARGATE_REF)
+    tools = toolchain_config(cfg.get("toolchains", {}))
     return {
         "slug": slug, "name": string(cfg["name"], "fleet name"), "officerNames": naming, "members": agents, "irc": irc,
         "medical": medical,
@@ -1935,13 +1947,13 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "integrations": integrations, "operators": operators, "protectedBranches": protected,
         "captainMergeRepositories": sorted(set(merge_checkouts.values())),
         "workflowRepositories": workflow_repos,
-        "toolchains": toolchain_config(cfg.get("toolchains", {})),
+        "toolchains": tools,
         "systemPackages": toolchains.package_config(cfg.get("systemPackages", [])),
         # The base screenshot tools (lib/screenshots.py): on unless fleet.json says "screenshots": false.
         "screenshots": boolean(cfg.get("screenshots", True)),
         "mockupPreviews": previews, "impeccable": boolean(cfg.get("impeccable", True)),
         "officerCode": officer_web, "sites": sites,
-        "maintenance": maintenance_config(cfg.get("maintenance", {})),
+        "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
         "stargate": {**source({key: stargate[key] for key in ("repo", "ref") if key in stargate},
                               "Stargate source", STARGATE_REPO, compatible_ref), "api": stargate_api},
         "dashboard": dashboard, "agentsview": view, "api": api,
@@ -3865,6 +3877,42 @@ def toolchain_plan(cfg):
     return toolchains.plan_lines(cfg["toolchains"], cfg["systemPackages"], officers, previous)
 
 
+def build_health(cfg, mode):
+    """Run only as each checkout owner. Keep the expensive repository check separate."""
+    failures = []
+    for person in cfg["members"]:
+        if person["role"] != "captain":
+            continue
+        home = STATE / "agents" / person["id"]
+        user = f"ss-{person['id']}"
+        environment = officer_tool_environment(cfg, person, home)
+        settings = cfg["maintenance"]
+        args = []
+        if mode == "cache":
+            args.extend(["--gc", str(settings["mbxMinFreeGiB"])])
+        else:
+            if mode == "prepare":
+                args.append("--apply")
+            if "githubApp" in person:
+                args.append("--guarded")
+            for repo in settings.get("prekRepositories", []):
+                args.extend(["--prek", str(home / "workspace" / repo)])
+            for repo in cfg["repositories"]:
+                args.append(str(home / "workspace" / repo))
+                args.extend(str(crew_worktree(home, worker, repo)) for worker in person["crew"])
+        command = ["/usr/bin/python3", str(APP / "lib/build_health.py"), *args]
+        checks = [(command, "", None)]
+        if mode == "verify":
+            checks.extend(toolchains.default_checks(cfg["toolchains"]))
+        # A shim should not download a missing default during verification.
+        passed, report = toolchains.verify_repository(user, home, home, {**environment, "MISE_AUTO_INSTALL": "0"},
+                                                      checks, 600 if mode == "cache" else 60)
+        print(f"Build {mode} as {user}: " + (f"PASS ({len(checks)} checks)" if passed else f"FAIL ({report})"))
+        if not passed:
+            failures.append(user)
+    return failures
+
+
 def verify_toolchains():
     """Run each repository's basic check as a crew member would: as its captain's user, in a crew worktree (the
     checkout for a captain without crew), with the engine's tool environment. Each tool the repository's files
@@ -3875,6 +3923,7 @@ def verify_toolchains():
     cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
                    check_files=False)
     captains = [person for person in cfg["members"] if person["role"] == "captain"]
+    build_health(cfg, "verify")
     if not cfg["repositories"] or not captains:
         print("Toolchain check: no repositories or no captains, so nothing to check.")
         return
@@ -3934,6 +3983,7 @@ def maintenance_units(cfg):
     actions = {
         "mirrors": ("mirrorCalendar", "Refresh fleet repository mirrors"),
         "tools": ("toolsCalendar", "Update configured fleet development tools"),
+        "cache": ("cacheCalendar", "Collect idle build caches below the free space threshold"),
         "prune": ("pruneCalendar", "Prune fleet logs and stale Git worktree records"),
     }
     if checkout := cfg.get("fleetCheckout"):
@@ -3950,6 +4000,7 @@ def maintenance_units(cfg):
             "[Unit]", f"Description={description}", "After=network-online.target", "Wants=network-online.target",
             "", "[Service]", "Type=oneshot", "Nice=10", "UMask=0077",
             *(("TimeoutStartSec=30min",) if action == "checkouts" else ()),
+            *((f"TimeoutStartSec={10 * len(cfg['members'])}min",) if action == "cache" else ()),
             f"ExecStart={APP}/lib/runtime.py maintenance {action}", "",
         ]), 0o644)
         timer = f"{unit}.timer"
@@ -4419,6 +4470,8 @@ def maintain(action):
             reconcile_workspaces(cfg, homes, refresh_only=True)
         elif action == "tools":
             install_toolchains(cfg, homes, update=True)
+        elif action == "cache" and "mbxMinFreeGiB" in settings:
+            require(not build_health(cfg, "cache"), "Build cache maintenance failed.")
         elif action == "prune":
             run("journalctl", "--namespace=subspace-fleet", "--rotate", f"--vacuum-time={settings['logDays']}d")
             prune_worktrees(cfg["repositories"], cfg["members"], homes, settings["worktreeDays"])
@@ -5535,6 +5588,10 @@ def main(args):
         gateway(tail[0], tail[1:])
     elif verb == "maintenance":
         maintain(tail[0])
+    elif verb == "prepare-builds":
+        cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
+                       check_files=False)
+        require(not build_health(cfg, "prepare"), "Some accounts need build preparation.")
     elif verb == "verify-toolchains":
         verify_toolchains()
     elif verb == "check-screenshots":

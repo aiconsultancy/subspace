@@ -1811,6 +1811,9 @@ def proposal_lines(proposal):
 # Verification --------------------------------------------------------------------------------------------------
 
 PROBES = {
+    "mr-boxington": ["mbx", "--version"], "prek": ["prek", "--version"],
+    "github:j178/prek": ["prek", "--version"], "gitleaks": ["gitleaks", "version"],
+    "shellcheck": ["shellcheck", "--version"], "terragrunt": ["terragrunt", "--version"],
     "node": ["node", "--version"], "pnpm": ["pnpm", "--version"], "yarn": ["yarn", "--version"],
     "bun": ["bun", "--version"], "deno": ["deno", "--version"], "dotnet": ["dotnet", "--version"],
     "rust": ["rustc", "--version"], "go": ["go", "version"], "python": ["python3", "--version"],
@@ -1818,6 +1821,19 @@ PROBES = {
     "ruby": ["ruby", "--version"], "zig": ["zig", "version"], "uv": ["uv", "--version"],
     "kubectl": ["kubectl", "version", "--client"], "helm": ["helm", "version"],
 }
+
+
+def default_checks(tools):
+    """Probe the first (default) version without a repository supplying missing tools."""
+    checks = []
+    for name, entry in tools.items():
+        if name in PROBES:
+            item = {"kind": "tool", "name": name, "version": entry["versions"][0],
+                    "options": entry["options"], "sources": []}
+            checks.append((PROBES[name], "", item))
+            if name == "rust":
+                checks.append((["cargo", "--version"], "", item))
+    return checks
 
 
 def probe_directory(item):

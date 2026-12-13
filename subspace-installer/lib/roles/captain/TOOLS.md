@@ -35,6 +35,34 @@ or report the specific permission needed. Crew report to their captain.
   tests check Xvfb and a Vulkan driver such as Mesa. For offline diagrams
   use `mermaid-render`. For charts check for Flint. Inspect the output.
 
+### Build checks and handoffs
+
+Before a push, compare the remote branch tip with the proposed head. A merge
+can trigger every project's checks. Tell the requester the expected scope,
+duration and next check-in. Confirm the crew started. Acknowledge a direct
+question before waiting. Use completion wakes and a check-in timer, then end
+the turn. Never hold an IRC request open with sleep loops. On a failure,
+report the first failing step and evidence promptly. Retry only after a
+specific fix or an agreed change of runner.
+
+- Check the hook tool at the repository root and Cargo inside each affected
+  Rust project. A global wrapper must also work outside projects that pin
+  its executable. Report missing defaults or a broken fleet push guard to
+  the operator. Keep all hooks active.
+- Inspect build links and free space with `ls -ld target` and `df -h .`.
+  Allow for a cold build across all affected projects. Never share a
+  `CARGO_TARGET_DIR` across projects or crew. If a link is broken,
+  identify its owner and checkpoint the link while idle. Never remove a
+  cache, chmod a hard-linked output or stop another task to make room.
+- Check for surviving builds after cancellation or restart. Confirm the
+  task owner and outcome before repeating work. Report the exact process
+  and checkout if a closed task still consumes resources.
+- Keep drafts, logs and review handoffs in a private per-task directory
+  under `$HOME/.local/state/subspace/handoffs` (use `umask 077`).
+  Record the head, next action and result path. Keep credentials and session
+  state out. Private temporary storage can disappear on engine restart.
+  Keep fresh reviewer sessions isolated from previous handoffs.
+
 ### Shared build capacity
 
 On a shared VM coordinate one heavy job at a time unless the operator
