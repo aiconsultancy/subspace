@@ -37,6 +37,7 @@ export type LiveEvent =
   /** Connected. After a reconnection events may have been missed: refetch. */
   | { readonly type: "ready"; readonly reconnected: boolean }
   | { readonly type: "issueChanged"; readonly change: IssueChange }
+  | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
   /** Access changed; identity is already reloaded. Refetch everything. */
   | { readonly type: "accessChanged" };
 
@@ -83,11 +84,11 @@ function isIssueChange(value: unknown): value is IssueChange {
   return typeof projectKey === "string" && typeof identifier === "string";
 }
 
-function parseChange(data: string): IssueChange | null {
+function parseChange(data: string) {
   try {
     const value: unknown = JSON.parse(data);
 
-    if (isIssueChange(value)) return value;
+    if (isRecord(value)) return value;
   } catch {
     // A malformed hint is ignored.
   }
@@ -382,7 +383,16 @@ export class LiveUpdates {
       case "issueChanged": {
         const change = parseChange(event.data);
 
-        if (change) this.emit({ type: "issueChanged", change });
+        if (isIssueChange(change)) this.emit({ type: "issueChanged", change });
+
+        break;
+      }
+
+      case "projectEvidenceChanged": {
+        const key = parseChange(event.data)?.["projectKey"];
+
+        if (typeof key === "string")
+          this.emit({ type: "projectEvidenceChanged", projectKey: key });
 
         break;
       }

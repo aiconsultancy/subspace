@@ -43,7 +43,11 @@ work, and see which completed issues still need evidence.
 
 The top-level route loads the page separately from the shared app layout. Its
 project-scoped query keeps one snapshot per filter set, refreshes on live
-issue updates and is cleared when access changes. The state labelled **Done** uses the API's `completed`
+issue updates and is cleared when access changes. Successful issue and
+evidence writes restart the affected project's reads, including when a new
+issue changes its tracker group's total without adding evidence. A live
+hint also refreshes this project's groups when a readable tracker in another
+project changes. The state labelled **Done** uses the API's `completed`
 value. Filters determine the summary and matching counts. The row previews
 show the API's latest six live entries, including entries outside the filter.
 

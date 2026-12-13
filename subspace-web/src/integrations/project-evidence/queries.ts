@@ -1,16 +1,13 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { useLiveRefresh } from "@/integrations/live/hooks.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 import { shouldRetry } from "@/lib/query-client.ts";
 
 import { fetchProjectEvidence, staleCursorType } from "./api.ts";
-import {
-  invalidateProjectEvidence,
-  restartProjectEvidence,
-} from "./invalidation.ts";
+import { restartProjectEvidence } from "./invalidation.ts";
 import { projectEvidenceKeys } from "./keys.ts";
+import { useLiveProjectEvidence } from "./live.ts";
 import { matchesEvidenceDirectory, projectEvidenceResults } from "./results.ts";
 
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
@@ -116,10 +113,7 @@ export function useProjectEvidence(
   const hasNextPage =
     list.hasNextPage && !restartRequired && data !== undefined;
 
-  // Reconnection may have missed an issue change: start at page one too.
-  useLiveRefresh(project === null ? [] : [project], () => {
-    if (project !== null) invalidateProjectEvidence(queryClient, project);
-  });
+  useLiveProjectEvidence(project);
 
   return {
     data,

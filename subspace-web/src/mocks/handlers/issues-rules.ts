@@ -8,7 +8,7 @@ import { problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 import { emitLive } from "@/mocks/state.ts";
 
-import { canEdit, issueById, keyOf } from "./issues-store.ts";
+import { canEdit, issueById, issueStore, keyOf } from "./issues-store.ts";
 
 import type { IssueRecord } from "./issues-store.ts";
 
@@ -170,4 +170,25 @@ export function liveChange(issue: IssueRecord, action: string) {
       occurredAt: new Date().toISOString(),
     },
   });
+}
+
+/** Publishes a project-only hint when another project's tracker group changed. */
+export function liveTrackerEvidenceChange(tracker: IssueRecord) {
+  const projects = new Set(
+    issueStore()
+      .issues.filter(
+        (child) =>
+          child.parentId === tracker.id &&
+          child.archivedAt === null &&
+          child.projectKey !== tracker.projectKey,
+      )
+      .map((child) => child.projectKey),
+  );
+
+  for (const projectKey of projects)
+    emitLive({
+      event: "projectEvidenceChanged",
+      data: { projectKey },
+      trackerProjectKey: tracker.projectKey,
+    });
 }
