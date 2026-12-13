@@ -962,7 +962,14 @@ class InstalledFleet(unittest.TestCase):
         # Unconfirmed captains are left to the full commission after the restart.
         self.assertEqual(len(servers[4098].creates), 1)
 
+    def test_dispatch_with_irc_checkins(self):
+        with patch.object(runtime, "irc_checkins", return_value=True):
+            self.check_dispatch_pins(True)
+
     def test_agent_dispatch_pins_the_rear_admiral_and_lets_captains_answer(self):
+        self.check_dispatch_pins(False)
+
+    def check_dispatch_pins(self, timers):
         config, secrets = crew_fleet("ouzel")
         config["api"] = {"url": "https://subspace.example.com"}
         config["agentDispatch"] = {"enabled": True, "pollIntervalSeconds": 60}
@@ -1009,6 +1016,13 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotIn("fleetControl", rear)
         engine = json.loads((self.etc / "opencode-ouzel.json").read_text())
         self.assertEqual(engine["plugins"][1]["options"]["socketPath"], ouzel["fleetControl"]["socketPath"])
+        self.assertEqual(ouzel.get("checkInRear"), rear["account"] if timers else None)
+        self.assertEqual(engine["plugins"][1]["options"].get("ircTimers", False), timers)
+        for action in ("stargate_timer", "fleet_timer"):
+            rule = {"action": action, "resource": "irc", "effect": "allow"}
+            self.assertEqual(rule in ouzel["backend"]["permissions"], timers)
+            self.assertEqual(rule in servers[4097].sessions[captain_session]["permissions"], timers)
+            self.assertNotIn(rule, rear["backend"]["permissions"])
         unit = (self.systemd / "subspace-fleet-gateway.service").read_text()
         self.assertIn(f"ReadWritePaths={self.state}/fleet-control/ouzel", unit.splitlines())
         directories.assert_any_call(self.state / "fleet-control/ouzel", 0o2750, runtime.GATEWAY, "ss-ouzel")
