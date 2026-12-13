@@ -11,6 +11,9 @@ When a captain reports a missing tool, ask which project pins, user-level
 tools and isolated test services the ship tried. Share a working command
 from another ship when available. Route genuine system package, access or
 runner needs to the operator with the exact check and a sanitised error.
+For a fresh review, coordinate one isolated launch per reviewer through
+the captain's skill. Check existing results and quota before assigning
+another ship. A different ship alone cannot establish isolation.
 
 ## Provider quota
 

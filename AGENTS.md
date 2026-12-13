@@ -320,6 +320,29 @@ another allowed model under the pairing rules through another read-only method.
 A launch error, timeout or missing receipt affects only the helper's own run. Completed reviews recorded in the PR still
 count, and any critical or high findings still need resolution.
 
+### Fresh reviews on OpenCode fleets
+
+A fresh `opencode --standalone run` per model qualifies under the same rules.
+The fleet's [standalone procedure](subspace-installer/lib/roles/captain/TOOLS.md#fresh-independent-reviews)
+is an alternative to the optional helper. It needs neither vendor CLI.
+For example, where both are configured, use `openai-proxy/gpt-6.2-sol#high`
+and `claude-proxy/claude-opus-5-5#high`. Keep the pairing, effort, rotation
+and delta rules above and below. Add the P0 to P3 definitions and the
+clearance threshold to the neutral prompt.
+
+A captain, authorised crew member or another captain can prepare the
+material and launch the reviewer. Start outside every checkout, with a
+private home, configuration and session database, only the selected proxy
+provider and read, glob and grep access to review material. No MCP servers,
+plugins, skills or instructions from the checkout. Do not resume or fork
+a session. An existing crew session with history can give advice only.
+
+Check for a review on the pinned head first. Verify the fresh session ID,
+model, effort, actual diff inspection and verdict. A comment-only review
+can supply that evidence. Record the result under **Reviews** as below.
+Keep any P0 or P1 open until fixed or refuted. Recheck the head when
+recording it. Queue reviews when capacity is limited.
+
 ### Run and record the reviews
 
 - Give each reviewer the pinned diff, and whenever the review method can read
