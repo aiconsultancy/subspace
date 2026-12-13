@@ -634,7 +634,7 @@ test.describe("the file viewer", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openGallery(page);
 
-    const table = page.getByRole("table");
+    const table = page.getByRole("group", { name: "Table", exact: true });
     const code = page.locator(".markdown pre");
 
     for (const block of [table, code]) {

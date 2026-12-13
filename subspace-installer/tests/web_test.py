@@ -429,7 +429,7 @@ class ActivationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             (root / "etc").mkdir()
-            units = ["subspace-fleet-web.service"]
+            units = ["subspace-fleet-firewall.service", "subspace-fleet-web.service"]
             if snapshot:
                 units += ["subspace-fleet-proxy.service", "subspace-fleet-usage-collect.timer"]
                 stage = root / "etc/staged-proxy"
@@ -458,21 +458,28 @@ echo activated
         result = self.activate()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            "systemctl is-enabled --quiet subspace-fleet-web.service", "python3 share-previews",
-            "systemctl start subspace-fleet-web.service", "activated"])
+            "systemctl is-enabled --quiet subspace-fleet-firewall.service",
+            "systemctl is-enabled --quiet subspace-fleet-web.service",
+            "systemctl reload-or-restart subspace-fleet-firewall.service", "python3 share-previews",
+            "systemctl start subspace-fleet-firewall.service subspace-fleet-web.service", "activated"])
         self.assertIn("warning: earlier previews could not be shared", result.stderr)
+
+    def test_a_failed_firewall_reload_stops_an_unchanged_install(self):
+        result = self.activate(failing="reload-or-restart", share=0)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines()[-1], "systemctl reload-or-restart subspace-fleet-firewall.service")
 
     def test_the_publisher_is_stopped_only_after_the_units_are_enabled_and_started_again_if_they_fail(self):
         # Enabling fails: activation stops before share-previews touches the publisher.
         result = self.activate(failing="enable", share=0, pending=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout.splitlines(), ["systemctl daemon-reload",
-                                                      "systemctl enable subspace-fleet-web.service"])
+            "systemctl enable subspace-fleet-firewall.service subspace-fleet-web.service"])
         # Starting the units fails after the publisher was stopped: it is started again.
         result = self.activate(failing="restart", share=0, pending=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout.splitlines()[2:], [
-            "python3 share-previews", "systemctl restart subspace-fleet-web.service",
+            "python3 share-previews", "systemctl restart subspace-fleet-firewall.service subspace-fleet-web.service",
             "systemctl start subspace-fleet-preview-publisher.service"])
 
     def test_staged_proxy_is_applied_only_when_activating_services(self):
@@ -485,7 +492,8 @@ echo activated
         self.assertEqual(automatic.returncode, 0, automatic.stderr)
         self.assertEqual(automatic.stdout.splitlines()[-3:], [
             "python3 activate-proxy",
-            "systemctl restart subspace-fleet-web.service subspace-fleet-proxy.service subspace-fleet-usage-collect.timer",
+            "systemctl restart subspace-fleet-firewall.service subspace-fleet-web.service "
+            "subspace-fleet-proxy.service subspace-fleet-usage-collect.timer",
             "activated"])
 
         failed = self.activate(pending=True, snapshot=True, failing="activate-proxy")

@@ -34,6 +34,41 @@ loopback_address() {
     return 1
 }
 
+# Read the generated or live output chain, including its hook and policy, in rule order.
+firewall_output_chain() {
+    awk '
+        !NF { next }
+        { $1 = $1; sub(/ # handle [0-9]+$/, "") }
+        !closed && /^chain output *\{$/ { in_output = 1; next }
+        !in_output { next }
+        $0 == "}" { in_output = 0; closed = 1; next }
+        {
+            if ($0 ~ /^counter( packets [0-9]+ bytes [0-9]+)?$/) $0 = "counter"
+            else gsub(/(^| )counter( packets [0-9]+ bytes [0-9]+)?( |$)/, " ")
+            gsub(/ *; */, "; ")
+            gsub(/ *, */, ",")
+            gsub(/ *\{ */, " {")
+            gsub(/ *\} */, "} ")
+            $1 = $1
+            # nft sorts anonymous numeric sets and prints a singleton as a scalar.
+            if (match($0, /\{[0-9]+(,[0-9]+)*\}/)) {
+                count = split(substr($0, RSTART + 1, RLENGTH - 2), ids, ",")
+                for (i = 2; i <= count; i++) {
+                    uid = ids[i]
+                    for (j = i; j > 1 && ids[j - 1] + 0 > uid + 0; j--) ids[j] = ids[j - 1]
+                    ids[j] = uid
+                }
+                set = ids[1]
+                for (i = 2; i <= count; i++) set = set "," ids[i]
+                if (count > 1) set = "{" set "}"
+                $0 = substr($0, 1, RSTART - 1) set substr($0, RSTART + RLENGTH)
+            }
+            print
+        }
+        END { if (!closed) exit 1 }
+    ' "$@"
+}
+
 # Other private listeners (for example a shared Ergo) must have an explicit --allow-port rule in
 # the live prerouting chain, not merely a private-looking address.
 allowed_ports=$(nft -n list chain inet subspace_lockdown prerouting 2>/dev/null | awk '
@@ -202,10 +237,37 @@ else
     warn 'Agents can reach the cloud metadata service, so a cloud identity on this VM is available to them.'
 fi
 if [[ -f /etc/subspace-fleet/fleet.json ]]; then
-    if nft list table inet subspace_fleet >/dev/null 2>&1; then
-        pass "Fleet service firewall for the configured loopback services is loaded."
+    fleet_table=$(nft list table inet subspace_fleet 2>/dev/null) || fleet_table=
+    if grep -Eq '^[[:blank:]]*flags[[:blank:]]+([^,]+,[[:blank:]]*)*dormant([[:blank:]]*,|[[:blank:]]*$)' <<<"$fleet_table"; then
+        fail 'Fleet service firewall table is dormant. Re-run the installer.'
+    elif ! fleet_output=$(firewall_output_chain <<<"$fleet_table") ||
+            [[ $fleet_output != 'type filter hook output '* ]]; then
+        fail 'Fleet service firewall output chain is not loaded. Re-run the installer.'
+    elif [[ ! -r /etc/subspace-fleet/units ]]; then
+        fail 'Could not read the fleet service list for the engine firewall audit.'
+    elif ! fleet_policy=$(firewall_output_chain /etc/subspace-fleet/firewall.nft 2>/dev/null); then
+        fail 'Could not read the output chain in the generated fleet firewall policy. Re-run the installer.'
+    elif [[ $fleet_output != "$fleet_policy" ]]; then
+        fail 'Fleet service firewall output chain differs from the generated policy. Re-run the installer.'
     else
-        fail 'Fleet service firewall (inet subspace_fleet) is not loaded. Re-run the installer.'
+        pass 'Fleet service firewall output chain matches the generated policy.'
+        uid_reject='([0-9]+|\{[0-9]+(,[0-9]+)+\}) reject with tcp reset'
+        while IFS= read -r unit; do
+            [[ $unit == subspace-fleet-engine-*.service ]] || continue
+            engine=${unit#subspace-fleet-}
+            engine=${engine%.service}
+            if ! port=$(jq -er '.port | numbers' "/etc/subspace-fleet/$engine.json" 2>/dev/null) ||
+                    [[ ! $port =~ ^[0-9]+$ ]]; then
+                fail "Could not read the port for $unit. Re-run the installer."
+                continue
+            fi
+            for destination in 'ip daddr 127.0.0.1' 'ip6 daddr ::1'; do
+                rule="oifname \"lo\" $destination tcp dport $port meta skuid != "
+                if [[ ! $fleet_policy =~ (^|$'\n')"$rule"$uid_reject($'\n'|$) ]]; then
+                    fail "Loopback firewall rule for $unit (TCP port $port, $destination) is missing from the generated policy. Re-run the installer."
+                fi
+            done
+        done < /etc/subspace-fleet/units
     fi
     hook=$(nft -n list chain inet subspace_fleet private_egress 2>/dev/null) || hook=
     egress=$(nft -n list chain inet subspace_fleet officer_destinations 2>/dev/null) || egress=

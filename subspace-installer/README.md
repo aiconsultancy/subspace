@@ -3372,15 +3372,28 @@ Add the SSH account to `operatorUsers` before opening a tunnel. To reach
 them by a private HTTPS name instead, declare an [operator site](#operator-sites).
 
 The installer loads its own `inet subspace_fleet` nftables table before
-starting fleet services. Its socket UID rules allow only root and the
-listed operators to reach the dashboard and AgentsView. The rear admiral's
-and captains' Linux users, which their crew share, and Stargate can also
-reach CLIProxyAPI. In snapshot mode, the firewall also allows the proxy
-user's UID for the quota collector. CLIProxyAPI requires its client key
-and a distinct key for enabled management access. Incoming connections to
-all three ports from other interfaces are rejected. Keep this table when
-reloading a site-managed firewall. Apply your site's SSH and deliberate IRC
-listener policy separately, including Docker-published ports.
+starting fleet services. Its socket UID rules let root and the listed
+operators reach the dashboard and AgentsView. The web server can reach
+the services its sites proxy. The rear admiral's and captains' Linux
+users, which their crew share, and Stargate can also reach CLIProxyAPI.
+In snapshot mode, the firewall also allows the proxy user's UID for the
+quota collector. CLIProxyAPI requires its client key and a distinct key
+for enabled management access. The firewall rejects connections to those
+service ports from other interfaces.
+
+Each OpenCode engine port allows its officer's Linux user (shared with its
+crew), the shared Stargate gateway, and root. The web server's Linux user
+can also reach engines it proxies for OfficerCode. Other officers and
+operator accounts cannot connect directly. These rules cover `127.0.0.1`
+and `::1`, and the engine still requires its server password. With service
+activation enabled, the installer reloads the table on an unchanged re-run
+and replaces it on an update. Saved ports for inactive engines remain
+reserved for those engines. The VM audit checks that the live fleet output
+chain matches the generated firewall policy in rule order and that each
+configured engine has IPv4 and IPv6 loopback rules.
+Keep this table when reloading a site-managed firewall. Apply your site's
+SSH and deliberate IRC listener policy separately, including Docker-published
+ports.
 
 Guided setup also restricts private egress for each officer's Linux user,
 including its crew. The rules cover RFC 1918, carrier-grade NAT and IPv4
@@ -3748,7 +3761,8 @@ credential ownership and mode, and local Ergo channel seed generation. It
 verifies role provisioning, local service access rules, normal credential
 retention and explicit pruning, the Node toolchain, read-only reference
 checkouts and fresh worktree bases. It exercises nftables when permitted by
-the container and checks rule generation otherwise. For the offline checks,
+the container, including engine access by owner and gateway and refusal for
+other officers. It checks rule generation otherwise. For the offline checks,
 run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/agentsview_test.py`,
 `python3 -B subspace-installer/tests/headscale_test.py`,

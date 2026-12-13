@@ -1,17 +1,19 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
+import { screenshot } from "@/test/issue-evidence-writes.ts";
 import { server } from "@/test/msw-server.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 const oldIdentifier = "MOB-31";
 
-describe("evidence live updates", () => {
+describe("evidence live updates", { timeout: 15_000 }, () => {
   it("refreshes evidence after the open issue moves to another project", async () => {
     const { body, status } = await call<IssueDetail>("/issues/PLAT-31");
     let issue = body;
@@ -24,17 +26,48 @@ describe("evidence live updates", () => {
       http.get(`*/api/v1/issues/${movedIdentifier}`, () =>
         HttpResponse.json(issue),
       ),
-      http.get(`*/api/v1/issues/${movedIdentifier}/evidence`, () =>
+      http.get(`*/api/v1/issues/${issueEvidenceEntry.issueId}/evidence`, () =>
         HttpResponse.json({ items: [remote], nextCursor: null }),
       ),
     );
 
     const { live } = await renderLive("/issues/PLAT-31");
 
-    await screen.findByRole("article", { name: remote.title });
+    const article = await screen.findByRole(
+      "article",
+      { name: remote.title },
+      { timeout: 8000 },
+    );
+
     await waitFor(() => {
       expect(live.watched()).toContain("PLAT");
     });
+
+    const user = userEvent.setup();
+    server.use(
+      http.post(
+        "*/api/v1/issues/:reference/evidence/:entry/images",
+        () => new HttpResponse(null, { status: 503 }),
+      ),
+    );
+    await user.click(within(article).getByRole("button", { name: "Edit" }));
+    const edit = within(screen.getByRole("form", { name: "Edit evidence" }));
+    await user.upload(
+      edit.getByLabelText("Add screenshots"),
+      screenshot("failed.png"),
+    );
+    await user.click(edit.getByRole("button", { name: "Save" }));
+    await screen.findByRole("button", { name: "Retry failed.png" });
+    await user.click(screen.getByRole("button", { name: "Add evidence" }));
+    const draft = within(screen.getByRole("form", { name: "Add evidence" }));
+    await user.type(
+      draft.getByRole("textbox", { name: "What does it show?" }),
+      "The draft survives",
+    );
+    await user.upload(
+      draft.getByLabelText("Add screenshots"),
+      screenshot("staged.png"),
+    );
 
     issue = {
       ...issue,
@@ -46,6 +79,15 @@ describe("evidence live updates", () => {
     // The source project's move event already names the new identifier.
     live.change("PLAT", issue.id, movedIdentifier);
     await screen.findByRole("article", { name: remote.title });
+    expect(
+      screen.getByRole("textbox", { name: "What does it show?" }),
+    ).toHaveValue("The draft survives");
+    expect(
+      screen.getByRole("button", { name: "Remove staged.png" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Retry failed.png" }),
+    ).toBeVisible();
     await waitFor(() => {
       expect(live.watched()).toContain("MOB");
     });
@@ -76,7 +118,7 @@ describe("evidence live updates", () => {
         http.get(`*/api/v1/issues/${oldIdentifier}`, () =>
           HttpResponse.json(body),
         ),
-        http.get("*/api/v1/issues/PLAT-31/evidence", () =>
+        http.get(`*/api/v1/issues/${issueEvidenceEntry.issueId}/evidence`, () =>
           HttpResponse.json({ items: [remote], nextCursor: null }),
         ),
       );

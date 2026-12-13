@@ -25,6 +25,7 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     private var requests = 0
     private var passThrough = false
     private var checksCancellation = true
+    private var sentUpdates: [IssueUpdateRequest] = []
 
     init(pageSize: Int = 1) {
         base = FakeIssuesService.sample(pageSize: pageSize)
@@ -32,6 +33,8 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
 
     var pending: [Call] { lock.withLock { waiting.values.map(\.call).sorted { $0.id < $1.id } } }
     var requestCount: Int { lock.withLock { requests } }
+    /// Every update sent, in order.
+    var updates: [IssueUpdateRequest] { lock.withLock { sentUpdates } }
     var epoch: Int { lock.withLock { hiddenByEpoch.count - 1 } }
     var hidden: Set<String> { lock.withLock { hiddenByEpoch[hiddenByEpoch.count - 1] } }
 
@@ -122,6 +125,8 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     }
 
     func updateIssue(_ request: IssueUpdateRequest) async throws -> IssueDetail {
+        if lock.withLock({ checksCancellation }) { try Task.checkCancellation() }
+        lock.withLock { sentUpdates.append(request) }
         let hidden = try await gate("write")
         let current = try await base.readIssue(id: request.issueId)
         if hidden.contains(current.fields.projectId) { throw IssueServiceError.failure(.forbidden) }

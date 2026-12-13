@@ -15,7 +15,7 @@ use crate::{
     Issues,
     tests::{
         has, label,
-        offline::{Offline, attach_hub, board_with_hub, offline_with, settle_board},
+        offline::{Offline, attach_hub, board_with_hub, offline_with, settle_board, wait_for},
         render,
     },
 };
@@ -46,7 +46,7 @@ fn entry(id: &str, title: &str, images: &[&str], size: usize) -> Value {
         "commitSha":"a1b2c3d4e5f6789012345678901234567890abcd",
         "createdBy":author(), "updatedBy":null, "relayedCrew":null, "source":"rest",
         "createdAt":"2026-11-28T12:00:00Z", "updatedAt":"2026-11-28T12:00:00Z",
-        "version":1,"canEdit":true
+        "version":1,"mediaRevision":images.len(),"canEdit":true
     })
 }
 
@@ -216,17 +216,14 @@ fn returning_to_an_issue_renders_its_cached_rows_during_the_read(cx: &mut TestAp
     assert!(!has(cx, ENTRY));
 
     state.store(2, Ordering::Release);
-    board.update(cx, |board, cx| board.open_detail("SUB-1".into(), cx));
-    settle_board(&board, cx, |board| {
-        board
-            .issue_view
-            .issue_evidence
-            .key
-            .as_ref()
-            .is_some_and(|key| key.issue == "1")
-    });
     cx.update(|window, cx| {
-        assert!(board.read(cx).evidence_pending());
+        board.update(cx, |board, cx| {
+            board.open_detail("SUB-1".into(), cx);
+            let hub = board.hub.clone().unwrap();
+            wait_for(|| super::read_key(&hub.snapshot()).is_some_and(|key| key.issue == "1"));
+            board.poll_hub(cx);
+            assert!(board.evidence_pending());
+        });
         window.render_frame(cx);
     });
     assert_eq!(label(cx, ENTRY).as_deref(), Some("First read"));

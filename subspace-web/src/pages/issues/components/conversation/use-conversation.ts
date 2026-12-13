@@ -78,7 +78,7 @@ export function useConversation(
   const key = issue.identifier;
   const { queryClient } = useServices();
   const threads = useThreads(key, true);
-  const activity = useActivity(key, true);
+  const activity = useActivity(issue, true);
   const entries = activity.data?.items ?? [];
   const decisionKeys = useDecisionKeys(loggedDecisionIds(entries));
   const writes = useCommentWrites(key);

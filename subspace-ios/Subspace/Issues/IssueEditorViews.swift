@@ -4,28 +4,10 @@ public struct IssueCreateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var viewModel: IssueCreateViewModel
     @FocusState private var isTitleFocused: Bool
-    private let onAppearViewModel: (IssueCreateViewModel) -> Void
     private let onCreated: (IssueDetail) -> Void
 
-    public init(
-        service: any IssuesService,
-        projects: [IssueProject],
-        defaultProjectScope: IssueProjectScope = .allProjects,
-        onAppearViewModel: @escaping (IssueCreateViewModel) -> Void = { _ in },
-        onDeviceRevoked: @escaping () -> Void = {},
-        onAccountForbidden: @escaping () -> Void = {},
-        onCreated: @escaping (IssueDetail) -> Void
-    ) {
-        _viewModel = State(
-            initialValue: IssueCreateViewModel(
-                service: service,
-                projects: projects,
-                defaultProjectScope: defaultProjectScope,
-                onDeviceRevoked: onDeviceRevoked,
-                onAccountForbidden: onAccountForbidden
-            )
-        )
-        self.onAppearViewModel = onAppearViewModel
+    public init(viewModel: IssueCreateViewModel, onCreated: @escaping (IssueDetail) -> Void) {
+        _viewModel = State(initialValue: viewModel)
         self.onCreated = onCreated
     }
 
@@ -62,7 +44,6 @@ public struct IssueCreateSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 isTitleFocused = true
-                onAppearViewModel(viewModel)
             }
             .onDisappear {
                 viewModel.cancel()
@@ -91,21 +72,13 @@ public struct IssueCreateSheet: View {
     }
 }
 
-public struct IssueQuickJumpSheet: View {
+struct IssueQuickJumpSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Bindable var viewModel: IssuesListViewModel
+    let store: IssuesStore
     @FocusState private var isQueryFocused: Bool
     let onSelect: (IssueListItem) -> Void
 
-    public init(
-        viewModel: IssuesListViewModel,
-        onSelect: @escaping (IssueListItem) -> Void
-    ) {
-        self.viewModel = viewModel
-        self.onSelect = onSelect
-    }
-
-    public var body: some View {
+    var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
@@ -115,9 +88,9 @@ public struct IssueQuickJumpSheet: View {
                     TextField(
                         "Issue ID or title",
                         text: Binding(
-                            get: { viewModel.quickJumpQuery },
+                            get: { store.snapshot.quickJump?.query ?? "" },
                             set: { query in
-                                Task { await viewModel.updateQuickJumpQuery(query) }
+                                Task { await store.quickJump(query) }
                             }
                         )
                     )
@@ -126,7 +99,7 @@ public struct IssueQuickJumpSheet: View {
                     .submitLabel(.go)
                     .focused($isQueryFocused)
                     .onSubmit {
-                        if let topMatch = viewModel.quickJumpMatches.first {
+                        if let topMatch = store.snapshot.quickJumpResults.first {
                             onSelect(topMatch)
                             dismiss()
                         }
@@ -140,14 +113,14 @@ public struct IssueQuickJumpSheet: View {
 
                 Divider()
 
-                if viewModel.quickJumpMatches.isEmpty {
+                if store.snapshot.quickJumpResults.isEmpty {
                     ContentUnavailableView(
                         "No matching issues",
                         systemImage: "magnifyingglass",
                         description: Text("Try searching by identifier such as DEMO-12 or title keywords.")
                     )
                 } else {
-                    List(viewModel.quickJumpMatches) { item in
+                    List(store.snapshot.quickJumpResults) { item in
                         Button {
                             onSelect(item)
                             dismiss()
@@ -178,6 +151,6 @@ public struct IssueQuickJumpSheet: View {
 
 #if DEBUG
 #Preview("Issues workspace") {
-    IssuesWorkspaceView(service: FakeIssuesService.sample())
+    IssuesWorkspaceView(model: IssuesWorkspaceModel(service: FakeIssuesService.sample()))
 }
 #endif

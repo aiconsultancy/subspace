@@ -52,7 +52,9 @@ an experiment, Windows (ConPTY). Each dashboard reads its service
 directly: GitHub reads and writes pull requests and issues. The Issues board
 uses [Subspace API](docs/issues.md): lists, the full issue view, editing,
 creation, comments, images, attachments, linked pull requests and live updates
-over server-sent events. Channels follows the selected initiative's channels
+over server-sent events. [Issue evidence](docs/changes/issue-evidence/README.md)
+is available when the API serves the endpoint. Retries reuse the original Add
+or screenshot upload request key. Channels follows the selected initiative's channels
 and, when the initiative belongs to another fleet, that fleet's IRC server.
 
 ## Board guides

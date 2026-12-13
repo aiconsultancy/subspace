@@ -8,6 +8,33 @@ type Uploads = typeof postgres.uploads | typeof sqlite.uploads;
 /** Evidence screenshots are their own upload kind, never an issue image or attachment. */
 export const evidenceUploadKind = "evidence";
 
+export const evidenceReplayFilter = (
+  evidence: Evidence,
+  organisationId: string,
+  creatorId: string,
+  key: string,
+) =>
+  and(
+    eq(evidence.organisationId, organisationId),
+    eq(evidence.createdById, creatorId),
+    eq(evidence.idempotencyKey, key),
+  );
+
+export const evidenceImageReplayFilter = (
+  uploads: Uploads,
+  organisationId: string,
+  evidenceId: string,
+  uploaderId: string,
+  key: string,
+) =>
+  and(
+    eq(uploads.organisationId, organisationId),
+    eq(uploads.kind, evidenceUploadKind),
+    eq(uploads.evidenceId, evidenceId),
+    eq(uploads.uploadedById, uploaderId),
+    eq(uploads.idempotencyKey, key),
+  );
+
 export const evidenceRowScope = (
   evidence: Evidence,
   organisationId: string,
@@ -112,6 +139,10 @@ export const entryImagesFilter = (
     mediaId === undefined ? undefined : eq(uploads.id, mediaId.toLowerCase()),
     inArray(uploads.state, ["pending", "ready"]),
   );
+
+/** Deletion preserves replay keys only for screenshots that were published. */
+export const deletedEvidenceImageKey = (uploads: Uploads) =>
+  sql`case when ${uploads.state} = 'pending' then null else ${uploads.idempotencyKey} end`;
 
 /** The one pending evidence screenshot a finished upload makes ready. */
 export const pendingEvidenceImageFilter = (

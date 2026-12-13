@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import { Multipart } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { withCrew } from "./crew";
 import { onBackend } from "./db/selected";
@@ -11,7 +12,7 @@ import {
   IssueEvidence,
   type IssueEvidenceAdd,
   type IssueEvidenceEdit,
-  IssueEvidenceImage,
+  IssueEvidenceImageUpload,
   RemoveIssueEvidence,
 } from "./issue-evidence-model";
 import {
@@ -22,17 +23,16 @@ import {
   type UploadedFile,
 } from "./media";
 import { mediaBody } from "./media-contract";
-import { imageFile } from "./media-http";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./stores/issue-evidence/contract";
 import {
   addIssueEvidence,
   editIssueEvidence,
-  issueEvidenceImageDto,
   type IssueEvidencePageQuery,
   listIssueEvidence,
   publishIssueEvidenceImage,
+  readIssueEvidenceEntry,
   readIssueEvidenceImage,
   removeIssueEvidence,
   removeIssueEvidenceImage,
@@ -48,7 +48,7 @@ import {
 } from "./stores/issue-evidence/sqlite";
 import { mediaWriteStorePostgres } from "./stores/media-writes/postgres";
 import { mediaWriteStoreSqlite } from "./stores/media-writes/sqlite";
-import { pageOf, PageQuery, Ref, Uuid } from "./validation";
+import { IdempotencyKey, pageOf, PageQuery, Ref, Uuid } from "./validation";
 
 const readOnly = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 
@@ -126,13 +126,21 @@ export const storeEvidenceImage = (
   evidenceId: string,
   file: { name: string; contentType: string },
   bytes: Buffer,
+  idempotencyKey?: string,
 ) =>
   Effect.flatMap(fileUploads, (uploads) =>
     storeReservedFile(
       {
         reserve: (reserved) =>
           writeIssueEvidenceWith((store) =>
-            reserveIssueEvidenceImage(store, member, reference, evidenceId, reserved),
+            reserveIssueEvidenceImage(
+              store,
+              member,
+              reference,
+              evidenceId,
+              reserved,
+              idempotencyKey,
+            ),
           ),
         publish: (row) =>
           writeIssueEvidenceWith((store) => publishIssueEvidenceImage(store, member, row)),
@@ -143,16 +151,17 @@ export const storeEvidenceImage = (
       bytes,
       { settle: true },
     ),
-  ).pipe(Effect.map(issueEvidenceImageDto));
+  );
 
 export const addEvidenceImage = (
   member: Member,
   reference: string,
   evidenceId: string,
   file: UploadedFile,
+  idempotencyKey?: string,
 ) =>
   Effect.flatMap(uploadedBytes(file, imageTypes, maxImageBytes), (bytes) =>
-    storeEvidenceImage(member, reference, evidenceId, file, bytes),
+    storeEvidenceImage(member, reference, evidenceId, file, bytes, idempotencyKey),
   );
 
 export const evidenceImageBytes = (
@@ -171,6 +180,10 @@ export const evidenceImageBytes = (
 const params = { reference: Ref };
 const entryParams = { ...params, evidenceId: Uuid };
 const imageParams = { ...entryParams, mediaId: Uuid };
+const evidenceImageFile = Schema.Struct({
+  file: Multipart.SingleFileSchema,
+  idempotencyKey: Schema.optional(IdempotencyKey),
+}).pipe(HttpApiSchema.asMultipart({ maxParts: 2, maxFileSize: maxImageBytes }));
 
 export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")
   .add(
@@ -184,6 +197,11 @@ export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")
       params,
       payload: AddIssueEvidence,
       success: IssueEvidence.pipe(HttpApiSchema.status(201)),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get("getIssueEvidence", "/issues/:reference/evidence/:evidenceId", {
+      params: entryParams,
+      success: IssueEvidence,
       error: endpointErrors,
     }),
     HttpApiEndpoint.patch("editIssueEvidence", "/issues/:reference/evidence/:evidenceId", {
@@ -203,8 +221,8 @@ export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")
       "/issues/:reference/evidence/:evidenceId/images",
       {
         params: entryParams,
-        payload: imageFile,
-        success: IssueEvidenceImage.pipe(HttpApiSchema.status(201)),
+        payload: evidenceImageFile,
+        success: IssueEvidenceImageUpload.pipe(HttpApiSchema.status(201)),
         error: endpointErrors,
       },
     ),
@@ -248,6 +266,15 @@ export const issueEvidenceHandlers = (
     .handle("addIssueEvidence", ({ params, payload: { relayedCrew, ...input } }) =>
       handleDb(withRelay(relayedCrew, (member) => addEvidence(member, params.reference, input))),
     )
+    .handle("getIssueEvidence", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          readIssueEvidenceWith((store) =>
+            readIssueEvidenceEntry(store, member, params.reference, params.evidenceId),
+          ),
+        ),
+      ),
+    )
     .handle("editIssueEvidence", ({ params, payload: { relayedCrew, ...input } }) =>
       handleDb(
         withRelay(relayedCrew, (member) =>
@@ -265,7 +292,13 @@ export const issueEvidenceHandlers = (
     .handle("uploadIssueEvidenceImage", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          addEvidenceImage(member, params.reference, params.evidenceId, payload.file),
+          addEvidenceImage(
+            member,
+            params.reference,
+            params.evidenceId,
+            payload.file,
+            payload.idempotencyKey,
+          ),
         ),
       ),
     )

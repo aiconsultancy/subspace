@@ -7,6 +7,15 @@ import { toApiError } from "@/lib/api/errors.ts";
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
 
+export { useEvidenceItemFocus } from "./use-evidence-item-focus.ts";
+
+export { useIssueEvidenceRemoval } from "./use-issue-evidence-removal.ts";
+
+export type {
+  EvidenceIssue,
+  IssueEvidence,
+} from "@/integrations/issues/types.ts";
+
 export type IssueEvidenceEditor =
   | { readonly kind: "new" }
   | {
@@ -32,7 +41,7 @@ export type IssueEvidenceState =
     };
 
 /**
- * A 404 hides Evidence on older APIs. A 403 discards stale entries and shows
+ * A missing endpoint hides Evidence. A 403 discards stale entries and shows
  * Retry, as does any first-load error. Other refresh failures keep the last
  * entries and show a notice. Only ready evidence has a count.
  */
@@ -41,7 +50,17 @@ export function useIssueEvidenceState(key: string): IssueEvidenceState {
   const removedEntries = useRemovedEvidenceEntries(key);
   const failure = error === null ? null : toApiError(error);
 
-  if (failure?.kind === "notFound") return { status: "unsupported" };
+  if (failure?.kind === "notFound" && failure.problem === null)
+    return { status: "unsupported" };
+
+  if (failure?.kind === "issueNotFound")
+    return {
+      status: "failed",
+      error: failure,
+      retry: () => {
+        void refetch();
+      },
+    };
 
   if (data !== undefined && failure?.kind !== "forbidden")
     return {

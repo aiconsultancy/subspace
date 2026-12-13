@@ -1,108 +1,58 @@
-import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useServices } from "@/app/services-context.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
-export interface EvidenceRemovalConfirmation {
-  readonly targetId: string;
+import { evidenceNeighbours } from "./use-evidence-item-focus.ts";
+
+interface RemovalFocus {
   readonly opener: HTMLButtonElement;
-  readonly status:
-    | "open"
-    | "dismissed"
-    | "removed"
-    | "removedWithFocusedOpener";
+  readonly neighbours: readonly string[];
 }
 
-export function closeEvidenceRemoval<T extends EvidenceRemovalConfirmation>(
-  current: T | null,
-  selected: T,
-  result: "dismissed" | { readonly openerHadFocus: boolean },
-): T | null {
-  if (result === "dismissed")
-    return current === selected && current.status === "open"
-      ? { ...current, status: "dismissed" }
-      : current;
-
-  if (
-    current === null ||
-    (current.opener !== selected.opener &&
-      current.targetId !== selected.targetId)
-  )
-    return current;
-
-  if (current.status === "open") return { ...current, status: "removed" };
-
-  if (current.status === "dismissed")
-    return {
-      ...current,
-      status: result.openerHadFocus ? "removedWithFocusedOpener" : "removed",
-    };
-
-  return current;
+interface RemovalOptions<T> {
+  readonly successMessage: string;
+  readonly canRemove: (selection: T) => boolean;
+  readonly focusFallback: (neighbours: readonly string[]) => void;
 }
 
-/** Restores focus on dialog close and when a dismissed removal takes it away. */
-export function useEvidenceRemovalFocus(
-  selection: EvidenceRemovalConfirmation | null,
-  present: boolean,
-  fallback: () => void,
-) {
-  const focusFallback = useEffectEvent(fallback);
-
-  const removedOpener =
-    selection?.status === "removedWithFocusedOpener" && !present
-      ? selection.opener
-      : undefined;
-
-  useLayoutEffect(() => {
-    if (removedOpener === undefined) return;
-
-    const active = document.activeElement;
-
-    if (
-      active === document.body ||
-      (active === removedOpener && !removedOpener.isConnected)
-    )
-      focusFallback();
-  }, [removedOpener]);
-
-  return (event: Event) => {
-    event.preventDefault();
-
-    if (
-      (selection?.status === "open" || selection?.status === "dismissed") &&
-      selection.opener.isConnected &&
-      !selection.opener.disabled
-    )
-      selection.opener.focus();
-    else fallback();
-  };
-}
-
-/** Keeps a confirmation busy until the write settles and reports its result. */
-export function useIssueEvidenceRemoval(successMessage: string) {
+/** Owns the selection until the dialog closes and tracks any pending removal. */
+export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
+  successMessage,
+  canRemove,
+  focusFallback,
+}: RemovalOptions<T>) {
   const { sessionResets } = useServices();
+  const [selection, setSelection] = useState<T | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const dismissed = useRef(false);
+  const focus = useRef<RemovalFocus>(null);
+  const pending = useRef<{ dismissed: boolean }>(null);
 
-  function setDismissed(value: boolean) {
-    dismissed.current = value;
+  // Retire the selection before children render if a read or access change closes it.
+  if (selection !== null && !canRemove(selection)) setSelection(null);
+
+  function open(target: T, opener: HTMLButtonElement, ids: readonly string[]) {
+    focus.current = { opener, neighbours: evidenceNeighbours(ids, target.id) };
+    setSelection(target);
   }
 
-  async function remove(write: () => Promise<unknown>) {
-    const scope = sessionResets.scope();
+  async function remove(write: (target: T) => Promise<unknown>) {
+    if (selection === null) return;
 
-    setDismissed(false);
+    const scope = sessionResets.scope();
+    const attempt = { dismissed: false };
+
+    pending.current = attempt;
     setProblem(null);
     setBusy(true);
 
     let message: string | null = null;
 
     try {
-      await write();
+      await write(selection);
     } catch (error) {
       const failure = toApiError(error);
 
@@ -112,14 +62,48 @@ export function useIssueEvidenceRemoval(successMessage: string) {
           : writeProblem(failure, "evidence");
     }
 
-    setBusy(false);
-
     if (!scope.current) return;
 
+    pending.current = null;
+    setBusy(false);
     setProblem(message);
 
-    if (message === null && dismissed.current) toast.success(successMessage);
+    if (message === null && attempt.dismissed) toast.success(successMessage);
   }
 
-  return { busy, problem, remove, setDismissed };
+  return {
+    selection,
+    open,
+    busy,
+    problem,
+    remove,
+    handleDismiss: () => {
+      if (pending.current !== null) pending.current.dismissed = true;
+
+      setSelection(null);
+    },
+    handleRestoreFocus: (event: Event) => {
+      event.preventDefault();
+
+      const target = focus.current;
+
+      focus.current = null;
+
+      if (target === null) return;
+
+      const active = document.activeElement;
+      const dialog = event.target;
+
+      if (
+        active !== document.body &&
+        active?.isConnected &&
+        !(dialog instanceof Node && dialog.contains(active))
+      )
+        return;
+
+      if (target.opener.isConnected && !target.opener.disabled)
+        target.opener.focus();
+      else focusFallback(target.neighbours);
+    },
+  };
 }

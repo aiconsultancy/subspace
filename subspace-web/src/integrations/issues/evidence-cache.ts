@@ -1,4 +1,8 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import {
+  queryOptions,
+  replaceEqualDeep,
+  useQuery,
+} from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
@@ -11,11 +15,35 @@ import { issueKeys } from "./keys.ts";
 
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { Services } from "@/app/services.ts";
-import type { IssueDetail, IssueEvidence } from "./types.ts";
+import type {
+  EvidenceMediaSnapshot,
+  IssueDetail,
+  IssueEvidence,
+} from "./types.ts";
 
 export function issueEvidenceQuery(services: Services, key: string) {
   return queryOptions({
     queryKey: issueKeys.issueEvidence(key),
+    structuralSharing: (previous, next) => {
+      // TanStack erases the types at this callback boundary. The query and its writers share EvidenceList.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const [before, after] = [previous, next] as [
+        EvidenceList | undefined,
+        EvidenceList,
+      ];
+
+      if (before === undefined) return after;
+
+      const entries = new Map(before.items.map((entry) => [entry.id, entry]));
+
+      const items = after.items.map((entry) => {
+        const current = entries.get(entry.id);
+
+        return current === undefined ? entry : mergeEntry(current, entry, true);
+      });
+
+      return replaceEqualDeep(before, { ...after, items });
+    },
     queryFn: async () => {
       watchIssueEvidence(services);
 
@@ -32,9 +60,15 @@ export async function refreshIssueEvidence(
   queryClient: QueryClient,
   key: string,
 ) {
+  const marker = issueKeys.activity("").at(-1);
+
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: issueKeys.issueEvidence(key) }),
-    queryClient.invalidateQueries({ queryKey: issueKeys.activity(key) }),
+    queryClient.invalidateQueries({
+      queryKey: issueKeys.details,
+      predicate: (query) =>
+        query.queryKey.at(-1) === marker && query.meta?.["issueId"] === key,
+    }),
   ]);
 }
 
@@ -42,10 +76,13 @@ export async function refreshIssueEvidence(
 export async function refreshIssueEvidenceAfterWrite(
   queryClient: QueryClient,
   key: string,
+  identifier = key,
 ) {
   const project =
     queryClient.getQueryData<IssueDetail>(issueKeys.detail(key))?.projectKey ??
-    key.slice(0, key.lastIndexOf("-"));
+    queryClient.getQueryData<IssueDetail>(issueKeys.detail(identifier))
+      ?.projectKey ??
+    identifier.slice(0, identifier.lastIndexOf("-"));
 
   const dependentLists = {
     queryKey: issueKeys.all,
@@ -100,9 +137,8 @@ interface EvidenceQuery {
 
 interface EvidenceListSnapshot {
   readonly entries: readonly IssueEvidence[];
-  readonly fetched: EvidenceList | undefined;
-  readonly removedMedia: Set<string>;
   readonly seenEntries: Set<string>;
+  // This is a useSyncExternalStore snapshot, so changes replace the set.
   readonly removedEntries: ReadonlySet<string>;
 }
 
@@ -114,19 +150,6 @@ function evidenceList(queryClient: QueryClient, key: string) {
   return queryClient.getQueryCache().find<EvidenceList>({
     queryKey: issueKeys.issueEvidence(key),
   });
-}
-
-/** A removal succeeded or a later read showed that the image was gone. */
-export function evidenceImageWasRemoved(
-  queryClient: QueryClient,
-  key: string,
-  id: string,
-) {
-  const query = evidenceList(queryClient, key);
-
-  return (
-    query !== undefined && snapshots.get(query)?.removedMedia.has(id) === true
-  );
 }
 
 function removedEvidenceEntries(queryClient: QueryClient, key: string) {
@@ -165,6 +188,16 @@ export function useRemovedEvidenceEntries(key: string) {
   return useSyncExternalStore(subscribe, read, read);
 }
 
+export function cachedEvidenceEntry(
+  queryClient: QueryClient,
+  key: string,
+  id: string,
+) {
+  return evidenceList(queryClient, key)?.state.data?.items.find(
+    (entry) => entry.id === id,
+  );
+}
+
 /** Uses the saved entry as a fallback unless a complete read confirmed its removal. */
 export function evidenceEntryAfterSave(
   queryClient: QueryClient,
@@ -173,9 +206,7 @@ export function evidenceEntryAfterSave(
 ) {
   if (evidenceEntryWasRemoved(queryClient, key, saved.id)) return null;
 
-  const entries = evidenceList(queryClient, key)?.state.data?.items;
-
-  return entries?.find(({ id }) => id === saved.id) ?? saved;
+  return cachedEvidenceEntry(queryClient, key, saved.id) ?? saved;
 }
 
 function trackRemovedEntries(
@@ -204,26 +235,6 @@ function trackRemovedEntries(
   return next.size === removed.size && [...next].every((id) => removed.has(id))
     ? removed
     : next;
-}
-
-function trackRemovedMedia(
-  before: readonly IssueEvidence[] | undefined,
-  { items, more }: EvidenceList,
-  removed: Set<string>,
-) {
-  const present = new Set(
-    items.flatMap(({ media }) => media.map(({ id }) => id)),
-  );
-
-  const readEntries = more ? new Set(items.map(({ id }) => id)) : undefined;
-
-  for (const id of present) removed.delete(id);
-
-  for (const { id: entryId, media } of before ?? []) {
-    if (readEntries?.has(entryId) === false) continue;
-
-    for (const { id } of media) if (!present.has(id)) removed.add(id);
-  }
 }
 
 /** Watches evidence writes and refreshes for as long as these services live. */
@@ -270,16 +281,11 @@ function recordEvidenceList(
   manual: boolean,
 ) {
   const previous = snapshots.get(query);
-  const removedMedia = previous?.removedMedia ?? new Set<string>();
   const seenEntries = previous?.seenEntries ?? new Set<string>();
   const removedEntries = previous?.removedEntries ?? noRemovedEntries;
 
-  if (!manual) trackRemovedMedia(previous?.fetched?.items, after, removedMedia);
-
   snapshots.set(query, {
     entries: after.items,
-    fetched: manual ? previous?.fetched : after,
-    removedMedia,
     seenEntries,
     removedEntries: manual
       ? removedEntries
@@ -314,9 +320,16 @@ export function addCachedEvidenceEntry(
 
   if (query !== undefined) snapshots.get(query)?.seenEntries.add(entry.id);
 
-  updateIssueEvidence(services, key, (entries) =>
-    entries.some(({ id }) => id === entry.id) ? entries : [entry, ...entries],
-  );
+  updateIssueEvidence(services, key, (entries) => {
+    if (entries.some(({ id }) => id === entry.id))
+      return entries.map((current) =>
+        current.id === entry.id ? mergeEntry(current, entry, false) : current,
+      );
+
+    return evidenceEntryWasRemoved(services.queryClient, key, entry.id)
+      ? entries
+      : [entry, ...entries];
+  });
 }
 
 export function removeCachedEvidenceEntry(
@@ -338,22 +351,62 @@ export function removeCachedEvidenceEntry(
   );
 }
 
-/** Records a successful removal before a pending upload can settle. */
-export function removeCachedEvidenceImage(
+function mergeMedia(
+  current: IssueEvidence,
+  snapshot: EvidenceMediaSnapshot,
+  read: boolean,
+) {
+  const before = current.mediaRevision;
+  const after = snapshot.mediaRevision;
+
+  if (after > before || (after === before && read))
+    return { ...current, ...snapshot };
+
+  return current;
+}
+
+function mergeEntry(
+  current: IssueEvidence,
+  entry: IssueEvidence,
+  read: boolean,
+) {
+  const fields = entry.version >= current.version ? entry : current;
+
+  const media = mergeMedia(
+    current,
+    {
+      media: entry.media,
+      mediaRevision: entry.mediaRevision,
+    },
+    read,
+  );
+
+  return { ...fields, media: media.media, mediaRevision: media.mediaRevision };
+}
+
+export function applyEvidenceEdit(
+  services: Services,
+  key: string,
+  entry: IssueEvidence,
+) {
+  updateIssueEvidence(services, key, (entries) =>
+    entries.map((current) =>
+      current.id === entry.id ? mergeEntry(current, entry, false) : current,
+    ),
+  );
+}
+
+export function applyEvidenceMedia(
   services: Services,
   key: string,
   evidenceId: string,
-  mediaId: string,
+  snapshot: EvidenceMediaSnapshot,
 ) {
-  const query = evidenceList(services.queryClient, key);
-
-  if (query !== undefined) snapshots.get(query)?.removedMedia.add(mediaId);
-
   updateIssueEvidence(services, key, (entries) =>
-    entries.map((entry) =>
-      entry.id === evidenceId
-        ? { ...entry, media: entry.media.filter(({ id }) => id !== mediaId) }
-        : entry,
+    entries.map((current) =>
+      current.id === evidenceId
+        ? mergeMedia(current, snapshot, false)
+        : current,
     ),
   );
 }

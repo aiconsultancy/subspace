@@ -206,6 +206,32 @@ within the 2 MiB limit for the generated types.
   a non-matching entry's timestamp. Start from the first page when resuming
   an author- or text-filtered list across the change.
 
+## Retrying writes
+
+The web app includes an idempotency key with every evidence Add and
+screenshot upload. The field is optional for API callers, including MCP.
+A repeat by the same caller returns the first result and
+leaves its fields alone. The entry's key is scoped to the caller and
+organisation. A screenshot's key is also scoped to its evidence entry and
+appears on the uploader's own screenshot DTO, so a live read can identify
+the published upload even if its response is delayed.
+
+Both engines check keys under the evidence write lock and enforce uniqueness
+with partial indexes. An in-flight screenshot replay returns a typed 409
+(`upload-in-progress`). The caller can retry the same key after publication,
+failure or expiry of the pending reservation. A replay of a removed entry
+or screenshot returns a typed 410 (`evidence-removed`). A replay of a live
+screenshot uses the original slot, including when the entry is full.
+
+Screenshot publication and successful replays return the screenshot and the
+entry's complete media collection at its current `mediaRevision`. Screenshot
+removal returns the remaining collection at the next revision.
+
+The shared store tests exercise concurrent requests, repeated and changed
+payloads, different callers and entries, activity counts, media separation
+and replays at the screenshot limit. HTTP tests send both kinds of keys and
+check the original response and invalid-key errors.
+
 ## Captures
 
 TODO(captures): Add captures for the evidence follow-ups.

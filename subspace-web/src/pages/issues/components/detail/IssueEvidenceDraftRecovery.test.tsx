@@ -11,7 +11,6 @@ import {
   expectFailedRefresh,
   failListReads,
   image,
-  key,
   listRoute,
   openEdit,
   openIssue,
@@ -79,7 +78,10 @@ describe("evidence draft recovery", { timeout: 15_000 }, () => {
     };
 
     const upload = vi.fn<() => Response>(() =>
-      HttpResponse.json(image, { status: 201 }),
+      HttpResponse.json(
+        { ...image, media: issueEvidenceEntry.media, mediaRevision: 1 },
+        { status: 201 },
+      ),
     );
 
     onTestFinished(() => {
@@ -117,7 +119,13 @@ describe("evidence draft recovery", { timeout: 15_000 }, () => {
         form.getByRole("button", { name: "Add as new evidence" }),
       ).toBeEnabled();
     });
-    expect(evidenceEntryAfterSave(issue.queryClient, key, saved)).toBeNull();
+    expect(
+      evidenceEntryAfterSave(
+        issue.queryClient,
+        issueEvidenceEntry.issueId,
+        saved,
+      ),
+    ).toBeNull();
     expect(
       form.getByRole("button", { name: "Remove staged.png" }),
     ).toBeVisible();
@@ -160,13 +168,24 @@ describe("evidence draft recovery", { timeout: 15_000 }, () => {
     });
 
     const upload = vi.fn<() => Response>(() => {
-      remote = [{ ...created, media: [...ready, added] }];
+      const media = [...ready, added];
+      const mediaRevision = ready.length + 1;
+      remote = [{ ...created, media, mediaRevision }];
 
-      return HttpResponse.json(added, { status: 201 });
+      return HttpResponse.json(
+        { ...added, media, mediaRevision },
+        { status: 201 },
+      );
     });
 
-    const oldUpload = vi.fn<() => Response>(
-      () => new HttpResponse(null, { status: 404 }),
+    const oldUpload = vi.fn<() => Response>(() =>
+      HttpResponse.json(
+        {
+          type: "urn:subspace:problem:evidence-not-found",
+          detail: "Evidence not found.",
+        },
+        { status: 404 },
+      ),
     );
 
     const title = form.getByRole("textbox", { name: "What does it show?" });
@@ -198,8 +217,26 @@ describe("evidence draft recovery", { timeout: 15_000 }, () => {
       name: created.title,
     });
 
-    expect(recovered).toContainElement(originalForm);
-    expect(upload).not.toHaveBeenCalled();
+    const uploadsBeforeSave = upload.mock.calls.length;
+
+    const errors = vi.spyOn(console, "error");
+    onTestFinished(() => {
+      errors.mockRestore();
+    });
+    remote = [...remote, issueEvidenceEntry];
+    await act(async () => issue.queryClient.invalidateQueries({ queryKey }));
+
+    const original = await screen.findByRole("article", {
+      name: issueEvidenceEntry.title,
+    });
+
+    expect([
+      original.isConnected,
+      recovered.contains(originalForm),
+    ]).toStrictEqual([true, true]);
+    expect(errors.mock.calls.map(([message]) => message)).not.toContainEqual(
+      expect.stringContaining("same key"),
+    );
 
     await issue.user.click(
       form.getByRole("button", { name: "Remove second-staged.png" }),
@@ -210,9 +247,15 @@ describe("evidence draft recovery", { timeout: 15_000 }, () => {
     ).resolves.toBeVisible();
     expect({
       creates: create.mock.calls.length,
+      uploadsBeforeSave,
       newUploads: upload.mock.calls.length,
       oldUploads: oldUpload.mock.calls.length,
-    }).toStrictEqual({ creates: 1, newUploads: 1, oldUploads: 0 });
+    }).toStrictEqual({
+      creates: 1,
+      uploadsBeforeSave: 0,
+      newUploads: 1,
+      oldUploads: 0,
+    });
   });
 
   it("adds an orphaned draft and its staged screenshot as new evidence", async () => {
@@ -235,8 +278,14 @@ describe("evidence draft recovery", { timeout: 15_000 }, () => {
 
     let remote: IssueEvidence[] = [];
 
-    const patch = vi.fn<() => Response>(
-      () => new HttpResponse(null, { status: 404 }),
+    const patch = vi.fn<() => Response>(() =>
+      HttpResponse.json(
+        {
+          type: "urn:subspace:problem:evidence-not-found",
+          detail: "Evidence not found.",
+        },
+        { status: 404 },
+      ),
     );
 
     const create = async ({ request }: { request: Request }) => {
@@ -246,6 +295,7 @@ describe("evidence draft recovery", { timeout: 15_000 }, () => {
         note,
         pullRequestUrl,
         commitSha,
+        idempotencyKey: expect.any(String),
       });
       remote = [created];
 
@@ -273,9 +323,10 @@ describe("evidence draft recovery", { timeout: 15_000 }, () => {
       http.patch(entryRoute, patch),
       http.post(listRoute, create),
       http.post(`${listRoute}/${created.id}/images`, () => {
-        remote = [{ ...created, media: [added] }];
+        const snapshot = { media: [added], mediaRevision: 1 };
+        remote = [{ ...created, ...snapshot }];
 
-        return HttpResponse.json(added, { status: 201 });
+        return HttpResponse.json({ ...added, ...snapshot }, { status: 201 });
       }),
     );
     await act(async () => issue.queryClient.invalidateQueries({ queryKey }));
@@ -311,7 +362,10 @@ describe("evidence draft recovery", { timeout: 15_000 }, () => {
     const form = within(await openEdit(issue));
 
     const upload = vi.fn<() => Response>(() =>
-      HttpResponse.json(image, { status: 201 }),
+      HttpResponse.json(
+        { ...image, media: issueEvidenceEntry.media, mediaRevision: 1 },
+        { status: 201 },
+      ),
     );
 
     server.use(
@@ -375,9 +429,18 @@ describe("evidence draft recovery", { timeout: 15_000 }, () => {
       HttpResponse.json({ ...issueEvidenceEntry, version: 2 }),
     );
 
-    const upload = vi.fn<() => Response>(() =>
-      HttpResponse.json({ ...image, fileName: "staged.png" }, { status: 201 }),
-    );
+    const upload = vi.fn<() => Response>(() => {
+      const staged = { ...image, fileName: "staged.png", id: "staged" };
+
+      return HttpResponse.json(
+        {
+          ...staged,
+          media: [...issueEvidenceEntry.media, staged],
+          mediaRevision: 1,
+        },
+        { status: 201 },
+      );
+    });
 
     server.use(
       http.get(listRoute, cappedRead),

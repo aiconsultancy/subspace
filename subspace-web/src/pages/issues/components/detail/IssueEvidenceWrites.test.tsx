@@ -8,6 +8,7 @@ import {
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { projectEvidenceGeneration } from "@/integrations/project-evidence/keys.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import {
   entryRoute,
@@ -88,6 +89,11 @@ describe("evidence writes", { timeout: 15_000 }, () => {
   it("keeps a successful upload visible when the list refresh fails", async () => {
     const issue = await openIssue();
     const form = await openEdit(issue);
+    const projectEvidence = projectEvidenceGeneration("PLAT").queryKey;
+    const otherEvidence = projectEvidenceGeneration("MOB").queryKey;
+
+    issue.queryClient.setQueryData(projectEvidence, 0);
+    issue.queryClient.setQueryData(otherEvidence, 0);
 
     const added = {
       ...image,
@@ -98,7 +104,14 @@ describe("evidence writes", { timeout: 15_000 }, () => {
 
     server.use(
       http.post(`${entryRoute}/images`, () =>
-        HttpResponse.json(added, { status: 201 }),
+        HttpResponse.json(
+          {
+            ...added,
+            mediaRevision: 1,
+            media: [...issueEvidenceEntry.media, added],
+          },
+          { status: 201 },
+        ),
       ),
     );
     failListReads();
@@ -115,6 +128,8 @@ describe("evidence writes", { timeout: 15_000 }, () => {
     expect(
       within(issue.article).queryByRole("progressbar"),
     ).not.toBeInTheDocument();
+    expect(issue.queryClient.getQueryData(projectEvidence)).toBe(1);
+    expect(issue.queryClient.getQueryData(otherEvidence)).toBe(0);
   });
 
   it("keeps both screenshots when uploads settle across a successful and a failed refresh", async () => {
@@ -137,18 +152,28 @@ describe("evidence writes", { timeout: 15_000 }, () => {
             http.get(listRoute, () => {
               refreshed.resolve();
 
-              return evidenceList({ ...issueEvidenceEntry, media: [first] });
+              return evidenceList({
+                ...issueEvidenceEntry,
+                mediaRevision: 1,
+                media: [first],
+              });
             }),
           );
 
-          return HttpResponse.json(first, { status: 201 });
+          return HttpResponse.json(
+            { ...first, mediaRevision: 1, media: [first] },
+            { status: 201 },
+          );
         },
         { once: true },
       ),
       http.post(`${entryRoute}/images`, async () => {
         await secondResponse.promise;
 
-        return HttpResponse.json(second, { status: 201 });
+        return HttpResponse.json(
+          { ...second, mediaRevision: 2, media: [first, second] },
+          { status: 201 },
+        );
       }),
     );
 

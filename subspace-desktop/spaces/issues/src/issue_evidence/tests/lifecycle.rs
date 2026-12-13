@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicU16, Ordering},
 };
 
-use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+use gpui_kit::{Task, TestAppContext, test::TestWindowExt as _};
 use subspace_api_client::{
     hub::{IssueStatus, ReadError},
     issue_evidence::IssueEvidenceRead,
@@ -11,27 +11,44 @@ use subspace_api_client::{
 
 use super::{COUNT, ENTRY, PATH, controlled, entry, label, open, page, wait_for_evidence};
 use crate::{
-    issue_evidence::EvidenceRequest,
+    Issues,
+    issue_evidence::{EvidenceRequest, PendingRead},
     tests::{
         has,
-        offline::{offline_with, offline_with_headers, settle_board, wait_for},
+        offline::{offline_with_headers, settle_board, wait_for},
     },
 };
+
+// Register a read whose completion the test delivers explicitly.
+pub(super) fn hold_read(board: &mut Issues) -> EvidenceRequest {
+    let key = board.issue_view.issue_evidence.key.clone().unwrap();
+    let snapshot = board.hub.as_ref().unwrap().snapshot();
+    let request = EvidenceRequest::new(key, &snapshot, &board.issue_evidence.cache);
+    board.issue_evidence.pending = Some(PendingRead {
+        request: request.clone(),
+        _task: Task::ready(()),
+    });
+    request
+}
 
 #[gpui_kit::test]
 fn an_issue_404_leaves_the_supported_endpoint_and_other_rows_available(cx: &mut TestAppContext) {
     let reads = Arc::new(AtomicU16::new(0));
     let answer = reads.clone();
-    let fixture = offline_with(move |request| match request.path.split('?').next()? {
+    let fixture = offline_with_headers(move |request| match request.path.split('?').next()? {
         PATH => {
             let title = if answer.fetch_add(1, Ordering::Relaxed) == 0 {
                 "First read"
             } else {
                 "Read again"
             };
-            Some((200, page(vec![entry("entry-a", title, &[], 0)]).to_string()))
+            Some((
+                200,
+                Vec::new(),
+                page(vec![entry("entry-a", title, &[], 0)]).to_string(),
+            ))
         }
-        "/api/v1/issues/2/evidence" => Some((404, String::new())),
+        "/api/v1/issues/2/evidence" => Some(missing_issue()),
         _ => None,
     });
     let (board, cx) = open(&fixture, cx);
@@ -63,11 +80,7 @@ fn a_problem_404_on_the_first_read_means_the_issue_is_missing(cx: &mut TestAppCo
         }
         let first = attempts.fetch_add(1, Ordering::Relaxed) == 0;
         Some(if first {
-            (
-                404,
-                vec![("Content-Type".into(), "application/problem+json".into())],
-                serde_json::json!({"status":404, "title":"Issue not found"}).to_string(),
-            )
+            missing_issue()
         } else {
             (
                 200,
@@ -90,6 +103,14 @@ fn a_problem_404_on_the_first_read_means_the_issue_is_missing(cx: &mut TestAppCo
     assert_eq!(label(cx, ENTRY).as_deref(), Some("Evidence found"));
 }
 
+fn missing_issue() -> (u16, Vec<(String, String)>, String) {
+    (
+        404,
+        vec![("Content-Type".into(), "application/problem+json".into())],
+        serde_json::json!({"type":"urn:subspace:problem:issue-not-found", "detail":"Fixture issue is missing."}).to_string(),
+    )
+}
+
 #[gpui_kit::test]
 fn a_manual_refresh_retires_the_old_read_at_the_same_timestamp(cx: &mut TestAppContext) {
     let state = Arc::new(AtomicU16::new(1));
@@ -100,21 +121,18 @@ fn a_manual_refresh_retires_the_old_read_at_the_same_timestamp(cx: &mut TestAppC
     cx.update(|_, cx| {
         board.update(cx, |board, cx| {
             board.read_issue_evidence(cx);
-            let old = board
+            let request = board
                 .issue_evidence
                 .pending
                 .as_ref()
                 .unwrap()
-                .current
+                .request
                 .clone();
-            let snapshot = board.hub.as_ref().unwrap().snapshot();
-            let key = board.issue_view.issue_evidence.key.clone().unwrap();
-            let request = EvidenceRequest::new(key.clone(), &snapshot, &board.issue_evidence.cache);
             board.reload_detail(cx);
             let refreshed = board.issue_view.issue_evidence.key.as_ref().unwrap();
-            assert_ne!(refreshed.revision, key.revision);
-            assert_eq!(refreshed.updated_at, key.updated_at);
-            assert!(!old.load(Ordering::Acquire));
+            assert_ne!(refreshed.revision, request.key.revision);
+            assert_eq!(refreshed.updated_at, request.key.updated_at);
+            assert!(!request.current.load(Ordering::Acquire));
             assert!(board.evidence_pending());
             board.finish_issue_evidence(request, Ok(IssueEvidenceRead::Entries(Vec::new())), cx);
             assert_eq!(board.issue_evidence_count(), Some(1));

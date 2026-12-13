@@ -190,11 +190,12 @@ impl Client {
         }
         let limit = limit.min(media.size_bytes as usize);
         let url = transport::endpoint(&self.base, path, &[])?;
-        let bytes = transport::get_bytes(
+        let bytes = transport::get_bytes_with_timeout(
             &self.agent,
             &url,
             self.access_jwt.as_ref(),
             (&media.content_type, limit),
+            transport::READ_TIMEOUT,
         )?;
         if bytes.len() as i64 != media.size_bytes {
             return Err(Error::InvalidResponse);
