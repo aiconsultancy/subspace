@@ -34,12 +34,28 @@ export function unresolvedAdd(services: Services, issueId: string) {
   return storeFor(services).get(issueId);
 }
 
-export function holdUnresolvedAdd(
+/**
+ * Holds this Add as the issue's unresolved Add. Returns false, holding nothing, when the
+ * issue already has a different unresolved Add: that one keeps its key, fields and staged
+ * screenshots until its own outcome is known.
+ */
+export function claimUnresolvedAdd(
   services: Services,
   issueId: string,
   add: UnresolvedAdd,
 ) {
-  storeFor(services).set(issueId, add);
+  const store = storeFor(services);
+  const held = store.get(issueId);
+
+  if (
+    held !== undefined &&
+    held.attempt.idempotencyKey !== add.attempt.idempotencyKey
+  )
+    return false;
+
+  store.set(issueId, add);
+
+  return true;
 }
 
 /**

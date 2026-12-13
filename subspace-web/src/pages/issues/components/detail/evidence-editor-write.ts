@@ -4,7 +4,7 @@ import { issueEvidenceFieldNames } from "@/integrations/issues/evidence-fields.t
 import { toApiError } from "@/lib/api/errors.ts";
 
 import {
-  holdUnresolvedAdd,
+  claimUnresolvedAdd,
   settleUnresolvedAdd,
   unresolvedAdd,
 } from "./evidence-add-attempts.ts";
@@ -63,15 +63,20 @@ export const heldScreenshots = (
 ) =>
   entry === undefined ? unresolvedAdd(services, issueId)?.staged : undefined;
 
-/** Keeps an Add until its outcome is known, even if its form closes first. */
-export function holdAdd(
+/**
+ * Keeps an Add until its outcome is known, even if its form closes first. False when the
+ * issue has another unresolved Add, which this one must not replace.
+ */
+export const claimAdd = (
   services: Services,
   issueId: string,
   attempt: AddAttempt,
   staged: readonly StagedFile[],
-) {
-  holdUnresolvedAdd(services, issueId, { attempt, staged });
-}
+) => claimUnresolvedAdd(services, issueId, { attempt, staged });
+
+/** Why an Add is not sent while the issue has another unresolved Add. */
+export const busyProblem =
+  "Another evidence entry for this issue may already be saved. Open Add evidence and retry it first.";
 
 /**
  * Settles a saved Add. False when another form already settled the same attempt and sent

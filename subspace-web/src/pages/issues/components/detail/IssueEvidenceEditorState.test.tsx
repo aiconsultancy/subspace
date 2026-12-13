@@ -74,7 +74,7 @@ function answerAdds(replies: Response[]) {
   return attempts;
 }
 
-async function openAdd(issue: OpenIssue, title: string) {
+async function openAdd(issue: Pick<OpenIssue, "user">, title: string) {
   await issue.user.click(screen.getByRole("button", { name: "Add evidence" }));
   const form = screen.getByRole("form", { name: "Add evidence" });
   const fields = within(form);
@@ -258,5 +258,52 @@ describe("the evidence editor's write state", { timeout: 30_000 }, () => {
       expect(upload).toHaveBeenCalledTimes(1);
     });
     expect(attempts).toStrictEqual([attempts[0], attempts[0]]);
+  });
+
+  it("keeps an unresolved Add when a removed entry's draft is added as new", async () => {
+    const attempts = answerAdds([HttpResponse.error(), created("Kept Add")]);
+    const issue = await openIssue();
+    const first = within(await openAdd(issue, "Kept Add"));
+
+    await issue.user.click(first.getByRole("button", { name: "Add evidence" }));
+    await issue.user.click(
+      await first.findByRole("button", { name: "Cancel" }),
+    );
+
+    server.use(http.patch(entryRoute, notFound));
+    const edit = within(await openEdit(issue));
+
+    await issue.user.type(
+      edit.getByRole("textbox", { name: "Notes" }),
+      " Other notes.",
+    );
+    await issue.user.click(edit.getByRole("button", { name: "Save" }));
+    await issue.user.click(
+      await edit.findByRole("button", { name: "Add as new evidence" }),
+    );
+    await expect(
+      edit.findByText(
+        /Another evidence entry for this issue may already be saved/u,
+      ),
+    ).resolves.toBeVisible();
+    await issue.user.click(edit.getByRole("button", { name: "Cancel" }));
+
+    await issue.user.click(
+      screen.getByRole("button", { name: "Add evidence" }),
+    );
+    expect(draftShown("Add evidence")).toMatchObject({
+      title: "Kept Add",
+      notes: "Kept notes",
+      staged: true,
+    });
+    await issue.user.click(
+      within(screen.getByRole("form", { name: "Add evidence" })).getByRole(
+        "button",
+        { name: "Retry" },
+      ),
+    );
+    await waitFor(() => {
+      expect(attempts).toStrictEqual([attempts[0], attempts[0]]);
+    });
   });
 });

@@ -10,9 +10,10 @@ import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 
 import {
   afterFailedWrite,
+  busyProblem,
+  claimAdd,
   draftOf,
   heldScreenshots,
-  holdAdd,
   initialWrite,
   settleSavedAdd,
   shownAttempt,
@@ -149,14 +150,18 @@ export function useIssueEvidenceEditor(
       : null;
   }
 
-  /** Sends the Add or the edit; resolves to the saved entry, or undefined with nothing to save. */
+  /**
+   * Sends the Add or the edit; resolves to the saved entry, undefined with nothing to save,
+   * or why an Add was not sent.
+   */
   async function send(
     body: EvidenceFields,
     attempt: AddAttempt | null,
     from: "edit" | "recover" | "retry",
   ) {
     if (attempt !== null) {
-      holdAdd(services, issue.id, attempt, files.staged);
+      if (!claimAdd(services, issue.id, attempt, files.staged)) return "busy";
+
       setWrite({ kind: "submit", attempt, from });
 
       return save.mutateAsync({ fields: attempt });
@@ -299,7 +304,9 @@ export function useIssueEvidenceEditor(
     try {
       const result = await send(body, attempt, from);
 
-      if (scope.current && result !== undefined) saved(result, attempt);
+      // The issue's other unresolved Add keeps its place; this draft stays editable.
+      if (result === "busy") setProblem(busyProblem);
+      else if (scope.current && result !== undefined) saved(result, attempt);
     } catch (error) {
       if (scope.current) await failed(error, attempt, from);
     }
