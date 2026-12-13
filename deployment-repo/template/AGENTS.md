@@ -39,3 +39,12 @@ Read `README.md` first.
   secret.
 - Record decisions in the tracker with `subspace_log_decision`, with the
   actual maker and their evidence, and link the issue they belong to.
+- Record a pull request's evidence with the `subspace-evidence` skill. Run
+  its preflight first, from the repository's root:
+  `node agent-kit/bin/subspace_evidence.mjs --config agent-kit/agent.json doctor --capture desktop`
+  (repeat `--capture` for `web` or `ios`). Before an issue is completed, it
+  gets one evidence entry per pull request, with its URL, head commit, the
+  checks run and the same review cards the pull request embeds, or a note
+  of the checks when nothing is visual. Update that entry when the head
+  moves or cards change; never add a second one, and never put the cards in
+  attachments, comments or the description. Capture fixture data only.

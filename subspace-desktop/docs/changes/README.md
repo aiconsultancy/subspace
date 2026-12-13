@@ -11,6 +11,9 @@ A record has these files:
 - `delivery.md`: how it was checked, with screenshots for UI changes.
 - `tasks.md`: the checklist of work.
 - `evidence/`: PNG screenshots embedded in `delivery.md` and the pull request.
+  The same cards go in the pull request's single evidence entry on its
+  tracker issue, never as issue attachments
+  ([UI change evidence](../../AGENTS.md#ui-change-evidence)).
 
 Small changes may use one `README.md` instead. A record with all four files may
 add a `README.md` that summarises it and links the others.

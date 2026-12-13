@@ -174,6 +174,17 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
 - Build a new or changed Space to the
   [design guide](subspace-framework/docs/design-guide.md): the same
   workspace shell, zones and rules in every Space.
+- Before raising a pull request with visual changes, run the
+  `node subspace_evidence.mjs doctor` preflight with a `--capture` for each
+  client you capture (`desktop`, `web` or `ios`) and follow the
+  [`subspace-evidence` skill](agent-skills/skills/subspace-evidence/SKILL.md).
+  The pull request embeds its Capn review cards with commit-pinned URLs, and
+  the tracker issue it closes or refers to gets the same cards as one
+  evidence entry for that pull request, updated in place and never added
+  twice, before the issue is completed. Work with nothing to show records
+  its checks in that entry instead. Capture fixture or mock data only:
+  nothing checks image content for private terms. Each project's capture
+  guide gives its prerequisites.
 - Give cards, tiles, panels, callouts, notices and popovers even borders:
   the same width and colour on every side. Never mark one with a thicker or
   coloured left edge (a side stripe or accent bar), whether it is a border, an

@@ -209,7 +209,15 @@ on it. A change to the shell updates that guide and its anatomy image.
 A change that alters what an app shows needs screenshots from an app's
 isolated capture build with fixture data, as that app's AGENTS.md
 describes, plus headless render tests here. A new or changed shared
-component needs its Component gallery card.
+component needs its Component gallery card. The pull request embeds the
+Capn review cards, and the same cards go on the tracker issue as one
+evidence entry for that pull request, edited in place when the head moves
+and never added twice. Work with nothing to show records its checks there
+instead. Capture only fixture data: nothing checks image content for
+private terms. Run the `doctor` preflight and follow the
+[`subspace-evidence` skill](../agent-skills/skills/subspace-evidence/SKILL.md),
+as the desktop's
+[UI change evidence](../subspace-desktop/AGENTS.md#ui-change-evidence) sets out.
 
 ## Versions and publishing
 

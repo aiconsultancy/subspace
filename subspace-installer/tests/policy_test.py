@@ -1158,6 +1158,28 @@ class FleetPolicyTests(unittest.TestCase):
                     for prompt in documents["crew"].values():
                         self.assertNotIn("## Closing Subspace issues", prompt)
 
+    def test_issue_evidence_guidance_names_the_tracker_tools_only_with_tracker_access(self):
+        local = {"url": "http://127.0.0.1:3000"}
+        config = example_config()
+        config["stargate"] = {"ref": runtime.SUBSPACE_AGENTS_COMMIT}
+        for api, has_tracker in ((local, False), ({**local, "agentUrl": "http://127.0.0.1:3001"}, True)):
+            cfg = validate({**config, "api": api}, api_secrets())
+            for person in cfg["members"]:
+                with self.subTest(has_tracker=has_tracker, role=person["role"]):
+                    documents = roles.role_documents(cfg, person, None, Path("/home"))
+                    expected = has_tracker and person["role"].replace("_", "-") in roles.ISSUE_EVIDENCE
+                    for prompt in (documents["instructions"], documents["claudePrompt"]):
+                        self.assertEqual(prompt.count("## Issue evidence"), int(expected))
+                        self.assertEqual("`subspace_add_issue_evidence`" in prompt, expected)
+                    crew = documents["crew"].values()
+                    fleet_skills = [text for name, text in documents["skills"].items() if name.startswith("fleet-")]
+                    for prompt in (documents["instructions"], *fleet_skills, *crew):
+                        # The local helper and its preflight are for people's own agents.
+                        self.assertNotIn("subspace_evidence.mjs", prompt)
+                    for prompt in crew:
+                        self.assertNotIn("subspace_add_issue_evidence", prompt)
+                        self.assertIn("list their files in your hand-back", prompt)
+
     def test_flint_is_available_to_both_officer_harnesses_and_keeps_operator_denials(self):
         config = example_config()
         config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]

@@ -16,6 +16,10 @@ a tool unavailable or requesting an operator change. Report a denied probe
 if your role cannot run it. For independent reviews, use the skill's fresh
 OpenCode procedure where allowed, even if a local review helper lacks its CLIs.
 
+A pull request with a visual change embeds its review cards, taken from
+fixture data only, with commit-pinned URLs. Its issue shows the same cards
+as that pull request's evidence, never as attachments or in a comment.
+
 Stack dependent changes when it lets work proceed. Base each dependent pull
 request on the preceding branch and link the pull requests in delivery order.
 After a parent merges, check the next pull request's base and diff. Arrange

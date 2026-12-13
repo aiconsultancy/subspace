@@ -939,6 +939,7 @@ product test compares that list with the registrations.
   a local IRC server.
 - A change that alters what the app shows needs screenshots from the app's
   capture build, as [UI change evidence](../AGENTS.md#ui-change-evidence)
-  describes.
+  describes. Its review cards go in the pull request and, as that pull
+  request's one evidence entry, on the tracker issue it closes or refers to.
 - `make check` and `mise run quality` must pass in each project the change
   touches; see [Checks](../AGENTS.md#commands).
