@@ -101,13 +101,20 @@ the edit changed, against the version the edit was made on.
   or delivered an event. No projects, or more than 64, means no live updates,
   as the API refuses both; a return to the foreground still catches up.
 - An `accessChanged` event starts a new scope at once, ending the old one's
-  subscription; the new scope follows the new projects once its list lands.
+  subscription; the new scope follows the new projects once it has read its
+  catalogue, before its list.
   `resyncRequired` reloads within the scope. `issueChanged` rereads a listed
-  or shown issue when the event is newer, and reloads the list when the reread
-  moves the issue to another state or assignee; for an issue the list does not
-  show, created elsewhere or moved into this tab, it reloads the list. These
-  reloads wait for the search debounce, so a burst of events reloads once. An event that arrives after
-  its subscription was stopped or replaced changes nothing. The store owns
+  or shown issue when the event is newer, and asks for a list reload when the
+  reread moves the issue to another state or assignee, or when the list does
+  not show the issue (created elsewhere, or moved into this tab). A list of
+  one project ignores other projects' events, and nothing is asked for before
+  the first list has landed.
+- A live reload never cancels a list read that is running. The first request
+  waits for the search debounce, and requests during that wait join it rather
+  than extending it; if a list read is running then, the reload waits for it
+  to land and follows once. A scope change, a refused account or the store's
+  end drops a waiting reload. An event that arrives after its subscription was
+  stopped or replaced changes nothing. The store owns
   this work, so no view's task can stop it, and the store's end ends the
   subscription.
 - An access change or a refused account cancels reads only. A write runs on

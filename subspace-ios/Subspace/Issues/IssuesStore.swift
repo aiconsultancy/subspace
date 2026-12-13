@@ -118,10 +118,11 @@ final class IssuesStore {
         let tab = snapshot.tab
         let filters = snapshot.filters
         let origin = scope
+        let read = scope?.beginListRead()
         return start(.list, .account, debounce: debounced ? debounce : nil) { [weak self] service in
             let catalogue = try await service.catalogue()
             // Listen before the list is read, so no edit falls between the two.
-            await self?.listen(to: catalogue, in: origin)
+            await self?.listen(to: catalogue, in: origin, read: read)
             var filters = filters
             if case .project(let key) = filters.projectScope, !catalogue.projects.contains(where: { $0.key == key }) {
                 filters.projectScope = .allProjects
@@ -291,9 +292,29 @@ final class IssuesStore {
 
     /// Subscribes the current scope to its projects' updates: one subscription per scope, made
     /// again only when the scope's projects change.
-    private func listen(to catalogue: IssueCatalogue, in origin: Scope?) {
-        guard origin === scope else { return }
+    /// Follows the projects a list read found, unless a newer read or scope replaced it.
+    private func listen(to catalogue: IssueCatalogue, in origin: Scope?, read: Int?) {
+        guard let origin, origin === scope, origin.isLatestListRead(read) else { return }
         followLive(catalogue)
+    }
+
+    /// Live events ask for one reload of the list, after a wait that later events do not extend.
+    /// It never cancels a list read that is running: it waits for that read to land, then reloads
+    /// once. Nothing is reloaded before the first list has landed.
+    private func requestLiveReload() {
+        guard let scope, snapshot.hasLoadedContent, !scope.hasTrailingReload else { return }
+        let sleep = sleep
+        let wait = debounce
+        scope.trailReload(Task { [weak self] in
+            if wait > .zero, (try? await sleep(wait)) == nil { return }
+            while let running = scope.running(.list), !Task.isCancelled {
+                await running.value
+                if scope.running(.list) == running { break }
+            }
+            guard !Task.isCancelled, let self, scope === self.scope else { return }
+            scope.trailReload(nil)
+            startReload()
+        })
     }
 
     private func followLive(_ catalogue: IssueCatalogue? = nil) {
@@ -347,14 +368,13 @@ final class IssuesStore {
             refresh()
         case .issueChanged(let change):
             let id = change.issueId
+            // A list of one project cannot show another project's issues.
+            if case .project(let key) = snapshot.filters.projectScope, change.projectKey != key { return }
             guard max(snapshot.details[id]?.fields.version ?? .min, snapshot.row(id)?.version ?? .min) < change.version
             else { return }
-            if snapshot.shows(id) || snapshot.row(id) != nil {
-                _ = startRead(id)
-            } else {
-                // Not listed here: created elsewhere, or moved into this tab.
-                startReload(debounced: true)
-            }
+            if snapshot.shows(id) || snapshot.row(id) != nil { _ = startRead(id) }
+            // Not listed here: created elsewhere, or moved into this tab.
+            if snapshot.row(id) == nil { requestLiveReload() }
         }
     }
 
@@ -537,8 +557,9 @@ final class IssuesStore {
             nextWrite += 1
             write = nextWrite
         }
+        let sleep = sleep
         let task = Task { [weak self] in
-            if let debounce { try? await Task.sleep(for: debounce) }
+            if let debounce, debounce > .zero { try? await sleep(debounce) }
             await self?.settle(key, token, scope, level, effect, { try await call(service) }, apply, otherwise)
             if let write { self?.writes[write] = nil }
         }
@@ -590,8 +611,10 @@ final class IssuesStore {
             let row = levelRow(level)
             mutate { apply(&$0, value) }
             // A read that moved its row to another state or assignee regroups the list.
-            if key.isRead, let row, let moved = levelRow(level), moved.state.id != row.state.id || moved.assignee != row.assignee {
-                startReload(debounced: true)
+            if key.isRead, let row, let moved = levelRow(level),
+               moved.state.id != row.state.id || moved.assignee?.userId != row.assignee?.userId
+            {
+                requestLiveReload()
             }
             // A new list may bring the scope's projects: follow their updates.
             if key == .list { followLive() }
@@ -719,6 +742,8 @@ private final class Scope {
         for key in Set(tokens.keys).union(tasks.keys) where !key.isWrite {
             cancel(key)
         }
+        trailing?.cancel()
+        trailing = nil
         stopLive()
     }
 
@@ -731,6 +756,25 @@ private final class Scope {
     private var reconnect: Task<Void, Never>?
 
     var isWaitingToReconnect: Bool { reconnect != nil }
+
+    /// List reads started in this scope, so a superseded read's catalogue is not followed.
+    private var listReads = 0
+    private var trailing: Task<Void, Never>?
+
+    func beginListRead() -> Int {
+        listReads += 1
+        return listReads
+    }
+
+    func isLatestListRead(_ read: Int?) -> Bool { read == listReads }
+
+    var hasTrailingReload: Bool { trailing != nil }
+
+    func trailReload(_ task: Task<Void, Never>?) {
+        trailing = task
+    }
+
+    func running(_ key: RequestKey) -> Task<Void, Never>? { tasks[key] }
 
     func follow(_ keys: [String], live: Task<Void, Never>, stable: Task<Void, Never>) {
         stopLive()
@@ -755,6 +799,8 @@ private final class Scope {
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
         tokens.removeAll()
+        trailing?.cancel()
+        trailing = nil
         stopLive()
     }
 }
