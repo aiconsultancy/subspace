@@ -33,7 +33,8 @@ class AgentKitTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         base = Path(temporary.name)
         self.upstream, self.root, self.home = base / "upstream", base / "repo", base / "home"
-        for source in (*kit.FILES.values(), *(f"agent-skills/bin/{name}" for name in HELPERS)):
+        for source in (*kit.FILES.values(), *kit.EVIDENCE_FILES.values(),
+                       *(f"agent-skills/bin/{name}" for name in HELPERS)):
             path = self.upstream / source
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"upstream {source}\n")
@@ -73,7 +74,7 @@ class AgentKitTest(unittest.TestCase):
         code, _, _ = self.run_kit("check", "--source", str(self.upstream))
         self.assertIn("does not match the pin", str(code))
         self.assertEqual(self.run_kit("sync", "--source", str(self.upstream))[0], 0)
-        for destination, source in kit.FILES.items():
+        for destination, source in {**kit.FILES, **kit.EVIDENCE_FILES}.items():
             self.assertEqual((self.root / destination).read_text(), f"upstream {source}\n")
         for name in HELPERS:
             self.assertEqual((self.root / "agent-kit/bin" / name).read_text(), f"upstream agent-skills/bin/{name}\n")
@@ -85,6 +86,35 @@ class AgentKitTest(unittest.TestCase):
         code, _, errors = self.run_kit("check", "--source", str(self.upstream))
         self.assertIn("does not match the pin", str(code))
         self.assertIn(".claude/skills/subspace-irc/SKILL.md differs", errors)
+
+    def pin_upstream_without(self, *paths):
+        for path in paths:
+            git("rm", "-q", path, cwd=self.upstream)
+        git("commit", "-q", "-m", "older", cwd=self.upstream)
+        older = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.upstream, capture_output=True, text=True,
+                               check=True).stdout.strip()
+        self.write_pin(older)
+
+    def test_a_pin_from_before_the_evidence_skill_syncs_and_checks_without_it(self):
+        self.pin_upstream_without(kit.EVIDENCE_SKILL, f"agent-skills/bin/{kit.EVIDENCE_HELPER}")
+        self.assertEqual(self.run_kit("sync", "--source", str(self.upstream))[0], 0)
+        for destination in kit.FILES:
+            self.assertTrue((self.root / destination).is_file())
+        for destination in kit.EVIDENCE_FILES:
+            self.assertFalse((self.root / destination).exists())
+        self.assertFalse((self.root / "agent-kit/bin" / kit.EVIDENCE_HELPER).exists())
+        self.assertEqual(self.run_kit("check", "--source", str(self.upstream))[0], 0)
+        # A newer pin brings the skill and its helper together.
+        self.write_pin(self.commit)
+        self.assertIn("does not match the pin", str(self.run_kit("check", "--source", str(self.upstream))[0]))
+        self.assertEqual(self.run_kit("sync", "--source", str(self.upstream))[0], 0)
+        for destination in (*kit.EVIDENCE_FILES, f"agent-kit/bin/{kit.EVIDENCE_HELPER}"):
+            self.assertTrue((self.root / destination).is_file())
+        self.assertEqual(self.run_kit("check", "--source", str(self.upstream))[0], 0)
+
+    def test_the_evidence_skill_and_helper_ship_together(self):
+        self.pin_upstream_without(f"agent-skills/bin/{kit.EVIDENCE_HELPER}")
+        self.assertIn("they ship together", str(self.run_kit("sync", "--source", str(self.upstream))[0]))
 
     def test_the_pin_must_name_a_full_commit_that_the_source_has(self):
         self.write_pin(self.commit[:12])
