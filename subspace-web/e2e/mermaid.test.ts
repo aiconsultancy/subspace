@@ -110,3 +110,43 @@ test("all queued diagrams time out when the renderer cannot start", async ({
     diagrams.getByText("The diagram could not be rendered."),
   ).toHaveCount(2);
 });
+
+test("time spent in the queue leaves the next diagram's render time intact", async ({
+  page,
+}) => {
+  const firstScript = Promise.withResolvers<void>();
+  const secondScript = Promise.withResolvers<void>();
+  const scripts = [firstScript.promise, secondScript.promise];
+
+  await page.clock.install();
+  await page.route("**/assets/mermaid/mermaid.min.js", async (route) => {
+    await scripts.shift();
+    await route.continue();
+  });
+  await page.goto(gallery, { waitUntil: "domcontentloaded" });
+
+  const diagrams = page.getByRole("region", { name: "Diagrams" });
+
+  try {
+    await expect(
+      diagrams.getByText("Rendering diagram…", { exact: true }),
+    ).toHaveCount(2);
+    await page.clock.fastForward(8000);
+    firstScript.resolve();
+
+    await expect(
+      diagrams.getByRole("img", { name: "Mermaid diagram" }),
+    ).toBeVisible();
+    await page.clock.fastForward(8000);
+    await expect(
+      diagrams.getByText("Rendering diagram…", { exact: true }),
+    ).toHaveCount(1);
+  } finally {
+    firstScript.resolve();
+    secondScript.resolve();
+  }
+
+  await expect(
+    diagrams.getByText("The diagram could not be rendered."),
+  ).toHaveCount(1);
+});

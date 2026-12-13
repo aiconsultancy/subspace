@@ -37,13 +37,14 @@ function readDiagram(data: unknown): DiagramSvg | null {
   return { svg, title, description };
 }
 
+type FrameResult = DiagramSvg | "unavailable" | null;
+
 async function requestSvg(
   source: string,
   theme: ThemeName,
   signal: AbortSignal,
-  milliseconds: number,
-): Promise<DiagramSvg | null> {
-  const { promise, resolve } = Promise.withResolvers<DiagramSvg | null>();
+): Promise<FrameResult> {
+  const { promise, resolve } = Promise.withResolvers<FrameResult>();
   const frame = document.createElement("iframe");
 
   frame.setAttribute("sandbox", "allow-scripts");
@@ -54,11 +55,11 @@ async function requestSvg(
 
   let port: MessagePort | undefined;
 
-  const timeout = setTimeout(() => {
-    finish(null);
-  }, milliseconds);
+  let timeout = setTimeout(() => {
+    finish("unavailable");
+  }, renderTimeout);
 
-  function finish(result: DiagramSvg | null) {
+  function finish(result: FrameResult) {
     clearTimeout(timeout);
     globalThis.removeEventListener("message", ready);
     signal.removeEventListener("abort", abort);
@@ -83,6 +84,10 @@ async function requestSvg(
       return;
 
     globalThis.removeEventListener("message", ready);
+    clearTimeout(timeout);
+    timeout = setTimeout(() => {
+      finish(null);
+    }, renderTimeout);
     port = offeredPort;
     port.addEventListener(
       "message",
@@ -102,8 +107,8 @@ async function requestSvg(
   return promise;
 }
 
-// Render one diagram at a time even when several Markdown blocks mount together.
-let pending = Promise.resolve();
+// A failed startup only affects previews already waiting for this renderer.
+const queue = { pending: Promise.resolve(), size: 0, unavailable: false };
 
 /** Returns a decoded image URL and its labels. The SVG stays outside the app DOM. */
 export async function renderMermaid(
@@ -113,21 +118,25 @@ export async function renderMermaid(
 ): Promise<DiagramImage | null> {
   if (!canRenderMermaid(source)) return null;
 
-  const deadline = performance.now() + renderTimeout;
-  const previous = pending;
+  const previous = queue.pending;
   const { promise, resolve } = Promise.withResolvers<void>();
 
-  pending = promise;
+  queue.pending = promise;
+  queue.size += 1;
   await previous;
 
   try {
-    const remaining = deadline - performance.now();
+    if (signal.aborted || queue.unavailable) return null;
 
-    if (signal.aborted || remaining <= 0) return null;
-
-    const diagram = await requestSvg(source.trim(), theme, signal, remaining);
+    const diagram = await requestSvg(source.trim(), theme, signal);
 
     signal.throwIfAborted();
+
+    if (diagram === "unavailable") {
+      queue.unavailable = true;
+
+      return null;
+    }
 
     if (diagram === null) return null;
 
@@ -144,6 +153,10 @@ export async function renderMermaid(
   } catch {
     return null;
   } finally {
+    queue.size -= 1;
+
+    if (queue.size === 0) queue.unavailable = false;
+
     resolve();
   }
 }

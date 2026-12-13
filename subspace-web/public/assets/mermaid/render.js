@@ -1,5 +1,9 @@
 // Treat diagrams as untrusted. Run only inside the opaque-origin renderer.
-if (window.origin === "null" && window.parent !== window) {
+if (
+  window.origin === "null" &&
+  window.parent !== window &&
+  window.mermaid !== undefined
+) {
   const { port1, port2 } = new MessageChannel();
 
   port1.addEventListener(
