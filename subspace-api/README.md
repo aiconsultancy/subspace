@@ -381,6 +381,9 @@ continuing with letters, digits,
 `_`, `.`, `:` or `-`. Reuse the key if a reply is lost. Each caller has their
 own keys within the organisation, and screenshot keys also belong to a
 single entry. A replay returns the first result even if the request changed.
+An Add key replays only on the issue it was first used for, named by UUID or
+key; on another issue it returns 409 with the type `idempotency-key-reused`.
+Omit a key rather than sending `null`.
 It records no further activity or screenshot slot. The uploader can read the
 key on their own screenshots to recognise an upload before its reply arrives.
 Entries and upload replies carry the complete media collection and its

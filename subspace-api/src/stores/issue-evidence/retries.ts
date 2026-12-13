@@ -3,13 +3,16 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect, Schema } from "effect";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
-import { pendingUploadCutoff } from "../uploads/query";
+import { deletedUploadAssignments, pendingUploadCutoff } from "../uploads/query";
 
 type RetryTable = typeof postgres.evidenceWriteRetries | typeof sqlite.evidenceWriteRetries;
 type UploadTable = typeof postgres.uploads | typeof sqlite.uploads;
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
-type Retry = Pick<typeof postgres.evidenceWriteRetries.$inferSelect, "id" | "resultId"> & {
+type Retry = Pick<
+  typeof postgres.evidenceWriteRetries.$inferSelect,
+  "id" | "issueId" | "resultId"
+> & {
   mediaIds: string;
 };
 
@@ -20,7 +23,7 @@ export function evidenceWriteRetryStore(
   uploads: UploadTable,
   query: <A extends object>(statement: SQL) => Query<readonly A[]>,
 ) {
-  const projection = sql`${retries.id}, ${retries.resultId} as "resultId",
+  const projection = sql`${retries.id}, ${retries.issueId} as "issueId", ${retries.resultId} as "resultId",
     cast(${retries.mediaIds} as text) as "mediaIds"`;
   const retryId = (organisationId: string, id: string) =>
     and(eq(retries.organisationId, organisationId), eq(retries.id, id));
@@ -76,7 +79,7 @@ export function evidenceWriteRetryStore(
       ).pipe(Effect.map((rows) => rows.length > 0)),
     /** A caller holds the evidence write lock across the expiry check and both writes. */
     discard: (organisationId: string, retry: Retry) =>
-      query(sql`update ${uploads} set state = 'deleted'
+      query(sql`update ${uploads} set ${deletedUploadAssignments(uploads)}
         where ${pending(organisationId, retry)} returning id`).pipe(
         Effect.andThen(
           query(sql`delete from ${retries}
