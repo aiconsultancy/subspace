@@ -352,7 +352,8 @@ class Launches(unittest.TestCase):
                          (home / ".local/state/subspace", home / ".config/subspace"))
 
     def test_macos_opens_a_capture_bundle_in_the_background(self):
-        args, env, logs = capture.MacBackend().command(self.launch(["HOME=/h", "A=1", "A=2"]))
+        command = capture.MacBackend().command(self.launch(["HOME=/h", "A=1", "A=2"]))
+        args, env, logs = command.args, command.env, command.logs_output
         app = str(self.fixture / "Subspace Capture.app")
         self.assertEqual(args, ["/opt/tools/open", "-g", "-n", "-W", "--env", "HOME=/h", "--env", "A=1", "--env",
                                 "A=2", "--stderr", str(self.fixture / "stderr.log"), app])
@@ -364,8 +365,9 @@ class Launches(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Linux capture links its helpers with symbolic links")
     def test_linux_runs_on_a_private_display_and_bus(self):
-        args, env, logs = capture.LinuxBackend(os_release="").command(
+        command = capture.LinuxBackend(os_release="").command(
             self.launch(["HOME=/h", "PATH=/f/bin", "SUBSPACE_IDENTITY_PROVIDER=", "SUBSPACE_IDENTITY_PROVIDER=x"]))
+        args, env, logs = command.args, command.env, command.logs_output
         self.assertEqual(args, ["/opt/tools/xvfb-run", "--auto-servernum", "--auth-file",
                                 str(self.fixture / "Xauthority"), "--server-args=-screen 0 1600x1000x24 -nolisten tcp",
                                 "/opt/tools/dbus-run-session", "--", "/target/debug/subspace"])

@@ -33,6 +33,7 @@ Standard library only, so the script fixtures can import it with
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -386,6 +387,17 @@ class Launch:
     product_shell: Callable[..., str]
 
 
+@dataclass(frozen=True)
+class LaunchCommand:
+    """How a backend starts the capture build."""
+
+    args: list
+    env: dict
+    # Whether the command's own output is the app's log, stderr.log; macOS's
+    # `open` writes that file itself.
+    logs_output: bool
+
+
 class Backend:
     """One operating system's folders, prerequisites and launch."""
 
@@ -401,8 +413,7 @@ class Backend:
         """(state directory, config directory) under the fixture home."""
         raise NotImplementedError
 
-    def command(self, launch: Launch) -> tuple:
-        """(argv, environment, whether the app's output goes to stderr.log)."""
+    def command(self, launch: Launch) -> LaunchCommand:
         raise NotImplementedError
 
     def stop_app(self, launch: Launch) -> None:
@@ -423,7 +434,7 @@ class MacBackend(Backend):
         state = home / "Library/Application Support/subspace"
         return state, state
 
-    def command(self, launch: Launch) -> tuple:
+    def command(self, launch: Launch) -> LaunchCommand:
         product = launch.product
         app = launch.fixture / f"{product.display_name} Capture.app"
         # scripts/product.sh is the one place a bundle is assembled.
@@ -433,7 +444,7 @@ class MacBackend(Backend):
         for value in launch.app_env:
             args += ["--env", value]
         args += ["--stderr", str(launch.fixture / "stderr.log"), str(app)]
-        return args, {"PATH": SYSTEM_PATH}, False
+        return LaunchCommand(args, {"PATH": SYSTEM_PATH}, logs_output=False)
 
     def stop_app(self, launch: Launch) -> None:
         # Launch Services starts the app, so `open -W` is not its parent and
@@ -471,7 +482,7 @@ class LinuxBackend(Backend):
     def folders(self, home: Path) -> tuple:
         return home / ".local/state/subspace", home / ".config/subspace"
 
-    def command(self, launch: Launch) -> tuple:
+    def command(self, launch: Launch) -> LaunchCommand:
         runtime = launch.fixture / "runtime"
         runtime.mkdir(mode=0o700)
         for helper in self.helpers:
@@ -483,7 +494,7 @@ class LinuxBackend(Backend):
                 str(launch.fixture / "Xauthority"), f"--server-args={XVFB_SCREEN}",
                 require(launch.which, "dbus-run-session"), "--", str(launch.product.executable)]
         env = env_dict([*launch.app_env, "LC_ALL=C.UTF-8", f"XDG_RUNTIME_DIR={runtime}"])
-        return args, env, True
+        return LaunchCommand(args, env, logs_output=True)
 
 
 def processes_running(listing: str, executable: str) -> list:
@@ -497,22 +508,30 @@ def processes_running(listing: str, executable: str) -> list:
     return pids
 
 
-def stop_processes(pids: Sequence[int], grace: float = 10) -> None:
-    """SIGTERM, a grace period, then SIGKILL for whatever is left."""
+# How long a stopped process gets to exit after SIGTERM, before SIGKILL.
+STOP_GRACE = 10
+
+
+def escalate(send: Callable[[int], None], alive: Callable[[], bool], grace: float) -> None:
+    """SIGTERM, up to `grace` seconds for it to work, then SIGKILL for whatever is left."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        alive = []
+        if not alive():
+            return
+        send(sig)
+        deadline = time.monotonic() + grace
+        while alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+
+def stop_processes(pids: Sequence[int], grace: float = STOP_GRACE) -> None:
+    def send(sig: int) -> None:
         for pid in pids:
             try:
                 os.kill(pid, sig)
-                alive.append(pid)
             except ProcessLookupError:
                 pass
-        deadline = time.monotonic() + grace
-        while alive and time.monotonic() < deadline:
-            time.sleep(0.05)
-            alive = [pid for pid in alive if process_exists(pid)]
-        if not alive:
-            return
+
+    escalate(send, lambda: any(process_exists(pid) for pid in pids), grace)
 
 
 def process_exists(pid: int) -> bool:
@@ -526,8 +545,6 @@ def process_exists(pid: int) -> bool:
 class Workload:
     """The launch command in a session of its own, so that Xvfb, D-Bus and
     the app it starts stop together, before their fixture is removed."""
-
-    GRACE = 10
 
     def __init__(self, args: Sequence[str], env: Mapping[str, str], log_path: Optional[Path]):
         self._log = open(log_path, "wb") if log_path else None
@@ -545,18 +562,16 @@ class Workload:
         except ProcessLookupError:
             return False
 
-    def stop(self, grace: float = GRACE) -> None:
-        """Stops anything left in the session: SIGTERM, a grace period, then SIGKILL."""
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            if not self.group_alive():
-                break
+    def stop(self, grace: float = STOP_GRACE) -> None:
+        """Stops anything left in the session."""
+
+        def send(sig: int) -> None:
             try:
                 os.killpg(self.process.pid, sig)
             except ProcessLookupError:
-                break
-            deadline = time.monotonic() + grace
-            while self.group_alive() and time.monotonic() < deadline:
-                time.sleep(0.05)
+                pass
+
+        escalate(send, self.group_alive, grace)
         self.process.wait()
         if self._log:
             self._log.close()
@@ -691,6 +706,11 @@ def port_open(port: str) -> bool:
         return False
 
 
+def which_in(env: Mapping[str, str]) -> Callable[[str], Optional[str]]:
+    """Finds a tool on `env`'s PATH, not this process's."""
+    return lambda tool: shutil.which(tool, path=env.get("PATH", os.defpath))
+
+
 def read_log(path: Path) -> str:
     return path.read_text(errors="replace") if path.exists() else ""
 
@@ -709,9 +729,7 @@ class Run:
         self.fixture: Optional[Path] = None
         self.launch: Optional[Launch] = None
         self.workload: Optional[Workload] = None
-
-    def which(self, tool: str) -> Optional[str]:
-        return shutil.which(tool, path=self.env.get("PATH", os.defpath))
+        self.which = which_in(self.env)
 
     def product_shell(self, script: str, *args: str) -> str:
         """Runs `script` after sourcing scripts/product.sh, and returns its output."""
@@ -805,15 +823,22 @@ class Run:
             (fixture / "gh/hosts.yml").write_text(GH_HOSTS)
         (fixture / "bin/gh").write_text(GH_STUB)
         (fixture / "bin/gh").chmod(0o755)
+        # A first run has neither file: the app records a new install's theme.
+        if not settings.on("CAPTURE_FIRST_RUN"):
+            for name, value in settings_files(settings, fleet_api, self.backend.platform).items():
+                write_private((config_dir if name == "config.json" else state_dir) / name, json.dumps(value))
+        self.copy_option_files(config_dir)
+        self.write_pairing_files(config_dir)
+        return home, config_dir
+
+    def copy_option_files(self, config_dir: Path) -> None:
+        """The settings files the caller supplies, where the app keeps each one."""
+        settings = self.settings
         if settings.on("CAPTURE_AGENTSVIEW_CONFIG"):
             (config_dir / "agentsview").mkdir(mode=0o700)
             install_private(settings.get("CAPTURE_AGENTSVIEW_CONFIG"), config_dir / "agentsview/config.json")
         if settings.on("CAPTURE_FLEET_SITES"):
             install_private(settings.get("CAPTURE_FLEET_SITES"), config_dir / "fleet-sites.json")
-        # A first run has neither file: the app records a new install's theme.
-        if not settings.on("CAPTURE_FIRST_RUN"):
-            for name, value in settings_files(settings, fleet_api, self.backend.platform).items():
-                write_private((config_dir if name == "config.json" else state_dir) / name, json.dumps(value))
         if settings.on("CAPTURE_IRC_CONFIG"):
             (config_dir / "irc").mkdir(mode=0o700)
             install_private(settings.get("CAPTURE_IRC_CONFIG"), config_dir / "irc/config.json")
@@ -825,6 +850,10 @@ class Run:
             if settings.on("CAPTURE_TSX_KEY"):
                 (config_dir / "tsx/installs.json").write_text(
                     jq_json({app_id: [settings.get("CAPTURE_TSX_KEY"), "capture"]}))
+
+    def write_pairing_files(self, config_dir: Path) -> None:
+        """The connection file of a startup failure, and the paired Headscale profile."""
+        settings = self.settings
         failure = settings.get("CAPTURE_STARTUP_FAILURE")
         if failure:
             transport = "system" if failure == "system" else "embedded"
@@ -833,7 +862,7 @@ class Run:
             if failure == "headscale-error":
                 write_private(config_dir / "embedded-network.json", "{}\n")
         if settings.on("CAPTURE_HEADSCALE_SETTINGS") or settings.on("CAPTURE_PHONE_PAIRING"):
-            profile = fixture / "paired-profile"
+            profile = self.fixture / "paired-profile"
             profile.mkdir(parents=True, exist_ok=True)
             if settings.on("CAPTURE_PHONE_PAIRING"):
                 pem = (self.root / "clients/subspace-api/tests/private-root.pem").read_text()
@@ -841,7 +870,6 @@ class Run:
             else:
                 text = '{"control_url":"https://headscale.example.test"}\n'
             (profile / "embedded-network.json").write_text(text)
-        return home, config_dir
 
     def keep_logs(self, home: Path, fleet_api: str) -> None:
         names = ["stderr.log", "github.log", "subspace-api.log"]
@@ -865,9 +893,9 @@ class Run:
         app_env = app_environment(self.settings, home, self.fixture, self.out, self.steps, github, subspace_api,
                                   config_dir)
         self.launch = Launch(product, self.fixture, app_env, self.which, self.product_shell)
-        args, env, logs_output = self.backend.command(self.launch)
+        command = self.backend.command(self.launch)
         stderr_log = self.fixture / "stderr.log"
-        self.workload = Workload(args, env, stderr_log if logs_output else None)
+        self.workload = Workload(command.args, command.env, stderr_log if command.logs_output else None)
         status = self.workload.wait()
         lines = read_log(stderr_log).splitlines()
         reported = [line for line in lines if "captured" in line or "capture failed" in line] or lines[-5:]
@@ -903,7 +931,7 @@ class Run:
 
 def host_platform(env: Mapping[str, str]) -> str:
     """`uname -s` from the caller's PATH, which the script fixtures stub."""
-    uname = shutil.which("uname", path=env.get("PATH", os.defpath))
+    uname = which_in(env)("uname")
     if uname is None:
         import platform
         return platform.system()
@@ -925,7 +953,7 @@ def main(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     os.chdir(root)
     backend = select_backend(host_platform(env))
     validate(Settings(env))
-    backend.prerequisites(lambda tool: shutil.which(tool, path=env.get("PATH", os.defpath)))
+    backend.prerequisites(which_in(env))
     for warning in backend.warnings():
         print(warning, file=sys.stderr)
     run = Run(root, out, steps, env, backend)
@@ -946,12 +974,13 @@ def stop(signum: int, _frame: object) -> None:
     raise SystemExit(128 + signum)
 
 
-class signals_ignored:
-    def __enter__(self):
-        self._saved = {sig: signal.signal(sig, signal.SIG_IGN) for sig in STOP_SIGNALS}
-
-    def __exit__(self, *_):
-        for sig, handler in self._saved.items():
+@contextlib.contextmanager
+def signals_ignored():
+    saved = {sig: signal.signal(sig, signal.SIG_IGN) for sig in STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for sig, handler in saved.items():
             signal.signal(sig, handler)
 
 
