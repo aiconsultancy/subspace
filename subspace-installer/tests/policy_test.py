@@ -1657,6 +1657,14 @@ class CaptainPolicyTests(unittest.TestCase):
                         self.assertIn("pg_ctl", text)
                         self.assertIn("loopback only", text)
                         self.assertIn("systemPackages", text)
+                        self.assertEqual(text.count("### Fresh independent reviews"), 1)
+                        self.assertIn('"--standalone"', text)
+                        self.assertIn('("read", "glob", "grep")', text)
+                        self.assertIn('"session", "export"', text)
+                        self.assertIn("No confirmed diff read", text)
+                        guide = text.split("### Fresh independent reviews", 1)[1]
+                        launcher = guide.split("```python\n", 1)[1].split("\n```", 1)[0]
+                        compile(launcher, "review-example", "exec")
             prompt = roles.role_documents(cfg, rear, None, Path("/h"))["claudePrompt"]
             self.assertIn("isolated test services", prompt)
             self.assertNotIn("pg_ctl", prompt)

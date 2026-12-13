@@ -19,8 +19,11 @@ description: Plan a change, delegate bounded parts to your crew through Stargate
    If dirty, follow **Prepare a worktree** below. Then `ensure` and `dispatch`
    independent assignments in parallel. Use `queue: true` only for an
    intentional wait.
-   For a review, use `stargate_model` with `op: "inspect"` on the selected
-   worker and project. Choose `medium`, `high` or `xhigh` to match the task
+   For an isolated review follow **Fresh independent reviews** below.
+   Launch it yourself where permitted or ask authorised crew or another
+   captain to launch it and return the evidence.
+   For an ordinary crew review, use `stargate_model` with `op: "inspect"`
+   on the selected worker and project. Choose `medium`, `high` or `xhigh` to match the task
    or the repository's review gate. While the worker is idle, call
    `op: "effort"` with that `target`, `variant` and the same `project`,
    then inspect again before dispatching. If the model does not offer the
