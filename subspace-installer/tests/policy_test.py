@@ -1622,6 +1622,23 @@ class CaptainPolicyTests(unittest.TestCase):
         self.assertIn("vireo has no crew, so keeps the standard policy", runtime.captain_tools_line(cfg))
         self.assertIn("Captain tools: standard", runtime.captain_tools_line(captain_fleet()))
 
+    def test_ssh_payload_can_load_the_installer_and_render_the_tool_guide(self):
+        import dispatch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in dispatch.FILES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes((dispatch.PACKAGE / name).read_bytes())
+            # Import only the shipped runtime, with no modules from this checkout.
+            subprocess.run([sys.executable, "-I", "-B", "-c",
+                            "import sys; sys.path.insert(0, 'lib'); import runtime"], cwd=root, check=True)
+            with patch.object(roles, "ROLES", root / "lib/roles"):
+                cfg = captain_fleet()
+                docs = roles.role_documents(cfg, cfg["members"][1], None, Path("/h"))
+                for skill in ("fleet-captain", "fleet-crew"):
+                    self.assertIn("mise ls --current", docs["skills"][skill])
+
     def test_tool_guidance_reaches_each_build_role_and_claude_prompt(self):
         for tools in ("standard", "delegate"):
             cfg = captain_fleet(tools)
