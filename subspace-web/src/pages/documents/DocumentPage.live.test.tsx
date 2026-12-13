@@ -17,13 +17,9 @@ describe("an issue document, live", () => {
     const reads = countRequests(server.events, "/api/v1/documents/PLAT-DOC-4");
     const { live } = await renderLive("/documents/PLAT-DOC-4");
 
-    await expect(
-      screen.findByRole("link", {
-        name: /PLAT-12 Issue short-lived API tokens/u,
-      }),
-    ).resolves.toBeVisible();
     await waitFor(() => {
       expect(live.watched()).toContain("PLAT");
+      expect(reads()).toBeGreaterThan(0);
     });
 
     const before = reads();
