@@ -166,7 +166,7 @@ final class IssuesStoreWriteTests: XCTestCase {
         try await waitFor("write")
         service.changeAccess(hiding: ["project-sub"])
         let change = Task { await store.accessChanged() }
-        await eventually { !self.store.snapshot.saving.contains(id) }
+        try await waitFor("list")
         service.release(kind: "write")
         await finish(save)
         await serve()
@@ -207,17 +207,19 @@ final class IssuesStoreWriteTests: XCTestCase {
         XCTAssertFalse(store.snapshot.saving.contains(id))
     }
 
-    func testAWriteCancelledBeforeItWasSentFreesItsIssue() async throws {
-        drafts.edits[id]?.title = "Never sent"
+    func testAnAccessChangeDoesNotStopAWriteThatWasAboutToBeSent() async throws {
+        drafts.edits[id]?.title = "Sent after the change"
         let save = Task { await store.save(id) }
         let change = Task { await store.accessChanged() }
+        try await waitFor("write")
+        service.release(kind: "write")
         await finish(save)
         await serve()
         await finish(change)
 
-        XCTAssertTrue(service.updates.isEmpty)
+        XCTAssertEqual(service.updates.count, 1)
         XCTAssertFalse(store.snapshot.saving.contains(id))
-        XCTAssertEqual(drafts.edits[id]?.title, "Never sent")
+        XCTAssertNil(drafts.edits[id])
     }
 
     func testAWriteConfirmedForAnOlderScopeIsRereadInTheNewOne() async throws {
@@ -290,6 +292,7 @@ final class IssuesStoreWriteTests: XCTestCase {
 
     func testAnIssueTheDeviceCanNoLongerReadOffersNoEditToRender() async throws {
         drafts.edits[id]?.title = "Unsent"
+        XCTAssertEqual(store.edit(for: id)?.title, "Unsent", "a readable issue offers its edit")
         let reread = Task { await store.open(id) }
         try await waitFor("read")
         service.release(kind: "read", .fail(.failure(.forbidden)))
@@ -297,6 +300,71 @@ final class IssuesStoreWriteTests: XCTestCase {
 
         XCTAssertNotNil(drafts.edits[id], "a refused read is not a refused write")
         XCTAssertNil(store.edit(for: id))
+    }
+
+    /// With an adapter that abandons a cancelled request, cancelling a write on an access change
+    /// would leave its outcome unknown and let the member send it again.
+    func testAnAccessChangeLetsAWriteInFlightFinish() async throws {
+        service.setObservesCancellation(true)
+        drafts.edits[id]?.title = "Sent once"
+        let save = Task { await store.save(id) }
+        try await waitFor("write")
+        let change = Task { await store.accessChanged() }
+        try await waitFor("list")
+
+        XCTAssertTrue(service.pending.contains { $0.kind == "write" }, "the write is still waiting for its answer")
+        service.release(kind: "write")
+        await finish(save)
+        await serve()
+        await finish(change)
+        XCTAssertNil(drafts.edits[id], "its confirmation settled the draft")
+        XCTAssertEqual(service.updates.count, 1)
+    }
+
+    func testAReadForAnIssueTheCatalogueNoLongerShowsDoesNotSpin() async throws {
+        let reread = Task { await store.open("issue-sub-102") }
+        try await waitFor("read")
+        service.changeAccess(hiding: ["project-sub"])
+        await passThrough { await store.reload() }
+        service.release(kind: "read")
+        await finish(reread)
+
+        XCTAssertEqual(store.snapshot.openIssue?.status, .unavailable(.forbidden))
+        XCTAssertTrue(service.pending.isEmpty)
+    }
+
+    func testACreateTheListCannotShowStillReportsWhatWasCreated() async throws {
+        drafts.newIssue = .init(title: "Created out of sight", description: "")
+        let create = Task { await store.create(in: "project-sub") }
+        try await waitFor("create")
+        service.changeAccess(hiding: ["project-sub"])
+        let change = Task { await store.accessChanged() }
+        try await waitFor("list")
+        service.release(kind: "create")
+        await finish(create)
+        await serve()
+        await finish(change)
+
+        let created = try XCTUnwrap(store.snapshot.created)
+        XCTAssertTrue(created.identifier.hasPrefix("DEMO-"))
+        XCTAssertNil(store.snapshot.details[created.id])
+    }
+
+    func testAWriteConfirmedForAnIssueAlreadyUnavailableIsNotReread() async throws {
+        drafts.edits[id]?.title = "Saved"
+        let save = Task { await store.save(id) }
+        try await waitFor("write")
+        service.changeAccess(hiding: ["project-sub"])
+        let change = Task { await store.accessChanged() }
+        await serve(except: "write")
+        await finish(change)
+        XCTAssertEqual(store.snapshot.openIssue?.status, .unavailable(.forbidden))
+
+        service.release(kind: "write")
+        await finish(save)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(service.pending.isEmpty, "nothing shown, so nothing to reread")
+        XCTAssertEqual(store.snapshot.openIssue?.status, .unavailable(.forbidden))
     }
 
     // MARK: Helpers

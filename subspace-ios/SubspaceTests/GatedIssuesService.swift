@@ -9,6 +9,8 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     enum Decision: Sendable {
         case serve
         case fail(IssueServiceError)
+        /// The caller was cancelled while it waited.
+        case cancelled
     }
 
     struct Call: Sendable {
@@ -26,6 +28,8 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     private var passThrough = false
     private var checksCancellation = true
     private var sentUpdates: [IssueUpdateRequest] = []
+    private var readLag: Int64 = 0
+    private var observesCancellation = false
 
     init(pageSize: Int = 1) {
         base = FakeIssuesService.sample(pageSize: pageSize)
@@ -45,6 +49,13 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     /// off shows what the store's own guards do.
     func setChecksCancellation(_ value: Bool) { lock.withLock { checksCancellation = value } }
 
+    /// Whether a waiting call gives up when its caller is cancelled, as a real adapter's does.
+    /// Off by default, so tests can show what the store does with an answer it cancelled.
+    func setObservesCancellation(_ value: Bool) { lock.withLock { observesCancellation = value } }
+
+    /// Makes every read answer this many versions behind the list, as an inconsistent server would.
+    func setReadLag(_ versions: Int64) { lock.withLock { readLag = versions } }
+
     /// Starts a new server access epoch in which `projects` are not visible.
     func changeAccess(hiding projects: Set<String>) {
         lock.withLock { hiddenByEpoch.append(projects) }
@@ -53,6 +64,10 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     func release(_ id: Int, _ decision: Decision = .serve) {
         let entry = lock.withLock { waiting.removeValue(forKey: id) }
         entry?.resume.resume(returning: decision)
+    }
+
+    private func abandon(_ id: Int) {
+        if lock.withLock({ observesCancellation }) { release(id, .cancelled) }
     }
 
     func release(kind: String, _ decision: Decision = .serve) {
@@ -70,11 +85,19 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
             return (Call(id: nextID, kind: kind, epoch: epoch), hiddenByEpoch[epoch], passThrough)
         }
         if through { return hidden }
-        let decision = await withCheckedContinuation { continuation in
-            lock.withLock { waiting[call.id] = (call, continuation) }
+        let decision = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                lock.withLock { waiting[call.id] = (call, continuation) }
+                if Task.isCancelled { abandon(call.id) }
+            }
+        } onCancel: {
+            abandon(call.id)
         }
-        if case .fail(let error) = decision { throw error }
-        return hidden
+        switch decision {
+        case .serve: return hidden
+        case .fail(let error): throw error
+        case .cancelled: throw CancellationError()
+        }
     }
 
     private func visible(_ rows: [IssueListItem], _ hidden: Set<String>) -> [IssueListItem] {
@@ -112,7 +135,8 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
 
     /// Answers with the issue as it was when the call was made.
     func readIssue(id: String) async throws -> IssueDetail {
-        let detail = try await base.readIssue(id: id)
+        var detail = try await base.readIssue(id: id)
+        detail.fields.version -= lock.withLock { readLag }
         let hidden = try await gate("read")
         if hidden.contains(detail.fields.projectId) { throw IssueServiceError.failure(.forbidden) }
         return detail

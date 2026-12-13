@@ -69,31 +69,38 @@ paging, Quick Jump, the open issue and writes.
   superseded can be retried.
 - A detail read never replaces a newer row or cached detail. When the open
   issue's read is older than its row, it is not cached and the issue is read
-  again; a reload's list replaces rows as it finds them.
-- Nothing caches an issue whose project the catalogue no longer shows.
+  again, once for that row version; if the reread is older too, it shows. A
+  reload's list replaces rows as it finds them.
+- Nothing caches an issue whose project the catalogue no longer shows; an
+  open one becomes unavailable rather than loading for ever.
 
 Writes go through the same gateway: saving an edit, the state and assignee
 quick changes, comments and creating an issue. A save sends only the fields
 the edit changed, against the version the edit was made on.
 
-- A write stays in flight until its request settles, whichever scope asked: an
-  access change does not free it, so the same write is not sent twice while
-  the server may still apply it. A write cancelled before it was sent is freed
-  at once.
+- An access change or a refused account cancels reads only. A write runs on
+  until its request settles, whichever scope asked, and stays marked in flight
+  until then, so the same write is not sent twice while the server may still
+  apply it. Only the session's end cancels writes.
 - A write's answer settles its drafts whichever scope asked, because the
   server has acted on it. A confirmed write clears the text it sent and keeps
   anything typed since; when an older scope asked, the store rereads the
-  issue if it is shown. A refused write (`forbidden` or `notFound`) clears
-  the text it was sent with, for that issue or the new issue, as the view
-  models do today; text typed since stays. A refused create is not an account
-  refusal.
+  issue if it is shown and not already unavailable. A confirmed create
+  records the issue it made, even when the list cannot show it, so the screen
+  can say so.
+- A refused write (`forbidden` or `notFound`) clears the drafts it was sent
+  with: for a save or quick change, the issue's edit and comment draft; for a
+  comment, that comment draft; for a create, the new-issue draft. A draft the
+  member changed after sending stays; a field the server moved does not count
+  as a change. A refused create is not an account refusal.
 - A stale-version conflict keeps the drafts. The store caches the latest
   version, rereading it when the conflict did not carry it. Each edit follows
   newer cached versions: fields the member did not touch take the server's
   value, and a field changed differently on both sides is a conflict that
-  blocks saving until the member keeps their changes or the server's value
-  comes to match theirs. A late confirmation never moves an edit back to an
-  older version. Views read an edit through `IssuesStore.edit(for:)`, which
+  blocks saving until the member keeps their changes or takes the server's
+  value, or the server's value comes to match theirs. A late confirmation never
+  moves an edit back to an older version, and keeps the clashes with the newer
+  one that are still unresolved. Views read an edit through `IssuesStore.edit(for:)`, which
   offers none for an issue the device can no longer read.
 
 `DraftStore` keeps unsent issue text by issue: edits, comments and the new
