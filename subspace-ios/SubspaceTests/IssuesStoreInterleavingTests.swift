@@ -35,6 +35,8 @@ private final class Run {
     var running = 0
     var trace: [String] = []
     var ended: (snapshot: IssuesSnapshot, sent: Int)?
+    var ending = false
+    var endedWithDrafts = false
     /// Current-epoch refusals released whose landing has not been seen yet.
     var refusalsAllowed = 0
     var wasRefused = false
@@ -87,7 +89,7 @@ private final class Run {
         case ..<67:
             // After the end the member can still tap Send; nothing may go out.
             let open = store.snapshot.openIssue?.id ?? id
-            if ended == nil { drafts.comments[open] = "comment \(choice)" }
+            drafts.comments[open] = "comment \(choice)"
             launch("comment \(open)") { await self.store.comment(on: open) }
         case ..<70:
             guard let open = store.snapshot.openDetail else { return }
@@ -108,10 +110,23 @@ private final class Run {
             service.changeAccess(hiding: hidden)
             launch("access -\(hidden.sorted())") { await self.store.accessChanged() }
         case ..<90:
-            guard ended == nil else { return }
-            trace.append("END")
-            store.end()
-            ended = (store.snapshot, service.requestCount)
+            guard ended == nil, !ending else { return }
+            ending = true
+            // Sometimes a save is queued and the scope swapped just before the end, so the end
+            // must stop a write that an older scope started.
+            if choice.isMultiple(of: 2), let detail = store.snapshot.openDetail {
+                drafts.beginEditing(detail)
+                drafts.edits[detail.id]?.title = "last edit \(choice)"
+                drafts.keepMine(detail.id)
+                launch("save \(detail.id)") { await self.store.save(detail.id) }
+                launch("access") { await self.store.accessChanged() }
+            }
+            launch("END") {
+                self.store.end()
+                self.endedWithDrafts = !self.drafts.edits.isEmpty || !self.drafts.comments.isEmpty
+                    || self.drafts.newIssue != .init()
+                self.ended = (self.store.snapshot, self.service.requestCount)
+            }
         default: releaseOne()
         }
     }
@@ -121,9 +136,7 @@ private final class Run {
         if let ended {
             if snapshot != ended.snapshot { return "I3 state changed after the end" }
             if service.requestCount != ended.sent { return "I3 request sent after the end" }
-            if !drafts.edits.isEmpty || !drafts.comments.isEmpty || drafts.newIssue != .init() {
-                return "I3 drafts survived the end"
-            }
+            if endedWithDrafts { return "I3 drafts survived the end" }
             return nil
         }
         // Each move into the refused state must be paid for by a current refusal.

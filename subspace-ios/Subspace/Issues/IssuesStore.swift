@@ -83,6 +83,10 @@ final class IssuesStore {
     /// Only asks for the identity check: whether to end the session is decided there.
     @ObservationIgnored private let onRevoked: @MainActor () -> Void
     @ObservationIgnored private var scope: Scope? = Scope()
+    /// Every write still running, whichever scope started it: an access change lets writes run
+    /// on in a scope it has left, and only the end cancels them.
+    @ObservationIgnored private var writes: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private var nextWrite = 0
 
     init(
         service: any IssuesService,
@@ -246,6 +250,8 @@ final class IssuesStore {
     func end() {
         scope?.cancelAll()
         scope = nil
+        for write in writes.values { write.cancel() }
+        writes.removeAll()
         snapshot = IssuesSnapshot(phase: .ended)
         drafts.removeAll()
     }
@@ -402,11 +408,18 @@ final class IssuesStore {
         guard let scope else { return nil }
         let token = scope.claim(key)
         let service = service
+        var write: Int?
+        if key.isWrite {
+            nextWrite += 1
+            write = nextWrite
+        }
         let task = Task { [weak self] in
             if let debounce { try? await Task.sleep(for: debounce) }
             await self?.settle(key, token, scope, level, effect, { try await call(service) }, apply, otherwise)
+            if let write { self?.writes[write] = nil }
         }
         scope.hold(key, task)
+        if let write { writes[write] = task }
         return task
     }
 
@@ -426,7 +439,9 @@ final class IssuesStore {
     ) async {
         let outcome: Result<Value, IssueServiceError>
         do {
+            // Nothing is sent once the request was cancelled or the store has ended.
             try Task.checkCancellation()
+            guard scope != nil else { throw CancellationError() }
             outcome = .success(try await call())
         } catch {
             outcome = .failure(error as? IssueServiceError ?? .failure(.unknown))
