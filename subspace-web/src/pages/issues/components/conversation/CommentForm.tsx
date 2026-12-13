@@ -1,15 +1,11 @@
-import { Textarea } from "@/components/ui/input.tsx";
+import { CommentMentionEditor } from "@/components/patterns/comment-mentions/CommentMentionEditor.tsx";
 import { useId } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 
-/** Puts the caret in the box when the form opens. */
-function focusOnOpen(element: HTMLTextAreaElement | null) {
-  element?.focus();
-}
-
 export interface CommentFormProps {
   readonly label: string;
+  readonly project: string;
   /** The draft, kept by the conversation so it outlasts the form. */
   readonly value: string;
   readonly onChange: (value: string) => void;
@@ -22,6 +18,7 @@ export interface CommentFormProps {
 /** A reply or an edit: a labelled text box with Cancel and the action. */
 export function CommentForm({
   label,
+  project,
   value,
   onChange,
   submitLabel,
@@ -42,13 +39,12 @@ export function CommentForm({
       <label htmlFor={id} className="text-[13px] font-semibold">
         {label}
       </label>
-      <Textarea
+      <CommentMentionEditor
         id={id}
-        ref={focusOnOpen}
+        focusOnOpen
+        project={project}
         value={value}
-        onChange={(event) => {
-          onChange(event.target.value);
-        }}
+        onChange={onChange}
         className="min-h-20"
       />
       <div className="flex justify-end gap-2">
