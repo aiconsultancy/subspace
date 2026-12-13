@@ -7,13 +7,13 @@ import { projectKeys } from "@/integrations/projects/keys.ts";
 
 import { uploadAttachment, uploadIssueEvidenceImage } from "./api.ts";
 import {
-  evidenceImageWasRemoved,
-  refreshIssueEvidence,
-  updateIssueEvidence,
+  applyEvidenceMedia,
+  refreshIssueEvidenceAfterWrite,
 } from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
 
-import type { IssueEvidence, IssueUploadTarget } from "./types.ts";
+import type { EvidenceUploadJob } from "./evidence-uploads.ts";
+import type { IssueUploadTarget } from "./types.ts";
 import type { Services } from "@/app/services.ts";
 import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
 import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
@@ -23,79 +23,66 @@ import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
  * queue skips that step when the file was dismissed meanwhile.
  */
 export type UploadDestination = (
-  file: CheckedFile,
   progress: UploadProgress,
 ) => Promise<() => void | Promise<void>>;
 
-type EvidenceTarget = Extract<IssueUploadTarget, { kind: "evidence" }>;
-
-function evidenceDestination(
-  services: Services,
-  { key, evidenceId }: EvidenceTarget,
-): UploadDestination {
-  const { api, queryClient } = services;
-
-  const settle = (image: IssueEvidence["media"][number]) => {
-    // A newer list read may already have seen this image and its removal.
-    if (!evidenceImageWasRemoved(queryClient, key, image.id))
-      updateIssueEvidence(services, key, (entries) =>
-        entries.map((entry) =>
-          entry.id === evidenceId &&
-          !entry.media.some(({ id }) => id === image.id)
-            ? { ...entry, media: [...entry.media, image] }
-            : entry,
-        ),
-      );
-
-    // The queue can clear progress while the list refreshes.
-    void refreshIssueEvidence(queryClient, key);
-  };
-
-  return async (file, progress) => {
-    const image = await uploadIssueEvidenceImage(
-      api,
-      key,
-      evidenceId,
-      file,
-      progress,
-    );
-
-    return () => {
-      settle(image);
-    };
-  };
-}
+export type UploadJob =
+  | EvidenceUploadJob
+  | (Exclude<IssueUploadTarget, { kind: "evidence" }> & {
+      readonly file: CheckedFile;
+    });
 
 /** The queue's sender for a target: an issue's files, an evidence entry or a project's files. */
 export function destinationFor(
   services: Services,
-  target: IssueUploadTarget,
+  job: UploadJob,
 ): UploadDestination {
   const { api, queryClient } = services;
+  const { key, file } = job;
 
-  switch (target.kind) {
+  switch (job.kind) {
     case "evidence": {
-      return evidenceDestination(services, target);
+      const { evidenceId, idempotencyKey, issueIdentifier } = job;
+
+      return async (progress) => {
+        const snapshot = await uploadIssueEvidenceImage(
+          api,
+          key,
+          evidenceId,
+          file,
+          progress,
+          idempotencyKey,
+        );
+
+        return () => {
+          applyEvidenceMedia(services, key, evidenceId, snapshot);
+          void refreshIssueEvidenceAfterWrite(
+            queryClient,
+            key,
+            issueIdentifier,
+          );
+        };
+      };
     }
 
     case "project": {
-      return async (file, progress) => {
-        await uploadProjectAttachment(api, target.key, file, progress);
+      return async (progress) => {
+        await uploadProjectAttachment(api, key, file, progress);
 
         return async () =>
           queryClient.invalidateQueries({
-            queryKey: projectKeys.attachments(target.key),
+            queryKey: projectKeys.attachments(key),
           });
       };
     }
 
     case "attachment": {
-      return async (file, progress) => {
-        await uploadAttachment(api, target.key, file, progress);
+      return async (progress) => {
+        await uploadAttachment(api, key, file, progress);
 
         return async () =>
           queryClient.invalidateQueries({
-            queryKey: issueKeys.attachments(target.key),
+            queryKey: issueKeys.attachments(key),
           });
       };
     }

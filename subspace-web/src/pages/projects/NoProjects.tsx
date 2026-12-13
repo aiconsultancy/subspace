@@ -1,4 +1,4 @@
-/** Project issues with no project to show. */
+/** The project's picker has no projects to show. */
 export function NoProjects() {
   return (
     <div className="rounded-lg border border-line bg-background p-4 sm:p-6">

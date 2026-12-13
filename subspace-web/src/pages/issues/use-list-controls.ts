@@ -1,27 +1,46 @@
 import { useState } from "react";
 
-import { noFilters } from "./query.ts";
+import {
+  useSearchDraft,
+  useUrlSearchDraft,
+} from "@/components/patterns/use-search-draft.ts";
 
 import { useSubIssues } from "./use-sub-issues.ts";
+
+import type { IssueFilters } from "./filters.ts";
+
+/** Search for My issues, whose filters stay local to the page. */
+export function useIssueSearch(
+  q: string | undefined,
+  changeFilters: (patch: IssueFilters) => void,
+) {
+  return useSearchDraft(q ?? "", (text) => {
+    changeFilters({ q: text || undefined });
+  });
+}
+
+/** Search the project issue list and keep the term in the address. */
+export function useUrlIssueSearch(
+  q: string | undefined,
+  changeFilters: (patch: IssueFilters) => void,
+) {
+  return useUrlSearchDraft(q ?? "", (text) => {
+    changeFilters({ q: text || undefined });
+  });
+}
 
 /** The New issue drawer is open, starting in this state if one is named. */
 export interface NewIssueStart {
   readonly stateId?: string;
 }
 
-/**
- * A list page's own state: search and filters (not in the URL), the Filters
- * panel, the sub-issues preference and the New issue drawer.
- */
+/** The filter panel, sub-issues preference and New issue drawer. */
 export function useListControls() {
-  const [filters, setFilters] = useState(noFilters);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [creating, setCreating] = useState<NewIssueStart | null>(null);
   const [subIssues, setSubIssues] = useSubIssues();
 
   return {
-    filters,
-    handleFiltersChange: setFilters,
     filtersOpen,
     handleToggleFilters: () => {
       setFiltersOpen((open) => !open);
@@ -37,9 +56,6 @@ export function useListControls() {
     /** Opens New issue in a state, from a board column. */
     handleCreateIn: (stateId: string) => {
       setCreating({ stateId });
-    },
-    handleSearch: (q: string) => {
-      setFilters((previous) => ({ ...previous, q }));
     },
   };
 }

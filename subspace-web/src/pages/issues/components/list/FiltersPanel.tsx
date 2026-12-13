@@ -1,9 +1,15 @@
 import { Button } from "@/components/ui/button.tsx";
+import { readIssueType } from "@/lib/issue-type.ts";
+import {
+  readIssueAssignee,
+  readIssuePriority,
+} from "@/pages/issues/filters.ts";
 
 import { FilterSelect } from "./FilterSelect.tsx";
 
 import type { Option } from "./FilterSelect.tsx";
-import type { FilterFields, IssueFilters } from "@/pages/issues/query.ts";
+import type { IssueFilters } from "@/pages/issues/filters.ts";
+import type { FilterFields } from "@/pages/issues/query.ts";
 import type { Label } from "@/integrations/issues/types.ts";
 
 const typeOptions: readonly Option[] = [
@@ -33,17 +39,10 @@ const ownerOptions: readonly Option[] = [
   { value: "none", label: "No owner" },
 ];
 
-function readType(value: string): IssueFilters["type"] {
-  return value === "issue" || value === "tracker" ? value : "";
-}
-
-function readAssignee(value: string): IssueFilters["assignee"] {
-  return value === "me" || value === "none" ? value : "";
-}
-
 export interface FiltersPanelProps {
   readonly filters: IssueFilters;
-  readonly onChange: (filters: IssueFilters) => void;
+  readonly onChange: (patch: IssueFilters) => void;
+  readonly onClear: () => void;
   /** The label catalogue, by name. */
   readonly labels: readonly Label[];
   /** The people other than the viewer who may own issues, by name. */
@@ -58,6 +57,7 @@ export interface FiltersPanelProps {
 export function FiltersPanel({
   filters,
   onChange,
+  onClear,
   labels,
   owners,
   fields,
@@ -68,6 +68,12 @@ export function FiltersPanel({
     ...labels.map((label) => ({ value: label.id, label: label.name })),
   ];
 
+  if (
+    filters.label !== undefined &&
+    !labels.some((label) => label.id === filters.label)
+  )
+    labelOptions.push({ value: filters.label, label: "Selected label" });
+
   return (
     <div
       id="issue-filters"
@@ -75,63 +81,54 @@ export function FiltersPanel({
     >
       <FilterSelect
         label="Type"
-        value={filters.type}
+        value={filters.type ?? ""}
         options={typeOptions}
         onChange={(value) => {
-          onChange({ ...filters, type: readType(value) });
+          onChange({ type: readIssueType(value) });
         }}
       />
       <FilterSelect
         label="Priority"
-        value={filters.priority}
+        value={filters.priority === undefined ? "" : String(filters.priority)}
         options={priorityOptions}
         onChange={(value) => {
-          onChange({ ...filters, priority: value });
+          onChange({ priority: readIssuePriority(value) });
         }}
       />
       {fields.assignee ? (
         <FilterSelect
           label="Assignee"
-          value={filters.assignee}
+          value={filters.assignee ?? ""}
           options={assigneeOptions}
           onChange={(value) => {
-            onChange({ ...filters, assignee: readAssignee(value) });
+            onChange({ assignee: readIssueAssignee(value) });
           }}
         />
       ) : null}
       {fields.owner ? (
         <FilterSelect
           label="Owner"
-          value={filters.owner}
+          value={filters.owner ?? ""}
           options={ownerOptions}
           group={{ label: "People", options: owners }}
           onChange={(value) => {
-            onChange({ ...filters, owner: value });
+            onChange({ owner: value || undefined });
           }}
         />
       ) : null}
       <FilterSelect
         label="Label"
-        value={filters.label}
+        value={filters.label ?? ""}
         options={labelOptions}
         onChange={(value) => {
-          onChange({ ...filters, label: value });
+          onChange({ label: value || undefined });
         }}
       />
       <Button
         variant="ghost"
         size="sm"
-        disabled={activeCount === 0}
-        onClick={() => {
-          onChange({
-            ...filters,
-            type: "",
-            priority: "",
-            assignee: "",
-            owner: "",
-            label: "",
-          });
-        }}
+        disabled={activeCount === 0 && filters.q === undefined}
+        onClick={onClear}
       >
         Clear filters
       </Button>

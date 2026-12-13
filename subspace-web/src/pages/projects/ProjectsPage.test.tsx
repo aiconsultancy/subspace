@@ -4,7 +4,7 @@ import { axe } from "jest-axe";
 import { HttpResponse, delay, http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { failNext } from "@/mocks/state.ts";
+import { problem } from "@/mocks/http.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -111,8 +111,13 @@ describe("the projects list", () => {
   it("says when the projects did not load, and tries again", async () => {
     const user = userEvent.setup();
 
-    for (const _attempt of [1, 2, 3])
-      failNext({ status: 503, path: "/api/v1/projects", method: "GET" });
+    server.use(
+      ...Array.from({ length: 3 }, () =>
+        http.get("*/api/v1/projects", () => problem(503, "Try again."), {
+          once: true,
+        }),
+      ),
+    );
 
     await renderApp("/projects");
 
