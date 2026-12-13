@@ -5,7 +5,7 @@ import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { networkInterfaces, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, test } from "node:test";
 import { createServer as createTlsServer } from "node:tls";
@@ -48,13 +48,13 @@ const ACCESS_TOKEN = [
 ].map(part => Buffer.from(JSON.stringify(part)).toString("base64url")).concat("fixture").join(".");
 const AUTH = `Bearer ${ACCESS_TOKEN}`;
 
-async function listen(t, server, host = "127.0.0.1") {
+async function listen(t, server) {
   const sockets = new Set();
   server.on("connection", socket => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
   });
-  server.listen(0, host);
+  server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => new Promise(resolve => {
     for (const socket of sockets) socket.destroy();
@@ -79,9 +79,9 @@ async function fixture(t) {
   env.SUBSPACE_HOME = home;
   return {
     home,
-    async run(args, { script = SCRIPT, ...options } = {}) {
+    async run(args, { script = SCRIPT, nodeArgs = [], ...options } = {}) {
       try {
-        const output = await runFile(process.execPath, [script, ...args], {
+        const output = await runFile(process.execPath, [...nodeArgs, script, ...args], {
           // A silent IRC server alone takes 20 seconds to time out, before allowing for process startup.
           cwd: home, timeout: 60_000, ...options, env: { ...env, ...options.env },
         });
@@ -297,12 +297,12 @@ class FixtureIrc extends EventEmitter {
   }
 }
 
-async function irc(t, { host = "127.0.0.1", credentials, ...options } = {}) {
+async function irc(t, { credentials, ...options } = {}) {
   const fixture = new FixtureIrc(options);
   const server = credentials
     ? createTlsServer(credentials, socket => fixture.accept(socket))
     : createNetServer(socket => fixture.accept(socket));
-  fixture.address = { host, port: await listen(t, server, host), tls: Boolean(credentials) };
+  fixture.address = { host: "127.0.0.1", port: await listen(t, server), tls: Boolean(credentials) };
   return fixture;
 }
 
@@ -723,19 +723,20 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     assert.ok(api.requests.every(({ path, auth }) => path === "/config.json" && auth === undefined));
   });
 
-  test("requests no credential before checking the plaintext peer or the TLS certificate", async t => {
+  test("requests no credential for a non-loopback plaintext peer", async t => {
     const workspace = await fixture(t);
-    const host = Object.values(networkInterfaces()).flat().find(address => address && !address.internal
-      && address.family === "IPv4")?.address;
-    if (host) {
-      const { api, server } = await scenario(t, workspace, { host });
-      refused(await workspace.run(["history", OUZEL]), /an IRC sign-in is sent only over TLS/);
-      await connected(server);
-      assert.equal(hasCredential(api), false);
-    } else {
-      t.diagnostic("No non-loopback IPv4 interface is available for the plaintext peer check.");
-    }
+    const { api, server } = await scenario(t, workspace);
+    const peer = new URL("./plaintext-peer.mjs", import.meta.url);
+    peer.searchParams.set("port", server.address.port);
+    refused(await workspace.run(["history", OUZEL], { nodeArgs: ["--import", peer.href] }),
+      /an IRC sign-in is sent only over TLS/);
+    await connected(server);
+    assert.deepEqual(server.received, []);
+    assert.equal(hasCredential(api), false);
+  });
 
+  test("requests no credential before checking the TLS certificate", async t => {
+    const workspace = await fixture(t);
     const { api, server } = await scenario(t, workspace, { credentials: tlsCredentials() });
     refused(await workspace.run(["history", OUZEL], { env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" } }),
       /the IRC server's certificate could not be verified/);
