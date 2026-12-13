@@ -1,7 +1,13 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -112,6 +118,34 @@ describe("the decisions log", () => {
       ).resolves.toBeVisible();
       await user.click(screen.getByRole("button", { name: "Clear filters" }));
       await expect(rows()).resolves.toHaveLength(6);
+    });
+
+    it("cancels a queued search when clearing filters", async () => {
+      const { router } = await renderApp("/decisions?q=no-match");
+
+      const clear = await screen.findByRole("button", {
+        name: "Clear filters",
+      });
+
+      const search = screen.getByRole("searchbox", {
+        name: "Search decisions",
+      });
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+      try {
+        fireEvent.change(search, { target: { value: "queued draft" } });
+        expect(search).toHaveValue("queued draft");
+        fireEvent.click(clear);
+        expect(search).toHaveValue("");
+        await act(async () => vi.advanceTimersByTimeAsync(300));
+      } finally {
+        vi.useRealTimers();
+      }
+
+      await expect(rows()).resolves.toHaveLength(6);
+      expect(search).toHaveValue("");
+      expect(router.state.location.searchStr).toBe("");
     });
 
     it("says when a tab is empty", async () => {

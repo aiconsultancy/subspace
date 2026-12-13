@@ -135,6 +135,7 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
         "initiativeMembershipRoles",
         "projectMembershipRoles",
         "decisionLifecycle",
+        "projectEvidence",
       ]),
       accessStatus: "waitingForInitiative",
     });

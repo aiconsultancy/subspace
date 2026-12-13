@@ -36,7 +36,7 @@ import {
   setIssueArchived,
 } from "./issues";
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
-import { endpointErrors } from "./problems";
+import { endpointErrors, problemTypes } from "./problems";
 import { listPeople, PeopleQuery } from "./initiative-people";
 import { projectEvidence } from "./project-evidence";
 import { ProjectEvidence, ProjectEvidenceQuery } from "./project-evidence-model";
@@ -92,7 +92,16 @@ export const projectGroup = HttpApiGroup.make("projects")
       query: ProjectEvidenceQuery,
       success: ProjectEvidence,
       error: endpointErrors,
-    }),
+    }).annotate(OpenApi.Transform, (operation) => ({
+      ...operation,
+      responses: {
+        ...operation.responses,
+        409: {
+          ...operation.responses[409],
+          description: `The ordered results changed after the cursor was issued (${problemTypes.staleCursor}). Load the results again from the first page.`,
+        },
+      },
+    })),
     HttpApiEndpoint.get("approvalCandidates", "/projects/:reference/human-approval-candidates", {
       params,
       success: ApprovalCandidates,

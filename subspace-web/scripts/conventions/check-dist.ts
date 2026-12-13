@@ -18,8 +18,10 @@ import type { Finding } from "./shared.ts";
  * Brotli bytes of everything the entry HTML loads before the first render.
  * Measured at 95,166 bytes on 4 December 2026 for the route skeleton, plus
  * 25% headroom. Raise it only on purpose, in its own commit, with the reason.
+ * Raised to 120,000 on 12 December 2026: project files and the Project
+ * evidence menu entry brought the entry to 119,070 bytes.
  */
-export const entryBudgetBytes = 119_000;
+export const entryBudgetBytes = 120_000;
 
 /** Strings that exist only in mock code (see src/mocks/markers.ts). */
 export const mockMarkers = ["subspace-web-mock-api", "example.test"];

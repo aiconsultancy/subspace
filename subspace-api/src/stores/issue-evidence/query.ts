@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql, type SQLWrapper } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 
@@ -7,6 +7,33 @@ type Uploads = typeof postgres.uploads | typeof sqlite.uploads;
 
 /** Evidence screenshots are their own upload kind, never an issue image or attachment. */
 export const evidenceUploadKind = "evidence";
+
+export const evidenceReplayFilter = (
+  evidence: Evidence,
+  organisationId: string,
+  creatorId: string,
+  key: string,
+) =>
+  and(
+    eq(evidence.organisationId, organisationId),
+    eq(evidence.createdById, creatorId),
+    eq(evidence.idempotencyKey, key),
+  );
+
+export const evidenceImageReplayFilter = (
+  uploads: Uploads,
+  organisationId: string,
+  evidenceId: string,
+  uploaderId: string,
+  key: string,
+) =>
+  and(
+    eq(uploads.organisationId, organisationId),
+    eq(uploads.kind, evidenceUploadKind),
+    eq(uploads.evidenceId, evidenceId),
+    eq(uploads.uploadedById, uploaderId),
+    eq(uploads.idempotencyKey, key),
+  );
 
 export const evidenceRowScope = (
   evidence: Evidence,
@@ -20,6 +47,23 @@ export const evidenceRowScope = (
     eq(evidence.id, evidenceId.toLowerCase()),
   );
 
+const liveEvidenceScope = (
+  evidence: Evidence,
+  organisationId: string | SQLWrapper,
+  issueId: string | SQLWrapper,
+) =>
+  and(
+    eq(evidence.organisationId, organisationId),
+    eq(evidence.issueId, issueId),
+    isNull(evidence.removedAt),
+  );
+
+export const liveEvidenceForIssue = (
+  evidence: Evidence,
+  organisationId: string | SQLWrapper,
+  issueId: SQLWrapper,
+) => sql`(select 1 from ${evidence} where ${liveEvidenceScope(evidence, organisationId, issueId)})`;
+
 /**
  * An issue's live entries. A cursor names the last entry seen, and the next page compares with
  * that entry's own stored creation time, so neither engine's timestamp precision is lost.
@@ -31,9 +75,7 @@ export const liveEvidenceFilter = (
   after?: string,
 ) =>
   and(
-    eq(evidence.organisationId, organisationId),
-    eq(evidence.issueId, issueId),
-    isNull(evidence.removedAt),
+    liveEvidenceScope(evidence, organisationId, issueId),
     after === undefined
       ? undefined
       : sql`(${evidence.createdAt}, ${evidence.id}) < (
@@ -61,30 +103,6 @@ export const evidenceImagesFilter = (
   );
 
 export const uploadOrder = (uploads: Uploads) => [asc(uploads.createdAt), asc(uploads.id)];
-
-/** How many of each issue's newest live entries a project evidence page shows. */
-export const issueEvidencePreviewSize = 6;
-
-/** Rank the page's live entries once, then look up only the retained UUIDs. */
-export const latestEvidenceFilter = (
-  evidence: Evidence,
-  organisationId: string,
-  issueIds: readonly string[],
-) =>
-  inArray(
-    evidence.id,
-    sql`(select ranked.id from (
-        select ${evidence.id}, row_number() over (
-          partition by ${evidence.issueId} order by ${sql.join(newestEvidenceFirst(evidence), sql`, `)}
-        ) as entry_rank
-        from ${evidence}
-        where ${and(
-          eq(evidence.organisationId, organisationId),
-          inArray(evidence.issueId, [...issueIds]),
-          isNull(evidence.removedAt),
-        )}
-      ) ranked where ranked.entry_rank <= ${issueEvidencePreviewSize})`,
-  );
 
 /**
  * A ready screenshot, found by the entry route's three IDs. Removing an entry deletes its
@@ -121,6 +139,10 @@ export const entryImagesFilter = (
     mediaId === undefined ? undefined : eq(uploads.id, mediaId.toLowerCase()),
     inArray(uploads.state, ["pending", "ready"]),
   );
+
+/** Deletion preserves replay keys only for screenshots that were published. */
+export const deletedEvidenceImageKey = (uploads: Uploads) =>
+  sql`case when ${uploads.state} = 'pending' then null else ${uploads.idempotencyKey} end`;
 
 /** The one pending evidence screenshot a finished upload makes ready. */
 export const pendingEvidenceImageFilter = (

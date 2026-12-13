@@ -597,6 +597,14 @@ export const issueSeeds: readonly IssueSeed[] = [
     followers: ["ada"],
   },
   {
+    key: "MOB-13",
+    type: "tracker",
+    title: "Complete the offline storage prototype",
+    state: "done",
+    created: "2026-11-02T09:00:00Z",
+    updated: "2026-11-30T09:00:00Z",
+  },
+  {
     key: "LEG-1",
     title: "Import the old ticket archive",
     state: "done",
@@ -617,18 +625,4 @@ export const issueSeeds: readonly IssueSeed[] = [
     created: "2026-09-02T09:00:00Z",
     updated: "2026-11-15T09:00:00Z",
   },
-];
-
-/** Relations between issues, stored once from one side. */
-export interface RelationSeed {
-  readonly from: string;
-  readonly kind: "blocks" | "relatedTo" | "duplicateOf";
-  readonly to: string;
-}
-
-export const relationSeeds: readonly RelationSeed[] = [
-  { from: "PLAT-12", kind: "blocks", to: "PLAT-31" },
-  { from: "PLAT-31", kind: "relatedTo", to: "PLAT-20" },
-  { from: "PLAT-31", kind: "blocks", to: "PLAT-5" },
-  { from: "PLAT-16", kind: "duplicateOf", to: "PLAT-4" },
 ];

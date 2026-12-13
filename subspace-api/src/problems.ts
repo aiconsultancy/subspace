@@ -80,6 +80,11 @@ export const problemTypes = {
   invalidRequest: "urn:subspace:problem:invalid-request",
   /** An active member waiting for initiative access tried to open a work collection (403). */
   initiativeAccessRequired: "urn:subspace:problem:initiative-access-required",
+  issueNotFound: "urn:subspace:problem:issue-not-found",
+  evidenceNotFound: "urn:subspace:problem:evidence-not-found",
+  evidenceImageNotFound: "urn:subspace:problem:evidence-image-not-found",
+  evidenceRemoved: "urn:subspace:problem:evidence-removed",
+  uploadInProgress: "urn:subspace:problem:upload-in-progress",
   legacyDecisionMissing: "https://httpstatuses.com/404",
 
   /** A pairing invite that is unknown, malformed, expired, revoked or already used (401). */
@@ -104,6 +109,8 @@ export const problemTypes = {
   memberSignsIn: "urn:subspace:problem:member-signs-in",
   /** A retried new-member invite request that already committed (409). */
   memberInviteExists: "urn:subspace:problem:member-invite-exists",
+  /** The ordered result changed since the cursor was issued (409). */
+  staleCursor: "urn:subspace:problem:stale-cursor",
 } as const;
 type ProblemType = (typeof problemTypes)[keyof typeof problemTypes];
 const knownTypes: ReadonlySet<string> = new Set(Object.values(problemTypes));

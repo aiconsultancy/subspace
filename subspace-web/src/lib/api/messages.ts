@@ -6,6 +6,18 @@ import type { ApiError } from "./errors.ts";
  */
 export function problemHeading(error: ApiError, what: string) {
   switch (error.kind) {
+    case "issueNotFound": {
+      return "Issue not found";
+    }
+
+    case "evidenceNotFound": {
+      return "Evidence not found";
+    }
+
+    case "evidenceImageNotFound": {
+      return "Screenshot not found";
+    }
+
     case "notFound": {
       return `${what.charAt(0).toLocaleUpperCase("en-GB")}${what.slice(1)} not found`;
     }
@@ -49,6 +61,26 @@ export function problemMessage(error: ApiError, what: string) {
 
     case "notFound": {
       return `This ${what} isn’t available. It doesn’t exist, or you don’t have access to it.`;
+    }
+
+    case "issueNotFound": {
+      return "This issue is no longer available.";
+    }
+
+    case "evidenceNotFound": {
+      return "This evidence entry is no longer available.";
+    }
+
+    case "evidenceImageNotFound": {
+      return "This screenshot is no longer available.";
+    }
+
+    case "evidenceRemoved": {
+      return error.problem?.detail ?? "This evidence has been removed.";
+    }
+
+    case "uploadInProgress": {
+      return "The screenshot is still uploading. Try again.";
     }
 
     case "versionConflict": {

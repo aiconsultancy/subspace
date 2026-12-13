@@ -60,11 +60,11 @@ export function insertReserved(
       const existing = yield* ops.findOriginal(upload);
       if (existing?.state === "pending")
         return yield* Effect.fail(problem(409, "This attachment is already being saved."));
-      if (existing) return existing;
+      if (existing?.state === "ready") return { kind: "replay", published: existing } as const;
     }
     const row = yield* ops.insertPending(upload);
     if (!row) return yield* Effect.fail(problem(500, "The file could not be registered."));
-    return row;
+    return { kind: "reserved", row } as const;
   });
 }
 

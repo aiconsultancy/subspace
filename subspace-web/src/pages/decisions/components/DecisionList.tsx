@@ -1,12 +1,10 @@
 import { panelFrameClass } from "@/components/patterns/classes.ts";
-import { describeStatus } from "@/lib/format/statuses.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { Button } from "@/components/ui/button.tsx";
-import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { ShowMore } from "@/components/patterns/ShowMore.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 
-import { hasFilters } from "@/pages/decisions/filters.ts";
+import { DecisionEmptyState } from "./DecisionEmptyState.tsx";
 import { DecisionRow } from "./DecisionRow.tsx";
 
 import type {
@@ -27,43 +25,6 @@ export interface DecisionListProps {
   readonly onMore: () => void;
   readonly onRetry: () => void;
   readonly onClearFilters: () => void;
-}
-
-function emptyState(filters: DecisionFilters, onClearFilters: () => void) {
-  if (hasFilters(filters))
-    return (
-      <EmptyState
-        framed
-        icon="decisions"
-        heading="No decisions match"
-        actions={
-          <Button size="sm" variant="outline" onClick={onClearFilters}>
-            Clear filters
-          </Button>
-        }
-      >
-        Try another search, or clear the filters.
-      </EmptyState>
-    );
-
-  if (filters.status === null)
-    return (
-      <EmptyState framed icon="decisions" heading="No decisions yet">
-        Decisions logged in the projects you can see appear here.
-      </EmptyState>
-    );
-
-  const label = describeStatus("decision", filters.status).label;
-
-  return (
-    <EmptyState
-      framed
-      icon="decisions"
-      heading={`No ${label.toLocaleLowerCase("en-GB")} decisions`}
-    >
-      {label} decisions in the projects you can see appear here.
-    </EmptyState>
-  );
 }
 
 function moreMessage(error: unknown) {
@@ -93,7 +54,10 @@ export function DecisionList({
   if (decisions === undefined)
     return <Skeleton variant="rows" count={6} label="Loading decisions" />;
 
-  if (decisions.length === 0) return emptyState(filters, onClearFilters);
+  if (decisions.length === 0)
+    return (
+      <DecisionEmptyState filters={filters} onClearFilters={onClearFilters} />
+    );
 
   return (
     <>
@@ -109,23 +73,12 @@ export function DecisionList({
           />
         ))}
       </ul>
-      {hasMore ? (
-        <div className="mt-4 flex justify-center">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={loadingMore}
-            onClick={onMore}
-          >
-            {loadingMore ? "Loading…" : "Show more"}
-          </Button>
-        </div>
-      ) : null}
-      {moreError === null ? null : (
-        <p role="alert" className="mt-2 text-center text-[13px] text-danger">
-          {moreMessage(moreError)}
-        </p>
-      )}
+      <ShowMore
+        hasMore={hasMore}
+        loading={loadingMore}
+        problem={moreError === null ? null : moreMessage(moreError)}
+        onMore={onMore}
+      />
     </>
   );
 }

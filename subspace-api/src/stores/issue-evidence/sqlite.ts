@@ -1,20 +1,23 @@
-import { count } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import * as sqlite from "../../db/sqlite-schema";
 import {
   type AppendSqliteIssueActivity,
   type SqliteIssueTransaction,
 } from "../issue-activity/sqlite";
-import { cursorTimeFromDate } from "../../paging";
 import { issueScopeReadsSqlite, issueScopeWritesSqlite } from "../issue-scope/sqlite";
+import { discardPendingUpload } from "../uploads/query";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
-import { projectEvidencePage, type ProjectEvidenceSqliteRow } from "./project-query";
+import { assembleProjectEvidencePage, type ProjectEvidenceRow } from "./project-page";
+import { projectEvidencePage } from "./project-query";
 import {
+  deletedEvidenceImageKey,
   entryImagesFilter,
   evidenceImagesFilter,
+  evidenceImageReplayFilter,
+  evidenceReplayFilter,
   evidenceRowScope,
   evidenceUploadKind,
-  latestEvidenceFilter,
   liveEvidenceFilter,
   newestEvidenceFirst,
   pendingEvidenceImageFilter,
@@ -41,22 +44,35 @@ export function sqliteIssueEvidenceReadStore(tx: SqliteIssueTransaction): IssueE
         .from(uploads)
         .where(evidenceImagesFilter(uploads, organisationId, evidenceIds))
         .orderBy(...uploadOrder(uploads)),
-    projectPage: (organisationId, ...args) =>
+    projectPage: (organisationId, projectId, policy, filters, limit, after) =>
       tx
-        .all<ProjectEvidenceSqliteRow>(
-          projectEvidencePage("sqlite", organisationId.toLowerCase(), ...args),
+        .all<ProjectEvidenceRow<number>>(
+          projectEvidencePage(
+            "sqlite",
+            organisationId.toLowerCase(),
+            projectId,
+            policy,
+            filters,
+            limit,
+            after,
+          ),
         )
         .pipe(
-          Effect.map((rows) =>
-            rows.map((row) => ({ ...row, latest: cursorTimeFromDate(new Date(row.latest)) })),
+          Effect.flatMap((rows) =>
+            assembleProjectEvidencePage(rows, filters.groupBy, limit, (ids) =>
+              tx
+                .select()
+                .from(issueEvidence)
+                .where(
+                  and(
+                    eq(issueEvidence.organisationId, organisationId),
+                    inArray(issueEvidence.id, ids),
+                  ),
+                )
+                .orderBy(...newestEvidenceFirst(issueEvidence)),
+            ),
           ),
         ),
-    latestEntries: (organisationId, issueIds) =>
-      tx
-        .select()
-        .from(issueEvidence)
-        .where(latestEvidenceFilter(issueEvidence, organisationId, issueIds))
-        .orderBy(...newestEvidenceFirst(issueEvidence)),
     servedImage: (organisationId, issueId, evidenceId, mediaId) =>
       tx
         .select()
@@ -80,6 +96,18 @@ export function sqliteIssueEvidenceStore(
   return {
     ...sqliteIssueEvidenceReadStore(tx),
     ...issueScopeWritesSqlite(tx, append),
+    replayEntry: (...scope) =>
+      tx
+        .select()
+        .from(issueEvidence)
+        .where(evidenceReplayFilter(issueEvidence, ...scope))
+        .pipe(Effect.map(([row]) => row)),
+    replayImage: (...scope) =>
+      tx
+        .select()
+        .from(uploads)
+        .where(evidenceImageReplayFilter(uploads, ...scope))
+        .pipe(Effect.map(([row]) => row)),
     insert: (organisationId, issueId, entry) =>
       tx
         .insert(issueEvidence)
@@ -93,6 +121,14 @@ export function sqliteIssueEvidenceStore(
         .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
         .returning()
         .pipe(Effect.map(([row]) => row)),
+    discardPendingImage: (row) => tx.run(discardPendingUpload(uploads, row)).pipe(Effect.asVoid),
+    incrementMediaRevision: (organisationId, issueId, evidenceId, count) =>
+      tx
+        .update(issueEvidence)
+        .set({ mediaRevision: sql`${issueEvidence.mediaRevision} + ${count}` })
+        .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
+        .returning()
+        .pipe(Effect.map(([row]) => row!)),
     markRemoved: (organisationId, issueId, evidenceId, change) =>
       tx
         .update(issueEvidence)
@@ -133,7 +169,7 @@ export function sqliteIssueEvidenceStore(
     deleteImages: (organisationId, evidenceId, mediaId) =>
       tx
         .update(uploads)
-        .set({ state: "deleted" })
+        .set({ state: "deleted", idempotencyKey: deletedEvidenceImageKey(uploads) })
         .where(entryImagesFilter(uploads, organisationId, evidenceId, mediaId))
         .pipe(Effect.asVoid),
   };

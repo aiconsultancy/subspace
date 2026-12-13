@@ -34,7 +34,7 @@ export function IssueDetailView({
 }: IssueDetailViewProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [version, setVersion] = useState(issue.version);
-  const evidence = useIssueEvidenceState(issue.identifier);
+  const evidence = useIssueEvidenceState(issue.id);
 
   // A saved change (or someone else's) brings a new version: the notice about
   // a failed follow no longer applies.

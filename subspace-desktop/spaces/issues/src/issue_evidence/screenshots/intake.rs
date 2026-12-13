@@ -1,7 +1,10 @@
 use gpui_kit::{
     AppContext as _, ClipboardEntry, ClipboardItem, Context, FocusHandle, PathPromptOptions,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use subspace_api_client::issue_evidence::{
     MAX_ISSUE_EVIDENCE_IMAGE_BYTES, MAX_ISSUE_EVIDENCE_IMAGES,
 };
@@ -10,8 +13,8 @@ use subspace_framework::dashboard::chat_input::attachments::{
 };
 
 use super::{
-    super::dialog::{IssueEvidenceDraft, Submission},
-    IssueEvidenceScreenshot, PreparedScreenshot,
+    super::dialog::IssueEvidenceDraft, IssueEvidenceScreenshot, PreparedScreenshot,
+    ScreenshotPreparation,
 };
 use crate::{Issues, media::intake::ingest};
 
@@ -93,7 +96,7 @@ impl Issues {
         let Some(draft) = dialog.form.draft() else {
             return;
         };
-        if matches!(dialog.phase, Submission::Saving | Submission::Unavailable) || draft.preparing {
+        if dialog.fields_locked() || draft.preparing.is_some() {
             return;
         }
         let budget = self.evidence_screenshot_budget(&scope.issue, dialog.form.entry(), draft);
@@ -103,18 +106,30 @@ impl Issues {
         let Some((origin, draft)) = self.issue_evidence_draft_mut() else {
             return;
         };
-        draft.preparing = true;
+        let refusal = initial_refusal(&batch, budget.remaining_images);
+        if budget.remaining_bytes == 0 {
+            draft.refusal = Some(refusal.unwrap_or(BYTE_BUDGET_REFUSAL).into());
+            cx.notify();
+            return;
+        }
+        let active = Arc::new(AtomicBool::new(true));
+        draft.preparing = Some(ScreenshotPreparation(active.clone()));
         draft.refusal = None;
+        let reserved = budget.remaining_bytes;
+        self.issue_evidence.writes.preparation_bytes += reserved;
         cx.spawn(async move |this, cx| {
             let (images, refusal) = cx
-                .background_spawn(async move { prepare(batch, budget, next_id) })
+                .background_spawn(async move {
+                    prepare(batch.sources, budget, next_id, &active, refusal)
+                })
                 .await;
             _ = this.update(cx, |this, cx| {
+                this.issue_evidence.writes.preparation_bytes -= reserved;
                 if this.issue_evidence_scope_matches(&scope)
                     && let Some((current, draft)) = this.issue_evidence_draft_mut()
                     && current == origin
                 {
-                    draft.preparing = false;
+                    draft.preparing = None;
                     draft.refusal = refusal.map(str::to_owned);
                     draft.screenshots.extend(images);
                     cx.notify();
@@ -137,17 +152,31 @@ impl Issues {
             .map_or(0, |row| {
                 row.data.media.len() + uploads.count(issue, &row.data.id)
             });
-        let used_bytes: usize = uploads
-            .rows
+        let draft_bytes: usize = draft
+            .screenshots
             .iter()
-            .map(|row| &row.screenshot)
-            .chain(&draft.screenshots)
             .map(|screenshot| screenshot.file.bytes.len())
             .sum();
+        let used_bytes = uploads.reserved_bytes() + draft_bytes;
         AttachmentBudget::new(
             MAX_ISSUE_EVIDENCE_IMAGES.saturating_sub(used_slots + draft.screenshots.len()),
-            MAX_WAITING_SCREENSHOT_BYTES.saturating_sub(used_bytes),
+            MAX_WAITING_SCREENSHOT_BYTES
+                .saturating_sub(used_bytes + self.issue_evidence.writes.preparation_bytes),
         )
+    }
+
+    pub(super) fn discard_draft_screenshot(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self
+            .issue_evidence
+            .writes
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| !dialog.fields_locked())
+            && let Some((_, draft)) = self.issue_evidence_draft_mut()
+        {
+            draft.screenshots.retain(|image| image.id != id);
+            cx.notify();
+        }
     }
 
     pub(super) fn issue_evidence_draft_mut(
@@ -158,19 +187,26 @@ impl Issues {
     }
 }
 
-fn prepare(
-    batch: IngestionBatch,
-    mut budget: AttachmentBudget,
-    first: u64,
-) -> (Vec<IssueEvidenceScreenshot>, Option<&'static str>) {
-    let capacity = budget.remaining_images;
-    let mut refusal = if batch.sources.len() > capacity {
+fn initial_refusal(batch: &IngestionBatch, capacity: usize) -> Option<&'static str> {
+    if batch.sources.len() > capacity {
         Some(CAPACITY_REFUSAL)
     } else {
-        batch.notice.map(|_| IMAGE_REFUSAL)
-    };
+        batch.notice.as_ref().map(|_| IMAGE_REFUSAL)
+    }
+}
+
+fn prepare(
+    sources: Vec<AttachmentSource>,
+    mut budget: AttachmentBudget,
+    first: u64,
+    active: &AtomicBool,
+    mut refusal: Option<&'static str>,
+) -> (Vec<IssueEvidenceScreenshot>, Option<&'static str>) {
     let mut images = Vec::new();
-    for source in batch.sources.into_iter().take(capacity) {
+    for source in sources.into_iter().take(budget.remaining_images) {
+        if !active.load(Ordering::Acquire) {
+            return (Vec::new(), None);
+        }
         match prepare_one(source, first + images.len() as u64) {
             Some(image) if budget.accepts(image.file.bytes.len()) => {
                 budget.consume(image.file.bytes.len());

@@ -7,7 +7,8 @@ import { NewIssueAction } from "./components/NewIssueAction.tsx";
 import { IssueListSection } from "./components/list/IssueListSection.tsx";
 import { ReadOnlyNote } from "./components/list/ReadOnlyNote.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
-import { useListControls } from "./use-list-controls.ts";
+import { isFiltered } from "./query.ts";
+import { useIssueSearch, useListControls } from "./use-list-controls.ts";
 import { useMyIssues } from "./use-my-issues.ts";
 
 const route = getRouteApi("/_shell/issues/mine");
@@ -18,6 +19,7 @@ export function MyIssuesPage() {
   const navigate = route.useNavigate();
   const controls = useListControls();
   const page = useMyIssues(search.tab, controls);
+  const searchDraft = useIssueSearch(page.applied.q, page.handleFiltersChange);
   const current = myIssuesTabs.find((item) => item.id === page.tab);
 
   return (
@@ -56,9 +58,12 @@ export function MyIssuesPage() {
               }}
             />
           }
+          search={searchDraft}
           searchPlaceholder="Search issues"
           fields={page.fields}
-          applied={page.applied}
+          filters={page.applied}
+          onChange={page.handleFiltersChange}
+          filtered={isFiltered(page.applied)}
           ownerProjects={page.ownerProjects}
           what="list"
           loadingLabel="Loading your issues"

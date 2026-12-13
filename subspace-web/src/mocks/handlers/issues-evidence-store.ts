@@ -15,10 +15,23 @@ import type { IssueRecord } from "./issues-store.ts";
 
 export const entries = new Map<string, IssueEvidence>();
 export const screenshots = new Map<string, Uint8Array<ArrayBuffer>>();
+export const evidenceRequests = new Map<string, string>();
+export const keyedScreenshotOwners = new Map<string, string>();
+
+export function evidenceRequest(key: unknown, evidenceId?: string) {
+  if (key === undefined || key === null) return;
+
+  return typeof key === "string" &&
+    /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/u.test(key)
+    ? JSON.stringify([signedInPerson().id, evidenceId, key])
+    : problem(400, "Use a valid idempotency key.");
+}
 
 function resetEvidence() {
   entries.clear();
   screenshots.clear();
+  evidenceRequests.clear();
+  keyedScreenshotOwners.clear();
 
   for (const entry of issueEvidenceFixtures) {
     entries.set(entry.id, entry);
@@ -59,6 +72,12 @@ export function evidenceAuthor() {
 export function evidenceDto(issue: IssueRecord, entry: IssueEvidence) {
   return {
     ...entry,
+    media: entry.media.map(({ idempotencyKey, ...image }) =>
+      idempotencyKey !== undefined &&
+      keyedScreenshotOwners.get(image.id) === signedInPerson().id
+        ? { ...image, idempotencyKey }
+        : image,
+    ),
     canEdit: mayWrite(issue) && !archived(issue) && ownsEntry(entry),
   };
 }

@@ -1,34 +1,59 @@
-use crate::uploads::ImageDeclaration;
+use crate::{
+    issue_evidence::{EvidenceTarget, EvidenceWriteError, IssueEvidenceUpload},
+    uploads::ImageDeclaration,
+};
 
 use super::{Error, ISSUE, IssueEvidenceFields, Mock, client, entry, json};
 
 #[test]
-fn evidence_add_and_remove_distinguish_missing_routes_from_missing_records() {
+fn evidence_missing_types_are_decoded_without_using_the_detail() {
     let fields = IssueEvidenceFields::new("Playback", "Passed.", "", "").unwrap();
-    for (status, content_type, expected) in [
-        (404, "application/json", Error::Unsupported),
+    for (kind, target) in [
+        ("issue-not-found", EvidenceTarget::Issue),
+        ("evidence-not-found", EvidenceTarget::Entry),
+        ("evidence-image-not-found", EvidenceTarget::Image),
+    ] {
+        let mock = Mock::with_headers(move |_| {
+            (
+                404,
+                vec![("Content-Type".into(), "Application/Problem+Json; charset=utf-8".into())],
+                json!({"type":format!("urn:subspace:problem:{kind}"),"detail":"Different wording."}).to_string(),
+            )
+        });
+        let api = client(&mock);
+        assert_eq!(
+            api.add_issue_evidence(ISSUE, &fields, uuid::Uuid::new_v4())
+                .err(),
+            Some(EvidenceWriteError::Missing(target))
+        );
+        assert_eq!(mock.requests().len(), 1);
+    }
+}
+
+#[test]
+fn evidence_replay_problems_are_typed() {
+    let fields = IssueEvidenceFields::new("Playback", "Passed.", "", "").unwrap();
+    for (status, kind, expected) in [
+        (410, "evidence-removed", EvidenceWriteError::Removed),
         (
-            404,
-            "Application/Problem+Json; charset=utf-8",
-            Error::NotFound,
+            409,
+            "upload-in-progress",
+            EvidenceWriteError::UploadInProgress,
         ),
-        (405, "application/json", Error::Unsupported),
-        (501, "application/json", Error::Unsupported),
     ] {
         let mock = Mock::with_headers(move |_| {
             (
                 status,
-                vec![("Content-Type".into(), content_type.into())],
-                "{}".into(),
+                vec![("Content-Type".into(), "application/problem+json".into())],
+                json!({"type":format!("urn:subspace:problem:{kind}")}).to_string(),
             )
         });
-        let api = client(&mock);
-        assert_eq!(api.add_issue_evidence(ISSUE, &fields).err(), Some(expected));
         assert_eq!(
-            api.remove_issue_evidence(ISSUE, "entry", 1).err(),
+            client(&mock)
+                .add_issue_evidence(ISSUE, &fields, uuid::Uuid::new_v4())
+                .err(),
             Some(expected)
         );
-        assert_eq!(mock.requests().len(), 2);
     }
 }
 
@@ -43,19 +68,31 @@ fn evidence_writes_require_an_issue_uuid_before_sending() {
     let bytes = png_bytes();
     let declaration = ImageDeclaration::new("Fixture.png", "image/png", &bytes).unwrap();
     for result in [
-        api.add_issue_evidence("SUB-1", &fields).err(),
+        api.add_issue_evidence("SUB-1", &fields, uuid::Uuid::new_v4())
+            .err(),
         api.edit_issue_evidence("SUB-1", "entry", 1, &edits).err(),
         api.remove_issue_evidence("SUB-1", "entry", 1).err(),
         api.remove_issue_evidence_image("SUB-1", "entry", "image")
             .err(),
-        api.upload_issue_evidence_image("SUB-1", "entry", &declaration, &bytes)
-            .err(),
+        api.upload_issue_evidence_image(
+            "SUB-1",
+            "entry",
+            &declaration,
+            &bytes,
+            uuid::Uuid::new_v4(),
+        )
+        .err(),
     ] {
-        assert_eq!(result, Some(Error::InvalidRequest));
+        assert_eq!(
+            result,
+            Some(EvidenceWriteError::Transport(Error::InvalidRequest))
+        );
     }
     assert!(mock.requests().is_empty());
     assert_eq!(
-        api.add_issue_evidence(ISSUE, &fields).unwrap().issue_id,
+        api.add_issue_evidence(ISSUE, &fields, uuid::Uuid::new_v4())
+            .unwrap()
+            .issue_id,
         ISSUE
     );
 }
@@ -67,26 +104,63 @@ fn evidence_upload_accepts_exactly_ten_mib_and_refuses_one_byte_more() {
     let declaration = ImageDeclaration::new("Fixture.png", "image/png", &bytes).unwrap();
     let sha256 = declaration.sha256.clone();
     let mock = Mock::new(move |_| {
-        (
-            201,
-            json!({
-                "id":"screenshot", "fileName":"Fixture.png", "contentType":"image/png",
-                "sizeBytes":LIMIT, "sha256":sha256, "url":"https://example.com/fixture"
-            })
-            .to_string(),
-        )
+        let image = json!({
+            "id":"screenshot", "fileName":"Fixture.png", "contentType":"image/png",
+            "sizeBytes":LIMIT, "sha256":sha256, "url":"https://example.com/fixture"
+        });
+        let mut reply = image.clone();
+        reply["mediaRevision"] = json!(17);
+        reply["media"] = json!([image]);
+        (201, reply.to_string())
     });
     let api = client(&mock);
     let image = api
-        .upload_issue_evidence_image(ISSUE, "entry", &declaration, &bytes)
+        .upload_issue_evidence_image(ISSUE, "entry", &declaration, &bytes, uuid::Uuid::new_v4())
         .unwrap();
-    assert_eq!(image.size_bytes, LIMIT as i64);
+    assert_eq!(image.image.size_bytes, LIMIT as i64);
+    assert_eq!(image.media_revision, 17);
+    assert!(image.media == [image.image]);
     let bytes = png_at_size(LIMIT + 1);
     assert!(ImageDeclaration::new("Fixture.png", "image/png", &bytes).is_err());
     assert_eq!(
-        api.upload_issue_evidence_image(ISSUE, "entry", &declaration, &bytes)
+        api.upload_issue_evidence_image(ISSUE, "entry", &declaration, &bytes, uuid::Uuid::new_v4())
             .err(),
-        Some(Error::InvalidRequest)
+        Some(EvidenceWriteError::Transport(Error::InvalidRequest))
+    );
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
+fn evidence_entries_and_uploads_require_a_media_revision() {
+    let mut reply = entry("entry", ISSUE)["media"][0].clone();
+    assert!(serde_json::from_value::<IssueEvidenceUpload>(reply.clone()).is_err());
+
+    reply["mediaRevision"] = json!(1);
+    assert!(serde_json::from_value::<IssueEvidenceUpload>(reply.clone()).is_err());
+    reply.as_object_mut().unwrap().remove("mediaRevision");
+    reply["media"] = json!([]);
+    assert!(serde_json::from_value::<IssueEvidenceUpload>(reply).is_err());
+
+    let mut row = entry("entry", ISSUE);
+    row.as_object_mut().unwrap().remove("mediaRevision");
+    assert!(serde_json::from_value::<crate::issue_evidence::IssueEvidence>(row).is_err());
+}
+
+#[test]
+fn an_upload_sends_the_request_key_and_returns_a_size_refusal() {
+    let key = uuid::Uuid::new_v4();
+    let bytes = png_bytes();
+    let declaration = ImageDeclaration::new("Fixture.png", "image/png", &bytes).unwrap();
+    let mock = Mock::new(move |request| {
+        assert!(request.body.contains("name=\"idempotencyKey\""));
+        assert!(request.body.contains(&key.to_string()));
+        (413, String::new())
+    });
+    let api = client(&mock);
+    assert_eq!(
+        api.upload_issue_evidence_image(ISSUE, "entry", &declaration, &bytes, key)
+            .err(),
+        Some(EvidenceWriteError::Transport(Error::UnexpectedStatus(413)))
     );
     assert_eq!(mock.requests().len(), 1);
 }
@@ -99,21 +173,9 @@ fn png_at_size(size: usize) -> Vec<u8> {
     let chunk = png.len();
     png.extend(b"prVt");
     png.resize(size - 4 - end.len(), 0);
-    png.extend(png_crc(&png[chunk..]).to_be_bytes());
+    png.extend(crc32fast::hash(&png[chunk..]).to_be_bytes());
     png.extend(end);
     png
-}
-
-fn png_crc(bytes: &[u8]) -> u32 {
-    const POLYNOMIAL: u32 = 0xedb8_8320;
-    let mut crc = u32::MAX;
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (POLYNOMIAL * (crc & 1));
-        }
-    }
-    !crc
 }
 
 fn png_bytes() -> Vec<u8> {
