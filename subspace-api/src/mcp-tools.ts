@@ -442,13 +442,13 @@ export const mcpTools = {
       readProjectAttachmentContent(member, attachment, offset ?? 0, project),
   ),
   subspace_create_project_attachment: tool(
-    "Attach a file of at most 180,000 bytes to a project you can edit, as canonical base64, so that it fits in one MCP request. Upload larger files, up to 10,000,000 bytes, with POST /api/v1/projects/{reference}/attachments. The name's extension and content type must match the bytes. Returns the attachment with its ATT reference. Retrying with the same name, type and bytes returns the file already added; while that first copy is still saving, the retry fails with 409, so retry again shortly.",
+    "Attach a file of at most 10,000,000 bytes to a project you can edit, as canonical base64. The same size limit applies to POST /api/v1/projects/{reference}/attachments. The name's extension and content type must match the bytes. Returns the attachment with its ATT reference. Retrying with the same name, type and bytes returns the file already added; while that first copy is still saving, the retry fails with 409, so retry again shortly.",
     false,
     Schema.Struct({ ...project, ...ProjectAttachmentInput.fields }),
     (member, { project, ...input }) => createProjectAttachment(member, project, input),
   ),
   subspace_delete_project_attachment: tool(
-    "Delete a project file by its ATT reference or UUID. Needs edit access to its project, which must be active. Returns false when it was already deleted. Pass project only to insist the file belongs to it.",
+    "Delete a project file by its ATT reference or UUID. Needs edit access to its project, which must be active. Agents may delete only their own files. Returns false when it was already deleted. Pass project only to insist the file belongs to it.",
     false,
     Schema.Struct({ ...optionalProject, attachment: Ref }),
     (member, { project, attachment }) => deleteProjectAttachment(member, attachment, project),

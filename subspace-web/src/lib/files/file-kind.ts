@@ -355,3 +355,20 @@ const ISSUE_FILE_PATH = /^\/api\/v1\/issues\/(?:attachments|media)\/[\w-]+$/u;
 export function isIssueFileUrl(url: string | null | undefined): url is string {
   return url !== null && url !== undefined && ISSUE_FILE_PATH.test(url);
 }
+
+const PROJECT_ATTACHMENT_PATH =
+  /^\/api\/v1\/projects\/([\w-]+)\/attachments\/([\w-]+)\/content$/u;
+
+/** Only a relative API file path is eligible for an authenticated project download. */
+export function projectAttachmentPath(url: string) {
+  const [, reference, attachment] = PROJECT_ATTACHMENT_PATH.exec(url) ?? [];
+
+  return reference && attachment ? { reference, attachment } : null;
+}
+
+/** Managed Markdown targets open in the viewer, which fetches the bytes with the current token. */
+export function isMarkdownFileUrl(url: string | null): url is string {
+  return (
+    url !== null && (projectAttachmentPath(url) !== null || isIssueFileUrl(url))
+  );
+}

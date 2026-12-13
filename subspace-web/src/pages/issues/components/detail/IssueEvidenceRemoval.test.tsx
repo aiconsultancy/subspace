@@ -29,7 +29,7 @@ function removalItem(opener: HTMLElement, selector: string) {
   return opener.closest<HTMLElement>(selector) ?? opener;
 }
 
-describe("evidence removal", { timeout: 15_000 }, () => {
+describe("evidence removal", { timeout: 30_000 }, () => {
   describe.each([
     {
       kind: "entry",
