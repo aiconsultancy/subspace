@@ -4,6 +4,7 @@ interface Mention {
   readonly from: number;
   readonly to: number;
   readonly markup: string;
+  readonly memberId: string;
 }
 
 export interface MentionText {
@@ -15,21 +16,27 @@ const markupPattern = new RegExp(MENTION_PATTERN.source.slice(1), "giu");
 export const commentLimit = 50_000;
 export const mentionClipboard = "application/x-subspace-comment";
 
-export function readMentionText(markup: string): MentionText {
+export function readMentionText(source: string): MentionText {
+  const markup = source.replaceAll(/\r\n?/gu, "\n");
   const mentions: Mention[] = [];
   let text = "";
   let previous = 0;
 
   for (const match of markup.matchAll(markupPattern)) {
-    const [raw, name] = match;
+    const [raw, name, memberId] = match;
 
-    if (name === undefined) continue;
+    if (name === undefined || memberId === undefined) continue;
 
     text += markup.slice(previous, match.index);
     const from = text.length;
 
     text += `@${name}`;
-    mentions.push({ from, to: text.length, markup: raw });
+    mentions.push({
+      from,
+      to: text.length,
+      markup: raw,
+      memberId: memberId.toLowerCase(),
+    });
     previous = match.index + raw.length;
   }
 
@@ -98,14 +105,32 @@ export const plainText = (text: string): MentionText => ({
 });
 
 /** Reconcile a native textarea change, keeping mentions that it did not touch. */
-export function editMentionText(model: MentionText, text: string) {
+export function editMentionText(
+  model: MentionText,
+  text: string,
+  before: { readonly from: number; readonly to: number },
+  after: number,
+) {
+  const start = Math.min(before.from, after);
+  const oldEnd = Math.max(before.to, after + model.text.length - text.length);
   let from = 0;
   let to = model.text.length;
   let end = text.length;
 
-  while (from < to && from < end && model.text[from] === text[from]) from++;
+  while (
+    from < start &&
+    from < to &&
+    from < end &&
+    model.text[from] === text[from]
+  )
+    from++;
 
-  while (to > from && end > from && model.text[to - 1] === text[end - 1]) {
+  while (
+    to > oldEnd &&
+    to > from &&
+    end > from &&
+    model.text[to - 1] === text[end - 1]
+  ) {
     to--;
     end--;
   }

@@ -14,6 +14,8 @@ test("inserts and undoes a mention while keeping its posted name", async ({
   ).toContainText("Ada Kim");
   await box.press("Enter");
   await expect(box).toHaveValue("Thanks @Ada Kim ");
+  await expect(box).toHaveCSS("color", "rgba(0, 0, 0, 0)");
+  await expect(page.locator(".mention-editor__name")).toHaveText("@Ada Kim");
   await box.press("Control+z");
   await expect(box).toHaveValue("Thanks @Ada");
   await box.press("Control+Shift+z");

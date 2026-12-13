@@ -58,7 +58,7 @@ export function CommentMentionEditor({
   const listId = useId();
   const model = readMentionText(value);
   const query = caret === null ? null : mentionQuery(model, caret);
-  const assignable = useAssignable(project, query !== null);
+  const assignable = useAssignable(project, caret !== null);
 
   const people =
     query === null
@@ -88,6 +88,22 @@ export function CommentMentionEditor({
   useLayoutEffect(() => {
     if (focusOnOpen) input.current?.focus();
   }, [focusOnOpen]);
+
+  useLayoutEffect(() => {
+    const field = input.current;
+
+    if (!field) return;
+
+    const beforeEdit = () => {
+      selected.current = readSelection(field);
+    };
+
+    field.addEventListener("beforeinput", beforeEdit);
+
+    return () => {
+      field.removeEventListener("beforeinput", beforeEdit);
+    };
+  }, []);
 
   function updateSelection(selection: Selection) {
     selected.current = selection;
@@ -167,13 +183,26 @@ export function CommentMentionEditor({
   }
 
   function paste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    const raw =
-      event.clipboardData.getData(mentionClipboard) ||
-      event.clipboardData.getData("text/plain");
+    const raw = event.clipboardData.getData(mentionClipboard);
+
+    if (raw === "") return;
 
     const insert = readMentionText(raw);
+    const visible = event.clipboardData.getData("text/plain");
 
-    if (insert.mentions.length === 0) return;
+    if (
+      insert.text !== visible ||
+      insert.mentions.length === 0 ||
+      !insert.mentions.every(({ from, to, memberId }) =>
+        assignable.data?.some(
+          ({ id: choiceId, displayName }) =>
+            choiceId.toLowerCase() === memberId &&
+            makeMention(displayName, choiceId).text.trimEnd() ===
+              insert.text.slice(from, to),
+        ),
+      )
+    )
+      return;
 
     event.preventDefault();
     const selection = readSelection(event.currentTarget);
@@ -266,7 +295,12 @@ export function CommentMentionEditor({
         onChange={(event) => {
           const field = event.currentTarget;
 
-          write(editMentionText(model, field.value), readSelection(field));
+          const after = readSelection(field);
+
+          write(
+            editMentionText(model, field.value, selected.current, after.to),
+            after,
+          );
         }}
         onSelect={(event) => {
           updateSelection(readSelection(event.currentTarget));

@@ -17,13 +17,6 @@
     white-space: pre-wrap;
   }
 
-  .mention-editor__input--painted {
-    position: relative;
-    background: transparent;
-    caret-color: var(--foreground);
-    color: transparent;
-  }
-
   .mention-editor__name {
     background: var(--select);
     color: var(--strong);
@@ -33,9 +26,19 @@
     .mention-editor__paint {
       display: none;
     }
+  }
+}
 
-    .mention-editor__input--painted {
-      color: CanvasText;
-    }
+/* Override the textarea's default colour and background utilities. */
+.mention-editor__input--painted {
+  position: relative;
+  background: transparent;
+  caret-color: var(--foreground);
+  color: transparent;
+}
+
+@media (forced-colors: active) {
+  .mention-editor__input--painted {
+    color: CanvasText;
   }
 }

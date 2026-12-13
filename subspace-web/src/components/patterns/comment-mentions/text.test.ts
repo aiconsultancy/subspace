@@ -19,9 +19,43 @@ describe("comment mentions", () => {
     expect(model.text).toBe("Start @Ada Example\n@Kay Example end");
     expect(
       mentionMarkup(
-        editMentionText(model, "Start @Ada Example\n@Kay Example later"),
+        editMentionText(
+          model,
+          "Start @Ada Example\n@Kay Example later",
+          { from: model.text.length - 3, to: model.text.length },
+          model.text.length + 2,
+        ),
       ),
     ).toBe(`Start ${ada}\n${kay} later`);
+  });
+
+  it("keeps the correct identity when adjacent names are identical", () => {
+    const otherAda = kay.replace("Kay Example", "Ada Example");
+    const model = readMentionText(`${ada} ${otherAda}`);
+    const boundary = "@Ada Example ".length;
+
+    expect(
+      mentionMarkup(
+        editMentionText(model, "@Ada Example", { from: 0, to: boundary }, 0),
+      ),
+    ).toBe(otherAda);
+    expect(
+      mentionMarkup(
+        editMentionText(
+          readMentionText(ada),
+          "@@Ada Example",
+          { from: 0, to: 0 },
+          1,
+        ),
+      ),
+    ).toBe(`@${ada}`);
+  });
+
+  it("matches the textarea's newline offsets", () => {
+    const model = readMentionText(`Start\r\n${ada}`);
+
+    expect(model.text).toBe("Start\n@Ada Example");
+    expect(mentionMarkup(model, 6)).toBe(ada);
   });
 
   it("keeps only whole mentions in a clipboard selection", () => {
