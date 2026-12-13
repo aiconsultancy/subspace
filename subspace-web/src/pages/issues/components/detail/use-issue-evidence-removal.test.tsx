@@ -48,4 +48,48 @@ describe("evidence removal focus", () => {
     expect(document.body).toHaveFocus();
     expect(focusFallback).not.toHaveBeenCalled();
   });
+
+  it("is no longer busy when the session resets during a removal", async () => {
+    const services = createTestServices();
+    const write = Promise.withResolvers<undefined>();
+
+    const { result } = renderHook(
+      () =>
+        useIssueEvidenceRemoval({
+          successMessage: "Evidence removed",
+          canRemove: () => true,
+          focusFallback: () => undefined,
+        }),
+      {
+        wrapper: ({ children }) => (
+          <ServicesContext.Provider value={services}>
+            <button type="button">Remove</button>
+            {children}
+          </ServicesContext.Provider>
+        ),
+      },
+    );
+
+    const opener = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Remove",
+    });
+
+    act(() => result.current.open({ id: "entry" }, opener, ["entry"]));
+
+    let removal: Promise<void> | undefined;
+
+    act(() => {
+      removal = result.current.remove(async () => write.promise);
+    });
+    expect(result.current.busy).toBe(true);
+
+    act(() => services.sessionResets.run());
+    await act(async () => {
+      write.resolve(undefined);
+      await removal;
+    });
+
+    expect(result.current.busy).toBe(false);
+    expect(result.current.problem).toBeNull();
+  });
 });
