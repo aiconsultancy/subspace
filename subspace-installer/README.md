@@ -2220,9 +2220,56 @@ individual values:
 }
 ```
 
-The guard uses the fleet's loopback CLIProxyAPI management route. The
-installer generates a separate private management key if it has none.
-The crew plugin reads the verified policy without access to that key.
+The guard uses the fleet's loopback CLIProxyAPI management route. When the
+installed Stargate supports `usage collect`, fleets without Slack quota
+reports or a paired CLIProxyAPI management panel use a snapshot.
+`subspace-fleet-usage-collect.timer` runs the collector once a minute.
+The installer pins and installs the Stargate code as root. The collector
+runs as the proxy UID, which owns the OAuth
+files. CLIProxyAPI offers no scoped management key. The proxy user owns
+the collector configuration and key files, both with mode `0600`. Hiding
+the proxy's auth directory is defence in depth within the proxy's own
+trust boundary. The management API can still return OAuth files to the
+collector.
+The collector publishes a quota snapshot under
+`/run/subspace-fleet-usage/`. The gateway reads snapshots owned by the proxy
+user and accepts readings up to two minutes old. It keeps the crew policy
+in its existing, separate state file.
+
+Each snapshot install generates a fresh random management key for
+CLIProxyAPI and the collector. The installer keeps it within the proxy's
+trust boundary. It stages both configurations, stops collection before
+replacing them, then restarts CLIProxyAPI and the collector timer together.
+
+On an existing systemd fleet, a successful `--no-systemd` run leaves the
+new proxy and collector configuration staged. To activate it manually,
+reload the unit definitions, apply the staged files, and restart the
+firewall, proxy, collector timer and gateway in one operation. This loads
+the collector's firewall rule and switches the gateway to snapshots when
+upgrading from direct polling.
+
+```sh
+sudo flock /run/lock/subspace-fleet.lock bash -e <<'SH'
+systemctl daemon-reload
+systemctl enable subspace-fleet-usage-collect.timer
+/opt/subspace-fleet/lib/runtime.py activate-proxy
+systemctl restart subspace-fleet-firewall.service subspace-fleet-proxy.service \
+  subspace-fleet-usage-collect.timer subspace-fleet-gateway.service
+SH
+```
+
+Checkout maintenance waits for a successful systemd-enabled installer run
+to clear the pending install marker.
+
+After CLIProxyAPI restarts with a replacement key, operators may delete
+earlier copies from gateway and officer homes.
+
+Fleets with Slack quota reports, a paired CLIProxyAPI management panel or a
+Stargate revision without `usage collect` keep direct quota polling from the
+gateway. A direct run uses the management key supplied in the secrets
+directory. For the guard alone, the installer generates a key if the run has
+no supplied or retained key. The crew plugin reads the verified policy in
+either mode.
 A provider with no valid reading is reported in the gateway journal.
 The installer keeps the guard off for a Claude Agent SDK rear admiral
 because its tools run as the gateway user. An OpenCode rear admiral uses
@@ -3253,7 +3300,7 @@ row is on.
 | `<member-id>/slack-app-token`, `<member-id>/slack-bot-token` | An officer's own [Slack bot](#slack-for-officers), or the rear admiral's `stakeholders.slack` | Root-only `/etc/subspace-fleet/extra-secrets.json`; the gateway gets them as `SLACK_APP_TOKEN_<ID>` and `SLACK_BOT_TOKEN_<ID>` (`SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` for `stakeholders.slack`) |
 | `<member-id>/irc-client.pem` | An officer's existing IRC certificate and key, with `irc.auth` `certificate` ([IRC sign-in](#irc-sign-in)); without it the VM generates one | `/etc/subspace-fleet/irc-certs/<member-id>.pem`, owned by the gateway user that serves the officer |
 | `medical/sentry-auth-token`, `medical/irc-password` | The [medical ship](#medical-ship) | Root-only files that systemd gives its service |
-| `proxy-management-key` | [Crew quota](#crew-quota) notices | Root-only `/etc/subspace-fleet/extra-secrets.json`, and the gateway's quota watcher |
+| `proxy-management-key` | [Crew quota](#crew-quota) notices and direct polling for the [usage guard](#usage-guard) | The supplied key is cached in root-only `/etc/subspace-fleet/extra-secrets.json`. Direct pollers read it from `quota-management-key` in the gateway's home. Snapshot mode uses a separate installer-generated `/etc/subspace-fleet/quota-management-key`, owned by the proxy user with mode `0600`. |
 | `sites/<file>` | The certificates, keys and read-gateway tokens that [operator sites](#operator-sites) name | Root-only `/etc/subspace-fleet/sites/<file>`; the web server gets copies of the certificates and keys, and each token as a file it reads per request |
 | `subspace-enrolment-token` | [A hosted Subspace API](#a-hosted-subspace-api) (`api.enrolment`): the fleet's `senr1.` enrolment token | Root-only `/etc/subspace-fleet/extra-secrets.json`, and the gateway user's `/var/lib/subspace-fleet/gateway/subspace-enrolment-token` (mode `0600`) |
 
@@ -3334,10 +3381,11 @@ The installer loads its own `inet subspace_fleet` nftables table before
 starting fleet services. Its socket UID rules let root and the listed
 operators reach the dashboard and AgentsView. The web server can reach
 the services its sites proxy. The rear admiral's and captains' Linux
-users, which their crew share, and Stargate can also reach CLIProxyAPI,
-which still requires its client key and a distinct key for enabled
-management access. The firewall rejects connections to those service ports
-from other interfaces.
+users, which their crew share, and Stargate can also reach CLIProxyAPI.
+In snapshot mode, the firewall also allows the proxy user's UID for the
+quota collector. CLIProxyAPI requires its client key and a distinct key
+for enabled management access. The firewall rejects connections to those
+service ports from other interfaces.
 
 Each OpenCode engine port allows its officer's Linux user (shared with its
 crew), the shared Stargate gateway, and root. The web server's Linux user
