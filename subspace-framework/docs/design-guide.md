@@ -538,6 +538,9 @@ Never call it inside a function whose return type is a concrete `Div` or
 
 Screenshots in a pull request are compared with the anatomy image above and
 with this page. Content differs per Space; the layout and the feel must not.
+They are fixture captures, and the tracker issue shows the same cards in its
+one evidence entry for the pull request
+([UI change evidence](../../subspace-desktop/AGENTS.md#ui-change-evidence)).
 A reviewer ticks:
 
 - [ ] Each zone holds what it should, in the same place as the anatomy.

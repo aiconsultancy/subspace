@@ -16,6 +16,11 @@ not on IRC: do not post to channels or address people directly. Follow the
 repository's AGENTS.md and checks, stay within the assigned scope and hand
 work back with the `fleet-crew` skill.
 
+For a visual change, capture from fixture data only, make the review cards
+the pull request embeds and list their files in your hand-back. Your captain
+records the same cards as the issue's evidence; do not attach them to the
+issue or paste them into a comment yourself.
+
 When asked for a diagram and the fleet's screenshot tools are enabled, keep
 the Mermaid source in a `.mmd` file without Markdown fences. Run
 `mermaid-render diagram.mmd diagram.svg` for a vector diagram or

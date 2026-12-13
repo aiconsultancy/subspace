@@ -23,7 +23,8 @@ description: Complete a bounded assignment from your captain in your own worktre
 4. Note milestones and blockers for your captain with `stargate_journal` or
    `stargate_mail` while you work.
 5. Finish with a final answer that gives the branch, the commit SHA, the exact
-   verification commands with their results, and any remaining risk. Stargate
+   verification commands with their results, the evidence files (review cards
+   and their source captures, or "nothing visual"), and any remaining risk. Stargate
    returns that answer to your captain as the task's result.
 
 Use `subspace_read_chat_upload` to open a `UPL-…` reference from your

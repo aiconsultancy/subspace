@@ -332,7 +332,10 @@ ready for review. Headless render tests are still required. Reviewers compare
 the screenshots with the shell anatomy
 image and the checklist in the design guide's
 [Reviewing a UI change](../subspace-framework/docs/design-guide.md#reviewing-a-ui-change);
-compare them yourself before asking for review.
+compare them yourself before asking for review. Before raising the pull
+request, run the `doctor` preflight in
+[Desktop capture](docs/capture.md#prerequisites) and follow the
+[`subspace-evidence` skill](../agent-skills/skills/subspace-evidence/SKILL.md).
 
 - Capture from an isolated dev build of the branch, using fixture data. Do not
   use your installed apps, real configurations, real hostnames, real people's
@@ -418,9 +421,22 @@ compare them yourself before asking for review.
   `![caption](https://github.com/aiconsultancy/subspace/blob/<commit-sha>/subspace-desktop/docs/changes/<slug>/evidence/<file>.png?raw=true)`.
   GitHub has no API to upload pull request attachments, and relative paths do
   not render in a description.
-- Examine each image before you push. If it shows internal hostnames,
-  subscription data, tokens or real names, do not commit it. Capture it again
-  with fixture data.
+- Add the same cards, as evidence, to the tracker issue the pull request
+  closes or refers to, before the issue is completed. Use one entry per pull
+  request, with its URL, its head commit and the checks you ran, so the issue
+  shows the pull request's own evidence and not a second set. When review
+  fixes move the head or you retake cards, edit that entry: the new commit,
+  changed images swapped and dropped ones removed. Never add a second entry
+  for the same pull request; `subspace_evidence.mjs` updates the existing
+  one when given `--pr`. Cards go on the issue only as evidence: not as
+  attachments or issue images, and not pasted into a comment or the
+  description.
+- A change with nothing to show still gets its single entry, with a note of
+  the checks you ran and what they showed.
+- Examine each image before you push. Nothing checks image content for
+  private terms, in the repository or the tracker, so capture only fixture
+  data. If an image shows internal hostnames, subscription data, tokens or
+  real names, do not commit or upload it. Capture it again with fixture data.
 - If you cannot capture a screenshot, do not mark the pull request ready. Say
   what blocks the capture and ask for help.
 - Integration merges into `main` count too: embed each included change's key

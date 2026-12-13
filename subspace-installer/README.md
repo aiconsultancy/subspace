@@ -621,6 +621,15 @@ packages and keep [the screenshot tools](#screenshots) enabled.
 ]
 ```
 
+With the Subspace tracker, the role guidance has captains add or update one
+evidence entry per pull request on its issue before moving the issue to Done:
+the review cards the pull request embeds, its URL, head commit and checks, or
+a note of the checks when nothing is visual. They use the
+`subspace_add_issue_evidence` and `subspace_update_issue_evidence` MCP tools
+with staged `UPL-…` files, following the `subspace-tracker` skill's Evidence
+section, and the rear admiral checks the entries before accepting an issue as
+finished. Crew list their evidence files in their hand-back.
+
 The default OpenCode policy grants read, glob, grep, skills and Git inspection.
 A captain with crew can also read its crew's worktrees,
 `/var/lib/subspace-fleet/agents/<captain-id>/worktrees/`, with OpenCode's

@@ -90,6 +90,26 @@ mise run e2e        # when routes, the shell or the theme change
   fonts from the app's own origin only. Inline styles are allowed (Radix
   needs them).
 
+### Change evidence
+
+- A change to what the app shows needs Capn review cards in the pull
+  request, embedded with commit-pinned URLs. Capture from mock mode
+  (`mise run dev:mock`) only, in both themes, and keep the captures under
+  `docs/changes/<slug>/`. Nothing checks image content for private terms.
+- Capture needs Node 22 or later, Git, uv (for Capn) and Playwright's
+  Chromium. Check them first with
+  `node ~/.subspace/bin/subspace_evidence.mjs doctor --capture web` (the
+  skills installer's form), which checks locally, never signs in and never
+  installs, then follow the
+  [`subspace-evidence` skill](../agent-skills/skills/subspace-evidence/SKILL.md).
+- The same cards go on the tracker issue the pull request closes or refers
+  to, before it is completed, as one evidence entry for that pull request
+  with its URL, head commit and checks. Edit that entry when the head moves
+  or cards change; never add a second one. Cards go on the issue only as
+  evidence, never as attachments or issue images, or pasted into a comment
+  or the description. A change with nothing to show records its checks and
+  what they showed there instead.
+
 ### Building a page (wave 2 and later)
 
 - **Where things go.** The route file in `src/routes/` (search, guards,

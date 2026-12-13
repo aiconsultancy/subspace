@@ -75,7 +75,8 @@ footer what a person must do after upgrading.
 - Record each change under `docs/changes/<slug>/`; see
   [change records](changes/README.md).
 - A change that alters what Subspace shows needs Capn review cards in the
-  pull request; follow [UI change evidence](../AGENTS.md#ui-change-evidence).
+  pull request, and the same cards in that pull request's one evidence entry
+  on its tracker issue; follow [UI change evidence](../AGENTS.md#ui-change-evidence).
 
 ## Before opening or merging a pull request
 
@@ -99,6 +100,10 @@ it. The repository's pull request template
   change's key images or link the pull requests that carry them. Without
   them a pull request is not ready to merge. `gh pr create --body` skips the
   template, so copy its sections into the body.
+- [ ] Before the tracker issue is completed, it has one evidence entry for
+  this pull request, with its URL, head commit, checks and the same cards,
+  updated in place when the head moves or cards change. Work with nothing
+  to show records its checks and their results there instead.
 - [ ] Complete the [thermo-nuclear review](../../AGENTS.md#required-thermo-nuclear-review)
   and record the outcome and the reviewed head in the PR. The evidence stays
   valid through clean merges of `main`: merges of `main` for which

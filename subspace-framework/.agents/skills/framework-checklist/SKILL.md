@@ -19,7 +19,11 @@ this skill only routes to them.
   `gpui-kit-design-guides` and `gpui-kit` skills and the guide files; follow
   the [component rules](../../../docs/ui-components.md#rules); a new or changed
   component has its Component gallery card and catalogue name. Screenshots
-  come from an app's capture build ([UI change evidence](../../../AGENTS.md#ui-change-evidence)).
+  come from an app's capture build ([UI change evidence](../../../AGENTS.md#ui-change-evidence));
+  the pull request and its tracker issue's one evidence entry carry the
+  same cards. Follow the
+  [`subspace-evidence` skill](../../../../agent-skills/skills/subspace-evidence/SKILL.md)
+  for the steps.
 - [ ] **A crate or its dependencies**: the layer rules in
   [AGENTS.md › Structure](../../../AGENTS.md#structure); a new crate gets a
   facade module and feature; `mise run architecture`.

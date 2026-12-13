@@ -286,6 +286,30 @@ def github_officer_operations(cfg, person):
     return operations
 
 
+# Fleet agents record issue evidence through the tracker's MCP tools; the subspace-evidence skill and its local
+# helper are for people's own agents.
+ISSUE_EVIDENCE = {
+    "captain": (
+        "\n## Issue evidence\n\n"
+        "Before an issue is completed, give it one evidence entry for each pull request that delivers it: the "
+        "same review cards the pull request embeds, its URL, head commit and the checks run, or a note of the "
+        "checks and their results when nothing is visual. Add it with `subspace_add_issue_evidence`, passing "
+        "each staged `UPL-…` file in `uploads`, as the `subspace-tracker` skill's Evidence section describes. "
+        "When the head moves or cards are retaken, edit that entry with `subspace_update_issue_evidence`. "
+        "Never add a second entry for the same pull request, and never put the cards in attachments, comments "
+        "or the description.\n"
+    ),
+    "rear-admiral": (
+        "\n## Issue evidence\n\n"
+        "Before you accept an issue as finished, check that it has one evidence entry for each pull request: "
+        "the same review cards the pull request embeds, with its URL, head commit and checks, or a note of the "
+        "checks when nothing is visual. The owning captain adds or updates it with "
+        "`subspace_add_issue_evidence`, as the `subspace-tracker` skill's Evidence section describes; cards "
+        "belong nowhere else on the issue.\n"
+    ),
+}
+
+
 def role_documents(cfg, person, references, home, *, flint=False):
     """Instructions and skills for an officer, plus a system prompt per crew member it hosts."""
     role = person["role"].replace("_", "-")
@@ -317,7 +341,8 @@ def role_documents(cfg, person, references, home, *, flint=False):
         "   every commit and branch before you push or open a pull request.\n"
         "5. Run the checks and report the result, the pull request and any remaining\n"
         f"   risk in {values['channel']}."
-    )
+    ) + ("\n   Before completing the issue, add or update its evidence entry for the pull request."
+         if has_tracker else "")
     if person.get("crew"):
         roster = "\n".join(f"- {worker['name']} (`{worker['id']}`, {worker['family'].title()} family, "
                            f"slot {worker['slot']}, model `{worker['model']}`)" for worker in person["crew"])
@@ -379,11 +404,13 @@ def role_documents(cfg, person, references, home, *, flint=False):
             "Use `upload_file` on `subspace_files` for the existing IRC attachment workflow. "
             "For Markdown or plain text in Teams, request `preview: teams` and post the returned PNG marker.\n"
         )
+        instructions += ISSUE_EVIDENCE.get(role, "")
         if role == "captain":
             instructions += (
                 "\n## Closing Subspace issues\n\n"
                 "You are responsible for closing each Subspace issue you finish, including work delegated to crew. "
                 "Once the work is complete, including any required pull request merges, to-dos and verification, "
+                "add or update each pull request's evidence entry on the issue (see Issue evidence), then "
                 "move the issue to Done (or the project's equivalent completed state) if it is still open. "
                 "Find that state with `subspace_list_issue_statuses` and set `stateId` with `subspace_update_issue` "
                 "using the issue's current version. Before reporting "

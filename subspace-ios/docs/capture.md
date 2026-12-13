@@ -5,19 +5,32 @@ screen on both **iPhone** and **iPad** (landscape), using fixture data only
 (selected via launch arguments — never real hosts, names, tokens or
 credentials).
 
+## Prerequisites
+
+Capture needs macOS with the Xcode tools, plus Node 22 or later, Git and uv
+(for Capn). Check them first with the preflight, which checks locally, never
+signs in and never installs anything. With the skills installer:
+
+```sh
+node ~/.subspace/bin/subspace_evidence.mjs doctor --capture ios
+```
+
+The [`subspace-evidence` skill](../../agent-skills/skills/subspace-evidence/SKILL.md)
+gives the plugin and deployment-kit forms and the steps for the evidence.
+
 ## Take screenshots
 
 From `subspace-ios/`:
 
 ```sh
-make capture OUT=../docs/changes/<slug>/evidence/after
+make capture OUT=docs/changes/<slug>/evidence/after
 ```
 
 Keep the two states in separate folders beside their Capn specs and cards:
 
 ```text
-docs/changes/<slug>/evidence/before/   captures from origin/main, review.json, review.png
-docs/changes/<slug>/evidence/after/    captures from this branch, review.json, review.png
+subspace-ios/docs/changes/<slug>/evidence/before/   captures from origin/main, review.json, review.png
+subspace-ios/docs/changes/<slug>/evidence/after/    captures from this branch, review.json, review.png
 ```
 
 Options:
@@ -68,10 +81,10 @@ of the `Unit` and `Smoke` test plans.
 ## Prepare PR evidence with Capn
 
 From the repository root, render a review card from the PNGs in one state's
-folder, `docs/changes/<slug>/evidence/before/` or `.../after/`:
+folder, `subspace-ios/docs/changes/<slug>/evidence/before/` or `.../after/`:
 
 ```sh
-uv run tools/capn/capn.py docs/changes/<slug>/evidence/after/review.json docs/changes/<slug>/evidence/after/review.png
+uv run tools/capn/capn.py subspace-ios/docs/changes/<slug>/evidence/after/review.json subspace-ios/docs/changes/<slug>/evidence/after/review.png
 ```
 
 Keep each JSON spec beside its captures so cards can be regenerated. Open and
@@ -79,5 +92,14 @@ visually inspect every exported PNG and review card at PR size before committing
 (confirming upright orientation, the requested appearance (dark by default) and
 layout — reporting dimensions or exit status alone is not verification). Under **Screenshots**, embed
 the cards and link to their source captures with commit-pinned URLs (for example
-`https://github.com/aiconsultancy/subspace/blob/<sha>/docs/changes/<slug>/evidence/review.png?raw=true`).
+`https://github.com/aiconsultancy/subspace/blob/<sha>/subspace-ios/docs/changes/<slug>/evidence/after/review.png?raw=true`).
 See [the Capn guide](../../tools/capn/README.md) for layout and callout rules.
+
+Add the same cards to the tracker issue the pull request closes or refers to,
+as one evidence entry for that pull request with its URL, head commit and
+checks, before the issue is completed. When the head moves or cards are
+retaken, edit that entry rather than adding another. Cards go on the issue
+only as evidence, never as attachments or pasted into a comment or the
+description. A change with nothing to show records its checks and their
+results in the entry instead. Nothing checks image content for private
+terms, so capture fixture data only.

@@ -48,12 +48,27 @@ panel for a state with no before equivalent.
 Open the card and its source captures at PR size. Check that each label
 points to the intended control, that sensitive data is absent and that the
 text is readable. Embed the card under **Screenshots** and link to its
-source captures. Use commit-pinned URLs for both.
+source captures. Use commit-pinned URLs for both. Then add the same cards to
+the pull request's single evidence entry on its tracker issue, as
+[UI change evidence](../AGENTS.md#ui-change-evidence) describes.
 
-## Linux prerequisites
+## Prerequisites
 
-Install the repository's pinned mise toolchain and the native build
-prerequisites before capturing. The runtime needs `dbus-run-session`,
+Every capture needs Node 22 or later, Git and uv (for Capn). Check them, and
+the desktop's own needs below, with the preflight before you capture. It
+checks locally, never signs in and never installs anything. With the skills
+installer:
+
+```sh
+node ~/.subspace/bin/subspace_evidence.mjs doctor --capture desktop
+```
+
+The [`subspace-evidence` skill](../../agent-skills/skills/subspace-evidence/SKILL.md)
+gives the plugin and deployment-kit forms. Windows desktop capture is not
+supported yet (SUB-155).
+
+On Linux, install the repository's pinned mise toolchain and the native build
+prerequisites. The runtime needs `dbus-run-session`,
 `dbus-daemon`, system fonts, `xvfb-run`, `Xvfb`, `xauth` and a Vulkan driver. Mesa lavapipe supplies software
 Vulkan when no GPU is available.
 On Ubuntu 24.04 these runtime packages are `dbus-daemon`, `fonts-dejavu-core`,

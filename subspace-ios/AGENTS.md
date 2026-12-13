@@ -72,7 +72,11 @@ the app bundle (default `com.example.subspace`, or the overridden
 
 Update the relevant area document in the same commit when behaviour changes.
 For UI changes, follow [the screenshot capture guide](docs/capture.md) and
-include iPhone and iPad Capn evidence in the pull request. Open and inspect
+include iPhone and iPad Capn evidence in the pull request. Run the guide's
+`doctor` preflight first and follow the `subspace-evidence` skill. The same
+cards go on the tracker issue as that pull request's one evidence entry,
+updated in place when the head moves, never as attachments or pasted into a
+comment. Open and inspect
 every rendered PNG and Capn card visually (checking orientation, the requested
 appearance (dark by default) and layout); dimensions or exit codes alone do not
 verify an image.

@@ -24,6 +24,10 @@ Before a heavy push, full suite or large build on a shared VM, follow
 **Shared build capacity** in the captain skill. Coordinate with the rear
 admiral before dispatch and release the slot when the job ends.
 
+A pull request with a visual change embeds its review cards, taken from
+fixture data only, with commit-pinned URLs. Its issue shows the same cards
+as that pull request's evidence, never as attachments or in a comment.
+
 Stack dependent changes when it lets work proceed. Base each dependent pull
 request on the preceding branch and link the pull requests in delivery order.
 After a parent merges, check the next pull request's base and diff. Arrange
