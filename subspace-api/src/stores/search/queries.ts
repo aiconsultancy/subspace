@@ -1,6 +1,9 @@
-import { and, eq, exists, isNull, or, sql, type SQLWrapper } from "drizzle-orm";
-import { postgresLiteralSearch, sqliteLiteralSearch } from "../../db/literal-search";
-import { sqliteComparisonGlob, sqliteComparisonKey } from "../../db/sqlite-lowercase";
+import { and, eq, exists, isNull, or, sql } from "drizzle-orm";
+import {
+  postgresLiteralSearch,
+  sqliteLiteralSearch,
+  sqliteRawLiteralSearch,
+} from "../../db/literal-search";
 import * as sqlite from "../../db/sqlite-schema";
 import * as postgres from "../../schema";
 import { isUuid } from "../../validation";
@@ -20,12 +23,9 @@ export function searchQueries(
   const { issues, issueAliases, projects, states, decisions, users } = tables;
   const { q, project, limit } = query;
   const first = q.toUpperCase();
-  const needle = sqliteComparisonKey(q);
   const titleMatch = postgresLiteralSearch(q);
-  const keyMatch = sqliteLiteralSearch(needle);
-  const glob = sqliteComparisonGlob(needle);
-  const textMatch = (column: SQLWrapper) =>
-    backend === "postgres" ? titleMatch(column) : sql`${column} glob ${glob}`;
+  const keyMatch = sqliteLiteralSearch(q);
+  const textMatch = backend === "postgres" ? titleMatch : sqliteRawLiteralSearch(q);
   const visible = and(
     eq(projects.organisationId, organisationId),
     visibleProjectFilter(policy, projects.id, projects.initiativeId),

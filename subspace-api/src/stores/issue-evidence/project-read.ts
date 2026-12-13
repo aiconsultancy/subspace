@@ -24,7 +24,9 @@ const decodePosition = Schema.decodeUnknownOption(
       Schema.String,
       Schema.String,
       Schema.String.check(
-        Schema.isPattern(/^(?:0|[1-9][0-9]{0,43})(?:\.(?:0|[1-9][0-9]{0,43})){2}$/u),
+        Schema.isPattern(
+          /^(?:[a-f0-9]{64}|(?:0|[1-9][0-9]{0,43})(?:\.(?:0|[1-9][0-9]{0,43})){2})$/u,
+        ),
       ),
     ]),
   ),
@@ -79,8 +81,14 @@ export function readProjectEvidence(
       ...filters,
     };
     const after = yield* readPosition(scope, cursor);
-    const { summary, groups, items, previewEntries, nextAnchor, revision } =
-      yield* store.projectPage(organisationId, project.id, policy, filters, limit, after?.position);
+    const { summary, groups, items, previewIds, nextAnchor, revision } = yield* store.projectPage(
+      organisationId,
+      project.id,
+      policy,
+      filters,
+      limit,
+      after?.position,
+    );
     if (after && after.revision !== revision)
       return yield* Effect.fail(
         typedProblem(
@@ -89,6 +97,8 @@ export function readProjectEvidence(
           "The results changed. Load them again from the first page.",
         ),
       );
+    const previewEntries =
+      previewIds.length > 0 ? yield* store.projectPreviews(organisationId, previewIds) : [];
     const writable =
       previewEntries.length > 0 && (yield* mayWriteEvidenceInProject(store, member, project));
     const evidence = yield* issueEvidenceDtos(store, member, previewEntries, writable);
