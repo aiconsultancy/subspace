@@ -31,7 +31,8 @@ SH
 cat > tear <<'SH'
 #!/bin/sh
 set -eu
-cat "$3" >> hosts
+case "$3" in *" "*) exit 1 ;; esac
+cat "$3" >> "$HOST_LOG"
 SH
 chmod +x cargo mise tear
 for output in default relative absolute; do
@@ -47,7 +48,7 @@ for output in default relative absolute; do
         for host in tear_hub_listing tear_server_login; do
             test "$(cat ".local/tear-models/$host")" = "$host"
         done
-        make -s -f ../Makefile core-tear TEAR="$PWD/../tear"
+        HOST_LOG="$PWD/hosts" make -s -f ../Makefile core-tear TEAR="$PWD/../tear"
         test "$(cat hosts)" = "$(printf 'tear_channels\ntear_device_login')"
     )
 done
