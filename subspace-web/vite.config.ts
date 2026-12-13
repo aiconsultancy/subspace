@@ -11,6 +11,7 @@ import type { Plugin, PluginOption } from "vite";
 
 const apiOrigin = "http://127.0.0.1:3000";
 const workerFile = "mockServiceWorker.js";
+const mermaidAsset = "assets/mermaid/mermaid.min.js";
 const fontFile = /\.(?:woff2?|ttf|otf)$/u;
 
 /**
@@ -44,6 +45,32 @@ function mockServiceWorker(): Plugin {
   };
 }
 
+function mermaidScript() {
+  return readFileSync(
+    createRequire(import.meta.url).resolve("mermaid/dist/mermaid.min.js"),
+  );
+}
+
+/** Serve the bundled, classic Mermaid script only inside the preview frame. */
+function mermaidRenderer(): Plugin {
+  return {
+    name: "subspace:mermaid-renderer",
+    configureServer(server) {
+      server.middlewares.use(`/${mermaidAsset}`, (_request, response) => {
+        response.setHeader("Content-Type", "text/javascript");
+        response.end(mermaidScript());
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: mermaidAsset,
+        source: mermaidScript(),
+      });
+    },
+  };
+}
+
 const testing = process.env["VITEST"] === "true";
 
 const plugins: PluginOption[] = [
@@ -70,6 +97,7 @@ const plugins: PluginOption[] = [
   react(),
   tailwindcss(),
   mockServiceWorker(),
+  mermaidRenderer(),
 ];
 
 export default defineConfig({

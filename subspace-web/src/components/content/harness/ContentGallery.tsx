@@ -42,6 +42,17 @@ const source = [
   "",
 ].join("\n");
 
+const diagrams = [
+  "```mermaid",
+  "flowchart LR",
+  "  Plan --> Build --> Review",
+  "```",
+  "",
+  "```mmd",
+  "invalid diagram example",
+  "```",
+].join("\n");
+
 const files = sampleAttachments().map((attachment) =>
   attachmentFile(attachment),
 );
@@ -64,6 +75,15 @@ export function ContentGallery() {
             Markdown
           </h2>
           <Markdown source={source} />
+        </section>
+        <section
+          aria-labelledby="gallery-diagrams"
+          className="flex flex-col gap-3"
+        >
+          <h2 id="gallery-diagrams" className="text-lg font-semibold">
+            Diagrams
+          </h2>
+          <Markdown source={diagrams} />
         </section>
         <section aria-labelledby="gallery-refs" className="flex flex-col gap-3">
           <h2 id="gallery-refs" className="text-lg font-semibold">

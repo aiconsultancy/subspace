@@ -1,0 +1,12 @@
+{
+  "title": "Mermaid diagram preview",
+  "crop": [428, 690, 1372, 930],
+  "panels": [
+    {
+      "image": "diagram-before.png"
+    },
+    {
+      "image": "diagram-after.png"
+    }
+  ]
+}
