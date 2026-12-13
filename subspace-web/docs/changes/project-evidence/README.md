@@ -41,7 +41,7 @@ work, and see which completed issues still need evidence.
 
 ## Delivery
 
-The top-level route loads the page separately from the shell. Its
+The top-level route loads the page separately from the shared app layout. Its
 project-scoped query keeps one snapshot per filter set, refreshes on live
 issue updates and is cleared when access changes. Successful issue and
 evidence writes restart the affected project's reads, including when a new
