@@ -1657,6 +1657,10 @@ class CaptainPolicyTests(unittest.TestCase):
                         self.assertIn("pg_ctl", text)
                         self.assertIn("loopback only", text)
                         self.assertIn("systemPackages", text)
+                        self.assertEqual(text.count("### Shared build capacity"), 1)
+                        self.assertIn("memory.events", text)
+                        self.assertIn("flock -n -E 75 --close /opt/subspace-fleet", text)
+                        self.assertIn("CARGO_BUILD_JOBS=2", text)
                         self.assertEqual(text.count("### Fresh independent reviews"), 1)
                         self.assertIn('"--standalone"', text)
                         self.assertIn('("read", "glob", "grep")', text)
@@ -1667,6 +1671,7 @@ class CaptainPolicyTests(unittest.TestCase):
                         compile(launcher, "review-example", "exec")
             prompt = roles.role_documents(cfg, rear, None, Path("/h"))["claudePrompt"]
             self.assertIn("isolated test services", prompt)
+            self.assertIn("Confirm release", prompt)
             self.assertNotIn("pg_ctl", prompt)
 
     def test_crew_readiness_guidance_reaches_standard_and_delegate_captains(self):
