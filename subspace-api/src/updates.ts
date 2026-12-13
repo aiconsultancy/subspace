@@ -26,6 +26,7 @@ import {
 } from "./stores/initiative-access/sqlite";
 import { NullableString, Ref, Timestamp, Uuid } from "./validation";
 import { Version } from "./initiative-contract";
+import { ProjectEvidenceChange, ProjectEvidenceNotice } from "./updates/project-evidence";
 
 const Change = Schema.Struct({
   projectKey: Ref,
@@ -43,6 +44,7 @@ const Notification = Schema.fromJsonString(
     Schema.Struct({ organisationId: Uuid, accessChanged: Schema.Literal(true) }),
     Schema.Struct({ organisationId: Uuid, projectId: Uuid, ...Change.fields }),
     Schema.Struct({ organisationId: Uuid, ...DecisionChangeEvent.fields }),
+    ProjectEvidenceNotice,
   ]),
 );
 const decodeNotification = Schema.decodeUnknownOption(Notification);
@@ -53,13 +55,31 @@ export type IssueChange = typeof Change.Type;
 type DecisionChange = typeof DecisionChangeEvent.Type;
 type IssueUpdate = { event: "issueChanged"; projectId: string; data: IssueChange };
 type DecisionUpdate = { event: "decisionChanged"; projectId: string; data: DecisionChange };
-export type Update = IssueUpdate | DecisionUpdate | "accessChanged";
+type EvidenceChange = typeof ProjectEvidenceChange.Type;
+type EvidenceUpdate = {
+  event: "projectEvidenceChanged";
+  projectId: string;
+  trackerProjectId: string;
+  data: EvidenceChange;
+};
+export type Update = IssueUpdate | DecisionUpdate | EvidenceUpdate | "accessChanged";
 
 function decodeUpdate(payload: string): { organisationId: string; update: Update } | undefined {
   const decoded = decodeNotification(payload);
   if (Option.isNone(decoded)) return;
   const { organisationId, ...data } = decoded.value;
   if ("accessChanged" in data) return { organisationId, update: "accessChanged" };
+  if ("evidenceProjectKey" in data) {
+    return {
+      organisationId,
+      update: {
+        event: "projectEvidenceChanged",
+        projectId: data.projectId,
+        trackerProjectId: data.trackerProjectId,
+        data: { projectKey: data.evidenceProjectKey },
+      },
+    };
+  }
   if ("decisionId" in data)
     return {
       organisationId,
@@ -169,7 +189,7 @@ export const updatesGroup = HttpApiGroup.make("updates")
     HttpApiEndpoint.get("subscribe", "/updates", {
       query: { project: Schema.optional(Schema.Array(Ref).check(Schema.isMaxLength(64))) },
       success: HttpApiSchema.StreamSse({
-        data: Schema.NullOr(Schema.Union([Change, DecisionChangeEvent])),
+        data: Schema.NullOr(Schema.Union([Change, DecisionChangeEvent, ProjectEvidenceChange])),
         keepAlive: "15 seconds",
       }),
       error: [...endpointErrors, TooManyRequests],
@@ -183,7 +203,7 @@ type Access = {
   readonly mode: Mode;
   readonly fingerprint: string;
   readonly projects: ReadonlySet<string>;
-  readonly data: IssueChange | DecisionChange | null;
+  readonly data: IssueChange | DecisionChange | EvidenceChange | null;
 };
 
 function organisationAccess(
@@ -219,12 +239,21 @@ function scopedAccess<E, R>(
       left.localeCompare(right),
     );
     const allowed = new Set(ids.filter((id) => requested.has(id)));
-    const data =
-      update && update !== "accessChanged" && allowed.has(update.projectId)
-        ? update.event === "decisionChanged"
-          ? update.data
-          : yield* visibleUpdate(update, ids)
-        : null;
+    let data: Access["data"] = null;
+    if (update && update !== "accessChanged" && allowed.has(update.projectId)) {
+      switch (update.event) {
+        case "decisionChanged":
+          data = update.data;
+          break;
+        case "issueChanged":
+          data = yield* visibleUpdate(update, ids);
+          break;
+        case "projectEvidenceChanged":
+          // A subscriber who cannot see the tracker cannot see its changes either.
+          if (ids.includes(update.trackerProjectId)) data = update.data;
+          break;
+      }
+    }
     const access: Access = {
       mode: "scoped",
       fingerprint: JSON.stringify(["scoped", actor.role, grants, direct, ids]),

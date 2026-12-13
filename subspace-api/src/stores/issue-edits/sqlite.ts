@@ -4,11 +4,13 @@ import { issueTextChanges } from "../../db/sqlite-issue-text";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import type { EditIssue, FleetOfferRequest } from "../../issue-contract";
+import { notifyTrackerEvidence, type EvidenceProject } from "../../updates/project-evidence";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import {
   type SqliteIssueTransaction,
   type AppendSqliteIssueActivity,
   type SqliteIssueActivity,
+  type IssueActivityPublisher,
 } from "../issue-activity/sqlite";
 import { issueCreateSqlite } from "../issue-create/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
@@ -31,6 +33,7 @@ export function issueEditsSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
 ): IssueEditStore {
   const org = canonical(member.organisationId);
   const update = (issueId: string, change: IssueChange, expectedVersion?: number) => {
@@ -84,6 +87,13 @@ export function issueEditsSqlite(
     fleet,
     approvals: humanApprovalReadsSqlite(tx, member),
     issue: (reference) => lookupIssueSqlite(tx, org, reference),
+    notifyTrackerEvidence: (tracker) =>
+      notifyTrackerEvidence(
+        (statement) => tx.all<EvidenceProject>(statement),
+        publishAfterCommit,
+        org,
+        tracker,
+      ),
     ...projectAccessSqlite(tx),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectSqlite(tx, canonical(organisationId), reference, policy),
@@ -165,7 +175,7 @@ export function editIssueSqlite(
   return activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
       const id = yield* editIssueWith(
-        issueEditsSqlite(tx, member, append),
+        issueEditsSqlite(tx, member, append, activity.publishAfterCommit),
         member,
         reference,
         payload,
@@ -183,7 +193,12 @@ export function fleetOfferSqlite(
   request: typeof FleetOfferRequest.Type,
 ) {
   return activity.withIssueActivity((tx, append) =>
-    fleetOfferWith(issueEditsSqlite(tx, member, append), member, reference, request),
+    fleetOfferWith(
+      issueEditsSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      request,
+    ),
   );
 }
 
@@ -198,7 +213,7 @@ export function setIssueArchivedSqlite(
   return activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
       const id = yield* setIssueArchivedWith(
-        issueEditsSqlite(tx, member, append),
+        issueEditsSqlite(tx, member, append, activity.publishAfterCommit),
         member,
         reference,
         archive,
