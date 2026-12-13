@@ -2,6 +2,7 @@
 """Check or prepare one captain's builds, always as the captain."""
 
 import argparse
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -77,7 +78,7 @@ def hooks(checkout, apply, guarded):
     for path in (directory / "pre-commit", push):
         if path.is_symlink() or not os.access(path, os.X_OK):
             raise ValueError(f"{path}: missing executable prek hook")
-        pin = next((line[6:].strip('"') for line in path.read_text().splitlines() if line.startswith("PREK=")), "")
+        pin = next((line.removeprefix("PREK=").strip('"') for line in path.read_text().splitlines() if line.startswith("PREK=")), "")
         if not pin or not os.access(pin, os.X_OK):
             raise ValueError(f"{path}: stale prek path")
     if guarded and not (legacy.is_symlink() and legacy.readlink() == GUARD and os.access(legacy, os.X_OK)):
@@ -88,11 +89,22 @@ def collect(home, minimum):
     cache = home / ".cache/mbx"
     if not cache.is_dir() or shutil.disk_usage(cache).free >= minimum * 2**30:
         print("No cache or enough space")
-    elif not idle():
-        print("Account busy, deferring cache collection")
-    else:
-        subprocess.run(["mbx", "gc"], cwd=home, check=True)
+        return
+    # Match the advisory lock used by the crew for heavy builds.
+    fd = os.open(Path(__file__).parent.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Fleet busy, deferring cache collection")
+            return
+        if not idle():
+            print("Account busy, deferring cache collection")
+            return
+        subprocess.run(["/usr/bin/timeout", "-k", "10s", "9m", "mbx", "gc"], cwd=home, check=True)
         print(f"Free after collection: {shutil.disk_usage(cache).free // 2**30} GiB")
+    finally:
+        os.close(fd)
 
 
 def main():
@@ -116,8 +128,12 @@ def main():
     handoffs(Path.home(), args.apply)
     failed = False
     for checkout in args.checkouts:
-        for path in targets(checkout):
-            print(f"Broken target link: {path}")
+        try:
+            for path in targets(checkout):
+                print(f"Broken target link: {path}")
+                failed = True
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f"{checkout}: {error}")
             failed = True
     for checkout in args.prek:
         try:

@@ -3999,7 +3999,8 @@ def maintenance_units(cfg):
         write(SYSTEMD / f"{unit}.service", "\n".join([
             "[Unit]", f"Description={description}", "After=network-online.target", "Wants=network-online.target",
             "", "[Service]", "Type=oneshot", "Nice=10", "UMask=0077",
-            *(("TimeoutStartSec=30min",) if action in ("checkouts", "cache") else ()),
+            *(("TimeoutStartSec=30min",) if action == "checkouts" else ()),
+            *((f"TimeoutStartSec={10 * len(cfg['members'])}min",) if action == "cache" else ()),
             f"ExecStart={APP}/lib/runtime.py maintenance {action}", "",
         ]), 0o644)
         timer = f"{unit}.timer"
