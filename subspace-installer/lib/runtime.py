@@ -2717,6 +2717,7 @@ def crew_options(cfg, person, home, engine_port, session_id, captain_directory=N
             } for worker in person["crew"]],
         },
         "captainSessionID": session_id,
+        "completionWake": True,
     }
     if cfg["usageGuard"]["enabled"]:
         options["usageGuardFile"] = str(usage_guard_file())
