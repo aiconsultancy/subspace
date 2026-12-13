@@ -5,7 +5,9 @@ description: Complete a bounded assignment from your captain in your own worktre
 
 1. Read the assignment's scope, files and acceptance criteria. If anything is
    unclear, ask your captain with `stargate_dm` rather than guess.
-   For a review that calls for a specific effort, check your selected model
+   For a fresh review follow **Fresh independent reviews** below, return
+   the evidence and stop. Skip the branch and implementation steps.
+   For an ordinary crew review with a required effort, check your model
    and variant with `stargate_model` `op: "get"`. If it differs, hand back
    the assignment as blocked so the captain can set the effort while you are
    idle and dispatch the review again.
