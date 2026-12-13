@@ -40,7 +40,7 @@ Owners are the tasks in `docs/changes/subspace-ios/`: 09 pairing, 10 network,
   `subspace-framework/` run in pre-push only when a push changes those
   projects. No CI workflow in this repository runs them. This is not full
   acceptance. Full acceptance needs both commands run on the tree after the
-  shared Rust changes. No task file owns that run yet.
+  shared Rust changes. No task file owns that run; it is an open item below.
 
 ## Summary matrix
 
@@ -58,7 +58,7 @@ Owners are the tasks in `docs/changes/subspace-ios/`: 09 pairing, 10 network,
 | A-10 | 08 | Planned: unit tests for reconnect without loss or repeats (task 12). Device: Wi-Fi to cellular handoff (runbook §4) | Planned in task 12 (unit); device in task 14 | The simulator cannot switch radios, so the handoff is device-only. |
 | A-11 | 09 | Planned: `PairingModelTests` and skipped UI scenario (task 09). Device: online revocation (runbook §5) | Planned in task 09; device in task 14. Merged: the API's `urn:subspace:problem:device-revoked` (`subspace-api/src/problems.ts`) | Revocation returns the app to pairing with its data removed. Desktop keeps working. |
 | A-12 | 10 | Device: iPad, hardware keyboard, Split View and Stage Manager (runbook §8). Planned: skipped scenario `WorkspaceAcceptanceTests.testA12…`, which needs an iPad destination | Device in task 14; scenario and iPad layout in task 13 | The acceptance tier runs on iPhone, so the iPad layout is not covered by that tier. |
-| A-13 | 11 | Partial: pre-push runs `make check` and `make quality` for changed projects only (see Evidence). Full run planned | Planned; no task file owns the full run yet | Desktop's existing checks, run on the tree after each shared Rust change. |
+| A-13 | 11 | Partial: pre-push runs `make check` and `make quality` for changed projects only (see Evidence). Full run open | Open; no task file owns the full run (see [Open items](#open-items)) | Desktop's existing checks, run on the tree after each shared Rust change. |
 | A-14 | 12 | Merged: Swift `PairingLinkTests` and `DeviceKeyTests` redaction tests. Planned: skipped scenario `PairingAcceptanceTests.testA14…` (task 09). Device: fresh log and crash-report audit (runbook §9) | Unit redaction tests only; device audit pending (task 14) | The unit tests check redaction in Swift values and errors. They do not audit logs or crash reports, so the device run must produce a fresh report. |
 | A-15 | 04 | Planned: `PairingModelTests` and skipped UI scenario (task 09). Device: restart while pending (runbook §3) | Planned in task 09; device in task 14 | Two cases, both with a restart while pending: a 401 before the commit, and an unknown response after `exp`. |
 | A-16 | 09 | Planned: `PairingModelTests` (task 09); IRC refresh unit test (task 12); skipped UI scenario (task 09, IRC leg waits for task 12). Device: runbook §5 step 3 | Planned in tasks 09 and 12; device in task 14 | Offline expiry of the IRC password and device token keeps identity and data, and reconnects with fresh credentials. |
@@ -81,7 +81,8 @@ Owners are the tasks in `docs/changes/subspace-ios/`: 09 pairing, 10 network,
   `FixtureEnvironment`). Feature lanes wire their in-memory fakes into that
   seam. A scenario that waits for an unmerged feature still launches in fixture
   mode, then `XCTSkip`s with the owning task, so a broken seam fails the suite.
-  The Smoke plan skips these classes, so `make smoke` never runs them.
+  The Smoke plan selects only its own smoke classes, so `make smoke` never runs
+  an acceptance or capture class.
 - **Device (task 14):** behaviour that needs physical Apple hardware: the
   Secure Enclave, a Keychain that persists across reboots, cellular and Wi-Fi
   radios, iOS lock and background suspension, third-party Tailscale
@@ -223,9 +224,12 @@ Both cases must restart the app while the identity is pending.
 
 1. Pair the iPhone over the embedded network, so an embedded route is available
    for fallback. Open Settings and select **Automatic**.
-2. Turn on the controlled 401 on the existing route, so the API answers HTTP 401
+2. Turn Wi-Fi on so the existing route is back, and let the app use it.
+3. Confirm the embedded node is stopped: Settings does not show the embedded
+   node as connected.
+4. Turn on the controlled 401 on the existing route, so the API answers HTTP 401
    over the existing network. Keep the embedded route available.
-3. Trigger an API request from the app.
+5. Trigger an API request from the app.
    - **Pass criteria:** the app reports a sign-in failure. It does not start the
      embedded node: Settings does not show the embedded node as connected, and
      Headscale shows no new connection from the phone during the attempt. The
@@ -246,11 +250,20 @@ Both cases must restart the app while the identity is pending.
      the link does not sync to other devices.
   2. On Desktop, open **Pair a phone or tablet** and choose **Copy link**. Do not
      photograph or screenshot the screen.
-  3. Close the Desktop pairing screen. This cancels the unused invite.
-  4. Within 4 minutes of the invite's creation, paste the link into the
-     iPhone's **Paste link** field and attempt redemption. Starting within the
-     window means expiry cannot explain a refusal.
-  5. Clear the clipboard on both devices and turn Universal Clipboard back on.
+  3. Move the link without Universal Clipboard or any other syncing service.
+     Paste it into a local-only note on the Mac, such as a note stored on that
+     Mac rather than in a synced account, or a plain-text file in a temporary
+     folder on the Mac. If the iPhone needs the file, copy it to a temporary
+     folder on the iPhone over a USB cable. Do not send it through Messages,
+     email, AirDrop or Handoff, do not paste it into the app yet, and never
+     photograph or screenshot it.
+  4. Close the Desktop pairing screen. This cancels the unused invite.
+  5. Within 4 minutes of the invite's creation, copy or type the link from the
+     local note or temporary text file into the iPhone's **Paste link** field
+     and attempt redemption. Starting within the window means expiry cannot
+     explain a refusal.
+  6. Delete the local note and the temporary text file on both devices, clear
+     the clipboard on both devices, and turn Universal Clipboard back on.
   - **Pass criteria:** the app reports that the invite can no longer be used, and
     stores no active identity.
 
@@ -279,5 +292,7 @@ Both cases must restart the app while the identity is pending.
 
 ## Open items
 
-None. Each planned check above names its owning task, and each task's acceptance
-list names the scenarios it must enable.
+- **A-13, full Desktop checks.** The pre-push hook runs `make check` and
+  `make quality` only for changed projects, so neither runs on the whole tree
+  after every shared Rust change. No task file owns that full run, so it
+  remains open until an owner records the result.
