@@ -40,6 +40,8 @@ struct IssuesSnapshot: Equatable, Sendable {
     fileprivate(set) var catalogue: IssueCatalogue?
     fileprivate(set) var groups: [IssueGroup] = []
     fileprivate(set) var listLoading = false
+    /// When the list last loaded.
+    fileprivate(set) var lastReadAt: Date?
     fileprivate(set) var details: [String: IssueDetail] = [:]
     fileprivate(set) var openIssue: OpenIssue?
     fileprivate(set) var quickJump: QuickJump?
@@ -106,6 +108,7 @@ final class IssuesStore {
             state.filters = read.filters
             state.groups = read.list.groups
             state.listLoading = false
+            state.lastReadAt = Date()
             state.phase = .ready
             // Rows from before an access change stay until this list replaces them; details and
             // Quick Jump matches go with their project.
@@ -131,9 +134,17 @@ final class IssuesStore {
     }
 
     func search(_ text: String) async {
-        guard scope != nil, snapshot.filters.searchQuery != text else { return }
-        mutate { $0.filters.searchQuery = text }
-        await reload(debounced: true)
+        var filters = snapshot.filters
+        filters.searchQuery = text
+        await setFilters(filters)
+    }
+
+    /// Applies new filters. A change to the search text waits for the debounce.
+    func setFilters(_ filters: IssueFilters) async {
+        guard scope != nil, snapshot.filters != filters else { return }
+        let debounced = filters.searchQuery != snapshot.filters.searchQuery
+        mutate { $0.filters = filters }
+        await reload(debounced: debounced)
     }
 
     func loadMore(group key: String) async {
