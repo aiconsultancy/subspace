@@ -66,7 +66,7 @@ describe("Markdown", () => {
       "| Ring | Share |\n| --- | --- |\n| Canary | 5% |\n\n```\nmake check\n```",
     );
 
-    expect(screen.getByRole("table", { name: "Table" })).toHaveAttribute(
+    expect(screen.getByRole("group", { name: "Table" })).toHaveAttribute(
       "tabindex",
       "0",
     );
