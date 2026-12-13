@@ -2173,21 +2173,54 @@ def directory(path, mode, owner="root", group=None):
         path.chmod(mode)
 
 
+def account_matches(user, home, current):
+    """Whether this Linux account still matches its fleet registration."""
+    try:
+        uid = (STATE / "identity" / user).read_text().strip()
+    except FileNotFoundError:
+        return False
+    return uid == str(current.pw_uid) and current.pw_dir == str(home)
+
+
+def officer_account(person):
+    agent_id = person["id"]
+    return f"ss-{agent_id}", STATE / "agents" / agent_id
+
+
+def gateway_account(person=None):
+    """The Linux user and home of the gateway serving a validated officer, or the shared gateway."""
+    if person is not None and person["harness"]["type"] != "opencode":
+        return officer_account(person)
+    return GATEWAY, STATE / "gateway"
+
+
 def account(user, home, mode=0o700, group=None):
     registry = STATE / "identity"
     directory(registry, 0o700)
-    record = registry / user
-    previous = record.read_text().strip() if record.exists() else None
     try:
         current = pwd.getpwnam(user)
     except KeyError:
         run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", user)
         current = pwd.getpwnam(user)
-        write(record, f"{current.pw_uid}\n")
-        previous = str(current.pw_uid)
-    require(previous == str(current.pw_uid) and current.pw_dir == str(home), f"Linux user {user} is outside this fleet. Resolve the account collision.")
+        write(registry / user, f"{current.pw_uid}\n")
+    require(account_matches(user, home, current), f"Linux user {user} is outside this fleet. Resolve the account collision.")
     directory(home, mode, user, group)
     return home
+
+
+def provision_accounts(cfg):
+    """Create the accounts needed by fleet services and their isolation rules."""
+    directory(STATE, 0o755)
+    directory(STATE / "agents", 0o711)
+    account(*gateway_account())
+    for person in cfg["members"]:
+        account(*officer_account(person))
+    # Keep the session directory's group stable even when the viewer is off.
+    account(VIEW, STATE / "view")
+    if officer_history_enabled(cfg):
+        account(VIEW_READER, STATE / "view-reader")
+    if web.enabled(cfg):
+        account(web.USER, STATE / "web")
 
 
 def serve_unit(name, description, command, user, after=(), env=None, user_paths=(), post_start=None, *,
@@ -3164,11 +3197,6 @@ def irc_client_pem(agent_id):
     return IRC_CERTS / f"{agent_id}.pem"
 
 
-def irc_gateway_user(person):
-    """The Linux user whose gateway serves an officer: its own for a Claude SDK officer, else the shared one."""
-    return GATEWAY if person["harness"]["type"] == "opencode" else f"ss-{person['id']}"
-
-
 def irc_fingerprint(bundle, label):
     """Check a client bundle as Stargate does and return the SHA-256 fingerprint of its first certificate, the
     lower-case hex form that Ergo's NickServ CERT ADD takes."""
@@ -3288,7 +3316,7 @@ def irc_certificates(cfg):
         if bundle is None:
             bundle = new_irc_bundle(person["account"])
         irc_fingerprint(bundle, str(path))
-        own_file(path, bundle, irc_gateway_user(person))
+        own_file(path, bundle, gateway_account(person)[0])
 
 
 def irc_sign_in(cfg, bundles=None, installed=True):
@@ -3545,7 +3573,7 @@ def render_view(cfg, session_roots, claude_roots, home):
         VIEW, env={**env, "AGENTSVIEW_DATA_DIR": str(home)}, user_paths=[home], service_options=options,
     ))
     if officer_history_enabled(cfg):
-        read_home = account(VIEW_READER, STATE / "view-reader")
+        read_home = STATE / "view-reader"
         # Reuse the embedding recipe while keeping the replica watcher and its credentials in the other unit.
         write(reader_settings, reader_config(home / "config.toml"), 0o640, VIEW_READER)
         units.append(serve_unit(
@@ -3610,8 +3638,8 @@ def render_mockups(cfg):
 def render_web(cfg, ports, seed, tokens, after):
     """The fleet's one web server (lib/web.py): previews, the officer code view and the operator's sites."""
     layout = web.Layout(ETC / "web", STATE / "web" / "caddy", STATE / mockups.STORE)
-    caddy, adapted, listeners, upstreams = (layout.settings / "Caddyfile", layout.settings / "caddy.json",
-                                            ETC / web.LISTENERS_FILE, ETC / web.SERVICES_FILE)
+    caddy, adapted = layout.settings / "Caddyfile", layout.settings / "caddy.json"
+    listeners = ETC / web.LISTENERS_FILE
     officer_sites, officer_network = ETC / "officer-code-sites.json", ETC / "officer-code-network.json"
     plan = None
     if web.enabled(cfg):
@@ -3636,8 +3664,6 @@ def render_web(cfg, ports, seed, tokens, after):
         write(caddy, plan.caddyfile, 0o640, web.USER)
         write(adapted, json_text(plan.config), 0o640, web.USER)
         write(listeners, "".join(f"{line}\n" for line in plan.endpoints), 0o644)
-        # The fleet services the web server connects to, which subspace-setup's lockdown also admits it to.
-        write(upstreams, "".join(f"{service}\n" for service in web.services(cfg["sites"])), 0o644)
     if not cfg["officerCode"]:
         officer_sites.unlink(missing_ok=True)
         officer_network.unlink(missing_ok=True)
@@ -3646,7 +3672,7 @@ def render_web(cfg, ports, seed, tokens, after):
             if f"{folder}/{path.name}" not in (plan.files if plan else {}):
                 path.unlink()
     if not plan:
-        for path in (caddy, adapted, listeners, upstreams):
+        for path in (caddy, adapted, listeners):
             path.unlink(missing_ok=True)
         return []
     capability = ("CapabilityBoundingSet=CAP_NET_BIND_SERVICE", "AmbientCapabilities=CAP_NET_BIND_SERVICE")
@@ -4770,6 +4796,7 @@ def render(cfg, extra, prune=False, *, install=True):
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
+    provision_accounts(cfg)
     write(slug_path, cfg["slug"] + "\n")
     roots = captain_roots(cfg)
     pins = captain_pins(cfg, roots)
@@ -4810,17 +4837,14 @@ def render(cfg, extra, prune=False, *, install=True):
     units.extend(repository_refresh_units(cfg))
     # Every officer's memory and task limits, sized from this VM's memory and the fleet (lib/memory.py).
     limits = memory_plan(cfg)["limits"]
-    # Keep the session directory's group stable when the optional viewer is switched off and on.
-    view_home = account(VIEW, STATE / "view")
-    for path in (STATE / "agents", STATE / "sessions"):
-        directory(path, 0o711)
+    directory(STATE / "sessions", 0o711)
     seed_path = STATE / "engine.seed"
     if not seed_path.exists():
         write(seed_path, secrets.token_hex(32) + "\n")
     seed = bytes.fromhex(seed_path.read_text().strip())
     ports = allocate_ports(cfg)
 
-    gateway_home = account(GATEWAY, STATE / "gateway")
+    _, gateway_home = gateway_account()
     sockets = []
     if enrolled(cfg):
         # A hosted API: the gateway user keeps the fleet's enrolment token and, through Stargate, each officer's
@@ -4843,8 +4867,8 @@ def render(cfg, extra, prune=False, *, install=True):
     documents = {}
     for person in cfg["members"]:
         agent_id = person["id"]
-        user = f"ss-{agent_id}"
-        home = homes[agent_id] = account(user, STATE / "agents" / agent_id)
+        user, home = officer_account(person)
+        homes[agent_id] = home
         run("mkdir", "-p", "--", home / "workspace", user=user)
         configure_git(person, user, home, prune, cfg["protectedBranches"], cfg["workflowRepositories"])
         if subspace_mcp_url(cfg) or enrolled(cfg):
@@ -4920,17 +4944,16 @@ def render(cfg, extra, prune=False, *, install=True):
     units.extend(medical_units(cfg, extra.get("medical", {}), medical_after))
     groups = {}
     rear = cfg["members"][0]
-    default_group = "gateway" if rear["harness"]["type"] == "opencode" else "gateway-opencode"
+    default_group = "gateway" if gateway_account(rear)[0] == GATEWAY else "gateway-opencode"
     for person in cfg["members"]:
         agent_id = person["id"]
         if person["crew"] and not pins.get(agent_id):
             # Joins the shared gateway once its root session is pinned (runtime.py commission), so the
             # gateway never serves it unpinned and keeps serving the rest of the fleet meanwhile.
             continue
-        native = person["harness"]["type"] != "opencode"
+        user, home = gateway_account(person)
+        native = user != GATEWAY
         group = ("gateway" if person is rear else f"gateway-agent-{agent_id}") if native else default_group
-        user = f"ss-{agent_id}" if native else GATEWAY
-        home = homes[agent_id] if native else gateway_home
         opts = groups.setdefault(group, {"user": user, "home": home, "irc": [], "environment": {}, "ready": [],
                                          "writable": [], "native": native})
         if native:
@@ -5041,13 +5064,10 @@ def render(cfg, extra, prune=False, *, install=True):
                 directory(destination, 0o2750, f"ss-{agent_id}", VIEW)
                 claude_sources.append(destination)
                 units.extend(claude_history_units(person, home, destination))
-        units.extend(render_view(cfg, databases, claude_sources, view_home))
+        units.extend(render_view(cfg, databases, claude_sources, STATE / "view"))
     else:
         for name in ("agentsview-postgres.env", "agentsview-reader.env", "agentsview-reader.toml"):
             (ETC / name).unlink(missing_ok=True)
-    if web.enabled(cfg):
-        # Before the previews, whose store the web server's group reads.
-        account(web.USER, STATE / "web")
     previews = render_mockups(cfg)
     units.extend(previews)
     replaced = []

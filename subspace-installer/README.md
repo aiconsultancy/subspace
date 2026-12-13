@@ -3244,10 +3244,18 @@ add the site.
 
 The lockdown's agent isolation, which `subspace-setup` manages, keeps the
 Subspace API's port from every account but root, the operators and named
-services. Only `subspace-setup` changes it: after adding or removing an `api`
-site, run `sudo subspace-setup`, not `install.sh` alone, so the lockdown
-admits the web server to the API's port, or stops admitting it. A VM without
-`subspace-setup`'s lockdown has no such exception to change.
+services. After adding or removing an `api` site, run `sudo subspace-setup`
+to update the web server's access to the API port.
+
+After preflight, guided setup removes revoked metadata grants from the live
+and saved policies before publishing the answers or provisioning fleet
+accounts. It stops a running gateway before revoking that gateway's access.
+After provisioning, setup checks the complete policy with `nft -c`, saves it
+atomically and loads it before starting services. The complete policy adds
+the required port and metadata grants. If policy or service cutover fails,
+setup stops the gateway and withdraws any new metadata grants from both
+policies. A refused preflight leaves the gateway running. SSH confirmation
+applies to the inbound firewall only.
 
 Lockdown checks the complete isolation table with nftables before replacing
 the saved policy. It then loads that file into the live firewall. If the

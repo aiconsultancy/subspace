@@ -107,7 +107,6 @@ SHA = re.compile(r"[0-9a-f]{40}")
 JWT = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 VAULT = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]")
-GATEWAY_USER = "ss-fleet-gateway"  # The fleet installer's shared Stargate gateway user (runtime.GATEWAY).
 # The local demo's overlay node (vm/local-demo-network.sh), which forwards the overlay's HTTPS port to the
 # fleet's web server, the only account besides root and the operators that may reach the demo API's site.
 LOCAL_DEMO_NETWORK_USER = "subspace-local-network"
@@ -1107,7 +1106,7 @@ def check_answers(answers):
         require(VAULT.fullmatch(answers["keyVault"]), "Invalid Key Vault name.")
     for user in answers.get("metadataUsers", []):
         require(LINUX_USER.fullmatch(user) and user != "root", f"Invalid --metadata-user {user}.")
-        require(not user.startswith("ss-") or user == GATEWAY_USER,
+        require(not user.startswith("ss-") or user == runtime.GATEWAY,
                 f"--metadata-user {user} is a fleet agent's account; agents never reach cloud metadata.")
     for name in [answers["name"], *answers["captains"], answers["rearAdmiral"]]:
         require("\n" not in name and len(name) <= 100, "Names must be single lines of at most 100 characters.")
@@ -4124,11 +4123,28 @@ def staged_configure(args):
     live = INPUTS
     with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
         INPUTS = Path(scratch) / "inputs"
-        staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
         try:
+            staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
             return configure(args, None if args.dry_run else staging)
         finally:
             INPUTS, GUARD = live, None
+
+
+@contextlib.contextmanager
+def gateway_cutover(revocations=None):
+    try:
+        yield
+    except BaseException:
+        try:
+            run("systemctl", "stop", runtime.PREFIX + "gateway.service", check=False)
+        except OSError as error:
+            say(f"could not stop the gateway after cutover failed: {error}")
+        if revocations is not None:
+            try:
+                run(HERE / "lockdown.sh", "restore-metadata", revocations)
+            except (OSError, SetupError) as error:
+                say(f"could not restore the metadata revocations: {error}")
+        raise
 
 
 def save_answers_keeping_ingress(answers, saved):
@@ -4260,9 +4276,6 @@ def configure(args, staging):
         return run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block, stargate_api, token,
                           history, dispatch_token if dispatch is None else dispatch)
 
-    def planned_inputs():
-        return planned_run_inputs(answers, members, secret_store, stargate_ref, stargate_api=stargate_api)
-
     def write_inputs(*args):
         config, private = inputs(*args)
         write_fleet(config_path, config)
@@ -4303,16 +4316,23 @@ def configure(args, staging):
     elif answers["api"] and (INPUTS / "api.env").is_file() and dev_auth_enabled() and api_healthy():
         problems += local_name_problems(answers, members, api_reader(answers))
     require_names(problems)
+    planned_config, planned_private = planned_run_inputs(
+        answers, members, secret_store, stargate_ref, stargate_api=stargate_api,
+    )
+    try:
+        fleet = runtime.validate(planned_config, planned_private, check_files=False)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+    teams_user = teams_metadata_user(answers, fleet)
     if args.dry_run:
         if external_database(answers):
             database_checks(answers, args.migrate)
-        config, private = planned_inputs()
-        write_fleet(config_path, config)
-        write_json(secrets_path, private)
-        if answers["agentDispatch"] and not config["agentDispatch"]["enabled"]:
+        write_fleet(config_path, planned_config)
+        write_json(secrets_path, planned_private)
+        if answers["agentDispatch"] and not planned_config["agentDispatch"]["enabled"]:
             say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
         with tempfile.TemporaryDirectory(prefix="subspace-planned-secrets-") as scratch:
-            installer(config_path, dry_run=True, secrets_dir=planned_secrets(config, Path(scratch)))
+            installer(config_path, dry_run=True, secrets_dir=planned_secrets(planned_config, Path(scratch)))
         ownership_check(answers, members, read_json(config_path, {}), adopt=bool(args.initiative))
         if answers["toolchains"] == "derive":
             propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
@@ -4322,10 +4342,15 @@ def configure(args, staging):
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
-    planned_config, planned_private = planned_inputs()
     preflight(planned_config, planned_private)
     local_signing = local_signed_api(planned_config)
-    # Key Vault first: if its writes or the publish fail, the next run reads the values back from it.
+    revocations = staging.scratch.parent / "metadata-revocations.nft"
+    metadata = ["--operator", answers["operator"], "--protect-metadata"]
+    for user in metadata_users(answers, teams_user, existing_only=True):
+        metadata += ["--metadata-user", user]
+    with gateway_cutover():
+        run(HERE / "lockdown.sh", "revoke-metadata", revocations, *metadata)
+    # Write Key Vault before publishing: if either fails, the next run reads the values back from it.
     secret_store.flush()
     # The run's inputs become the fleet's: its saved answers, any enrolment token, generated secrets and
     # certificates. From here every path is the live inputs' (the planned inputs name the copy's).
@@ -4344,111 +4369,96 @@ def configure(args, staging):
     else:
         # Never proxy the API while changing its sign-in settings, even if setup is interrupted.
         ingress.quiesce(write_private=write_private, run=run)
-    if answers["api"]:
-        # The API comes first: its token and registration go into the fleet's inputs.
-        if local_signing:
-            try:
-                runtime.directory(runtime.STATE, 0o755)
-                runtime.account(GATEWAY_USER, runtime.STATE / "gateway")
-            except runtime.Invalid as error:
-                raise SetupError(str(error)) from None
+    try:
+        runtime.provision_accounts(fleet)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+    isolation = isolation_args(answers, fleet, api_access(answers, local_signing), ingress, teams_user=teams_user)
+    with gateway_cutover(revocations):
+        run(HERE / "lockdown.sh", "isolate", *isolation)
 
-    irc_ref = irc_source() if local_irc else None
-    # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
-    # same PostgreSQL (a second database), so the fleet installer runs once with both.
-    # Keep the agents away from operator-only ports and cloud metadata before any service starts.
-    # This never blocks the operator, so it applies at once and is never rolled back.
-    run(HERE / "lockdown.sh", "isolate",
-        *isolation_args(answers, read_json(INPUTS / FLEET_CONFIG, {}) or {}, api_access(answers, local_signing),
-                        ingress))
-    api_block, token, history = None, "", None
-    if answers["api"]:
-        run(HERE / "docker.sh")
-        dev_auth = api_up(answers, secret_store, args.migrate)
-        if local_irc and not external_database(answers):
-            history = history_database(secret_store, managed_agentsview(answers))
-        elif local_irc:
-            say("Ergo keeps IRC history in its own SQLite file on this VM, not in the existing PostgreSQL")
-        if dev_auth:
-            # The first sign-in to an organisation becomes its administrator, so sign the admin in first.
-            token = api_token(answers)
-            if external_database(answers):
-                existing_administrator(answers, token)
-            # An existing database may already hold an officer's name: stop before anything is registered.
-            require_names(local_name_problems(answers, members, token))
-            # Only --initiative on this run adopts an initiative, and only one that exists: checked before any
-            # tracker record changes.
-            adopt = bool(args.initiative)
-            if adopt and not initiative_row(token, answers["initiativeId"]):
-                unknown_initiative(answers, saved)
-            if answers["demo"] and not answers.get("localDemo"):
-                seed_demo(answers)
-            initiative = fleet_initiative(token, answers["name"], answers["slug"], answers.get("initiativeId"),
-                                          adopt=adopt, hint=", or setup with --initiative "
-                                          f"{answers.get('initiativeId')}; to have setup find or create one by the "
-                                          "fleet's name instead, pass --initiative ''")
-            if initiative:
-                answers.update(initiativeId=initiative)
-                save_answers(answers)
-            api_block = local_api_block(answers, [initiative] if initiative else [], agent_listener_enabled())
-            # Register the fleet, its channels, ships and officers now: agent dispatch signs in as the rear
-            # admiral's agent record. The installer's 'fleetctl register' sends the same records again, and
-            # assigns the initiative when it belongs to no fleet; setup adds this fleet to an explicitly chosen initiative.
-            # The records are validated as the fleet is installed, signed access included (fleetCheckout needs it);
-            # the administrator's token stays this call's own credential.
-            if local_signing:
-                api_block["enrolment"] = True
-            records = register_own(token, *inputs(irc_ref, api_block, stargate_api, token, history))
-            if initiative and (adopt or api_block.get("enrolment")):
-                adopt_initiative(token, answers["slug"], initiative, adopt=adopt)
-            if api_block.get("enrolment"):
-                # Refresh the short-lived grant when installing. Existing keys stay valid and use none.
-                grant = api_call(token, "POST", f"/fleets/{answers['slug']}/enrolment-tokens",
-                                 {"expiresInSeconds": 3600, "maxUses": len(members)})["token"]
-                require(re.fullmatch(runtime.ENROLMENT_TOKEN_TEXT, grant),
-                        "The local API did not return a fleet enrolment token.")
-                store_enrolment_token(grant)
-            if answers["agentDispatch"] and not answers.get("decisionOutcomeDms"):
-                dispatch_token = rear_admiral_token(answers, records)
-        else:
-            say("the API no longer offers development sign-in, so setup leaves its fleet registration, "
-                "initiative and demo data as they are")
-            # Without development sign-in, setup writes no API settings, which dispatch needs.
-            require(not dispatch_uses_api(answers),
-                    "Agent dispatch needs the API's registration in the fleet's inputs, which setup writes only while "
-                    "the API offers development sign-in. Pass --no-agent-dispatch and --no-decision-outcome-dms, "
-                    "and configure api and agentDispatch for the fleet installer by hand (subspace-installer/README.md, "
-                    "'Agent dispatch').")
+        irc_ref = irc_source() if local_irc else None
+        # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
+        # same PostgreSQL (a second database), so the fleet installer runs once with both.
+        api_block, token, history = None, "", None
+        if answers["api"]:
+            run(HERE / "docker.sh")
+            dev_auth = api_up(answers, secret_store, args.migrate)
+            if local_irc and not external_database(answers):
+                history = history_database(secret_store, managed_agentsview(answers))
+            elif local_irc:
+                say("Ergo keeps IRC history in its own SQLite file on this VM, not in the existing PostgreSQL")
+            if dev_auth:
+                # The first sign-in to an organisation becomes its administrator, so sign the admin in first.
+                token = api_token(answers)
+                if external_database(answers):
+                    existing_administrator(answers, token)
+                # An existing database may already hold an officer's name: stop before anything is registered.
+                require_names(local_name_problems(answers, members, token))
+                # Only --initiative on this run adopts an initiative, and only one that exists: checked before any
+                # tracker record changes.
+                adopt = bool(args.initiative)
+                if adopt and not initiative_row(token, answers["initiativeId"]):
+                    unknown_initiative(answers, saved)
+                if answers["demo"] and not answers.get("localDemo"):
+                    seed_demo(answers)
+                initiative = fleet_initiative(token, answers["name"], answers["slug"], answers.get("initiativeId"),
+                                              adopt=adopt, hint=", or setup with --initiative "
+                                              f"{answers.get('initiativeId')}; to have setup find or create one by the "
+                                              "fleet's name instead, pass --initiative ''")
+                if initiative:
+                    answers.update(initiativeId=initiative)
+                    save_answers(answers)
+                api_block = local_api_block(answers, [initiative] if initiative else [], agent_listener_enabled())
+                # Register the fleet, its channels, ships and officers now: agent dispatch signs in as the rear
+                # admiral's agent record. The installer's 'fleetctl register' sends the same records again, and
+                # assigns the initiative when it belongs to no fleet; setup adds this fleet to an explicitly chosen initiative.
+                # The records are validated as the fleet is installed, signed access included (fleetCheckout needs it);
+                # the administrator's token stays this call's own credential.
+                if local_signing:
+                    api_block["enrolment"] = True
+                records = register_own(token, *inputs(irc_ref, api_block, stargate_api, token, history))
+                if initiative and (adopt or api_block.get("enrolment")):
+                    adopt_initiative(token, answers["slug"], initiative, adopt=adopt)
+                if api_block.get("enrolment"):
+                    # Refresh the short-lived grant when installing. Existing keys stay valid and use none.
+                    grant = api_call(token, "POST", f"/fleets/{answers['slug']}/enrolment-tokens",
+                                     {"expiresInSeconds": 3600, "maxUses": len(members)})["token"]
+                    require(re.fullmatch(runtime.ENROLMENT_TOKEN_TEXT, grant),
+                            "The local API did not return a fleet enrolment token.")
+                    store_enrolment_token(grant)
+                if answers["agentDispatch"] and not answers.get("decisionOutcomeDms"):
+                    dispatch_token = rear_admiral_token(answers, records)
+            else:
+                say("the API no longer offers development sign-in, so setup leaves its fleet registration, "
+                    "initiative and demo data as they are")
+                # Without development sign-in, setup writes no API settings, which dispatch needs.
+                require(not dispatch_uses_api(answers),
+                        "Agent dispatch needs the API's registration in the fleet's inputs, which setup writes only while "
+                        "the API offers development sign-in. Pass --no-agent-dispatch and --no-decision-outcome-dms, "
+                        "and configure api and agentDispatch for the fleet installer by hand (subspace-installer/README.md, "
+                        "'Agent dispatch').")
 
-    if certificates and operator:
-        # Before any officer starts, and once the API has its records: register the accounts, bind the certificates
-        # and check each sign-in.
-        check_certificates(answers, members, certificates, operator, register=True)
+        if certificates and operator:
+            # Before any officer starts, and once the API has its records: register the accounts, bind the certificates
+            # and check each sign-in.
+            check_certificates(answers, members, certificates, operator, register=True)
 
-    write_inputs(irc_ref, api_block, stargate_api, token, history)
-    # A previous isolation pass could not grant a newly created service account access to PostgreSQL.
-    restart_view = managed_agentsview(answers) and set(agentsview_service_users()) != {runtime.VIEW, runtime.VIEW_READER}
-    # The installer installs exactly what the check accepted or setup wrote since: a copy of its inputs, verified
-    # against the guard's record as it is made. (irc-tls/ and api-irc-auth/ stay the live paths fleet.json names,
-    # which the installed fleet keeps using; setup made them, and the guard checks them again here.) From here the
-    # run reads no live installer input, so the guard ends.
-    access = api_access(answers, local_signing)
-    config_path = install_copy(staging.scratch.parent / "install")
-    GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
-    GUARD = None
-    installer(config_path)
-    # What was installed, which every later step goes by.
-    installed = read_json(config_path, {}) or {}
-    if not answers["api"]:
-        api_down()
-    if dispatch_uses_api(answers) or answers["api"]:
-        # The installer has created the officers' users and Stargate's gateway user: let the gateway, and only it,
-        # reach the API's port, and the officers, and only they, reach the agent listener.
-        run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, installed, access, ingress))
-    if restart_view:
-        run("systemctl", "restart", runtime.PREFIX + "view.service", runtime.PREFIX + "view-reader.service")
-    if stargate_api:
-        require_installed_fleet_api(installed_stargate_source())
+        write_inputs(irc_ref, api_block, stargate_api, token, history)
+        # The installer installs exactly what the check accepted or setup wrote since: a copy of its inputs, verified
+        # against the guard's record as it is made. (irc-tls/ and api-irc-auth/ stay the live paths fleet.json names,
+        # which the installed fleet keeps using; setup made them, and the guard checks them again here.) From here the
+        # run reads no live installer input, so the guard ends.
+        config_path = install_copy(staging.scratch.parent / "install")
+        GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
+        GUARD = None
+        installer(config_path)
+        # What was installed, which every later step goes by.
+        installed = read_json(config_path, {}) or {}
+        if not answers["api"]:
+            api_down()
+        if stargate_api:
+            require_installed_fleet_api(installed_stargate_source())
     ownership_check(answers, members, installed, adopt=bool(args.initiative))
     if answers["toolchains"] == "derive":
         # The repositories are cloned now. Nothing proposed is installed until the person confirms it, and nothing
@@ -4461,7 +4471,7 @@ def configure(args, staging):
 
     lockdown_id = ""
     if answers["lockdown"]:
-        lockdown = [HERE / "lockdown.sh", "apply", *isolation_args(answers, installed, access, ingress)]
+        lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
         for address in answers["sshFrom"]:
             lockdown += ["--ssh-from", address]
         for value in answers["allowPorts"]:
@@ -4549,13 +4559,6 @@ def local_demo_network_user():
             "which the fleet installer's check needs; it stays if this run is refused, and the next run uses it")
 
 
-def web_services():
-    """The fleet services the installed web server connects to (lib/web.py services), as the installer recorded
-    them from its checked configuration. None before the first install that serves a site."""
-    path = runtime.ETC / runtime.web.SERVICES_FILE
-    return set(path.read_text().split()) if path.is_file() else set()
-
-
 def local_demo_api_tls(folder):
     """The certificate for the demo API's name, in folder (a secrets directory's sites/), which the fleet's web
     server presents through the overlay."""
@@ -4575,92 +4578,78 @@ def api_access(answers, signed):
     return signed, bool(answers["api"]) and api_environment(answers, {})[1]
 
 
-def isolation_args(answers, config, access, ingress=None):
-    """lockdown.sh options that keep the agents away from operator-only ports and cloud metadata. access is
-    api_access(), which a run resolves before the install and keeps after it."""
+def isolation_args(answers, config, access, ingress=None, *, teams_user=None):
+    """Build the isolation policy from the validated config and provisioned accounts."""
     signed, listener = access
     args = ["--operator", answers["operator"], "--protect-metadata"]
     if answers["api"] or (INPUTS / "api.env").is_file():
         # The API (development sign-in) and PostgreSQL, also through their container addresses,
         # and still after a switch to --no-api in case stopping them failed.
         args += ["--operator-only-port", str(API_PORT)]
-        if runtime.web.UPSTREAMS["api"] in web_services():
-            # An api site: the web server serves the API to the site's clients. Recorded only once the installer
-            # has created the account; setup isolates again after it runs.
+        if runtime.web.UPSTREAMS["api"] in runtime.web.services(config.get("sites", [])):
+            # An api site: the web server serves the API to the site's clients.
             args += ["--port-user", f"{API_PORT}:{runtime.web.USER}"]
         if ingress:
             args += ingress.isolation_args
         if not answers.get("databaseUrlFile"):
             args += ["--operator-only-port", str(runtime.SUBSPACE_DATABASE_PORT)]  # Bundled PostgreSQL.
             if managed_agentsview(answers):
-                for user in agentsview_service_users():
+                for user in (runtime.VIEW, runtime.VIEW_READER):
                     args += ["--port-user", f"{runtime.SUBSPACE_DATABASE_PORT}:{user}"]
-        try:
-            pwd.getpwnam(GATEWAY_USER)
-            gateway = dispatch_uses_api(answers) or signed
-        except KeyError:
-            gateway = False  # Not yet created: setup isolates again once the installer has run.
-        if gateway:
+        if dispatch_uses_api(answers) or signed:
             # Agent dispatch: Stargate's gateway polls the API as the rear admiral. Agents never reach this port.
-            args += ["--port-user", f"{API_PORT}:{GATEWAY_USER}"]
+            args += ["--port-user", f"{API_PORT}:{runtime.GATEWAY}"]
         # Keep the legacy port restricted even when it is off. Admit officers only while setup enables it.
         args += ["--operator-only-port", str(AGENT_API_PORT)]
         if listener:
             for user in officer_users(config):
                 args += ["--port-user", f"{AGENT_API_PORT}:{user}"]
-    for user in metadata_users(answers, config):
+    for user in metadata_users(answers, teams_user):
         args += ["--metadata-user", user]
     return args
 
 
-def agentsview_service_users():
-    for user in (runtime.VIEW, runtime.VIEW_READER):
-        try:
-            pwd.getpwnam(user)
-        except KeyError:
-            continue
-        yield user
-
-
-
 def officer_users(config):
-    """The rear admiral's and captains' Linux users that exist, from the fleet's configuration."""
-    people = [config.get("rearAdmiral") or {}, *(config.get("captains") or [])]
+    """Configured officers whose Linux accounts belong to the fleet."""
     users = []
-    for person in people:
-        agent_id = person.get("id") if isinstance(person, dict) else None
-        if not (isinstance(agent_id, str) and NAME_ID.fullmatch(agent_id)):
-            continue
+    for person in config.get("members", []):
+        user, home = runtime.officer_account(person)
         try:
-            pwd.getpwnam(f"ss-{agent_id}")
+            current = pwd.getpwnam(user)
         except KeyError:
-            continue  # Not yet created: setup isolates again once the installer has run.
-        users.append(f"ss-{agent_id}")
+            continue
+        if runtime.account_matches(user, home, current):
+            users.append(user)
     return users
 
 
-def metadata_users(answers, config):
-    """Users besides root and the operator that may reach the cloud metadata service.
+def teams_metadata_user(answers, fleet):
+    """The Linux user whose gateway needs cloud metadata for Teams."""
+    if not fleet["integrations"]["teams"]:
+        return None
+    user, _ = runtime.gateway_account(fleet["members"][0])
+    require(not answers.get("keyVault") or user == runtime.GATEWAY,
+            "Teams signs in through Stargate's gateway user, which here is the rear admiral's own user, so "
+            "the rear admiral could use the VM's Key Vault identity. Use an OpenCode rear admiral, or keep "
+            "Key Vault and Teams on separate VMs.")
+    return user
 
-    Stargate's Teams bot signs in with the VM's managed identity, so its gateway user needs it.
-    """
-    users = list(answers.get("metadataUsers", []))
-    if config.get("stakeholders", {}).get("teams"):
-        checks = read_json(FLEET_ETC / "gateway-checks.json", []) if (FLEET_ETC / "gateway-checks.json").is_file() else []
-        gateway = next((user for user, path in checks if str(path).endswith("/gateway.json")), None)
-        require(gateway, "Teams is configured, but no primary Stargate gateway is installed.")
-        # With a Claude Agent SDK rear admiral, the gateway runs as the rear admiral's own user.
-        require(not answers.get("keyVault") or gateway == GATEWAY_USER,
-                "Teams signs in through Stargate's gateway user, which here is the rear admiral's own user, so "
-                "the rear admiral could use the VM's Key Vault identity. Use an OpenCode rear admiral, or keep "
-                "Key Vault and Teams on separate VMs.")
-        users.append(gateway)
-    for user in users:
+
+def metadata_users(answers, teams_user, *, existing_only=False):
+    """Users besides root and the operator that may reach the cloud metadata service."""
+    users = [user for user in answers.get("metadataUsers", []) if user != teams_user]
+    if teams_user:
+        users.append(teams_user)
+    existing = []
+    for user in dict.fromkeys(users):
         try:
             pwd.getpwnam(user)
         except KeyError:
-            raise SetupError(f"The metadata user {user} does not exist on this VM.") from None
-    return list(dict.fromkeys(users))
+            if not existing_only:
+                raise SetupError(f"The metadata user {user} does not exist on this VM.") from None
+        else:
+            existing.append(user)
+    return existing
 
 
 # Rename ----------------------------------------------------------------------
