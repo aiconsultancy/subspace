@@ -1,0 +1,4 @@
+{
+  "title": "Pull request links in issue activity",
+  "panels": [{ "image": "before.png" }, { "image": "after.png" }]
+}

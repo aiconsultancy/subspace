@@ -1,6 +1,7 @@
 import { RefText } from "@/components/content/index.ts";
 import { Avatar } from "@/components/patterns/Avatar.tsx";
 import { DateText } from "@/components/patterns/DateText.tsx";
+import { textLinkClass } from "@/components/patterns/classes.ts";
 
 import type { ActivityLine } from "@/pages/issues/activity.ts";
 
@@ -31,6 +32,20 @@ export function ActivityList({ lines, more }: ActivityListProps) {
             <span className="min-w-0 flex-1">
               <strong className="font-semibold">{line.actorName}</strong>{" "}
               <RefText text={line.text} />
+              {line.pullRequest === null ? null : (
+                <>
+                  {" "}
+                  <a
+                    href={line.pullRequest.url}
+                    aria-label={line.pullRequest.label}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={textLinkClass}
+                  >
+                    pull request
+                  </a>
+                </>
+              )}
             </span>
             <span className="shrink-0 text-xs text-muted-foreground">
               <DateText value={line.at} />
