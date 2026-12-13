@@ -1,6 +1,7 @@
 import { AnswerSection } from "./AnswerSection.tsx";
 import { DecisionBody } from "./DecisionBody.tsx";
 import { DecisionNotices } from "./DecisionNotices.tsx";
+import { DecisionDiscussion } from "./discussion/DecisionDiscussion.tsx";
 import { DecisionTitle } from "./DecisionTitle.tsx";
 import { HistorySection } from "./HistorySection.tsx";
 import { OutcomeSection } from "./OutcomeSection.tsx";
@@ -61,6 +62,7 @@ export function DecisionContent({
             />
           )}
           <DecisionBody decision={decision} />
+          <DecisionDiscussion key={decision.id} decision={decision} />
           <HistorySection
             revisions={page.revisions.data}
             failed={page.revisions.isError}

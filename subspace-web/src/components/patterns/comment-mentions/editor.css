@@ -1,0 +1,44 @@
+@layer components {
+  .mention-editor__input,
+  .mention-editor__paint {
+    scrollbar-gutter: stable;
+  }
+
+  .mention-editor__paint {
+    position: absolute;
+    inset: 1px;
+    overflow: hidden;
+    overflow-wrap: break-word;
+    pointer-events: none;
+    padding: calc(var(--spacing) * 2) calc(var(--spacing) * 2.5);
+    color: var(--foreground);
+    font-size: var(--text-sm);
+    line-height: var(--leading-relaxed);
+    white-space: pre-wrap;
+  }
+
+  .mention-editor__name {
+    background: var(--select);
+    color: var(--strong);
+  }
+
+  @media (forced-colors: active) {
+    .mention-editor__paint {
+      display: none;
+    }
+  }
+}
+
+/* Override the textarea's default colour and background utilities. */
+.mention-editor__input--painted {
+  position: relative;
+  background: transparent;
+  caret-color: var(--foreground);
+  color: transparent;
+}
+
+@media (forced-colors: active) {
+  .mention-editor__input--painted {
+    color: CanvasText;
+  }
+}

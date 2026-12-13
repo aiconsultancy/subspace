@@ -70,7 +70,7 @@ describe("an answer while the proposal changes", () => {
     expect(
       screen.getByRole("radio", { name: /Sign off revision 5/u }),
     ).toBeChecked();
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(within(answerSection()).queryByRole("textbox")).toBeNull();
 
     // The project's reviewer rule changes; the decision itself does not.
     saveRecord(withNewRule("D-00041-PLAT"));
@@ -97,7 +97,10 @@ describe("an answer while the proposal changes", () => {
 
     const { user, services } = await opened("/decisions/D-00041-PLAT");
 
-    await user.type(screen.getByRole("textbox"), "Looks good to me.");
+    await user.type(
+      within(answerSection()).getByRole("textbox"),
+      "Looks good to me.",
+    );
 
     // A reviewer rule comes in and the page reads the decision again.
     saveRecord(ruled);
@@ -105,7 +108,7 @@ describe("an answer while the proposal changes", () => {
       queryKey: decisionKeys.detail("D-00041-PLAT"),
     });
     await waitFor(() => {
-      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(within(answerSection()).queryByRole("textbox")).toBeNull();
     });
 
     await user.click(screen.getByRole("button", { name: "Answer" }));

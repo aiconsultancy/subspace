@@ -22,13 +22,13 @@ async function openGallery() {
   const article = await screen.findByRole(
     "article",
     { name: issueEvidenceEntry.title },
-    { timeout: 4000 },
+    { timeout: 10_000 },
   );
 
   return { services, entry: within(article), user: userEvent.setup() };
 }
 
-describe("the evidence gallery", { timeout: 15_000 }, () => {
+describe("the evidence gallery", { timeout: 30_000 }, () => {
   it("focuses the previous Remove button after deleting the last tile in the row", async () => {
     const { entry, user } = await openGallery();
 

@@ -1,0 +1,5 @@
+{
+  "title": "Comments on a decision",
+  "crop": [244, 420, 1085, 895],
+  "panels": [{ "image": "before.png" }, { "image": "after.png" }]
+}
