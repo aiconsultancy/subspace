@@ -1,6 +1,7 @@
-import type { EvidenceIssue } from "@/integrations/issues/types.ts";
+import { useLocation } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
 
-import { useEffect, useState } from "react";
+import type { EvidenceIssue } from "@/integrations/issues/types.ts";
 
 import { AttachmentsPanel } from "./AttachmentsPanel.tsx";
 import { IssueEvidencePanel } from "./IssueEvidencePanel.tsx";
@@ -23,10 +24,28 @@ export function IssueEvidenceAndAttachments({
   evidence,
 }: IssueEvidenceAndAttachmentsProps) {
   const [editor, setEditor] = useState<IssueEvidenceEditor | null>(null);
+  const evidencePanel = useRef<HTMLDivElement>(null);
+
+  const linkedToEvidence = useLocation({
+    select: (location) => location.hash === "issue-evidence",
+  });
 
   const panelVisible =
     evidence.status !== "unsupported" &&
     (evidence.status !== "ready" || canEdit || evidence.entries.length > 0);
+
+  useEffect(() => {
+    // The issue can finish loading after the router handles the fragment.
+    const target = evidencePanel.current;
+
+    if (
+      linkedToEvidence &&
+      panelVisible &&
+      target &&
+      "scrollIntoView" in target
+    )
+      target.scrollIntoView();
+  }, [linkedToEvidence, panelVisible]);
 
   // Keep a missing entry's draft open so it can be added as new evidence.
   const editorAvailable =
@@ -46,13 +65,15 @@ export function IssueEvidenceAndAttachments({
   return (
     <>
       {panelVisible ? (
-        <IssueEvidencePanel
-          issue={issue}
-          evidence={evidence}
-          canEdit={canEdit}
-          editor={editorAvailable ? editor : null}
-          onEditorChange={setEditor}
-        />
+        <div ref={evidencePanel} id="issue-evidence" className="scroll-mt-20">
+          <IssueEvidencePanel
+            issue={issue}
+            evidence={evidence}
+            canEdit={canEdit}
+            editor={editorAvailable ? editor : null}
+            onEditorChange={setEditor}
+          />
+        </div>
       ) : null}
       <AttachmentsPanel
         issueKey={issue.identifier}

@@ -106,8 +106,8 @@ describe("live project evidence", () => {
   it("restarts at page one after evidence is added to an issue on page two", async () => {
     const user = userEvent.setup();
     const { full, first, second } = await newestEvidence();
-    const firstTarget = "/issues/" + first.identifier;
-    const secondTarget = "/issues/" + second.identifier;
+    const firstTarget = `/issues/${first.identifier}#issue-evidence`;
+    const secondTarget = `/issues/${second.identifier}#issue-evidence`;
 
     serveTwoPages(full, [first, second], "second-page");
 
