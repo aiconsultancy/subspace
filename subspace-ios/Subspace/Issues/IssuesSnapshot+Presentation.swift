@@ -65,11 +65,6 @@ extension IssuesSnapshot {
         project(of: detail)?.isEditable ?? false
     }
 
-    /// The issue a confirmed create made, when the list can show it.
-    var createdIssueToOpen: String? {
-        created.flatMap { details[$0.id] == nil ? nil : $0.id }
-    }
-
     private var bannerFailure: IssueFailure? {
         guard hasLoadedContent, case .failed(let failure) = phase, !failure.isAccountLevel else { return nil }
         return failure == .network ? .offline : failure
