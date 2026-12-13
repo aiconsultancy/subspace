@@ -367,6 +367,49 @@ final class IssuesStoreWriteTests: XCTestCase {
         XCTAssertEqual(store.snapshot.openIssue?.status, .unavailable(.forbidden))
     }
 
+    /// A write an access change let run on still belongs to the session: ending it stops the
+    /// write even before its task has started.
+    func testEndingAfterAnAccessChangeStopsAQueuedWrite() async throws {
+        drafts.edits[id]?.title = "Never sent"
+        // Main-actor jobs run in order: the save queues its write, the access change swaps the
+        // scope, and the end runs before the write's task does.
+        let save = Task { await store.save(id) }
+        let change = Task { await store.accessChanged() }
+        let end = Task { store.end() }
+        await finish(end)
+        await finish(save)
+        await finish(change)
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertTrue(service.updates.isEmpty, "no write reaches the service after the end")
+        XCTAssertEqual(store.snapshot.phase, .ended)
+    }
+
+    func testEndingAfterAnAccessChangeCancelsAWriteInFlight() async throws {
+        for refusal in [false, true] {
+            try await setUp()
+            service.setObservesCancellation(true)
+            drafts.edits[id]?.title = "In flight"
+            let save = Task { await store.save(id) }
+            try await waitFor("write")
+            let change = Task { await store.accessChanged() }
+            try await waitFor("list")
+            if refusal {
+                // A current refusal swaps the scope too.
+                service.release(kind: "list", .fail(.failure(.forbidden)))
+                await eventually { self.store.snapshot.phase == .refused }
+            }
+
+            store.end()
+            let abandoned = await eventually { !self.service.pending.contains { $0.kind == "write" } }
+
+            XCTAssertTrue(abandoned, "the write was cancelled (refusal: \(refusal))")
+            await finish(save)
+            await serve()
+            await finish(change)
+        }
+    }
+
     // MARK: Helpers
 
     private func passThrough(_ work: () async -> Void) async {

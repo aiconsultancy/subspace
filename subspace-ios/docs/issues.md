@@ -81,7 +81,8 @@ the edit changed, against the version the edit was made on.
 - An access change or a refused account cancels reads only. A write runs on
   until its request settles, whichever scope asked, and stays marked in flight
   until then, so the same write is not sent twice while the server may still
-  apply it. Only the session's end cancels writes.
+  apply it. The session's end cancels every write, whichever scope started it,
+  and nothing is sent after the end.
 - A write's answer settles its drafts whichever scope asked, because the
   server has acted on it. A confirmed write clears the text it sent and keeps
   anything typed since; when an older scope asked, the store rereads the
@@ -89,16 +90,17 @@ the edit changed, against the version the edit was made on.
   records the issue it made, even when the list cannot show it, so the screen
   can say so.
 - A refused write (`forbidden` or `notFound`) clears the drafts it was sent
-  with: for a save or quick change, the issue's edit and comment draft; for a
-  comment, that comment draft; for a create, the new-issue draft. A draft the
+  with: for a save, a quick change or a comment, the issue's edit and comment
+  draft; for a create, the new-issue draft. A draft the
   member changed after sending stays; a field the server moved does not count
   as a change. A refused create is not an account refusal.
 - A stale-version conflict keeps the drafts. The store caches the latest
   version, rereading it when the conflict did not carry it. Each edit follows
   newer cached versions: fields the member did not touch take the server's
   value, and a field changed differently on both sides is a conflict that
-  blocks saving until the member keeps their changes or takes the server's
-  value, or the server's value comes to match theirs. A late confirmation never
+  blocks saving until the member chooses **Keep my changes** or the next
+  version arrives. Typing the server's value does not clear the conflict by
+  itself; the next version then finds no clash and clears it. A late confirmation never
   moves an edit back to an older version, and keeps the clashes with the newer
   one that are still unresolved. Views read an edit through `IssuesStore.edit(for:)`, which
   offers none for an issue the device can no longer read.
