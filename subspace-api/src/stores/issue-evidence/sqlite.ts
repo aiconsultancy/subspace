@@ -1,4 +1,4 @@
-import { and, eq, getColumns, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, getColumns, inArray, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { uploadWriteLease } from "../../storage";
 import * as sqlite from "../../db/sqlite-schema";
@@ -117,16 +117,9 @@ export function sqliteIssueEvidenceStore(
         .pipe(Effect.map(([row]) => row)),
     replayImage: (...scope) =>
       tx
-        .select(getColumns(uploads))
+        .select()
         .from(uploads)
-        .leftJoin(
-          evidenceWriteRetries,
-          and(
-            eq(evidenceWriteRetries.organisationId, uploads.organisationId),
-            eq(evidenceWriteRetries.id, uploads.id),
-          ),
-        )
-        .where(and(evidenceImageReplayFilter(uploads, ...scope), isNull(evidenceWriteRetries.id)))
+        .where(evidenceImageReplayFilter(uploads, ...scope))
         .pipe(Effect.map(([row]) => row)),
     insert: (organisationId, issueId, entry) =>
       tx
