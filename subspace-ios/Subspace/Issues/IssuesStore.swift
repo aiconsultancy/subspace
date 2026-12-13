@@ -49,6 +49,17 @@ struct IssuesSnapshot: Equatable, Sendable {
     fileprivate(set) var commenting: Set<String> = []
     fileprivate(set) var isCreating = false
     fileprivate(set) var createError: String?
+    /// The issue the last confirmed create made, whichever scope asked and whether or not the
+    /// list can show it.
+    struct CreatedIssue: Equatable, Sendable {
+        let id: String
+        let identifier: String
+    }
+
+    fileprivate(set) var created: CreatedIssue?
+    /// The row version each issue was last reread for, so a detail older than its row is reread
+    /// once and then shown.
+    fileprivate(set) var rereads: [String: Int64] = [:]
 
     var rows: [IssueListItem] { groups.flatMap(\.rows) }
     var openDetail: IssueDetail? { openIssue.flatMap { details[$0.id] } }
@@ -71,6 +82,10 @@ final class IssuesStore {
     /// Only asks for the identity check: whether to end the session is decided there.
     @ObservationIgnored private let onRevoked: @MainActor () -> Void
     @ObservationIgnored private var scope: Scope? = Scope()
+    /// Every write still running, whichever scope started it: an access change lets writes run
+    /// on in a scope it has left, and only the end cancels them.
+    @ObservationIgnored private var writes: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private var nextWrite = 0
 
     init(
         service: any IssuesService,
@@ -213,7 +228,7 @@ final class IssuesStore {
     /// stays until the new scope's reads replace it: the list never goes blank.
     func accessChanged() async {
         guard let old = scope else { return }
-        old.cancelAll()
+        old.cancelReads()
         scope = Scope()
         // Started before any suspension, so each belongs to this scope: a later refusal, close or
         // access change cancels it like any other request.
@@ -229,6 +244,8 @@ final class IssuesStore {
     func end() {
         scope?.cancelAll()
         scope = nil
+        for write in writes.values { write.cancel() }
+        writes.removeAll()
         snapshot = IssuesSnapshot(phase: .ended)
         drafts.removeAll()
     }
@@ -301,8 +318,12 @@ final class IssuesStore {
         mutate {
             $0.isCreating = true
             $0.createError = nil
+            $0.created = nil
         }
-        let confirm = Effect<IssueDetail>(confirmed: { [drafts] _ in drafts.confirmNewIssue(draft) }) { [drafts] in
+        let confirm = Effect<IssueDetail>(confirmed: { [weak self, drafts] created in
+            drafts.confirmNewIssue(draft)
+            self?.mutate { $0.created = .init(id: created.id, identifier: created.fields.identifier) }
+        }) { [drafts] in
             if drafts.newIssue == draft { drafts.newIssue = .init() }
         }
         await start(.create, .project, effect: confirm) { service in
@@ -377,11 +398,18 @@ final class IssuesStore {
         guard let scope else { return nil }
         let token = scope.claim(key)
         let service = service
+        var write: Int?
+        if key.isWrite {
+            nextWrite += 1
+            write = nextWrite
+        }
         let task = Task { [weak self] in
             if let debounce { try? await Task.sleep(for: debounce) }
             await self?.settle(key, token, scope, level, effect, { try await call(service) }, apply, otherwise)
+            if let write { self?.writes[write] = nil }
         }
         scope.hold(key, task)
+        if let write { writes[write] = task }
         return task
     }
 
@@ -401,7 +429,9 @@ final class IssuesStore {
     ) async {
         let outcome: Result<Value, IssueServiceError>
         do {
+            // Nothing is sent once the request was cancelled or the store has ended.
             try Task.checkCancellation()
+            guard scope != nil else { throw CancellationError() }
             outcome = .success(try await call())
         } catch {
             outcome = .failure(error as? IssueServiceError ?? .failure(.unknown))
@@ -424,8 +454,11 @@ final class IssuesStore {
         switch outcome {
         case .success(let value):
             mutate { apply(&$0, value) }
-            // A detail older than its row was not cached: read the issue again.
-            if case .issue(let id) = level, snapshot.isBehindItsRow(id) { _ = startRead(id) }
+            // A detail older than its row was not cached: read the issue again, once per row version.
+            if case .issue(let id) = level, let version = snapshot.rereadVersion(id) {
+                mutate { $0.rereads[id] = version }
+                _ = startRead(id)
+            }
         case .failure(.failure(.forbidden)) where level == .account:
             refuse()
         case .failure(let error):
@@ -453,11 +486,12 @@ final class IssuesStore {
 
     /// The account is refused: a new scope starts and nothing read before is kept.
     private func refuse() {
-        scope?.cancelAll()
+        scope?.cancelReads()
         scope = Scope()
         snapshot = IssuesSnapshot(
             phase: .refused, tab: snapshot.tab, filters: snapshot.filters,
-            saving: snapshot.saving, commenting: snapshot.commenting, isCreating: snapshot.isCreating
+            saving: snapshot.saving, commenting: snapshot.commenting, isCreating: snapshot.isCreating,
+            created: snapshot.created
         )
     }
 
@@ -528,6 +562,14 @@ private final class Scope {
         tokens[key] = nil
     }
 
+    /// Cancels the reads. Writes run on, because the server may already be applying them; their
+    /// answers settle their drafts and flags from here.
+    func cancelReads() {
+        for key in Set(tokens.keys).union(tasks.keys) where !key.isWrite {
+            cancel(key)
+        }
+    }
+
     func cancelAll() {
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
@@ -551,9 +593,13 @@ private extension IssuesSnapshot {
     /// Caches a detail and shows it in its row and when open, unless the catalogue no longer
     /// shows its project or a newer version is cached or listed.
     mutating func store(_ detail: IssueDetail) {
-        if let catalogue, !catalogue.projects.contains(where: { $0.id == detail.fields.projectId }) { return }
-        let newest = max(details[detail.id]?.fields.version ?? .min, row(detail.id)?.version ?? .min)
-        if newest > detail.fields.version { return }
+        if let catalogue, !catalogue.projects.contains(where: { $0.id == detail.fields.projectId }) {
+            if openIssue?.id == detail.id { openIssue = .init(id: detail.id, status: .unavailable(.forbidden)) }
+            return
+        }
+        if let cached = details[detail.id], cached.fields.version > detail.fields.version { return }
+        // An older detail waits for one reread of the row's version, then shows.
+        if let row = row(detail.id), row.version > detail.fields.version, rereads[detail.id] != row.version { return }
         details[detail.id] = detail
         replaceRow(detail.fields)
         if openIssue?.id == detail.id { openIssue?.status = .loaded }
@@ -564,13 +610,19 @@ private extension IssuesSnapshot {
     }
 
     func shows(_ id: String) -> Bool {
-        openIssue?.id == id || details[id] != nil
+        if details[id] != nil { return true }
+        guard let openIssue, openIssue.id == id else { return false }
+        if case .unavailable = openIssue.status { return false }
+        return true
     }
 
-    /// Whether the open issue's detail is missing or older than its row.
-    func isBehindItsRow(_ id: String) -> Bool {
-        guard openIssue?.id == id, let row = row(id) else { return false }
-        return (details[id]?.fields.version ?? .min) < row.version
+    /// The row version to reread the open issue for, when its detail is missing or older than
+    /// its row and that version has not been reread yet.
+    func rereadVersion(_ id: String) -> Int64? {
+        guard openIssue?.id == id, let row = row(id), rereads[id] != row.version,
+              (details[id]?.fields.version ?? .min) < row.version
+        else { return nil }
+        return row.version
     }
 
     mutating func finishWrite(_ key: RequestKey) {

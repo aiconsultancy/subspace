@@ -35,7 +35,11 @@ private final class Run {
     var running = 0
     var trace: [String] = []
     var ended: (snapshot: IssuesSnapshot, sent: Int)?
-    var refusedNow = false
+    var ending = false
+    var endedWithDrafts = false
+    /// Current-epoch refusals released whose landing has not been seen yet.
+    var refusalsAllowed = 0
+    var wasRefused = false
     let issueIDs = ["issue-sub-101", "issue-sub-102", "issue-sub-103", "issue-flt-204"]
     let accessChoices: [Set<String>] = [[], ["project-flt"], ["project-sub"]]
 
@@ -83,7 +87,8 @@ private final class Run {
             if choice.isMultiple(of: 2) { drafts.keepMine(detail.id) }
             launch("save \(detail.id)") { await self.store.save(detail.id) }
         case ..<67:
-            guard let open = store.snapshot.openIssue?.id, ended == nil else { return }
+            // After the end the member can still tap Send; nothing may go out.
+            let open = store.snapshot.openIssue?.id ?? id
             drafts.comments[open] = "comment \(choice)"
             launch("comment \(open)") { await self.store.comment(on: open) }
         case ..<70:
@@ -97,19 +102,31 @@ private final class Run {
             else { return }
             launch("state \(open.id) \(state.id)") { await self.store.changeState(open.id, to: state.id) }
         case ..<77:
-            guard ended == nil else { return }
             let project = ["project-sub", "project-flt"].randomElement(using: &rng)!
-            drafts.newIssue = .init(title: "new \(choice)", description: "")
+            if ended == nil { drafts.newIssue = .init(title: "new \(choice)", description: "") }
             launch("create \(project)") { await self.store.create(in: project) }
         case ..<88:
             let hidden = accessChoices.randomElement(using: &rng)!
             service.changeAccess(hiding: hidden)
             launch("access -\(hidden.sorted())") { await self.store.accessChanged() }
         case ..<90:
-            guard ended == nil else { return }
-            trace.append("END")
-            store.end()
-            ended = (store.snapshot, service.requestCount)
+            guard ended == nil, !ending else { return }
+            ending = true
+            // Sometimes a save is queued and the scope swapped just before the end, so the end
+            // must stop a write that an older scope started.
+            if choice.isMultiple(of: 2), let detail = store.snapshot.openDetail {
+                drafts.beginEditing(detail)
+                drafts.edits[detail.id]?.title = "last edit \(choice)"
+                drafts.keepMine(detail.id)
+                launch("save \(detail.id)") { await self.store.save(detail.id) }
+                launch("access") { await self.store.accessChanged() }
+            }
+            launch("END") {
+                self.store.end()
+                self.endedWithDrafts = !self.drafts.edits.isEmpty || !self.drafts.comments.isEmpty
+                    || self.drafts.newIssue != .init()
+                self.ended = (self.store.snapshot, self.service.requestCount)
+            }
         default: releaseOne()
         }
     }
@@ -119,15 +136,19 @@ private final class Run {
         if let ended {
             if snapshot != ended.snapshot { return "I3 state changed after the end" }
             if service.requestCount != ended.sent { return "I3 request sent after the end" }
-            if !drafts.edits.isEmpty || !drafts.comments.isEmpty || drafts.newIssue != .init() {
-                return "I3 drafts survived the end"
-            }
+            if endedWithDrafts { return "I3 drafts survived the end" }
             return nil
         }
-        if snapshot.phase == .refused, !refusedNow { return "I2 account refused by a stale answer" }
+        // Each move into the refused state must be paid for by a current refusal.
+        let refused = snapshot.phase == .refused
+        if refused, !wasRefused {
+            if refusalsAllowed == 0 { return "I2 account refused by a stale answer" }
+            refusalsAllowed -= 1
+        }
+        wasRefused = refused
         guard settled else { return nil }
-        // Every answer has landed, so a current refusal released earlier is spent.
-        if snapshot.phase != .refused { refusedNow = false }
+        // Every answer has landed, so no released refusal is still to come.
+        refusalsAllowed = 0
         if !snapshot.saving.isEmpty || !snapshot.commenting.isEmpty || snapshot.isCreating {
             return "I4 a write is still marked in flight"
         }
@@ -155,7 +176,7 @@ private final class Run {
             if call.kind == "write", roll < 3 {
                 decision = .fail(.staleVersion(latest: nil))
             } else if call.kind == "list", roll == 0 {
-                refusedNow = true
+                refusalsAllowed += 1
                 decision = .fail(.failure(.forbidden))
             } else {
                 decision = .serve

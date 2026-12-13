@@ -8,6 +8,7 @@ final class IssuesStoreTests: XCTestCase {
     private var service: GatedIssuesService!
     private var store: IssuesStore!
     private var revokedReports = 0
+    private var requestsAfterSetUp = 0
 
     override func setUp() async throws {
         service = GatedIssuesService(pageSize: 1)
@@ -16,6 +17,7 @@ final class IssuesStoreTests: XCTestCase {
             self.revokedReports += 1
         }
         try await select(.all)
+        requestsAfterSetUp = service.requestCount
     }
 
     // MARK: Access changes
@@ -201,6 +203,18 @@ final class IssuesStoreTests: XCTestCase {
         service.release(kind: "read")
         await eventually { self.store.snapshot.openDetail != nil }
         XCTAssertEqual(store.snapshot.openDetail?.fields.title, "Newer title")
+    }
+
+    func testAReadThatStaysOlderThanItsRowIsRereadOnceThenShown() async throws {
+        service.setReadLag(1)
+        service.setPassThrough(true)
+        await store.open("issue-sub-101")
+        await eventually { self.store.snapshot.openIssue?.status != .loading }
+        try await Task.sleep(for: .milliseconds(50))
+        service.setPassThrough(false)
+
+        XCTAssertEqual(store.snapshot.openIssue?.status, .loaded, "it does not spin")
+        XCTAssertEqual(service.requestCount, requestsAfterSetUp + 2, "one read and one reread")
     }
 
     /// The open P1 on #248: a superseded request's `forbidden` tore down the newer session.

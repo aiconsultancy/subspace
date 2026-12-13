@@ -125,6 +125,49 @@ final class DraftStoreTests: XCTestCase {
         XCTAssertNil(drafts.comments[base.id])
     }
 
+    func testTakingTheServersValueEndsTheClash() async throws {
+        let drafts = DraftStore()
+        let base = try await detail(version: 1)
+        drafts.beginEditing(base)
+        drafts.edits[base.id]?.title = "Mine"
+        drafts.follow([base.id: try await detail(version: 2, title: "Theirs")])
+        XCTAssertNotNil(drafts.edits[base.id]?.conflict)
+
+        drafts.edits[base.id]?.title = "Theirs"
+        drafts.follow([base.id: try await detail(version: 3, title: "Newest")])
+
+        XCTAssertEqual(drafts.edits[base.id]?.title, "Newest", "an untouched field follows the server")
+        XCTAssertNil(drafts.edits[base.id]?.conflict)
+    }
+
+    func testAConfirmationAgainstANewerVersionKeepsItsRemainingClashes() async throws {
+        let drafts = DraftStore()
+        drafts.beginEditing(try await detail(version: 1))
+        drafts.edits["issue-sub-101"]?.description = "Sent body"
+        let submitted = try XCTUnwrap(drafts.edits["issue-sub-101"])
+        drafts.edits["issue-sub-101"]?.title = "Typed while saving"
+        drafts.follow(["issue-sub-101": try await detail(version: 3, title: "Collaborator", description: "Sent body")])
+        XCTAssertEqual(drafts.edits["issue-sub-101"]?.conflict?.title, "Collaborator")
+
+        drafts.confirm("issue-sub-101", submitted: submitted, saved: try await detail(version: 2, description: "Sent body"))
+
+        XCTAssertEqual(drafts.edits["issue-sub-101"]?.title, "Typed while saving")
+        XCTAssertEqual(drafts.edits["issue-sub-101"]?.conflict?.title, "Collaborator", "the clash is still there to review")
+    }
+
+    func testARefusalClearsTextTheServerMovedButTheMemberDidNotRetype() async throws {
+        let drafts = DraftStore()
+        let base = try await detail(version: 1)
+        drafts.beginEditing(base)
+        drafts.edits[base.id]?.title = "Refused"
+        let sent = drafts.sent(base.id)
+        drafts.follow([base.id: try await detail(version: 2, description: "Their body")])
+
+        drafts.discard(base.id, unchangedSince: sent)
+
+        XCTAssertNil(drafts.edits[base.id])
+    }
+
     func testARefusalAndTheSessionEndClearTheText() async throws {
         let drafts = DraftStore()
         let base = try await detail()

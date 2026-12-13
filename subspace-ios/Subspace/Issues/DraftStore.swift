@@ -65,13 +65,15 @@ final class DraftStore {
     /// `saved` and the version the edit already follows.
     func confirm(_ id: String, submitted: Edit, saved: IssueDetail) {
         guard var edit = edits[id] else { return }
-        let saved = saved.fields.version >= edit.base.fields.version ? saved : edit.base
+        // A newer version the edit already follows may hold clashes the save did not settle.
+        let followsNewer = saved.fields.version < edit.base.fields.version
+        let saved = followsNewer ? edit.base : saved
         if edit.title == submitted.title { edit.title = saved.fields.title }
         if edit.description == submitted.description { edit.description = saved.description ?? "" }
         if edit.stateId == submitted.stateId { edit.stateId = saved.fields.state.id }
         if edit.assigneeId == submitted.assigneeId { edit.assigneeId = saved.fields.assignee?.userId }
         edit.base = saved
-        edit.conflict = nil
+        edit.conflict = followsNewer ? edit.remainingConflict : nil
         edits[id] = edit == Edit(base: saved) ? nil : edit
     }
 
@@ -91,7 +93,7 @@ final class DraftStore {
     /// The server refused a write to this issue, so the text it was sent with goes. Text typed
     /// since stays.
     func discard(_ id: String, unchangedSince sent: Sent) {
-        if edits[id] == sent.edit { edits[id] = nil }
+        if let edit = edits[id], edit.changes == sent.edit?.changes { edits[id] = nil }
         if comments[id] == sent.comment { comments[id] = nil }
     }
 
@@ -149,6 +151,37 @@ extension DraftStore.Edit {
         return request == empty ? .unchanged : .request(request)
     }
 
+    /// What the member changed, field by field; a field equal to the base's value is absent.
+    struct Changes: Equatable {
+        var title: String?
+        var description: String?
+        var stateId: String?
+        var assigneeId: String??
+    }
+
+    var changes: Changes {
+        let base = Self(base: base)
+        return Changes(
+            title: title == base.title ? nil : title,
+            description: description == base.description ? nil : description,
+            stateId: stateId == base.stateId ? nil : stateId,
+            assigneeId: assigneeId == base.assigneeId ? nil : .some(assigneeId)
+        )
+    }
+
+    /// The conflict's fields that still differ from the base.
+    fileprivate var remainingConflict: DraftStore.Conflict? {
+        guard let conflict else { return nil }
+        let base = Self(base: base)
+        let remaining = DraftStore.Conflict(
+            title: title == base.title ? nil : conflict.title,
+            description: description == base.description ? nil : conflict.description,
+            state: conflict.state && stateId != base.stateId,
+            assignee: conflict.assignee && assigneeId != base.assigneeId
+        )
+        return remaining == DraftStore.Conflict() ? nil : remaining
+    }
+
     fileprivate func rebased(onto latest: IssueDetail) -> Self {
         let old = Self(base: base)
         let fresh = Self(base: latest)
@@ -160,7 +193,7 @@ extension DraftStore.Edit {
         // A field clashes when both sides changed it differently, and stays in conflict only
         // while the server's value still differs from mine.
         func clash<T: Equatable>(_ mine: T, _ was: T, _ now: T, _ before: Bool) -> Bool {
-            mine != now && (before || (mine != was && now != was))
+            mine != was && mine != now && (before || now != was)
         }
         let found = DraftStore.Conflict(
             title: clash(title, old.title, fresh.title, conflict?.title != nil) ? fresh.title : nil,
