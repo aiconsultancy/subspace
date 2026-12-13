@@ -330,55 +330,30 @@ async function uploadAll(api, issue, entry, images) {
   return { uploaded };
 }
 
-/** The error that ends a run, with what was undone or what to do next. */
+/**
+ * The error that ends a run, with where the entry stands. Nothing is undone: a retry with the same
+ * key, or another writer, may share a screenshot or entry this run made, so only running the same
+ * command again, which sends the same keys, finishes the work.
+ */
 function failed(error, ...notes) {
-  const parts = [error.message, ...notes.filter(Boolean)];
-  if (error instanceof UncertainError) {
-    parts.push("Nothing was undone. Run the same command again: it sends the same keys, so it finishes the work without a second copy.");
-    return new UncertainError(parts.join(" "));
-  }
-  return new CommandError(parts.join(" "));
+  const parts = [error.message, ...notes.filter(Boolean),
+    "Nothing was undone. Run the same command again: it sends the same keys, so it finishes the work without a second copy."];
+  return new (error instanceof UncertainError ? UncertainError : CommandError)(parts.join(" "));
 }
 
-/** Remove a new entry after a refused upload, but only while it holds nothing but this run's work. */
-async function undoNewEntry(api, issue, created, uploaded) {
-  const mine = new Set(uploaded.map(image => image.id));
-  try {
-    const current = await api.entry(issue, created.id);
-    if (current.version !== created.version || current.media.some(image => !mine.has(image.id))) {
-      return `Entry ${created.id} was changed meanwhile, so it was left as it is.`;
-    }
-    await api.remove(issue, created.id, current.version);
-    return `Removed entry ${created.id}, which this run had just added.`;
-  } catch (error) {
-    return `Entry ${created.id}, which this run added, is still there (${error.message}); run the command again or remove it.`;
-  }
-}
-
-/** Remove the screenshots this run uploaded to an existing entry, leaving it as it was. */
-async function undoUploads(api, issue, entry, uploaded) {
-  const left = [];
-  for (const image of uploaded) {
-    try {
-      await api.unlink(issue, entry.id, image.id);
-    } catch {
-      left.push(image.fileName);
-    }
-  }
-  if (left.length) return `Could not remove ${left.join(", ")}, which this run uploaded; run the command again or remove them.`;
-  return uploaded.length ? `Removed the ${plural(uploaded.length, "screenshot")} this run uploaded.` : "";
-}
+const uploadedNote = (uploaded, entry) => uploaded.length
+  ? `${plural(uploaded.length, "screenshot")} of this run ${uploaded.length === 1 ? "is" : "are"} on entry ${entry.id}.`
+  : "";
 
 async function addNew(api, { issue, images }, created) {
   const { uploaded, error } = await uploadAll(api, issue, created, images);
-  if (error instanceof UncertainError) throw failed(error, `Entry ${created.id} was added.`);
-  if (error) throw failed(error, await undoNewEntry(api, issue, created, uploaded));
+  if (error) throw failed(error, `Entry ${created.id} was added.`, uploadedNote(uploaded, created));
   return `added evidence ${created.id} on ${issue} with ${plural(uploaded.length, "screenshot")}`;
 }
 
 /**
  * Bring an entry up to what this run describes. New screenshots go up first and the old ones stay
- * until they are in and the entry's text is saved, so a failure leaves the entry as it was.
+ * until they are in and the entry's text is saved, so a failure loses nothing the entry showed.
  */
 async function update(api, { issue, images, fields }, entry) {
   const wanted = new Set(images.map(image => image.sha256));
@@ -395,17 +370,15 @@ async function update(api, { issue, images, fields }, entry) {
       + "remove the ones that no longer apply first, or add fewer.");
   }
   const { uploaded, error } = await uploadAll(api, issue, entry, missing);
-  if (error instanceof UncertainError) throw failed(error);
-  if (error) throw failed(error, await undoUploads(api, issue, entry, uploaded));
+  if (error) throw failed(error, uploadedNote(uploaded, entry));
   const changed = Object.fromEntries(Object.entries(fields).filter(([name, value]) => entry[name] !== value));
   if (Object.keys(changed).length) {
     try {
       await api.edit(issue, entry.id, { version: entry.version, ...changed });
     } catch (failure) {
-      if (failure instanceof UncertainError) throw failed(failure);
       const stale = failure instanceof ApiProblem && failure.status === 409;
       const reason = stale ? new CommandError(`Entry ${entry.id} was changed by someone else meanwhile.`) : failure;
-      throw failed(reason, await undoUploads(api, issue, entry, uploaded));
+      throw failed(reason, uploadedNote(uploaded, entry));
     }
   }
   const left = [];

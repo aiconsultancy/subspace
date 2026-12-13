@@ -161,13 +161,14 @@ evidence list --issue NAV-12
 - The helper checks every image first (PNG, JPEG, GIF or WebP, at most
   10 MiB and 4,096 px on a side; at most 12 on an entry) and uploads only
   to the entry's own routes, never the issue's images or attachments.
-- **When it fails** it says why and exits non-zero. A refused upload to a
-  new entry removes the entry it had just added; on an update the old
-  images and text stay until the new images are in, and it removes the
-  ones it uploaded. If the API's answer was lost (exit status 3), nothing
-  is undone: run the same command again, which sends the same retry keys
-  and finishes without a second copy. Never fall back to attaching the
-  files or pasting them anywhere.
+- **When it fails** it says why, where the entry stands, and exits
+  non-zero (status 3 when the API's answer was lost). It undoes nothing:
+  another run with the same keys, or another writer, may share what it
+  made. A new entry keeps the screenshots that went up; on an update the
+  old screenshots and text stay until every new screenshot is in. Run the
+  same command again: it sends the same retry keys and finishes without a
+  second copy. Never fall back to attaching the files or pasting them
+  anywhere.
 - If it reports more than one entry for the same pull request, ask the
   person which to keep rather than adding another.
 

@@ -245,18 +245,23 @@ describe("add", () => {
     assert.equal(api.entries.size, 2);
   });
 
-  test("a failed upload on a new entry removes the entry it had just added", async t => {
+  const removals = api => api.requests.filter(request => request.method === "POST" && /\/remove$/.test(request.path));
+
+  test("a failed upload on a new entry keeps the entry, and running again finishes it", async t => {
     const { api, file, run } = await fixture(t);
     const [one, two] = await Promise.all([file("one.png", png(10, 10, "1")), file("two.png", png(10, 10, "2"))]);
     api.faults.push({ method: "POST", match: nthUpload(2), status: 500 });
     const result = await run(evidenceArgs([one, two]));
     assert.equal(result.code, 1);
-    assert.match(result.stderr, /two\.png failed with HTTP 500/);
-    assert.match(result.stderr, /Removed entry .*, which this run had just added/);
-    assert.deepEqual(api.live(), []);
+    assert.match(result.stderr, /two\.png failed with HTTP 500.*Entry .* was added\. 1 screenshot of this run is on entry/s);
+    assert.match(result.stderr, /Nothing was undone\. Run the same command again/);
+    assert.deepEqual(removals(api), []);
+    assert.deepEqual(api.live().map(entry => entry.media.map(image => image.fileName)), [["one.png"]]);
+    assert.equal((await run(evidenceArgs([one, two]))).code, 0);
+    assert.deepEqual(api.live().map(entry => entry.media.map(image => image.fileName)), [["one.png", "two.png"]]);
   });
 
-  test("a failed update leaves the entry as it was", async t => {
+  test("a failed update removes nothing, so a screenshot another run shares stays", async t => {
     const { api, file, run } = await fixture(t);
     const [old, first, second] = await Promise.all([
       file("old.png", png(10, 10, "old")), file("first.png", png(10, 10, "first")), file("second.png", png(10, 10, "second")),
@@ -264,25 +269,30 @@ describe("add", () => {
     assert.equal((await run(evidenceArgs([old]))).code, 0);
     const [before] = api.live();
     api.faults.push({ method: "POST", match: nthUpload(2), status: 500 });
-    const result = await run(["add", "--issue", "SUB-146", "--pr", PR, "--title", "Changed", "--image", first, "--image", second]);
+    const args = ["add", "--issue", "SUB-146", "--pr", PR, "--title", "Changed", "--image", first, "--image", second];
+    const result = await run(args);
     assert.equal(result.code, 1);
-    assert.match(result.stderr, /Removed the 1 screenshot this run uploaded/);
+    assert.match(result.stderr, /1 screenshot of this run is on entry .*Nothing was undone/s);
+    assert.deepEqual(removals(api), []);
     const [after] = api.live();
+    // The text waits for every screenshot, and the old screenshot stays until then.
     assert.equal(after.title, before.title);
-    assert.equal(after.commitSha, COMMIT);
     assert.equal(after.version, before.version);
-    assert.deepEqual(after.media.map(image => image.fileName), ["old.png"]);
+    assert.deepEqual(after.media.map(image => image.fileName), ["old.png", "first.png"]);
+    assert.equal((await run(args)).code, 0);
+    assert.deepEqual(api.live()[0].media.map(image => image.fileName), ["first.png", "second.png"]);
   });
 
-  test("a stale version removes this run's uploads and keeps the old screenshots", async t => {
+  test("a stale version keeps this run's uploads and the old screenshots", async t => {
     const { api, file, run } = await fixture(t);
     const [old, fresh] = await Promise.all([file("old.png", png(10, 10, "old")), file("fresh.png", png(10, 10, "fresh"))]);
     assert.equal((await run(evidenceArgs([old]))).code, 0);
     api.faults.push({ method: "PATCH", match: /evidence\//, status: 409 });
     const result = await run(["add", "--issue", "SUB-146", "--pr", PR, "--title", "Changed", "--image", fresh]);
     assert.equal(result.code, 1);
-    assert.match(result.stderr, /changed by someone else meanwhile.*Removed the 1 screenshot/s);
-    assert.deepEqual(api.live()[0].media.map(image => image.fileName), ["old.png"]);
+    assert.match(result.stderr, /changed by someone else meanwhile.*Nothing was undone/s);
+    assert.deepEqual(removals(api), []);
+    assert.deepEqual(api.live()[0].media.map(image => image.fileName), ["old.png", "fresh.png"]);
   });
 
   test("a picture removed earlier can be added again", async t => {
