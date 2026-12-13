@@ -384,6 +384,7 @@ function scenarios(
             try {
               const write = writeReservedUploads(
                 Effect.succeed({
+                  kind: "reserved" as const,
                   pending: [{ row, loadBytes: Effect.succeed(fixtureBytes) }],
                   publish: Effect.die("An uncertain PUT must not be published"),
                 }),
@@ -467,6 +468,7 @@ function scenarios(
           yield* harness.insert(data);
           const write = writeReservedUploads(
             Effect.succeed({
+              kind: "reserved" as const,
               pending: [{ row, loadBytes: Effect.succeed(Uint8Array.of(1)) }],
               publish: Effect.die("A refused PUT must not be published"),
             }),

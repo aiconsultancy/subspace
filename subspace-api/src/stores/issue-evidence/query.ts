@@ -1,12 +1,17 @@
 import { and, asc, desc, eq, inArray, isNull, sql, type SQLWrapper } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
+import { uploadRowFilter } from "../uploads/query";
+import type { UploadIdentity } from "../chat-uploads/contract";
 
 type Evidence = typeof postgres.issueEvidence | typeof sqlite.issueEvidence;
 type Uploads = typeof postgres.uploads | typeof sqlite.uploads;
 
 /** Evidence screenshots are their own upload kind, never an issue image or attachment. */
 export const evidenceUploadKind = "evidence";
+
+export const pendingEvidenceImage = (uploads: Uploads, row: UploadIdentity) =>
+  and(uploadRowFilter(uploads, { ...row, kind: evidenceUploadKind }), eq(uploads.state, "pending"));
 
 export const evidenceReplayFilter = (
   evidence: Evidence,

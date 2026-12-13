@@ -18,6 +18,7 @@ import {
   evidenceUploadKind,
   liveEvidenceFilter,
   newestEvidenceFirst,
+  pendingEvidenceImage,
   pendingEvidenceImagesFilter,
   servedEvidenceImageFilter,
   uploadOrder,
@@ -142,6 +143,13 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
           })),
         )
         .returning(),
+    renewImageLease: (row, writeLeaseUntil) =>
+      db
+        .update(uploads)
+        .set({ writeLeaseUntil })
+        .where(pendingEvidenceImage(uploads, row))
+        .returning({ id: uploads.id })
+        .pipe(Effect.map((rows) => rows.length === 1)),
     publishImages: (organisationId, issueId, reservedFor, evidenceId, mediaIds) =>
       db
         .update(uploads)

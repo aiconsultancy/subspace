@@ -113,8 +113,11 @@ const imageDto = (row: Row, member: Member) => ({
   relayedCrew: null,
 });
 
+type ChatSourceReads = Pick<MediaReadStore, "readableIssue" | "scopedAccess">;
+type FindChatUpload = Pick<ChatUploadStore, "findByClientId">;
+
 /** The issue the member can read, or the 404 the read path reports for an unreadable one. */
-const requireReadableIssue = (media: MediaReadStore, member: Member, reference: string) =>
+const requireReadableIssue = (media: ChatSourceReads, member: Member, reference: string) =>
   Effect.flatMap(media.readableIssue(member, reference), (issue) =>
     issue ? Effect.succeed(issue) : Effect.fail(problem(404, "Issue not found.")),
   );
@@ -123,7 +126,7 @@ const requireReadableIssue = (media: MediaReadStore, member: Member, reference: 
  * A chat upload not verified from its chat source is hidden from anyone whose initiative scope limits
  * them. A shared attachment also needs its source issue to remain readable.
  */
-function requireChatSource(media: MediaReadStore, member: Member, row: Row) {
+function requireChatSource(media: ChatSourceReads, member: Member, row: Row) {
   return Effect.gen(function* () {
     if (!row.chatSourceVerified && (yield* media.scopedAccess(member)))
       return yield* Effect.fail(problem(404, "Upload not found."));
@@ -131,7 +134,7 @@ function requireChatSource(media: MediaReadStore, member: Member, row: Row) {
   });
 }
 
-function readChat(media: MediaReadStore, chats: ChatUploadStore, member: Member, key: string) {
+function readChat(media: ChatSourceReads, chats: FindChatUpload, member: Member, key: string) {
   return Effect.gen(function* () {
     const id = uuidFromReference(key);
     if (!id) return yield* Effect.fail(problem(404, "Upload not found."));
@@ -146,32 +149,26 @@ function readChat(media: MediaReadStore, chats: ChatUploadStore, member: Member,
 }
 
 function commitBlob<Published, ReserveError, ReserveServices, E, R>(
-  reserve: Effect.Effect<
-    UploadReservation<Row, Published> | undefined,
-    ReserveError,
-    ReserveServices
-  >,
-  publish: (row: Row | undefined) => Effect.Effect<Published | undefined, E, R>,
+  reserve: Effect.Effect<UploadReservation<Row, Published>, ReserveError, ReserveServices>,
+  publish: (row: Row) => Effect.Effect<Published | undefined, E, R>,
   cleanup: ChatUploadStore["cleanup"],
   bytes: Uint8Array,
   finishOnDisconnect = false,
 ) {
   return writeReservedUploads(
-    Effect.map(reserve, (reservation) => ({
-      pending:
-        reservation?.kind === "reserved"
-          ? [{ row: reservation.row, loadBytes: Effect.succeed(bytes) }]
-          : [],
-      publish: Effect.gen(function* () {
-        if (reservation?.kind === "replay") return reservation.published;
-        const ready = yield* publish(reservation?.row);
-        if (!ready)
-          return yield* Effect.fail(
-            problem(409, "The pending upload changed before it could be saved."),
-          );
-        return ready;
-      }),
-    })),
+    Effect.map(reserve, (reservation) =>
+      reservation.kind === "replay"
+        ? reservation
+        : {
+            kind: "reserved" as const,
+            pending: [{ row: reservation.row, loadBytes: Effect.succeed(bytes) }],
+            publish: Effect.flatMap(publish(reservation.row), (ready) =>
+              ready
+                ? Effect.succeed(ready)
+                : Effect.fail(problem(409, "The pending upload changed before it could be saved.")),
+            ),
+          },
+    ),
     cleanup,
     { finishOnDisconnect },
   );
@@ -256,8 +253,13 @@ function storeChatUpload(
       return current;
     });
     const row = yield* commitBlob(
-      Effect.map(reserve, (row) => (row ? { kind: "reserved", row } : undefined)),
-      (pending) => (pending ? chats.markReady(pending) : existing),
+      Effect.gen(function* () {
+        const row = yield* reserve;
+        return row
+          ? ({ kind: "reserved", row } as const)
+          : ({ kind: "replay", published: yield* existing } as const);
+      }),
+      chats.markReady,
       chats.cleanup,
       bytes,
     );
@@ -275,12 +277,12 @@ export const chatUploadWith = (
 export const chatUpload = (member: Member, ref: string) =>
   withStores(({ chats, reads }) => chatUploadWith(reads, chats, member, ref));
 
-function verifiedBytes(row: Row) {
+function verifiedBytes(row: Row, cancellable = false) {
   return Effect.gen(function* () {
     const store = yield* Storage;
-    const bytes = yield* storageOperation(() => store.get(objectKey(row))).pipe(
-      Effect.mapError(() => problem(503, "The file is temporarily unavailable.")),
-    );
+    const bytes = yield* storageOperation((signal) =>
+      store.get(objectKey(row), cancellable ? signal : undefined),
+    ).pipe(Effect.mapError(() => problem(503, "The file is temporarily unavailable.")));
     if (bytes.byteLength !== row.sizeBytes || digest(bytes) !== row.sha256) {
       return yield* Effect.fail(problem(503, "The file could not be verified."));
     }
@@ -568,7 +570,7 @@ export function storeReservedFile<
     const { name, contentType } = file;
     return yield* commitBlob(
       steps.reserve({ name, contentType, sizeBytes: bytes.length, sha256: digest(bytes) }),
-      (row) => (row ? steps.publish(row) : Effect.succeed(undefined)),
+      steps.publish,
       steps.cleanup,
       bytes,
       finishOnDisconnect,
@@ -740,6 +742,7 @@ const chatUploadFileWith = (
   ref: string,
 ) =>
   Effect.map(readChat(reads, chats, member, isUuid(ref) ? reference(ref) : ref), (row) => ({
+    source: { reference: reference(row.clientId!), uploadId: row.id },
     file: {
       name: row.fileName,
       contentType: row.contentType,
@@ -749,8 +752,32 @@ const chatUploadFileWith = (
     loadBytes: Effect.map(verifiedBytes(row), (bytes) => Buffer.from(bytes)),
   }));
 
+export type ChatUploadSource = { reference: string; uploadId: string };
+
+export const readChatUploadSource = (
+  reads: ChatSourceReads,
+  chats: FindChatUpload,
+  member: Member,
+  source: ChatUploadSource,
+) =>
+  Effect.flatMap(readChat(reads, chats, member, source.reference), (row) =>
+    row.id === source.uploadId
+      ? Effect.succeed(row)
+      : Effect.fail(problem(404, "Upload not found.")),
+  );
+
 export const chatUploadFile = (member: Member, ref: string) =>
-  withStores(({ reads, chats }) => chatUploadFileWith(reads, chats, member, ref));
+  withStores(({ reads, chats }) =>
+    Effect.map(chatUploadFileWith(reads, chats, member, ref), ({ source, file }) => ({
+      source,
+      file,
+      loadBytes: withStores(({ reads, chats }) =>
+        Effect.flatMap(readChatUploadSource(reads, chats, member, source), (current) =>
+          verifiedBytes(current, true),
+        ),
+      ).pipe(Effect.map((bytes) => Buffer.from(bytes))),
+    })),
+  );
 
 export const mediaTextRangeWith = (
   media: MediaReadStore,
