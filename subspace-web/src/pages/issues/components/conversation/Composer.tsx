@@ -1,4 +1,4 @@
-import { Textarea } from "@/components/ui/input.tsx";
+import { CommentMentionEditor } from "@/components/patterns/comment-mentions/CommentMentionEditor.tsx";
 
 import { Button } from "@/components/ui/button.tsx";
 
@@ -24,13 +24,12 @@ export function Composer({
       <label htmlFor="issue-comment" className="text-[13px] font-semibold">
         Add a comment
       </label>
-      <Textarea
+      <CommentMentionEditor
         id="issue-comment"
+        project={conversation.projectKey}
         placeholder="Write a comment."
         value={conversation.newComment}
-        onChange={(event) => {
-          conversation.handleNewCommentChange(event.target.value);
-        }}
+        onChange={conversation.handleNewCommentChange}
         className="min-h-22"
       />
       <div className="flex flex-wrap items-center justify-between gap-2 max-[640px]:flex-col max-[640px]:items-start">

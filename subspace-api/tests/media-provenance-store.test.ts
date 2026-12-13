@@ -462,13 +462,13 @@ describe("media provenance on a migrated SQLite file", () => {
     ).toEqual(Buffer.from("Contributed note.\n"));
   });
 
-  test("refuses to publish a file once its issue is archived, keeping the bytes of the pending row", async () => {
+  test("discards the file and its bytes when its issue is archived before publication", async () => {
     const { member } = members;
     const note = await store.source("archived-race.txt", Buffer.from("Archived during write.\n"));
     let key = "";
     const blobs = {
       ...store.blobs,
-      put: async (name: string, bytes: Uint8Array) => {
+      put: async (name: string, bytes: Uint8Array, deadline?: Date) => {
         key = name;
         await store.run(({ db }) =>
           db
@@ -477,7 +477,7 @@ describe("media provenance on a migrated SQLite file", () => {
             .where(eq(sqlite.issues.id, data.issueC))
             .pipe(Effect.asVoid),
         );
-        await store.blobs.put(name, bytes);
+        return store.blobs.put(name, bytes, deadline);
       },
     };
     await expect(
@@ -489,8 +489,8 @@ describe("media provenance on a migrated SQLite file", () => {
     const [row] = (await uploadRows(data.issueC)).filter(
       ({ fileName }) => fileName === "archived-race.txt",
     );
-    expect(row).toMatchObject({ state: "pending" });
-    expect(await store.blobs.get(key)).toEqual(Buffer.from("Archived during write.\n"));
+    expect(row).toMatchObject({ state: "deleted" });
+    await expect(store.blobs.get(key)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("releases the bytes of a file whose row was deleted while they were written", async () => {
@@ -499,11 +499,11 @@ describe("media provenance on a migrated SQLite file", () => {
     let key = "";
     const blobs = {
       ...store.blobs,
-      put: async (name: string, bytes: Uint8Array) => {
+      put: async (name: string, bytes: Uint8Array, deadline?: Date) => {
         key = name;
         const uploadId = name.slice(data.org.length + 1);
         await setUploadState(uploadId, "deleted");
-        await store.blobs.put(name, bytes);
+        return store.blobs.put(name, bytes, deadline);
       },
     };
     await expect(
@@ -525,11 +525,11 @@ describe("media provenance on a migrated SQLite file", () => {
     let key = "";
     const blobs = {
       ...store.blobs,
-      put: async (name: string, bytes: Uint8Array) => {
+      put: async (name: string, bytes: Uint8Array, deadline?: Date) => {
         key = name;
         const uploadId = name.slice(data.org.length + 1);
         await setUploadState(uploadId, "ready");
-        await store.blobs.put(name, bytes);
+        return store.blobs.put(name, bytes, deadline);
       },
     };
     await expect(

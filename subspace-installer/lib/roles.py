@@ -422,6 +422,8 @@ def role_documents(cfg, person, references, home, *, flint=False):
     if person.get("slack"):
         # Stargate's pinned Slack turns carry a source line that the officer's definition explains once.
         instructions += SLACK_GUIDANCE
+    if role == "captain":
+        values["tooling"] = (ROLES / "captain" / "TOOLS.md").read_text().rstrip()
     skills = {f"fleet-{role}": render(role, "SKILL.md", values)}
     if (view := cfg.get("agentsview", {})).get("enabled") and view.get("readerUrl"):
         skills[agentsview.SKILL] = (ROLES / "captain" / "SESSION-HISTORY.md").read_text()

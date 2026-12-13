@@ -2,13 +2,15 @@ import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { uploads } from "../../db/sqlite-schema";
+import { uploadWriteLease } from "../../storage";
 import type { ChatUploadStore, UploadIdentity, UploadState } from "./contract";
 import { setUploadState, uploadRowFilter, uploadStateQuery } from "../uploads/query";
+import { uploadCleanupSqlite } from "../upload-cleanup/sqlite";
 
 export function markUploadReadySqlite(db: Pick<SqliteDatabase, "update">, row: UploadIdentity) {
   return db
     .update(uploads)
-    .set({ state: "ready" })
+    .set({ state: "ready", writeLeaseUntil: null })
     .where(and(uploadRowFilter(uploads, row), eq(uploads.state, "pending")))
     .returning()
     .pipe(Effect.map(([ready]) => ready));
@@ -32,6 +34,7 @@ export function chatUploadStoreSqlite(
           clientId: input.clientId.toLowerCase(),
           sourceIssueId: input.sourceIssueId?.toLowerCase() ?? null,
           kind: "chat",
+          writeLeaseUntil: uploadWriteLease(),
         })
         .onConflictDoNothing({ target: [uploads.organisationId, uploads.clientId] })
         .returning()
@@ -50,6 +53,7 @@ export function chatUploadStoreSqlite(
         .pipe(Effect.map(([row]) => row)),
     markReady: (row) => markUploadReadySqlite(db, row),
     markDeleted: (row) => db.run(setUploadState(uploads, row, "deleted")).pipe(Effect.asVoid),
+    cleanup: uploadCleanupSqlite(db),
     stateOf: (row) => uploadStateSqlite(db, row),
   };
 }

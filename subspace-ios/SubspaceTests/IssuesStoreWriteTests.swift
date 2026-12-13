@@ -152,11 +152,14 @@ final class IssuesStoreWriteTests: XCTestCase {
         XCTAssertTrue(store.snapshot.openDetail?.comments.contains { $0.body == "First" } == true)
     }
 
-    func testACreatedIssueOpensAndItsDraftClears() async throws {
+    func testACreatedIssueIsRecordedAndCachedAndItsDraftClears() async throws {
         drafts.newIssue = .init(title: "Created here", description: "")
         await passThrough { await store.create(in: "project-flt") }
 
-        XCTAssertEqual(store.snapshot.openDetail?.fields.title, "Created here")
+        let created = try XCTUnwrap(store.snapshot.created)
+        XCTAssertEqual(created.projectId, "project-flt")
+        XCTAssertEqual(store.snapshot.details[created.id]?.fields.title, "Created here")
+        XCTAssertEqual(store.snapshot.openIssue?.id, id, "the workspace, not the store, selects it")
         XCTAssertEqual(drafts.newIssue, .init())
     }
 

@@ -1,0 +1,12 @@
+{
+  "title": "Full-width decision detail",
+  "crop": [212, 65, 1790, 800],
+  "panels": [
+    {
+      "image": "decisions-before.png"
+    },
+    {
+      "image": "decisions-after.png"
+    }
+  ]
+}

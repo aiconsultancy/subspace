@@ -15,7 +15,10 @@ use subspace_api_client::{
 };
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
-use crate::{Projects, Tab, requests::transient_read};
+use crate::{
+    Projects, Tab,
+    requests::{ProjectScope, transient_read},
+};
 
 #[derive(Default)]
 pub(crate) struct Documents {
@@ -67,6 +70,32 @@ impl Documents {
 
 // qual:allow(coupling, oi) reason: "The project owns the scope and task lifetime for its documents panel."
 impl Projects {
+    #[cfg(test)]
+    pub(crate) fn read_fixture_documents(&mut self, cx: &mut Context<Self>) {
+        self.document_io(
+            |_, _| Err::<(), _>(Error::Network),
+            |this, _, _| {
+                // Supply the fixture at completion without signing in to any API.
+                this.documents.list = Some(ProjectDocuments {
+                    version: 1,
+                    can_change_references: false,
+                    can_create: None,
+                    items: vec![subspace_api_client::documents::ProjectDocument {
+                        id: "fixture-notes".into(),
+                        title: "Fixture notes".into(),
+                        revision_number: 1,
+                        archived_at: None,
+                        document_type: None,
+                        last_edited_at: None,
+                        already_referenced: false,
+                    }],
+                    next_cursor: None,
+                });
+            },
+            cx,
+        );
+    }
+
     pub(crate) fn show_documents(&mut self, cx: &mut Context<Self>) {
         if !self.documents.busy() {
             self.read_documents(false, false, cx);
@@ -267,34 +296,23 @@ impl Projects {
         T: Send + 'static,
         E: From<Error> + Send + 'static,
     {
-        let Some(project) = self.selected.clone() else {
+        let Some(scope) = ProjectScope::selected(self) else {
             return;
         };
-        let account = self.account;
-        let target = project.clone();
         let tab = self.tab;
         self.documents.error = None;
-        let pending = cx.background_spawn(async move {
-            let client = Client::new()?;
-            if signed_in_generation() != account {
-                return Err(Error::SignInNeeded.into());
-            }
-            work(client, target)
-        });
-        self.documents.task = Some(cx.spawn(async move |this, cx| {
-            let result = pending.await;
-            _ = this.update(cx, |this, cx| {
-                if this.selected.as_deref() == Some(&project)
-                    && signed_in_generation() == account
-                    && this.tab == tab
-                {
+        self.documents.task = Some(scope.spawn(
+            work,
+            move |this, result, cx| {
+                if this.tab == tab {
                     this.documents.task = None;
                     this.documents.writing = false;
                     done(this, result, cx);
                     cx.notify();
                 }
-            });
-        }));
+            },
+            cx,
+        ));
         cx.notify();
     }
 }

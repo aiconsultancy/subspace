@@ -30,7 +30,7 @@ Channels in the app. Covers REQ-07, REQ-08.
 - [ ] Unit tests for `draft/chathistory` catch-up ordering and de-duplication (A-09), reconnect without loss or repeats (A-10), and the IRC credential refresh that A-16 uses.
 - [ ] Enable `testA08…` in `subspace-ios/SubspaceUITests/WorkspaceAcceptanceTests.swift`, wiring fakes into `FixtureEnvironment` and removing its skip.
 - [ ] Enable the IRC leg of `PairingAcceptanceTests.testA16…` with task 09.
-- [ ] The lock part of A-09 and the radio-handoff part of A-10 need a device (runbook §4, task 14). The rest of A-08 to A-10 is covered by the unit tests and the scenario above.
+- [ ] A-08's second-client check is a device step in runbook §7 (task 14). The lock part of A-09 and the radio-handoff part of A-10 are device steps in runbook §4 (task 14). The rest of A-08 to A-10 is covered by the unit tests and the scenario above.
 
 ## Evidence
 

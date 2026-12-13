@@ -12,6 +12,7 @@ export type FileCategory =
   | "document"
   | "image"
   | "markdown"
+  | "mermaid"
   | "other"
   | "pdf"
   | "slides"
@@ -32,6 +33,8 @@ export const XLSX_TYPE =
 
 export const PPTX_TYPE =
   "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+export const MERMAID_TYPE = "text/vnd.mermaid";
 
 export const SVG_TYPE = "image/svg+xml";
 const GENERIC_TYPE = "application/octet-stream";
@@ -81,6 +84,8 @@ const EXTENSION_CATEGORIES: Readonly<Record<string, FileCategory>> = {
   jpg: "image",
   markdown: "markdown",
   md: "markdown",
+  mermaid: "mermaid",
+  mmd: "mermaid",
   pdf: "pdf",
   png: "image",
   ppt: "slides",
@@ -186,6 +191,12 @@ export function fileCategory(
 
   if (type === PDF_TYPE) return "pdf";
 
+  if (
+    type === MERMAID_TYPE ||
+    (type === "text/plain" && EXTENSION_CATEGORIES[extension] === "mermaid")
+  )
+    return "mermaid";
+
   if (MARKDOWN_TYPES.has(type)) return "markdown";
 
   const office = OFFICE_TYPES[type];
@@ -257,6 +268,7 @@ const CATEGORY_LABELS: Readonly<Record<FileCategory, string>> = {
   document: "Document",
   image: "Image",
   markdown: "Markdown",
+  mermaid: "Mermaid diagram",
   other: "File",
   pdf: "PDF",
   slides: "PowerPoint presentation",
@@ -286,6 +298,7 @@ const CATEGORY_BADGES: Readonly<Record<FileCategory, string>> = {
   document: "DOC",
   image: "IMG",
   markdown: "MD",
+  mermaid: "MMD",
   other: "FILE",
   pdf: "PDF",
   slides: "PPTX",
@@ -354,4 +367,21 @@ const ISSUE_FILE_PATH = /^\/api\/v1\/issues\/(?:attachments|media)\/[\w-]+$/u;
  */
 export function isIssueFileUrl(url: string | null | undefined): url is string {
   return url !== null && url !== undefined && ISSUE_FILE_PATH.test(url);
+}
+
+const PROJECT_ATTACHMENT_PATH =
+  /^\/api\/v1\/projects\/([\w-]+)\/attachments\/([\w-]+)\/content$/u;
+
+/** Only a relative API file path is eligible for an authenticated project download. */
+export function projectAttachmentPath(url: string) {
+  const [, reference, attachment] = PROJECT_ATTACHMENT_PATH.exec(url) ?? [];
+
+  return reference && attachment ? { reference, attachment } : null;
+}
+
+/** Managed Markdown targets open in the viewer, which fetches the bytes with the current token. */
+export function isMarkdownFileUrl(url: string | null): url is string {
+  return (
+    url !== null && (projectAttachmentPath(url) !== null || isIssueFileUrl(url))
+  );
 }

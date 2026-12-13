@@ -1,0 +1,12 @@
+{
+  "title": "Full-width project overview",
+  "crop": [212, 65, 1790, 830],
+  "panels": [
+    {
+      "image": "projects-before.png"
+    },
+    {
+      "image": "projects-after.png"
+    }
+  ]
+}

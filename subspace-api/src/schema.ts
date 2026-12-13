@@ -1105,6 +1105,36 @@ export const issueEvidence = pgTable(
   ],
 );
 
+/** One idempotent MCP screenshot write. Its ID is the first of its reserved upload UUIDs. */
+export const evidenceWriteRetries = pgTable(
+  "evidence_write_retries",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    key: text().notNull(),
+    targetId: uuid("target_id"),
+    resultId: uuid("result_id"),
+    mediaIds: jsonb("media_ids").$type<string[]>().notNull(),
+  },
+  (t) => [
+    uniqueIndex("evidence_write_retries_add_key")
+      .on(t.organisationId, t.actorId, t.key)
+      .where(sql`${t.targetId} is null`),
+    uniqueIndex("evidence_write_retries_edit_key")
+      .on(t.organisationId, t.targetId, t.actorId, t.key)
+      .where(sql`${t.targetId} is not null`),
+    index("evidence_write_retries_pending_target")
+      .on(t.organisationId, t.targetId)
+      .where(sql`${t.resultId} is null`),
+    foreignKey({
+      columns: [t.organisationId, t.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const uploads = pgTable(
   "uploads",
   {
@@ -1130,6 +1160,7 @@ export const uploads = pgTable(
     sha256: text().notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
+    writeLeaseUntil: timestamp("write_lease_until", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (table) => [
@@ -1163,13 +1194,13 @@ export const uploads = pgTable(
     check(
       "upload_ownership",
       sql`(
-    (${table.kind} = 'chat' and ${table.issueId} is null and ${table.projectId} is null and ${table.clientId} is not null and ${table.expiresAt} is not null and ${table.evidenceId} is null)
+    (${table.kind} = 'chat' and ${table.issueId} is null and ${table.projectId} is null and (${table.clientId} is not null or ${table.state} = 'deleted') and ${table.expiresAt} is not null and ${table.evidenceId} is null)
     or
     (${table.kind} in ('image', 'file') and ${table.issueId} is not null and ${table.projectId} is null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
     or
     (${table.kind} = 'project' and ${table.issueId} is null and ${table.projectId} is not null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
     or
-    (${table.kind} = 'evidence' and ${table.issueId} is not null and ${table.projectId} is null and ${table.evidenceId} is not null and ${table.clientId} is null and ${table.expiresAt} is null)
+    (${table.kind} = 'evidence' and ${table.issueId} is not null and ${table.projectId} is null and (${table.evidenceId} is not null or ${table.state} in ('pending', 'deleted')) and ${table.clientId} is null and ${table.expiresAt} is null)
   )`,
     ),
     check("upload_size", sql`${table.sizeBytes} between 1 and 25000000`),

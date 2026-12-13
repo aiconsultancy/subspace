@@ -163,6 +163,7 @@ export function useConversation(
     busy: writes.busy,
     notice,
     /** The text in the new comment box. */
+    projectKey: issue.projectKey,
     newComment,
     handleNewCommentChange: setNewComment,
     /** The text of the reply or edit being written. */

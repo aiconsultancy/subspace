@@ -4,8 +4,10 @@ import type { HttpServerResponse } from "effect/http";
 import type { SelectedDatabase } from "../src/db/selected";
 import {
   addEvidence,
+  addEvidenceFromUploads,
   addEvidenceImage,
   editEvidence,
+  editEvidenceFromUploads,
   evidenceImageBytes,
   listEvidence,
   removeEvidence,
@@ -15,6 +17,7 @@ import { AddIssueEvidence } from "../src/issue-evidence-model";
 import {
   addFile,
   addImage,
+  createChatUpload,
   deleteMedia,
   issueBytes,
   listAttachments,
@@ -27,7 +30,7 @@ import {
   viewImage,
 } from "../src/media";
 import { moveIssue, previewMove } from "../src/moves";
-import type { Storage } from "../src/storage";
+import { Storage, uploadObjectKey } from "../src/storage";
 import {
   type EvidenceHarness,
   id,
@@ -261,6 +264,91 @@ function evidenceScenarios(open: () => Promise<EvidenceHarness>) {
     expect(await h.audits(f.issue)).toEqual([]);
     expect(await h.events(f.issue)).toEqual([]);
     expect(await h.lastActivityAt(f.issue)).toBe(1000);
+  }, 60_000);
+
+  test("a screenshot whose publication fails is discarded and holds no place", async () => {
+    const f = h.fixture;
+    const admin = await h.member(f.admin);
+    const entry = await h.run(addEvidence(admin, f.issue, { title: "Screens" }));
+    await h.failActivity("evidence.edited");
+    try {
+      const exit = await h.run(
+        Effect.exit(addEvidenceImage(admin, f.issue, entry.id, await shot())),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+    } finally {
+      await h.restoreActivity();
+    }
+    expect((await h.uploads(f.issue)).map(({ state }) => state)).toEqual(["deleted"]);
+    expect((await h.run(listEvidence(admin, f.issue, {}))).items[0]!.media).toEqual([]);
+    expect((await h.activity(f.issue)).map(({ kind }) => kind)).toEqual(["evidence.added"]);
+  }, 60_000);
+
+  test("a failed MCP activity write rolls back text, screenshots and staged blobs", async () => {
+    const { issue, org, admin: userId } = h.fixture;
+    const admin = { ...(await h.member(userId)), source: "mcp" as const };
+    const { reference } = await h.run(
+      createChatUpload(admin, {
+        uploadId: id(),
+        fileName: "proof.png",
+        contentType: "image/png",
+        base64: png.toString("base64"),
+      }),
+    );
+    const expectBlobGone = async (id: string) => {
+      const storage = await h.run(Storage);
+      await expect(storage.get(uploadObjectKey({ id, organisationId: org }))).rejects.toMatchObject(
+        {
+          code: "ENOENT",
+        },
+      );
+    };
+
+    await h.failActivity("evidence.added");
+    try {
+      const exit = await h.run(
+        Effect.exit(addEvidenceFromUploads(admin, issue, { title: "Failed add" }, [reference])),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+    } finally {
+      await h.restoreActivity();
+    }
+    expect(await h.entries(issue)).toEqual([]);
+    expect(await h.activity(issue)).toEqual([]);
+    const [failedAdd] = await h.uploads(issue);
+    expect(failedAdd).toMatchObject({ state: "deleted", evidenceId: null });
+    await expectBlobGone(failedAdd!.id);
+
+    const entry = await h.run(
+      addEvidenceFromUploads(admin, issue, { title: "Original" }, [reference]),
+    );
+    const before = await h.activity(issue);
+    const original = entry.media[0]!;
+    await h.failActivity("evidence.edited");
+    try {
+      const exit = await h.run(
+        Effect.exit(
+          editEvidenceFromUploads(
+            admin,
+            issue,
+            entry.id,
+            { version: entry.version, title: "Failed edit" },
+            [reference],
+            [original.id],
+          ),
+        ),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+    } finally {
+      await h.restoreActivity();
+    }
+    expect((await h.run(listEvidence(admin, issue, {}))).items).toEqual([entry]);
+    expect(await h.activity(issue)).toEqual(before);
+    const failedEdit = (await h.uploads(issue)).find(
+      ({ id }) => id !== original.id && id !== failedAdd!.id,
+    );
+    expect(failedEdit).toMatchObject({ state: "deleted", evidenceId: entry.id });
+    await expectBlobGone(failedEdit!.id);
   }, 60_000);
 
   test("refuses another organisation's member without reading or writing", async () => {

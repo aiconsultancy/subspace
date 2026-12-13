@@ -48,18 +48,6 @@ enum IssueRead {
 
 pub(crate) struct Detail {
     pub(crate) milestone: String,
-    pub(crate) from: Tab,
-}
-
-impl Pages {
-    pub(crate) fn scroll(&self, tab: Tab) -> &ScrollHandle {
-        match (self.detail.is_some(), tab) {
-            (true, _) => &self.detail_scroll,
-            (_, Tab::Overview) => &self.overview_scroll,
-            (_, Tab::Milestones) => &self.list_scroll,
-            (_, Tab::Documents) => &self.documents_scroll,
-        }
-    }
 }
 
 // qual:allow(coupling, oi) reason: "Milestone navigation and reads share the selected project, scroll positions and account lease."
@@ -84,36 +72,29 @@ impl Projects {
     }
 
     pub(crate) fn open_milestone(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.milestone(id).is_some() && self.editor.is_none() {
-            self.show_milestone(id, self.tab, cx);
+        if self.milestone(id).is_some() && !self.editing_held() {
+            self.show_milestone(id, cx);
         }
     }
 
-    fn show_milestone(&mut self, id: &str, from: Tab, cx: &mut Context<Self>) {
+    fn show_milestone(&mut self, id: &str, cx: &mut Context<Self>) {
         self.milestone_pages.preview = None;
         self.milestone_pages.detail = Some(Detail {
             milestone: id.into(),
-            from,
         });
         self.milestone_pages.detail_scroll = ScrollHandle::new();
         self.milestone_pages.restore_offset = None;
-        self.tab = Tab::Milestones;
         self.retry_milestone_issues(id, cx);
         cx.notify();
-    }
-
-    pub(crate) fn close_milestone(&mut self, cx: &mut Context<Self>) {
-        if let Some(detail) = self.milestone_pages.detail.take() {
-            self.tab = detail.from;
-            cx.notify();
-        }
     }
 
     pub(crate) fn open_linked_issue(&mut self, issue: &str, cx: &mut Context<Self>) {
         if self.account != signed_in_generation() {
             return;
         }
-        let origin = self.milestone_place();
+        let origin = self
+            .milestone_place()
+            .or_else(|| self.evidence_place(Some(issue)));
         let scope = contracts::request(Self::ID, &CurrentScope, cx)
             .ok()
             .flatten();
@@ -138,10 +119,11 @@ impl Projects {
     pub(crate) fn milestone_place(&self) -> Option<ReturnLocation> {
         let detail = self.milestone_pages.detail.as_ref()?;
         let milestone = self.milestone(&detail.milestone)?;
-        let previous = match detail.from {
+        let previous = match self.tab {
             Tab::Overview => "overview",
             Tab::Milestones => "milestones",
             Tab::Documents => "documents",
+            Tab::Evidence => "evidence",
         };
         let offset = f32::from(self.milestone_pages.detail_scroll.offset().y);
         let account = self
@@ -164,23 +146,24 @@ impl Projects {
             return false;
         };
         if self.account != account
-            || self.editor.is_some()
-            || self.write_task.is_some()
+            || self.editing_held()
             || !self.visible_projects().any(|row| row.id == project)
         {
             return false;
         }
         let returning_to_open_detail = self.selected.as_deref() == Some(project)
+            && self.tab == from
             && self
                 .milestone_pages
                 .detail
                 .as_ref()
-                .is_some_and(|detail| detail.milestone == milestone && detail.from == from);
+                .is_some_and(|detail| detail.milestone == milestone);
         if returning_to_open_detail {
             self.retry_milestone_issues(milestone, cx);
         } else {
             self.select(project, cx);
-            self.show_milestone(milestone, from, cx);
+            self.show_page(crate::navigation::Destination::Page(from), cx);
+            self.show_milestone(milestone, cx);
         }
         self.milestone_pages.restore_offset = Some(offset);
         true
@@ -307,6 +290,7 @@ fn return_parts(key: &str) -> Option<(Option<u64>, &str, &str, Tab, f32)> {
         "overview" => Tab::Overview,
         "milestones" => Tab::Milestones,
         "documents" => Tab::Documents,
+        "evidence" => Tab::Evidence,
         _ => return None,
     };
     let offset: f32 = offset.parse().ok()?;

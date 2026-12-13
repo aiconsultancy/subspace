@@ -1,0 +1,8 @@
+{
+  "title": "Global search on My issues",
+  "crop": [225, 0, 1440, 480],
+  "panels": [
+    { "image": "palette-before.png" },
+    { "image": "palette-after.png" }
+  ]
+}

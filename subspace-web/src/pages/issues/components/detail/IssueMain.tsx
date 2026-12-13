@@ -16,6 +16,7 @@ import type {
 
 export interface IssueMainProps {
   readonly issue: IssueDetail;
+  readonly issueKey: string;
   readonly states: readonly WorkflowState[] | undefined;
   readonly canEdit: boolean;
   readonly userId: string;
@@ -25,6 +26,7 @@ export interface IssueMainProps {
 /** The main column: title, state, description, the issue's parts and its activity. */
 export function IssueMain({
   issue,
+  issueKey,
   states,
   canEdit,
   userId,
@@ -44,7 +46,7 @@ export function IssueMain({
       <DescriptionPanel issue={issue} />
       <SubIssuesPanel issue={issue} />
       <RelationsPanel issue={issue} />
-      <TodosPanel issue={issue} canEdit={canEdit} />
+      <TodosPanel issue={issue} issueKey={issueKey} canEdit={canEdit} />
       <IssueEvidenceAndAttachments
         key={issue.id}
         issue={issue}

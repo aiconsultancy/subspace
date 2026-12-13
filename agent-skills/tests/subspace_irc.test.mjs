@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { networkInterfaces, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, test } from "node:test";
 import { createServer as createTlsServer } from "node:tls";
@@ -48,13 +48,13 @@ const ACCESS_TOKEN = [
 ].map(part => Buffer.from(JSON.stringify(part)).toString("base64url")).concat("fixture").join(".");
 const AUTH = `Bearer ${ACCESS_TOKEN}`;
 
-async function listen(t, server, host = "127.0.0.1") {
+async function listen(t, server) {
   const sockets = new Set();
   server.on("connection", socket => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
   });
-  server.listen(0, host);
+  server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => new Promise(resolve => {
     for (const socket of sockets) socket.destroy();
@@ -79,9 +79,9 @@ async function fixture(t) {
   env.SUBSPACE_HOME = home;
   return {
     home,
-    async run(args, { script = SCRIPT, ...options } = {}) {
+    async run(args, { script = SCRIPT, nodeArgs = [], ...options } = {}) {
       try {
-        const output = await runFile(process.execPath, [script, ...args], {
+        const output = await runFile(process.execPath, [...nodeArgs, script, ...args], {
           // A silent IRC server alone takes 20 seconds to time out, before allowing for process startup.
           cwd: home, timeout: 60_000, ...options, env: { ...env, ...options.env },
         });
@@ -162,18 +162,20 @@ function ircLine(line) {
   return { tags, command, params: parts };
 }
 
-class FixtureIrc {
+class FixtureIrc extends EventEmitter {
   received = [];
   count = 0;
   connections = 0;
 
   constructor(options) {
+    super();
     this.options = options;
     this.history = [...(options.history ?? [])];
   }
 
   accept(socket) {
     this.connections++;
+    this.emit("connection");
     this.socket = socket;
     socket.on("error", () => {});
     socket.on("close", () => clearInterval(this.chatter));
@@ -295,12 +297,12 @@ class FixtureIrc {
   }
 }
 
-async function irc(t, { host = "127.0.0.1", credentials, ...options } = {}) {
+async function irc(t, { credentials, ...options } = {}) {
   const fixture = new FixtureIrc(options);
   const server = credentials
     ? createTlsServer(credentials, socket => fixture.accept(socket))
     : createNetServer(socket => fixture.accept(socket));
-  fixture.address = { host, port: await listen(t, server, host), tls: Boolean(credentials) };
+  fixture.address = { host: "127.0.0.1", port: await listen(t, server), tls: Boolean(credentials) };
   return fixture;
 }
 
@@ -308,6 +310,22 @@ async function scenario(t, workspace, options) {
   const server = await irc(t, options);
   const api = await hosted(t, workspace, { irc: server.address });
   return { server, api };
+}
+
+// The fixture accepts a connection in its own event-loop turn, which can arrive
+// after the spawned CLI has exited, so wait for the recorded count before a test
+// reads it.
+async function connected(fixture) {
+  const signal = AbortSignal.timeout(5_000);
+  while (fixture.connections < 1) {
+    try {
+      await once(fixture, "connection", { signal });
+    } catch (error) {
+      if (error.name !== "AbortError") throw error;
+      break;
+    }
+  }
+  assert.equal(fixture.connections, 1);
 }
 
 function said(result) {
@@ -406,7 +424,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     const text = `${QUESTION}\n\nThen tell me what blocks it.`;
     const output = said(await workspace.run(["say", OUZEL, "--as", "Claude Opus 5.5", "--for", "George",
       "--reply-to", "root1", text]));
-    assert.equal(server.connections, 1);
+    await connected(server);
     assert.deepEqual(api.requests.find(({ path }) => path.endsWith("/irc-credential")), {
       path: "/api/v1/me/irc-credential", body: { host: server.address.host, port: server.address.port }, auth: AUTH,
     });
@@ -693,7 +711,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     const absent = await workspace.run(["history", OUZEL]);
     assert.equal(absent.code, 1);
     assert.ok(absent.stderr.includes(`issues no IRC sign-in for ${missing.address.host}:${missing.address.port}`));
-    assert.equal(missing.connections, 1);
+    await connected(missing);
     assert.deepEqual(missing.received, []);
     assert.ok(hasCredential(missingApi));
 
@@ -705,19 +723,20 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     assert.ok(api.requests.every(({ path, auth }) => path === "/config.json" && auth === undefined));
   });
 
-  test("requests no credential before checking the plaintext peer or the TLS certificate", async t => {
+  test("requests no credential for a non-loopback plaintext peer", async t => {
     const workspace = await fixture(t);
-    const host = Object.values(networkInterfaces()).flat().find(address => address && !address.internal
-      && address.family === "IPv4")?.address;
-    if (host) {
-      const { api, server } = await scenario(t, workspace, { host });
-      refused(await workspace.run(["history", OUZEL]), /an IRC sign-in is sent only over TLS/);
-      assert.equal(server.connections, 1);
-      assert.equal(hasCredential(api), false);
-    } else {
-      t.diagnostic("No non-loopback IPv4 interface is available for the plaintext peer check.");
-    }
+    const { api, server } = await scenario(t, workspace);
+    const peer = new URL("./plaintext-peer.mjs", import.meta.url);
+    peer.searchParams.set("port", server.address.port);
+    refused(await workspace.run(["history", OUZEL], { nodeArgs: ["--import", peer.href] }),
+      /an IRC sign-in is sent only over TLS/);
+    await connected(server);
+    assert.deepEqual(server.received, []);
+    assert.equal(hasCredential(api), false);
+  });
 
+  test("requests no credential before checking the TLS certificate", async t => {
+    const workspace = await fixture(t);
     const { api, server } = await scenario(t, workspace, { credentials: tlsCredentials() });
     refused(await workspace.run(["history", OUZEL], { env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" } }),
       /the IRC server's certificate could not be verified/);
@@ -744,7 +763,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     await writeFile(join(home, "agents.env"), "SUBSPACE_TARGET=example-fleet\nSUBSPACE_HUMAN_NAME=George\n");
     assert.equal(said(await workspace.run(["channels"])), `${STARBASE}\n${OUZEL}\n`);
     said(await workspace.run(["say", STARBASE, "--as", "Model 1", "hello"]));
-    assert.equal(server.connections, 1);
+    await connected(server);
     assert.deepEqual(server.sasl, [ACCOUNT, ACCOUNT, PASSWORD]);
     assert.equal(server.history.at(-1).text, MARKER + "hello");
   });
@@ -771,7 +790,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     await writeFile(join(shared, "summary.env"), "SUBSPACE_IRC_HOST=other.example.com\n");
     refused(await workspace.run(["--target", "example-fleet", "history", STARBASE]),
       /this fleet's IRC server is not managed by the installer/);
-    assert.equal(server.connections, 1);
+    await connected(server);
   });
 
   test("discovers Entra when given an API URL and sign-in override, and ignores unset placeholders", async t => {
@@ -805,7 +824,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     assert.equal(server.connections, 0);
     assert.equal(hasCredential(api), false);
     said(await workspace.run(["--fleet", "EXAMPLE-FLEET", "history", OUZEL]));
-    assert.equal(server.connections, 1);
+    await connected(server);
     assert.equal(hasCredential(api), true);
   });
 });

@@ -183,13 +183,6 @@ public enum IssueFailure: Equatable, Sendable {
     }
 }
 
-/// Current read status of an issue list or detail screen.
-public enum IssueListStatus: Equatable, Sendable {
-    case idle
-    case loading
-    case failed(IssueFailure)
-}
-
 /// Toolbar and search filter choices matching `subspace_issues_core::filters::Filters`.
 public struct IssueFilters: Equatable, Sendable {
     public var assignedToMe: Bool

@@ -655,7 +655,7 @@ describe("validated values", () => {
       ),
     ).toContain("CHECK constraint failed: upload_size");
 
-    // An evidence screenshot names its issue and entry; no other kind names an entry.
+    // A ready evidence screenshot names its issue and entry; no other kind names an entry.
     const evidenceId = id();
     insert(client, "issue_evidence", {
       id: evidenceId,
@@ -669,8 +669,11 @@ describe("validated values", () => {
       "uploads",
       upload({ kind: "evidence", issue_id: issueId, evidence_id: evidenceId }),
     );
+    for (const state of ["pending", "deleted"])
+      insert(client, "uploads", upload({ kind: "evidence", issue_id: issueId, state }));
     const refusals: Row[] = [
-      { kind: "evidence", issue_id: issueId },
+      { kind: "evidence", issue_id: issueId, state: "ready" },
+      { kind: "evidence", issue_id: issueId, state: "removed" },
       { kind: "evidence", evidence_id: evidenceId },
       { kind: "evidence", issue_id: issueId, evidence_id: evidenceId, client_id: id() },
       { kind: "evidence", issue_id: issueId, evidence_id: evidenceId, expires_at: 1 },

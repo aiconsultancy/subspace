@@ -601,6 +601,26 @@ report to their captain, never in a ship channel. Edit the templates in
 `lib/roles/` and re-run the installer to customise them. Claude SDK agents
 receive the same role guidance and skill procedure in their system prompt.
 
+Captains and crew get the same [tool and test service guide](lib/roles/captain/TOOLS.md)
+in their existing skills, including solo captains. Its
+[standalone OpenCode procedure](lib/roles/captain/TOOLS.md#fresh-independent-reviews)
+shows how an authorised launcher can start a fresh read-only reviewer per
+model using the fleet proxy, verify the session and hand back evidence.
+The repository decides which reviews count. The guide also covers discovery, scoped
+tools, temporary services and escalation. It grants no permissions. For a
+recurring need, add the approved tools to [toolchains](#toolchains) and the
+native packages to `systemPackages`. For example, a fleet building and capturing
+the Linux desktop on Ubuntu can include the following alongside its other
+packages and keep [the screenshot tools](#screenshots) enabled.
+
+```json
+"systemPackages": [
+  "gcc", "g++", "clang", "libfontconfig-dev", "libwayland-dev",
+  "libxkbcommon-x11-dev", "libx11-xcb-dev", "libssl-dev", "libzstd-dev",
+  "libvulkan-dev", "pkg-config", "mesa-vulkan-drivers"
+]
+```
+
 The default OpenCode policy grants read, glob, grep, skills and Git inspection.
 A captain with crew can also read its crew's worktrees,
 `/var/lib/subspace-fleet/agents/<captain-id>/worktrees/`, with OpenCode's

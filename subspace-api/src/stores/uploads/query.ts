@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { UploadIdentity } from "../chat-uploads/contract";
@@ -27,6 +27,7 @@ export const pendingUploadCutoff = (now: Date) => new Date(now.valueOf() - 3_600
 export const uploadPurgeEligible = (table: UploadTable, expiration: Date, pendingCutoff: Date) =>
   and(
     isNull(table.purgedAt),
+    or(isNull(table.writeLeaseUntil), lte(table.writeLeaseUntil, expiration)),
     or(
       eq(table.state, "deleted"),
       lt(table.expiresAt, expiration),
@@ -63,11 +64,38 @@ export const setUploadState = (
   where ${uploadRowFilter(table, row)}
 `;
 
-export const discardPendingUpload = (table: UploadTable, row: UploadIdentity) => sql`
-  update ${table} set ${sql.identifier(table.state.name)} = 'deleted',
-    ${sql.identifier(table.idempotencyKey.name)} = null
-  where ${and(uploadRowFilter(table, row), eq(table.state, "pending"))}
+const deleteUploadStatement = (
+  table: UploadTable,
+  row: UploadIdentity,
+  eligible: SQL | undefined,
+  leaseUntil?: Date | null,
+) => sql`
+  update ${table} set ${sql.identifier(table.state.name)} = ${sql.param("deleted", table.state)},
+    ${sql.identifier(table.clientId.name)} = case when ${eq(table.state, "pending")}
+      then null else ${table.clientId} end,
+    ${sql.identifier(table.idempotencyKey.name)} = case when ${eq(table.state, "pending")}
+      then null else ${table.idempotencyKey} end
+    ${
+      leaseUntil === undefined
+        ? sql.empty()
+        : sql`, ${sql.identifier(table.writeLeaseUntil.name)} = ${sql.param(leaseUntil, table.writeLeaseUntil)}`
+    }
+  where ${and(uploadRowFilter(table, row), eligible)}
+  returning ${table.id}
 `;
+
+/** Releases an expired pending reservation without changing its cleanup lease. */
+export const discardPendingUpload = (table: UploadTable, row: UploadIdentity) =>
+  deleteUploadStatement(table, row, eq(table.state, "pending"));
+
+/** Discards a reservation and records when its PUT can be cleaned up. */
+export const discardUpload = (table: UploadTable, row: UploadIdentity, leaseUntil: Date | null) =>
+  deleteUploadStatement(
+    table,
+    row,
+    and(inArray(table.state, ["deleted", "pending"]), isNull(table.purgedAt)),
+    leaseUntil,
+  );
 
 export const eligibleUploads = (table: UploadTable, expiration: Date, pendingCutoff: Date) => sql`
   select ${table.id}, ${table.organisationId} as "organisationId" from ${table}
@@ -75,21 +103,24 @@ export const eligibleUploads = (table: UploadTable, expiration: Date, pendingCut
   order by ${table.createdAt} asc limit 100
 `;
 
-export const markUploadPurged = (table: UploadTable, row: UploadIdentity, now: SQL) => sql`
+export const markUploadPurged = (
+  table: UploadTable,
+  row: UploadIdentity,
+  expiration: Date,
+  now: SQL,
+) => sql`
   update ${table} set ${sql.identifier(table.purgedAt.name)} = ${now}
-  where ${and(uploadRowFilter(table, row), isNull(table.purgedAt))}
+  where ${and(
+    uploadRowFilter(table, row),
+    eq(table.state, "deleted"),
+    isNull(table.purgedAt),
+    or(isNull(table.writeLeaseUntil), lte(table.writeLeaseUntil, expiration)),
+  )}
 `;
 
-/** Recheck eligibility in the atomic claim. The caller only needs to know if a row was returned. */
 export const claimUploadStatement = (
   table: UploadTable,
   row: UploadIdentity,
   expiration: Date,
   pendingCutoff: Date,
-) => sql`
-  update ${table} set ${sql.identifier(table.state.name)} = 'deleted',
-    ${sql.identifier(table.idempotencyKey.name)} =
-      case when ${table.state} = 'pending' then null else ${table.idempotencyKey} end
-  where ${and(uploadRowFilter(table, row), uploadPurgeEligible(table, expiration, pendingCutoff))}
-  returning 1
-`;
+) => deleteUploadStatement(table, row, uploadPurgeEligible(table, expiration, pendingCutoff));

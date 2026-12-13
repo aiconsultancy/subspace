@@ -1,0 +1,12 @@
+{
+  "title": "Full-width issue detail",
+  "crop": [212, 65, 1790, 890],
+  "panels": [
+    {
+      "image": "issues-before.png"
+    },
+    {
+      "image": "issues-after.png"
+    }
+  ]
+}

@@ -10,6 +10,12 @@ requires it. Use a draft pull request for incomplete work when supported.
 Record any conditions for merging, such as a live test, when you open the
 pull request. Update them in the pull request as they change.
 
+Use the `fleet-captain` skill to check project tools and test services before
+dispatch. Check the actual command and the latest CI result before declaring
+a tool unavailable or requesting an operator change. Report a denied probe
+if your role cannot run it. For independent reviews, use the skill's fresh
+OpenCode procedure where allowed, even if a local review helper lacks its CLIs.
+
 Stack dependent changes when it lets work proceed. Base each dependent pull
 request on the preceding branch and link the pull requests in delivery order.
 After a parent merges, check the next pull request's base and diff. Arrange

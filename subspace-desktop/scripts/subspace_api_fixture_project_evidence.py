@@ -2,6 +2,8 @@
 
 from collections import Counter
 from datetime import datetime
+import hashlib
+import json
 import re
 
 from subspace_api_fixture_http import Problem, page
@@ -109,4 +111,6 @@ def project_evidence(fixture, project, query, milestones):
                  for key, (_, tracker, milestone) in sorted(groups.items(), key=lambda group: group[1][0])]
     summary = dict(issuesWithEvidence=len(items), entries=sum(row['evidenceCount'] for row in items),
                    completedWithoutEvidence=missing)
-    return dict(summary=summary, groups=directory, **page(items, query, project['id'] + '/evidence'))
+    revision = hashlib.sha256(json.dumps([items, directory, summary], sort_keys=True).encode()).hexdigest()
+    return dict(summary=summary, groups=directory,
+                **page(items, query, project['id'] + '/evidence', revision=revision))

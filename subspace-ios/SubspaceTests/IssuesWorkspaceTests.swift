@@ -109,6 +109,65 @@ final class IssuesWorkspaceTests: XCTestCase {
         XCTAssertTrue(store.snapshot.groups.allSatisfy { group in group.rows.allSatisfy { $0.state.kind == group.kind } })
     }
 
+    func testACreateLeavesTheOpenIssueAlone() async throws {
+        await store.open("issue-sub-101")
+        store.drafts.newIssue = .init(title: "Made here", description: "")
+
+        await store.create(in: "project-flt")
+
+        XCTAssertEqual(store.snapshot.openIssue?.id, "issue-sub-101", "the split view's selection keeps its issue")
+        XCTAssertNotNil(store.snapshot.created)
+    }
+
+    func testACreatedIssueOpensWhenItsProjectIsVisibleAndNeverOverAnEndedStore() async throws {
+        store.drafts.newIssue = .init(title: "Made here", description: "")
+        await store.create(in: "project-flt")
+        let created = try XCTUnwrap(store.snapshot.created)
+        XCTAssertEqual(IssuesWorkspaceView.outcome(of: created, in: store.snapshot), .open)
+
+        // An access change during the create leaves the new issue out of the cache, not out of sight.
+        await store.accessChanged()
+        XCTAssertEqual(IssuesWorkspaceView.outcome(of: created, in: store.snapshot), .open)
+
+        let hidden = IssuesSnapshot.CreatedIssue(id: "elsewhere", identifier: "X-1", projectId: "project-gone")
+        XCTAssertEqual(IssuesWorkspaceView.outcome(of: hidden, in: store.snapshot), .outOfSight)
+
+        store.end()
+        XCTAssertEqual(IssuesWorkspaceView.outcome(of: created, in: store.snapshot), .nothing)
+    }
+
+    func testTheSelectionClearsForARevokedDevice() async throws {
+        await store.open("issue-sub-101")
+        service.setNextReadFailure(.deviceRevoked)
+        await store.open("issue-sub-101")
+
+        XCTAssertNil(IssuesWorkspaceView.selection("issue-sub-101", in: store.snapshot))
+    }
+
+    func testSheetsCloseWhenTheAccountIsRefusedOrTheStoreEnds() async throws {
+        XCTAssertTrue(IssuesWorkspaceView.sheetsMayStayOpen(in: store.snapshot))
+        service.setNextListFailure(.forbidden)
+        await store.reload()
+        XCTAssertFalse(IssuesWorkspaceView.sheetsMayStayOpen(in: store.snapshot))
+        store.end()
+        XCTAssertFalse(IssuesWorkspaceView.sheetsMayStayOpen(in: store.snapshot))
+    }
+
+    func testTheCreateSheetKeepsAProjectItCanCreateIn() async throws {
+        let editable = store.snapshot.editableProjects
+        let first = try XCTUnwrap(editable.first)
+        XCTAssertEqual(IssueCreateSheet.project(first.id, among: editable), first.id)
+        XCTAssertEqual(IssueCreateSheet.project("project-gone", among: editable), first.id)
+        XCTAssertEqual(IssueCreateSheet.project("project-gone", among: []), "")
+    }
+
+    func testAReadOnlyProjectStillLetsTheMemberDiscardAnEdit() {
+        XCTAssertEqual(IssueDetailView.editorControl(hasEdit: false, canEdit: true), .edit)
+        XCTAssertEqual(IssueDetailView.editorControl(hasEdit: true, canEdit: true), .editing)
+        XCTAssertEqual(IssueDetailView.editorControl(hasEdit: true, canEdit: false), .discardOnly)
+        XCTAssertEqual(IssueDetailView.editorControl(hasEdit: false, canEdit: false), .none)
+    }
+
     func testTheSelectionClearsWhenTheIssueOrTheAccountIsLostOrTheStoreEnds() async throws {
         await store.open("issue-sub-101")
         XCTAssertEqual(IssuesWorkspaceView.selection("issue-sub-101", in: store.snapshot), "issue-sub-101")

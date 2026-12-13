@@ -30,6 +30,10 @@ const root = mkdtempSync(join(tmpdir(), "subspace-web-"));
 const directory = join(root, "dist");
 mkdirSync(join(directory, "assets"), { recursive: true });
 mkdirSync(join(directory, "nested"));
+mkdirSync(join(directory, "assets", "mermaid"));
+writeFileSync(join(directory, "assets", "mermaid", "index.html"), index);
+writeFileSync(join(directory, "assets", "mermaid", "render.js"), script);
+writeFileSync(join(directory, "assets", "mermaid", "mermaid.min.js"), script);
 writeFileSync(join(directory, "index.html"), index);
 writeFileSync(join(directory, "assets", "index-C0ffee12.js"), script);
 writeFileSync(join(directory, "theme-init.js"), "document.documentElement.dataset.theme='dark';");
@@ -124,7 +128,14 @@ describe("the web app", () => {
     expect(asset.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     expect(await asset.text()).toBe(script);
-    for (const path of ["/theme-init.js", "/favicon.svg", "/index.html"]) {
+    for (const path of [
+      "/theme-init.js",
+      "/favicon.svg",
+      "/index.html",
+      "/assets/mermaid/index.html",
+      "/assets/mermaid/render.js",
+      "/assets/mermaid/mermaid.min.js",
+    ]) {
       const response = await call(withApp, path);
       expect([path, response.status, response.headers.get("cache-control")]).toEqual([
         path,
@@ -141,7 +152,12 @@ describe("the web app", () => {
   });
 
   test("a missing asset is a plain 404, never index.html", async () => {
-    for (const path of ["/assets/index-Missing0.js", "/assets", "/assets/"]) {
+    for (const path of [
+      "/assets/index-Missing0.js",
+      "/assets/mermaid/missing.js",
+      "/assets",
+      "/assets/",
+    ]) {
       const response = await call(withApp, path);
       expect([path, response.status]).toEqual([path, 404]);
       expect(await response.text()).not.toContain("<title>");

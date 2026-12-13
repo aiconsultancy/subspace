@@ -16,8 +16,31 @@ struct IssueDetailView: View {
     private var snapshot: IssuesSnapshot { store.snapshot }
     private var detail: IssueDetail? { snapshot.details[id] }
     private var status: IssuesSnapshot.DetailStatus? { snapshot.openIssue?.id == id ? snapshot.openIssue?.status : nil }
-    private var edit: DraftStore.Edit? { store.edit(for: id) }
-    private var isEditing: Bool { edit != nil }
+    private var draftEdit: DraftStore.Edit? { store.edit(for: id) }
+    /// The edit the screen shows: none while the project does not allow editing.
+    private var edit: DraftStore.Edit? { isEditing ? draftEdit : nil }
+    private var isEditing: Bool { control == .editing }
+
+    enum EditorControl: Equatable {
+        case edit
+        case editing
+        /// A draft exists but the project no longer allows edits: offer only to discard it.
+        case discardOnly
+        case none
+    }
+
+    static func editorControl(hasEdit: Bool, canEdit: Bool) -> EditorControl {
+        switch (hasEdit, canEdit) {
+        case (true, true): .editing
+        case (true, false): .discardOnly
+        case (false, true): .edit
+        case (false, false): .none
+        }
+    }
+
+    private var control: EditorControl {
+        Self.editorControl(hasEdit: draftEdit != nil, canEdit: detail.map(snapshot.canEdit) ?? false)
+    }
 
     private var commandReturnTargetsEditSave: Bool {
         isEditing && focusedField != .comment
@@ -46,18 +69,21 @@ struct IssueDetailView: View {
         .navigationTitle(detail?.fields.identifier ?? "Issue")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let detail, snapshot.canEdit(detail) {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if isEditing {
-                        Button("Cancel") {
-                            store.drafts.cancelEditing(id)
-                        }
-                    } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                switch control {
+                case .editing, .discardOnly:
+                    Button("Cancel") {
+                        store.drafts.cancelEditing(id)
+                    }
+                case .edit:
+                    if let detail {
                         Button("Edit") {
                             store.drafts.beginEditing(detail)
                         }
                         .accessibilityIdentifier("issueDetail.editButton")
                     }
+                case .none:
+                    EmptyView()
                 }
             }
         }

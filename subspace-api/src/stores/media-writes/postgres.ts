@@ -1,19 +1,16 @@
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
+import { uploadWriteLease } from "../../storage";
 import { requireProjectWrite } from "../../initiative-policy";
 import { mediaRemoval } from "../../issue-media";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { uploads } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
-import { markUploadReadyPostgres, uploadStatePostgres } from "../chat-uploads/postgres";
+import { markUploadReadyPostgres } from "../chat-uploads/postgres";
 import { readableIssuePostgres, readableProjectPostgres } from "../media-reads/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
-import {
-  discardPendingUpload,
-  originalAttachment,
-  setUploadState,
-  uploadRowFilter,
-} from "../uploads/query";
+import { uploadCleanupPostgres } from "../upload-cleanup/postgres";
+import { originalAttachment, setUploadState, uploadRowFilter } from "../uploads/query";
 import type { MediaWriteOps, MediaWriteStore } from "./contract";
 import {
   publishIssueMedia,
@@ -42,7 +39,7 @@ function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
     insertPending: (upload) =>
       db
         .insert(uploads)
-        .values(upload)
+        .values({ ...upload, writeLeaseUntil: uploadWriteLease() })
         .returning()
         .pipe(Effect.map(([row]) => row)),
     findOriginal: (upload) => {
@@ -77,8 +74,7 @@ export function mediaWriteStorePostgres(db: EffectPgDatabase): MediaWriteStore {
       db.transaction((tx) => publishIssueMedia(mediaWriteOpsPostgres(tx), member, row)),
     publishProject: (member, row) =>
       db.transaction((tx) => publishProjectMedia(mediaWriteOpsPostgres(tx), member, row)),
-    stateOf: (row) => uploadStatePostgres(db, row),
-    discardPending: (row) => db.execute(discardPendingUpload(uploads, row)).pipe(Effect.asVoid),
+    cleanup: uploadCleanupPostgres(db),
     remove: (member, id, kind, recoverable) =>
       db.transaction((tx) =>
         removeIssueMedia(mediaWriteOpsPostgres(tx), member, id, kind, recoverable),

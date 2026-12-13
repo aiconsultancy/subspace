@@ -95,6 +95,8 @@ export function removeProjectMedia(
     if (!row || !project || !inNamedProject(project, reference))
       return yield* projectAttachmentNotFound;
     yield* ops.requireProjectWrite(member, project);
+    if (member.agentRank && row.uploadedById !== member.id)
+      return yield* Effect.fail(problem(403, "Agents may delete only their own project files."));
     if (row.state === "deleted") return false;
     if (project.archivedAt) return yield* unarchiveProject("deleting");
     yield* ops.setState(scope, "deleted");

@@ -1295,6 +1295,47 @@ export const issueEvidence = sqliteTable(
   ],
 );
 
+/** One idempotent MCP screenshot write. Its ID is the first of its reserved upload UUIDs. */
+export const evidenceWriteRetries = sqliteTable(
+  "evidence_write_retries",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    key: text().notNull(),
+    targetId: uuid("target_id"),
+    resultId: uuid("result_id"),
+    mediaIds: json<string[]>("media_ids").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    ...canonicalUuids(
+      "evidence_write_retries",
+      t.id,
+      t.organisationId,
+      t.issueId,
+      t.actorId,
+      t.targetId,
+      t.resultId,
+    ),
+    jsonCheck("evidence_write_retries", t.mediaIds, "array"),
+    uniqueIndex("evidence_write_retries_add_key")
+      .on(t.organisationId, t.actorId, t.key)
+      .where(sql`${t.targetId} is null`),
+    uniqueIndex("evidence_write_retries_edit_key")
+      .on(t.organisationId, t.targetId, t.actorId, t.key)
+      .where(sql`${t.targetId} is not null`),
+    index("evidence_write_retries_pending_target")
+      .on(t.organisationId, t.targetId)
+      .where(sql`${t.resultId} is null`),
+    foreignKey({
+      columns: [t.organisationId, t.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const uploads = sqliteTable(
   "uploads",
   {
@@ -1316,6 +1357,7 @@ export const uploads = sqliteTable(
     sha256: text().notNull(),
     expiresAt: timestamp("expires_at"),
     purgedAt: timestamp("purged_at"),
+    writeLeaseUntil: timestamp("write_lease_until"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -1368,13 +1410,13 @@ export const uploads = sqliteTable(
     check(
       "upload_ownership",
       sql`(
-    (${t.kind} = 'chat' and ${t.issueId} is null and ${t.projectId} is null and ${t.clientId} is not null and ${t.expiresAt} is not null and ${t.evidenceId} is null)
+    (${t.kind} = 'chat' and ${t.issueId} is null and ${t.projectId} is null and (${t.clientId} is not null or ${t.state} = 'deleted') and ${t.expiresAt} is not null and ${t.evidenceId} is null)
     or
     (${t.kind} in ('image', 'file') and ${t.issueId} is not null and ${t.projectId} is null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
     or
     (${t.kind} = 'project' and ${t.issueId} is null and ${t.projectId} is not null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
     or
-    (${t.kind} = 'evidence' and ${t.issueId} is not null and ${t.projectId} is null and ${t.evidenceId} is not null and ${t.clientId} is null and ${t.expiresAt} is null)
+    (${t.kind} = 'evidence' and ${t.issueId} is not null and ${t.projectId} is null and (${t.evidenceId} is not null or ${t.state} in ('pending', 'deleted')) and ${t.clientId} is null and ${t.expiresAt} is null)
   )`,
     ),
     check("upload_size", sql`${t.sizeBytes} between 1 and 25000000`),

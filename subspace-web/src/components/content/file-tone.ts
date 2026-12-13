@@ -12,6 +12,7 @@ const TONES: Readonly<Record<FileCategory, string>> = {
   image: "text-tone-cyan bg-tone-cyan/9",
   pdf: "text-tone-red bg-tone-red/9",
   markdown: "text-muted-foreground bg-muted-foreground/9",
+  mermaid: "text-muted-foreground bg-muted-foreground/9",
   text: "text-muted-foreground bg-muted-foreground/9",
   word: "text-tone-blue bg-tone-blue/9",
   spreadsheet: "text-tone-green bg-tone-green/9",

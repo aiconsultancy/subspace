@@ -28,7 +28,7 @@ export function DecisionView({ reference, logged }: DecisionViewProps) {
 
   return (
     <>
-      <PageHeader title={identifier} description="Decision" />
+      <PageHeader title={identifier} description="Decision" width="full" />
       <Breadcrumbs
         items={[
           { label: "Decisions", to: "/decisions" },

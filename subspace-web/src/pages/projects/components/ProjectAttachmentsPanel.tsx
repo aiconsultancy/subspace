@@ -4,6 +4,7 @@ import { FileTiles } from "@/components/content/index.ts";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useProjectAttachments } from "@/integrations/projects/queries.ts";
 import { FileDropArea } from "@/pages/issues/components/files/FileDropArea.tsx";
 
@@ -28,6 +29,7 @@ export function ProjectAttachmentsPanel({
   projectKey,
   canEdit,
 }: ProjectAttachmentsPanelProps) {
+  const { me } = useIdentity();
   const attachments = useProjectAttachments(projectKey);
   const files = useRef<HTMLDivElement>(null);
   const deletion = useProjectAttachmentDeletion(projectKey, files);
@@ -83,7 +85,11 @@ export function ProjectAttachmentsPanel({
                 action: (
                   <ProjectAttachmentActions
                     file={file}
-                    canDelete={canEdit && file.removal === "available"}
+                    canDelete={
+                      canEdit &&
+                      file.removal === "available" &&
+                      (!me.agentRank || file.uploadedBy.userId === me.userId)
+                    }
                     deleting={deletion.pending}
                     onDelete={deletion.handleAsk}
                   />

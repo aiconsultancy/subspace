@@ -22,6 +22,19 @@ function html(source: string, options: RenderMarkdownOptions = {}): string {
   return renderMarkdown(source, { origin: ORIGIN, ...options }).html;
 }
 
+describe("project attachments in Markdown", () => {
+  it("opens a relative project file in the viewer and leaves other origins alone", () => {
+    const url = "/api/v1/projects/PLAT/attachments/ATT-fixture/content";
+    const source = `[Project brief](${url}) [Other file](https://example.test${url})`;
+    const rendered = renderMarkdown(source);
+
+    expect(rendered.files).toStrictEqual([
+      { url, name: "Project brief", image: false },
+    ]);
+    expect(rendered.html).toContain('data-file-index="0"');
+  });
+});
+
 describe("renderMarkdown", () => {
   it.each([
     ["nothing", null],

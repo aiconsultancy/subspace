@@ -8,6 +8,7 @@ import {
 } from "@/lib/markdown/index.ts";
 import { REF_KIND_ATTRIBUTE } from "@/lib/refs/ref-dom.ts";
 
+import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import { MarkdownFileImage } from "./MarkdownFileImage.tsx";
 import { RefMark } from "./RefMark.tsx";
 import { SCROLLS_ATTRIBUTE } from "./viewer-keys.ts";
@@ -173,6 +174,15 @@ function convertElement(
   }
 
   if (tag === "pre") {
+    const code = element.firstElementChild;
+
+    if (
+      code?.localName === "code" &&
+      /^language-(?:mermaid|mmd)$/iu.test(code.className)
+    ) {
+      return <MermaidDiagram key={key} source={code.textContent} />;
+    }
+
     props["tabIndex"] = "0";
     props[SCROLLS_ATTRIBUTE] = "";
     props["aria-label"] = "Code block";

@@ -36,7 +36,7 @@ export function TrackersPanel({
           The trackers did not load. Reload the page to try again.
         </p>
       ) : (
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-3">
+        <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,max(15rem,calc((100%_-_2.25rem)/4))),1fr))] gap-3">
           {shown.map((tracker) => (
             <li key={tracker.id} className="flex">
               <TrackerCard tracker={tracker} projectName={projectName} />

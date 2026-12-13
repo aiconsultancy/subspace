@@ -1,5 +1,3 @@
-import { useLayoutEffect } from "react";
-
 import { Input } from "@/components/ui/input.tsx";
 
 import type { SearchDraft } from "./use-search-draft.ts";
@@ -20,12 +18,11 @@ export function UrlSearchBox({
   maxLength,
   className,
 }: UrlSearchBoxProps) {
-  const { cancel } = search;
-
-  useLayoutEffect(() => cancel, [cancel]);
+  const { field } = search;
 
   return (
     <Input
+      ref={field}
       type="search"
       aria-label={label}
       placeholder={placeholder}

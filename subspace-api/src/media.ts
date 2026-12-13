@@ -7,6 +7,7 @@ import {
   excel,
   imageTypes,
   issueFileTypes,
+  mermaid,
   pdf,
   validContent,
   word,
@@ -44,6 +45,7 @@ import {
   shortReference,
   uuidFromShortReference,
 } from "./short-reference";
+import { writeReservedUploads } from "./upload-write";
 import { dateTime, isUuid } from "./validation";
 
 type Row = typeof uploads.$inferSelect;
@@ -111,8 +113,11 @@ const imageDto = (row: Row, member: Member) => ({
   relayedCrew: null,
 });
 
+type ChatSourceReads = Pick<MediaReadStore, "readableIssue" | "scopedAccess">;
+type FindChatUpload = Pick<ChatUploadStore, "findByClientId">;
+
 /** The issue the member can read, or the 404 the read path reports for an unreadable one. */
-const requireReadableIssue = (media: MediaReadStore, member: Member, reference: string) =>
+const requireReadableIssue = (media: ChatSourceReads, member: Member, reference: string) =>
   Effect.flatMap(media.readableIssue(member, reference), (issue) =>
     issue ? Effect.succeed(issue) : Effect.fail(problem(404, "Issue not found.")),
   );
@@ -121,7 +126,7 @@ const requireReadableIssue = (media: MediaReadStore, member: Member, reference: 
  * A chat upload not verified from its chat source is hidden from anyone whose initiative scope limits
  * them. A shared attachment also needs its source issue to remain readable.
  */
-function requireChatSource(media: MediaReadStore, member: Member, row: Row) {
+function requireChatSource(media: ChatSourceReads, member: Member, row: Row) {
   return Effect.gen(function* () {
     if (!row.chatSourceVerified && (yield* media.scopedAccess(member)))
       return yield* Effect.fail(problem(404, "Upload not found."));
@@ -129,7 +134,7 @@ function requireChatSource(media: MediaReadStore, member: Member, row: Row) {
   });
 }
 
-function readChat(media: MediaReadStore, chats: ChatUploadStore, member: Member, key: string) {
+function readChat(media: ChatSourceReads, chats: FindChatUpload, member: Member, key: string) {
   return Effect.gen(function* () {
     const id = uuidFromReference(key);
     if (!id) return yield* Effect.fail(problem(404, "Upload not found."));
@@ -143,48 +148,30 @@ function readChat(media: MediaReadStore, chats: ChatUploadStore, member: Member,
   });
 }
 
-/**
- * If the row was deleted while its bytes were in flight, the cleanup may have claimed it and removed
- * the blob before this write landed. Only a verified deleted row loses its blob; a ready or pending
- * row keeps its bytes, and a failure here is logged without changing the request's outcome.
- */
-function releaseDeletedBlob(
-  stateOf: ChatUploadStore["stateOf"],
-  store: (typeof Storage)["Service"],
-  row: Row,
-) {
-  return stateOf(row).pipe(
-    Effect.flatMap((state) =>
-      state === "deleted" ? storageOperation(() => store.delete(objectKey(row))) : Effect.void,
-    ),
-    Effect.catch(() => Effect.logWarning("A blob of a deleted upload could not be removed.")),
-  );
-}
-
-/**
- * Writes the bytes, then finalises the row in its own transaction. Storage never runs inside that
- * transaction. A failure that leaves the row unpublished releases the blob only if the row is
- * verified deleted; pending and ready rows keep their bytes.
- */
-function commitBlob<A, E, R, Pending extends Row>(
-  finalise: (row: Pending) => Effect.Effect<A | undefined, E, R>,
-  stateOf: ChatUploadStore["stateOf"],
-  store: (typeof Storage)["Service"],
-  row: Pending,
+function commitBlob<Published, ReserveError, ReserveServices, E, R>(
+  reserve: Effect.Effect<UploadReservation<Row, Published>, ReserveError, ReserveServices>,
+  publish: (row: Row) => Effect.Effect<Published | undefined, E, R>,
+  cleanup: ChatUploadStore["cleanup"],
   bytes: Uint8Array,
+  finishOnDisconnect = false,
 ) {
-  const release = releaseDeletedBlob(stateOf, store, row);
-  return Effect.gen(function* () {
-    yield* storageOperation(() => store.put(objectKey(row), bytes)).pipe(
-      Effect.catch((error) => release.pipe(Effect.andThen(Effect.fail(error)))),
-    );
-    const ready = yield* finalise(row).pipe(
-      Effect.catch((error) => release.pipe(Effect.andThen(Effect.fail(error)))),
-    );
-    if (ready) return ready;
-    yield* release;
-    return yield* Effect.fail(problem(409, "The pending upload changed before it could be saved."));
-  });
+  return writeReservedUploads(
+    Effect.map(reserve, (reservation) =>
+      reservation.kind === "replay"
+        ? reservation
+        : {
+            kind: "reserved" as const,
+            pending: [{ row: reservation.row, loadBytes: Effect.succeed(bytes) }],
+            publish: Effect.flatMap(publish(reservation.row), (ready) =>
+              ready
+                ? Effect.succeed(ready)
+                : Effect.fail(problem(409, "The pending upload changed before it could be saved.")),
+            ),
+          },
+    ),
+    cleanup,
+    { finishOnDisconnect },
+  );
 }
 
 /** The bytes of a file an MCP client sent as base64, refusing any but the canonical encoding. */
@@ -228,9 +215,8 @@ function storeChatUpload(
         ),
       );
     }
-    const store = yield* Storage;
     const sha256 = digest(bytes);
-    const newRow = yield* chats.reserve({
+    const reserve = chats.reserve({
       organisationId: member.organisationId,
       uploadedById: member.id,
       clientId: input.uploadId,
@@ -242,7 +228,7 @@ function storeChatUpload(
       sha256,
       expiresAt: new Date(Date.now() + chatExpiration),
     });
-    if (!newRow) {
+    const existing = Effect.gen(function* () {
       const current = yield* chats.findByClientId(member.organisationId, input.uploadId);
       if (
         current?.uploadedById !== member.id ||
@@ -264,9 +250,20 @@ function storeChatUpload(
             "The upload is currently unavailable. If a pending upload stays unavailable after checking its ID, start a new share with a new UUID.",
           ),
         );
-      return chatDto(current);
-    }
-    return chatDto(yield* commitBlob(chats.markReady, chats.stateOf, store, newRow, bytes));
+      return current;
+    });
+    const row = yield* commitBlob(
+      Effect.gen(function* () {
+        const row = yield* reserve;
+        return row
+          ? ({ kind: "reserved", row } as const)
+          : ({ kind: "replay", published: yield* existing } as const);
+      }),
+      chats.markReady,
+      chats.cleanup,
+      bytes,
+    );
+    return chatDto(row);
   });
 }
 
@@ -280,12 +277,12 @@ export const chatUploadWith = (
 export const chatUpload = (member: Member, ref: string) =>
   withStores(({ chats, reads }) => chatUploadWith(reads, chats, member, ref));
 
-function verifiedBytes(row: Row) {
+function verifiedBytes(row: Row, cancellable = false) {
   return Effect.gen(function* () {
     const store = yield* Storage;
-    const bytes = yield* storageOperation(() => store.get(objectKey(row))).pipe(
-      Effect.mapError(() => problem(503, "The file is temporarily unavailable.")),
-    );
+    const bytes = yield* storageOperation((signal) =>
+      store.get(objectKey(row), cancellable ? signal : undefined),
+    ).pipe(Effect.mapError(() => problem(503, "The file is temporarily unavailable.")));
     if (bytes.byteLength !== row.sizeBytes || digest(bytes) !== row.sha256) {
       return yield* Effect.fail(problem(503, "The file could not be verified."));
     }
@@ -543,45 +540,42 @@ const addIssueMedia = (
     return yield* storeIssueMedia(writes, member, ref, kind, file, bytes);
   });
 
-/** The steps of one stored file: its owner's reservation and publication, and the upload state. */
-type FileReservation<E, R, Pending extends Row, Published> = {
+type FileReservation<Published, ReserveError, ReserveServices, PublishError, PublishServices> = {
   readonly reserve: (
     file: ReservedFile,
-  ) => Effect.Effect<UploadReservation<Pending, Published>, E, R>;
-  readonly publish: (row: Pending) => Effect.Effect<Published | undefined, E, R>;
-  readonly stateOf: ChatUploadStore["stateOf"];
-  readonly discardPending: (row: Row) => Effect.Effect<void, unknown>;
+  ) => Effect.Effect<UploadReservation<Row, Published>, ReserveError, ReserveServices>;
+  readonly publish: (
+    row: Row,
+  ) => Effect.Effect<Published | undefined, PublishError, PublishServices>;
+  readonly cleanup: MediaWriteStore["cleanup"];
 };
 
-/**
- * Checks the bytes against the file's name and type, reserves its row, writes the bytes and
- * publishes it. With `settle`, the save runs uninterrupted and a failure discards the pending row,
- * so no reservation outlives the request.
- */
-export function storeReservedFile<E, R, Pending extends Row, Published>(
-  steps: FileReservation<E, R, Pending, Published>,
+/** Validates and stores a file through the reservation and write lifecycle shared by media uploads. */
+export function storeReservedFile<
+  Published,
+  ReserveError,
+  ReserveServices,
+  PublishError,
+  PublishServices,
+>(
+  steps: FileReservation<Published, ReserveError, ReserveServices, PublishError, PublishServices>,
   file: { name: string; contentType: string },
   bytes: Buffer,
-  { settle }: { readonly settle: boolean },
+  { finishOnDisconnect }: { readonly finishOnDisconnect: boolean },
 ) {
-  const save = Effect.gen(function* () {
-    const store = yield* Storage;
+  return Effect.gen(function* () {
     if (!validContent(file.name, file.contentType, bytes)) {
       return yield* Effect.fail(problem(400, "The file does not match its name and media type."));
     }
-    const reservation = yield* steps.reserve({
-      name: file.name,
-      contentType: file.contentType,
-      sizeBytes: bytes.length,
-      sha256: digest(bytes),
-    });
-    if (reservation.kind === "replay") return reservation.published;
-    const { row } = reservation;
-    const commit = commitBlob(steps.publish, steps.stateOf, store, row, bytes);
-    if (!settle) return yield* commit;
-    return yield* commit.pipe(Effect.tapError(() => Effect.ignore(steps.discardPending(row))));
+    const { name, contentType } = file;
+    return yield* commitBlob(
+      steps.reserve({ name, contentType, sizeBytes: bytes.length, sha256: digest(bytes) }),
+      steps.publish,
+      steps.cleanup,
+      bytes,
+      finishOnDisconnect,
+    );
   });
-  return settle ? Effect.uninterruptible(save) : save;
 }
 
 function storeIssueMedia(
@@ -597,13 +591,11 @@ function storeIssueMedia(
     {
       reserve: (reserved) => writes.reserve(member, ref, kind, reserved, reuseOriginal),
       publish: (row) => writes.publish(member, row),
-      stateOf: writes.stateOf,
-      discardPending: writes.discardPending,
+      cleanup: writes.cleanup,
     },
     file,
     bytes,
-    // Finish or release the reservation if the MCP caller disconnects during the blob write.
-    { settle: reuseOriginal },
+    { finishOnDisconnect: reuseOriginal },
   );
 }
 
@@ -728,17 +720,63 @@ export const shareAttachment = (member: Member, mediaId: string, uploadId: strin
 export const attachChatUpload = (member: Member, issue: string, ref: string) =>
   withStores(({ reads, chats, writes }) =>
     Effect.gen(function* () {
-      const row = yield* readChat(reads, chats, member, isUuid(ref) ? reference(ref) : ref);
-      if (row.sizeBytes > maxIssueBytes || !issueFileTypes.some((type) => type === row.contentType))
+      const { file, loadBytes } = yield* chatUploadFileWith(reads, chats, member, ref);
+      if (
+        file.sizeBytes > maxIssueBytes ||
+        !issueFileTypes.some((type) => type === file.contentType)
+      )
         return yield* Effect.fail(
           problem(400, "This file type or size cannot be attached to an issue."),
         );
-      const bytes = Buffer.from(yield* verifiedBytes(row));
-      const file = { name: row.fileName, contentType: row.contentType };
       return mediaDescriptor(
-        yield* storeIssueMedia(writes, member, issue, "file", file, bytes, true),
+        yield* storeIssueMedia(writes, member, issue, "file", file, yield* loadBytes, true),
       );
     }),
+  );
+
+/** Resolve the source with the chat read policy before copying any verified bytes. */
+const chatUploadFileWith = (
+  reads: MediaReadStore,
+  chats: ChatUploadStore,
+  member: Member,
+  ref: string,
+) =>
+  Effect.map(readChat(reads, chats, member, isUuid(ref) ? reference(ref) : ref), (row) => ({
+    source: { reference: reference(row.clientId!), uploadId: row.id },
+    file: {
+      name: row.fileName,
+      contentType: row.contentType,
+      sizeBytes: row.sizeBytes,
+      sha256: row.sha256,
+    },
+    loadBytes: Effect.map(verifiedBytes(row), (bytes) => Buffer.from(bytes)),
+  }));
+
+export type ChatUploadSource = { reference: string; uploadId: string };
+
+export const readChatUploadSource = (
+  reads: ChatSourceReads,
+  chats: FindChatUpload,
+  member: Member,
+  source: ChatUploadSource,
+) =>
+  Effect.flatMap(readChat(reads, chats, member, source.reference), (row) =>
+    row.id === source.uploadId
+      ? Effect.succeed(row)
+      : Effect.fail(problem(404, "Upload not found.")),
+  );
+
+export const chatUploadFile = (member: Member, ref: string) =>
+  withStores(({ reads, chats }) =>
+    Effect.map(chatUploadFileWith(reads, chats, member, ref), ({ source, file }) => ({
+      source,
+      file,
+      loadBytes: withStores(({ reads, chats }) =>
+        Effect.flatMap(readChatUploadSource(reads, chats, member, source), (current) =>
+          verifiedBytes(current, true),
+        ),
+      ).pipe(Effect.map((bytes) => Buffer.from(bytes))),
+    })),
   );
 
 export const mediaTextRangeWith = (
@@ -796,9 +834,13 @@ export function textRange(row: Row, offset: number, limit: number) {
         truncated: projection.truncated,
       };
     }
-    if (row.contentType !== "text/markdown" && row.contentType !== "text/plain")
+    if (
+      row.contentType !== "text/markdown" &&
+      row.contentType !== "text/plain" &&
+      row.contentType !== mermaid
+    )
       return yield* Effect.fail(
-        problem(400, "Choose a plain-text, Markdown, DOCX, XLSX or PDF file."),
+        problem(400, "Choose a plain-text, Markdown, Mermaid, DOCX, XLSX or PDF file."),
       );
     const size = row.sizeBytes;
     if (offset > size)
