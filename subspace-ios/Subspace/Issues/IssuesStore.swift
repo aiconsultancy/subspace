@@ -83,6 +83,8 @@ final class IssuesStore {
     /// Only asks for the identity check: whether to end the session is decided there.
     @ObservationIgnored private let onRevoked: @MainActor () -> Void
     @ObservationIgnored private var scope: Scope? = Scope()
+    @ObservationIgnored private var isForeground = false
+    @ObservationIgnored private var wasAway = false
     /// Every write still running, whichever scope started it: an access change lets writes run
     /// on in a scope it has left, and only the end cancels them.
     @ObservationIgnored private var writes: [Int: Task<Void, Never>] = [:]
@@ -236,14 +238,70 @@ final class IssuesStore {
         guard let old = scope else { return }
         old.cancelReads()
         scope = Scope()
-        // Started before any suspension, so each belongs to this scope: a later refusal, close or
-        // access change cancels it like any other request.
-        let work = [
+        for task in refresh() { await task?.value }
+    }
+
+    // MARK: Live updates
+
+    /// The scene moved. In the foreground the current scope follows its projects' live updates;
+    /// leaving it ends the subscription, and coming back catches up first. The view only reports
+    /// the scene, so cancelling its task stops nothing the store started.
+    func setForeground(_ active: Bool) {
+        guard let scope, active != isForeground else { return }
+        isForeground = active
+        guard active else {
+            scope.stopLive()
+            wasAway = true
+            return
+        }
+        if wasAway, snapshot.hasLoadedContent {
+            refresh()
+        } else {
+            followLive()
+        }
+        wasAway = false
+    }
+
+    /// Subscribes the current scope to its projects' updates: one subscription per scope, made
+    /// again only when the scope's projects change.
+    private func followLive() {
+        guard isForeground, let scope, let catalogue = snapshot.catalogue else { return }
+        let keys = catalogue.projects.map(\.key).sorted()
+        guard scope.liveKeys != keys else { return }
+        let events = service.updates(projectKeys: keys)
+        scope.follow(keys, Task { [weak self] in
+            for await event in events {
+                self?.receive(event, in: scope)
+            }
+        })
+    }
+
+    private func receive(_ event: IssueLiveEvent, in origin: Scope) {
+        guard origin === scope else { return }
+        switch event {
+        case .accessChanged:
+            Task { await accessChanged() }
+        case .resyncRequired:
+            refresh()
+        case .issueChanged(let change):
+            let id = change.issueId
+            guard snapshot.shows(id) || snapshot.row(id) != nil,
+                  max(snapshot.details[id]?.fields.version ?? .min, snapshot.row(id)?.version ?? .min) < change.version
+            else { return }
+            _ = startRead(id)
+        }
+    }
+
+    /// Reloads the list and rereads the open issue and Quick Jump. Each is started before any
+    /// suspension, so it belongs to the current scope: a later refusal, close or access change
+    /// cancels it like any other request.
+    @discardableResult
+    private func refresh() -> [Task<Void, Never>?] {
+        [
             startReload(),
             snapshot.openIssue.flatMap { startRead($0.id) },
             snapshot.quickJump.flatMap { startQuickJump($0.query) },
         ]
-        for task in work { await task?.value }
     }
 
     /// Ends the store for good: in-flight work is cancelled and every later result is dropped.
@@ -464,6 +522,8 @@ final class IssuesStore {
         switch outcome {
         case .success(let value):
             mutate { apply(&$0, value) }
+            // A new list may bring the scope's projects: follow their updates.
+            if key == .list { followLive() }
             // A detail older than its row was not cached: read the issue again, once per row version.
             if case .issue(let id) = level, let version = snapshot.rereadVersion(id) {
                 mutate { $0.rereads[id] = version }
@@ -578,12 +638,30 @@ private final class Scope {
         for key in Set(tokens.keys).union(tasks.keys) where !key.isWrite {
             cancel(key)
         }
+        stopLive()
+    }
+
+    /// The project keys this scope's live subscription follows.
+    private(set) var liveKeys: [String]?
+    private var live: Task<Void, Never>?
+
+    func follow(_ keys: [String], _ task: Task<Void, Never>) {
+        live?.cancel()
+        liveKeys = keys
+        live = task
+    }
+
+    func stopLive() {
+        live?.cancel()
+        live = nil
+        liveKeys = nil
     }
 
     func cancelAll() {
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
         tokens.removeAll()
+        stopLive()
     }
 }
 

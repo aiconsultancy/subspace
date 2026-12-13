@@ -29,6 +29,8 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     private var checksCancellation = true
     private var sentUpdates: [IssueUpdateRequest] = []
     private var readLag: Int64 = 0
+    private var streams: [Int: (keys: [String], continuation: AsyncStream<IssueLiveEvent>.Continuation)] = [:]
+    private var subscriptions: [[String]] = []
     private var observesCancellation = false
 
     init(pageSize: Int = 1) {
@@ -164,7 +166,30 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
         return try await base.addComment(request)
     }
 
+    /// The project keys of each live subscription still open.
+    var openSubscriptions: [[String]] { lock.withLock { streams.keys.sorted().compactMap { streams[$0]?.keys } } }
+    /// The project keys of every live subscription made, in order.
+    var allSubscriptions: [[String]] { lock.withLock { subscriptions } }
+
+    /// Delivers a live event to every open subscription.
+    func send(_ event: IssueLiveEvent) {
+        for stream in lock.withLock({ Array(streams.values) }) {
+            stream.continuation.yield(event)
+        }
+    }
+
     func updates(projectKeys: [String]) -> AsyncStream<IssueLiveEvent> {
-        base.updates(projectKeys: projectKeys)
+        AsyncStream { continuation in
+            let id = lock.withLock {
+                nextID += 1
+                streams[nextID] = (projectKeys, continuation)
+                subscriptions.append(projectKeys)
+                return nextID
+            }
+            continuation.onTermination = { [weak self] _ in
+                guard let self else { return }
+                _ = lock.withLock { self.streams.removeValue(forKey: id) }
+            }
+        }
     }
 }
