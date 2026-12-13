@@ -377,6 +377,37 @@ class TsxPackages(unittest.TestCase):
                        b'{"app":{"id":".hidden"}}', b'not json', b'[1]'):
             self.assertIn("names no valid app ID", self.refusal(self.header(header)), header)
 
+    def test_only_the_prefix_and_header_are_read(self):
+        path = self.header(b'{"app":{"id":"dev.example.big"}}')
+        with open(path, "r+b") as file:
+            file.truncate(8 << 30)  # sparse: 8 GiB that a whole-file read could not hold
+        read = []
+        real_open = open
+
+        class Recording:
+            def __init__(self, file):
+                self._file = file
+
+            def read(self, size=-1):
+                read.append(size)
+                return self._file.read(size)
+
+            def __getattr__(self, name):
+                return getattr(self._file, name)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._file.close()
+
+        capture.open = lambda *args, **kwargs: Recording(real_open(*args, **kwargs))
+        try:
+            self.assertEqual(capture.tsx_app_id(path), "dev.example.big")
+        finally:
+            del capture.open
+        self.assertEqual(read, [12, len(b'{"app":{"id":"dev.example.big"}}')])
+
     def test_a_header_at_the_limit_is_read(self):
         path = self.header(b"{}", length=capture.TSX_HEADER_LIMIT)
         self.assertIn("runs past the end", self.refusal(path))

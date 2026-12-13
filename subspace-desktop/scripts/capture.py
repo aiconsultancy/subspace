@@ -266,18 +266,20 @@ def tsx_app_id(package: Path) -> str:
     length as a little-endian u32 and the header itself. The store keeps
     each app as <app id>.nshpkg and refuses any other name. The app verifies
     the package, so a wrong ID is refused, not trusted."""
-    data = package.read_bytes()
-    if len(data) < 12:
-        raise CaptureError(f"capture: {package} is truncated: no package prefix")
-    if data[:4] != b"NSHP":
-        raise CaptureError(f"capture: {package} is not an nsh package")
-    header_len = int.from_bytes(data[8:12], "little")
-    if header_len > TSX_HEADER_LIMIT:
-        raise CaptureError(f"capture: {package} has an oversized header ({header_len} bytes; nsh allows 16 MiB)")
-    if 12 + header_len > len(data):
-        raise CaptureError(f"capture: {package} is truncated: its header runs past the end")
+    with open(package, "rb") as file:
+        prefix = file.read(12)
+        if len(prefix) < 12:
+            raise CaptureError(f"capture: {package} is truncated: no package prefix")
+        if prefix[:4] != b"NSHP":
+            raise CaptureError(f"capture: {package} is not an nsh package")
+        header_len = int.from_bytes(prefix[8:12], "little")
+        if header_len > TSX_HEADER_LIMIT:
+            raise CaptureError(f"capture: {package} has an oversized header ({header_len} bytes; nsh allows 16 MiB)")
+        if 12 + header_len > os.fstat(file.fileno()).st_size:
+            raise CaptureError(f"capture: {package} is truncated: its header runs past the end")
+        header = file.read(header_len)
     try:
-        app = json.loads(data[12:12 + header_len]).get("app")
+        app = json.loads(header).get("app")
         app_id = app.get("id") if isinstance(app, dict) else None
     except (ValueError, AttributeError):
         app_id = None
