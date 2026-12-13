@@ -28,20 +28,20 @@ export function useIssueProjectScope(
   const saved = useSyncExternalStore(subscribeToLastProject, readLastProject);
   const projects = directory.data?.filter(({ archived }) => !archived);
   const explicit = fromUrl?.trim();
+  const error = directory.error === null ? null : toApiError(directory.error);
 
   const all =
     explicit === allProjects ||
     (!explicit &&
       (saved === allProjects ||
         (defaultAll &&
-          (saved === null || !projectByKey(projects ?? [], saved)))));
+          (saved === null ||
+            error !== null ||
+            (projects !== undefined && !projectByKey(projects, saved))))));
 
-  const error = directory.error === null ? null : toApiError(directory.error);
-
-  const selection: IssueProjectSelection =
-    all && projects !== undefined
-      ? { status: "all", projects }
-      : resolveProjectSelection(explicit, directory.data, error, saved);
+  const selection: IssueProjectSelection = all
+    ? { status: "all", projects: projects ?? [] }
+    : resolveProjectSelection(explicit, directory.data, error, saved);
 
   return { selection, refetch: directory.refetch };
 }

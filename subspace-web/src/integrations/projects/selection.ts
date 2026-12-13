@@ -35,7 +35,10 @@ export function readLastProject() {
 
 export function subscribeToLastProject(notify: () => void) {
   const onStorage = ({ key }: StorageEvent) => {
-    if (key === lastProjectKey || key === null) notify();
+    if (key === lastProjectKey || key === null) {
+      inMemory = null;
+      notify();
+    }
   };
 
   globalThis.addEventListener("storage", onStorage);

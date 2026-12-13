@@ -49,7 +49,13 @@ export function useMyIssues(
   const ready = selection.status === "all" || project !== null;
   const { subIssues } = controls;
   const [filters, setFilters] = useState(noFilters);
-  const [firstTab, setFirstTab] = useState<MyIssuesTab | null>(null);
+
+  const [firstTab, setFirstTab] = useState<{
+    readonly project: string | undefined;
+    readonly tab: MyIssuesTab;
+  } | null>(null);
+
+  const defaultTab = firstTab?.project === key ? firstTab?.tab : undefined;
 
   const tabQueries = useMemo(
     () =>
@@ -65,15 +71,16 @@ export function useMyIssues(
 
   const counts = useIssueCounts(tabQueries, ready);
 
-  // Chosen once, from the first counts, so a live refresh never switches tab.
+  // Choose from the first counts for this scope. Live refresh keeps the tab.
   if (
     urlTab === undefined &&
-    firstTab === null &&
+    ready &&
+    defaultTab === undefined &&
     counts.every((count) => !count.isPending)
   )
-    setFirstTab(firstTabWithIssues(counts));
+    setFirstTab({ project: key, tab: firstTabWithIssues(counts) });
 
-  const tab = urlTab ?? firstTab;
+  const tab = urlTab ?? defaultTab ?? null;
   const fields = myIssuesFilterFields(tab);
   const applied = applicableFilters(filters, fields);
 
@@ -84,7 +91,9 @@ export function useMyIssues(
 
   const projects = "projects" in selection ? selection.projects : [];
   const editable = editableProjects(identity, projects);
-  const canEdit = editable.length > 0 || canEditAnywhere(identity);
+
+  const canEdit =
+    editable.length > 0 || (key === undefined && canEditAnywhere(identity));
 
   // Readable projects that are not archived.
   const current = key ? [key] : projects.map((item) => item.key);
