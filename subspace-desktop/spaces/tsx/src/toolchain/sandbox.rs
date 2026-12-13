@@ -1,8 +1,9 @@
 //! The macOS sandbox nsh runs in, and the folders it may read.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+use std::{fs, path::PathBuf};
 
 use super::Prepared;
 
@@ -10,6 +11,7 @@ use super::Prepared;
 /// folder above its `bin` folder when that holds nsh's `runtime` folder, as
 /// mise's install does, or else only the binary's own folder. A shared
 /// `bin` such as `~/.cargo/bin` or `~/.local/bin` never opens its parent.
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub(super) fn install_dir(nsh: &Path) -> PathBuf {
     let bin = nsh.parent().unwrap_or(Path::new("/"));
     match (bin.file_name(), bin.parent()) {
