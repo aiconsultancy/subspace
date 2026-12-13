@@ -183,12 +183,16 @@ export function CommentMentionEditor({
   }
 
   function paste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    const raw = event.clipboardData.getData(mentionClipboard);
+    const clipboard = event.nativeEvent.clipboardData;
+
+    if (typeof clipboard?.getData !== "function") return;
+
+    const raw = clipboard.getData(mentionClipboard);
 
     if (raw === "") return;
 
     const insert = readMentionText(raw);
-    const visible = event.clipboardData.getData("text/plain");
+    const visible = clipboard.getData("text/plain");
 
     if (
       insert.text !== visible ||
