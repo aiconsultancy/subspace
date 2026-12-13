@@ -40,11 +40,12 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
       {issue ? (
         <PageHeader
           title={issueKey}
+          width="full"
           description={issue.type === "tracker" ? "Tracker" : "Issue"}
           actions={actions}
         />
       ) : (
-        <PageHeader title={issueKey} />
+        <PageHeader title={issueKey} width="full" />
       )}
       <RefreshNotice failed={page.refreshFailed} />
       {issue ? (

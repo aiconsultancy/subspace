@@ -19,7 +19,11 @@ export function ProjectListView({ tabTitle }: ProjectListViewProps) {
   const { directory } = list;
 
   const header = (
-    <PageHeader title="Projects" description={listDescription(list.scoped)} />
+    <PageHeader
+      title="Projects"
+      description={listDescription(list.scoped)}
+      width="full"
+    />
   );
 
   if (directory.data === undefined && directory.error)
