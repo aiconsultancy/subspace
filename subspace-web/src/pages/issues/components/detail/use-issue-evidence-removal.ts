@@ -62,10 +62,15 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
           : writeProblem(failure, "evidence");
     }
 
+    // A session reset mid-removal must not leave the confirmation disabled, but a newer
+    // attempt keeps its own busy state.
+    if (pending.current === attempt) {
+      pending.current = null;
+      setBusy(false);
+    }
+
     if (!scope.current) return;
 
-    pending.current = null;
-    setBusy(false);
     setProblem(message);
 
     if (message === null && attempt.dismissed) toast.success(successMessage);

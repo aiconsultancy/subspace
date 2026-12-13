@@ -10,7 +10,7 @@ import { contentKeys } from "@/integrations/files/keys.ts";
 import { fileCacheFor } from "@/integrations/files/queries.ts";
 import { invalidateProjectEvidence } from "@/integrations/project-evidence/invalidation.ts";
 
-import { fetchIssueEvidence } from "./api.ts";
+import { fetchIssue, fetchIssueEvidence } from "./api.ts";
 import { issueKeys } from "./keys.ts";
 
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
@@ -56,33 +56,124 @@ export function useIssueEvidence(key: string) {
   return useQuery(issueEvidenceQuery(useServices(), key));
 }
 
+/** Reads an issue's evidence and activity again, both keyed by the issue's UUID. */
 export async function refreshIssueEvidence(
   queryClient: QueryClient,
-  key: string,
+  issueId: string,
 ) {
-  const marker = issueKeys.activity("").at(-1);
-
   await Promise.all([
-    queryClient.invalidateQueries({ queryKey: issueKeys.issueEvidence(key) }),
     queryClient.invalidateQueries({
-      queryKey: issueKeys.details,
-      predicate: (query) =>
-        query.queryKey.at(-1) === marker && query.meta?.["issueId"] === key,
+      queryKey: issueKeys.issueEvidence(issueId),
     }),
+    queryClient.invalidateQueries({ queryKey: issueKeys.activity(issueId) }),
   ]);
+}
+
+const goneKinds: ReadonlySet<string> = new Set([
+  "issueNotFound",
+  "evidenceNotFound",
+  "evidenceImageNotFound",
+  "evidenceRemoved",
+]);
+
+/** An API error saying the evidence's issue, entry or screenshot has gone. */
+export const evidenceGone = ({ kind }: { readonly kind: string }) =>
+  goneKinds.has(kind);
+
+/** Whether the cached entry already lists the screenshot uploaded with this key. */
+export function evidenceKeyPublished(
+  queryClient: QueryClient,
+  { key, evidenceId }: { readonly key: string; readonly evidenceId: string },
+  idempotencyKey: string,
+) {
+  return (
+    evidenceList(queryClient, key)
+      ?.state.data?.items.find(({ id }) => id === evidenceId)
+      ?.media.some((image) => image.idempotencyKey === idempotencyKey) ?? false
+  );
+}
+
+/** Calls back whenever a cached evidence list changes. */
+export function onEvidenceListChange(
+  queryClient: QueryClient,
+  listener: () => void,
+) {
+  const [area, detail, , evidence] = issueKeys.issueEvidence("");
+
+  return queryClient.getQueryCache().subscribe((event) => {
+    const query: EvidenceQuery = event.query;
+    const key = query.queryKey;
+
+    if (key[0] === area && key[1] === detail && key[3] === evidence) listener();
+  });
+}
+
+/**
+ * The project the issue is in now, from its most recently read detail. A queued write keeps
+ * only the issue's UUID, so after a move this names the destination project.
+ */
+function currentProject(queryClient: QueryClient, issueId: string) {
+  const [area, detail] = issueKeys.details;
+  let latest: { project: string; at: number } | undefined;
+
+  for (const query of queryClient.getQueryCache().findAll({
+    queryKey: issueKeys.details,
+  })) {
+    const { queryKey, state } = query;
+    // TanStack erases the types here; an issue detail key holds an IssueDetail.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const issue = state.data as IssueDetail | undefined;
+
+    if (
+      queryKey.length === 3 &&
+      queryKey[0] === area &&
+      queryKey[1] === detail &&
+      issue?.id === issueId &&
+      (latest === undefined || state.dataUpdatedAt > latest.at)
+    )
+      latest = { project: issue.projectKey, at: state.dataUpdatedAt };
+  }
+
+  return latest?.project;
+}
+
+/**
+ * The issue's current project: from its cached detail, else read by its UUID, which survives a
+ * move. A failed read leaves the project unknown, and its Evidence page as it was.
+ */
+async function projectOf(
+  { api, queryClient }: Pick<Services, "api" | "queryClient">,
+  issueId: string,
+) {
+  const cached = currentProject(queryClient, issueId);
+
+  if (cached !== undefined) return cached;
+
+  try {
+    const issue = await fetchIssue(api, issueId);
+
+    return issue.projectKey;
+  } catch {
+    return null;
+  }
+}
+
+async function refreshProjectEvidence(
+  services: Pick<Services, "api" | "queryClient">,
+  issueId: string,
+) {
+  const project = await projectOf(services, issueId);
+
+  if (project !== null)
+    invalidateProjectEvidence(services.queryClient, project);
 }
 
 /** Refreshes the issue and the views affected by a successful evidence write. */
 export async function refreshIssueEvidenceAfterWrite(
-  queryClient: QueryClient,
-  key: string,
-  identifier = key,
+  services: Pick<Services, "api" | "queryClient">,
+  issueId: string,
 ) {
-  const project =
-    queryClient.getQueryData<IssueDetail>(issueKeys.detail(key))?.projectKey ??
-    queryClient.getQueryData<IssueDetail>(issueKeys.detail(identifier))
-      ?.projectKey ??
-    identifier.slice(0, identifier.lastIndexOf("-"));
+  const { queryClient } = services;
 
   const dependentLists = {
     queryKey: issueKeys.all,
@@ -96,10 +187,10 @@ export async function refreshIssueEvidenceAfterWrite(
 
   // An in-flight read could otherwise publish its result after invalidation.
   void queryClient.cancelQueries(dependentLists);
-  invalidateProjectEvidence(queryClient, project);
 
   await Promise.all([
-    refreshIssueEvidence(queryClient, key),
+    refreshProjectEvidence(services, issueId),
+    refreshIssueEvidence(queryClient, issueId),
     queryClient.invalidateQueries(dependentLists),
   ]);
 }

@@ -81,7 +81,7 @@ export function useConversation(
   const activity = useActivity(issue, true);
   const entries = activity.data?.items ?? [];
   const decisionKeys = useDecisionKeys(loggedDecisionIds(entries));
-  const writes = useCommentWrites(key);
+  const writes = useCommentWrites(issue);
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -94,8 +94,12 @@ export function useConversation(
 
     setNotice(conflict ? conflictText : writeProblem(problem, "comment"));
 
-    if (conflict || problem.kind === "forbidden")
+    if (conflict || problem.kind === "forbidden") {
       void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
+      void queryClient.invalidateQueries({
+        queryKey: issueKeys.activity(issue.id),
+      });
+    }
   };
 
   /** Runs a write; true when it worked. */

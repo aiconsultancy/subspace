@@ -8,6 +8,22 @@ export function evidenceNeighbours(ids: readonly string[], id: string) {
   return [...ids.slice(index + 1), ...ids.slice(0, index).toReversed()];
 }
 
+/**
+ * The item's own element and, when focus is in a dialog the item opened (a portal, such as its
+ * screenshot viewer), that dialog too: both belong to the item.
+ */
+function ownedElements(item: HTMLElement, target: EventTarget) {
+  if (!(target instanceof Element) || item.contains(target)) return [item];
+
+  return [
+    item,
+    target.closest('[role="dialog"], [role="alertdialog"]') ?? target,
+  ];
+}
+
+const within = (elements: readonly Element[], node: Node) =>
+  elements.some((element) => element.contains(node));
+
 /** Remembers which item owns focus until focus moves or the item disappears. */
 export function useEvidenceItemFocus(
   ids: readonly string[],
@@ -15,7 +31,7 @@ export function useEvidenceItemFocus(
 ) {
   const focused = useRef<{
     id: string;
-    element: HTMLElement;
+    elements: readonly Element[];
     neighbours: readonly string[];
   }>(null);
 
@@ -25,7 +41,7 @@ export function useEvidenceItemFocus(
     function releaseOnOutsideClick(event: PointerEvent) {
       if (
         event.target instanceof Node &&
-        !focused.current?.element.contains(event.target)
+        !within(focused.current?.elements ?? [], event.target)
       )
         focused.current = null;
     }
@@ -57,19 +73,19 @@ export function useEvidenceItemFocus(
   }, [ids]);
 
   return (id: string) => ({
+    // React delivers focus from the item's portals here too, so its dialogs count as the item.
     handleFocus: (event: FocusEvent<HTMLElement>) => {
-      if (event.currentTarget.contains(event.target))
-        focused.current = {
-          id,
-          element: event.currentTarget,
-          neighbours: evidenceNeighbours(ids, id),
-        };
+      focused.current = {
+        id,
+        elements: ownedElements(event.currentTarget, event.target),
+        neighbours: evidenceNeighbours(ids, id),
+      };
     },
     handleBlur: (event: FocusEvent<HTMLElement>) => {
       if (
         event.relatedTarget !== null &&
-        !event.currentTarget.contains(event.relatedTarget) &&
-        focused.current?.id === id
+        focused.current?.id === id &&
+        !within(focused.current.elements, event.relatedTarget)
       )
         focused.current = null;
     },

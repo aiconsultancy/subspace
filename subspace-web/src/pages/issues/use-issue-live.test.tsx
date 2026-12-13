@@ -6,12 +6,18 @@ import { describe, expect, it } from "vitest";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
-import { screenshot } from "@/test/issue-evidence-writes.ts";
+import {
+  screenshot,
+  watchProjectEvidence,
+} from "@/test/issue-evidence-writes.ts";
 import { server } from "@/test/msw-server.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 const oldIdentifier = "MOB-31";
+const [image] = issueEvidenceEntry.media;
+
+if (image === undefined) throw new Error("Missing screenshot fixture.");
 
 describe("evidence live updates", { timeout: 15_000 }, () => {
   it("refreshes evidence after the open issue moves to another project", async () => {
@@ -31,7 +37,7 @@ describe("evidence live updates", { timeout: 15_000 }, () => {
       ),
     );
 
-    const { live } = await renderLive("/issues/PLAT-31");
+    const { live, services } = await renderLive("/issues/PLAT-31");
 
     const article = await screen.findByRole(
       "article",
@@ -90,6 +96,22 @@ describe("evidence live updates", { timeout: 15_000 }, () => {
     ).toBeVisible();
     await waitFor(() => {
       expect(live.watched()).toContain("MOB");
+    });
+
+    // A retry after the move refreshes the destination project's Evidence page.
+    const generation = watchProjectEvidence(services, "MOB");
+
+    server.use(
+      http.post("*/api/v1/issues/:reference/evidence/:entry/images", () =>
+        HttpResponse.json(
+          { ...image, mediaRevision: 1, media: remote.media },
+          { status: 201 },
+        ),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Retry failed.png" }));
+    await waitFor(() => {
+      expect(generation()).toBe(1);
     });
 
     remote = {
