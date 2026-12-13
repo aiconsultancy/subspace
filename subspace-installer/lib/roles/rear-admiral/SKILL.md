@@ -15,6 +15,18 @@ For a fresh review, coordinate one isolated launch per reviewer through
 the captain's skill. Check existing results and quota before assigning
 another ship. A different ship alone cannot establish isolation.
 
+## Shared build capacity
+
+For ships sharing a VM, sequence heavy builds, full suites, database runs
+and expensive hooked pushes in one fleet command thread. Ask each ship
+for active jobs first. Let them finish and keep light work moving. Grant
+one ready ship at a time unless the operator provides independent capacity.
+Name the holder, job, pinned head and next check-in. Use request order
+among ready ships. Requeue a ship waiting for a worker, quota or headroom.
+Confirm release and that the job has stopped before granting the next slot.
+If a holder goes quiet, check actual activity before reassigning. Arrange
+an approved runner for recurring pressure and report the failed step.
+
 ## Provider quota
 
 Follow the usage guard guidance in your officer instructions when a ship

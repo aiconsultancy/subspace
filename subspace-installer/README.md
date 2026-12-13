@@ -2980,6 +2980,14 @@ cap, so a leak in either cannot take the fleet off the air by itself;
 when the whole VM runs out of memory. Limits need the unified cgroup
 hierarchy (cgroup v2), which Ubuntu 24.04 and Debian 12 use.
 
+### Scheduling heavy checks
+
+Captains and crew share a [build procedure](lib/roles/captain/TOOLS.md#shared-build-capacity).
+The rear admiral coordinates heavy jobs on the VM. The optional Linux
+`flock` example guards cooperating foreground commands on that host.
+It does not enforce a queue or change memory limits. Reduce parallel
+build workers when several linkers could exhaust one ship's allowance.
+
 ### How the installer sizes them
 
 The installer reads the VM's memory (`MemTotal`) on every run.
