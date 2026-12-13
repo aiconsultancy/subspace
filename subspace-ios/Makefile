@@ -29,7 +29,7 @@ $(TEAR):
 	mise exec -- cargo install --locked --git https://github.com/anomalyco/tear --rev $(TEAR_REV) tear-cli --root "$(CURDIR)/core/target/tear-$(TEAR_REV)"
 core-tear: $(TEAR)
 	mise exec -- cargo build --locked --manifest-path core/Cargo.toml --features tear-faults $(addprefix --example ,$(TEAR_HOSTS))
-	for host in $(TEAR_HOSTS); do "$(TEAR)" test --host "core/target/debug/examples/$$host" $(TEAR_FLAGS) || exit $$?; done
+	for host in $(TEAR_HOSTS); do "$(TEAR)" test --host "$${CARGO_TARGET_DIR:-core/target}/debug/examples/$$host" $(TEAR_FLAGS) || exit $$?; done
 project: $(PROJECT_DEPS)
 	mise exec -- tuist generate --no-open
 build: project
