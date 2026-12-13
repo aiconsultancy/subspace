@@ -164,6 +164,9 @@ function convertElement(
   if (SCROLLING_BLOCKS.has(tag)) {
     props["tabIndex"] = "0";
     props[SCROLLS_ATTRIBUTE] = "";
+    props["aria-label"] = tag === "table" ? "Table" : "Code block";
+
+    if (tag === "pre") props["role"] = "group";
   }
 
   if (tag === "a" && fileIndex !== null) {

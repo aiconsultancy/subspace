@@ -8,7 +8,8 @@ export const SCROLLS_ATTRIBUTE = "data-scrolls";
 function inScrollingBlock(target: Element | null) {
   const block = target?.closest(`[${SCROLLS_ATTRIBUTE}]`) ?? null;
 
-  return block !== null && block.scrollWidth > block.clientWidth;
+  // The browser reports whole pixels for both measurements.
+  return block !== null && block.scrollWidth - block.clientWidth > 1;
 }
 
 /**
