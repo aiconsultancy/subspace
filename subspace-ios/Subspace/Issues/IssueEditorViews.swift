@@ -1,52 +1,67 @@
 import SwiftUI
 
-public struct IssueCreateSheet: View {
+/// Creates an issue from the session's new-issue draft, which outlives the sheet.
+struct IssueCreateSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var viewModel: IssueCreateViewModel
+    let store: IssuesStore
+    @State private var selectedProjectId: String
     @FocusState private var isTitleFocused: Bool
-    private let onCreated: (IssueDetail) -> Void
+    private let onCreated: (IssuesSnapshot.CreatedIssue) -> Void
 
-    public init(viewModel: IssueCreateViewModel, onCreated: @escaping (IssueDetail) -> Void) {
-        _viewModel = State(initialValue: viewModel)
+    init(
+        store: IssuesStore,
+        defaultProjectScope: IssueProjectScope = .allProjects,
+        onCreated: @escaping (IssuesSnapshot.CreatedIssue) -> Void
+    ) {
+        self.store = store
         self.onCreated = onCreated
+        let editable = store.snapshot.editableProjects
+        let scoped: IssueProject? = if case .project(let key) = defaultProjectScope {
+            editable.first { $0.key == key }
+        } else {
+            nil
+        }
+        _selectedProjectId = State(initialValue: (scoped ?? editable.first)?.id ?? "")
     }
 
-    public var body: some View {
+    private var draft: Binding<DraftStore.NewIssue> {
+        Binding(get: { store.drafts.newIssue }, set: { store.drafts.newIssue = $0 })
+    }
+
+    private var canSubmit: Bool {
+        !store.snapshot.isCreating && !selectedProjectId.isEmpty
+            && !draft.wrappedValue.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
         NavigationStack {
             Form {
-                if let errorMessage = viewModel.errorMessage {
+                if let errorMessage = store.snapshot.createError {
                     Section {
                         Text(errorMessage)
                             .foregroundStyle(.red)
                     }
                 }
                 Section("Project") {
-                    Picker("Project", selection: $viewModel.selectedProjectId) {
-                        ForEach(viewModel.projects) { project in
+                    Picker("Project", selection: $selectedProjectId) {
+                        ForEach(store.snapshot.editableProjects) { project in
                             Text("\(project.key) · \(project.name)").tag(project.id)
                         }
                     }
                 }
                 Section("Issue") {
-                    TextField("Title", text: $viewModel.title)
+                    TextField("Title", text: draft.title)
                         .focused($isTitleFocused)
                         .accessibilityIdentifier("issueCreate.titleField")
-                    TextField(
-                        "Markdown description",
-                        text: $viewModel.description,
-                        axis: .vertical
-                    )
-                    .lineLimit(4...10)
-                    .accessibilityIdentifier("issueCreate.descriptionField")
+                    TextField("Markdown description", text: draft.description, axis: .vertical)
+                        .lineLimit(4...10)
+                        .accessibilityIdentifier("issueCreate.descriptionField")
                 }
             }
             .navigationTitle("New issue")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 isTitleFocused = true
-            }
-            .onDisappear {
-                viewModel.cancel()
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -57,13 +72,15 @@ public struct IssueCreateSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
                         Task {
-                            if let created = await viewModel.submit() {
+                            await store.create(in: selectedProjectId)
+                            let snapshot = store.snapshot
+                            if let created = snapshot.created, snapshot.createError == nil {
                                 onCreated(created)
                                 dismiss()
                             }
                         }
                     }
-                    .disabled(!viewModel.canSubmit)
+                    .disabled(!canSubmit)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityIdentifier("issueCreate.submitButton")
                 }
@@ -151,6 +168,6 @@ struct IssueQuickJumpSheet: View {
 
 #if DEBUG
 #Preview("Issues workspace") {
-    IssuesWorkspaceView(model: IssuesWorkspaceModel(service: FakeIssuesService.sample()))
+    IssuesWorkspaceView(store: IssuesStore(service: FakeIssuesService.sample(), drafts: DraftStore()))
 }
 #endif

@@ -12,14 +12,14 @@ struct RootView: View {
     /// While a replacement is pending, whether the pairing screen or the paired shell shows.
     @State private var showsPendingPairing = false
     @State private var foregroundReturn = ForegroundReturnDetector()
-    var fixtureIssues: IssuesWorkspaceModel?
+    var fixtureIssues: IssuesStore?
 
     init(
         session: AppSession,
         channelsService: (any ChannelsService)? = nil,
         networkService: NetworkServiceProtocol,
         initialSection: AppSection = .defaultSelection,
-        fixtureIssues: IssuesWorkspaceModel? = nil
+        fixtureIssues: IssuesStore? = nil
     ) {
         self.session = session
         self.channelsService = channelsService
@@ -38,7 +38,7 @@ struct RootView: View {
                     ? .accessibility3 : dynamicTypeSize
             )
         } else if let fixtureIssues {
-            IssuesWorkspaceView(model: fixtureIssues)
+            IssuesWorkspaceView(store: fixtureIssues)
         } else {
             pairingGate
         }

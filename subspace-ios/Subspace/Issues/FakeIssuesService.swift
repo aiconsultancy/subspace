@@ -20,6 +20,7 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
     private var nextPageFailureStorage: IssueFailure?
     private var nextReadFailureStorage: IssueFailure?
     private var nextWriteErrorStorage: IssueServiceError?
+    private var conflictOnNextWriteStorage: String?
     private var createdCount: Int = 110
     private var commentCounter: Int = 20
     private var observers: [UUID: LiveObserver] = [:]
@@ -372,6 +373,14 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
         }
     }
 
+    /// Makes the next update meet another client's edit of the title, made just before it lands:
+    /// the update fails with a stale version that carries the newer issue.
+    public func simulateConflictOnNextWrite(title: String) {
+        lock.withLock {
+            conflictOnNextWriteStorage = title
+        }
+    }
+
     /// Simulates a concurrent edit on another client and broadcasts an `issueChanged` live event.
     @discardableResult
     public func simulateServerEdit(
@@ -610,6 +619,12 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
     public func updateIssue(_ request: IssueUpdateRequest) async throws -> IssueDetail {
         if let error = takeNextWriteErrorLocked() {
             throw error
+        }
+        if let title = lock.withLock({ () -> String? in
+            defer { conflictOnNextWriteStorage = nil }
+            return conflictOnNextWriteStorage
+        }) {
+            throw IssueServiceError.staleVersion(latest: simulateServerEdit(issueId: request.issueId, title: title))
         }
 
         let updated: IssueDetail = try lock.withLock {

@@ -41,12 +41,12 @@ final class RevocationRoutingTests: XCTestCase {
         let service = FakeIssuesService.sample()
         service.setNextListFailure(.deviceRevoked)
         var reports = 0
-        let issues = IssuesWorkspaceModel(service: service, debounce: .zero) { reports += 1 }
+        let issues = IssuesStore(service: service, drafts: DraftStore(), debounce: .zero) { reports += 1 }
 
-        await issues.store.reload()
+        await issues.reload()
 
         XCTAssertEqual(reports, 1)
-        XCTAssertNotEqual(issues.store.snapshot.phase, .ended, "only the session's identity check ends it")
+        XCTAssertNotEqual(issues.snapshot.phase, .ended, "only the session's identity check ends it")
     }
 
     func testConcurrentIdentityChecksShareOneRunAndOneFollowUp() async throws {

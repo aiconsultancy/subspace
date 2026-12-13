@@ -54,6 +54,22 @@ extension IssuesSnapshot {
         return [exact] + candidates.filter { $0.id != exact.id }
     }
 
+    var hasEnded: Bool { phase == .ended }
+
+    func project(of detail: IssueDetail) -> IssueProject? {
+        catalogue?.projects.first { $0.id == detail.fields.projectId }
+    }
+
+    /// Whether the member may edit the issue; nothing is editable until the catalogue says so.
+    func canEdit(_ detail: IssueDetail) -> Bool {
+        project(of: detail)?.isEditable ?? false
+    }
+
+    /// The issue a confirmed create made, when the list can show it.
+    var createdIssueToOpen: String? {
+        created.flatMap { details[$0.id] == nil ? nil : $0.id }
+    }
+
     private var bannerFailure: IssueFailure? {
         guard hasLoadedContent, case .failed(let failure) = phase, !failure.isAccountLevel else { return nil }
         return failure == .network ? .offline : failure
