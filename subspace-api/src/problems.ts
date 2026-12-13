@@ -85,8 +85,6 @@ export const problemTypes = {
   evidenceImageNotFound: "urn:subspace:problem:evidence-image-not-found",
   evidenceRemoved: "urn:subspace:problem:evidence-removed",
   uploadInProgress: "urn:subspace:problem:upload-in-progress",
-  /** A caller's idempotency key that already added evidence to a different issue (409). */
-  idempotencyKeyReused: "urn:subspace:problem:idempotency-key-reused",
   legacyDecisionMissing: "https://httpstatuses.com/404",
 
   /** A pairing invite that is unknown, malformed, expired, revoked or already used (401). */

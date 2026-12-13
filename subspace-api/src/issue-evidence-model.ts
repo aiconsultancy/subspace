@@ -95,7 +95,7 @@ export const AddIssueEvidence = Schema.Struct({
   pullRequestUrl: Schema.optional(PullRequestUrl),
   commitSha: Schema.optional(CommitSha),
   relayedCrew: OptionalRelay,
-  idempotencyKey: Schema.optionalKey(IdempotencyKey),
+  idempotencyKey: Schema.optional(IdempotencyKey),
 });
 
 export const EditIssueEvidence = Schema.Struct({

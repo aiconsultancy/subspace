@@ -140,18 +140,19 @@ export const entryImagesFilter = (
     inArray(uploads.state, ["pending", "ready"]),
   );
 
-/** One screenshot of an entry in the given state: pending to publish it, ready to remove it. */
-export const entryImageInState = (
+/** Deletion preserves replay keys only for screenshots that were published. */
+export const deletedEvidenceImageKey = (uploads: Uploads) =>
+  sql`case when ${uploads.state} = 'pending' then null else ${uploads.idempotencyKey} end`;
+
+/** The one pending evidence screenshot a finished upload makes ready. */
+export const pendingEvidenceImageFilter = (
   uploads: Uploads,
   organisationId: string,
-  evidenceId: string,
   mediaId: string,
-  state: "pending" | "ready",
 ) =>
   and(
     eq(uploads.organisationId, organisationId),
-    eq(uploads.kind, evidenceUploadKind),
-    eq(uploads.evidenceId, evidenceId.toLowerCase()),
     eq(uploads.id, mediaId.toLowerCase()),
-    eq(uploads.state, state),
+    eq(uploads.kind, evidenceUploadKind),
+    eq(uploads.state, "pending"),
   );

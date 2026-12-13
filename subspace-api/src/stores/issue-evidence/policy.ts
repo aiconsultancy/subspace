@@ -14,7 +14,6 @@ import type {
   IssueEvidenceImageRow,
   IssueEvidenceReadStore,
   IssueEvidenceRow,
-  IssueEvidenceSnapshot,
   IssueEvidenceStore,
 } from "./contract";
 
@@ -85,22 +84,9 @@ export function issueEvidenceDtos(
 ) {
   return Effect.gen(function* () {
     if (!rows.length) return [];
-    const live = rows.filter((row) => row.removedAt === null).map((row) => row.id);
-    const images = live.length ? yield* store.images(member.organisationId, live) : [];
-    return yield* dtosWithImages(store, member, rows, images, writable);
-  });
-}
-
-/** Builds entry DTOs from screenshots already read, such as a transition's snapshot. */
-function dtosWithImages(
-  store: Pick<IssueEvidenceReadStore, "profiles">,
-  member: Member,
-  rows: readonly IssueEvidenceRow[],
-  images: readonly IssueEvidenceImageRow[],
-  writable: boolean,
-) {
-  return Effect.gen(function* () {
     const { organisationId } = member;
+    const live = rows.filter((row) => row.removedAt === null).map((row) => row.id);
+    const images = live.length ? yield* store.images(organisationId, live) : [];
     const byEntry = Map.groupBy(images, (image) => image.evidenceId);
     const ids = [
       ...new Set(
@@ -203,10 +189,11 @@ function changeableEntry(
   member: Member,
   issue: ScopedIssue,
   evidenceId: string,
+  allowRemoved = false,
 ) {
   return Effect.gen(function* () {
     const row = yield* scopedEntry(store, member, issue, evidenceId);
-    if (row.removedAt) return yield* Effect.fail(missingEntry());
+    if (row.removedAt && !allowRemoved) return yield* Effect.fail(missingEntry());
     if (!mayChange(member, row))
       return yield* Effect.fail(problem(403, "An agent may change only the evidence it added."));
     return row;
@@ -219,15 +206,6 @@ const changedValue = <T>(wanted: T | undefined, current: T) =>
 
 function entryDto(store: IssueEvidenceReadStore, member: Member, row: IssueEvidenceRow) {
   return Effect.map(issueEvidenceDtos(store, member, [row], true), ([dto]) => dto!);
-}
-
-/** The entry DTO of a screenshot transition's snapshot, without reading its screenshots again. */
-function snapshotDto(
-  store: IssueEvidenceReadStore,
-  member: Member,
-  { entry, images }: IssueEvidenceSnapshot,
-) {
-  return Effect.map(dtosWithImages(store, member, [entry], images, true), ([dto]) => dto!);
 }
 
 export function listIssueEvidence(
@@ -283,21 +261,16 @@ export function addIssueEvidence(
     const { organisationId } = member;
     const { idempotencyKey } = input;
     yield* store.lockIssues(organisationId);
-    // The requested issue is resolved and checked first, so a key is never replayed elsewhere.
-    const { issue, archived } = yield* lockedEvidenceIssue(store, member, reference);
     const saved =
       idempotencyKey === undefined
         ? undefined
         : yield* store.replayEntry(organisationId, member.id, idempotencyKey);
+    const { issue, archived } = yield* lockedEvidenceIssue(
+      store,
+      member,
+      saved?.issueId ?? reference,
+    );
     if (saved) {
-      if (saved.issueId !== issue.id)
-        return yield* Effect.fail(
-          typedProblem(
-            409,
-            problemTypes.idempotencyKeyReused,
-            "This idempotency key already added evidence to another issue. Use a new key.",
-          ),
-        );
       if (saved.removedAt)
         return yield* Effect.fail(
           typedProblem(
@@ -378,24 +351,27 @@ export function removeIssueEvidence(
     const row = yield* changeableEntry(store, member, issue, evidenceId);
     if (version !== row.version)
       return yield* Effect.fail(problem(409, "The evidence version is stale.", row.version));
-    const removed = yield* store.removeEntry(organisationId, issue.id, row.id, {
+    const removed = yield* store.markRemoved(organisationId, issue.id, row.id, {
       version: row.version + 1,
       removedById: member.id,
     });
     if (!removed) return yield* Effect.fail(missingEntry());
+    const images = yield* store.images(organisationId, [row.id]);
+    yield* store.deleteImages(organisationId, row.id);
+    const final = images.length
+      ? yield* store.incrementMediaRevision(organisationId, issue.id, row.id, images.length)
+      : removed;
     yield* recordIssueActivity(store, member, issue.id, "evidence.removed", {
       evidenceId: row.id,
     });
-    return yield* snapshotDto(store, member, removed);
+    return yield* entryDto(store, member, final);
   });
 }
 
 /**
  * Registers a pending screenshot on a live entry the member may change, within the entry's limit.
  * The bytes are written after this transaction commits, and `publishIssueEvidenceImage` makes the
- * screenshot ready. A keyed retry is looked up first, for the caller on the entry, so a replay
- * answers the same whatever has happened to the entry since; only a fresh reservation needs a live
- * entry the caller may change.
+ * screenshot ready.
  */
 export function reserveIssueEvidenceImage(
   store: IssueEvidenceStore,
@@ -409,9 +385,15 @@ export function reserveIssueEvidenceImage(
     const { organisationId } = member;
     yield* store.lockIssues(organisationId);
     const { issue, archived } = yield* lockedEvidenceIssue(store, member, reference);
+    const row = yield* changeableEntry(
+      store,
+      member,
+      issue,
+      evidenceId,
+      idempotencyKey !== undefined,
+    );
     if (idempotencyKey !== undefined) {
-      const entry = yield* scopedEntry(store, member, issue, evidenceId);
-      const saved = yield* store.replayImage(organisationId, entry.id, member.id, idempotencyKey);
+      const saved = yield* store.replayImage(organisationId, row.id, member.id, idempotencyKey);
       if (saved?.state === "pending") {
         if (saved.createdAt >= pendingUploadCutoff(new Date()))
           return yield* Effect.fail(
@@ -423,7 +405,7 @@ export function reserveIssueEvidenceImage(
           );
         yield* store.discardPendingImage(saved);
       } else if (saved?.state === "ready") {
-        const published = yield* imageSnapshot(store, member, entry, saved);
+        const published = yield* imageSnapshot(store, member, row, saved);
         return { kind: "replay", published } as const;
       } else if (saved) {
         return yield* Effect.fail(
@@ -435,7 +417,7 @@ export function reserveIssueEvidenceImage(
         );
       }
     }
-    const row = yield* changeableEntry(store, member, issue, evidenceId);
+    if (row.removedAt) return yield* Effect.fail(missingEntry());
     if (archived) return yield* Effect.fail(archivedEvidence());
     if ((yield* store.imageCount(organisationId, row.id)) >= issueEvidenceImageMaximum)
       return yield* Effect.fail(
@@ -459,26 +441,17 @@ export function reserveIssueEvidenceImage(
   });
 }
 
-/** A screenshot with its entry's media at a revision, as an upload and its replay answer. */
-const uploadedImageDto = (
-  member: Member,
-  image: IssueEvidenceImageRow,
-  { entry, images }: IssueEvidenceSnapshot,
-) => ({
-  ...issueEvidenceImageDto(image, member.id),
-  mediaRevision: entry.mediaRevision,
-  media: images.map((item) => issueEvidenceImageDto(item, member.id)),
-});
-
 function imageSnapshot(
   store: IssueEvidenceReadStore,
   member: Member,
   entry: IssueEvidenceRow,
   image: IssueEvidenceImageRow,
 ) {
-  return Effect.map(store.images(member.organisationId, [entry.id]), (images) =>
-    uploadedImageDto(member, image, { entry, images }),
-  );
+  return Effect.map(store.images(member.organisationId, [entry.id]), (images) => ({
+    ...issueEvidenceImageDto(image, member.id),
+    mediaRevision: entry.mediaRevision,
+    media: images.map((item) => issueEvidenceImageDto(item, member.id)),
+  }));
 }
 
 /**
@@ -494,18 +467,14 @@ export function publishIssueEvidenceImage(
   return Effect.gen(function* () {
     const issue = yield* evidenceIssue(store, member, pending.issueId!);
     const row = yield* changeableEntry(store, member, issue, pending.evidenceId!);
-    const published = yield* store.publishImage(
-      member.organisationId,
-      issue.id,
-      row.id,
-      pending.id,
-    );
-    if (!published) return undefined;
+    const ready = yield* store.markImageReady(member.organisationId, pending.id);
+    if (!ready) return undefined;
     yield* recordIssueActivity(store, member, issue.id, "evidence.edited", {
       evidenceId: row.id,
-      addedMediaId: published.image.id,
+      addedMediaId: ready.id,
     });
-    return uploadedImageDto(member, published.image, published);
+    const updated = yield* store.incrementMediaRevision(member.organisationId, issue.id, row.id, 1);
+    return yield* imageSnapshot(store, member, updated, ready);
   });
 }
 
@@ -520,15 +489,15 @@ export function removeIssueEvidenceImage(
     const { organisationId } = member;
     const issue = yield* evidenceIssue(store, member, reference);
     const row = yield* changeableEntry(store, member, issue, evidenceId);
-    const removed = isUuid(mediaId)
-      ? yield* store.removeImage(organisationId, issue.id, row.id, mediaId)
-      : undefined;
-    if (!removed) return yield* Effect.fail(missingImage());
+    const image = isUuid(mediaId) ? yield* store.image(organisationId, row.id, mediaId) : undefined;
+    if (!image || image.state !== "ready") return yield* Effect.fail(missingImage());
+    yield* store.deleteImages(organisationId, row.id, image.id);
+    const updated = yield* store.incrementMediaRevision(organisationId, issue.id, row.id, 1);
     yield* recordIssueActivity(store, member, issue.id, "evidence.edited", {
       evidenceId: row.id,
-      removedMediaId: mediaId.toLowerCase(),
+      removedMediaId: image.id,
     });
-    return yield* snapshotDto(store, member, removed);
+    return yield* entryDto(store, member, updated);
   });
 }
 

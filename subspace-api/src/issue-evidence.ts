@@ -182,7 +182,7 @@ const entryParams = { ...params, evidenceId: Uuid };
 const imageParams = { ...entryParams, mediaId: Uuid };
 const evidenceImageFile = Schema.Struct({
   file: Multipart.SingleFileSchema,
-  idempotencyKey: Schema.optionalKey(IdempotencyKey),
+  idempotencyKey: Schema.optional(IdempotencyKey),
 }).pipe(HttpApiSchema.asMultipart({ maxParts: 2, maxFileSize: maxImageBytes }));
 
 export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")

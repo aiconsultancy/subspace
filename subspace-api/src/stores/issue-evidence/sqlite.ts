@@ -6,12 +6,12 @@ import {
   type SqliteIssueTransaction,
 } from "../issue-activity/sqlite";
 import { issueScopeReadsSqlite, issueScopeWritesSqlite } from "../issue-scope/sqlite";
-import { deletedUpload, discardPendingUpload } from "../uploads/query";
+import { discardPendingUpload } from "../uploads/query";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
 import { assembleProjectEvidencePage, type ProjectEvidenceRow } from "./project-page";
 import { projectEvidencePage } from "./project-query";
 import {
-  entryImageInState,
+  deletedEvidenceImageKey,
   entryImagesFilter,
   evidenceImagesFilter,
   evidenceImageReplayFilter,
@@ -20,6 +20,7 @@ import {
   evidenceUploadKind,
   liveEvidenceFilter,
   newestEvidenceFirst,
+  pendingEvidenceImageFilter,
   servedEvidenceImageFilter,
   uploadOrder,
 } from "./query";
@@ -92,21 +93,8 @@ export function sqliteIssueEvidenceStore(
   tx: SqliteIssueTransaction,
   append: AppendSqliteIssueActivity,
 ): IssueEvidenceStore {
-  const reads = sqliteIssueEvidenceReadStore(tx);
-  const readyImages = (organisationId: string, evidenceId: string) =>
-    reads.images(organisationId, [evidenceId]);
-  /** Advances the media revision after a screenshot transition and reads the result. */
-  const advance = (organisationId: string, issueId: string, evidenceId: string, count: number) =>
-    Effect.gen(function* () {
-      const [entry] = yield* tx
-        .update(issueEvidence)
-        .set({ mediaRevision: sql`${issueEvidence.mediaRevision} + ${count}` })
-        .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
-        .returning();
-      return { entry: entry!, images: yield* readyImages(organisationId, evidenceId) };
-    });
   return {
-    ...reads,
+    ...sqliteIssueEvidenceReadStore(tx),
     ...issueScopeWritesSqlite(tx, append),
     replayEntry: (...scope) =>
       tx
@@ -134,6 +122,25 @@ export function sqliteIssueEvidenceStore(
         .returning()
         .pipe(Effect.map(([row]) => row)),
     discardPendingImage: (row) => tx.run(discardPendingUpload(uploads, row)).pipe(Effect.asVoid),
+    incrementMediaRevision: (organisationId, issueId, evidenceId, count) =>
+      tx
+        .update(issueEvidence)
+        .set({ mediaRevision: sql`${issueEvidence.mediaRevision} + ${count}` })
+        .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
+        .returning()
+        .pipe(Effect.map(([row]) => row!)),
+    markRemoved: (organisationId, issueId, evidenceId, change) =>
+      tx
+        .update(issueEvidence)
+        .set({
+          version: change.version,
+          removedById: change.removedById,
+          removedAt: sqlite.epochMilliseconds,
+          updatedAt: sqlite.epochMilliseconds,
+        })
+        .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
+        .returning()
+        .pipe(Effect.map(([row]) => row)),
     imageCount: (organisationId, evidenceId) =>
       tx
         .select({ count: count() })
@@ -146,46 +153,24 @@ export function sqliteIssueEvidenceStore(
         .values({ organisationId, issueId, kind: evidenceUploadKind, ...image })
         .returning()
         .pipe(Effect.map(([row]) => row)),
-    publishImage: (organisationId, issueId, evidenceId, mediaId) =>
-      Effect.gen(function* () {
-        const [image] = yield* tx
-          .update(uploads)
-          .set({ state: "ready" })
-          .where(entryImageInState(uploads, organisationId, evidenceId, mediaId, "pending"))
-          .returning();
-        if (!image) return undefined;
-        return { image, ...(yield* advance(organisationId, issueId, evidenceId, 1)) };
-      }),
-    removeImage: (organisationId, issueId, evidenceId, mediaId) =>
-      Effect.gen(function* () {
-        const [image] = yield* tx
-          .update(uploads)
-          .set(deletedUpload(uploads))
-          .where(entryImageInState(uploads, organisationId, evidenceId, mediaId, "ready"))
-          .returning({ id: uploads.id });
-        if (!image) return undefined;
-        return yield* advance(organisationId, issueId, evidenceId, 1);
-      }),
-    removeEntry: (organisationId, issueId, evidenceId, change) =>
-      Effect.gen(function* () {
-        const [removed] = yield* tx
-          .update(issueEvidence)
-          .set({
-            version: change.version,
-            removedById: change.removedById,
-            removedAt: sqlite.epochMilliseconds,
-            updatedAt: sqlite.epochMilliseconds,
-          })
-          .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
-          .returning();
-        if (!removed) return undefined;
-        const published = yield* readyImages(organisationId, evidenceId);
-        yield* tx
-          .update(uploads)
-          .set(deletedUpload(uploads))
-          .where(entryImagesFilter(uploads, organisationId, evidenceId));
-        if (!published.length) return { entry: removed, images: [] };
-        return yield* advance(organisationId, issueId, evidenceId, published.length);
-      }),
+    image: (organisationId, evidenceId, mediaId) =>
+      tx
+        .select()
+        .from(uploads)
+        .where(entryImagesFilter(uploads, organisationId, evidenceId, mediaId))
+        .pipe(Effect.map(([row]) => row)),
+    markImageReady: (organisationId, mediaId) =>
+      tx
+        .update(uploads)
+        .set({ state: "ready" })
+        .where(pendingEvidenceImageFilter(uploads, organisationId, mediaId))
+        .returning()
+        .pipe(Effect.map(([row]) => row)),
+    deleteImages: (organisationId, evidenceId, mediaId) =>
+      tx
+        .update(uploads)
+        .set({ state: "deleted", idempotencyKey: deletedEvidenceImageKey(uploads) })
+        .where(entryImagesFilter(uploads, organisationId, evidenceId, mediaId))
+        .pipe(Effect.asVoid),
   };
 }
