@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectAttachment } from "../src/media-contract";
 import { projectAttachmentId, projectAttachmentReference } from "../src/project-media";
-import { maxMcpFileBytes } from "../src/mcp-limits";
+import { maxIssueBytes } from "../src/media";
+import { maxMcpProjectUploadRequestBytes } from "../src/mcp-limits";
 import { projectAttachmentReferencePrefix } from "../src/short-reference";
 import { storage } from "../src/storage";
 import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
@@ -419,8 +420,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await request(path, 403, "DELETE", undefined, "viewer");
         for (const role of ["outsider", "foreign", "otherCaptain"] as const)
           await request(path, 404, "DELETE", undefined, role);
-        expect(await request<boolean>(path, 200, "DELETE", undefined, "captain")).toBe(true);
-        expect(await request<boolean>(path, 200, "DELETE", undefined, "contributor")).toBe(false);
+        await request(path, 403, "DELETE", undefined, "captain");
+        expect(await request<boolean>(path, 200, "DELETE", undefined, "contributor")).toBe(true);
+        expect(await request<boolean>(path, 200, "DELETE", undefined, "admin")).toBe(false);
         await request(path, 404);
         await request(`${path}/content`, 404);
         expect((await list()).items.map((item) => item.id)).not.toContain(file.id);
@@ -432,6 +434,46 @@ for (const engine of ["sqlite", "postgres"] as const) {
           "project.attachmentDeleted",
         ]);
         expect(audit.items.every((item) => item.projectId === projectId)).toBe(true);
+      });
+
+      test("an agent can delete their own upload through either route", async () => {
+        const one = await upload("captain", 201, "agent-one.txt", "text/plain", text("First.\n"));
+        expect(
+          await request<boolean>(
+            `/projects/${projectId}/attachments/${one.reference}`,
+            200,
+            "DELETE",
+            undefined,
+            "captain",
+          ),
+        ).toBe(true);
+        const two = await upload("captain", 201, "agent-two.txt", "text/plain", text("Second.\n"));
+        const result = await tool("captain", "subspace_delete_project_attachment", {
+          attachment: two.reference,
+        });
+        expect(result).toMatchObject({ isError: false, content: [{ text: "true" }] });
+      });
+
+      test("larger MCP uploads are reserved for the project file tool", async () => {
+        const base64 = Buffer.alloc(512_000, 65).toString("base64");
+        const response = await api.call("/mcp", who("admin").token, "POST", {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "subspace_create_chat_upload", arguments: { base64 } },
+        });
+        expect(response.status).toBe(413);
+        const upload = await tool<Attachment>(
+          "admin",
+          "subspace_create_project_attachment",
+          {
+            project: "PAF",
+            fileName: "large.md",
+            contentType: "text/markdown",
+            base64,
+          },
+        );
+        expect(upload).toMatchObject({ isError: false, structuredContent: { sizeBytes: 512_000 } });
       });
 
       test("an archived project keeps its files readable and refuses changes", async () => {
@@ -482,10 +524,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
           project: "PAF",
           fileName: "largest.txt",
           contentType: "text/plain",
-          base64: Buffer.alloc(maxMcpFileBytes, 97).toString("base64"),
+          base64: Buffer.alloc(maxIssueBytes, 97).toString("base64"),
         });
         expect(largest.isError).toBeFalsy();
-        expect(largest.structuredContent.sizeBytes).toBe(maxMcpFileBytes);
+        expect(largest.structuredContent.sizeBytes).toBe(maxIssueBytes);
         expect(
           (
             await tool<boolean>("captain", "subspace_delete_project_attachment", {
@@ -508,7 +550,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
                 project: "PAF",
                 fileName: "large.txt",
                 contentType: "text/plain",
-                base64: Buffer.alloc(200_000, 97).toString("base64"),
+                base64: Buffer.alloc(maxMcpProjectUploadRequestBytes, 97).toString("base64"),
               },
             },
           },

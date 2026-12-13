@@ -1,6 +1,6 @@
 import { Marked } from "marked";
 
-import { isIssueFileUrl } from "@/lib/files/file-kind.ts";
+import { isIssueFileUrl, isMarkdownFileUrl } from "@/lib/files/file-kind.ts";
 
 import { mentionExtension } from "./mentions.ts";
 import { escapeHtml, isExternalHref, safeHref } from "./safe-href.ts";
@@ -101,7 +101,7 @@ function renderImage(
   if (target === null)
     return `<span class="${MARKDOWN_CLASSES.imageLink}">${imageLabel(text)}</span>`;
 
-  const name = isIssueFileUrl(target) ? fileNameAttribute(text) : "";
+  const name = isMarkdownFileUrl(target) ? fileNameAttribute(text) : "";
 
   if (isIssueFileUrl(target) && options.fileImages === "inline") {
     return `<img class="${MARKDOWN_CLASSES.fileImage}" ${FILE_IMAGE_SOURCE_ATTRIBUTE}="${escapeHtml(target)}" alt="${escapeHtml(alt)}"${titleAttribute(title)}${name}>`;

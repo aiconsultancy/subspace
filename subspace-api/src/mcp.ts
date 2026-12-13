@@ -1,5 +1,5 @@
-import { Effect, Result, Schema } from "effect";
-import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { ByteSize, Effect, Option, Result, Schema, Semaphore } from "effect";
+import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { MediaImage } from "./media";
 import { CurrentMember } from "./identity";
@@ -15,7 +15,7 @@ import {
   viewToolMeta,
 } from "./mcp-apps";
 import { isSession, newSession, sessionHeader } from "./mcp-sessions";
-import { maxMcpRequestBytes } from "./mcp-limits";
+import { maxMcpProjectUploadRequestBytes, maxMcpRequestBytes } from "./mcp-limits";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { BearerAuth } from "./middleware";
 import { endpointErrors, problem } from "./problems";
@@ -126,6 +126,10 @@ function negotiated(
   });
 }
 
+const largeRequestSlots = Semaphore.makeUnsafe(2);
+
+const oversized = () => rpcError(null, -32600, "Request exceeds the MCP size limit.", 413);
+
 function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlySet<string>) {
   return Effect.gen(function* () {
     yield* admitted(request);
@@ -134,21 +138,57 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     ) {
       return rpcError(null, -32600, "Use application/json.", 415);
     }
-    if (Number(request.headers["content-length"]) > maxMcpRequestBytes) {
-      return rpcError(null, -32600, "Request exceeds the MCP size limit.", 413);
-    }
-    const raw = yield* request.arrayBuffer.pipe(
-      Effect.mapError(() => problem(400, "The MCP request body could not be read.")),
+    const length = Number(request.headers["content-length"]);
+    if (length > maxMcpProjectUploadRequestBytes) return oversized();
+    if (Number.isSafeInteger(length) && length <= maxMcpRequestBytes)
+      return yield* dispatch(request, hidden, maxMcpRequestBytes);
+
+    // Keep a slot for the full lifetime of a potentially large request, including tool dispatch.
+    const response = yield* largeRequestSlots.withPermitsIfAvailable(1)(
+      dispatch(request, hidden, maxMcpProjectUploadRequestBytes),
     );
-    if (raw.byteLength > maxMcpRequestBytes)
-      return rpcError(null, -32600, "Request exceeds the MCP size limit.", 413);
+    return Option.getOrElse(response, () =>
+      rpcError(null, -32600, "Project attachment uploads are busy. Try again shortly.", 503).pipe(
+        HttpServerResponse.setHeader("Retry-After", "1"),
+      ),
+    );
+  });
+}
+
+function dispatch(
+  request: HttpServerRequest.HttpServerRequest,
+  hidden: ReadonlySet<string>,
+  limit: number,
+) {
+  return Effect.gen(function* () {
+    const body = yield* Effect.suspend(() => request.arrayBuffer).pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(limit)),
+      Effect.result,
+      Effect.timeoutOption("30 seconds"),
+    );
+    if (Option.isNone(body))
+      return rpcError(null, -32600, "The MCP request took too long to read.", 408);
+    if (Result.isFailure(body.value)) {
+      const { reason } = body.value.failure;
+      return reason._tag === "RequestParseError" && reason.reason === "BodyTooLarge"
+        ? oversized()
+        : yield* Effect.fail(problem(400, "The MCP request body could not be read."));
+    }
+
+    const raw = body.value.success;
+    if (raw.byteLength > limit) return oversized();
+    const large = raw.byteLength > maxMcpRequestBytes;
     const parsed = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown))(
       new TextDecoder().decode(raw),
     );
-    if (Result.isFailure(parsed)) return rpcError(null, -32700, "Invalid JSON.", 400);
+    if (Result.isFailure(parsed))
+      return large ? oversized() : rpcError(null, -32700, "Invalid JSON.", 400);
     const decoded = Schema.decodeUnknownResult(Message)(parsed.success);
-    if (Result.isFailure(decoded)) return rpcError(null, -32600, "Invalid JSON-RPC request.", 400);
+    if (Result.isFailure(decoded))
+      return large ? oversized() : rpcError(null, -32600, "Invalid JSON-RPC request.", 400);
     const { method, id, params } = decoded.success;
+    if (large && (method !== "tools/call" || params?.name !== "subspace_create_project_attachment"))
+      return oversized();
     const views = yield* McpViews;
     const bundle = views?.bundle ?? null;
     const { appTools, headers } = yield* negotiated(request, method, params?.capabilities);

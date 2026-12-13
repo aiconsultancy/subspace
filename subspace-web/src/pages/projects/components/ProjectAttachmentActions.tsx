@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 
+import { formatDate } from "@/lib/format/dates.ts";
 import { Button } from "@/components/ui/button.tsx";
 
 import type { ProjectAttachment } from "@/integrations/projects/types.ts";
@@ -36,30 +37,36 @@ export function ProjectAttachmentActions({
   onDelete,
 }: ProjectAttachmentActionsProps) {
   return (
-    <div className="flex flex-wrap gap-1">
-      <Button
-        variant="ghost"
-        size="xs"
-        aria-label={`Copy reference for ${file.fileName}`}
-        onClick={() => {
-          void copyReference(file);
-        }}
-      >
-        Copy reference
-      </Button>
-      {canDelete ? (
+    <div className="flex min-w-0 flex-col gap-1">
+      <p className="min-w-0 break-words text-xs text-muted-foreground">
+        {file.uploadedBy.displayName} ·{" "}
+        <time dateTime={file.createdAt}>{formatDate(file.createdAt)}</time>
+      </p>
+      <div className="flex flex-wrap gap-1">
         <Button
           variant="ghost"
           size="xs"
-          disabled={deleting}
-          aria-label={`Delete ${file.fileName}`}
-          onClick={(event) => {
-            onDelete(file, event.currentTarget);
+          aria-label={`Copy reference for ${file.fileName}`}
+          onClick={() => {
+            void copyReference(file);
           }}
         >
-          Delete
+          Copy reference
         </Button>
-      ) : null}
+        {canDelete ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            disabled={deleting}
+            aria-label={`Delete ${file.fileName}`}
+            onClick={(event) => {
+              onDelete(file, event.currentTarget);
+            }}
+          >
+            Delete
+          </Button>
+        ) : null}
+      </div>
     </div>
   );
 }

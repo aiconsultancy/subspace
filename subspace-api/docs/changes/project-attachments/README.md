@@ -21,7 +21,7 @@ download its files. Uploading and deleting need Contributor access to the
 project; viewers are refused with 403, a project the caller cannot read
 returns 404, and an archived project refuses changes with 409. Fleet agents
 have the access their fleet's initiatives give them, like any other project
-write.
+write, and may delete only files they uploaded.
 
 Each attachment has a short reference: `ATT-` followed by the 16 bytes of its
 UUID in unpadded base64url, 22 characters in all. It is stable, URL-safe and
@@ -35,10 +35,9 @@ The list is newest first by default, with `order=oldest` to reverse it, and
 `uploadedBy` filters by a user UUID or `me`. A cursor is bound to the filters
 it was issued with.
 
-An agent's upload through MCP travels as base64 inside one MCP request, which
-`/mcp` caps at 256,000 bytes, so the tool takes files of at most 180,000 bytes,
-leaving room for the request around them. Larger files, up to the 10,000,000-byte limit, go through the upload
-route.
+The upload route and `subspace_create_project_attachment` accept files up to
+10,000,000 bytes. The MCP upload request has room for base64 encoding and
+JSON. Other MCP tools still use the standard 256,000-byte request limit.
 
 An agent's upload through MCP that repeats the same name, type and bytes
 returns the file it already added, so a retry after a lost response makes no
@@ -51,8 +50,9 @@ removes the bytes. Uploads and deletions record `project.attachmentAdded` and
 `project.attachmentDeleted` audit entries.
 
 The web app shows a project's files on its overview, newest first, with the
-issue file viewer, a Copy reference action, and Add files and Delete for those
-who may edit the project.
+issue file viewer, uploader and date, a Copy reference action, and Add files
+and Delete according to the caller's access. Relative project attachment links
+in Markdown open in the authenticated viewer.
 
 Embedding a project attachment in a project document with `subspace-media:`
 is not part of this change.

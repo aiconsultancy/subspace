@@ -1,4 +1,5 @@
 import { apiErrorFor } from "@/lib/api/errors.ts";
+import { projectAttachmentPath } from "@/lib/files/file-kind.ts";
 import { dispositionFileName } from "@/lib/files/content-disposition.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -15,17 +16,14 @@ const ISSUE_FILE = /^\/api\/v1\/issues\/(attachments|media)\/([\w-]+)$/u;
 const ISSUE_EVIDENCE_IMAGE =
   /^\/api\/v1\/issues\/([\w-]+)\/evidence\/([\w-]+)\/images\/([\w-]+)$/u;
 
-const PROJECT_ATTACHMENT =
-  /^\/api\/v1\/projects\/([\w-]+)\/attachments\/([\w-]+)\/content$/u;
-
 async function fileRequest(api: ApiClient, url: string) {
-  const [, project, attachment] = PROJECT_ATTACHMENT.exec(url) ?? [];
+  const projectAttachment = projectAttachmentPath(url);
 
-  if (project && attachment)
+  if (projectAttachment)
     return api.client.GET(
       "/api/v1/projects/{reference}/attachments/{attachment}/content",
       {
-        params: { path: { reference: project, attachment } },
+        params: { path: projectAttachment },
         parseAs: "blob",
       },
     );

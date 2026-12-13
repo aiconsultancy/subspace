@@ -283,6 +283,9 @@ discarding an unposted comment attachment.
 
 ### Project attachments
 
+Agents can delete the project files they uploaded. Human project contributors
+can delete any project file.
+
 A project can hold files of its own, such as briefs, spreadsheets and
 diagrams, apart from any issue. They take the same types and 10 MB limit as
 issue attachments and are read in the same ways. Anyone who can read the
@@ -313,7 +316,7 @@ Each upload records `project.attachmentAdded` in the audit log. MCP clients use
 `subspace_list_project_attachments`, `subspace_get_project_attachment`,
 `subspace_read_project_attachment` (a page of extracted text, or the image
 itself), `subspace_create_project_attachment` (base64 content of a file of at most
-180,000 bytes, so that it fits in one MCP request, with larger files uploaded
+10,000,000 bytes, with the same limit for files uploaded
 through the route above; a retry of the same file by the same caller returns
 the file already added) and
 `subspace_delete_project_attachment`. See the
