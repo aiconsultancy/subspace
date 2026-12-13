@@ -653,6 +653,7 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
       {
         put: async (id, bytes) => {
           blobs.set(id, bytes);
+          return "written";
         },
         get: async (id) => {
           wholeBlobReads++;

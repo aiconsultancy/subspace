@@ -47,16 +47,16 @@ export function IssuesPage() {
   const { layout, choose } = useIssueLayout(requestedLayout);
   const { project, selection } = page;
 
+  const description = project
+    ? `Every issue in ${project.name}, grouped by state.`
+    : "Every issue and tracker in the projects you can see.";
+
   return (
     <>
       <PageHeader
         title="Issues"
         width="full"
-        description={
-          project
-            ? `Every issue in ${project.name}, grouped by state.`
-            : "Every issue and tracker in a project, grouped by state."
-        }
+        description={description}
         actions={
           <NewIssueAction
             canCreate={page.canCreate}
@@ -82,6 +82,7 @@ export function IssuesPage() {
               <>
                 <ProjectSelect
                   selection={selection}
+                  allowAll
                   onSelect={(next) => {
                     void navigate({
                       search: (previous) => ({ ...previous, project: next }),

@@ -9,12 +9,15 @@ final class PairedSession {
     let identity: ConfirmedPairingIdentity
     /// Channels over the Rust core; `nil` in fixture mode.
     let channels: LiveChannels?
+    /// Issues, when a service for them exists; the live build still shows the placeholder.
+    let issues: IssuesStore?
 
     init(
         id: UUID,
         identity: ConfirmedPairingIdentity,
         active: Bool,
         channels: LiveChannels.Dependencies?,
+        issues: (any IssuesService)? = nil,
         reportRevoked: @escaping @MainActor () -> Void
     ) {
         self.id = id
@@ -22,10 +25,24 @@ final class PairedSession {
         self.channels = channels.map {
             LiveChannels(identity: identity, active: active, dependencies: $0, reportRevoked: reportRevoked)
         }
+        self.issues = issues.map { IssuesStore(service: $0, drafts: DraftStore(), onRevoked: reportRevoked) }
+        self.issues?.setForeground(active)
+    }
+
+    /// The scene moved. Channels and Issues follow it whatever screen shows: only the background
+    /// ends their connections, and only a return to active restores them.
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        channels?.scenePhaseChanged(phase)
+        switch phase {
+        case .active: issues?.setForeground(true)
+        case .background: issues?.setForeground(false)
+        default: break
+        }
     }
 
     func shutdown() {
         channels?.shutdown()
+        issues?.end()
     }
 }
 
@@ -73,7 +90,7 @@ final class AppSession {
         case .background: active = false
         default: break
         }
-        paired?.channels?.scenePhaseChanged(phase)
+        paired?.scenePhaseChanged(phase)
         guard returnedToForeground else { return nil }
         return Task { await pairingModel.checkConfirmedIdentity() }
     }

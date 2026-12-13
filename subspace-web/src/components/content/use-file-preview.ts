@@ -56,7 +56,9 @@ export function filePreviewQuery(services: Services, source: PreviewSource) {
       });
 
       const shown =
-        choice.kind === "text" || choice.kind === "markdown"
+        choice.kind === "text" ||
+        choice.kind === "markdown" ||
+        choice.kind === "mermaid"
           ? await readTextPreview(blob)
           : null;
 

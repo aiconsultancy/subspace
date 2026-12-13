@@ -1,4 +1,8 @@
 //! Shared media surfaces. Owners supply private decoded pixels and native actions.
+mod requests;
+
+pub use requests::PreviewRequests;
+
 use crate::Tokens;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::attachment::{

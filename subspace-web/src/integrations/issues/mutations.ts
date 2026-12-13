@@ -23,7 +23,7 @@ import {
   resolveThread,
   restoreAttachment,
   setFollowing,
-  setTodoDone,
+  updateTodo,
 } from "./api.ts";
 import {
   addCachedEvidenceEntry,
@@ -50,6 +50,7 @@ import type {
   IssueTodo,
   MoveIssueBody,
   StateSummary,
+  TodoChange,
 } from "./types.ts";
 
 type EvidenceChange =
@@ -254,20 +255,46 @@ export function useSetFollowing(key: string) {
   });
 }
 
-export interface TodoToggle {
+interface TodoEdit {
   readonly todo: Pick<IssueTodo, "id" | "version">;
-  readonly done: boolean;
+  readonly change: TodoChange;
 }
 
-/** Ticks or unticks a to-do; either way the issue is read again. */
-export function useToggleTodo(key: string) {
-  const { api, queryClient } = useServices();
+/** Saves a to-do change and refreshes the issue, including after a conflict. */
+export function useUpdateTodo(key: string, pageKey: string) {
+  const { api, queryClient, accessResets } = useServices();
+  const detail = issueKeys.detail(pageKey);
 
-  return useMutation({
-    mutationFn: async ({ todo, done }: TodoToggle) =>
-      setTodoDone(api, key, todo, done),
-    onSettled: async () =>
-      queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) }),
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: detail });
+
+    if (key !== pageKey)
+      void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
+  };
+
+  return useSessionMutation(accessResets, {
+    mutationFn: async ({ todo, change }: TodoEdit) =>
+      updateTodo(api, key, todo, change),
+    onSuccess: (saved) => {
+      queryClient.setQueryData<IssueDetail>(detail, (issue) => {
+        if (issue === undefined) return issue;
+
+        const todos = issue.todos.map((todo) =>
+          todo.id === saved.id && todo.version < saved.version ? saved : todo,
+        );
+
+        return {
+          ...issue,
+          todos,
+          todoCounts: {
+            total: todos.length,
+            done: todos.filter(({ done }) => done).length,
+          },
+        };
+      });
+      refresh();
+    },
+    onError: refresh,
   });
 }
 

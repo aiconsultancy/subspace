@@ -42,12 +42,17 @@ pub(super) fn render(
             )),
         };
     }
-    inspector.child(
-        workspace::section("Properties", cx).children(
-            overview::properties(&record.project)
-                .map(|(label, value)| workspace::fact(label, value, cx).test_support()),
-        ),
-    )
+    inspector
+        .child(
+            workspace::section("Properties", cx).children(
+                overview::properties(&record.project)
+                    .map(|(label, value)| workspace::fact(label, value, cx).test_support()),
+            ),
+        )
+        .children(
+            this.evidence_summary()
+                .map(|summary| crate::evidence::view::inspector(summary, cx)),
+        )
 }
 
 fn empty_message(this: &Projects) -> &'static str {

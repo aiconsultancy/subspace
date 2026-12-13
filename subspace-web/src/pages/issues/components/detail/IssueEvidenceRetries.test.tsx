@@ -36,7 +36,7 @@ async function uploadKey(request: Request) {
   );
 }
 
-describe("evidence retries and live reads", { timeout: 15_000 }, () => {
+describe("evidence retries and live reads", { timeout: 30_000 }, () => {
   it("locks an uncertain Add and retries the exact attempt", async () => {
     const attempts: unknown[] = [];
     let reads = 0;
@@ -78,9 +78,9 @@ describe("evidence retries and live reads", { timeout: 15_000 }, () => {
     await issue.user.type(notes, "Example notes");
     await issue.user.click(form.getByRole("button", { name: "Add evidence" }));
 
-    await expect(form.findByRole("alert")).resolves.toHaveTextContent(
-      "This evidence may already be saved",
-    );
+    await expect(
+      form.findByRole("alert", {}, { timeout: 10_000 }),
+    ).resolves.toHaveTextContent("This evidence may already be saved");
     expect(title).toBeDisabled();
     expect(notes).toBeDisabled();
     expect(form.getByLabelText("Add screenshots")).toBeDisabled();

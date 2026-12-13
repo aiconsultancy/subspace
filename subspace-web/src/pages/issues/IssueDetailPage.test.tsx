@@ -286,7 +286,7 @@ describe("the issue page", () => {
     await user.click(box);
 
     await expect(screen.findByRole("alert")).resolves.toHaveTextContent(
-      "Someone else changed this to-do. The list has been reloaded; try again.",
+      "Someone else changed this to-do. Try again when the list refreshes.",
     );
     expect(box).toBeChecked();
   });

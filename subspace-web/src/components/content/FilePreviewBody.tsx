@@ -68,12 +68,13 @@ export function FilePreviewBody({
     }
 
     case "text":
-    case "markdown": {
+    case "markdown":
+    case "mermaid": {
       return (
         <TextView
           title={title}
           text={preview.text ?? ""}
-          markdown={choice.kind === "markdown" && !showSource}
+          format={showSource ? "text" : choice.kind}
           truncated={choice.truncated}
         />
       );

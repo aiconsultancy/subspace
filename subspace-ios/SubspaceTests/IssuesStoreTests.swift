@@ -8,14 +8,16 @@ final class IssuesStoreTests: XCTestCase {
     private var service: GatedIssuesService!
     private var store: IssuesStore!
     private var revokedReports = 0
+    private var requestsAfterSetUp = 0
 
     override func setUp() async throws {
         service = GatedIssuesService(pageSize: 1)
         revokedReports = 0
-        store = IssuesStore(service: service, debounce: .zero) { [unowned self] in
+        store = IssuesStore(service: service, drafts: DraftStore(), debounce: .zero) { [unowned self] in
             self.revokedReports += 1
         }
         try await select(.all)
+        requestsAfterSetUp = service.requestCount
     }
 
     // MARK: Access changes
@@ -187,6 +189,34 @@ final class IssuesStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot.rows.first { $0.id == "issue-sub-101" }, newer)
     }
 
+    func testAnOlderReadAfterANewerListIsNotCachedButReread() async throws {
+        let open = Task { await store.open("issue-sub-101") }
+        try await waitFor("read")
+        service.base.simulateServerEdit(issueId: "issue-sub-101", title: "Newer title")
+        try await passThrough { await store.reload() }
+
+        service.release(kind: "read")
+        await finish(open)
+        XCTAssertNil(store.snapshot.details["issue-sub-101"], "the older detail is not cached")
+
+        try await waitFor("read")
+        service.release(kind: "read")
+        await eventually { self.store.snapshot.openDetail != nil }
+        XCTAssertEqual(store.snapshot.openDetail?.fields.title, "Newer title")
+    }
+
+    func testAReadThatStaysOlderThanItsRowIsRereadOnceThenShown() async throws {
+        service.setReadLag(1)
+        service.setPassThrough(true)
+        await store.open("issue-sub-101")
+        await eventually { self.store.snapshot.openIssue?.status != .loading }
+        try await Task.sleep(for: .milliseconds(50))
+        service.setPassThrough(false)
+
+        XCTAssertEqual(store.snapshot.openIssue?.status, .loaded, "it does not spin")
+        XCTAssertEqual(service.requestCount, requestsAfterSetUp + 2, "one read and one reread")
+    }
+
     /// The open P1 on #248: a superseded request's `forbidden` tore down the newer session.
     func testAForbiddenFromAnOldScopeNeverRefusesTheNewOne() async throws {
         for kind in ["list", "page", "search"] {
@@ -265,7 +295,7 @@ final class IssuesStoreTests: XCTestCase {
     /// The service here does not refuse cancelled callers, so only the store's own guard keeps
     /// the debounced calls from being sent.
     func testEndingDuringADebouncedSearchAndQuickJumpSendsNothing() async throws {
-        store = IssuesStore(service: service, debounce: .milliseconds(100))
+        store = IssuesStore(service: service, drafts: DraftStore(), debounce: .milliseconds(100))
         try await select(.active)
         service.setChecksCancellation(false)
         let before = service.requestCount

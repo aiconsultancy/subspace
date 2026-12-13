@@ -8,6 +8,9 @@ import { type endpointErrors, problem } from "./problems";
 import type { Storage } from "./storage";
 
 type ToolProblem = (typeof endpointErrors)[number]["Type"];
+/** The marker a person's local agent starts its text with, as the subspace-tracker skill defines it. */
+export const onBehalfMarker = "**On behalf of <Name> (<Model and version>):**";
+
 type ToolServices =
   | SelectedDatabase
   | import("./stores/fleet-reads/queries").FleetReads

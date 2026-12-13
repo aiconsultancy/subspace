@@ -6,7 +6,7 @@ use subspace_api_client::{
     signed_in_generation,
 };
 
-use crate::{Projects, Record};
+use crate::{Projects, Record, Tab};
 
 pub(crate) fn transient_read(error: Error) -> bool {
     error.is_unreachable()
@@ -62,6 +62,9 @@ impl Projects {
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.editing_held() {
+            if self.tab == Tab::Evidence {
+                self.refresh_evidence(cx);
+            }
             self.refresh_directory(cx);
         }
     }
@@ -204,6 +207,7 @@ impl Projects {
             return;
         };
         self.read_recent_documents(cx);
+        self.probe_evidence(cx);
         let account = self.account;
         let cached_id = id.clone();
         let cached = self

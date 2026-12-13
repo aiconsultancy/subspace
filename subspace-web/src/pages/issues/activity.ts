@@ -4,7 +4,7 @@
  * changed; a state is named from the project's workflow, and a document
  * or a decision by its key. Comment events are left out (the page shows
  * them as threads), except resolving and reopening a thread. Lines are
- * plain text and may mention keys.
+ * plain text and may mention keys or end with a pull request link.
  */
 import { humanise } from "@/lib/format/statuses.ts";
 import { isRecord } from "@/lib/is-record.ts";
@@ -20,6 +20,7 @@ export interface ActivityLine {
   readonly actorName: string;
   readonly agent: boolean;
   readonly text: string;
+  readonly pullRequest: { readonly url: string; readonly label: string } | null;
   readonly at: string;
 }
 
@@ -111,6 +112,12 @@ function describeChange(
     : joinClauses(fields.map((field) => describeField(field, data, context)));
 }
 
+const pullRequestActions = new Map([
+  ["pull-request.linked", "GitHub: linked a"],
+  ["pull-request.updated", "GitHub: updated a"],
+  ["pull-request.unlinked", "GitHub: unlinked a"],
+]);
+
 const fixedWords: Readonly<Record<string, string>> = {
   "issue.archived": "archived this",
   "issue.unarchived": "restored this from the archive",
@@ -119,10 +126,27 @@ const fixedWords: Readonly<Record<string, string>> = {
   "item.reopened": "unticked a to-do",
   "evidence.added": "added evidence",
   "evidence.removed": "removed evidence",
-  "pull-request.linked": "GitHub: linked a pull request",
-  "pull-request.updated": "GitHub: updated a pull request",
-  "pull-request.unlinked": "GitHub: unlinked a pull request",
 };
+
+function pullRequestLink(data: unknown) {
+  if (!isRecord(data)) return null;
+
+  const { repository, number } = data;
+
+  if (
+    typeof repository !== "string" ||
+    !/^[A-Za-z\d-]+\/(?!\.{1,2}$)[A-Za-z\d_.-]+$/u.test(repository) ||
+    typeof number !== "number" ||
+    !Number.isSafeInteger(number) ||
+    number < 1
+  )
+    return null;
+
+  return {
+    url: `https://github.com/${repository}/pull/${String(number)}`,
+    label: `pull request #${String(number)} in ${repository}`,
+  };
+}
 
 /** What happened to an issue's document, by the API's `document.*` kinds. */
 const documentWords: Readonly<Record<string, string>> = {
@@ -174,6 +198,10 @@ export function describeEntry(
   }
 
   if (kind.startsWith("comment.")) return null;
+
+  const action = pullRequestActions.get(kind);
+
+  if (action !== undefined) return `${action} pull request`;
 
   const fixed = fixedWords[kind];
 
@@ -329,12 +357,18 @@ export function describeActivity(
 
       const { actor } = entry;
 
+      const action = pullRequestActions.get(entry.kind);
+
+      const pullRequest =
+        action === undefined ? null : pullRequestLink(entry.data);
+
       return [
         {
           id: entry.id,
           actorName: actorNameOf(actor),
           agent: actor.type === "agent",
-          text,
+          text: pullRequest && action !== undefined ? action : text,
+          pullRequest,
           at: entry.displayAt === "" ? entry.occurredAt : entry.displayAt,
         },
       ];

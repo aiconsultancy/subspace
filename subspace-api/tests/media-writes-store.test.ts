@@ -725,12 +725,16 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
       status: 409,
       detail: "This attachment is already being saved.",
     });
-    await run(({ writes }) => writes.discardPending({ ...first, organisationId: data.other }));
+    await run(({ writes }) =>
+      writes.cleanup.discard({ ...first, organisationId: data.other }, null),
+    );
     expect(await rowOf(data.plain, first.id)).toMatchObject({ state: "pending" });
-    await run(({ writes }) => writes.discardPending({ ...first, id: first.id.toUpperCase() }));
+    await run(({ writes }) =>
+      writes.cleanup.discard({ ...first, id: first.id.toUpperCase() }, null),
+    );
     expect(await rowOf(data.plain, first.id)).toMatchObject({ state: "deleted" });
     await run(({ writes }) =>
-      writes.discardPending({ organisationId: data.org, id: data.removedFile }),
+      writes.cleanup.discard({ organisationId: data.org, id: data.removedFile }, null),
     );
     expect(await rowOf(data.plain, data.removedFile)).toMatchObject({ state: "removed" });
 
@@ -741,7 +745,7 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
     expect(await run(({ writes }) => writes.publish(uploader, retry))).toMatchObject({
       state: "ready",
     });
-    await run(({ writes }) => writes.discardPending(retry));
+    await run(({ writes }) => writes.cleanup.discard(retry, null));
     expect(await reserve()).toMatchObject({
       kind: "replay",
       published: { id: retry.id, state: "ready" },
@@ -786,13 +790,13 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
     ]).toEqual(before);
   });
 
-  test("keeps a reservation pending and unreadable when its blob write fails", async () => {
+  test("discards a refused upload and keeps it unreadable", async () => {
     const { uploader } = members;
     const note = await source("failed.txt", failedText);
     let seen: UploadView | undefined;
     const blobs = withPut(store.blobs, async () => {
       seen = (await store.rows(data.plain)).find(({ fileName }) => fileName === "failed.txt");
-      throw new Error("Blob write refused.");
+      return "refused";
     });
     await expect(
       store.run(
@@ -815,7 +819,7 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
     const reserved = (await store.rows(data.plain)).find(
       ({ fileName }) => fileName === "failed.txt",
     )!;
-    expect(reserved.state).toBe("pending");
+    expect(reserved.state).toBe("deleted");
     await expect(
       run(({ reads }) => issueBytesWith(reads, uploader, reserved.id, "file")),
     ).rejects.toMatchObject({ status: 404, detail: "Issue file not found." });
@@ -921,7 +925,7 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
       let writable: boolean | undefined;
       const probe = new SqliteFile(store.path!);
       probe.run("PRAGMA busy_timeout = 30");
-      const blobs = withPut(store.blobs, async (key, bytes) => {
+      const blobs = withPut(store.blobs, async (key, bytes, deadline) => {
         try {
           probe.run("BEGIN IMMEDIATE");
           probe.run("ROLLBACK");
@@ -929,7 +933,7 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
         } catch {
           writable = false;
         }
-        await store.blobs.put(key, bytes);
+        return store.blobs.put(key, bytes, deadline);
       });
       try {
         await store.run(

@@ -26,7 +26,11 @@ const EDIT_PROJECT: &str = "Edit project";
 pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> AnyElement {
     let owner = cx.entity().downgrade();
     let page = page_action(this, owner.clone());
-    let units = std::iter::once(refresh_unit(owner))
+    let filters = crate::evidence::view::filter_units(this, &owner);
+    let units = filters
+        .into_iter()
+        .flatten()
+        .chain(std::iter::once(refresh_unit(owner)))
         .chain(crate::members::units(this, cx))
         .chain(page)
         .collect();
@@ -64,7 +68,7 @@ impl PageAction {
             {
                 Some(Self::EditProject)
             }
-            _ => None,
+            Tab::Evidence | Tab::Documents | Tab::Overview | Tab::Milestones => None,
         }
     }
 

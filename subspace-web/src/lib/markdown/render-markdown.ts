@@ -1,4 +1,4 @@
-import { isIssueFileUrl } from "@/lib/files/file-kind.ts";
+import { isMarkdownFileUrl } from "@/lib/files/file-kind.ts";
 import {
   REF_KEY_ATTRIBUTE,
   REF_KIND_ATTRIBUTE,
@@ -21,7 +21,7 @@ import type { RefKind, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
 /**
  * Renders the API's Markdown to sanitised HTML for the UI to place, and
  * says what is in it: the people mentioned, the keys to resolve, and the
- * issue files it links to or shows.
+ * managed files it links to or shows.
  *
  * What the UI wires up in the HTML:
  *
@@ -31,7 +31,7 @@ import type { RefKind, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
  *   not resolve). Touching punctuation shares a `ref-group` span with it,
  *   which should not wrap;
  * - mentions are `<span class="mention" data-member-id>`;
- * - links to issue files carry `data-file-index`, their place in `files`.
+ * - links to managed files carry `data-file-index`, their place in `files`.
  *   They need the sign-in token, so the UI opens them in the viewer on
  *   click instead of following them;
  * - issue-file images are `<img data-file-src data-file-index>` with no
@@ -55,9 +55,9 @@ export interface MarkdownReference {
   readonly revision: number | null;
 }
 
-/** An issue file the text links to or shows. */
+/** A managed file the text links to or shows. */
 export interface MarkdownFile {
-  /** The API path, `/api/v1/issues/attachments/<id>` or `/api/v1/issues/media/<id>`. */
+  /** The relative content path for the issue or project file. */
   readonly url: string;
   /** A name from the link text or the image's alt text, else the last part of the URL. */
   readonly name: string;
@@ -72,7 +72,7 @@ export interface RenderedMarkdown {
   readonly mentions: readonly MarkdownMention[];
   /** The keys, each once, in order. */
   readonly references: readonly MarkdownReference[];
-  /** The issue files, each once, in order; `data-file-index` points here. */
+  /** The managed files, each once, in order; `data-file-index` points here. */
   readonly files: readonly MarkdownFile[];
 }
 
@@ -131,7 +131,7 @@ function fileName(element: Element, image: boolean, url: string): string {
   return name === "" ? url.slice(url.lastIndexOf("/") + 1) : name;
 }
 
-/** Numbers the issue files in order and lists each once. */
+/** Numbers the managed files in order and lists each once. */
 function collectFiles(root: ParentNode): MarkdownFile[] {
   const files: MarkdownFile[] = [];
   const indexes = new Map<string, number>();
@@ -148,7 +148,7 @@ function collectFiles(root: ParentNode): MarkdownFile[] {
       shown ? FILE_IMAGE_SOURCE_ATTRIBUTE : "href",
     );
 
-    if (isIssueFileUrl(url)) {
+    if (isMarkdownFileUrl(url)) {
       let index = indexes.get(url);
 
       if (index === undefined) {

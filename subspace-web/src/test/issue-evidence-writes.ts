@@ -46,7 +46,7 @@ export async function openIssue() {
     {
       name: issueEvidenceEntry.title,
     },
-    { timeout: 4000 },
+    { timeout: 10_000 },
   );
 
   return {

@@ -214,12 +214,13 @@ if [[ ! -f /etc/subspace-lockdown/rules.nft ]] || ! systemctl is-enabled --quiet
     warn 'Lockdown is not confirmed, so the firewall is not loaded at boot.'
 fi
 # Agent isolation: operator-only ports and the cloud metadata service (never rolled back).
-isolation=$(nft list table inet subspace_isolation 2>/dev/null) || isolation=
-metadata_rule=$(grep -E 'ip daddr 169\.254\.169\.254 .*skuid != .* reject' <<<"$isolation$ruleset" | head -n 1)
-if [[ -n $metadata_rule ]]; then
+isolation=$(nft -n list table inet subspace_isolation 2>/dev/null) || isolation=
+if [[ -n $isolation ]] &&
+        metadata_uids=$(python3 -B "$here/../lib/network.py" metadata-uids <<<"$isolation"); then
     allowed='' agents=''
-    for uid in $(sed -E 's/.*skuid != \{ ?([^}]*)\}.*/\1/' <<<"$metadata_rule" | tr -d ' ' | tr ',' ' '); do
-        if [[ $uid =~ ^[0-9]+$ ]]; then uid=$(getent passwd "$uid" | cut -d: -f1 || echo "$uid"); fi
+    read -r -a metadata_users <<<"$metadata_uids"
+    for uid in "${metadata_users[@]}"; do
+        uid=$(getent passwd "$uid" | cut -d: -f1 || echo "$uid")
         allowed+="${allowed:+, }$uid"
         # Agents run as ss-<member>; only Stargate's shared gateway user may be exempt.
         if [[ $uid == ss-* && $uid != ss-fleet-gateway ]]; then agents+=" $uid"; fi
@@ -232,9 +233,9 @@ if [[ -n $metadata_rule ]]; then
         pass "Only these users can reach the cloud metadata service: $allowed."
     fi
 elif grep -Eqs '"keyVault": *"[^"]+"' /root/fleet/answers.json; then
-    fail "Agents can request the VM's managed-identity token and read the Key Vault secrets."
+    fail 'Cloud metadata protection is missing or incomplete. Re-run setup to protect the VM managed identity.'
 else
-    warn 'Agents can reach the cloud metadata service, so a cloud identity on this VM is available to them.'
+    warn 'Cloud metadata protection is missing or incomplete. A cloud identity on this VM may be available to agents.'
 fi
 if [[ -f /etc/subspace-fleet/fleet.json ]]; then
     fleet_table=$(nft list table inet subspace_fleet 2>/dev/null) || fleet_table=

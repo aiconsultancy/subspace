@@ -53,6 +53,7 @@ export type PreviewChoice =
       readonly svg: boolean;
     }
   | { readonly kind: "markdown"; readonly truncated: boolean }
+  | { readonly kind: "mermaid"; readonly truncated: boolean }
   | { readonly kind: "pdf" }
   | { readonly kind: "text"; readonly truncated: boolean }
   | { readonly kind: "xlsx" };
@@ -93,6 +94,7 @@ export function isPreviewable(
     category === "image" ||
     category === "pdf" ||
     category === "markdown" ||
+    category === "mermaid" ||
     category === "text" ||
     officeFormat(contentType, fileName) !== null
   );
@@ -187,6 +189,7 @@ export function choosePreview(file: ServedFile): PreviewChoice {
     }
 
     case "markdown":
+    case "mermaid":
     case "text": {
       return {
         kind: category,

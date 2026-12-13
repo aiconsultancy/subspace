@@ -8,6 +8,7 @@ import {
 } from "@/lib/markdown/index.ts";
 import { REF_KIND_ATTRIBUTE } from "@/lib/refs/ref-dom.ts";
 
+import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import { MarkdownFileImage } from "./MarkdownFileImage.tsx";
 import { RefMark } from "./RefMark.tsx";
 import { SCROLLS_ATTRIBUTE } from "./viewer-keys.ts";
@@ -50,13 +51,6 @@ const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
   "open",
   "reversed",
 ]);
-
-/**
- * Blocks that scroll sideways when wider than the text. They take focus so
- * the arrow keys can scroll them (WCAG 2.1.1), and the viewer leaves the
- * arrow keys to one that is scrolling.
- */
-const SCROLLING_BLOCKS: ReadonlySet<string> = new Set(["pre", "table"]);
 
 /** Table parts, where HTML allows no text: their whitespace between rows and cells is dropped. */
 const TABLE_PARTS: ReadonlySet<string> = new Set([
@@ -161,9 +155,38 @@ function convertElement(
 
   const props = elementProps(element, key);
 
-  if (SCROLLING_BLOCKS.has(tag)) {
+  // Keep the table native inside the focusable scroll area.
+  if (tag === "table") {
+    return (
+      <div
+        key={key}
+        className="markdown-table-scroll"
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The wrapper names the native table's scroll area.
+        role="group"
+        aria-label="Table"
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- The focused wrapper scrolls with the arrow keys.
+        tabIndex={0}
+        data-scrolls=""
+      >
+        {createElement(tag, props, ...convertChildren(element, actions, key))}
+      </div>
+    );
+  }
+
+  if (tag === "pre") {
+    const code = element.firstElementChild;
+
+    if (
+      code?.localName === "code" &&
+      /^language-(?:mermaid|mmd)$/iu.test(code.className)
+    ) {
+      return <MermaidDiagram key={key} source={code.textContent} />;
+    }
+
     props["tabIndex"] = "0";
     props[SCROLLS_ATTRIBUTE] = "";
+    props["aria-label"] = "Code block";
+    props["role"] = "group";
   }
 
   if (tag === "a" && fileIndex !== null) {

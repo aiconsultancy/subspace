@@ -54,6 +54,7 @@ export function CommentThread({
         <div className="ml-7">
           <CommentForm
             label="Reply"
+            project={conversation.projectKey}
             value={conversation.draft}
             onChange={conversation.handleDraftChange}
             submitLabel="Reply"

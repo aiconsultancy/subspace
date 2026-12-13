@@ -1270,10 +1270,22 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       doneBy: { userId: string } | null;
     };
     const path = `/issues/${issue.id}/todos`;
+    const longText = "a".repeat(2000);
+    await json(400, path, admin, "POST", { text: longText + "a" });
     const created = await json<Page<Todo>>(201, path, admin, "POST", {
-      items: [{ text: "First item" }, { text: "Second item" }],
+      items: [{ text: longText }, { text: "Second item" }],
     });
     const [first, second] = created.items;
+    expect(first?.text).toBe(longText);
+    await json(400, `${path}/${second!.id}`, ordinary, "PATCH", {
+      version: second!.version,
+      text: longText + "a",
+    });
+    const edited = await json<Todo>(200, `${path}/${second!.id}`, ordinary, "PATCH", {
+      version: second!.version,
+      text: longText,
+    });
+    expect(edited.text).toBe(longText);
     const saved = await json<Todo>(200, `${path}/${first!.id}`, ordinary, "PATCH", {
       version: first!.version,
       done: true,

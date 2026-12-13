@@ -1,4 +1,4 @@
-"""Web server and engine firewall rules in the kernel, with Caddy (CADDY) and real nftables.
+"""Officer egress, web server and engine firewall rules in the kernel, with real nftables and Caddy for web tests.
 
 It creates a bridge and a network namespace and runs as unused numeric UIDs (no accounts), so it runs only where
 SUBSPACE_KERNEL_TEST=1 says the host is disposable (a privileged container; smoke-container.sh runs it when nftables
@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
 import os
 from pathlib import Path
+import pwd
 import shutil
 import socket
 import subprocess
@@ -35,7 +36,7 @@ RESOLVER = "127.0.0.53"
 DISPOSABLE = os.environ.get("SUBSPACE_KERNEL_TEST") == "1"
 PRIVATE = os.environ.get("SUBSPACE_KERNEL_NETNS") == "1"
 TOOLS = all(shutil.which(tool) for tool in ("nft", "setpriv", "unshare", "ip"))
-READY = DISPOSABLE and PRIVATE and os.geteuid() == 0 and TOOLS and os.environ.get("CADDY")
+READY = DISPOSABLE and PRIVATE and os.geteuid() == 0 and TOOLS
 
 
 def serve(port, text, host="127.0.0.1"):
@@ -56,7 +57,7 @@ def serve(port, text, host="127.0.0.1"):
 
 def echo(host, port):
     """A UDP server that answers each datagram with itself."""
-    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM)
     server.bind((host, port))
 
     def answer():
@@ -79,7 +80,8 @@ GET = ("import sys, urllib.request, urllib.error\n"
        "try:\n    print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())\n"
        "except urllib.error.HTTPError as error:\n    print(error.code)\n")
 CONNECT = "import socket, sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3).close()"
-DATAGRAM = ("import socket, sys\nudp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\nudp.settimeout(2)\n"
+DATAGRAM = ("import socket, sys\nfamily = socket.AF_INET6 if ':' in sys.argv[1] else socket.AF_INET\n"
+            "udp = socket.socket(family, socket.SOCK_DGRAM)\nudp.settimeout(2)\n"
             "udp.connect((sys.argv[1], int(sys.argv[2])))\nudp.send(b'ping')\nassert udp.recv(16) == b'ping'\n")
 
 
@@ -87,7 +89,274 @@ def ip(*args):
     subprocess.run(["ip", *args], check=True)
 
 
-@unittest.skipUnless(READY, "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host, run as a script (which enters "
+@unittest.skipUnless(READY, "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host with nftables and iproute2.")
+class OfficerEgressKernelTests(unittest.TestCase):
+    def test_cidrs_allow_only_matching_tcp_destinations_for_officers(self):
+        ip("link", "set", "lo", "up")
+        destinations = ("10.42.0.0/24:18080", "[fd12:3456::/64]:18080")
+        allowed = {(*network.cidr_endpoint(destination), None) for destination in destinations}
+        rules = network.rules({"dashboard": 8070}, set(), set(), 0, officers=[CLIENT], allowed=allowed)
+        subprocess.run(["nft", "-f", "-"], input=rules, text=True, check=True)
+        self.addCleanup(subprocess.run, ["nft", "delete", "table", "inet", "subspace_fleet"], check=True)
+
+        for family, inside, outside in (
+            (socket.AF_INET, "10.42.0.7", "10.42.1.7"),
+            (socket.AF_INET6, "fd12:3456::7", "fd12:3456:0:1::7"),
+        ):
+            with self.subTest(family=family), socket.socket(family) as allowed_port, socket.socket(family) as other_port:
+                for address in (inside, outside):
+                    ip("addr", "add", address, "dev", "lo")
+                allowed_port.bind(("", ALLOWED))
+                other_port.bind(("", OTHER))
+                allowed_port.listen()
+                other_port.listen()
+                for uid, address, port, permitted in (
+                    (CLIENT, inside, ALLOWED, True), (CLIENT, outside, ALLOWED, False),
+                    (CLIENT, inside, OTHER, False), (ROOT, outside, ALLOWED, True), (ROOT, inside, OTHER, True),
+                ):
+                    with self.subTest(uid=uid, address=address, port=port):
+                        result = as_user(uid, CONNECT, address, port)
+                        self.assertEqual(result.returncode == 0, permitted, result.stderr)
+
+
+@unittest.skipUnless(READY, "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host with nftables and iproute2.")
+class MetadataIsolationKernelTests(unittest.TestCase):
+    def test_dns_exception_still_applies_operator_port_restrictions(self):
+        meta_v4 = str(network.METADATA_V4.network_address)
+        dns = str(network.METADATA_DNS)
+        ip("link", "set", "lo", "up")
+        ip("addr", "add", f"{meta_v4}/32", "dev", "lo")
+        ip("addr", "add", f"{dns}/128", "dev", "lo")
+        self.addCleanup(subprocess.run, ["nft", "delete", "table", "inet", "subspace_isolation"], check=False)
+        self.addCleanup(echo(dns, 53).close)
+        with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_INET6) as tcp_dns, \
+                socket.socket(socket.AF_INET6) as metadata_v6, socket.socket() as metadata_v4:
+            for server, address, port in ((tcp_dns, dns, 53), (metadata_v6, dns, ALLOWED),
+                                          (metadata_v4, meta_v4, ALLOWED)):
+                server.bind((address, port))
+                server.listen()
+            path = Path(folder) / "isolation.nft"
+            for protected in ([], [53]):
+                path.write_text(network.isolation_rules([], metadata_users=[WEB], protected=protected))
+                subprocess.run(["nft", "-c", "-f", str(path)], check=True)
+                subprocess.run(["nft", "-f", str(path)], check=True)
+                live = subprocess.check_output(["nft", "-n", "list", "table", "inet", "subspace_isolation"], text=True)
+                self.assertEqual(network.metadata_uids(live), [ROOT, WEB])
+                for uid, code, address, port, permitted in (
+                    (CLIENT, CONNECT, dns, 53, not protected), (ROOT, CONNECT, dns, 53, True),
+                    (CLIENT, DATAGRAM, dns, 53, True),
+                    (CLIENT, CONNECT, dns, ALLOWED, False), (WEB, CONNECT, dns, ALLOWED, True),
+                    (CLIENT, CONNECT, meta_v4, ALLOWED, False), (WEB, CONNECT, meta_v4, ALLOWED, True),
+                ):
+                    with self.subTest(protected=protected, uid=uid, address=address, port=port, code=code):
+                        result = as_user(uid, code, address, port)
+                        self.assertEqual(result.returncode == 0, permitted, result.stderr)
+
+
+@unittest.skipUnless(READY, "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host with nftables and iproute2.")
+class LockdownMetadataKernelTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        work = Path(scratch.name)
+        installer = Path(__file__).resolve().parents[1]
+        self.state = work / "state"
+        self.installed = work / "subspace-lockdown"
+        self.script = work / "installer/vm/lockdown.sh"
+        self.renderer = work / "installer/lib/network.py"
+        self.script.parent.mkdir(parents=True)
+        self.renderer.parent.mkdir()
+        shutil.copyfile(installer / "lib/network.py", self.renderer)
+        shutil.copyfile(installer / "vm/private_network.py", self.script.with_name("private_network.py"))
+
+        # Exercise the command with real nftables. Keep its files and service calls in the fixture.
+        systemctl = work / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 0\n")
+        systemctl.chmod(0o755)
+        source = (installer / "vm/lockdown.sh").read_text()
+        for original, replacement in (
+            ("export PATH=", f"export PATH={work}:"),
+            ("/etc/subspace-lockdown", self.state),
+            ("/etc/systemd/system/subspace-lockdown.service", work / "subspace-lockdown.service"),
+            ("/usr/local/sbin/subspace-lockdown", self.installed),
+            ("/usr/local/sbin/subspace-setup", work / "subspace-setup"),
+        ):
+            source = source.replace(original, str(replacement))
+        self.script.write_text(source)
+        self.script.chmod(0o755)
+        self.addCleanup(subprocess.run, ["nft", "delete", "table", "inet", "subspace_isolation"],
+                        stderr=subprocess.DEVNULL, check=False)
+        result = self.isolate(self.script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def isolate(self, command, *args):
+        return subprocess.run([command, "isolate", "--operator", "nobody", "--protect-metadata", *args],
+                              capture_output=True, text=True)
+
+    def live_rules(self):
+        return subprocess.check_output(["nft", "-n", "list", "table", "inet", "subspace_isolation"], text=True)
+
+    def diverge_live_rules(self):
+        # Simulate an operator's live-only change to both the metadata UIDs and the protected ports.
+        live = network.isolation_rules([], metadata_users=[WEB], protected=[ALLOWED])
+        subprocess.run(["nft", "-f", "-"], input=live, text=True, check=True)
+        return self.live_rules()
+
+    def test_bad_renderer_keeps_saved_and_live_rules(self):
+        saved = self.state / "isolation.nft"
+        previous = saved.read_text(), self.live_rules()
+        installed = self.installed.resolve(strict=True)
+        renderer = self.renderer.read_text()
+        for output in ("", "table inet subspace_isolation {\n"):
+            with self.subTest(output=output):
+                self.renderer.write_text(
+                    'import sys\nif sys.argv[1] == "isolation-rules":\n'
+                    f"    print({output!r}, end='')\n    sys.exit(0)\n" + renderer
+                )
+                result = self.isolate(self.script, "--metadata-user", "daemon")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("generated agent isolation rules are invalid", result.stderr)
+                self.assertEqual((saved.read_text(), self.live_rules()), previous)
+                self.assertEqual(self.installed.resolve(strict=True), installed)
+
+    def test_failed_isolation_load_keeps_saved_rules_and_command(self):
+        saved = self.state / "isolation.nft"
+        previous = saved.read_text(), self.diverge_live_rules(), self.installed.resolve(strict=True)
+        work = self.installed.parent
+        nft = work / "nft"
+        failed = work / "failed-load.nft"
+        nft.write_text(f"""#!/bin/sh
+set -e
+if [ "$1" = -f ] && [ ! -f "{failed}" ]; then
+    cat "{saved}" > "{failed}"
+    exit 1
+fi
+exec {shutil.which("nft")} "$@"
+""")
+        nft.chmod(0o755)
+        result = self.isolate(self.script, "--metadata-user", "daemon")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotEqual(failed.read_text(), previous[0])
+        self.assertEqual((saved.read_text(), self.live_rules(), self.installed.resolve(strict=True)), previous)
+        self.assertIn("Could not load agent isolation", result.stderr)
+
+    def test_failed_boot_unit_enable_restores_unit_bundle_and_rules(self):
+        work = self.installed.parent
+        saved = self.state / "isolation.nft"
+        previous = saved.read_text(), self.diverge_live_rules()
+        unit = work / "subspace-lockdown.service"
+        previous_unit = "# Previous boot unit\n" + unit.read_text()
+        unit.write_text(previous_unit)
+        previous_command = self.installed.resolve(strict=True)
+        previous_renderer = previous_command.parents[1] / "lib/network.py"
+        previous_bundle = previous_command.read_text(), previous_renderer.read_text()
+        self.script.write_text(previous_bundle[0] + "\n# Updated command\n")
+        self.renderer.write_text(previous_bundle[1] + "\n# Updated renderer\n")
+
+        systemctl = work / "systemctl"
+        enabled = work / "enabled"
+        enabled.touch()
+        failed = work / "boot-unit-failure.nft"
+        active = work / "bundle-during-enable"
+        attempted_unit = work / "unit-during-enable"
+        systemctl.write_text(f"""#!/bin/sh
+set -e
+case "$1" in
+    is-enabled) test -f "{enabled}" ;;
+    enable)
+        {shutil.which("nft")} -n list table inet subspace_isolation > "{failed}"
+        readlink "{self.installed}" > "{active}" || :
+        cat "{unit}" > "{attempted_unit}"
+        touch "{enabled}"
+        exit 1
+        ;;
+    disable) rm -f "{enabled}" ;;
+esac
+""")
+        for initial in (False, True):
+            with self.subTest(initial=initial):
+                if initial:
+                    saved.unlink()
+                    self.installed.unlink()
+                    unit.unlink()
+                    failed.unlink()
+                    enabled.unlink()
+                    subprocess.run(["nft", "delete", "table", "inet", "subspace_isolation"], check=True)
+                result = self.isolate(self.script, "--metadata-user", "daemon")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Could not install the boot unit", result.stderr)
+                self.assertEqual(network.metadata_uids(failed.read_text()),
+                                 sorted({ROOT, pwd.getpwnam("nobody").pw_uid, pwd.getpwnam("daemon").pw_uid}))
+                self.assertIn(f"ExecStart={self.installed} boot\n", attempted_unit.read_text())
+                self.assertNotEqual(attempted_unit.read_text(), previous_unit)
+                self.assertEqual(active.read_text().strip(), "" if initial else str(previous_command))
+                self.assertEqual(enabled.exists(), not initial)
+                if initial:
+                    self.assertFalse(saved.exists())
+                    self.assertFalse(unit.exists())
+                    self.assertFalse(self.installed.is_symlink())
+                    live = subprocess.run(["nft", "list", "table", "inet", "subspace_isolation"], capture_output=True)
+                    self.assertNotEqual(live.returncode, 0)
+                else:
+                    self.assertEqual((saved.read_text(), self.live_rules()), previous)
+                    self.assertEqual(unit.read_text(), previous_unit)
+                    self.assertEqual(self.installed.resolve(strict=True), previous_command)
+                    self.assertEqual((previous_command.read_text(), previous_renderer.read_text()), previous_bundle)
+
+    def test_replaced_bootstrap_keeps_the_staged_renderer_and_command(self):
+        bootstrap = self.script.parents[1]
+        replacement = bootstrap.with_suffix(".new")
+        previous = self.installed.resolve(strict=True)
+        rendered = bootstrap.parent / "rendered"
+        script = self.script.read_text() + "\n# Updated command\n"
+        renderer = f"from pathlib import Path\nPath({str(rendered)!r}).touch()\n" + self.renderer.read_text()
+        self.script.write_text(script)
+        self.renderer.write_text(renderer)
+        shutil.copytree(bootstrap, replacement)
+        (replacement / "lib/network.py").write_text("raise SystemExit(1)\n")
+        (replacement / "vm/lockdown.sh").write_text("#!/bin/bash\nexit 1\n")
+
+        # UID lookup runs after staging and before the first renderer call.
+        lookup = bootstrap.parent / "id"
+        lookup.write_text(f"""#!/bin/sh
+set -e
+if [ -d "{replacement}" ]; then
+    mv "{bootstrap}" "{bootstrap.with_suffix('.old')}"
+    mv "{replacement}" "{bootstrap}"
+fi
+exec /usr/bin/id "$@"
+""")
+        lookup.chmod(0o755)
+        result = self.isolate(self.script, "--metadata-user", "daemon")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(replacement.exists())
+        self.assertTrue(rendered.exists())
+        self.assertEqual(network.metadata_uids(self.live_rules()),
+                         sorted({ROOT, pwd.getpwnam("nobody").pw_uid, pwd.getpwnam("daemon").pw_uid}))
+        installed = self.installed.resolve(strict=True)
+        self.assertNotEqual(installed, previous)
+        self.assertEqual(installed.read_text(), script)
+        self.assertEqual((installed.parents[1] / "lib/network.py").read_text(), renderer)
+
+    def test_installed_command_uses_its_own_renderer(self):
+        work = self.installed.parent
+        older = work / "older-installer"
+        (older / "vm").mkdir(parents=True)
+        (older / "lib").mkdir()
+        (older / "lib/network.py").write_text("raise SystemExit(0)\n")
+        setup = older / "vm/setup.sh"
+        setup.touch()
+        (work / "subspace-setup").symlink_to(setup)
+        shutil.rmtree(self.script.parents[1])
+
+        result = self.isolate(self.installed, "--metadata-user", "daemon")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(network.metadata_uids(self.live_rules()),
+                         sorted({ROOT, pwd.getpwnam("nobody").pw_uid, pwd.getpwnam("daemon").pw_uid}))
+
+
+@unittest.skipUnless(READY and os.environ.get("CADDY"),
+                     "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host, run as a script (which enters "
                      "its own network namespace), with nftables, setpriv, unshare, iproute2 and CADDY.")
 class WebFirewallKernelTests(unittest.TestCase):
     @classmethod

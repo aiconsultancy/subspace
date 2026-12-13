@@ -55,6 +55,11 @@ export type ActivityEntry = ActivityPage["items"][number];
 
 export type IssueTodo = IssueDetail["todos"][number];
 
+export type TodoChange = Omit<
+  operations["todos.editTodo"]["requestBody"]["content"]["application/json"],
+  "version"
+>;
+
 export type Attachment =
   Get<"/api/v1/issues/{reference}/attachments">["items"][number];
 

@@ -1,71 +1,67 @@
 import SwiftUI
 
-public struct IssueCreateSheet: View {
+/// Creates an issue from the session's new-issue draft, which outlives the sheet.
+struct IssueCreateSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var viewModel: IssueCreateViewModel
+    let store: IssuesStore
+    @State private var selectedProjectId: String
     @FocusState private var isTitleFocused: Bool
-    private let onAppearViewModel: (IssueCreateViewModel) -> Void
-    private let onCreated: (IssueDetail) -> Void
+    private let onCreated: (IssuesSnapshot.CreatedIssue) -> Void
 
-    public init(
-        service: any IssuesService,
-        projects: [IssueProject],
+    init(
+        store: IssuesStore,
         defaultProjectScope: IssueProjectScope = .allProjects,
-        onAppearViewModel: @escaping (IssueCreateViewModel) -> Void = { _ in },
-        onDeviceRevoked: @escaping () -> Void = {},
-        onAccountForbidden: @escaping () -> Void = {},
-        onCreated: @escaping (IssueDetail) -> Void
+        onCreated: @escaping (IssuesSnapshot.CreatedIssue) -> Void
     ) {
-        _viewModel = State(
-            initialValue: IssueCreateViewModel(
-                service: service,
-                projects: projects,
-                defaultProjectScope: defaultProjectScope,
-                onDeviceRevoked: onDeviceRevoked,
-                onAccountForbidden: onAccountForbidden
-            )
-        )
-        self.onAppearViewModel = onAppearViewModel
+        self.store = store
         self.onCreated = onCreated
+        let editable = store.snapshot.editableProjects
+        let scoped: IssueProject? = if case .project(let key) = defaultProjectScope {
+            editable.first { $0.key == key }
+        } else {
+            nil
+        }
+        _selectedProjectId = State(initialValue: (scoped ?? editable.first)?.id ?? "")
     }
 
-    public var body: some View {
+    private var draft: Binding<DraftStore.NewIssue> {
+        Binding(get: { store.drafts.newIssue }, set: { store.drafts.newIssue = $0 })
+    }
+
+    private var canSubmit: Bool {
+        !store.snapshot.isCreating && !selectedProjectId.isEmpty
+            && !draft.wrappedValue.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
         NavigationStack {
             Form {
-                if let errorMessage = viewModel.errorMessage {
+                if let errorMessage = store.snapshot.createError {
                     Section {
                         Text(errorMessage)
                             .foregroundStyle(.red)
                     }
                 }
                 Section("Project") {
-                    Picker("Project", selection: $viewModel.selectedProjectId) {
-                        ForEach(viewModel.projects) { project in
+                    Picker("Project", selection: $selectedProjectId) {
+                        ForEach(store.snapshot.editableProjects) { project in
                             Text("\(project.key) · \(project.name)").tag(project.id)
                         }
                     }
                 }
                 Section("Issue") {
-                    TextField("Title", text: $viewModel.title)
+                    TextField("Title", text: draft.title)
                         .focused($isTitleFocused)
                         .accessibilityIdentifier("issueCreate.titleField")
-                    TextField(
-                        "Markdown description",
-                        text: $viewModel.description,
-                        axis: .vertical
-                    )
-                    .lineLimit(4...10)
-                    .accessibilityIdentifier("issueCreate.descriptionField")
+                    TextField("Markdown description", text: draft.description, axis: .vertical)
+                        .lineLimit(4...10)
+                        .accessibilityIdentifier("issueCreate.descriptionField")
                 }
             }
             .navigationTitle("New issue")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 isTitleFocused = true
-                onAppearViewModel(viewModel)
-            }
-            .onDisappear {
-                viewModel.cancel()
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -76,13 +72,15 @@ public struct IssueCreateSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
                         Task {
-                            if let created = await viewModel.submit() {
+                            await store.create(in: selectedProjectId)
+                            let snapshot = store.snapshot
+                            if let created = snapshot.created, snapshot.createError == nil {
                                 onCreated(created)
                                 dismiss()
                             }
                         }
                     }
-                    .disabled(!viewModel.canSubmit)
+                    .disabled(!canSubmit)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityIdentifier("issueCreate.submitButton")
                 }
@@ -91,21 +89,13 @@ public struct IssueCreateSheet: View {
     }
 }
 
-public struct IssueQuickJumpSheet: View {
+struct IssueQuickJumpSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Bindable var viewModel: IssuesListViewModel
+    let store: IssuesStore
     @FocusState private var isQueryFocused: Bool
     let onSelect: (IssueListItem) -> Void
 
-    public init(
-        viewModel: IssuesListViewModel,
-        onSelect: @escaping (IssueListItem) -> Void
-    ) {
-        self.viewModel = viewModel
-        self.onSelect = onSelect
-    }
-
-    public var body: some View {
+    var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
@@ -115,9 +105,9 @@ public struct IssueQuickJumpSheet: View {
                     TextField(
                         "Issue ID or title",
                         text: Binding(
-                            get: { viewModel.quickJumpQuery },
+                            get: { store.snapshot.quickJump?.query ?? "" },
                             set: { query in
-                                Task { await viewModel.updateQuickJumpQuery(query) }
+                                Task { await store.quickJump(query) }
                             }
                         )
                     )
@@ -126,7 +116,7 @@ public struct IssueQuickJumpSheet: View {
                     .submitLabel(.go)
                     .focused($isQueryFocused)
                     .onSubmit {
-                        if let topMatch = viewModel.quickJumpMatches.first {
+                        if let topMatch = store.snapshot.quickJumpResults.first {
                             onSelect(topMatch)
                             dismiss()
                         }
@@ -140,14 +130,14 @@ public struct IssueQuickJumpSheet: View {
 
                 Divider()
 
-                if viewModel.quickJumpMatches.isEmpty {
+                if store.snapshot.quickJumpResults.isEmpty {
                     ContentUnavailableView(
                         "No matching issues",
                         systemImage: "magnifyingglass",
                         description: Text("Try searching by identifier such as DEMO-12 or title keywords.")
                     )
                 } else {
-                    List(viewModel.quickJumpMatches) { item in
+                    List(store.snapshot.quickJumpResults) { item in
                         Button {
                             onSelect(item)
                             dismiss()
@@ -178,6 +168,6 @@ public struct IssueQuickJumpSheet: View {
 
 #if DEBUG
 #Preview("Issues workspace") {
-    IssuesWorkspaceView(service: FakeIssuesService.sample())
+    IssuesWorkspaceView(store: IssuesStore(service: FakeIssuesService.sample(), drafts: DraftStore()))
 }
 #endif

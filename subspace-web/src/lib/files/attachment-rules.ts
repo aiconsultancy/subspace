@@ -6,6 +6,7 @@
  */
 import {
   DOCX_TYPE,
+  MERMAID_TYPE,
   PDF_TYPE,
   PPTX_TYPE,
   XLSX_TYPE,
@@ -28,6 +29,8 @@ const attachmentTypes: Readonly<Record<string, string>> = {
   text: "text/plain",
   md: "text/markdown",
   markdown: "text/markdown",
+  mmd: MERMAID_TYPE,
+  mermaid: MERMAID_TYPE,
   pdf: PDF_TYPE,
   docx: DOCX_TYPE,
   xlsx: XLSX_TYPE,
@@ -35,7 +38,7 @@ const attachmentTypes: Readonly<Record<string, string>> = {
 };
 
 const attachmentKinds =
-  "images, PDF, Word, Excel, PowerPoint, text and Markdown";
+  "images, PDF, Word, Excel, PowerPoint, text, Markdown and Mermaid";
 
 const screenshotKinds = "PNG, JPEG, GIF or WebP";
 
@@ -53,7 +56,7 @@ export const attachmentPolicy: UploadPolicy = {
   maxBytes: 10_000_000,
   kindsLabel: attachmentKinds,
   noun: "issue files",
-  typeRefusal: `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD), not this type.`,
+  typeRefusal: `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD, MMD, MERMAID), not this type.`,
 };
 
 export const evidenceScreenshotPolicy: UploadPolicy = {

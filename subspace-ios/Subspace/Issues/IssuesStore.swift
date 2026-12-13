@@ -25,6 +25,8 @@ struct IssuesSnapshot: Equatable, Sendable {
     struct OpenIssue: Equatable, Sendable {
         fileprivate(set) var id: String
         fileprivate(set) var status: DetailStatus
+        /// A write's result for the member: a refusal, a validation message or a conflict.
+        fileprivate(set) var notice: String?
     }
 
     struct QuickJump: Equatable, Sendable {
@@ -38,9 +40,26 @@ struct IssuesSnapshot: Equatable, Sendable {
     fileprivate(set) var catalogue: IssueCatalogue?
     fileprivate(set) var groups: [IssueGroup] = []
     fileprivate(set) var listLoading = false
+    /// When the list last loaded.
+    fileprivate(set) var lastReadAt: Date?
     fileprivate(set) var details: [String: IssueDetail] = [:]
     fileprivate(set) var openIssue: OpenIssue?
     fileprivate(set) var quickJump: QuickJump?
+    fileprivate(set) var saving: Set<String> = []
+    fileprivate(set) var commenting: Set<String> = []
+    fileprivate(set) var isCreating = false
+    fileprivate(set) var createError: String?
+    /// The issue the last confirmed create made, whichever scope asked and whether or not the
+    /// list can show it.
+    struct CreatedIssue: Equatable, Sendable {
+        let id: String
+        let identifier: String
+    }
+
+    fileprivate(set) var created: CreatedIssue?
+    /// The row version each issue was last reread for, so a detail older than its row is reread
+    /// once and then shown.
+    fileprivate(set) var rereads: [String: Int64] = [:]
 
     var rows: [IssueListItem] { groups.flatMap(\.rows) }
     var openDetail: IssueDetail? { openIssue.flatMap { details[$0.id] } }
@@ -48,7 +67,7 @@ struct IssuesSnapshot: Equatable, Sendable {
 
 /// The one owner of Issues state for one paired identity.
 ///
-/// Every service call goes through `perform`, and `settle` alone decides whether its result
+/// Every service call goes through `start`, and `settle` alone decides whether its result
 /// still applies and what an error means. An access change replaces the `Scope`, so nothing an
 /// older scope asked for can land; `end()` drops the scope for good. No other code catches an
 /// error or compares request tokens.
@@ -58,19 +77,32 @@ final class IssuesStore {
     private(set) var snapshot = IssuesSnapshot()
 
     @ObservationIgnored private let service: any IssuesService
+    /// The unsent text the detail, editor and create screens bind to.
+    @ObservationIgnored let drafts: DraftStore
     @ObservationIgnored private let debounce: Duration
     /// Only asks for the identity check: whether to end the session is decided there.
     @ObservationIgnored private let onRevoked: @MainActor () -> Void
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var scope: Scope? = Scope()
+    @ObservationIgnored private var isForeground = false
+    @ObservationIgnored private var wasAway = false
+    /// Every write still running, whichever scope started it: an access change lets writes run
+    /// on in a scope it has left, and only the end cancels them.
+    @ObservationIgnored private var writes: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private var nextWrite = 0
 
     init(
         service: any IssuesService,
+        drafts: DraftStore,
         debounce: Duration = .milliseconds(250),
-        onRevoked: @escaping @MainActor () -> Void = {}
+        onRevoked: @escaping @MainActor () -> Void = {},
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.service = service
+        self.drafts = drafts
         self.debounce = debounce
         self.onRevoked = onRevoked
+        self.sleep = sleep
     }
 
     // MARK: Reads
@@ -97,6 +129,7 @@ final class IssuesStore {
             state.filters = read.filters
             state.groups = read.list.groups
             state.listLoading = false
+            state.lastReadAt = Date()
             state.phase = .ready
             // Rows from before an access change stay until this list replaces them; details and
             // Quick Jump matches go with their project.
@@ -105,9 +138,9 @@ final class IssuesStore {
                 state.forget(detail.id, because: .forbidden)
             }
             state.quickJump?.matches?.removeAll { !allowed.contains($0.projectId) }
-        } otherwise: { state, failure in
+        } otherwise: { state, error in
             state.listLoading = false
-            state.phase = .failed(failure)
+            state.phase = .failed(error.readFailure)
             // A page this reload superseded never landed.
             for index in state.groups.indices where state.groups[index].more == .loading {
                 state.groups[index].more = .failed
@@ -122,9 +155,17 @@ final class IssuesStore {
     }
 
     func search(_ text: String) async {
-        guard scope != nil, snapshot.filters.searchQuery != text else { return }
-        mutate { $0.filters.searchQuery = text }
-        await reload(debounced: true)
+        var filters = snapshot.filters
+        filters.searchQuery = text
+        await setFilters(filters)
+    }
+
+    /// Applies new filters. A change to the search text waits for the debounce.
+    func setFilters(_ filters: IssueFilters) async {
+        guard scope != nil, snapshot.filters != filters else { return }
+        let debounced = filters.searchQuery != snapshot.filters.searchQuery
+        mutate { $0.filters = filters }
+        await reload(debounced: debounced)
     }
 
     func loadMore(group key: String) async {
@@ -139,7 +180,7 @@ final class IssuesStore {
             groupKey: key, stateId: group.stateId, stateKind: group.kind,
             cursor: group.nextCursor, tab: snapshot.tab, filters: snapshot.filters
         )
-        await perform(.page(key), .account) { service in
+        await start(.page(key), .account) { service in
             try await service.loadMoreIssues(request)
         } apply: { state, page in
             guard let index = state.groups.firstIndex(where: { $0.key == key }) else { return }
@@ -155,7 +196,7 @@ final class IssuesStore {
             if let index = state.groups.firstIndex(where: { $0.key == key }) {
                 state.groups[index].more = .failed
             }
-        }
+        }?.value
     }
 
     func quickJump(_ query: String) async {
@@ -164,7 +205,8 @@ final class IssuesStore {
 
     private func startQuickJump(_ query: String) -> Task<Void, Never>? {
         guard let scope else { return nil }
-        mutate { $0.quickJump = .init(query: query, matches: $0.quickJump?.matches) }
+        // Matches for another query never stand in for this one's.
+        mutate { $0.quickJump = .init(query: query, matches: $0.quickJump?.query == query ? $0.quickJump?.matches : nil) }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             scope.cancel(.quickJump)
@@ -176,6 +218,10 @@ final class IssuesStore {
         } apply: { state, response in
             state.quickJump?.matches = response.groups.flatMap(\.rows)
         }
+    }
+
+    func dismissNotice(_ id: String) {
+        mutate { $0.setNotice(id, nil) }
     }
 
     func closeQuickJump() {
@@ -192,30 +238,254 @@ final class IssuesStore {
     /// Starts a new access scope, so nothing the old one asked for can land. What it showed
     /// stays until the new scope's reads replace it: the list never goes blank.
     func accessChanged() async {
-        guard let old = scope else { return }
-        old.cancelAll()
+        for task in swapScope() { await task?.value }
+    }
+
+    /// Cancels the old scope's reads and its subscription, and starts the new scope's reads,
+    /// all without suspending.
+    @discardableResult
+    private func swapScope() -> [Task<Void, Never>?] {
+        guard let old = scope else { return [] }
+        old.cancelReads()
         scope = Scope()
-        // Started before any suspension, so each belongs to this scope: a later refusal, close or
-        // access change cancels it like any other request.
-        let work = [
+        return refresh()
+    }
+
+    // MARK: Live updates
+
+    /// The longest first reconnect delay; each further end in a row doubles it, up to five
+    /// minutes, less up to a quarter of jitter.
+    static let firstReconnect = Duration.seconds(1)
+    /// How long a stream must stay open before its end counts as a fresh start.
+    static let stableStream = Duration.seconds(60)
+    /// The API refuses a subscription to no projects or to more than this many.
+    static let maxLiveProjects = 64
+
+    static func reconnectDelay(after ends: Int) -> Duration {
+        let ceiling = min(Double(1 << min(ends, 16)), 300)
+        return .seconds(ceiling * Double.random(in: 0.75...1))
+    }
+
+    /// The app became active or went to the background; the paired session reports it, whatever
+    /// screen shows. While active, the current scope follows its projects' live updates; the
+    /// background ends the subscription, and coming back catches up first.
+    func setForeground(_ active: Bool) {
+        guard let scope, active != isForeground else { return }
+        isForeground = active
+        guard active else {
+            scope.stopLive()
+            wasAway = true
+            return
+        }
+        if wasAway, snapshot.hasLoadedContent {
+            refresh()
+        } else {
+            followLive()
+        }
+        wasAway = false
+    }
+
+    /// Subscribes the current scope to its projects' updates: one subscription per scope, made
+    /// again only when the scope's projects change.
+    private func followLive() {
+        guard isForeground, let scope, !scope.isWaitingToReconnect, let catalogue = snapshot.catalogue else { return }
+        let keys = catalogue.projects.map(\.key).sorted()
+        // The API refuses these on purpose, so they mean no live updates; catch-ups still run.
+        guard (1...Self.maxLiveProjects).contains(keys.count), scope.liveKeys != keys else { return }
+        let events = service.updates(projectKeys: keys)
+        let live = Task { [weak self] in
+            for await event in events {
+                // A stopped or replaced subscription's last event changes nothing.
+                guard !Task.isCancelled else { return }
+                scope.ends = 0
+                self?.receive(event, in: scope)
+            }
+            guard !Task.isCancelled else { return }
+            self?.streamEnded(in: scope)
+        }
+        let sleep = sleep
+        let stable = Task { [weak scope] in
+            guard (try? await sleep(Self.stableStream)) != nil, !Task.isCancelled else { return }
+            scope?.ends = 0
+        }
+        scope.follow(keys, live: live, stable: stable)
+    }
+
+    /// The server closed or refused the stream. The store owns reconnection: after a delay that
+    /// grows with each end in a row, it catches up once and subscribes again.
+    private func streamEnded(in origin: Scope) {
+        guard origin === scope else { return }
+        origin.stopLive()
+        let delay = Self.reconnectDelay(after: origin.ends)
+        origin.ends += 1
+        let sleep = sleep
+        origin.waitToReconnect(Task { [weak self] in
+            guard (try? await sleep(delay)) != nil, !Task.isCancelled, let self, origin === scope else { return }
+            origin.waitToReconnect(nil)
+            refresh()
+            followLive()
+        })
+    }
+
+    private func receive(_ event: IssueLiveEvent, in origin: Scope) {
+        guard origin === scope else { return }
+        switch event {
+        case .accessChanged:
+            swapScope()
+        case .resyncRequired:
+            refresh()
+        case .issueChanged(let change):
+            let id = change.issueId
+            guard snapshot.shows(id) || snapshot.row(id) != nil,
+                  max(snapshot.details[id]?.fields.version ?? .min, snapshot.row(id)?.version ?? .min) < change.version
+            else { return }
+            _ = startRead(id)
+        }
+    }
+
+    /// Reloads the list and rereads the open issue and Quick Jump. Each is started before any
+    /// suspension, so it belongs to the current scope: a later refusal, close or access change
+    /// cancels it like any other request.
+    @discardableResult
+    private func refresh() -> [Task<Void, Never>?] {
+        [
             startReload(),
             snapshot.openIssue.flatMap { startRead($0.id) },
             snapshot.quickJump.flatMap { startQuickJump($0.query) },
         ]
-        for task in work { await task?.value }
     }
 
     /// Ends the store for good: in-flight work is cancelled and every later result is dropped.
     func end() {
         scope?.cancelAll()
         scope = nil
+        for write in writes.values { write.cancel() }
+        writes.removeAll()
         snapshot = IssuesSnapshot(phase: .ended)
+        drafts.removeAll()
+    }
+
+    // MARK: Writes
+
+    /// The edit to show for an issue, only while the device can read that issue.
+    func edit(for id: String) -> DraftStore.Edit? {
+        snapshot.details[id] == nil ? nil : drafts.edits[id]
+    }
+
+    /// Saves the issue's edit as a sparse update against the version the edit was made on.
+    func save(_ id: String) async {
+        guard scope != nil, !snapshot.saving.contains(id), let edit = drafts.edits[id] else { return }
+        switch edit.submission {
+        case .invalid(let message): mutate { $0.setNotice(id, message) }
+        case .unchanged: drafts.cancelEditing(id)
+        case .request(let request): await update(request, submitted: edit)
+        }
+    }
+
+    func changeState(_ id: String, to stateId: String) async {
+        guard let detail = snapshot.details[id], detail.fields.state.id != stateId else { return }
+        await update(IssueUpdateRequest(issueId: id, expectedVersion: detail.fields.version, stateId: stateId))
+    }
+
+    func changeAssignee(_ id: String, to assigneeId: String?) async {
+        guard let detail = snapshot.details[id], detail.fields.assignee?.userId != assigneeId else { return }
+        let change = assigneeId.map(IssueAssigneeChange.assign) ?? .unassign
+        await update(IssueUpdateRequest(issueId: id, expectedVersion: detail.fields.version, assigneeChange: change))
+    }
+
+    func comment(on id: String) async {
+        guard scope != nil, !snapshot.commenting.contains(id), let text = drafts.comments[id] else { return }
+        let body: String
+        switch IssueWriteValidation.validateComment(text) {
+        case .success(let valid): body = valid
+        case .failure(let message): return mutate { $0.setNotice(id, message) }
+        }
+        mutate {
+            $0.commenting.insert(id)
+            $0.setNotice(id, nil)
+        }
+        let sent = drafts.sent(id)
+        let confirm = Effect<IssueDetail>(confirmed: { [drafts] _ in drafts.confirmComment(id, submitted: text) }) { [drafts] in
+            drafts.discard(id, unchangedSince: sent)
+        }
+        await start(.comment(id), .issue(id), effect: confirm) { service in
+            try await service.addComment(IssueCommentCreateRequest(issueId: id, body: body))
+        } apply: { state, updated in
+            state.store(updated)
+        } otherwise: { state, error in
+            state.setNotice(id, error.writeMessage)
+        }?.value
+    }
+
+    /// Creates an issue from the new-issue draft and opens it if its project is visible.
+    func create(in projectId: String) async {
+        guard scope != nil, !snapshot.isCreating else { return }
+        let draft = drafts.newIssue
+        let title: String
+        switch IssueWriteValidation.validateTitle(draft.title) {
+        case .success(let valid): title = valid
+        case .failure(let message): return mutate { $0.createError = message }
+        }
+        if let message = IssueWriteValidation.validateDescription(draft.description) {
+            return mutate { $0.createError = message }
+        }
+        let description = draft.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft.description
+        mutate {
+            $0.isCreating = true
+            $0.createError = nil
+            $0.created = nil
+        }
+        let confirm = Effect<IssueDetail>(confirmed: { [weak self, drafts] created in
+            drafts.confirmNewIssue(draft)
+            self?.mutate { $0.created = .init(id: created.id, identifier: created.fields.identifier) }
+        }) { [drafts] in
+            if drafts.newIssue == draft { drafts.newIssue = .init() }
+        }
+        await start(.create, .project, effect: confirm) { service in
+            try await service.createIssue(IssueCreateRequest(projectId: projectId, title: title, description: description))
+        } apply: { state, created in
+            state.store(created)
+            if state.details[created.id] != nil { state.openIssue = .init(id: created.id, status: .loaded) }
+        } otherwise: { state, error in
+            state.createError = error.writeMessage
+        }?.value
+    }
+
+    /// Sends one update. `submitted` is the edit it came from, which the server's answer settles.
+    private func update(_ request: IssueUpdateRequest, submitted: DraftStore.Edit? = nil) async {
+        let id = request.issueId
+        guard scope != nil, !snapshot.saving.contains(id) else { return }
+        mutate {
+            $0.saving.insert(id)
+            $0.setNotice(id, nil)
+        }
+        let sent = drafts.sent(id)
+        let confirm = Effect<IssueDetail>(confirmed: { [drafts] saved in
+            if let submitted { drafts.confirm(id, submitted: submitted, saved: saved) }
+        }) { [drafts] in
+            drafts.discard(id, unchangedSince: sent)
+        }
+        await start(.update(id), .issue(id), effect: confirm) { service in
+            try await service.updateIssue(request)
+        } apply: { state, saved in
+            state.store(saved)
+        } otherwise: { state, error in
+            guard case .staleVersion(let latest) = error else { return state.setNotice(id, error.writeMessage) }
+            state.setNotice(id, "This issue was updated elsewhere. Your unsent text is still here.")
+            if let latest { state.store(latest) }
+        }?.value
+        // A confirmed state change can move the row to another group, or out of this tab.
+        if let stateId = request.stateId, snapshot.details[id]?.fields.state.id == stateId {
+            await reload()
+        }
     }
 
     // MARK: The one gateway
 
     private enum Level: Equatable {
         case account
+        /// A create: a refusal concerns that write, not the account or an issue.
+        case project
         case issue(String)
     }
 
@@ -225,69 +495,100 @@ final class IssuesStore {
         let list: IssueListResponse
     }
 
-    private func perform<Value: Sendable>(
-        _ key: RequestKey,
-        _ level: Level,
-        debounce: Duration? = nil,
-        _ call: @escaping @Sendable (any IssuesService) async throws -> Value,
-        apply: @escaping @MainActor (inout IssuesSnapshot, Value) -> Void,
-        otherwise: @escaping @MainActor (inout IssuesSnapshot, IssueFailure) -> Void = { _, _ in }
-    ) async {
-        await start(key, level, debounce: debounce, call, apply: apply, otherwise: otherwise)?.value
+    /// What a write's answer does to the drafts. It belongs to the session, so it runs whichever
+    /// scope asked.
+    private struct Effect<Value> {
+        let confirmed: @MainActor (Value) -> Void
+        let refused: @MainActor () -> Void
     }
 
-    /// Claims `key` in the current scope and starts the request, without suspending.
+    /// Every service call starts here. It claims `key` in the current scope and starts the
+    /// request without suspending, so the request belongs to that scope from the start.
+    @discardableResult
     private func start<Value: Sendable>(
         _ key: RequestKey,
         _ level: Level,
         debounce: Duration? = nil,
+        effect: Effect<Value>? = nil,
         _ call: @escaping @Sendable (any IssuesService) async throws -> Value,
         apply: @escaping @MainActor (inout IssuesSnapshot, Value) -> Void,
-        otherwise: @escaping @MainActor (inout IssuesSnapshot, IssueFailure) -> Void = { _, _ in }
+        otherwise: @escaping @MainActor (inout IssuesSnapshot, IssueServiceError) -> Void = { _, _ in }
     ) -> Task<Void, Never>? {
         guard let scope else { return nil }
         let token = scope.claim(key)
         let service = service
+        var write: Int?
+        if key.isWrite {
+            nextWrite += 1
+            write = nextWrite
+        }
         let task = Task { [weak self] in
             if let debounce { try? await Task.sleep(for: debounce) }
-            guard !Task.isCancelled else { return }
-            await self?.settle(key, token, scope, level, { try await call(service) }, apply, otherwise)
+            await self?.settle(key, token, scope, level, effect, { try await call(service) }, apply, otherwise)
+            if let write { self?.writes[write] = nil }
         }
         scope.hold(key, task)
+        if let write { writes[write] = task }
         return task
     }
 
-    /// Runs one call and decides what its outcome means. The order matters: an ended store
-    /// drops everything, a revocation is always reported, and only then does the one staleness
-    /// check decide whether the outcome may touch the snapshot at all.
+    /// Runs one call, unless it was cancelled first, and decides what its outcome means. The
+    /// order matters: an ended store drops everything; a write is no longer in flight, whichever
+    /// scope asked; a revocation is always reported; a write's answer settles its drafts; and
+    /// only then does the one staleness check decide whether the outcome may touch the snapshot.
     private func settle<Value: Sendable>(
         _ key: RequestKey,
         _ token: Int,
         _ origin: Scope,
         _ level: Level,
+        _ effect: Effect<Value>?,
         _ call: () async throws -> Value,
         _ apply: (inout IssuesSnapshot, Value) -> Void,
-        _ otherwise: (inout IssuesSnapshot, IssueFailure) -> Void
+        _ otherwise: (inout IssuesSnapshot, IssueServiceError) -> Void
     ) async {
         let outcome: Result<Value, IssueServiceError>
         do {
+            // Nothing is sent once the request was cancelled or the store has ended.
+            try Task.checkCancellation()
+            guard scope != nil else { throw CancellationError() }
             outcome = .success(try await call())
         } catch {
             outcome = .failure(error as? IssueServiceError ?? .failure(.unknown))
         }
         guard scope != nil else { return }
+        if key.isWrite { mutate { $0.finishWrite(key) } }
         if case .failure(.failure(.deviceRevoked)) = outcome { onRevoked() }
-        guard origin === scope, origin.finish(key, token) else { return }
+        switch outcome {
+        case .success(let value): effect?.confirmed(value)
+        case .failure(let error) where error.lostAccess != nil: effect?.refused()
+        case .failure: break
+        }
+        guard origin === scope, origin.finish(key, token) else {
+            // The server applied a write an older scope asked for: reread it here if it is shown.
+            if case .success = outcome, key.isWrite, case .issue(let id) = level, snapshot.shows(id) {
+                _ = startRead(id)
+            }
+            return
+        }
         switch outcome {
         case .success(let value):
             mutate { apply(&$0, value) }
+            // A new list may bring the scope's projects: follow their updates.
+            if key == .list { followLive() }
+            // A detail older than its row was not cached: read the issue again, once per row version.
+            if case .issue(let id) = level, let version = snapshot.rereadVersion(id) {
+                mutate { $0.rereads[id] = version }
+                _ = startRead(id)
+            }
         case .failure(.failure(.forbidden)) where level == .account:
             refuse()
         case .failure(let error):
             if case .issue(let id) = level, let lost = error.lostAccess {
                 mutate { $0.forget(id, because: lost) }
             } else {
-                mutate { otherwise(&$0, error.readFailure) }
+                mutate { otherwise(&$0, error) }
+                // A conflict without the latest version rereads it; the drafts stay.
+                if case .issue(let id) = level, case .staleVersion(nil) = error { _ = startRead(id) }
             }
         }
     }
@@ -298,26 +599,28 @@ final class IssuesStore {
         start(.detail(id), .issue(id)) { service in
             try await service.readIssue(id: id)
         } apply: { state, detail in
-            if let cached = state.details[id], cached.fields.version > detail.fields.version { return }
-            state.details[id] = detail
-            state.replaceRow(detail.fields)
-            if state.openIssue?.id == id { state.openIssue?.status = .loaded }
-        } otherwise: { state, failure in
-            if state.openIssue?.id == id { state.openIssue?.status = .failed(failure) }
+            state.store(detail)
+        } otherwise: { state, error in
+            if state.openIssue?.id == id { state.openIssue?.status = .failed(error.readFailure) }
         }
     }
 
     /// The account is refused: a new scope starts and nothing read before is kept.
     private func refuse() {
-        scope?.cancelAll()
+        scope?.cancelReads()
         scope = Scope()
-        snapshot = IssuesSnapshot(phase: .refused, tab: snapshot.tab, filters: snapshot.filters)
+        snapshot = IssuesSnapshot(
+            phase: .refused, tab: snapshot.tab, filters: snapshot.filters,
+            saving: snapshot.saving, commenting: snapshot.commenting, isCreating: snapshot.isCreating,
+            created: snapshot.created
+        )
     }
 
     private func mutate(_ change: (inout IssuesSnapshot) -> Void) {
         var next = snapshot
         change(&next)
         snapshot = next
+        drafts.follow(next.details)
     }
 }
 
@@ -328,6 +631,16 @@ private enum RequestKey: Hashable {
     case page(String)
     case quickJump
     case detail(String)
+    case update(String)
+    case comment(String)
+    case create
+
+    var isWrite: Bool {
+        switch self {
+        case .update, .comment, .create: true
+        case .list, .page, .quickJump, .detail: false
+        }
+    }
 
     func supersedes(_ other: RequestKey) -> Bool {
         if self == other { return true }
@@ -370,10 +683,49 @@ private final class Scope {
         tokens[key] = nil
     }
 
+    /// Cancels the reads. Writes run on, because the server may already be applying them; their
+    /// answers settle their drafts and flags from here.
+    func cancelReads() {
+        for key in Set(tokens.keys).union(tasks.keys) where !key.isWrite {
+            cancel(key)
+        }
+        stopLive()
+    }
+
+    /// The project keys this scope's live subscription follows.
+    private(set) var liveKeys: [String]?
+    /// Streams that ended in a row without staying open or delivering an event.
+    var ends = 0
+    private var live: Task<Void, Never>?
+    private var stable: Task<Void, Never>?
+    private var reconnect: Task<Void, Never>?
+
+    var isWaitingToReconnect: Bool { reconnect != nil }
+
+    func follow(_ keys: [String], live: Task<Void, Never>, stable: Task<Void, Never>) {
+        stopLive()
+        liveKeys = keys
+        self.live = live
+        self.stable = stable
+    }
+
+    func waitToReconnect(_ task: Task<Void, Never>?) {
+        reconnect = task
+    }
+
+    func stopLive() {
+        for task in [live, stable, reconnect] { task?.cancel() }
+        live = nil
+        stable = nil
+        reconnect = nil
+        liveKeys = nil
+    }
+
     func cancelAll() {
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
         tokens.removeAll()
+        stopLive()
     }
 }
 
@@ -388,6 +740,54 @@ private extension IssuesSnapshot {
         if openIssue?.id == id {
             openIssue = .init(id: id, status: .unavailable(failure))
         }
+    }
+
+    /// Caches a detail and shows it in its row and when open, unless the catalogue no longer
+    /// shows its project or a newer version is cached or listed.
+    mutating func store(_ detail: IssueDetail) {
+        if let catalogue, !catalogue.projects.contains(where: { $0.id == detail.fields.projectId }) {
+            if openIssue?.id == detail.id { openIssue = .init(id: detail.id, status: .unavailable(.forbidden)) }
+            return
+        }
+        if let cached = details[detail.id], cached.fields.version > detail.fields.version { return }
+        // An older detail waits for one reread of the row's version, then shows.
+        if let row = row(detail.id), row.version > detail.fields.version, rereads[detail.id] != row.version { return }
+        details[detail.id] = detail
+        replaceRow(detail.fields)
+        if openIssue?.id == detail.id { openIssue?.status = .loaded }
+    }
+
+    func row(_ id: String) -> IssueListItem? {
+        rows.first { $0.id == id }
+    }
+
+    func shows(_ id: String) -> Bool {
+        if details[id] != nil { return true }
+        guard let openIssue, openIssue.id == id else { return false }
+        if case .unavailable = openIssue.status { return false }
+        return true
+    }
+
+    /// The row version to reread the open issue for, when its detail is missing or older than
+    /// its row and that version has not been reread yet.
+    func rereadVersion(_ id: String) -> Int64? {
+        guard openIssue?.id == id, let row = row(id), rereads[id] != row.version,
+              (details[id]?.fields.version ?? .min) < row.version
+        else { return nil }
+        return row.version
+    }
+
+    mutating func finishWrite(_ key: RequestKey) {
+        switch key {
+        case .update(let id): saving.remove(id)
+        case .comment(let id): commenting.remove(id)
+        case .create: isCreating = false
+        default: break
+        }
+    }
+
+    mutating func setNotice(_ id: String, _ notice: String?) {
+        if openIssue?.id == id { openIssue?.notice = notice }
     }
 
     /// Replaces a row with a version that is not older than it.
@@ -415,6 +815,15 @@ private extension IssueServiceError {
         case .failure(.forbidden): .forbidden
         case .failure(.notFound), .notFound: .notFound
         default: nil
+        }
+    }
+
+    var writeMessage: String {
+        switch self {
+        case .rejected(let message): message
+        case .failure(let failure): failure.screenMessage
+        case .notFound: "This issue could not be found."
+        case .staleVersion: "This issue was updated elsewhere."
         }
     }
 }

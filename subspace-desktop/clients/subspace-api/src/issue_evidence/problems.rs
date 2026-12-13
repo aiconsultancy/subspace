@@ -49,12 +49,9 @@ pub(super) fn check_evidence_response(
         StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED => {
             return Err(Error::Unsupported.into());
         }
-        StatusCode::NOT_FOUND if !transport::is_problem_response(&response) => {
-            return Err(Error::UnexpectedStatus(status.as_u16()).into());
-        }
         StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::GONE
             if transport::is_problem_response(&response) => {}
-        _ => return transport::check_response(response).map_err(Into::into),
+        _ => return transport::check_evidence_response(response).map_err(Into::into),
     }
     let problem = transport::read_json::<Problem>(response);
     if status == StatusCode::NOT_FOUND {

@@ -1,7 +1,9 @@
 //! Background reads and writes for the current project.
 
 mod read;
+mod scoped;
 pub(crate) use read::transient_read;
+pub(crate) use scoped::ProjectScope;
 
 #[cfg(test)]
 mod tests;

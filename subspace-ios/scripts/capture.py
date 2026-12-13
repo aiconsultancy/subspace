@@ -298,8 +298,25 @@ def capture_device(
             subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
 
 
+def nearest_existing_ancestor(path: Path) -> Path:
+    """The closest folder at or above `path` that exists, so a new folder shares its volume."""
+    ancestor = path
+    while not ancestor.exists():
+        ancestor = ancestor.parent
+    return ancestor
+
+
+def create_staging_dir(out_dir: Path) -> Path:
+    """A private staging folder on OUT's volume, beside OUT so a failed run leaves OUT untouched."""
+    return Path(tempfile.mkdtemp(prefix=".subspace-ios-capture-",
+                                 dir=nearest_existing_ancestor(out_dir.resolve().parent)))
+
+
 def check_out_dir(out_dir: Path) -> None:
     """Refuses before any capture work: device screenshots already in OUT, or no writable place for it."""
+    for path in (out_dir, *out_dir.parents):
+        if path.is_symlink() and not path.exists():
+            raise RuntimeError(f"OUT or an ancestor is a dangling symlink: {path}")
     if out_dir.exists() and not out_dir.is_dir():
         raise RuntimeError(f"OUT is not a folder: {out_dir}")
     if out_dir.is_dir():
@@ -322,6 +339,15 @@ def is_device_screenshot(name: str) -> bool:
     return lowered.endswith(".png") and lowered.startswith(DEVICE_PREFIXES)
 
 
+def remove_created(created: List[Path]) -> None:
+    """Removes only the links this run created, so a rollback leaves nothing of its own behind."""
+    for destination in created:
+        try:
+            destination.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def publish(staged: List[Path], out_dir: Path) -> List[Path]:
     """Adds the staged screenshots to OUT and never overwrites a file.
 
@@ -338,11 +364,13 @@ def publish(staged: List[Path], out_dir: Path) -> List[Path]:
             os.link(path, destination)
             created.append(destination)
     except OSError as error:
-        for destination in created:
-            destination.unlink()
+        remove_created(created)
         staged_folder = staged[0].parent if staged else out_dir
         raise RuntimeError(f"Publishing stopped ({error}); removed {len(created)} new file(s) and kept "
                            f"the staged screenshots in {staged_folder}") from error
+    except BaseException:
+        remove_created(created)
+        raise
     return created
 
 
@@ -366,9 +394,9 @@ def main() -> int:
         print(f"Capture refused: {error}", file=sys.stderr)
         return 1
     work_dir = Path(tempfile.mkdtemp(prefix="subspace-ios-capture-"))
-    staged_dir = work_dir / "staged"
-    staged_dir.mkdir()
+    staged_dir: Optional[Path] = None
     try:
+        staged_dir = create_staging_dir(out_dir)
         sdk_version = subprocess.check_output(
             ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
         ).strip()
@@ -411,10 +439,16 @@ def main() -> int:
             )
             all_files.extend(files)
         published = publish(all_files, out_dir)
+    except KeyboardInterrupt:
+        kept = f" and staged screenshots at {staged_dir}" if staged_dir is not None else ""
+        print(f"Capture interrupted. Results retained at {work_dir}{kept}", file=sys.stderr)
+        return 1
     except (RuntimeError, subprocess.CalledProcessError, OSError, ValueError) as error:
-        print(f"Capture failed: {error}. Results retained at {work_dir}", file=sys.stderr)
+        kept = f" and staged screenshots at {staged_dir}" if staged_dir is not None else ""
+        print(f"Capture failed: {error}. Results retained at {work_dir}{kept}", file=sys.stderr)
         return 1
     shutil.rmtree(work_dir)
+    shutil.rmtree(staged_dir, ignore_errors=False)
     for path in published:
         print(path)
     return 0

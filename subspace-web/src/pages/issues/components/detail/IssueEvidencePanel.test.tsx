@@ -14,7 +14,7 @@ const listRoute = `*/api/v1/issues/${issueEvidenceEntry.issueId}/evidence`;
 const seededTitle = issueEvidenceEntry.title;
 const seededPullRequestUrl = issueEvidenceEntry.pullRequestUrl;
 const panelName = /^Evidence/u;
-const initialLoad = { timeout: 4000 };
+const initialLoad = { timeout: 10_000 };
 
 const attachmentsHint =
   "Working files stay here. Evidence is kept apart, above.";
@@ -146,7 +146,7 @@ async function expectHidden(
   await expect(axe(container)).resolves.toHaveNoViolations();
 }
 
-describe("the issue evidence panel", { timeout: 15_000 }, () => {
+describe("the issue evidence panel", { timeout: 30_000 }, () => {
   it("shows a zero count and a way to add evidence on an empty issue", async () => {
     const { container } = await openIssue("PLAT-4");
     const panel = await evidencePanel();

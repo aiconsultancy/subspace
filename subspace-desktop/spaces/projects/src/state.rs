@@ -56,6 +56,7 @@ impl Projects {
         self.tab = Tab::Overview;
         self.milestone_pages = milestone_page::Pages::default();
         self.documents = Default::default();
+        self.evidence.reset(cx);
         self.initiative_menu = None;
         if self.active {
             self.refresh(cx);
@@ -89,6 +90,7 @@ impl Projects {
         }
         self.selected = first.map(|row| row.id.clone());
         self.documents = Default::default();
+        self.evidence.reset(cx);
         self.record = None;
         self.retained = None;
         self.milestones_stale = false;
@@ -141,6 +143,7 @@ impl Projects {
         self.search_destination = None;
         self.selected = Some(id.to_owned());
         self.documents = Default::default();
+        self.evidence.reset(cx);
         self.record = None;
         self.retained = None;
         self.milestones_stale = false;

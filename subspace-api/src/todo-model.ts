@@ -8,11 +8,13 @@ import { type TodoRow } from "./stores/todos/contract";
 import { todoDtosWith } from "./stores/todos/policy";
 import { Line, Timestamp, Uuid } from "./validation";
 
+export const TodoText = Line(2000);
+
 export const Todo = Schema.Struct({
   id: Uuid,
   issueId: Uuid,
   position: Schema.Int,
-  text: Line(500),
+  text: TodoText,
   done: Schema.Boolean,
   doneAt: Schema.NullOr(Timestamp),
   createdBy: Person,

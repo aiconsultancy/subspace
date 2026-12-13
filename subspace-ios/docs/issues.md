@@ -21,33 +21,40 @@ wired to the shared core or a paired account; the production shell still shows
 the unpaired placeholder. A-06 and A-07 require the real adapter and remain
 unverified.
 
-`Subspace/Issues` owns the Swift value models, `IssuesService` protocol, `FakeIssuesService` fixture (`example.com` identities only), Markdown preparation and block views (`IssueMarkdownRenderer` and `IssueMarkdownView`), observable view models (`IssuesListViewModel`, `IssueDetailViewModel` and `IssueCreateViewModel`), and adaptive SwiftUI views (`IssuesWorkspaceView`, `IssueDetailView`, `IssueCreateSheet` and `IssueQuickJumpSheet`).
+`Subspace/Issues` owns the Swift value models, `IssuesService` protocol, `FakeIssuesService` fixture (`example.com` identities only), Markdown preparation and block views (`IssueMarkdownRenderer` and `IssueMarkdownView`), the `IssuesStore` and `DraftStore` that own Issues state, and adaptive SwiftUI views (`IssuesWorkspaceView`, `IssueDetailView`, `IssueCreateSheet` and `IssueQuickJumpSheet`).
 
-`FakeIssuesService` and its preview are compiled only in DEBUG. The fixture
-environment injects it when `--uitesting-fixture --fixture-issues` is set.
+`FakeIssuesService` and its preview are compiled only in DEBUG. When
+`--uitesting-fixture --fixture-issues` is set, the fixture environment builds
+a `PairedSession` over it and shows its Issues workspace. No view holds an
+`IssuesService`: the store holds it, and the live build's paired session has
+none, so it still shows the placeholder.
 Markdown links are discarded unless an
 `IssueURLOpening` service is injected; only HTTP and HTTPS URLs with a host
 are passed to it.
 
-- **Listing, filtering and paging.** `IssuesListViewModel` groups issues by project workflow state (`stateId` set) when filtered to one project and by `IssueStateKind` across all projects, matching `subspace_api_client::ListQuery`. Users can switch tabs (`My issues`, `Active`, `Backlog` and `All issues`), filter by **Assigned to me**, project, state and search text, and load subsequent pages with `IssuePageRequest`. Terminal groups (`Done`, `Cancelled` and `Duplicate`) start folded as `.unread` and load their first page on demand.
+- **Listing, filtering and paging.** `IssuesWorkspaceView` renders `IssuesStore.snapshot`. The list groups issues by project workflow state (`stateId` set) when filtered to one project and by `IssueStateKind` across all projects, matching `subspace_api_client::ListQuery`. Users can switch tabs (`My issues`, `Active`, `Backlog` and `All issues`), filter by **Assigned to me**, project, state and search text, and load subsequent pages with `IssuePageRequest`. Terminal groups (`Done`, `Cancelled` and `Duplicate`) start folded as `.unread` and load their first page on demand.
 - **Offline and error states.** Network, offline and unknown failures retain previously loaded content and drafts. Initial failures and account-level failures show an error; only account-level failures clear cached content.
-- **Detail, Markdown and writes.** `IssueDetailView` displays the identifier, project, parent reference, state, assignee, priority, wrapping label pills, structured Markdown description and comments (`IssueMarkdownView` escapes raw HTML tag openers outside code spans and code blocks). Title, description, state, assignee and comment writes update UI state only after `IssuesService` confirms them, and respect `IssueProject.canEditWork`.
-- **Foreground live updates and conflict recovery.** While `scenePhase == .active`, `IssuesWorkspaceView` subscribes to `IssuesService.updates(projectKeys:)` (`GET /api/v1/updates`) and refreshes changed issues without overwriting active drafts, cancelling the stream when leaving the foreground and catching up on return. Adapters bound their event buffers and emit `resyncRequired` after overflow, prompting a list and open-detail reload. When a write fails with `IssueServiceError.staleVersion`, `IssueDetailViewModel` reloads the latest server issue and comments while keeping the user's unsent title, description or comment text.
-- **Access changes.** An access-change event reloads the catalogue and list,
-  then revalidates cached issues. Forbidden or missing issues are removed from
-  cached and open details, the list and Quick Jump. A revoked-device response
-  during issue creation uses the same handler as other Issues operations.
-- **Adaptive iPhone and iPad layout.** Compact widths and narrow iPad Split View or Stage Manager tiles use a `NavigationStack`; wider regular widths on iPad present a split list and detail pane while preserving the active `IssueDetailViewModel` and unsaved drafts across size changes. Hardware keyboard shortcuts cover `⌘1` Channels and `⌘2` Issues in `RootView`, plus `⌘K` jump to issue, `⌘N` new issue and `⌘↩` submit in `Subspace/Issues`.
+- **Detail, Markdown and writes.** `IssueDetailView` reads the issue from the snapshot and binds its editor and comment field to `DraftStore` through `IssuesStore.edit(for:)`. It displays the identifier, project, parent reference, state, assignee, priority, wrapping label pills, structured Markdown description and comments (`IssueMarkdownView` escapes raw HTML tag openers outside code spans and code blocks). Title, description, state, assignee and comment writes update UI state only after `IssuesService` confirms them, and respect `IssueProject.canEditWork`.
+- **Foreground live updates and conflict recovery.** The paired session reports the scene phase to the store, as it does to Channels, whatever screen shows; the store owns the `IssuesService.updates(projectKeys:)` subscription (`GET /api/v1/updates`), as described under the store below. Adapters bound their event buffers and emit `resyncRequired` after overflow. When a write fails with `IssueServiceError.staleVersion`, the store caches the latest server issue and comments while keeping the user's unsent title, description or comment text; see the store below.
+- **Access and the end of the session.** See the store below. The workspace
+  clears its selection, and with it the detail pane, when the open issue
+  becomes unavailable, the account is refused or the store ends; an ended
+  store shows a closed state with no controls. A confirmed state change
+  reloads the list, so the row moves to its new group or leaves the tab. A
+  created issue opens when the list can show it; otherwise the workspace says
+  it was created out of sight. Quick Jump never offers one query's server
+  matches for another.
+- **Adaptive iPhone and iPad layout.** Compact widths and narrow iPad Split View or Stage Manager tiles use a `NavigationStack`; wider regular widths on iPad present a split list and detail pane while preserving the selection and unsaved drafts, which live in `DraftStore`, across size changes. Hardware keyboard shortcuts cover `⌘1` Channels and `⌘2` Issues in `RootView`, plus `⌘K` jump to issue, `⌘N` new issue and `⌘↩` submit in `Subspace/Issues`.
 Until B4 exposes the shared Rust operations, Swift temporarily ports terminal
 group folding and exact-identifier isolation in the fake, Markdown escaping,
 and write validation. Task 13 owns moving Issues navigation into the app shell.
 
 ## Issues store
 
-`IssuesStore` will replace the three view models as the one owner of Issues
-state for a paired identity. It is not wired into the app yet. Views will read
-its `IssuesSnapshot` and send it intents. This version covers reads: the list,
-tabs, search, paging, Quick Jump and the open issue.
+`IssuesStore` is the one owner of Issues state for a paired identity. Every
+Issues screen reads its `IssuesSnapshot` and sends it intents; the editor,
+comment field and new-issue form bind to its `DraftStore`. It covers the list, tabs, search,
+paging, Quick Jump, the open issue and writes.
 
 - Every service call goes through one gateway, and its `settle` alone decides
   what an outcome means. An ended store drops every outcome. A device-revoked
@@ -64,8 +71,67 @@ tabs, search, paging, Quick Jump and the open issue.
   details and Quick Jump matches of projects that are no longer visible. If
   that reload fails, the rows stay, the list shows the failure, and a page it
   superseded can be retried.
-- A row is never replaced by an older version of the issue.
+- A detail read never replaces a newer row or cached detail. When the open
+  issue's read is older than its row, it is not cached and the issue is read
+  again, once for that row version; if the reread is older too, it shows. A
+  reload's list replaces rows as it finds them.
+- Nothing caches an issue whose project the catalogue no longer shows; an
+  open one becomes unavailable rather than loading for ever.
 
-`DraftStore` keeps unsent issue text by issue. It outlives reloads and access
-changes, and goes when the server confirms the text, refuses the write or the
-paired session ends.
+Writes go through the same gateway: saving an edit, the state and assignee
+quick changes, comments and creating an issue. A save sends only the fields
+the edit changed, against the version the edit was made on.
+
+- While the app is active, the current scope follows its projects' live
+  updates with one subscription, made once its list has loaded and made again
+  only when the scope's projects change. The paired session drives this, as it
+  drives Channels: only the background ends the subscription, an inactive
+  moment such as Control Centre changes nothing, and a return to active after
+  the background catches up by reloading the list and rereading the open issue
+  and Quick Jump, then subscribes again.
+- The store owns reconnection; an adapter only finishes the stream. When the
+  server closes or refuses the stream (it closes it within a few minutes, and
+  refuses with 503, 429, 400 or 404), the store waits, then catches up once
+  and subscribes again. The wait starts at up to a second and doubles with
+  each end in a row, up to five minutes, less up to a quarter of jitter. It
+  starts again from the first step once a stream has stayed open for a minute
+  or delivered an event. No projects, or more than 64, means no live updates,
+  as the API refuses both; a return to the foreground still catches up.
+- An `accessChanged` event starts a new scope at once, ending the old one's
+  subscription; the new scope follows the new projects once its list lands.
+  `resyncRequired` reloads within the scope, and `issueChanged` rereads a
+  listed or shown issue when the event is newer. An event that arrives after
+  its subscription was stopped or replaced changes nothing. The store owns
+  this work, so no view's task can stop it, and the store's end ends the
+  subscription.
+- An access change or a refused account cancels reads only. A write runs on
+  until its request settles, whichever scope asked, and stays marked in flight
+  until then, so the same write is not sent twice while the server may still
+  apply it. The session's end cancels every write, whichever scope started it,
+  and nothing is sent after the end.
+- A write's answer settles its drafts whichever scope asked, because the
+  server has acted on it. A confirmed write clears the text it sent and keeps
+  anything typed since; when an older scope asked, the store rereads the
+  issue if it is shown and not already unavailable. A confirmed create
+  records the issue it made, even when the list cannot show it, so the screen
+  can say so.
+- A refused write (`forbidden` or `notFound`) clears the drafts it was sent
+  with: for a save, a quick change or a comment, the issue's edit and comment
+  draft; for a create, the new-issue draft. A draft the
+  member changed after sending stays; a field the server moved does not count
+  as a change. A refused create is not an account refusal.
+- A stale-version conflict keeps the drafts. The store caches the latest
+  version, rereading it when the conflict did not carry it. Each edit follows
+  newer cached versions: fields the member did not touch take the server's
+  value, and a field changed differently on both sides is a conflict that
+  blocks saving until the member chooses **Keep my changes** or the next
+  version arrives. Typing the server's value does not clear the conflict by
+  itself; the next version then finds no clash and clears it. A late confirmation never
+  moves an edit back to an older version, and keeps the clashes with the newer
+  one that are still unresolved. Views read an edit through `IssuesStore.edit(for:)`, which
+  offers none for an issue the device can no longer read.
+
+`DraftStore` keeps unsent issue text by issue: edits, comments and the new
+issue. It outlives reloads, access changes and conflicts, and goes when the
+server confirms the text, refuses the write or the store ends with the paired
+session.

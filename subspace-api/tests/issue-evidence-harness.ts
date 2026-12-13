@@ -335,7 +335,12 @@ async function sqliteHarness(): Promise<EvidenceHarness> {
       ]);
     },
     ageUpload: async (uploadId) => {
-      raw.run("UPDATE uploads SET created_at = ? WHERE id = ?", [Date.now() - 7_200_000, uploadId]);
+      const past = Date.now() - 7_200_000;
+      raw.run("UPDATE uploads SET created_at = ?, write_lease_until = ? WHERE id = ?", [
+        past,
+        past,
+        uploadId,
+      ]);
     },
     setLastActivityAt: async (at) => {
       raw.run("UPDATE issues SET last_activity_at = ? WHERE id = ?", [at, f.issue]);
@@ -491,7 +496,7 @@ async function postgresHarness(root: PostgresRoot): Promise<EvidenceHarness> {
     },
     ageUpload: async (uploadId) => {
       await all(
-        "UPDATE uploads SET created_at = $1 WHERE id = $2",
+        "UPDATE uploads SET created_at = $1, write_lease_until = $1 WHERE id = $2",
         new Date(Date.now() - 7_200_000),
         uploadId,
       );

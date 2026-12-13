@@ -1130,6 +1130,7 @@ export const uploads = pgTable(
     sha256: text().notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
+    writeLeaseUntil: timestamp("write_lease_until", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (table) => [
@@ -1163,13 +1164,13 @@ export const uploads = pgTable(
     check(
       "upload_ownership",
       sql`(
-    (${table.kind} = 'chat' and ${table.issueId} is null and ${table.projectId} is null and ${table.clientId} is not null and ${table.expiresAt} is not null and ${table.evidenceId} is null)
+    (${table.kind} = 'chat' and ${table.issueId} is null and ${table.projectId} is null and (${table.clientId} is not null or ${table.state} = 'deleted') and ${table.expiresAt} is not null and ${table.evidenceId} is null)
     or
     (${table.kind} in ('image', 'file') and ${table.issueId} is not null and ${table.projectId} is null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
     or
     (${table.kind} = 'project' and ${table.issueId} is null and ${table.projectId} is not null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
     or
-    (${table.kind} = 'evidence' and ${table.issueId} is not null and ${table.projectId} is null and ${table.evidenceId} is not null and ${table.clientId} is null and ${table.expiresAt} is null)
+    (${table.kind} = 'evidence' and ${table.issueId} is not null and ${table.projectId} is null and (${table.evidenceId} is not null or ${table.state} in ('pending', 'deleted')) and ${table.clientId} is null and ${table.expiresAt} is null)
   )`,
     ),
     check("upload_size", sql`${table.sizeBytes} between 1 and 25000000`),

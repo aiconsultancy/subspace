@@ -72,6 +72,7 @@ export function CommentArticle({
       {!deleted && editing ? (
         <CommentForm
           label="Edit comment"
+          project={conversation.projectKey}
           value={conversation.draft}
           onChange={conversation.handleDraftChange}
           submitLabel="Save"
