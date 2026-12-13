@@ -63,9 +63,24 @@ export const setUploadState = (
   where ${uploadRowFilter(table, row)}
 `;
 
+/**
+ * The one transition to `deleted`, for every way an upload ends: a failed write, the cleanup and
+ * a removal. A published upload keeps its replay key, so a retry learns it was removed; a pending
+ * one releases its key, so a retry can start again.
+ */
+export const deletedUpload = (table: UploadTable) => ({
+  state: "deleted" as const,
+  idempotencyKey: sql`case when ${table.state} = 'pending' then null else ${table.idempotencyKey} end`,
+});
+
+const deletedUploadAssignments = (table: UploadTable) => {
+  const { state, idempotencyKey } = deletedUpload(table);
+  return sql`${sql.identifier(table.state.name)} = ${sql.param(state, table.state)},
+    ${sql.identifier(table.idempotencyKey.name)} = ${idempotencyKey}`;
+};
+
 export const discardPendingUpload = (table: UploadTable, row: UploadIdentity) => sql`
-  update ${table} set ${sql.identifier(table.state.name)} = 'deleted',
-    ${sql.identifier(table.idempotencyKey.name)} = null
+  update ${table} set ${deletedUploadAssignments(table)}
   where ${and(uploadRowFilter(table, row), eq(table.state, "pending"))}
 `;
 
@@ -87,9 +102,7 @@ export const claimUploadStatement = (
   expiration: Date,
   pendingCutoff: Date,
 ) => sql`
-  update ${table} set ${sql.identifier(table.state.name)} = 'deleted',
-    ${sql.identifier(table.idempotencyKey.name)} =
-      case when ${table.state} = 'pending' then null else ${table.idempotencyKey} end
+  update ${table} set ${deletedUploadAssignments(table)}
   where ${and(uploadRowFilter(table, row), uploadPurgeEligible(table, expiration, pendingCutoff))}
   returning 1
 `;

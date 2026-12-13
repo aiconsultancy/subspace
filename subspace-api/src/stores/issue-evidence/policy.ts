@@ -14,6 +14,7 @@ import type {
   IssueEvidenceImageRow,
   IssueEvidenceReadStore,
   IssueEvidenceRow,
+  IssueEvidenceSnapshot,
   IssueEvidenceStore,
 } from "./contract";
 
@@ -84,9 +85,22 @@ export function issueEvidenceDtos(
 ) {
   return Effect.gen(function* () {
     if (!rows.length) return [];
-    const { organisationId } = member;
     const live = rows.filter((row) => row.removedAt === null).map((row) => row.id);
-    const images = live.length ? yield* store.images(organisationId, live) : [];
+    const images = live.length ? yield* store.images(member.organisationId, live) : [];
+    return yield* dtosWithImages(store, member, rows, images, writable);
+  });
+}
+
+/** Builds entry DTOs from screenshots already read, such as a transition's snapshot. */
+function dtosWithImages(
+  store: Pick<IssueEvidenceReadStore, "profiles">,
+  member: Member,
+  rows: readonly IssueEvidenceRow[],
+  images: readonly IssueEvidenceImageRow[],
+  writable: boolean,
+) {
+  return Effect.gen(function* () {
+    const { organisationId } = member;
     const byEntry = Map.groupBy(images, (image) => image.evidenceId);
     const ids = [
       ...new Set(
@@ -206,6 +220,15 @@ const changedValue = <T>(wanted: T | undefined, current: T) =>
 
 function entryDto(store: IssueEvidenceReadStore, member: Member, row: IssueEvidenceRow) {
   return Effect.map(issueEvidenceDtos(store, member, [row], true), ([dto]) => dto!);
+}
+
+/** The entry DTO of a screenshot transition's snapshot, without reading its screenshots again. */
+function snapshotDto(
+  store: IssueEvidenceReadStore,
+  member: Member,
+  { entry, images }: IssueEvidenceSnapshot,
+) {
+  return Effect.map(dtosWithImages(store, member, [entry], images, true), ([dto]) => dto!);
 }
 
 export function listIssueEvidence(
@@ -351,20 +374,15 @@ export function removeIssueEvidence(
     const row = yield* changeableEntry(store, member, issue, evidenceId);
     if (version !== row.version)
       return yield* Effect.fail(problem(409, "The evidence version is stale.", row.version));
-    const removed = yield* store.markRemoved(organisationId, issue.id, row.id, {
+    const removed = yield* store.removeEntry(organisationId, issue.id, row.id, {
       version: row.version + 1,
       removedById: member.id,
     });
     if (!removed) return yield* Effect.fail(missingEntry());
-    const images = yield* store.images(organisationId, [row.id]);
-    yield* store.deleteImages(organisationId, row.id);
-    const final = images.length
-      ? yield* store.incrementMediaRevision(organisationId, issue.id, row.id, images.length)
-      : removed;
     yield* recordIssueActivity(store, member, issue.id, "evidence.removed", {
       evidenceId: row.id,
     });
-    return yield* entryDto(store, member, final);
+    return yield* snapshotDto(store, member, removed);
   });
 }
 
@@ -441,17 +459,26 @@ export function reserveIssueEvidenceImage(
   });
 }
 
+/** A screenshot with its entry's media at a revision, as an upload and its replay answer. */
+const uploadedImageDto = (
+  member: Member,
+  image: IssueEvidenceImageRow,
+  { entry, images }: IssueEvidenceSnapshot,
+) => ({
+  ...issueEvidenceImageDto(image, member.id),
+  mediaRevision: entry.mediaRevision,
+  media: images.map((item) => issueEvidenceImageDto(item, member.id)),
+});
+
 function imageSnapshot(
   store: IssueEvidenceReadStore,
   member: Member,
   entry: IssueEvidenceRow,
   image: IssueEvidenceImageRow,
 ) {
-  return Effect.map(store.images(member.organisationId, [entry.id]), (images) => ({
-    ...issueEvidenceImageDto(image, member.id),
-    mediaRevision: entry.mediaRevision,
-    media: images.map((item) => issueEvidenceImageDto(item, member.id)),
-  }));
+  return Effect.map(store.images(member.organisationId, [entry.id]), (images) =>
+    uploadedImageDto(member, image, { entry, images }),
+  );
 }
 
 /**
@@ -467,14 +494,18 @@ export function publishIssueEvidenceImage(
   return Effect.gen(function* () {
     const issue = yield* evidenceIssue(store, member, pending.issueId!);
     const row = yield* changeableEntry(store, member, issue, pending.evidenceId!);
-    const ready = yield* store.markImageReady(member.organisationId, pending.id);
-    if (!ready) return undefined;
+    const published = yield* store.publishImage(
+      member.organisationId,
+      issue.id,
+      row.id,
+      pending.id,
+    );
+    if (!published) return undefined;
     yield* recordIssueActivity(store, member, issue.id, "evidence.edited", {
       evidenceId: row.id,
-      addedMediaId: ready.id,
+      addedMediaId: published.image.id,
     });
-    const updated = yield* store.incrementMediaRevision(member.organisationId, issue.id, row.id, 1);
-    return yield* imageSnapshot(store, member, updated, ready);
+    return uploadedImageDto(member, published.image, published);
   });
 }
 
@@ -489,15 +520,15 @@ export function removeIssueEvidenceImage(
     const { organisationId } = member;
     const issue = yield* evidenceIssue(store, member, reference);
     const row = yield* changeableEntry(store, member, issue, evidenceId);
-    const image = isUuid(mediaId) ? yield* store.image(organisationId, row.id, mediaId) : undefined;
-    if (!image || image.state !== "ready") return yield* Effect.fail(missingImage());
-    yield* store.deleteImages(organisationId, row.id, image.id);
-    const updated = yield* store.incrementMediaRevision(organisationId, issue.id, row.id, 1);
+    const removed = isUuid(mediaId)
+      ? yield* store.removeImage(organisationId, issue.id, row.id, mediaId)
+      : undefined;
+    if (!removed) return yield* Effect.fail(missingImage());
     yield* recordIssueActivity(store, member, issue.id, "evidence.edited", {
       evidenceId: row.id,
-      removedMediaId: image.id,
+      removedMediaId: mediaId.toLowerCase(),
     });
-    return yield* entryDto(store, member, updated);
+    return yield* snapshotDto(store, member, removed);
   });
 }
 

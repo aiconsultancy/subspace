@@ -57,6 +57,12 @@ export type NewIssueEvidenceImage = {
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
+/** An entry after a screenshot transition, at its new media revision, with its ready screenshots. */
+export type IssueEvidenceSnapshot = {
+  readonly entry: IssueEvidenceRow;
+  readonly images: readonly IssueEvidenceImageRow[];
+};
+
 /** The reads an evidence list, a served screenshot and every write's preconditions use. */
 export type IssueEvidenceReadStore = IssueScopeReads & {
   /**
@@ -124,18 +130,16 @@ export type IssueEvidenceStore = IssueEvidenceReadStore &
       change: IssueEvidenceChange,
     ) => Query<IssueEvidenceRow | undefined>;
     readonly discardPendingImage: (row: IssueEvidenceImageRow) => Query<void>;
-    readonly incrementMediaRevision: (
-      organisationId: string,
-      issueId: string,
-      evidenceId: string,
-      count: number,
-    ) => Query<IssueEvidenceRow>;
-    readonly markRemoved: (
+    /**
+     * Removes an entry and deletes its screenshots, advancing the media revision by the ready ones
+     * it held, or returns nothing if the entry is not there.
+     */
+    readonly removeEntry: (
       organisationId: string,
       issueId: string,
       evidenceId: string,
       change: { readonly version: number; readonly removedById: string },
-    ) => Query<IssueEvidenceRow | undefined>;
+    ) => Query<IssueEvidenceSnapshot | undefined>;
     /** The pending and ready screenshots of an entry, which count towards its limit. */
     readonly imageCount: (organisationId: string, evidenceId: string) => Query<number>;
     readonly insertPendingImage: (
@@ -143,24 +147,24 @@ export type IssueEvidenceStore = IssueEvidenceReadStore &
       issueId: string,
       image: NewIssueEvidenceImage,
     ) => Query<IssueEvidenceImageRow | undefined>;
-    /** A pending or ready screenshot of the entry. */
-    readonly image: (
-      organisationId: string,
-      evidenceId: string,
-      mediaId: string,
-    ) => Query<IssueEvidenceImageRow | undefined>;
-    /** Makes a pending screenshot ready, or returns nothing if it is no longer pending. */
-    readonly markImageReady: (
-      organisationId: string,
-      mediaId: string,
-    ) => Query<IssueEvidenceImageRow | undefined>;
     /**
-     * Marks pending and ready screenshots deleted, so they are no longer listed or served and the
-     * cleanup removes their bytes. Without `mediaId`, every one on the entry.
+     * Makes a pending screenshot of the entry ready and advances the media revision, or returns
+     * nothing if it is no longer pending.
      */
-    readonly deleteImages: (
+    readonly publishImage: (
       organisationId: string,
+      issueId: string,
       evidenceId: string,
-      mediaId?: string,
-    ) => Query<void>;
+      mediaId: string,
+    ) => Query<(IssueEvidenceSnapshot & { readonly image: IssueEvidenceImageRow }) | undefined>;
+    /**
+     * Deletes a ready screenshot of the entry, so it is no longer listed or served and the cleanup
+     * removes its bytes, and advances the media revision. Returns nothing if it is not ready.
+     */
+    readonly removeImage: (
+      organisationId: string,
+      issueId: string,
+      evidenceId: string,
+      mediaId: string,
+    ) => Query<IssueEvidenceSnapshot | undefined>;
   };

@@ -75,6 +75,8 @@ export type EvidenceHarness = {
   readonly events: (issueId: string) => Promise<readonly Published[]>;
   readonly entries: (issueId: string) => Promise<readonly EntryState[]>;
   readonly uploads: (issueId: string) => Promise<readonly UploadState[]>;
+  /** Each upload's replay key, by upload ID. */
+  readonly uploadKeys: (issueId: string) => Promise<Record<string, string | null>>;
   readonly lastActivityAt: (issueId: string) => Promise<number>;
   /** Subscribes a person to the fixture issue, so any inbox activity on it would notify them. */
   readonly subscribe: (userId: string) => Promise<void>;
@@ -306,6 +308,13 @@ async function sqliteHarness(): Promise<EvidenceHarness> {
         state: row.state,
         evidenceId: row.evidence_id,
       })),
+    uploadKeys: async (issueId) =>
+      Object.fromEntries(
+        all<{ id: string; key: string | null }>(
+          "SELECT id, idempotency_key AS key FROM uploads WHERE issue_id = ?",
+          issueId,
+        ).map((row) => [row.id, row.key]),
+      ),
     lastActivityAt: async (issueId) =>
       timestamp(
         all<{ at: number }>("SELECT last_activity_at AS at FROM issues WHERE id = ?", issueId)[0]
@@ -449,6 +458,15 @@ async function postgresHarness(root: PostgresRoot): Promise<EvidenceHarness> {
         state: row.state,
         evidenceId: row.evidence_id,
       })),
+    uploadKeys: async (issueId) =>
+      Object.fromEntries(
+        (
+          await all<{ id: string; key: string | null }>(
+            "SELECT id, idempotency_key AS key FROM uploads WHERE issue_id = $1",
+            issueId,
+          )
+        ).map((row) => [row.id, row.key]),
+      ),
     lastActivityAt: async (issueId) =>
       timestamp(
         (

@@ -173,6 +173,69 @@ function retryScenarios(open: () => Promise<EvidenceHarness>) {
     expect(await h.uploads(f.issue)).toHaveLength(2);
     expect(await h.activity(f.issue)).toHaveLength(3);
   }, 60_000);
+
+  test("each screenshot transition advances the media revision and answers with its result", async () => {
+    const f = h.fixture;
+    const admin = await h.member(f.admin);
+    const entry = await h.run(addEvidence(admin, f.issue, { title: "Transitions" }));
+    const first = await h.run(addEvidenceImage(admin, f.issue, entry.id, await shot(), "shot:1"));
+    const second = await h.run(addEvidenceImage(admin, f.issue, entry.id, await shot(), "shot:2"));
+    expect(second).toMatchObject({
+      mediaRevision: 2,
+      media: [{ id: first.id }, { id: second.id }],
+    });
+    const reservation = await h.run(
+      writeIssueEvidenceWith((store) =>
+        reserveIssueEvidenceImage(
+          store,
+          admin,
+          f.issue,
+          entry.id,
+          {
+            name: "pending.png",
+            contentType: "image/png",
+            sizeBytes: png.length,
+            sha256: "0".repeat(64),
+          },
+          "shot:pending",
+        ),
+      ),
+    );
+    if (reservation.kind !== "reserved") throw new Error("Expected a new reservation.");
+
+    const afterRemoval = await h.run(removeEvidenceImage(admin, f.issue, entry.id, first.id));
+    expect(afterRemoval).toMatchObject({ mediaRevision: 3, media: [{ id: second.id }] });
+    expect(await refuse(removeEvidenceImage(admin, f.issue, entry.id, first.id))).toMatchObject({
+      status: 404,
+      type: "urn:subspace:problem:evidence-image-not-found",
+    });
+    // A pending screenshot is not removable on its own.
+    expect(
+      await refuse(removeEvidenceImage(admin, f.issue, entry.id, reservation.row.id)),
+    ).toMatchObject({ status: 404 });
+
+    const removed = await h.run(removeEvidence(admin, f.issue, entry.id, entry.version));
+    // Only the one ready screenshot left counts towards the revision.
+    expect(removed).toMatchObject({ mediaRevision: 4, media: [], version: entry.version + 1 });
+    expect(await h.uploads(f.issue)).toMatchObject([
+      { id: first.id, state: "deleted" },
+      { id: second.id, state: "deleted" },
+      { id: reservation.row.id, state: "deleted" },
+    ]);
+    // Deletion keeps a published screenshot's key and releases a pending one's.
+    expect(await h.uploadKeys(f.issue)).toEqual({
+      [first.id]: "shot:1",
+      [second.id]: "shot:2",
+      [reservation.row.id]: null,
+    });
+    expect((await h.activity(f.issue)).map(({ kind }) => kind)).toEqual([
+      "evidence.added",
+      "evidence.edited",
+      "evidence.edited",
+      "evidence.edited",
+      "evidence.removed",
+    ]);
+  }, 30_000);
 }
 
 testEvidenceOnBothEngines("issue evidence retries", retryScenarios);
