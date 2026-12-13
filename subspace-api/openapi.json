@@ -26528,6 +26528,20 @@
                             "additionalProperties": false
                           },
                           {
+                            "type": "object",
+                            "properties": {
+                              "projectKey": {
+                                "type": "string",
+                                "maxLength": 120,
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "projectKey"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
                             "type": "null"
                           }
                         ]
