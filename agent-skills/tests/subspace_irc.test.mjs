@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
@@ -162,18 +162,20 @@ function ircLine(line) {
   return { tags, command, params: parts };
 }
 
-class FixtureIrc {
+class FixtureIrc extends EventEmitter {
   received = [];
   count = 0;
   connections = 0;
 
   constructor(options) {
+    super();
     this.options = options;
     this.history = [...(options.history ?? [])];
   }
 
   accept(socket) {
     this.connections++;
+    this.emit("connection");
     this.socket = socket;
     socket.on("error", () => {});
     socket.on("close", () => clearInterval(this.chatter));
@@ -310,6 +312,22 @@ async function scenario(t, workspace, options) {
   return { server, api };
 }
 
+// The fixture accepts a connection in its own event-loop turn, which can arrive
+// after the spawned CLI has exited, so wait for the recorded count before a test
+// reads it.
+async function connected(fixture) {
+  const signal = AbortSignal.timeout(5_000);
+  while (fixture.connections < 1) {
+    try {
+      await once(fixture, "connection", { signal });
+    } catch (error) {
+      if (error.name !== "AbortError") throw error;
+      break;
+    }
+  }
+  assert.equal(fixture.connections, 1);
+}
+
 function said(result) {
   assert.equal(result.code, 0, result.stderr);
   return result.stdout;
@@ -406,7 +424,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     const text = `${QUESTION}\n\nThen tell me what blocks it.`;
     const output = said(await workspace.run(["say", OUZEL, "--as", "Claude Opus 5.5", "--for", "George",
       "--reply-to", "root1", text]));
-    assert.equal(server.connections, 1);
+    await connected(server);
     assert.deepEqual(api.requests.find(({ path }) => path.endsWith("/irc-credential")), {
       path: "/api/v1/me/irc-credential", body: { host: server.address.host, port: server.address.port }, auth: AUTH,
     });
@@ -693,7 +711,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     const absent = await workspace.run(["history", OUZEL]);
     assert.equal(absent.code, 1);
     assert.ok(absent.stderr.includes(`issues no IRC sign-in for ${missing.address.host}:${missing.address.port}`));
-    assert.equal(missing.connections, 1);
+    await connected(missing);
     assert.deepEqual(missing.received, []);
     assert.ok(hasCredential(missingApi));
 
@@ -712,7 +730,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     if (host) {
       const { api, server } = await scenario(t, workspace, { host });
       refused(await workspace.run(["history", OUZEL]), /an IRC sign-in is sent only over TLS/);
-      assert.equal(server.connections, 1);
+      await connected(server);
       assert.equal(hasCredential(api), false);
     } else {
       t.diagnostic("No non-loopback IPv4 interface is available for the plaintext peer check.");
@@ -744,7 +762,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     await writeFile(join(home, "agents.env"), "SUBSPACE_TARGET=example-fleet\nSUBSPACE_HUMAN_NAME=George\n");
     assert.equal(said(await workspace.run(["channels"])), `${STARBASE}\n${OUZEL}\n`);
     said(await workspace.run(["say", STARBASE, "--as", "Model 1", "hello"]));
-    assert.equal(server.connections, 1);
+    await connected(server);
     assert.deepEqual(server.sasl, [ACCOUNT, ACCOUNT, PASSWORD]);
     assert.equal(server.history.at(-1).text, MARKER + "hello");
   });
@@ -771,7 +789,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     await writeFile(join(shared, "summary.env"), "SUBSPACE_IRC_HOST=other.example.com\n");
     refused(await workspace.run(["--target", "example-fleet", "history", STARBASE]),
       /this fleet's IRC server is not managed by the installer/);
-    assert.equal(server.connections, 1);
+    await connected(server);
   });
 
   test("discovers Entra when given an API URL and sign-in override, and ignores unset placeholders", async t => {
@@ -805,7 +823,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     assert.equal(server.connections, 0);
     assert.equal(hasCredential(api), false);
     said(await workspace.run(["--fleet", "EXAMPLE-FLEET", "history", OUZEL]));
-    assert.equal(server.connections, 1);
+    await connected(server);
     assert.equal(hasCredential(api), true);
   });
 });
