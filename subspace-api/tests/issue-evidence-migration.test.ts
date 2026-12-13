@@ -118,11 +118,13 @@ test("the SQLite evidence migration keeps every existing upload as it was", asyn
 
     using client = new Sqlite(path, { readonly: true });
     const kept = client
-      .query(`SELECT ${columns.join(", ")}, evidence_id FROM uploads ORDER BY kind`)
+      .query(
+        `SELECT ${columns.join(", ")}, evidence_id, write_lease_until FROM uploads ORDER BY kind`,
+      )
       .all();
     expect(kept).toEqual(
       uploads
-        .map((row) => ({ ...row, evidence_id: null }))
+        .map((row) => ({ ...row, evidence_id: null, write_lease_until: null }))
         .sort((a, b) => a.kind.localeCompare(b.kind)),
     );
   } finally {

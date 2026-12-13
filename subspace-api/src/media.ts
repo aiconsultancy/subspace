@@ -45,6 +45,7 @@ import {
   shortReference,
   uuidFromShortReference,
 } from "./short-reference";
+import { writeReservedUploads } from "./upload-write";
 import { dateTime, isUuid } from "./validation";
 
 type Row = typeof uploads.$inferSelect;
@@ -144,48 +145,36 @@ function readChat(media: MediaReadStore, chats: ChatUploadStore, member: Member,
   });
 }
 
-/**
- * If the row was deleted while its bytes were in flight, the cleanup may have claimed it and removed
- * the blob before this write landed. Only a verified deleted row loses its blob; a ready or pending
- * row keeps its bytes, and a failure here is logged without changing the request's outcome.
- */
-function releaseDeletedBlob(
-  stateOf: ChatUploadStore["stateOf"],
-  store: (typeof Storage)["Service"],
-  row: Row,
-) {
-  return stateOf(row).pipe(
-    Effect.flatMap((state) =>
-      state === "deleted" ? storageOperation(() => store.delete(objectKey(row))) : Effect.void,
-    ),
-    Effect.catch(() => Effect.logWarning("A blob of a deleted upload could not be removed.")),
-  );
-}
-
-/**
- * Writes the bytes, then finalises the row in its own transaction. Storage never runs inside that
- * transaction. A failure that leaves the row unpublished releases the blob only if the row is
- * verified deleted; pending and ready rows keep their bytes.
- */
-function commitBlob<A, E, R, Pending extends Row>(
-  finalise: (row: Pending) => Effect.Effect<A | undefined, E, R>,
-  stateOf: ChatUploadStore["stateOf"],
-  store: (typeof Storage)["Service"],
-  row: Pending,
+function commitBlob<Published, ReserveError, ReserveServices, E, R>(
+  reserve: Effect.Effect<
+    UploadReservation<Row, Published> | undefined,
+    ReserveError,
+    ReserveServices
+  >,
+  publish: (row: Row | undefined) => Effect.Effect<Published | undefined, E, R>,
+  cleanup: ChatUploadStore["cleanup"],
   bytes: Uint8Array,
+  finishOnDisconnect = false,
 ) {
-  const release = releaseDeletedBlob(stateOf, store, row);
-  return Effect.gen(function* () {
-    yield* storageOperation(() => store.put(objectKey(row), bytes)).pipe(
-      Effect.catch((error) => release.pipe(Effect.andThen(Effect.fail(error)))),
-    );
-    const ready = yield* finalise(row).pipe(
-      Effect.catch((error) => release.pipe(Effect.andThen(Effect.fail(error)))),
-    );
-    if (ready) return ready;
-    yield* release;
-    return yield* Effect.fail(problem(409, "The pending upload changed before it could be saved."));
-  });
+  return writeReservedUploads(
+    Effect.map(reserve, (reservation) => ({
+      pending:
+        reservation?.kind === "reserved"
+          ? [{ row: reservation.row, loadBytes: Effect.succeed(bytes) }]
+          : [],
+      publish: Effect.gen(function* () {
+        if (reservation?.kind === "replay") return reservation.published;
+        const ready = yield* publish(reservation?.row);
+        if (!ready)
+          return yield* Effect.fail(
+            problem(409, "The pending upload changed before it could be saved."),
+          );
+        return ready;
+      }),
+    })),
+    cleanup,
+    { finishOnDisconnect },
+  );
 }
 
 /** The bytes of a file an MCP client sent as base64, refusing any but the canonical encoding. */
@@ -229,9 +218,8 @@ function storeChatUpload(
         ),
       );
     }
-    const store = yield* Storage;
     const sha256 = digest(bytes);
-    const newRow = yield* chats.reserve({
+    const reserve = chats.reserve({
       organisationId: member.organisationId,
       uploadedById: member.id,
       clientId: input.uploadId,
@@ -243,7 +231,7 @@ function storeChatUpload(
       sha256,
       expiresAt: new Date(Date.now() + chatExpiration),
     });
-    if (!newRow) {
+    const existing = Effect.gen(function* () {
       const current = yield* chats.findByClientId(member.organisationId, input.uploadId);
       if (
         current?.uploadedById !== member.id ||
@@ -265,9 +253,15 @@ function storeChatUpload(
             "The upload is currently unavailable. If a pending upload stays unavailable after checking its ID, start a new share with a new UUID.",
           ),
         );
-      return chatDto(current);
-    }
-    return chatDto(yield* commitBlob(chats.markReady, chats.stateOf, store, newRow, bytes));
+      return current;
+    });
+    const row = yield* commitBlob(
+      Effect.map(reserve, (row) => (row ? { kind: "reserved", row } : undefined)),
+      (pending) => (pending ? chats.markReady(pending) : existing),
+      chats.cleanup,
+      bytes,
+    );
+    return chatDto(row);
   });
 }
 
@@ -544,45 +538,42 @@ const addIssueMedia = (
     return yield* storeIssueMedia(writes, member, ref, kind, file, bytes);
   });
 
-/** The steps of one stored file: its owner's reservation and publication, and the upload state. */
-type FileReservation<E, R, Pending extends Row, Published> = {
+type FileReservation<Published, ReserveError, ReserveServices, PublishError, PublishServices> = {
   readonly reserve: (
     file: ReservedFile,
-  ) => Effect.Effect<UploadReservation<Pending, Published>, E, R>;
-  readonly publish: (row: Pending) => Effect.Effect<Published | undefined, E, R>;
-  readonly stateOf: ChatUploadStore["stateOf"];
-  readonly discardPending: (row: Row) => Effect.Effect<void, unknown>;
+  ) => Effect.Effect<UploadReservation<Row, Published>, ReserveError, ReserveServices>;
+  readonly publish: (
+    row: Row,
+  ) => Effect.Effect<Published | undefined, PublishError, PublishServices>;
+  readonly cleanup: MediaWriteStore["cleanup"];
 };
 
-/**
- * Checks the bytes against the file's name and type, reserves its row, writes the bytes and
- * publishes it. With `settle`, the save runs uninterrupted and a failure discards the pending row,
- * so no reservation outlives the request.
- */
-export function storeReservedFile<E, R, Pending extends Row, Published>(
-  steps: FileReservation<E, R, Pending, Published>,
+/** Validates and stores a file through the reservation and write lifecycle shared by media uploads. */
+export function storeReservedFile<
+  Published,
+  ReserveError,
+  ReserveServices,
+  PublishError,
+  PublishServices,
+>(
+  steps: FileReservation<Published, ReserveError, ReserveServices, PublishError, PublishServices>,
   file: { name: string; contentType: string },
   bytes: Buffer,
-  { settle }: { readonly settle: boolean },
+  { finishOnDisconnect }: { readonly finishOnDisconnect: boolean },
 ) {
-  const save = Effect.gen(function* () {
-    const store = yield* Storage;
+  return Effect.gen(function* () {
     if (!validContent(file.name, file.contentType, bytes)) {
       return yield* Effect.fail(problem(400, "The file does not match its name and media type."));
     }
-    const reservation = yield* steps.reserve({
-      name: file.name,
-      contentType: file.contentType,
-      sizeBytes: bytes.length,
-      sha256: digest(bytes),
-    });
-    if (reservation.kind === "replay") return reservation.published;
-    const { row } = reservation;
-    const commit = commitBlob(steps.publish, steps.stateOf, store, row, bytes);
-    if (!settle) return yield* commit;
-    return yield* commit.pipe(Effect.tapError(() => Effect.ignore(steps.discardPending(row))));
+    const { name, contentType } = file;
+    return yield* commitBlob(
+      steps.reserve({ name, contentType, sizeBytes: bytes.length, sha256: digest(bytes) }),
+      (row) => (row ? steps.publish(row) : Effect.succeed(undefined)),
+      steps.cleanup,
+      bytes,
+      finishOnDisconnect,
+    );
   });
-  return settle ? Effect.uninterruptible(save) : save;
 }
 
 function storeIssueMedia(
@@ -598,13 +589,11 @@ function storeIssueMedia(
     {
       reserve: (reserved) => writes.reserve(member, ref, kind, reserved, reuseOriginal),
       publish: (row) => writes.publish(member, row),
-      stateOf: writes.stateOf,
-      discardPending: writes.discardPending,
+      cleanup: writes.cleanup,
     },
     file,
     bytes,
-    // Finish or release the reservation if the MCP caller disconnects during the blob write.
-    { settle: reuseOriginal },
+    { finishOnDisconnect: reuseOriginal },
   );
 }
 
@@ -729,18 +718,39 @@ export const shareAttachment = (member: Member, mediaId: string, uploadId: strin
 export const attachChatUpload = (member: Member, issue: string, ref: string) =>
   withStores(({ reads, chats, writes }) =>
     Effect.gen(function* () {
-      const row = yield* readChat(reads, chats, member, isUuid(ref) ? reference(ref) : ref);
-      if (row.sizeBytes > maxIssueBytes || !issueFileTypes.some((type) => type === row.contentType))
+      const { file, loadBytes } = yield* chatUploadFileWith(reads, chats, member, ref);
+      if (
+        file.sizeBytes > maxIssueBytes ||
+        !issueFileTypes.some((type) => type === file.contentType)
+      )
         return yield* Effect.fail(
           problem(400, "This file type or size cannot be attached to an issue."),
         );
-      const bytes = Buffer.from(yield* verifiedBytes(row));
-      const file = { name: row.fileName, contentType: row.contentType };
       return mediaDescriptor(
-        yield* storeIssueMedia(writes, member, issue, "file", file, bytes, true),
+        yield* storeIssueMedia(writes, member, issue, "file", file, yield* loadBytes, true),
       );
     }),
   );
+
+/** Resolve the source with the chat read policy before copying any verified bytes. */
+const chatUploadFileWith = (
+  reads: MediaReadStore,
+  chats: ChatUploadStore,
+  member: Member,
+  ref: string,
+) =>
+  Effect.map(readChat(reads, chats, member, isUuid(ref) ? reference(ref) : ref), (row) => ({
+    file: {
+      name: row.fileName,
+      contentType: row.contentType,
+      sizeBytes: row.sizeBytes,
+      sha256: row.sha256,
+    },
+    loadBytes: Effect.map(verifiedBytes(row), (bytes) => Buffer.from(bytes)),
+  }));
+
+export const chatUploadFile = (member: Member, ref: string) =>
+  withStores(({ reads, chats }) => chatUploadFileWith(reads, chats, member, ref));
 
 export const mediaTextRangeWith = (
   media: MediaReadStore,

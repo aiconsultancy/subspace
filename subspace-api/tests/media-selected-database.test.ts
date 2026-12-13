@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Exit, Fiber } from "effect";
 import type { HttpServerResponse } from "effect/http";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -43,6 +43,7 @@ type Harness = {
   readonly run: Run;
   source(name: string, bytes: Buffer): Promise<string>;
   insertExpiredUpload(uploadId: string, bytes: Buffer): Promise<void>;
+  deleteReservation(uploadId: string): Promise<void>;
   purgeState(uploadId: string): Promise<{ state: string; purged: boolean }>;
   close(): Promise<void>;
 };
@@ -53,6 +54,7 @@ const png = Buffer.from(
   "base64",
 );
 const notesText = Buffer.from("Field notes\nPlain text for the selected database.\n");
+const deleted = { state: "deleted" } as const;
 
 function plan() {
   const org = id();
@@ -189,6 +191,10 @@ async function sqliteHarness(): Promise<Harness> {
         bytes,
       );
     },
+    deleteReservation: (uploadId) =>
+      withDb((db) =>
+        db.update(sqlite.uploads).set(deleted).where(eq(sqlite.uploads.id, uploadId)),
+      ).then(() => {}),
     purgeState: (uploadId) =>
       withDb((db) =>
         db
@@ -228,6 +234,12 @@ async function postgresHarness(
         bytes,
       );
     },
+    deleteReservation: (uploadId) =>
+      Effect.runPromise(
+        Effect.flatMap(Database, (db) =>
+          db.update(postgres.uploads).set(deleted).where(eq(postgres.uploads.id, uploadId)),
+        ).pipe(Effect.asVoid, Effect.provide(layer)),
+      ),
     purgeState: (uploadId) =>
       Effect.runPromise(
         Effect.flatMap(Database, (db) =>
@@ -348,6 +360,102 @@ function selectedDatabaseTests(open: () => Promise<Harness>) {
       ),
     ).toBe("missing");
   });
+
+  test.each(["issue image", "chat upload"] as const)(
+    "retries a failed late delete for a %s",
+    async (kind) => {
+      const { uploader, blobs, run } = harness;
+      const path = await harness.source("late.png", png);
+      const upload: Effect.Effect<unknown, unknown, SelectedDatabase | Storage> =
+        kind === "issue image"
+          ? addImage(uploader, "MED-2", { path, name: "late.png", contentType: "image/png" })
+          : createChatUpload(uploader, {
+              uploadId: id(),
+              fileName: "late.png",
+              contentType: "image/png",
+              base64: png.toString("base64"),
+            });
+      let writtenKey: string | undefined;
+      let purgedBeforeWrite: Awaited<ReturnType<Harness["purgeState"]>> | undefined;
+      let lateDeleteAttempted = false;
+      const duringWrite = {
+        ...blobs,
+        put: async (key: string, bytes: Uint8Array, deadline?: Date) => {
+          writtenKey = key;
+          const uploadId = key.slice(-36);
+          await harness.deleteReservation(uploadId);
+          await run(purgeUploads);
+          purgedBeforeWrite = await harness.purgeState(uploadId);
+          return blobs.put(key, bytes, deadline);
+        },
+        delete: async () => {
+          lateDeleteAttempted = true;
+          throw new Error("Late delete failed");
+        },
+      };
+      await expect(
+        run(upload.pipe(Effect.provideService(Storage, duringWrite))),
+      ).rejects.toMatchObject({
+        status: 409,
+        detail: "The pending upload changed before it could be saved.",
+      });
+      expect(purgedBeforeWrite).toEqual({ state: "deleted", purged: false });
+      expect(lateDeleteAttempted).toBe(true);
+      const key = writtenKey!;
+      expect(await harness.purgeState(key.slice(-36))).toEqual({ state: "deleted", purged: false });
+      expect(await blobs.get(key)).toEqual(png);
+      await run(purgeUploads);
+      expect(await harness.purgeState(key.slice(-36))).toEqual({ state: "deleted", purged: true });
+      await expect(blobs.get(key)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  test.each(["issue image", "chat upload"] as const)(
+    "interrupts a %s before publication after its outstanding write settles",
+    async (kind) => {
+      const { uploader, blobs, run } = harness;
+      const writing = Promise.withResolvers<string>();
+      const release = Promise.withResolvers<void>();
+      const duringWrite: typeof blobs = {
+        ...blobs,
+        put: async (key, bytes, deadline) => {
+          writing.resolve(key);
+          await release.promise;
+          return blobs.put(key, bytes, deadline);
+        },
+      };
+      const path = await harness.source("interrupted.png", png);
+      const upload: Effect.Effect<unknown, unknown, SelectedDatabase | Storage> =
+        kind === "issue image"
+          ? addImage(uploader, "MED-2", { path, name: "interrupted.png", contentType: "image/png" })
+          : createChatUpload(uploader, {
+              uploadId: id(),
+              fileName: "interrupted.png",
+              contentType: "image/png",
+              base64: png.toString("base64"),
+            });
+      const { key, exit } = await run(
+        Effect.gen(function* () {
+          const writer = yield* Effect.forkChild(
+            Effect.provideService(upload, Storage, duringWrite),
+          );
+          const key = yield* Effect.raceFirst(
+            Effect.promise(() => writing.promise),
+            Fiber.join(writer).pipe(Effect.andThen(Effect.die("Upload finished before pausing"))),
+          );
+          const interrupt = yield* Effect.forkChild(Fiber.interrupt(writer), {
+            startImmediately: true,
+          });
+          release.resolve();
+          yield* Fiber.join(interrupt);
+          return { key, exit: yield* Fiber.await(writer) };
+        }),
+      );
+      expect(Exit.hasInterrupts(exit)).toBe(true);
+      expect(await harness.purgeState(key.slice(-36))).toEqual({ state: "deleted", purged: true });
+      await expect(blobs.get(key)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
 }
 
 describe("media through the selected SQLite database", () => {
