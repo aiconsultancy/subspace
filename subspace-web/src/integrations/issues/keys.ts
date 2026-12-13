@@ -14,6 +14,8 @@ export const issueKeys = {
   detail: (key: string) => ["issues", "detail", key] as const,
   issueEvidence: (key: string) =>
     [...issueKeys.detail(key), "evidence"] as const,
+  issueEvidenceEntry: (key: string, evidenceId: string) =>
+    [...issueKeys.detail(key), "evidence-entry", evidenceId] as const,
   pullRequests: (key: string) =>
     [...issueKeys.detail(key), "pull-requests"] as const,
   children: (key: string) => ["issues", "detail", key, "children"] as const,

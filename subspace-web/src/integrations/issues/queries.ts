@@ -16,6 +16,7 @@ import {
   fetchAttachments,
   fetchChildren,
   fetchIssue,
+  fetchIssueEvidenceEntry,
   fetchIssuePullRequests,
   fetchIssues,
   fetchLabels,
@@ -130,6 +131,26 @@ export function useAttachments(key: string, enabled: boolean) {
     queryKey: issueKeys.attachments(key),
     queryFn: async () => fetchAttachments(api, key),
     enabled,
+  });
+}
+
+/**
+ * One evidence entry, read only to settle whether an entry a list read no longer shows was
+ * removed. A failure is the answer, so it is not retried.
+ */
+export function useIssueEvidenceEntry(
+  { id: key }: EvidenceIssue,
+  evidenceId: string,
+  enabled: boolean,
+) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.issueEvidenceEntry(key, evidenceId),
+    queryFn: async () => fetchIssueEvidenceEntry(api, key, evidenceId),
+    enabled,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
   });
 }
 
