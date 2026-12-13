@@ -1,7 +1,7 @@
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { projectEvidenceGeneration } from "@/integrations/project-evidence/keys.ts";
+import { watchProjectEvidence } from "@/test/project-evidence.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
@@ -197,9 +197,6 @@ describe("issue uploads", () => {
     const target = { ...evidence, key: issueEvidenceEntry.issueId };
     const newActivity = issueKeys.activity(target.key);
 
-    const generation = (project: string) =>
-      queryClient.getQueryData(projectEvidenceGeneration(project).queryKey);
-
     const keys: (FormDataEntryValue | null)[] = [];
 
     const replies = [
@@ -225,15 +222,14 @@ describe("issue uploads", () => {
       .toMatchObject([{ state: "failed", canRetry: true }]);
     await queryClient.query({ queryKey: newActivity, queryFn: async () => [] });
 
+    const sourceInvalidated = watchProjectEvidence(queryClient, "PLAT");
+    const destinationInvalidated = watchProjectEvidence(queryClient, "NEW");
+
     // The issue moved while the upload waited: its old detail is still cached, read earlier.
     for (const [identifier, projectKey, updatedAt] of [
       ["PLAT-31", "PLAT", Date.now() - 1],
       ["NEW-1", "NEW", Date.now() + 1],
     ] as const) {
-      queryClient.setQueryData(
-        projectEvidenceGeneration(projectKey).queryKey,
-        0,
-      );
       queryClient.setQueryData(
         issueKeys.detail(identifier),
         { id: target.key, identifier, projectKey },
@@ -246,7 +242,8 @@ describe("issue uploads", () => {
     await expect.poll(() => uploads.entries(target)).toHaveLength(0);
     expect(keys).toStrictEqual([expect.any(String), keys[0]]);
     expect(queryClient.getQueryState(newActivity)?.isInvalidated).toBe(true);
-    expect([generation("PLAT"), generation("NEW")]).toStrictEqual([0, 1]);
+    expect(sourceInvalidated()).toBe(false);
+    expect(destinationInvalidated()).toBe(true);
   });
 
   it("ends a failed upload, without retrying it, once a read lists its screenshot", async () => {
