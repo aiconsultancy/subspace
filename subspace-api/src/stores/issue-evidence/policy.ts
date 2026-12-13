@@ -215,11 +215,11 @@ function changeableEntry(
   member: Member,
   issueId: string,
   evidenceId: string,
-  { version, allowRemoved = false }: { version?: number; allowRemoved?: boolean } = {},
+  { version }: { version?: number } = {},
 ) {
   return Effect.gen(function* () {
     const row = yield* scopedEntry(store, member, issueId, evidenceId);
-    if (row.removedAt && !allowRemoved) return yield* Effect.fail(missingEntry());
+    if (row.removedAt) return yield* Effect.fail(missingEntry());
     if (!mayChange(member, row))
       return yield* Effect.fail(problem(403, "An agent may change only the evidence it added."));
     if (version !== undefined) yield* checkEvidenceVersion(row, version);
@@ -307,16 +307,21 @@ function evidenceAddTarget(
   return Effect.gen(function* () {
     const { organisationId } = member;
     yield* store.lockIssues(organisationId);
+    // The requested issue is resolved and checked first, so a key is never replayed elsewhere.
+    const { issue, archived } = yield* lockedEvidenceIssue(store, member, reference);
     const saved =
       idempotencyKey === undefined
         ? undefined
         : yield* store.replayEntry(organisationId, member.id, idempotencyKey);
-    const { issue, archived } = yield* lockedEvidenceIssue(
-      store,
-      member,
-      saved?.issueId ?? reference,
-    );
     if (saved) {
+      if (saved.issueId !== issue.id)
+        return yield* Effect.fail(
+          typedProblem(
+            409,
+            problemTypes.idempotencyKeyReused,
+            "This idempotency key already added evidence to another issue. Use a new key.",
+          ),
+        );
       if (saved.removedAt)
         return yield* Effect.fail(
           typedProblem(
@@ -535,14 +540,16 @@ function evidenceImageTarget(
     yield* store.lockIssues(organisationId);
     const { issue, archived } = yield* lockedEvidenceIssue(store, member, reference);
     if (archived && idempotencyKey === undefined) return yield* Effect.fail(archivedEvidence());
-    const row = yield* changeableEntry(store, member, issue.id, evidenceId, {
-      allowRemoved: idempotencyKey !== undefined,
-    });
+    // A keyed retry is looked up first, for the caller on the entry, so a replay answers the same
+    // whatever has happened to the entry since. Only a fresh reservation needs a live entry the
+    // caller may change.
+    const entry = yield* scopedEntry(store, member, issue.id, evidenceId);
     const saved =
       idempotencyKey === undefined
         ? undefined
-        : yield* store.replayImage(organisationId, row.id, member.id, idempotencyKey);
-    if (saved?.state === "ready") return { row, archived, replay: saved, expired: undefined };
+        : yield* store.replayImage(organisationId, entry.id, member.id, idempotencyKey);
+    if (saved?.state === "ready")
+      return { row: entry, archived, replay: saved, expired: undefined };
     if (saved && saved.state !== "pending")
       return yield* Effect.fail(
         typedProblem(
@@ -565,7 +572,7 @@ function evidenceImageTarget(
           ),
         );
     }
-    if (row.removedAt) return yield* Effect.fail(missingEntry());
+    const row = yield* changeableEntry(store, member, issue.id, evidenceId);
     if (archived) return yield* Effect.fail(archivedEvidence());
     return { row, archived, replay: undefined, expired: saved };
   });
