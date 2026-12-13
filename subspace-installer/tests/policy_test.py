@@ -1622,6 +1622,28 @@ class CaptainPolicyTests(unittest.TestCase):
         self.assertIn("vireo has no crew, so keeps the standard policy", runtime.captain_tools_line(cfg))
         self.assertIn("Captain tools: standard", runtime.captain_tools_line(captain_fleet()))
 
+    def test_tool_guidance_reaches_each_build_role_and_claude_prompt(self):
+        for tools in ("standard", "delegate"):
+            cfg = captain_fleet(tools)
+            rear, captain, solo = cfg["members"]
+            for person in (captain, solo):
+                with self.subTest(tools=tools, member=person["id"]):
+                    documents = roles.role_documents(cfg, person, None, Path("/h"))
+                    self.assertIn("check project tools", documents["instructions"])
+                    skills = documents["skills"]
+                    self.assertEqual("fleet-crew" in skills, person is captain)
+                    guides = [skills["fleet-captain"], documents["claudePrompt"]]
+                    if person is captain:
+                        guides.append(skills["fleet-crew"])
+                    for text in guides:
+                        self.assertEqual(text.count("mise ls --current"), 1)
+                        self.assertIn("pg_ctl", text)
+                        self.assertIn("loopback only", text)
+                        self.assertIn("systemPackages", text)
+            prompt = roles.role_documents(cfg, rear, None, Path("/h"))["claudePrompt"]
+            self.assertIn("isolated test services", prompt)
+            self.assertNotIn("pg_ctl", prompt)
+
     def test_crew_readiness_guidance_reaches_standard_and_delegate_captains(self):
         for tools in ("standard", "delegate"):
             with self.subTest(tools=tools):

@@ -4,7 +4,8 @@ description: Plan a change, delegate bounded parts to your crew through Stargate
 ---
 
 1. Use the assignment to establish the outcome, repository and required
-   checks. Without crew, do the work in your checkout and run the required
+   checks. Check the toolchain and test services below before assigning work.
+   Without crew, do the work in your checkout and run the required
    checks. For a delivery assignment, use the publishing route in your
    officer instructions. Report the result and finish the solo assignment.
 2. Split the work into assignments with an owned file or feature boundary,
@@ -58,3 +59,5 @@ notice names a provider.
 Include the `UPL-…` reference and file name when assigning work that needs
 a chat upload. Use `subspace_read_chat_upload` if you received the reference
 as text.
+
+$tooling
