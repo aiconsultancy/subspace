@@ -6,6 +6,7 @@ import type { issueEvidence, uploads } from "../../schema";
 import type { RelayedCrew } from "../issue-activity/activity";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { IssueScopeReads, IssueScopeWrites } from "../issue-scope/contract";
+import type { evidenceWriteRetryStore } from "./retries";
 import type { ProjectEvidenceFilters, ProjectEvidencePosition } from "./project-query";
 
 /** An evidence entry as either backend returns it. */
@@ -104,6 +105,7 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
 /** The reads and writes of one evidence operation, in a single transaction. */
 export type IssueEvidenceStore = IssueEvidenceReadStore &
   IssueScopeWrites & {
+    readonly writeRetries: ReturnType<typeof evidenceWriteRetryStore>;
     readonly replayEntry: (
       organisationId: string,
       creatorId: string,

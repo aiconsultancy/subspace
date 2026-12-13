@@ -38,12 +38,17 @@ are passed to it.
 - **Foreground live updates and conflict recovery.** The paired session reports the scene phase to the store, as it does to Channels, whatever screen shows; the store owns the `IssuesService.updates(projectKeys:)` subscription (`GET /api/v1/updates`), as described under the store below. Adapters bound their event buffers and emit `resyncRequired` after overflow. When a write fails with `IssueServiceError.staleVersion`, the store caches the latest server issue and comments while keeping the user's unsent title, description or comment text; see the store below.
 - **Access and the end of the session.** See the store below. The workspace
   clears its selection, and with it the detail pane, when the open issue
-  becomes unavailable, the account is refused or the store ends; an ended
-  store shows a closed state with no controls. A confirmed state change
-  reloads the list, so the row moves to its new group or leaves the tab. A
-  created issue opens when the list can show it; otherwise the workspace says
-  it was created out of sight. Quick Jump never offers one query's server
-  matches for another.
+  becomes unavailable or answers that the device is revoked, the account is
+  refused or the store ends; the create and Quick Jump sheets close then too,
+  and an ended store shows a closed state with no controls. A confirmed state
+  change reloads the list, so the row moves to its new group or leaves the
+  tab. A created issue is selected when its project is in the catalogue,
+  without the store replacing the issue already open; otherwise the workspace
+  says it was created out of sight, and says nothing once the store is closed.
+  The create sheet keeps a project the member can still create in. When a
+  project stops allowing edits, an unsaved edit can still be discarded but no
+  longer edited or saved. Quick Jump never offers one query's server matches
+  for another.
 - **Adaptive iPhone and iPad layout.** Compact widths and narrow iPad Split View or Stage Manager tiles use a `NavigationStack`; wider regular widths on iPad present a split list and detail pane while preserving the selection and unsaved drafts, which live in `DraftStore`, across size changes. Hardware keyboard shortcuts cover `⌘1` Channels and `⌘2` Issues in `RootView`, plus `⌘K` jump to issue, `⌘N` new issue and `⌘↩` submit in `Subspace/Issues`.
 Until B4 exposes the shared Rust operations, Swift temporarily ports terminal
 group folding and exact-identifier isolation in the fake, Markdown escaping,

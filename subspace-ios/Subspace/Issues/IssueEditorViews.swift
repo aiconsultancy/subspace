@@ -24,6 +24,11 @@ struct IssueCreateSheet: View {
         _selectedProjectId = State(initialValue: (scoped ?? editable.first)?.id ?? "")
     }
 
+    /// The project to create in: the one chosen while it stays editable, else the first that is.
+    static func project(_ selected: String, among editable: [IssueProject]) -> String {
+        editable.contains { $0.id == selected } ? selected : editable.first?.id ?? ""
+    }
+
     private var draft: Binding<DraftStore.NewIssue> {
         Binding(get: { store.drafts.newIssue }, set: { store.drafts.newIssue = $0 })
     }
@@ -62,6 +67,9 @@ struct IssueCreateSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 isTitleFocused = true
+            }
+            .onChange(of: store.snapshot.editableProjects) { _, editable in
+                selectedProjectId = Self.project(selectedProjectId, among: editable)
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

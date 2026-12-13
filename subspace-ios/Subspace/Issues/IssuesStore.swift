@@ -54,6 +54,7 @@ struct IssuesSnapshot: Equatable, Sendable {
     struct CreatedIssue: Equatable, Sendable {
         let id: String
         let identifier: String
+        let projectId: String
     }
 
     fileprivate(set) var created: CreatedIssue?
@@ -437,15 +438,17 @@ final class IssuesStore {
         }
         let confirm = Effect<IssueDetail>(confirmed: { [weak self, drafts] created in
             drafts.confirmNewIssue(draft)
-            self?.mutate { $0.created = .init(id: created.id, identifier: created.fields.identifier) }
+            self?.mutate {
+                $0.created = .init(id: created.id, identifier: created.fields.identifier, projectId: created.fields.projectId)
+            }
         }) { [drafts] in
             if drafts.newIssue == draft { drafts.newIssue = .init() }
         }
         await start(.create, .project, effect: confirm) { service in
             try await service.createIssue(IssueCreateRequest(projectId: projectId, title: title, description: description))
         } apply: { state, created in
+            // The workspace decides whether to select it; the open issue stays the member's.
             state.store(created)
-            if state.details[created.id] != nil { state.openIssue = .init(id: created.id, status: .loaded) }
         } otherwise: { state, error in
             state.createError = error.writeMessage
         }?.value

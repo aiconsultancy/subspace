@@ -191,7 +191,7 @@ const chatScreenshots = (member: Member, references: readonly string[]) =>
 type ScreenshotSource = Effect.Success<ReturnType<typeof chatScreenshots>>[number];
 
 /** Owns the reservation and finishes publishing or releasing it even if the request disconnects. */
-function saveEvidenceImages<A, PublishError, ReserveError>(
+function saveEvidenceImages<A extends { id: string }, PublishError, ReserveError>(
   member: Member,
   sources: readonly ScreenshotSource[],
   reserve: (
@@ -214,7 +214,7 @@ function saveEvidenceImages<A, PublishError, ReserveError>(
     const cleanup = yield* evidenceUploadCleanup;
     return yield* writeReservedUploads(
       writeIssueEvidenceWith((store) => reserve(store, files)).pipe(
-        Effect.map(({ issueId, rows }) => ({
+        Effect.map(({ issueId, rows, retryId }) => ({
           kind: "reserved" as const,
           pending: rows.map((row) => ({
             row,
@@ -234,11 +234,14 @@ function saveEvidenceImages<A, PublishError, ReserveError>(
             Effect.gen(function* () {
               yield* store.lockIssues(member.organisationId);
               for (const { source } of sources) yield* readSource(member, source);
-              return yield* publish(
+              const result = yield* publish(
                 store,
                 issueId,
                 rows.map(({ id }) => id),
               );
+              if (retryId !== null)
+                yield* store.writeRetries.complete(member.organisationId, retryId, result.id);
+              return result;
             }),
           ),
         })),
@@ -268,7 +271,8 @@ export function addEvidenceFromUploads(
     return yield* saveEvidenceImages(
       member,
       sources,
-      (store, files) => reserveNewIssueEvidenceImages(store, member, reference, files),
+      (store, files) =>
+        reserveNewIssueEvidenceImages(store, member, reference, files, idempotencyKey),
       (store, issueId, mediaIds) => addIssueEvidence(store, member, issueId, input, mediaIds),
     );
   });
