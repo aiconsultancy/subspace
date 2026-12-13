@@ -192,13 +192,13 @@ export function todoOf(todo: TodoRecord) {
     done: todo.done,
     doneAt: todo.doneAt,
     createdBy: by,
-    updatedBy: null,
+    updatedBy: personById(todo.updatedById),
     doneBy: personById(todo.doneById),
     relayedCrew: null,
     updatedRelayedCrew: null,
     version: todo.version,
     createdAt: "2026-11-23T09:00:00Z",
-    updatedAt: todo.doneAt ?? "2026-11-23T09:00:00Z",
+    updatedAt: todo.updatedAt,
   };
 }
 
