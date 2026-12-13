@@ -156,88 +156,81 @@ export function IssueEvidencePanel({
     : entries;
 
   return (
-    <div id="issue-evidence" className="scroll-mt-20">
-      <Panel
-        title="Evidence"
-        headingRef={heading}
-        count={String(entries.length)}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[13px] text-muted-foreground">
-            What shows this issue was solved.
-          </p>
-          {canEdit ? (
-            <Button
-              ref={addButton}
-              size="sm"
-              variant="outline"
-              disabled={editor?.kind === "edit"}
-              aria-expanded={editor?.kind === "new"}
-              onClick={(event) => {
-                openForm({ kind: "new" }, event.currentTarget);
-              }}
-            >
-              Add evidence
-            </Button>
-          ) : null}
+    <Panel title="Evidence" headingRef={heading} count={String(entries.length)}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[13px] text-muted-foreground">
+          What shows this issue was solved.
+        </p>
+        {canEdit ? (
+          <Button
+            ref={addButton}
+            size="sm"
+            variant="outline"
+            disabled={editor?.kind === "edit"}
+            aria-expanded={editor?.kind === "new"}
+            onClick={(event) => {
+              openForm({ kind: "new" }, event.currentTarget);
+            }}
+          >
+            Add evidence
+          </Button>
+        ) : null}
+      </div>
+      <RefreshNotice failed={refreshFailed} />
+      {entries.length === 0 && editor === null ? (
+        <p className="text-[13px] text-muted-foreground">No evidence yet.</p>
+      ) : null}
+      {rows.length > 0 ? (
+        <div className="divide-y divide-line border-t border-line">
+          {rows.map((entry, index) => {
+            const editing = edited?.entry.id === entry.id;
+
+            // Keep the draft mounted when recovery changes the entry ID.
+            let rowKey = entry.id;
+
+            if (editing) rowKey = edited.originalId;
+            else if (edited?.originalId === entry.id)
+              rowKey = `original:${entry.id}`;
+
+            return (
+              <IssueEvidenceEntry
+                key={rowKey}
+                issue={issue}
+                entry={entry}
+                canEdit={canEdit && entry.canEdit}
+                orphaned={editing && orphaned}
+                linkedPull={linked?.find(
+                  ({ url }) => url === entry.pullRequestUrl,
+                )}
+                editing={editing}
+                editorOpen={editor !== null}
+                focus={itemFocus(entry.id)}
+                onHeading={(node) => {
+                  if (node === null) entryHeadings.current.delete(entry.id);
+                  else entryHeadings.current.set(entry.id, node);
+                }}
+                onEdit={(button) => {
+                  openForm(
+                    { kind: "edit", entry, index, originalId: entry.id },
+                    button,
+                  );
+                }}
+                onRecover={(recovered) => {
+                  if (editing) onEditorChange({ ...edited, entry: recovered });
+                }}
+                onClose={closeForm}
+                onRemove={(button) => {
+                  removal.open(entry, button, entryIds);
+                }}
+              />
+            );
+          })}
         </div>
-        <RefreshNotice failed={refreshFailed} />
-        {entries.length === 0 && editor === null ? (
-          <p className="text-[13px] text-muted-foreground">No evidence yet.</p>
-        ) : null}
-        {rows.length > 0 ? (
-          <div className="divide-y divide-line border-t border-line">
-            {rows.map((entry, index) => {
-              const editing = edited?.entry.id === entry.id;
-
-              // Keep the draft mounted when recovery changes the entry ID.
-              let rowKey = entry.id;
-
-              if (editing) rowKey = edited.originalId;
-              else if (edited?.originalId === entry.id)
-                rowKey = `original:${entry.id}`;
-
-              return (
-                <IssueEvidenceEntry
-                  key={rowKey}
-                  issue={issue}
-                  entry={entry}
-                  canEdit={canEdit && entry.canEdit}
-                  orphaned={editing && orphaned}
-                  linkedPull={linked?.find(
-                    ({ url }) => url === entry.pullRequestUrl,
-                  )}
-                  editing={editing}
-                  editorOpen={editor !== null}
-                  focus={itemFocus(entry.id)}
-                  onHeading={(node) => {
-                    if (node === null) entryHeadings.current.delete(entry.id);
-                    else entryHeadings.current.set(entry.id, node);
-                  }}
-                  onEdit={(button) => {
-                    openForm(
-                      { kind: "edit", entry, index, originalId: entry.id },
-                      button,
-                    );
-                  }}
-                  onRecover={(recovered) => {
-                    if (editing)
-                      onEditorChange({ ...edited, entry: recovered });
-                  }}
-                  onClose={closeForm}
-                  onRemove={(button) => {
-                    removal.open(entry, button, entryIds);
-                  }}
-                />
-              );
-            })}
-          </div>
-        ) : null}
-        {editor?.kind === "new" ? (
-          <IssueEvidenceForm issue={issue} onClose={closeForm} />
-        ) : null}
-        <IssueEvidenceEntryRemoval issue={issue} removal={removal} />
-      </Panel>
-    </div>
+      ) : null}
+      {editor?.kind === "new" ? (
+        <IssueEvidenceForm issue={issue} onClose={closeForm} />
+      ) : null}
+      <IssueEvidenceEntryRemoval issue={issue} removal={removal} />
+    </Panel>
   );
 }

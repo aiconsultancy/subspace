@@ -43,6 +43,7 @@ export function ProjectEvidenceIssue({
             ref={issueLink}
             to="/issues/$issueKey"
             params={{ issueKey: identifier }}
+            hash="issue-evidence"
             aria-label={`${identifier} ${title}`}
             className="text-inherit no-underline after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
           >
