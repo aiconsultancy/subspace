@@ -1,0 +1,452 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8bb4978d-5800-4dd0-80b1-8f3ef3032ced",
+  "prevIds": [
+    "27379c4c-9ffb-4c30-94cf-96228fea85ce"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "evidence_write_retries"
+      ],
+      "writes": [
+        "s|tbl|public.evidence_write_retries",
+        "n|tbl|public.evidence_write_retries",
+        "e|tbl|public.evidence_write_retries",
+        "n|rel|public.evidence_write_retries",
+        "n|type|public.evidence_write_retries",
+        "n|rel|public.evidence_write_retries_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "evidence_write_retries",
+        "evidence_write_retries_add_key"
+      ],
+      "writes": [
+        "s|idx|public.evidence_write_retries_add_key",
+        "n|idx|public.evidence_write_retries_add_key",
+        "e|idx|public.evidence_write_retries_add_key",
+        "n|rel|public.evidence_write_retries_add_key"
+      ],
+      "reads": [
+        "n|tbl|public.evidence_write_retries",
+        "n|sch|public",
+        "n|col|public.evidence_write_retries.organisation_id",
+        "n|col|public.evidence_write_retries.actor_id",
+        "n|col|public.evidence_write_retries.key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "evidence_write_retries",
+        "evidence_write_retries_edit_key"
+      ],
+      "writes": [
+        "s|idx|public.evidence_write_retries_edit_key",
+        "n|idx|public.evidence_write_retries_edit_key",
+        "e|idx|public.evidence_write_retries_edit_key",
+        "n|rel|public.evidence_write_retries_edit_key"
+      ],
+      "reads": [
+        "n|tbl|public.evidence_write_retries",
+        "n|sch|public",
+        "n|col|public.evidence_write_retries.organisation_id",
+        "n|col|public.evidence_write_retries.target_id",
+        "n|col|public.evidence_write_retries.actor_id",
+        "n|col|public.evidence_write_retries.key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "evidence_write_retries",
+        "evidence_write_retries_pending_target"
+      ],
+      "writes": [
+        "s|idx|public.evidence_write_retries_pending_target",
+        "n|idx|public.evidence_write_retries_pending_target",
+        "e|idx|public.evidence_write_retries_pending_target",
+        "n|rel|public.evidence_write_retries_pending_target"
+      ],
+      "reads": [
+        "n|tbl|public.evidence_write_retries",
+        "n|sch|public",
+        "n|col|public.evidence_write_retries.organisation_id",
+        "n|col|public.evidence_write_retries.target_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "evidence_write_retries"
+      ],
+      "writes": [
+        "s|fk|public.evidence_write_retries.evidence_write_retries_organisation_id_organisations_id_fkey",
+        "n|fk|public.evidence_write_retries.evidence_write_retries_organisation_id_organisations_id_fkey",
+        "e|fk|public.evidence_write_retries.evidence_write_retries_organisation_id_organisations_id_fkey",
+        "n|con|public.evidence_write_retries.evidence_write_retries_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.evidence_write_retries",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.evidence_write_retries.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "evidence_write_retries"
+      ],
+      "writes": [
+        "s|fk|public.evidence_write_retries.evidence_write_retries_l4MF9SWh6U4B_fkey",
+        "n|fk|public.evidence_write_retries.evidence_write_retries_l4MF9SWh6U4B_fkey",
+        "e|fk|public.evidence_write_retries.evidence_write_retries_l4MF9SWh6U4B_fkey",
+        "n|con|public.evidence_write_retries.evidence_write_retries_l4MF9SWh6U4B_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.evidence_write_retries",
+        "n|sch|public",
+        "n|tbl|public.issues",
+        "n|sch|public",
+        "n|col|public.evidence_write_retries.organisation_id",
+        "n|col|public.evidence_write_retries.issue_id",
+        "n|col|public.issues.organisation_id",
+        "n|col|public.issues.id",
+        "e|uniqueness|public.issues.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "evidence_write_retries",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "issue_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "actor_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "target_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "result_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "media_ids",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "evidence_write_retries_add_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "actor_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"target_id\" is null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "evidence_write_retries_edit_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "target_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "actor_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"target_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "evidence_write_retries_pending_target",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "target_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"result_id\" is null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "evidence_write_retries_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "evidence_write_retries_l4MF9SWh6U4B_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "issue_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "issues",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "evidence_write_retries",
+        "name": "evidence_write_retries_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, getColumns, inArray, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { uploadWriteLease } from "../../storage";
 import * as sqlite from "../../db/sqlite-schema";
@@ -27,7 +27,9 @@ import {
   uploadOrder,
 } from "./query";
 
-const { issueEvidence, uploads } = sqlite;
+import { evidenceWriteRetryStore } from "./retries";
+
+const { evidenceWriteRetries, issueEvidence, uploads } = sqlite;
 
 /** The evidence reads, inside the caller's read snapshot or write transaction. */
 export function sqliteIssueEvidenceReadStore(tx: SqliteIssueTransaction): IssueEvidenceReadStore {
@@ -42,8 +44,21 @@ export function sqliteIssueEvidenceReadStore(tx: SqliteIssueTransaction): IssueE
         .limit(limit),
     images: (organisationId, evidenceIds) =>
       tx
-        .select()
+        .select({
+          ...getColumns(uploads),
+          idempotencyKey: sql<
+            string | null
+          >`coalesce(${uploads.idempotencyKey}, ${evidenceWriteRetries.key})`,
+        })
         .from(uploads)
+        .leftJoin(
+          evidenceWriteRetries,
+          and(
+            eq(evidenceWriteRetries.organisationId, uploads.organisationId),
+            eq(evidenceWriteRetries.id, uploads.id),
+            isNotNull(evidenceWriteRetries.targetId),
+          ),
+        )
         .where(evidenceImagesFilter(uploads, organisationId, evidenceIds))
         .orderBy(...uploadOrder(uploads)),
     projectPage: (organisationId, projectId, policy, filters, limit, after) =>
@@ -91,6 +106,9 @@ export function sqliteIssueEvidenceStore(
   return {
     ...sqliteIssueEvidenceReadStore(tx),
     ...issueScopeWritesSqlite(tx, append),
+    writeRetries: evidenceWriteRetryStore(evidenceWriteRetries, uploads, (statement) =>
+      tx.all(statement),
+    ),
     replayEntry: (...scope) =>
       tx
         .select()
