@@ -65,6 +65,7 @@ pub use embedded_proxy::{
 pub use fixture::fixture_from_env;
 pub use irc_credential::{HeadquartersServer, IrcCredential};
 pub use list::{ListQuery, ListTab};
+pub use live::{IssueUpdate, IssueUpdates};
 pub use management::ManagementSession;
 #[cfg(feature = "gpui")]
 pub use native::use_native_account;
@@ -75,11 +76,12 @@ pub use native::{
 pub use opencode_pairing::{OpenCodePairingOffer, OpenCodePairingShip};
 pub use query::{DecisionQuery, IssueQuery, MAX_DECISION_PAGE_SIZE, PageRequest};
 use serde::de::DeserializeOwned;
+use std::sync::Arc;
 use subspace_client_route::Route;
 use subspace_framework::core::Secret;
 pub use transport::Error;
 use url::Url;
-pub use writing::{CommentIntent, CommentPost, WriteError};
+pub use writing::{CommentIntent, CommentPost, MAX_COMMENT_LENGTH, WriteError};
 
 pub const PROFILE_ID: &str = "subspace-api";
 
@@ -96,6 +98,8 @@ pub struct Client {
     base: Url,
     access_jwt: Option<Secret>,
     device_account: Option<u64>,
+    /// Signs the update stream as the paired device; `None` for other clients.
+    device: Option<Arc<device_client::DeviceAuth>>,
     agent: ureq::Agent,
     /// Whether a hub built on this client follows live updates.
     live: bool,
@@ -150,6 +154,7 @@ impl Client {
             base: native::origin().ok_or(Error::InvalidRequest)?.clone(),
             access_jwt: None,
             device_account: None,
+            device: None,
             live: true,
             agent: native::agent(native_generation, &route)?,
             native_lease: Some(NativeLease(native_generation)),
@@ -170,6 +175,7 @@ impl Client {
             base,
             access_jwt: cfg!(debug_assertions).then_some(jwt).flatten(),
             device_account: None,
+            device: None,
             live: true,
             native_lease: None,
             backend: Backend::Subspace,
@@ -203,6 +209,7 @@ impl Client {
             base,
             access_jwt: jwt,
             device_account: None,
+            device: None,
             live: true,
             native_lease: None,
             backend: Backend::Subspace,

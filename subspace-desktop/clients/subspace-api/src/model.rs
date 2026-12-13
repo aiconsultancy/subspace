@@ -55,6 +55,20 @@ pub struct IssueGroup {
     pub next_cursor: Option<String>,
 }
 
+impl IssueGroup {
+    /// A group reference for reading its continuation pages. It names the state
+    /// the page is read from; it carries no rows and no count.
+    pub fn for_page(state_id: Option<String>, state_type: String) -> Self {
+        Self {
+            state_id,
+            state_type,
+            count: 0,
+            items: Vec::new(),
+            next_cursor: None,
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
