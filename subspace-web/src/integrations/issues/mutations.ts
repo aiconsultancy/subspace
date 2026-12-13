@@ -77,7 +77,7 @@ export function useSaveIssueEvidence({ id: key }: EvidenceIssue) {
         addCachedEvidenceEntry(services, key, entry);
       else applyEvidenceEdit(services, key, entry);
 
-      await refreshIssueEvidenceAfterWrite(queryClient, key);
+      await refreshIssueEvidenceAfterWrite(services, key);
     },
     onError: async (error) => {
       if (evidenceMissing(error)) await refreshIssueEvidence(queryClient, key);
@@ -108,7 +108,7 @@ export function useRemoveIssueEvidence({ id: key }: EvidenceIssue) {
         key,
         evidenceId,
       });
-      void refreshIssueEvidenceAfterWrite(queryClient, key);
+      void refreshIssueEvidenceAfterWrite(services, key);
     },
     onError: (error) => {
       if (isApiError(error, "versionConflict") || evidenceMissing(error))
@@ -132,7 +132,7 @@ export function useRemoveIssueEvidenceImage(
         media: saved.media,
         mediaRevision: saved.mediaRevision,
       });
-      void refreshIssueEvidenceAfterWrite(queryClient, key);
+      void refreshIssueEvidenceAfterWrite(services, key);
     },
     onError: (error) => {
       if (isApiError(error, "versionConflict") || evidenceMissing(error))

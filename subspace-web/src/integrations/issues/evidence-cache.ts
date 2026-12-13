@@ -10,7 +10,7 @@ import { contentKeys } from "@/integrations/files/keys.ts";
 import { fileCacheFor } from "@/integrations/files/queries.ts";
 import { invalidateProjectEvidence } from "@/integrations/project-evidence/invalidation.ts";
 
-import { fetchIssueEvidence } from "./api.ts";
+import { fetchIssue, fetchIssueEvidence } from "./api.ts";
 import { issueKeys } from "./keys.ts";
 
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
@@ -137,12 +137,43 @@ function currentProject(queryClient: QueryClient, issueId: string) {
   return latest?.project;
 }
 
-/** Refreshes the issue and the views affected by a successful evidence write. */
-export async function refreshIssueEvidenceAfterWrite(
-  queryClient: QueryClient,
+/**
+ * The issue's current project: from its cached detail, else read by its UUID, which survives a
+ * move. A failed read leaves the project unknown, and its Evidence page as it was.
+ */
+async function projectOf(
+  { api, queryClient }: Pick<Services, "api" | "queryClient">,
   issueId: string,
 ) {
-  const project = currentProject(queryClient, issueId);
+  const cached = currentProject(queryClient, issueId);
+
+  if (cached !== undefined) return cached;
+
+  try {
+    const issue = await fetchIssue(api, issueId);
+
+    return issue.projectKey;
+  } catch {
+    return null;
+  }
+}
+
+async function refreshProjectEvidence(
+  services: Pick<Services, "api" | "queryClient">,
+  issueId: string,
+) {
+  const project = await projectOf(services, issueId);
+
+  if (project !== null)
+    invalidateProjectEvidence(services.queryClient, project);
+}
+
+/** Refreshes the issue and the views affected by a successful evidence write. */
+export async function refreshIssueEvidenceAfterWrite(
+  services: Pick<Services, "api" | "queryClient">,
+  issueId: string,
+) {
+  const { queryClient } = services;
 
   const dependentLists = {
     queryKey: issueKeys.all,
@@ -157,9 +188,8 @@ export async function refreshIssueEvidenceAfterWrite(
   // An in-flight read could otherwise publish its result after invalidation.
   void queryClient.cancelQueries(dependentLists);
 
-  if (project !== undefined) invalidateProjectEvidence(queryClient, project);
-
   await Promise.all([
+    refreshProjectEvidence(services, issueId),
     refreshIssueEvidence(queryClient, issueId),
     queryClient.invalidateQueries(dependentLists),
   ]);

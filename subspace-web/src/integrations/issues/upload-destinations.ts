@@ -56,7 +56,7 @@ export function destinationFor(
 
         return () => {
           applyEvidenceMedia(services, key, evidenceId, snapshot);
-          void refreshIssueEvidenceAfterWrite(queryClient, key);
+          void refreshIssueEvidenceAfterWrite(services, key);
         };
       };
     }
