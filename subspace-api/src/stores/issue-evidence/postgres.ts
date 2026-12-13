@@ -1,8 +1,8 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, getColumns, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { uploadWriteLease } from "../../storage";
 import { type Database } from "../../db";
-import { issueEvidence, uploads } from "../../schema";
+import { evidenceWriteRetries, issueEvidence, uploads } from "../../schema";
 import { issueScopeReadsPostgres, issueScopeWritesPostgres } from "../issue-scope/postgres";
 import { discardPendingUpload } from "../uploads/query";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
@@ -24,6 +24,8 @@ import {
   uploadOrder,
 } from "./query";
 
+import { evidenceWriteRetryStore } from "./retries";
+
 type Db = (typeof Database)["Service"];
 
 /** The evidence reads, on the connection or transaction the caller holds. */
@@ -39,8 +41,21 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
         .limit(limit),
     images: (organisationId, evidenceIds) =>
       db
-        .select()
+        .select({
+          ...getColumns(uploads),
+          idempotencyKey: sql<
+            string | null
+          >`coalesce(${uploads.idempotencyKey}, ${evidenceWriteRetries.key})`,
+        })
         .from(uploads)
+        .leftJoin(
+          evidenceWriteRetries,
+          and(
+            eq(evidenceWriteRetries.organisationId, uploads.organisationId),
+            eq(evidenceWriteRetries.id, uploads.id),
+            isNotNull(evidenceWriteRetries.targetId),
+          ),
+        )
         .where(evidenceImagesFilter(uploads, organisationId, evidenceIds))
         .orderBy(...uploadOrder(uploads)),
     projectPage: (organisationId, projectId, policy, filters, limit, after) =>
@@ -78,6 +93,9 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
   return {
     ...postgresIssueEvidenceReadStore(db),
     ...issueScopeWritesPostgres(db),
+    writeRetries: evidenceWriteRetryStore(evidenceWriteRetries, uploads, (statement) =>
+      db.execute(statement, "objects"),
+    ),
     replayEntry: (...scope) =>
       db
         .select()
@@ -86,9 +104,16 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
         .pipe(Effect.map(([row]) => row)),
     replayImage: (...scope) =>
       db
-        .select()
+        .select(getColumns(uploads))
         .from(uploads)
-        .where(evidenceImageReplayFilter(uploads, ...scope))
+        .leftJoin(
+          evidenceWriteRetries,
+          and(
+            eq(evidenceWriteRetries.organisationId, uploads.organisationId),
+            eq(evidenceWriteRetries.id, uploads.id),
+          ),
+        )
+        .where(and(evidenceImageReplayFilter(uploads, ...scope), isNull(evidenceWriteRetries.id)))
         .pipe(Effect.map(([row]) => row)),
     insert: (organisationId, issueId, entry) =>
       db

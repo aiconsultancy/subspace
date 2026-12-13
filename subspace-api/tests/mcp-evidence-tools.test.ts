@@ -1,7 +1,7 @@
 import { Database as Sqlite } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import { Effect } from "effect";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database, databaseLayer } from "../src/db";
@@ -59,12 +59,16 @@ async function fixture(engine: "sqlite" | "postgres") {
       async execute(statement: string, ...params: (number | string)[]) {
         if ("url" in db) {
           await db.client.query(statement, params);
-        } else {
-          using client = new Sqlite(db.path);
-          client
-            .query(statement)
-            .run(Object.fromEntries(params.map((value, i) => [`$${i + 1}`, value])));
+          return;
         }
+        using client = new Sqlite(db.path);
+        if (!params.length) {
+          client.exec(statement);
+          return;
+        }
+        client
+          .query(statement)
+          .run(Object.fromEntries(params.map((value, i) => [`$${i + 1}`, value])));
       },
       async trackIssueTouches() {
         const table = "CREATE TABLE evidence_test_touches (issue_id text NOT NULL);";
@@ -605,6 +609,93 @@ for (const engine of ["sqlite", "postgres"] as const) {
           organisationId,
         );
       }
+    });
+
+    test("reclaims every expired reservation in a keyed edit before counting capacity", async () => {
+      const { identifier: issue, id } = await createIssue("Capacity after an expired batch");
+      const { reference } = await stage();
+      const entry = await add(issue, "Proof");
+      const modify = {
+        issue,
+        evidenceId: entry.id,
+        version: entry.version,
+        idempotencyKey: "edit:batch",
+        addUploads: Array(issueEvidenceImageMaximum).fill(reference),
+      };
+      const put = api.store.put;
+      let replacement: Evidence | undefined;
+      spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
+        await api.execute(
+          "UPDATE uploads SET write_lease_until = $1 WHERE issue_id = $2 AND state = 'pending'",
+          engine === "sqlite" ? 1 : "2000-01-01T00:00:00Z",
+          id,
+        );
+        replacement = await value<Evidence>("update_issue_evidence", modify);
+        return put(...args);
+      });
+      await refusal("update_issue_evidence", modify, 409);
+      expect(replacement?.media).toHaveLength(issueEvidenceImageMaximum);
+      const saved = await reservations(id);
+      expect(saved.filter(({ state }) => state === "ready")).toHaveLength(
+        issueEvidenceImageMaximum,
+      );
+      expect(saved.filter(({ state }) => state === "deleted")).toHaveLength(
+        issueEvidenceImageMaximum,
+      );
+      expect(await value<Evidence>("update_issue_evidence", modify)).toEqual(replacement!);
+    });
+
+    test("separates REST image keys from MCP edit keys and imports historical edits", async () => {
+      const { identifier: issue } = await createIssue("Independent screenshot retries");
+      const { reference } = await stage();
+      const entry = await add(issue, "Proof");
+      const key = "scope:repeat";
+      const postImage = async () => {
+        const form = new FormData();
+        form.set(
+          "file",
+          new File([Buffer.from(png, "base64")], "before.png", { type: "image/png" }),
+        );
+        form.set("idempotencyKey", key);
+        return json<{ id: string }>(
+          await fetch(`${api.origin}/api/v1/issues/${issue}/evidence/${entry.id}/images`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${person}` },
+            body: form,
+          }),
+          201,
+        );
+      };
+      const rest = await postImage();
+      const edit = { issue, evidenceId: entry.id, version: entry.version, addUploads: [reference] };
+      const updated = await value<Evidence>("update_issue_evidence", {
+        ...edit,
+        idempotencyKey: key,
+      });
+      expect(updated.media).toHaveLength(2);
+      expect((await postImage()).id).toBe(rest.id);
+
+      const legacyEdit = { ...edit, version: updated.version };
+      const legacy = await value<Evidence>("update_issue_evidence", legacyEdit);
+      const legacyKey = "scope:legacy";
+      await api.execute(
+        "UPDATE uploads SET idempotency_key = $1 WHERE id = $2",
+        legacyKey,
+        legacy.media.at(-1)!.id,
+      );
+      const folder = engine === "sqlite" ? "drizzle-sqlite" : "drizzle";
+      const name = (await readdir(folder)).find((name) =>
+        name.endsWith("_evidence_write_retries"),
+      )!;
+      const migration = await readFile(join(folder, name, "migration.sql"), "utf8");
+      await api.execute(migration.split("--> statement-breakpoint").at(-1)!);
+      const replay = await value<Evidence>("update_issue_evidence", {
+        ...legacyEdit,
+        idempotencyKey: legacyKey,
+      });
+      expect(replay.version).toBe(legacy.version);
+      expect(replay.media.map(({ id }) => id)).toEqual(legacy.media.map(({ id }) => id));
+      expect((await postImage()).id).toBe(rest.id);
     });
 
     test("replays keyed MCP adds and screenshot edits and returns typed refusals", async () => {
