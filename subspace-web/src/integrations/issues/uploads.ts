@@ -152,8 +152,17 @@ function createIssueUploads(services: Services) {
         job.kind === "evidence" &&
         evidenceKeyPublished(services.queryClient, job, job.idempotencyKey)
       ) {
-        published.add(id);
-        dismiss(targetKey(job), id);
+        const key = targetKey(job);
+
+        // Only an upload still being sent has a reply to come, which refreshes after it.
+        if (
+          lists
+            .get(key)
+            ?.some((entry) => entry.id === id && entry.state === "sending")
+        )
+          published.add(id);
+
+        dismiss(key, id);
       }
     }
   };

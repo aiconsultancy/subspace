@@ -249,6 +249,47 @@ describe("issue uploads", () => {
     expect([generation("PLAT"), generation("NEW")]).toStrictEqual([0, 1]);
   });
 
+  it("ends a failed upload, without retrying it, once a read lists its screenshot", async () => {
+    const services = createTestServices();
+    const { queryClient } = services;
+    const uploads = issueUploadsFor(services);
+    let sent = 0;
+    let key = "";
+
+    await signInAs(services);
+    server.use(
+      http.post(imageRoute, async ({ request }) => {
+        sent += 1;
+        key = String(await uploadKey(request));
+
+        return HttpResponse.error();
+      }),
+    );
+    uploads.send(evidence, [screenshot]);
+    await expect
+      .poll(() => uploads.entries(evidence))
+      .toMatchObject([{ state: "failed", canRetry: true }]);
+
+    const failed = uploads.entries(evidence).map(({ id }) => id);
+
+    // The lost request was published after all: a read lists it under its key.
+    queryClient.setQueryData(issueKeys.issueEvidence(evidence.key), {
+      items: [
+        {
+          ...issueEvidenceEntry,
+          media: [{ ...image, idempotencyKey: key }],
+        },
+      ],
+      more: false,
+    });
+
+    expect(uploads.entries(evidence)).toStrictEqual([]);
+    expect(failed).toHaveLength(1);
+
+    for (const id of failed) uploads.retry(evidence, id);
+    expect(sent).toBe(1);
+  });
+
   it("keeps a removed screenshot out of the list when its upload response arrives late", async () => {
     const services = createTestServices();
     const { queryClient } = services;
