@@ -404,6 +404,9 @@ class Backend:
         """(argv, environment, whether the app's output goes to stderr.log)."""
         raise NotImplementedError
 
+    def stop_app(self, launch: Launch) -> None:
+        """Stops an app the launched command does not own, before its fixture goes."""
+
 
 def require(which: Callable[[str], Optional[str]], tool: str) -> str:
     found = which(tool)
@@ -430,6 +433,15 @@ class MacBackend(Backend):
             args += ["--env", value]
         args += ["--stderr", str(launch.fixture / "stderr.log"), str(app)]
         return args, {"PATH": SYSTEM_PATH}, False
+
+    def stop_app(self, launch: Launch) -> None:
+        # Launch Services starts the app, so `open -W` is not its parent and
+        # stopping `open` leaves it running. The bundle's executable lies in
+        # this run's own fixture, so its path names this capture's app alone.
+        executable = launch.fixture / f"{launch.product.display_name} Capture.app/Contents/MacOS" / \
+            launch.product.binary_name
+        listing = subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE, env={"PATH": SYSTEM_PATH})
+        stop_processes(processes_running(listing.stdout.decode(errors="replace"), str(executable)))
 
 
 class LinuxBackend(Backend):
@@ -471,6 +483,82 @@ class LinuxBackend(Backend):
                 require(launch.which, "dbus-run-session"), "--", str(launch.product.executable)]
         env = env_dict([*launch.app_env, "LC_ALL=C.UTF-8", f"XDG_RUNTIME_DIR={runtime}"])
         return args, env, True
+
+
+def processes_running(listing: str, executable: str) -> list:
+    """The PIDs in `ps -o pid=,command=` output whose command runs `executable`."""
+    pids = []
+    for line in listing.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        command = command.strip()
+        if pid.isdigit() and (command == executable or command.startswith(executable + " ")):
+            pids.append(int(pid))
+    return pids
+
+
+def stop_processes(pids: Sequence[int], grace: float = 10) -> None:
+    """SIGTERM, a grace period, then SIGKILL for whatever is left."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        alive = []
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+                alive.append(pid)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + grace
+        while alive and time.monotonic() < deadline:
+            time.sleep(0.05)
+            alive = [pid for pid in alive if process_exists(pid)]
+        if not alive:
+            return
+
+
+def process_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+class Workload:
+    """The launch command in a session of its own, so that Xvfb, D-Bus and
+    the app it starts stop together, before their fixture is removed."""
+
+    GRACE = 10
+
+    def __init__(self, args: Sequence[str], env: Mapping[str, str], log_path: Optional[Path]):
+        self._log = open(log_path, "wb") if log_path else None
+        output = {"stdout": self._log, "stderr": subprocess.STDOUT} if self._log else {}
+        self.process = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, start_new_session=True, **output)
+
+    def wait(self) -> int:
+        return self.process.wait()
+
+    def group_alive(self) -> bool:
+        self.process.poll()
+        try:
+            os.killpg(self.process.pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    def stop(self, grace: float = GRACE) -> None:
+        """Stops anything left in the session: SIGTERM, a grace period, then SIGKILL."""
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if not self.group_alive():
+                break
+            try:
+                os.killpg(self.process.pid, sig)
+            except ProcessLookupError:
+                break
+            deadline = time.monotonic() + grace
+            while self.group_alive() and time.monotonic() < deadline:
+                time.sleep(0.05)
+        self.process.wait()
+        if self._log:
+            self._log.close()
 
 
 def select_backend(platform: str) -> Backend:
@@ -618,6 +706,8 @@ class Run:
         self.backend = backend
         self.servers = []
         self.fixture: Optional[Path] = None
+        self.launch: Optional[Launch] = None
+        self.workload: Optional[Workload] = None
 
     def which(self, tool: str) -> Optional[str]:
         return shutil.which(tool, path=self.env.get("PATH", os.defpath))
@@ -773,14 +863,11 @@ class Run:
         home, config_dir = self.write_home(fleet_api)
         app_env = app_environment(self.settings, home, self.fixture, self.out, self.steps, github, subspace_api,
                                   config_dir)
-        args, env, logs_output = self.backend.command(Launch(product, self.fixture, app_env, self.which,
-                                                             self.product_shell))
+        self.launch = Launch(product, self.fixture, app_env, self.which, self.product_shell)
+        args, env, logs_output = self.backend.command(self.launch)
         stderr_log = self.fixture / "stderr.log"
-        if logs_output:
-            with open(stderr_log, "wb") as log:
-                status = subprocess.call(args, env=env, stdout=log, stderr=subprocess.STDOUT)
-        else:
-            status = subprocess.call(args, env=env)
+        self.workload = Workload(args, env, stderr_log if logs_output else None)
+        status = self.workload.wait()
         lines = read_log(stderr_log).splitlines()
         reported = [line for line in lines if "captured" in line or "capture failed" in line] or lines[-5:]
         if reported:
@@ -792,15 +879,25 @@ class Run:
             raise CaptureError("capture failed; use CAPTURE_KEEP_LOG=1 to retain diagnostic logs")
 
     def close(self) -> None:
-        for server in self.servers:
-            server.terminate()
-        for server in self.servers:
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                server.kill()
-        if self.fixture:
-            shutil.rmtree(self.fixture, ignore_errors=True)
+        """Stops the launch and the app, then the fixture servers, and removes
+        the fixture last, after everything that used it has gone."""
+        try:
+            if self.workload:
+                self.workload.stop()
+            if self.launch:
+                self.backend.stop_app(self.launch)
+        finally:
+            for server in self.servers:
+                if server.poll() is None:
+                    server.terminate()
+            for server in self.servers:
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait()
+            if self.fixture:
+                shutil.rmtree(self.fixture, ignore_errors=True)
 
 
 def host_platform(env: Mapping[str, str]) -> str:
@@ -834,20 +931,34 @@ def main(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     try:
         run.capture()
     finally:
-        run.close()
+        # A second signal must not cut the cleanup short.
+        with signals_ignored():
+            run.close()
     return 0
+
+
+# Each ends the capture with status 128 + its number, after the cleanup.
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
 def stop(signum: int, _frame: object) -> None:
     raise SystemExit(128 + signum)
 
 
+class signals_ignored:
+    def __enter__(self):
+        self._saved = {sig: signal.signal(sig, signal.SIG_IGN) for sig in STOP_SIGNALS}
+
+    def __exit__(self, *_):
+        for sig, handler in self._saved.items():
+            signal.signal(sig, handler)
+
+
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, stop)
+    for stop_signal in STOP_SIGNALS:
+        signal.signal(stop_signal, stop)
     try:
         sys.exit(main(sys.argv[1:], os.environ))
     except CaptureError as error:
         print(error, file=sys.stderr)
         sys.exit(error.status)
-    except KeyboardInterrupt:
-        sys.exit(130)

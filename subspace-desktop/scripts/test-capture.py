@@ -1,16 +1,22 @@
 """Unit fixtures for scripts/capture.py: the option rules, each backend's
 folders, environment and launch with the OS injected, the fixture server
-arguments and TSX package headers. scripts/test-capture.sh runs the whole
-script against stub launchers. Run with `python3 -I`."""
+arguments, TSX package headers, cancellation and the wrapper's handling of
+the caller's environment. scripts/test-capture.sh also runs the whole script
+against stub launchers. Run with `python3 -I`."""
 
+import ast
 import contextlib
 import importlib.util
 import io
 import json
 import os
 import re
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path, PurePosixPath
 
@@ -432,6 +438,312 @@ class Main(unittest.TestCase):
             with self.assertRaises(CaptureError) as caught:
                 capture.main(argv, {})
             self.assertEqual(str(caught.exception), capture.USAGE)
+
+
+def wait_for(condition, timeout=30.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out")
+        time.sleep(0.05)
+
+
+def gone(pid: int) -> bool:
+    """Exited, or a zombie waiting for its new parent to reap it."""
+    try:
+        with open(f"/proc/{pid}/stat") as stat:
+            return stat.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return not capture.process_exists(pid)
+
+
+POSIX_ONLY = unittest.skipIf(os.name != "posix", "process groups and the stub launchers need POSIX")
+
+
+@POSIX_ONLY
+class Workloads(unittest.TestCase):
+    def test_stopping_ends_every_process_the_launch_started(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pids = Path(directory, "pids")
+            # As xvfb-run does: a server in the background, then the app.
+            script = f"sleep 300 & echo $! >>{pids}; sleep 300 & echo $! >>{pids}; wait"
+            workload = capture.Workload(["/bin/sh", "-c", script], {"PATH": capture.SYSTEM_PATH}, None)
+            wait_for(lambda: pids.exists() and len(pids.read_text().split()) == 2)
+            workload.stop(grace=5)
+            for pid in [workload.process.pid, *map(int, pids.read_text().split())]:
+                wait_for(lambda pid=pid: gone(pid), timeout=5)
+            self.assertFalse(workload.group_alive())
+
+    def test_a_process_that_ignores_sigterm_is_killed(self):
+        workload = capture.Workload(["/bin/sh", "-c", "trap '' TERM; while :; do sleep 0.1; done"],
+                                    {"PATH": capture.SYSTEM_PATH}, None)
+        time.sleep(0.2)
+        started = time.monotonic()
+        workload.stop(grace=0.5)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertFalse(workload.group_alive())
+
+    def test_stopping_a_finished_launch_does_nothing(self):
+        workload = capture.Workload(["/bin/sh", "-c", "exit 3"], {"PATH": capture.SYSTEM_PATH}, None)
+        self.assertEqual(workload.wait(), 3)
+        workload.stop()
+
+
+class MacApps(unittest.TestCase):
+    def test_only_this_captures_executable_matches(self):
+        exe = "/t/subspace-capture.ab/Subspace Capture.app/Contents/MacOS/subspace"
+        listing = (f"  101 {exe}\n  102 {exe} --flag\n  103 {exe}-other\n  104 /usr/bin/open -W {exe}\n"
+                   f"  105 /t/subspace-capture.cd/Subspace Capture.app/Contents/MacOS/subspace\n  bad line\n")
+        self.assertEqual(capture.processes_running(listing, exe), [101, 102])
+
+    @POSIX_ONLY
+    def test_stopping_a_cancelled_capture_ends_its_app(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            macos = fixture / "Subspace Capture.app/Contents/MacOS"
+            macos.mkdir(parents=True)
+            shutil.copy(shutil.which("sleep"), macos / "subspace")
+            # Launch Services starts the app, so it is no child of capture's: start it the same way here.
+            started = subprocess.run(["/bin/sh", "-c", '"$0" 300 >/dev/null 2>&1 & echo $!', str(macos / "subspace")],
+                                     stdout=subprocess.PIPE, check=True)
+            app = int(started.stdout.split()[0])
+            other = subprocess.Popen([shutil.which("sleep"), "300"])
+            try:
+                product = capture.Product("subspace", "Subspace", "dev.example.subspace", Path("/target"))
+                wait_for(lambda: capture.processes_running(
+                    subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE).stdout.decode(),
+                    str(macos / "subspace")) == [app])
+                started_at = time.monotonic()
+                capture.MacBackend().stop_app(capture.Launch(product, fixture, [], shutil.which, None))
+                self.assertLess(time.monotonic() - started_at, 5)
+                self.assertTrue(gone(app))
+                self.assertIsNone(other.poll())
+            finally:
+                if not gone(app):
+                    os.kill(app, signal.SIGKILL)
+                other.kill()
+                other.wait()
+
+
+@POSIX_ONLY
+class Closing(unittest.TestCase):
+    def run_for(self, directory: str, **values) -> "capture.Run":
+        out = Path(directory, "out")
+        out.mkdir()
+        run = capture.Run(Path(directory), out, "shot:main", {f"CAPTURE_{k}": v for k, v in values.items()},
+                          capture.LinuxBackend(os_release="", vulkan=lambda: True))
+        run.fixture = Path(tempfile.mkdtemp(dir=directory))
+        return run
+
+    def test_closing_after_a_part_way_start_stops_servers_and_removes_the_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = self.run_for(directory)
+            server = subprocess.Popen(["sleep", "300"])
+            run.servers.append(server)
+            run.close()
+            self.assertEqual(server.returncode, -signal.SIGTERM)
+            self.assertFalse(run.fixture.exists())
+
+    def test_closing_before_anything_started(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = capture.Run(Path(directory), Path(directory), "", {}, capture.MacBackend())
+            run.close()
+
+    def test_the_launch_stops_before_the_fixture_goes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = self.run_for(directory)
+            marker = run.fixture / "alive"
+            # Records whether its fixture was still there when it was told to stop.
+            script = f"trap 'test -d {run.fixture} && touch {directory}/saw-fixture; exit 0' TERM; " \
+                     f"touch {marker}; while :; do sleep 0.1; done"
+            run.workload = capture.Workload(["/bin/sh", "-c", script], {"PATH": capture.SYSTEM_PATH},
+                                            Path(directory, "launch.log"))
+            wait_for(marker.exists)
+            run.close()
+            self.assertTrue(Path(directory, "saw-fixture").exists())
+            self.assertFalse(run.fixture.exists())
+
+    def test_keep_logs_copies_the_fixture_logs_and_every_app_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for values, fleet_api, expected in (
+                ({}, "", ["app.log", "github.log", "stderr.log", "subspace-api.log", "terminal.log"]),
+                ({"MANAGED_IRC": "1"}, "http://127.0.0.1:1",
+                 ["app.log", "ergo.log", "fleet-api.log", "github.log", "stderr.log", "subspace-api.log",
+                  "terminal.log"]),
+            ):
+                with self.subTest(values=values):
+                    shutil.rmtree(Path(directory), ignore_errors=True)
+                    Path(directory).mkdir()
+                    run = self.run_for(directory, **values)
+                    for name in ("stderr.log", "github.log", "subspace-api.log", "fleet-api.log", "ergo.log"):
+                        (run.fixture / name).write_text(name)
+                    home = run.fixture / "home"
+                    (home / "Library/Logs").mkdir(parents=True)
+                    (home / "Library/Logs/app.log").write_text("app")
+                    (home / ".local/state/subspace/logs").mkdir(parents=True)
+                    (home / ".local/state/subspace/logs/terminal.log").write_text("terminal")
+                    (home / "folder.log").mkdir()
+                    run.keep_logs(home, fleet_api)
+                    self.assertEqual(sorted(path.name for path in run.out.iterdir()), expected)
+                    run.close()
+
+
+STUB_PRODUCT = """load_product() {
+    binary_name=subspace; display_name=Subspace; bundle_id=dev.example.subspace; target_dir="$root/target"
+}
+"""
+STUB_CARGO = """#!/bin/bash
+here="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "$1" = build ]; then
+    env >"$here/build-env.txt"
+    mkdir -p "$here/target/debug"
+    cp "$here/app" "$here/target/debug/subspace"
+fi
+"""
+# Stands in for xvfb-run: Xvfb in the background, then the rest of the command.
+STUB_XVFB_RUN = """#!/bin/bash
+here="$(cd "$(dirname "$0")/.." && pwd)"
+sleep 300 &
+echo "$!" >>"$here/pids"
+shift 4
+exec "$@"
+"""
+STUB_DBUS_RUN_SESSION = """#!/bin/bash
+test "$1" = -- && shift
+exec "$@"
+"""
+STUB_APP = """#!/bin/bash
+here="$(cd "$(dirname "$0")/../.." && pwd)"
+env >"$here/app-env.txt"
+echo "$$" >>"$here/pids"
+if [ -f "$here/hold" ]; then
+    sleep 300 &
+    echo "$!" >>"$here/pids"
+    touch "$here/ready"
+    wait
+fi
+echo "captured $SUBSPACE_CAPTURE_DIR/main.png" >&2
+"""
+
+
+@POSIX_ONLY
+class EndToEnd(unittest.TestCase):
+    """capture.py, and capture.sh with the real uv, against real fixture
+    servers and stub build, display and app."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        root = self.root = Path(self.directory.name)
+        (root / "scripts").mkdir()
+        for name in ("capture.py", "capture.sh", "github_test_server.py", "subspace_api_test_server.py",
+                     "fleet_api_test_server.py", *[path.name for path in SCRIPTS.glob("subspace_api_fixture_*.py")]):
+            shutil.copy(SCRIPTS / name, root / "scripts" / name)
+        (root / "scripts/product.sh").write_text(STUB_PRODUCT)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        stubs = {"cargo": STUB_CARGO, "xvfb-run": STUB_XVFB_RUN, "dbus-run-session": STUB_DBUS_RUN_SESSION,
+                 "uname": "#!/bin/sh\necho Linux\n", "Xvfb": "#!/bin/sh\n", "xauth": "#!/bin/sh\n",
+                 "dbus-daemon": "#!/bin/sh\n"}
+        for name, text in stubs.items():
+            (bin_dir / name).write_text(text)
+            (bin_dir / name).chmod(0o755)
+        (root / "app").write_text(STUB_APP)
+        (root / "app").chmod(0o755)
+        (root / "tmp").mkdir()
+        self.path = os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"])
+
+    def tearDown(self):
+        for pid in self.pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.directory.cleanup()
+
+    def pids(self) -> list:
+        path = self.root / "pids"
+        return [int(pid) for pid in path.read_text().split()] if path.exists() else []
+
+    def start(self, wrapper: bool, **env) -> subprocess.Popen:
+        base = {"PATH": self.path, "HOME": os.environ.get("HOME", str(self.root)), "TMPDIR": str(self.root / "tmp")}
+        for name in ("UV_CACHE_DIR", "XDG_CACHE_HOME", "UV_PYTHON_INSTALL_DIR"):
+            if name in os.environ:
+                base[name] = os.environ[name]
+        if wrapper:
+            uv = shutil.which("uv")
+            if uv is None:
+                self.skipTest("uv is not installed")
+            base["PATH"] = os.pathsep.join([self.path, os.path.dirname(uv)])
+            command = ["bash", str(self.root / "scripts/capture.sh")]
+        else:
+            command = [sys.executable, str(self.root / "scripts/capture.py")]
+        base.update(env)
+        for name, value in list(base.items()):
+            if value is None:
+                del base[name]
+        return subprocess.Popen([*command, str(self.root / "out"), "wait:10;shot:main"], env=base,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def fixtures(self) -> list:
+        return [path.name for path in (self.root / "tmp").iterdir()]
+
+    def cancel(self, wrapper: bool, sig: int) -> None:
+        (self.root / "hold").touch()
+        capture_process = self.start(wrapper)
+        try:
+            wait_for((self.root / "ready").exists)
+        except AssertionError:
+            capture_process.kill()
+            raise AssertionError(capture_process.communicate()[1].decode()) from None
+        self.assertTrue(any(name.startswith("subspace-capture.") for name in self.fixtures()))
+        capture_process.send_signal(sig)
+        _, stderr = capture_process.communicate(timeout=60)
+        self.assertEqual(capture_process.returncode, 128 + sig, stderr.decode())
+        self.assertEqual(len(self.pids()), 3)
+        for pid in self.pids():
+            wait_for(lambda pid=pid: gone(pid), timeout=5)
+        self.assertEqual(self.fixtures(), [])
+
+    def test_a_signal_stops_the_launch_and_then_removes_the_fixture(self):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(signal=sig.name):
+                for name in ("hold", "ready", "pids"):
+                    (self.root / name).unlink(missing_ok=True)
+                self.cancel(wrapper=False, sig=sig)
+
+    def test_a_signal_to_the_wrapper_reaches_capture(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=sig.name):
+                for name in ("hold", "ready", "pids"):
+                    (self.root / name).unlink(missing_ok=True)
+                self.cancel(wrapper=True, sig=sig)
+
+    def test_the_wrapper_gives_the_caller_environment_back(self):
+        caller = {"VIRTUAL_ENV": "/caller/venv", "UV_RUN_RECURSION_DEPTH": "7", "UV": "/caller/uv"}
+        process = self.start(wrapper=True, **caller)
+        _, stderr = process.communicate(timeout=120)
+        self.assertEqual(process.returncode, 0, stderr.decode())
+        build = capture.env_dict((self.root / "build-env.txt").read_text().splitlines())
+        for name, value in caller.items():
+            self.assertEqual(build[name], value)
+        self.assertEqual(build["TMPDIR"], str(self.root / "tmp"))
+        self.assertEqual(build["PATH"].split(os.pathsep)[0], str(self.root / "bin"))
+        self.assertFalse([name for name in build if name.startswith("SUBSPACE_CAPTURE_CALLER_")])
+        # uv's own lock file stays out of the caller's TMPDIR, and so does the fixture.
+        self.assertEqual(self.fixtures(), [])
+        app = capture.env_dict((self.root / "app-env.txt").read_text().splitlines())
+        for name in ("VIRTUAL_ENV", "UV", "UV_RUN_RECURSION_DEPTH", "TMPDIR"):
+            self.assertNotIn(name, app)
+
+    def test_the_wrapper_leaves_an_unset_tmpdir_unset(self):
+        process = self.start(wrapper=True, TMPDIR=None)
+        _, stderr = process.communicate(timeout=120)
+        self.assertEqual(process.returncode, 0, stderr.decode())
+        build = capture.env_dict((self.root / "build-env.txt").read_text().splitlines())
+        self.assertNotIn("TMPDIR", build)
+        self.assertNotIn("VIRTUAL_ENV", build)
 
 
 if __name__ == "__main__":

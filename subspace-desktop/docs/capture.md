@@ -12,8 +12,17 @@ make capture OUT=dist/capture STEPS='wait:5000;shot:main'
 `make capture` and `mise run capture` run `scripts/capture.sh`, which runs
 [`scripts/capture.py`](../scripts/capture.py) with
 [uv](https://docs.astral.sh/uv/). The script uses only Python's standard
-library. `scripts/capture.sh --help` lists every option, and
-[Option reference](#option-reference) describes them.
+library, and the fixture servers run with the same Python as the script,
+the one uv chose. The build and the fixture commands get the caller's own
+`PATH`, `TMPDIR` and any uv variables back. `scripts/capture.sh --help`
+lists every option, and [Option reference](#option-reference) describes them.
+
+Stopping capture with Ctrl-C, `SIGTERM` or `SIGHUP` stops the app first,
+then the fixture servers, and removes the fixture last. On Linux the launch
+runs in a process session of its own, so Xvfb, D-Bus and the app stop
+together: each gets `SIGTERM`, then `SIGKILL` if it is still running 10
+seconds later. On macOS, Launch Services starts the app, not `open`, so
+capture stops the process that runs this capture's own bundle executable.
 
 macOS builds a temporary `.app` bundle and launches it with `open -g -n -W`,
 so capture does not take the foreground. Linux builds and launches the native
