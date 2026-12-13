@@ -492,22 +492,23 @@ def env_dict(assignments: Sequence[str]) -> dict:
 # --- Fixture servers and the app's environment --------------------------------
 
 
+# What capture.sh and `uv run` change. capture.sh records each one's value
+# in SUBSPACE_CAPTURE_CALLER_<name> as set:<value> or unset.
+CALLER_VARIABLES = ("PATH", "TMPDIR", "VIRTUAL_ENV", "UV", "UV_RUN_RECURSION_DEPTH")
+CALLER_PREFIX = "SUBSPACE_CAPTURE_CALLER_"
+
+
 def caller_environment(env: Mapping[str, str]) -> dict:
-    """The caller's environment without what capture.sh and `uv run` add, for
-    the fixture, the build, the fixture servers and the product helpers."""
-    result = dict(env)
-    caller_tmpdir = result.pop("SUBSPACE_CAPTURE_TMPDIR", None)
-    if caller_tmpdir == "unset":
-        result.pop("TMPDIR", None)
-    elif caller_tmpdir is not None and caller_tmpdir.startswith("set:"):
-        result["TMPDIR"] = caller_tmpdir[len("set:"):]
-    venv = result.get("VIRTUAL_ENV")
-    if venv and result.get("UV_RUN_RECURSION_DEPTH"):
-        entries = result.get("PATH", "").split(os.pathsep)
-        if entries[0] == os.path.join(venv, "bin"):
-            result["PATH"] = os.pathsep.join(entries[1:])
-        for name in ("VIRTUAL_ENV", "UV", "UV_RUN_RECURSION_DEPTH"):
+    """The environment capture.sh was started with, for the fixture, the
+    build, the fixture servers and the product helpers. Without
+    capture.sh's records, the environment is used as it is."""
+    result = {name: value for name, value in env.items() if not name.startswith(CALLER_PREFIX)}
+    for name in CALLER_VARIABLES:
+        recorded = env.get(CALLER_PREFIX + name)
+        if recorded == "unset":
             result.pop(name, None)
+        elif recorded is not None and recorded.startswith("set:"):
+            result[name] = recorded[len("set:"):]
     return result
 
 

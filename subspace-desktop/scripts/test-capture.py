@@ -281,16 +281,23 @@ class AppEnvironment(unittest.TestCase):
         self.assertIn(profile, self.env(PHONE_PAIRING="paired"))
         self.assertNotIn(profile, self.env())
 
-    def test_caller_environment_drops_what_uv_adds(self):
-        venv_bin = os.path.join("/cache/env", "bin")
-        env = {"PATH": os.pathsep.join([venv_bin, "/usr/bin"]), "VIRTUAL_ENV": "/cache/env", "UV": "/bin/uv",
-               "UV_RUN_RECURSION_DEPTH": "1", "SUBSPACE_CAPTURE_TMPDIR": "set:/work/tmp", "TMPDIR": "/cache",
-               "CAPTURE_THEME": "x"}
+    def test_the_caller_environment_comes_back_from_the_wrapper_records(self):
+        env = {"PATH": "/cache/env/bin:/usr/bin", "VIRTUAL_ENV": "/cache/env", "UV": "/bin/uv",
+               "UV_RUN_RECURSION_DEPTH": "1", "TMPDIR": "/cache", "CAPTURE_THEME": "x",
+               "SUBSPACE_CAPTURE_CALLER_PATH": "set:/usr/bin", "SUBSPACE_CAPTURE_CALLER_TMPDIR": "set:/work/tmp",
+               "SUBSPACE_CAPTURE_CALLER_VIRTUAL_ENV": "set:/caller/venv",
+               "SUBSPACE_CAPTURE_CALLER_UV": "unset", "SUBSPACE_CAPTURE_CALLER_UV_RUN_RECURSION_DEPTH": "set:3"}
         self.assertEqual(capture.caller_environment(env),
-                         {"PATH": "/usr/bin", "TMPDIR": "/work/tmp", "CAPTURE_THEME": "x"})
-        self.assertEqual(capture.caller_environment({"TMPDIR": "/cache", "SUBSPACE_CAPTURE_TMPDIR": "unset"}), {})
-        self.assertEqual(capture.caller_environment({"TMPDIR": "/t", "VIRTUAL_ENV": "/mine"}),
-                         {"TMPDIR": "/t", "VIRTUAL_ENV": "/mine"})
+                         {"PATH": "/usr/bin", "TMPDIR": "/work/tmp", "VIRTUAL_ENV": "/caller/venv",
+                          "UV_RUN_RECURSION_DEPTH": "3", "CAPTURE_THEME": "x"})
+
+    def test_an_empty_caller_value_stays_set(self):
+        self.assertEqual(capture.caller_environment({"TMPDIR": "/cache", "SUBSPACE_CAPTURE_CALLER_TMPDIR": "set:"}),
+                         {"TMPDIR": ""})
+
+    def test_without_the_wrapper_the_environment_is_used_as_it_is(self):
+        env = {"TMPDIR": "/t", "VIRTUAL_ENV": "/mine", "UV_RUN_RECURSION_DEPTH": "2"}
+        self.assertEqual(capture.caller_environment(env), env)
 
 
 class Launches(unittest.TestCase):
