@@ -12,7 +12,7 @@ final class IssuesStoreTests: XCTestCase {
     override func setUp() async throws {
         service = GatedIssuesService(pageSize: 1)
         revokedReports = 0
-        store = IssuesStore(service: service, debounce: .zero) { [unowned self] in
+        store = IssuesStore(service: service, drafts: DraftStore(), debounce: .zero) { [unowned self] in
             self.revokedReports += 1
         }
         try await select(.all)
@@ -265,7 +265,7 @@ final class IssuesStoreTests: XCTestCase {
     /// The service here does not refuse cancelled callers, so only the store's own guard keeps
     /// the debounced calls from being sent.
     func testEndingDuringADebouncedSearchAndQuickJumpSendsNothing() async throws {
-        store = IssuesStore(service: service, debounce: .milliseconds(100))
+        store = IssuesStore(service: service, drafts: DraftStore(), debounce: .milliseconds(100))
         try await select(.active)
         service.setChecksCancellation(false)
         let before = service.requestCount

@@ -66,6 +66,22 @@ tabs, search, paging, Quick Jump and the open issue.
   superseded can be retried.
 - A row is never replaced by an older version of the issue.
 
-`DraftStore` keeps unsent issue text by issue. It outlives reloads and access
-changes, and goes when the server confirms the text, refuses the write or the
-paired session ends.
+Writes go through the same gateway: saving an edit, the state and assignee
+quick changes, comments and creating an issue. A save sends only the fields
+the edit changed, against the version the edit was made on.
+
+- A write's answer settles its drafts whichever scope asked, because the
+  server has acted on it. A confirmed write clears the text it sent and keeps
+  anything typed since. A refused write (`forbidden` or `notFound`) clears
+  the drafts of that issue, or the new-issue draft for a create, as the view
+  models do today; a refused create is not an account refusal.
+- A stale-version conflict keeps the drafts. The store caches the latest
+  version, rereading it when the conflict did not carry it. Each edit follows
+  newer cached versions: fields the member did not touch take the server's
+  value, and a field changed differently on both sides is a conflict that
+  blocks saving until the member keeps their changes.
+
+`DraftStore` keeps unsent issue text by issue: edits, comments and the new
+issue. It outlives reloads, access changes and conflicts, and goes when the
+server confirms the text, refuses the write or the store ends with the paired
+session.
