@@ -3,6 +3,8 @@ import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
+import { sqliteLiteralSearch } from "../../db/literal-search";
+import { sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import { decisionRevisions, decisions, issues, projects, users } from "../../db/sqlite-schema";
 import { cursorTimeFromDate, encodeCursor, readCursor } from "../../paging";
 import * as schema from "../../db/sqlite-schema";
@@ -112,8 +114,6 @@ function relatedSummariesSqlite(
     : Effect.succeed(new Map<string, DecisionSummaryRow>());
 }
 
-// `instr` matches literally, so `%` and `_` in a query are ordinary characters. The keys hold the
-// PostgreSQL lowercase mapping, and the needle is lowercased in JavaScript as PostgreSQL receives it.
 function searchConditionSqlite(search: SearchPlan) {
   switch (search.kind) {
     case "identifier":
@@ -129,7 +129,7 @@ function searchConditionSqlite(search: SearchPlan) {
           decisions.whyKey,
           decisions.implicationsKey,
           decisions.alternativesKey,
-        ].map((column) => sql`instr(${column}, ${search.needle}) > 0`),
+        ].map(sqliteLiteralSearch(sqliteComparisonKey(search.needle))),
       );
   }
 }

@@ -12,6 +12,7 @@ export interface FileTilesProps {
   readonly label: string;
   /** Smaller tiles, for files in comments. */
   readonly compact?: boolean;
+  readonly tileFocus?: EntryTilesProps["tileFocus"];
   readonly viewerFallback?: EntryTilesProps["viewerFallback"];
 }
 
@@ -26,6 +27,7 @@ export function FileTiles({
   label,
   compact = false,
   viewerFallback,
+  tileFocus,
 }: FileTilesProps) {
   const entries = useMemo(
     () => tiles.map(({ file, action }) => ({ item: fileEntry(file), action })),
@@ -38,6 +40,7 @@ export function FileTiles({
       label={label}
       compact={compact}
       viewerFallback={viewerFallback}
+      tileFocus={tileFocus}
     />
   );
 }

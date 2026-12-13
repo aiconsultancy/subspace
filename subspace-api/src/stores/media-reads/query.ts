@@ -5,7 +5,7 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { visibleProjectFilter } from "../initiative-access/query";
 import { projectIdScope } from "../project-lookup/query";
 import { attachmentKinds, uploadRowFilter } from "../uploads/query";
-import type { MediaFilter } from "./contract";
+import type { MediaFilter, ProjectMediaFilter } from "./contract";
 
 type Uploads = typeof postgres.uploads | typeof sqlite.uploads;
 
@@ -39,11 +39,26 @@ export const issueMediaFilter = (
     eq(uploads.state, state),
   );
 
+/** A project's own ready files. An issue's files in the project are never among them. */
+export const projectMediaFilter = (
+  uploads: Uploads,
+  organisationId: string,
+  projectId: string,
+  { uploadedById }: ProjectMediaFilter,
+) =>
+  and(
+    eq(uploads.organisationId, organisationId),
+    eq(uploads.projectId, projectId),
+    eq(uploads.kind, "project"),
+    eq(uploads.state, "ready"),
+    uploadedById === undefined ? undefined : eq(uploads.uploadedById, uploadedById),
+  );
+
 export const readyMediaFilter = (
   uploads: Uploads,
   organisationId: string,
   id: string,
-  kind?: "image" | "file",
+  kind?: "image" | "file" | "project",
 ) =>
   and(
     uploadRowFilter(uploads, { organisationId, id, kind }),

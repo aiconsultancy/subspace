@@ -4,7 +4,7 @@
 // ships in orbit, small CPU and memory arcs, and its state. Fleets that cannot
 // be read are drawn as plainly as unavailable ships.
 
-import { wordsFor } from "../universe.js";
+import { universeOf } from "../universe.js";
 import { landscapeLayout } from "../layout.js";
 import { shipCounts, shipState, toneOf } from "../model.js";
 import { da, drawFrame } from "./common.js";
@@ -23,7 +23,7 @@ export function fleetStatus(fleet, universe) {
   const counts = data.ships.map((ship) => shipCounts(ship, fleet.state.ships[ship.id]));
   const busy = counts.reduce((sum, count) => sum + count.busy, 0);
   const people = counts.reduce((sum, count) => sum + count.people, 0);
-  const text = `${online}/${data.ships.length} ${wordsFor(universe).ships.toLowerCase()} · ${busy}/${people} busy`;
+  const text = `${online}/${data.ships.length} ${universeOf(universe).words.ships.toLowerCase()} · ${busy}/${people} busy`;
   if (status === "reconnecting") return { tone: "yellow", bad: false, text: `Reconnecting · ${text}` };
   return { tone: busy > 0 ? "accent" : "muted", bad: false, text, busy, online };
 }

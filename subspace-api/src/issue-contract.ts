@@ -7,6 +7,7 @@ import { Todo } from "./todo-model";
 import { Label, Person, StateType } from "./projects";
 import {
   DateOnly,
+  IdempotencyKey,
   Line,
   NullableString,
   OptionalString,
@@ -176,11 +177,7 @@ export const NewIssue = Schema.Struct({
 });
 export const IdempotentIssue = Schema.Struct({
   ...NewIssue.fields,
-  idempotencyKey: Schema.String.check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(128),
-    Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/u),
-  ),
+  idempotencyKey: IdempotencyKey,
 }).annotate({ identifier: "IdempotentIssue" });
 
 export type FleetOfferTurn = {

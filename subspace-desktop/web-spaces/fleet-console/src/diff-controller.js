@@ -12,7 +12,7 @@
 
 import { createDiffWatcher } from "./diff.js";
 import { createDiffPanel } from "./diff-view.js";
-import { lower, wordsFor } from "./universe.js";
+import { lower, universeOf } from "./universe.js";
 
 /**
  * @param {object} options
@@ -113,11 +113,11 @@ export function createDiffController({
         if (view !== owner) return;
         owner.handle = null;
         close(true);
-        toast(`Diff closed: the ${lower(wordsFor(universe()).fleet)}'s address or token changed.`);
+        toast(`Diff closed: the ${lower(universeOf(universe()).words.fleet)}'s address or token changed.`);
       },
     });
     if (!owner.handle) {
-      toast(`Diffs need the ${lower(wordsFor(universe()).fleet)}'s token.`);
+      toast(`Diffs need the ${lower(universeOf(universe()).words.fleet)}'s token.`);
       return false;
     }
     owner.watcher = createWatcher({

@@ -1,12 +1,10 @@
-import { Input, NativeSelect } from "@/components/ui/input.tsx";
-import { useEffect, useRef, useState } from "react";
+import { UrlSearchBox } from "@/components/patterns/UrlSearchBox.tsx";
+import { NativeSelect } from "@/components/ui/input.tsx";
 
 import { Button } from "@/components/ui/button.tsx";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
-
-/* Typing waits this long before the search applies. */
-const searchDelayMs = 300;
+import type { SearchDraft } from "@/components/patterns/use-search-draft.ts";
 
 export interface ProjectChoice {
   readonly key: string;
@@ -15,6 +13,7 @@ export interface ProjectChoice {
 
 export interface FilterBarProps {
   readonly filters: DecisionFilters;
+  readonly search: SearchDraft;
   /** Projects to choose from; the select shows only with more than one. */
   readonly projects: readonly ProjectChoice[];
   /** A filter change; `replace` for search typing. */
@@ -28,41 +27,12 @@ export interface FilterBarProps {
  * The log's tools: project, maker, Assigned to me and the search box. The
  * search applies 300 ms after typing stops, or at once on Enter.
  */
-export function FilterBar({ filters, projects, onChange }: FilterBarProps) {
-  const [text, setText] = useState(filters.q);
-  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Show the address's search after navigation, unless typing is pending.
-  useEffect(() => {
-    if (pending.current === null) setText(filters.q);
-  }, [filters.q]);
-
-  useEffect(
-    () => () => {
-      if (pending.current !== null) clearTimeout(pending.current);
-    },
-    [],
-  );
-
-  const apply = (value: string) => {
-    if (pending.current !== null) clearTimeout(pending.current);
-
-    pending.current = null;
-
-    if (value.trim() !== filters.q)
-      onChange({ q: value.trim() }, { replace: true });
-  };
-
-  const type = (value: string) => {
-    setText(value);
-
-    if (pending.current !== null) clearTimeout(pending.current);
-
-    pending.current = setTimeout(() => {
-      apply(value);
-    }, searchDelayMs);
-  };
-
+export function FilterBar({
+  filters,
+  search,
+  projects,
+  onChange,
+}: FilterBarProps) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       {projects.length > 1 ? (
@@ -125,21 +95,10 @@ export function FilterBar({ filters, projects, onChange }: FilterBarProps) {
       >
         Assigned to me
       </Button>
-      <Input
-        type="search"
-        aria-label="Search decisions"
-        placeholder="Search decisions"
+      <UrlSearchBox
+        label="Search decisions"
         className="w-70 max-w-full"
-        value={text}
-        onChange={(event) => {
-          type(event.target.value);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            apply(text);
-          }
-        }}
+        search={search}
       />
     </div>
   );

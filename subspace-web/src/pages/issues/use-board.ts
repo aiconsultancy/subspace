@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 
 import { buildBoard, moveTargets } from "./board.ts";
-import { isFiltered } from "./query.ts";
 import { useBoardMoves } from "./use-board-moves.ts";
 
 import type { ListControls } from "./use-list-controls.ts";
@@ -41,7 +40,7 @@ export function useBoard(page: ProjectIssues, controls: ListControls) {
 
   // Folded closed matches count: the Closed strip shows them.
   if (board?.matches === 0)
-    empty = isFiltered(page.applied)
+    empty = page.filtered
       ? "No issues match. Try other words or clear the filters."
       : page.emptyText;
 

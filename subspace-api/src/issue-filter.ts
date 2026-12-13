@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
 import { type Database } from "./db";
+import { postgresLiteralSearch } from "./db/literal-search";
 import { type Member } from "./identity";
 import { type IssueQuery } from "./issue-contract";
 import { readProject } from "./projects";
@@ -28,7 +29,7 @@ export function issueConditions(db: Db, member: Member, filters: IssueFilter, pa
           textId: (column) => sql`${column}::text`,
           cycleNumber: sql`${schema.cycles.number}::text`,
           stateName: sql`lower(${schema.states.name})`,
-          search: (column, q) => sql`strpos(lower(${column}), ${q}) > 0`,
+          search: postgresLiteralSearch,
           searchColumns: [
             schema.issues.identifier,
             schema.issues.title,

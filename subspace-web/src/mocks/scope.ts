@@ -28,8 +28,12 @@ export function accessMode() {
 /** The feature flag of the decision lifecycle (assignment, withdrawal, comments, primary issues). */
 export const decisionLifecycleFeature = "decisionLifecycle";
 
-/** `/me.features`: the API always sends both flags. */
-export const features = [accessContractFeature, decisionLifecycleFeature];
+/** The capabilities this mock API advertises in `/me.features`. */
+export const features = [
+  accessContractFeature,
+  decisionLifecycleFeature,
+  "projectEvidence",
+];
 
 /** True when the persona belongs to no initiative and is not an admin. */
 export function waitsForAccess() {
@@ -140,4 +144,17 @@ export function readableProject(reference: string) {
   return readableProjects().find(
     (project) => project.key === wanted || project.id.toUpperCase() === wanted,
   );
+}
+
+/**
+ * Can the persona change work in this project, as the API's project write
+ * check decides it? Organisation mode lets everyone write. With initiative
+ * access, a project outside any initiative takes changes from
+ * administrators only.
+ */
+export function canEditProject(project: Project) {
+  if (project.initiativeId === null)
+    return accessMode() === "organisation" || signedInPerson().isAdmin;
+
+  return initiativeAccess(project.initiativeId)?.canEditWork === true;
 }

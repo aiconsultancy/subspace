@@ -1,10 +1,11 @@
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { uploads } from "../../db/sqlite-schema";
+import { recordAuditSqlite } from "../audit/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { markUploadReadySqlite, uploadStateSqlite } from "../chat-uploads/sqlite";
 import { mediaRemovalSqlite } from "../issue-media/sqlite";
-import { readableIssueSqlite } from "../media-reads/sqlite";
+import { readableIssueSqlite, readableProjectSqlite } from "../media-reads/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import {
   discardPendingUpload,
@@ -19,6 +20,7 @@ import {
   reserveIssueMedia,
   restoreIssueMedia,
 } from "./policy";
+import { publishProjectMedia, removeProjectMedia, reserveProjectMedia } from "./project-policy";
 
 // The write transaction's BEGIN IMMEDIATE already holds the write lock, so the upload needs no row lock.
 function mediaWriteOpsSqlite(
@@ -27,6 +29,7 @@ function mediaWriteOpsSqlite(
   return {
     lockIssues: () => Effect.void,
     readableIssue: (member, reference) => readableIssueSqlite(db, member, reference),
+    readableProject: (member, reference) => readableProjectSqlite(db, member, reference),
     projectByReference: (organisationId, reference) =>
       lookupProjectSqlite(db, organisationId, reference),
     requireProjectWrite: (member, project) =>
@@ -56,6 +59,7 @@ function mediaWriteOpsSqlite(
     markReady: (row) => markUploadReadySqlite(db, row),
     setState: (scope, state) => db.run(setUploadState(uploads, scope, state)).pipe(Effect.asVoid),
     removal: (issue, ids) => mediaRemovalSqlite(db, issue, ids),
+    audit: (member, fields) => recordAuditSqlite(db, member, fields).pipe(Effect.asVoid),
   };
 }
 
@@ -65,14 +69,22 @@ export function mediaWriteStoreSqlite(db: SqliteDatabase): MediaWriteStore {
       db.transaction((tx) =>
         reserveIssueMedia(mediaWriteOpsSqlite(tx), member, reference, kind, file, reuseOriginal),
       ),
+    reserveProject: (member, reference, file, reuseOriginal) =>
+      db.transaction((tx) =>
+        reserveProjectMedia(mediaWriteOpsSqlite(tx), member, reference, file, reuseOriginal),
+      ),
     publish: (member, row) =>
       db.transaction((tx) => publishIssueMedia(mediaWriteOpsSqlite(tx), member, row)),
+    publishProject: (member, row) =>
+      db.transaction((tx) => publishProjectMedia(mediaWriteOpsSqlite(tx), member, row)),
     stateOf: (row) => uploadStateSqlite(db, row),
     discardPending: (row) => db.run(discardPendingUpload(uploads, row)).pipe(Effect.asVoid),
     remove: (member, id, kind, recoverable) =>
       db.transaction((tx) =>
         removeIssueMedia(mediaWriteOpsSqlite(tx), member, id, kind, recoverable),
       ),
+    removeProject: (member, id, reference) =>
+      db.transaction((tx) => removeProjectMedia(mediaWriteOpsSqlite(tx), member, id, reference)),
     restore: (member, reference, id) =>
       db.transaction((tx) => restoreIssueMedia(mediaWriteOpsSqlite(tx), member, reference, id)),
   };

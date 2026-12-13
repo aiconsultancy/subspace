@@ -1,21 +1,27 @@
-//! Shared reference surfaces, composed from the native outline Button and Kit avatars.
+//! Shared reference surfaces, composed from the native Button and Kit avatars.
 use crate::{Tokens, Tone};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
-    Icon, Sizable as _, Size, ThemeStyled as _,
+    Icon, Sizable as _, Size,
     avatar::Avatar,
     button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _},
     h_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div, rems};
+use gpui_kit::{
+    App, BoxShadow, Div, ElementId, IntoElement, ParentElement as _, SharedString, Styled, div, px,
+    rems,
+};
 use subspace_lucide::SvgIcon;
 
 const TINT: f32 = 0.12;
 const EDGE_REM: f32 = 3. / crate::density::REFERENCE_REM;
 const CARD_PAD_Y_REM: f32 = 10. / crate::density::REFERENCE_REM;
-/// Half a physical pixel is the approved hairline boundary.
-const HAIRLINE_PX: f32 = 0.5;
+/// Every reference card's edge: wide enough to find against a busy transcript.
+const CARD_EDGE_PX: f32 = 2.;
+/// A hover card's lift, as (y offset, blur, spread) in pixels: shadcn/ui's
+/// `shadow-lg` with its blur halved for GPUI, as Kit's own popover shadow is.
+const LIFT_PX: [(f32, f32, f32); 2] = [(10., 7.5, -3.), (4., 3., -4.)];
 const AVATAR_SCALE: f32 = 20. / 12.;
 const CHIP_AVATAR_SCALE: f32 = 16. / 12.;
 
@@ -26,41 +32,64 @@ pub enum Treatment {
     Chip,
 }
 
-/// Keep all activation and focus handling on the supplied native Button.
-/// The state edge is a separate sibling so it cannot replace the focus border.
+/// An inline reference card, such as a tile under a message. It takes the
+/// same surface and 2 px edge as a hover card ([`Tokens::card_surface`],
+/// [`Tokens::card_edge`]) but no shadow: it sits in the transcript's flow,
+/// not above it. Build the button with [`tile_button`] and keep all
+/// activation and focus handling on it. The state edge is a separate sibling
+/// so it cannot replace the focus border.
 pub fn surface(button: Button, treatment: Treatment, tokens: &Tokens, cx: &App) -> Div {
+    let button = tile(button, treatment, tokens, cx);
+    state_edge(div().relative().min_w_0().child(button), treatment, tokens)
+}
+
+/// The native Button for an inline reference card ([`surface`]): an
+/// [`action::card_button`](crate::action::card_button) without Kit's
+/// outline. Kit draws an outline button's hovered and pressed border at 40%
+/// of the variant's colour, so a tile's edge would fade while its hover card
+/// shows. This one keeps the full [`Tokens::card_edge`].
+pub fn tile_button(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    content: impl IntoElement,
+) -> Button {
+    crate::action::bounded_card(Button::new(id), name, content)
+}
+
+/// Kit draws a custom button's hovered and pressed border in the variant's
+/// colour, not the caller's, so the variant carries the card's edge too.
+fn tile(button: Button, treatment: Treatment, tokens: &Tokens, cx: &App) -> Button {
+    let fill = tokens.card_surface();
     let variant = ButtonCustomVariant::new(cx)
+        .color(tokens.card_edge())
         .foreground(tokens.fg)
-        .hover(tokens.surface.blend(tokens.button_hover))
-        .active(tokens.surface.blend(tokens.button_on))
+        .hover(fill.blend(tokens.button_hover))
+        .active(fill.blend(tokens.button_on))
         .shadow(false);
-    let button = button
-        .custom(variant)
-        .border(gpui_kit::px(HAIRLINE_PX))
-        .bg(tokens.surface)
-        .border_color(tokens.line)
-        .text_color(tokens.fg);
-    let button = match treatment {
+    let button = card(button.custom(variant), tokens);
+    match treatment {
         Treatment::Outline => button
             .rounded(tokens.surface_radius)
             .py(rems(CARD_PAD_Y_REM)),
         Treatment::Accent(_) => button.rounded(ButtonRounded::None).py(rems(CARD_PAD_Y_REM)),
         Treatment::Chip => button.w_auto().rounded_full().px_2p5().py_1(),
-    };
-    state_edge(div().relative().min_w_0().child(button), treatment, tokens)
+    }
 }
 
-/// A passive reference surface for a tooltip view, with shared popover
-/// elevation. Its edge is the popover's ring, so it adds no border of its own.
+/// A passive reference card for a tooltip view: a hover card. It floats over
+/// the transcript, which is drawn on the popover colour, so Kit's popover
+/// surface and hairline ring would vanish into it. Instead it has the
+/// reference card's surface and 2 px edge, set apart from both page colours
+/// in every theme ([`Tokens::card_surface`], [`Tokens::card_edge`]), and
+/// [`Tokens::card_shadow`].
 /// The caller supplies non-interactive content and width. Chips stay
 /// interactive and use [`surface`]; the chip arm only keeps the match total.
-pub fn frame(content: impl IntoElement, treatment: Treatment, tokens: &Tokens, cx: &App) -> Div {
-    let frame = h_flex()
-        .popover_style(cx)
+/// The unused `&App` keeps the published signature.
+pub fn frame(content: impl IntoElement, treatment: Treatment, tokens: &Tokens, _: &App) -> Div {
+    let frame = card(h_flex(), tokens)
         .relative()
         .min_w_0()
-        .bg(tokens.surface)
-        .text_color(tokens.fg)
+        .shadow(lift(tokens))
         .text_sm()
         .px_3()
         .py(rems(CARD_PAD_Y_REM))
@@ -71,6 +100,26 @@ pub fn frame(content: impl IntoElement, treatment: Treatment, tokens: &Tokens, c
         Treatment::Chip => frame.rounded_full().px_2p5().py_1(),
     };
     state_edge(frame, treatment, tokens)
+}
+
+/// Every reference card's surface, 2 px edge and text colour.
+fn card<E: Styled>(element: E, tokens: &Tokens) -> E {
+    element
+        .bg(tokens.card_surface())
+        .border(px(CARD_EDGE_PX))
+        .border_color(tokens.card_edge())
+        .text_color(tokens.fg)
+}
+
+fn lift(tokens: &Tokens) -> Vec<BoxShadow> {
+    LIFT_PX
+        .iter()
+        .map(|&(y, blur, spread)| {
+            BoxShadow::new(px(0.), px(y), tokens.card_shadow())
+                .blur_radius(px(blur))
+                .spread_radius(px(spread))
+        })
+        .collect()
 }
 
 fn state_edge(surface: Div, treatment: Treatment, tokens: &Tokens) -> Div {

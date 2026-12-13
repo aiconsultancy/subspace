@@ -385,6 +385,8 @@ start_services() {
                 systemctl enable "$unit"
             fi
         done
+        # Restore the table even if another firewall reload removed it while the unit stayed active.
+        systemctl reload-or-restart subspace-fleet-firewall.service
     fi
     # After every fallible step before the units start: the old preview publisher stops while earlier previews become
     # the web server's group's, then starts again with the units below, or here if starting them fails. A failure to
@@ -395,7 +397,8 @@ start_services() {
         printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
     local activation=start
     if [[ -e $state/pending ]]; then activation=restart; fi
-    if ! systemctl "$activation" "${units[@]}"; then
+    if { [[ -f $etc/staged-proxy/proxy.json ]] && ! python3 "$app/lib/runtime.py" activate-proxy; } ||
+        ! systemctl "$activation" "${units[@]}"; then
         systemctl start "$publisher" || true
         return 1
     fi
@@ -531,18 +534,15 @@ start_services
 if "$no_systemd"; then
     printf 'Captains with crew pin their root session once their OpenCode engine runs (runtime.py commission).\n'
 else
-    rm -f -- "$state/pending"
     # Crew need their captain's root session, created on the running engine. The gateway serves a
     # captain with crew only once its pin is rendered, so it keeps serving the rest meanwhile.
     commissioned=true
-    python3 "$app/lib/runtime.py" commission "$prune_secrets" || commissioned=false
-    if [[ -e $state/pending ]]; then
+    python3 "$app/lib/runtime.py" commission "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
+    if [[ -e $scratch/restart-after-commission ]]; then
         python3 "$app/lib/runtime.py" check
         start_services
-        rm -f -- "$state/pending"
     fi
     "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
-    rm -f -- "$state/pending-fleet-checkouts"
 fi
 if "$prune_secrets"; then
     python3 "$app/lib/runtime.py" prune-app-keys
@@ -563,4 +563,7 @@ python3 "$app/lib/runtime.py" usage-guard-summary || printf 'subspace-fleet: the
 summary=(memory-summary)
 if "$no_systemd"; then summary+=(no-systemd); fi
 python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
+if ! "$no_systemd"; then
+    rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
+fi
 printf 'Fleet installation complete.\n'

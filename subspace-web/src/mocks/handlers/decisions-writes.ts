@@ -10,7 +10,6 @@ import { projects } from "@/mocks/fixtures/projects.ts";
 import {
   allRecords,
   answerRefusal,
-  canEditProject,
   canReadKey,
   mayReassign,
   mayWithdraw,
@@ -20,7 +19,12 @@ import {
 } from "./decisions-store.ts";
 import { issueById, keyOf } from "./issues-store.ts";
 import { problem } from "@/mocks/http.ts";
-import { accessMode, readableProjects, signedInPerson } from "@/mocks/scope.ts";
+import {
+  accessMode,
+  canEditProject,
+  readableProjects,
+  signedInPerson,
+} from "@/mocks/scope.ts";
 
 import type {
   DecisionStatusBody,

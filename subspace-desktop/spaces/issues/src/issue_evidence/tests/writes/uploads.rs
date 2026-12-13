@@ -14,7 +14,7 @@ use crate::{
     tests::{has, label, offline::settle_board, render},
 };
 
-fn paste(cx: &mut VisualTestContext) {
+pub(super) fn paste(cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
             ImageFormat::Png,
@@ -23,6 +23,41 @@ fn paste(cx: &mut VisualTestContext) {
     });
     cx.dispatch_action(Paste);
     render(cx);
+}
+
+#[gpui_kit::test]
+fn an_upload_snapshot_replaces_a_concurrently_removed_screenshot(cx: &mut TestAppContext) {
+    let (api, remote) = fixture(EvidenceFixture {
+        row: Some(super::entry("entry-a", "Playback", &["removed"], PNG.len())),
+        ..Default::default()
+    });
+    let (board, cx) = open(&api, cx);
+    wait_for_evidence(&board, cx);
+    crate::tests::click_detail_control(&board, cx, super::EDIT);
+    paste(cx);
+    {
+        let mut state = remote.lock().unwrap();
+        let row = state.row.as_mut().unwrap();
+        row["media"] = serde_json::json!([]);
+        row["mediaRevision"] = serde_json::json!(2);
+        // Only the upload reply can tell the cache about the removal.
+        state.read_failed = true;
+    }
+
+    click(cx, SUBMIT);
+    settle_board(&board, cx, |board| {
+        board
+            .issue_evidence_entry("entry-a")
+            .unwrap()
+            .data
+            .media_revision
+            == 3
+    });
+    cx.update(|_, cx| {
+        let screenshots = board.read(cx).issue_evidence_images("entry-a").unwrap();
+        assert_eq!(screenshots.len(), 1);
+        assert_eq!(screenshots[0].media.file_name, "pasted-image.png");
+    });
 }
 
 #[gpui_kit::test]
@@ -117,7 +152,7 @@ fn paste_targets_the_open_dialog_and_retry_keeps_images_out_of_attachments(
     cx: &mut TestAppContext,
 ) {
     let (api, state) = fixture(EvidenceFixture {
-        upload_refused: Some(503),
+        drop_upload_reply: true,
         ..Default::default()
     });
     let (board, cx) = open(&api, cx);
@@ -140,7 +175,6 @@ fn paste_targets_the_open_dialog_and_retry_keeps_images_out_of_attachments(
         label(cx, "issue-evidence-dismiss-upload:0").as_deref(),
         Some("Dismiss upload of pasted-image.png")
     );
-    state.lock().unwrap().upload_refused = None;
     crate::tests::click_detail_control(&board, cx, "issue-evidence-retry-upload:0");
     settle_board(&board, cx, |board| {
         board
@@ -149,6 +183,7 @@ fn paste_targets_the_open_dialog_and_retry_keeps_images_out_of_attachments(
     });
     render(cx);
     assert_media_separation(&board, cx);
+    assert_retried_with_the_original_key(&api);
     cx.update(|_, cx| board.read(cx).issue_view.scroll.scroll_to_bottom());
     click(cx, "issue-comment-start");
     paste(cx);
@@ -172,6 +207,18 @@ fn paste_targets_the_open_dialog_and_retry_keeps_images_out_of_attachments(
             .iter()
             .all(|r| r.method != "POST" || !r.path.ends_with("/attachments"))
     );
+}
+
+// qual:test_helper
+fn assert_retried_with_the_original_key(api: &crate::tests::offline::Offline) {
+    let requests = api.mock.requests();
+    let mut keys = requests
+        .iter()
+        .filter(|r| r.method == "POST" && r.path.ends_with("/evidence/entry-a/images"))
+        .map(|r| super::fixture::multipart_key(r).expect("a stable screenshot request key"));
+    let first = keys.next().unwrap();
+    assert_eq!(keys.next(), Some(first));
+    assert_eq!(keys.next(), None);
 }
 
 fn pick_paths(cx: &mut VisualTestContext, paths: Vec<std::path::PathBuf>) {

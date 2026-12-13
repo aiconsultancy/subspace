@@ -1,13 +1,11 @@
 import { getRouteApi } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
-import { myIssuesTabs } from "./my-issues-tabs.ts";
 
+import { MyIssuesList } from "./MyIssuesList.tsx";
 import { NewIssueAction } from "./components/NewIssueAction.tsx";
-import { IssueListSection } from "./components/list/IssueListSection.tsx";
 import { ReadOnlyNote } from "./components/list/ReadOnlyNote.tsx";
-import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
-import { useListControls } from "./use-list-controls.ts";
+import { useIssueSearch, useListControls } from "./use-list-controls.ts";
 import { useMyIssues } from "./use-my-issues.ts";
 
 const route = getRouteApi("/_shell/issues/mine");
@@ -17,8 +15,8 @@ export function MyIssuesPage() {
   const search = route.useSearch();
   const navigate = route.useNavigate();
   const controls = useListControls();
-  const page = useMyIssues(search.tab, controls);
-  const current = myIssuesTabs.find((item) => item.id === page.tab);
+  const page = useMyIssues(search.tab, search.project, controls);
+  const searchDraft = useIssueSearch(page.applied.q, page.handleFiltersChange);
 
   return (
     <>
@@ -31,7 +29,7 @@ export function MyIssuesPage() {
             open={controls.creating !== null}
             onOpenChange={controls.handleCreatingChange}
             projects={page.editable}
-            projectKey={null}
+            projectKey={page.project?.key ?? null}
           />
         }
       />
@@ -39,32 +37,16 @@ export function MyIssuesPage() {
         {page.readOnlyNames === null ? null : (
           <ReadOnlyNote names={page.readOnlyNames} />
         )}
-        <IssueListSection
+        <MyIssuesList
+          page={page}
           controls={controls}
-          list={page.list}
-          tabs={
-            <ToggleTabs
-              label="Which issues"
-              items={myIssuesTabs.map((item, index) => ({
-                id: item.id,
-                label: item.label,
-                count: page.counts[index] ?? null,
-              }))}
-              current={page.tab}
-              onSelect={(tab) => {
-                void navigate({ search: (previous) => ({ ...previous, tab }) });
-              }}
-            />
-          }
-          searchPlaceholder="Search issues"
-          fields={page.fields}
-          applied={page.applied}
-          ownerProjects={page.ownerProjects}
-          what="list"
-          loadingLabel="Loading your issues"
-          skeletonRows={6}
-          emptyText={current?.empty ?? myIssuesTabs[0]?.empty ?? ""}
-          onRetry={page.handleRetry}
+          search={searchDraft}
+          onSelectTab={(tab) => {
+            void navigate({ search: (previous) => ({ ...previous, tab }) });
+          }}
+          onSelectProject={(project) => {
+            void navigate({ search: (previous) => ({ ...previous, project }) });
+          }}
         />
       </div>
     </>

@@ -1,5 +1,5 @@
 import { useLabels } from "@/integrations/issues/queries.ts";
-import { activeFilterCount, isFiltered } from "@/pages/issues/query.ts";
+import { activeFilterCount, noFilters } from "@/pages/issues/query.ts";
 
 import { FiltersPanel } from "./FiltersPanel.tsx";
 import { IssueList } from "./IssueList.tsx";
@@ -7,21 +7,23 @@ import { IssueToolbar } from "./IssueToolbar.tsx";
 import { useOwnerFilterOptions } from "./use-owner-filter-options.ts";
 
 import type { ReactNode } from "react";
-import type { FilterFields, IssueFilters } from "@/pages/issues/query.ts";
+import type { SearchDraft } from "@/components/patterns/use-search-draft.ts";
+import type { FiltersPanelProps } from "./FiltersPanel.tsx";
 import type { ListControls } from "@/pages/issues/use-list-controls.ts";
 import type { useIssueListView } from "@/pages/issues/use-issue-list.ts";
 
-export interface IssueListSectionProps {
+export interface IssueListSectionProps extends Pick<
+  FiltersPanelProps,
+  "fields" | "filters" | "onChange"
+> {
   readonly controls: ListControls;
   readonly list: ReturnType<typeof useIssueListView>;
   readonly tabs: ReactNode;
   /** A control before the search (the project select). */
   readonly before?: ReactNode;
+  readonly search: SearchDraft;
   readonly searchPlaceholder: string;
-  /** The people filters the list offers (My issues' tabs already say who). */
-  readonly fields: FilterFields;
-  /** The filters as the list applies them (`applicableFilters`). */
-  readonly applied: IssueFilters;
+  readonly filtered: boolean;
   /** The projects whose people the Owner filter offers. */
   readonly ownerProjects: readonly string[];
   /** Replaces the list (no projects, project not found). */
@@ -40,9 +42,12 @@ export function IssueListSection({
   list,
   tabs,
   before,
+  search,
   searchPlaceholder,
   fields,
-  applied,
+  filters,
+  onChange,
+  filtered,
   ownerProjects,
   instead,
   what,
@@ -56,10 +61,10 @@ export function IssueListSection({
   const owners = useOwnerFilterOptions(
     ownerProjects,
     controls.filtersOpen && fields.owner,
-    controls.filters.owner,
+    filters.owner ?? "",
   );
 
-  const activeCount = activeFilterCount(applied);
+  const activeCount = activeFilterCount(filters);
 
   return (
     <>
@@ -67,7 +72,7 @@ export function IssueListSection({
         tabs={tabs}
         before={before}
         searchPlaceholder={searchPlaceholder}
-        onSearch={controls.handleSearch}
+        search={search}
         filtersOpen={controls.filtersOpen}
         onToggleFilters={controls.handleToggleFilters}
         filterCount={activeCount}
@@ -78,8 +83,12 @@ export function IssueListSection({
       />
       {controls.filtersOpen ? (
         <FiltersPanel
-          filters={controls.filters}
-          onChange={controls.handleFiltersChange}
+          filters={filters}
+          onChange={onChange}
+          onClear={() => {
+            search.clear();
+            onChange(noFilters);
+          }}
           labels={labels.data ?? []}
           owners={owners}
           fields={fields}
@@ -95,7 +104,7 @@ export function IssueListSection({
           loadingLabel={loadingLabel}
           skeletonRows={skeletonRows}
           emptyText={emptyText}
-          filtered={isFiltered(applied)}
+          filtered={filtered}
           onShowSubIssues={() => {
             controls.setSubIssues(true);
           }}

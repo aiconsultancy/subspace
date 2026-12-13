@@ -48,7 +48,8 @@ export function primaryContext(member) {
   return best;
 }
 
-const taskEnd = (task) => task.finishedAt ?? task.updatedAt ?? task.createdAt ?? 0;
+/** When a task ended, or last changed when it has no end. */
+export const taskEnd = (task) => task.finishedAt ?? task.updatedAt ?? task.createdAt ?? 0;
 
 /** How long a finished task took, in milliseconds, or null when unknown. */
 export function taskTook(task) {
@@ -151,6 +152,20 @@ export function captainLine(captain, busy = 0) {
   return "Waiting for work";
 }
 
+/** An officer's model (else backend) and, unless left out, transport: how a board's subtitle for them starts. */
+export const officerTags = (officer, { transport = true } = {}) => [officer.model ?? officer.backend, transport ? officer.transport : null].filter(Boolean);
+
+/**
+ * An officer's subtitle on a board: their model (else backend), transport
+ * unless left out, and what they are doing for `busy` crew.
+ */
+export function officerLine(officer, busy, { transport = true } = {}) {
+  return [...officerTags(officer, { transport }), captainLine(officer, busy)].join(" · ");
+}
+
+/** How many crew are busy across a fleet's ships. */
+export const fleetBusy = (fleet, ships) => fleet.ships.reduce((sum, ship) => sum + shipCounts(ship, ships[ship.id]).busy, 0);
+
 /** Every crew member across available ships with ship detail, as {ship, member, view}. */
 export function allCrew(fleet, ships) {
   if (!fleet) return [];
@@ -202,17 +217,39 @@ export function featureRows(features) {
   }));
 }
 
-/** Text a crew member's issue references may hide in, labelled by kind for extraction. */
-export function issueSources(member, { includeQueued = true } = {}) {
+/**
+ * Text that issue references may hide in across `contexts`, labelled by kind
+ * for extraction, context by context: its task in flight, its branch and its
+ * pull request. Queued tasks count by `includeQueued`: `true` lists them
+ * straight after the task in flight; `"idle"` only when nothing is in
+ * flight, and after the branch and pull request, which say more about the
+ * work in hand; `false` leaves them out.
+ */
+export function sourcesOf(contexts, { includeQueued = true } = {}) {
   const sources = [];
-  for (const context of member.contexts ?? []) {
-    const current = context.current;
+  for (const context of contexts) {
+    const { current } = context;
+    const queued = (context.queued ?? []).map((task) => ({ kind: "text", text: task.summary }));
     if (current) sources.push({ kind: "text", text: current.summary }, { kind: "text", text: current.phase }, { kind: "text", text: current.progress });
-    if (includeQueued) for (const task of context.queued ?? []) sources.push({ kind: "text", text: task.summary });
+    if (includeQueued === true) sources.push(...queued);
     if (context.git?.branch) sources.push({ kind: "branch", text: context.git.branch });
     if (context.pullRequest) sources.push({ kind: "text", text: context.pullRequest.title });
+    if (includeQueued === "idle" && !current) sources.push(...queued);
   }
   return sources;
+}
+
+/** Text a crew member's issue references may hide in, from every project they have. */
+export const issueSources = (member) => sourcesOf(member.contexts ?? []);
+
+/**
+ * Text naming the issue a crew member is working on: only the context that
+ * decides what they show (`primaryContext`), never another project's, and
+ * its queue only when nothing is in flight.
+ */
+export function workSources(member) {
+  const context = primaryContext(member);
+  return context ? sourcesOf([context], { includeQueued: "idle" }) : [];
 }
 
 /** A selection's crew member and ship, or nulls. */

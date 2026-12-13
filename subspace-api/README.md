@@ -178,6 +178,28 @@ issues without a dedicated tracker as children by setting their `parentId` to
 the tracker's ID or issue key. Keep its title so agents can find it. Its state follows
 its children, so completing all the children can close the tracker until new work is filed.
 
+## Global search
+
+`GET /api/v1/search?q=<text>` searches the issues, decisions and projects the
+caller can list. `q` takes 1 to 200 characters after trimming. The optional
+`types` parameter is a comma-separated selection of `issues`, `decisions`
+and `projects`. The per-type `limit` defaults to 6 and accepts 1 to 20.
+
+A project key or UUID in `project` narrows issues and decisions. An unknown
+or inaccessible project gives empty issue and decision groups. Each group
+contains `items` and `hasMore`, including groups left out of `types`.
+
+- Issues match exact keys, former keys, UUIDs, titles and summaries. Exact
+  matches lead, followed by most recent activity. Archived issues and issues
+  in archived projects are excluded.
+- Decisions match exact keys, key prefixes, titles and tags in any status.
+  Exact matches lead, followed by newest first.
+- Projects match keys and names. Exact keys lead, followed by name. Archived
+  projects are excluded.
+
+Issue and decision hits contain an ID, identifier, title and project key.
+Project hits contain an ID, key, name and archive flag.
+
 ## Issue attachments and recent project documents
 
 Projects can set `requireFrontendDesignApproval` and
@@ -281,6 +303,44 @@ to restore one to the same issue. Restore returns whether it changed the file.
 Use `DELETE /api/v1/issues/attachments/{id}` for permanent cleanup, such as
 discarding an unposted comment attachment.
 
+### Project attachments
+
+A project can hold files of its own, such as briefs, spreadsheets and
+diagrams, apart from any issue. They take the same types and 10 MB limit as
+issue attachments and are read in the same ways. Anyone who can read the
+project can list, read and download them. Uploading and deleting need
+Contributor access to the project, so a viewer can never change them, and an
+archived project refuses both with 409. A project the caller cannot read
+returns 404, as does a file in one. Project files are an upload kind of their
+own, so the issue attachment routes and tools never reach a project file, nor
+the project routes an issue file.
+
+Each file has a short reference, `ATT-` followed by 22 URL-safe characters,
+that a person can paste into a chat. The reference names the file but never
+grants access: the API still checks the caller's access to the file's own
+project. Every route and tool below accepts the reference or the attachment
+UUID. A route that names the project returns 404 for a file of another
+project. The MCP get, read and delete tools take the reference alone, with the
+project optional.
+
+| Route under `/api/v1`                                        | What it does                                                                                                                                                        |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /projects/{reference}/attachments`                      | Lists files, newest first, as cursor pages. `uploadedBy` takes a user UUID or `me`; `order=oldest` reverses the order. A cursor only works with the same filters.   |
+| `POST /projects/{reference}/attachments`                     | Uploads one file as the multipart part `file` and returns 201 with the attachment.                                                                                  |
+| `GET /projects/{reference}/attachments/{attachment}`         | Returns one attachment: reference, file name, content type, size, SHA-256, uploader and download URL.                                                               |
+| `GET /projects/{reference}/attachments/{attachment}/content` | Downloads the original bytes as an attachment, with `nosniff`.                                                                                                      |
+| `DELETE /projects/{reference}/attachments/{attachment}`      | Deletes the file for good and returns `true`, or `false` when it was already deleted. The upload cleanup removes its bytes. It records `project.attachmentDeleted`. |
+
+Each upload records `project.attachmentAdded` in the audit log. MCP clients use
+`subspace_list_project_attachments`, `subspace_get_project_attachment`,
+`subspace_read_project_attachment` (a page of extracted text, or the image
+itself), `subspace_create_project_attachment` (base64 content of a file of at most
+180,000 bytes, so that it fits in one MCP request, with larger files uploaded
+through the route above; a retry of the same file by the same caller returns
+the file already added) and
+`subspace_delete_project_attachment`. See the
+[project attachments change record](docs/changes/project-attachments/README.md).
+
 `GET /api/v1/projects/{project}/documents/recent` returns the ten documents
 linked to the project with the newest current revisions. Each summary includes
 `lastEditedAt`, the timestamp of that revision. Adding a reference to a
@@ -311,6 +371,18 @@ Every change, screenshots included, records issue activity
 only), so the audit log and live issue updates follow. Evidence sends no inbox
 notification. Moving an issue to another project carries its evidence with it.
 
+The web app sends an `idempotencyKey` in the Add JSON body and as a multipart
+field beside `file` for screenshots. Other API callers may omit either key.
+Keys use 1 to 128 characters, starting with an ASCII letter or digit and
+continuing with letters, digits,
+`_`, `.`, `:` or `-`. Reuse the key if a reply is lost. Each caller has their
+own keys within the organisation, and screenshot keys also belong to a
+single entry. A replay returns the first result even if the request changed.
+It records no further activity or screenshot slot. The uploader can read the
+key on their own screenshots to recognise an upload before its reply arrives.
+Entries and upload replies carry the complete media collection and its
+`mediaRevision`.
+
 Evidence screenshots are not attachments. They are uploads of their own kind,
 tied to their entry, and the two never mix:
 
@@ -329,10 +401,15 @@ upload cleanup deletes its bytes. See the
 
 ### Project evidence
 
+`GET /api/v1/me` includes `projectEvidence` in `features` when the
+project evidence route is available.
+
 `GET /api/v1/projects/{reference}/evidence` takes a project key or UUID.
 Anyone who can read the project can read its evidence. The response includes
 `summary`, the full list of matching `groups`, one page of issue `items`
-and `nextCursor`. Use the same filters and the returned cursor to continue.
+and `nextCursor`. Use the same filters, including the same search text after
+trimming, and the returned cursor to continue. A cursor whose group position
+does not match the requested grouping returns 400.
 `limit` defaults to 50 and accepts 1 to 200.
 
 - `groupBy` defaults to `tracker`. Tracker groups follow their issue
@@ -344,7 +421,9 @@ and `nextCursor`. Use the same filters and the returned cursor to continue.
   `open` for triage, backlog, unstarted and started issues.
 - `addedBy` defaults to `anyone` and also accepts `people` and `agents`.
   `q` finds a case-insensitive literal substring in a live entry's title or
-  note, or the issue's identifier or title. Author and text filters must
+  note, or the issue's identifier or title. PostgreSQL applies its `lower()`
+  to the text and the search term. SQLite uses the comparison rules of the
+  bundled PostgreSQL image. Author and text filters must
   match the same entry when the text matches only the entry.
 
 `issuesWithEvidence`, `entries` and each row's `evidenceCount` reflect
@@ -354,18 +433,20 @@ within this project, counting only direct children for a tracker.
 no live evidence, regardless of `addedBy` and `q`. It is zero for
 `state=open`.
 
-Issues follow group order, then their newest live entry, with issue UUID
-breaking ties. Each item includes its state, its readable, non-archived parent, its
-milestone, `groupKey`, `evidenceCount`, `latestEvidenceAt` and up to six
-of its latest live entries in `evidence`. The preview uses the same
-`IssueEvidence` entries as the issue's own list, including `canEdit` and
-evidence screenshot URLs inside `media`. Reads record no activity.
+Issues follow group order, then the time of their newest matching live
+entry, newest first, with issue UUID breaking ties. `latestEvidenceAt` and
+the pagination cursor use that entry's time. Each item includes its state,
+its readable, non-archived parent, its milestone, `groupKey`, `evidenceCount`
+and up to six of its newest matching live entries in `evidence`. The preview
+uses the same `IssueEvidence` entries as the issue's own list, including
+`canEdit` and evidence screenshot URLs inside `media`. Reads record no activity.
 
 `GET /api/v1/issues`, `GET /api/v1/issues/groups` and the MCP
 `subspace_list_issues` and `subspace_group_issues` tools accept
 `hasEvidence`. Set it to `true` for
 issues with at least one live entry or `false` for issues without one. It
 combines with the other issue filters, including `includeArchived`.
+Issue search with `q` uses the same literal, case-insensitive comparison.
 
 ## Frontend design approval
 
@@ -2423,7 +2504,8 @@ Decision and document revisions are available through the versioned REST routes.
 `GET /api/v1/decisions` sorts by creation time and ID, newest first. It
 filters by `issue`, `project`, `status`, `madeByType`, and the exact
 lower-case `tag`. Use `q` to search the title, decision, context, why,
-implications and alternatives without matching case. An identifier query
+implications and alternatives with the same literal, case-insensitive
+comparison as issue search. An identifier query
 such as `D-00042-EXA` matches that reference only. `D-00042` matches the same
 decision number across projects, and `D-0004` matches the start of a reference.
 Follow `nextCursor` to read the next page of the same query.

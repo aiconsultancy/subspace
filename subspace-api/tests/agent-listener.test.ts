@@ -356,6 +356,8 @@ describe("requests on the agent listener", () => {
           "decisionLifecycle",
           "issueThreadArchive",
           "fleetOfferRotation",
+          "projectEvidence",
+          "globalSearch",
         ],
         initiativeAccessMode: "organisation",
         accessStatus: "available",

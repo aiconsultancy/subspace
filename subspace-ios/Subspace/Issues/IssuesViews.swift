@@ -1,43 +1,31 @@
 import SwiftUI
 
-private struct LiveUpdatesTaskKey: Equatable {
-    let isForeground: Bool
-    let hasLoaded: Bool
-    let projectKeys: [String]
-}
-
-/// Adaptive Issues screen for iPhone (compact stack) and iPad (split list and detail pane).
-public struct IssuesWorkspaceView: View {
+/// Adaptive Issues screen for iPhone (compact stack) and iPad (split list and detail pane). It
+/// renders `IssuesStore.snapshot` and sends the store intents.
+struct IssuesWorkspaceView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var viewModel: IssuesListViewModel
+    private let store: IssuesStore
+    @State private var selectedIssueID: String?
+    @State private var createdOutOfSight: IssuesSnapshot.CreatedIssue?
+    @State private var isShowingCreateSheet = false
+    @State private var isShowingQuickJump = false
     @State private var compactPath: [String] = []
-    @State private var needsForegroundCatchUp: Bool = false
     @State private var isSplitLayout = false
     private let urlOpener: (any IssueURLOpening)?
 
-    public init(
-        service: any IssuesService,
-        urlOpener: (any IssueURLOpening)? = nil,
-        onDeviceRevokedSignal: @escaping () -> Void = {}
-    ) {
-        _viewModel = State(initialValue: IssuesListViewModel(
-            service: service, onDeviceRevokedSignal: onDeviceRevokedSignal
-        ))
+    init(store: IssuesStore, urlOpener: (any IssueURLOpening)? = nil) {
+        self.store = store
         self.urlOpener = urlOpener
     }
 
-    public init(viewModel: IssuesListViewModel, urlOpener: (any IssueURLOpening)? = nil) {
-        _viewModel = State(initialValue: viewModel)
-        self.urlOpener = urlOpener
-    }
+    private var snapshot: IssuesSnapshot { store.snapshot }
 
-    private var liveTaskKey: LiveUpdatesTaskKey {
-        LiveUpdatesTaskKey(
-            isForeground: scenePhase == .active,
-            hasLoaded: viewModel.hasLoadedContent,
-            projectKeys: viewModel.projects.map(\.key).sorted()
-        )
+    /// The selection to keep: none once its issue is unavailable, the account is refused or
+    /// the store has ended, so the detail pane never shows content the device has lost.
+    static func selection(_ selected: String?, in snapshot: IssuesSnapshot) -> String? {
+        guard let selected, !snapshot.hasEnded, snapshot.phase != .refused else { return nil }
+        if let open = snapshot.openIssue, open.id == selected, case .unavailable = open.status { return nil }
+        return selected
     }
 
     public var body: some View {
@@ -53,16 +41,18 @@ public struct IssuesWorkspaceView: View {
             .onChange(of: useSplit, initial: true) { _, isSplit in
                 isSplitLayout = isSplit
                 if isSplit {
-                    if viewModel.selectedIssueID == nil, let lastID = compactPath.last {
-                        viewModel.selectedIssueID = lastID
+                    if selectedIssueID == nil, let lastID = compactPath.last {
+                        selectedIssueID = lastID
                     }
                 } else {
-                    compactPath = Self.compactPathForSplitTransition(
-                        selectedIssueID: viewModel.selectedIssueID
-                    )
+                    compactPath = Self.compactPathForSplitTransition(selectedIssueID: selectedIssueID)
                 }
             }
-            .onChange(of: viewModel.selectedIssueID) { _, newValue in
+            .onChange(of: snapshot) { _, snapshot in
+                let kept = Self.selection(selectedIssueID, in: snapshot)
+                if kept != selectedIssueID { selectedIssueID = kept }
+            }
+            .onChange(of: selectedIssueID) { _, newValue in
                 let nextPath = Self.compactPathAfterSelectionChange(newValue, currentPath: compactPath)
                 if nextPath != compactPath {
                     compactPath = nextPath
@@ -74,45 +64,34 @@ public struct IssuesWorkspaceView: View {
                 shortcutTriggerButtons
             }
         }
-        .sheet(isPresented: $viewModel.isShowingCreateSheet) {
-            let createGeneration = viewModel.accessGeneration
-            IssueCreateSheet(
-                service: viewModel.service,
-                projects: viewModel.editableProjects,
-                defaultProjectScope: viewModel.filters.projectScope,
-                onAppearViewModel: { viewModel.registerCreateViewModel($0) },
-                onDeviceRevoked: { viewModel.handleDeviceRevoked() },
-                onAccountForbidden: { viewModel.handleAccountForbidden() }
-            ) { created in
-                if viewModel.handleCreatedIssue(created, generation: createGeneration) {
-                    selectIssue(id: created.id)
+        .sheet(isPresented: $isShowingCreateSheet) {
+            IssueCreateSheet(store: store, defaultProjectScope: snapshot.filters.projectScope) { created in
+                Task {
+                    await store.reload()
+                    if store.snapshot.createdIssueToOpen == created.id {
+                        selectIssue(id: created.id)
+                    } else {
+                        createdOutOfSight = created
+                    }
                 }
             }
         }
-        .sheet(isPresented: $viewModel.isShowingQuickJump) {
-            IssueQuickJumpSheet(viewModel: viewModel) { chosen in
-                viewModel.selectQuickJumpIssue(chosen)
+        .alert(
+            "Issue created",
+            isPresented: Binding(get: { createdOutOfSight != nil }, set: { if !$0 { createdOutOfSight = nil } }),
+            presenting: createdOutOfSight
+        ) { _ in
+            Button("OK") {}
+        } message: { created in
+            Text("\(created.identifier) was created, but it is not in a project you can see here.")
+        }
+        .sheet(isPresented: $isShowingQuickJump, onDismiss: { store.closeQuickJump() }) {
+            IssueQuickJumpSheet(store: store) { chosen in
                 selectIssue(id: chosen.id)
             }
         }
         .task {
-            if !viewModel.hasLoadedContent && viewModel.status == .idle {
-                await viewModel.load()
-            }
-        }
-        .onChange(of: scenePhase) { oldPhase, newPhase in
-            if oldPhase == .background && newPhase != .active {
-                needsForegroundCatchUp = true
-            } else if newPhase == .background {
-                needsForegroundCatchUp = true
-            } else if newPhase == .active && needsForegroundCatchUp && viewModel.hasLoadedContent {
-                needsForegroundCatchUp = false
-                Task { await viewModel.load() }
-            }
-        }
-        .task(id: liveTaskKey) {
-            guard liveTaskKey.isForeground && liveTaskKey.hasLoaded else { return }
-            await viewModel.observeLiveUpdates()
+            if !snapshot.hasLoadedContent { await store.reload() }
         }
         .environment(\.issueURLOpener, urlOpener)
     }
@@ -127,8 +106,8 @@ public struct IssuesWorkspaceView: View {
             Divider()
 
             NavigationStack {
-                if let selectedID = viewModel.selectedIssueID {
-                    IssueDetailView(viewModel: viewModel.detailViewModel(for: selectedID))
+                if let selectedID = selectedIssueID {
+                    IssueDetailView(id: selectedID, store: store)
                         .id(selectedID)
                 } else {
                     ContentUnavailableView(
@@ -146,16 +125,13 @@ public struct IssuesWorkspaceView: View {
         NavigationStack(path: $compactPath) {
             listColumn(isSplitMode: false)
                 .navigationDestination(for: String.self) { issueID in
-                    IssueDetailView(viewModel: viewModel.detailViewModel(for: issueID))
+                    IssueDetailView(id: issueID, store: store)
                 }
         }
         .onChange(of: compactPath) { _, newPath in
-            let nextSelection = Self.selectionAfterCompactPathChange(
-                newPath,
-                currentSelection: viewModel.selectedIssueID
-            )
-            if nextSelection != viewModel.selectedIssueID {
-                viewModel.selectedIssueID = nextSelection
+            let nextSelection = Self.selectionAfterCompactPathChange(newPath, currentSelection: selectedIssueID)
+            if nextSelection != selectedIssueID {
+                selectedIssueID = nextSelection
             }
         }
     }
@@ -178,16 +154,13 @@ public struct IssuesWorkspaceView: View {
                 filterBar
                 Divider()
             }
-            if let offlineFailure = viewModel.offlineFailure {
-                IssueOfflineBanner(
-                    failure: offlineFailure,
-                    lastReadAt: viewModel.lastReadAt
-                ) {
-                    Task { await viewModel.load() }
+            if let offlineFailure = snapshot.offlineFailure {
+                IssueOfflineBanner(failure: offlineFailure, lastReadAt: snapshot.lastReadAt) {
+                    Task { await store.reload() }
                 }
-            } else if let readErrorFailure = viewModel.readErrorFailure {
+            } else if let readErrorFailure = snapshot.readErrorFailure {
                 IssueReadErrorBanner(failure: readErrorFailure) {
-                    Task { await viewModel.load() }
+                    Task { await store.reload() }
                 }
             }
             listContent(isSplitMode: isSplitMode)
@@ -195,9 +168,9 @@ public struct IssuesWorkspaceView: View {
         .navigationTitle("Issues")
         .searchable(
             text: Binding(
-                get: { viewModel.filters.searchQuery },
+                get: { snapshot.filters.searchQuery },
                 set: { query in
-                    Task { await viewModel.setSearchQuery(query) }
+                    Task { await store.search(query) }
                 }
             ),
             prompt: "Search issues by ID or text"
@@ -206,7 +179,7 @@ public struct IssuesWorkspaceView: View {
             if shouldShowControls {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        viewModel.openQuickJump()
+                        isShowingQuickJump = true
                     } label: {
                         Label("Jump to issue", systemImage: "arrow.right.square")
                     }
@@ -214,11 +187,11 @@ public struct IssuesWorkspaceView: View {
                     .accessibilityLabel("Jump to issue")
 
                     Button {
-                        viewModel.isShowingCreateSheet = true
+                        isShowingCreateSheet = true
                     } label: {
                         Label("New issue", systemImage: "plus")
                     }
-                    .disabled(viewModel.editableProjects.isEmpty && viewModel.hasLoadedContent)
+                    .disabled(snapshot.editableProjects.isEmpty && snapshot.hasLoadedContent)
                     .accessibilityIdentifier("issues.newIssueButton")
                     .accessibilityLabel("New issue")
                 }
@@ -227,7 +200,8 @@ public struct IssuesWorkspaceView: View {
     }
 
     private var shouldShowControls: Bool {
-        if let failure = viewModel.fullScreenFailure, failure.isAccountLevel {
+        if snapshot.hasEnded { return false }
+        if let failure = snapshot.fullScreenFailure, failure.isAccountLevel {
             return false
         }
         return true
@@ -238,9 +212,9 @@ public struct IssuesWorkspaceView: View {
             Picker(
                 "Issue tab",
                 selection: Binding(
-                    get: { viewModel.tab },
+                    get: { snapshot.tab },
                     set: { newTab in
-                        Task { await viewModel.selectTab(newTab) }
+                        Task { await store.select(tab: newTab) }
                     }
                 )
             ) {
@@ -253,15 +227,15 @@ public struct IssuesWorkspaceView: View {
 
             IssueFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     Button {
-                        let next = !viewModel.filters.assignedToMe
-                        Task { await viewModel.setAssignedToMe(next) }
+                        let next = !snapshot.filters.assignedToMe
+                        filter { $0.assignedToMe = next }
                     } label: {
                         Label("Assigned to me", systemImage: "person.crop.circle")
                             .font(.subheadline.weight(.medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(
-                                viewModel.filters.assignedToMe
+                                snapshot.filters.assignedToMe
                                     ? Color.accentColor.opacity(0.18)
                                     : Color(.secondarySystemBackground),
                                 in: Capsule()
@@ -270,23 +244,23 @@ public struct IssuesWorkspaceView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("issues.filter.assignedToMe")
                     .accessibilityLabel("Assigned to me")
-                    .accessibilityValue(viewModel.filters.assignedToMe ? "On" : "Off")
-                    .accessibilityAddTraits(viewModel.filters.assignedToMe ? .isSelected : [])
+                    .accessibilityValue(snapshot.filters.assignedToMe ? "On" : "Off")
+                    .accessibilityAddTraits(snapshot.filters.assignedToMe ? .isSelected : [])
 
                     Menu {
                         Button("All projects") {
-                            Task { await viewModel.selectProjectScope(.allProjects) }
+                            filter { $0.projectScope = .allProjects }
                         }
-                        ForEach(viewModel.projects.filter { $0.archivedAt == nil }) { project in
+                        ForEach((snapshot.catalogue?.projects ?? []).filter { $0.archivedAt == nil }) { project in
                             Button("\(project.key) · \(project.name)") {
-                                Task { await viewModel.selectProjectScope(.project(project.key)) }
+                                filter { $0.projectScope = .project(project.key) }
                             }
                         }
                     } label: {
                         FilterChipLabel(
                             title: projectFilterLabel,
                             symbol: "folder",
-                            isActive: viewModel.filters.projectScope != .allProjects
+                            isActive: snapshot.filters.projectScope != .allProjects
                         )
                     }
                     .accessibilityIdentifier("issues.filter.project")
@@ -294,7 +268,7 @@ public struct IssuesWorkspaceView: View {
 
                     Menu {
                         Button("All states") {
-                            Task { await viewModel.selectStateKind(nil) }
+                            filter { $0.stateKind = nil }
                         }
                         ForEach(
                             [
@@ -308,7 +282,7 @@ public struct IssuesWorkspaceView: View {
                             ]
                         ) { kind in
                             Button {
-                                Task { await viewModel.selectStateKind(kind) }
+                                filter { $0.stateKind = kind }
                             } label: {
                                 Label(kind.label, systemImage: kind.symbol)
                             }
@@ -317,15 +291,15 @@ public struct IssuesWorkspaceView: View {
                         FilterChipLabel(
                             title: stateFilterLabel,
                             symbol: "circle.dotted",
-                            isActive: viewModel.filters.stateKind != nil
+                            isActive: snapshot.filters.stateKind != nil
                         )
                     }
                     .accessibilityIdentifier("issues.filter.state")
                     .accessibilityLabel("State filter, \(stateFilterLabel)")
 
-                    if viewModel.filters.isActive {
+                    if snapshot.filters.isActive {
                         Button("Clear filters") {
-                            Task { await viewModel.clearFilters() }
+                            filter { $0.reset() }
                         }
                         .font(.subheadline)
                         .accessibilityIdentifier("issues.filter.clear")
@@ -337,14 +311,14 @@ public struct IssuesWorkspaceView: View {
     }
 
     private var projectFilterLabel: String {
-        switch viewModel.filters.projectScope {
+        switch snapshot.filters.projectScope {
         case .allProjects: "All projects"
         case .project(let key): "Project: \(key)"
         }
     }
 
     private var stateFilterLabel: String {
-        if let kind = viewModel.filters.stateKind {
+        if let kind = snapshot.filters.stateKind {
             return "State: \(kind.label)"
         }
         return "All states"
@@ -352,35 +326,41 @@ public struct IssuesWorkspaceView: View {
 
     @ViewBuilder
     private func listContent(isSplitMode: Bool) -> some View {
-        if let failure = viewModel.fullScreenFailure {
+        if snapshot.hasEnded {
+            ContentUnavailableView(
+                "Issues closed",
+                systemImage: "lock",
+                description: Text("This device's pairing has ended.")
+            )
+        } else if let failure = snapshot.fullScreenFailure {
             ContentUnavailableView {
                 Label(failure.screenTitle, systemImage: "exclamationmark.triangle")
             } description: {
                 Text(failure.screenMessage)
             } actions: {
                 Button("Try again") {
-                    Task { await viewModel.load() }
+                    Task { await store.reload() }
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("issues.retryButton")
             }
-        } else if viewModel.status == .loading && !viewModel.hasLoadedContent {
+        } else if !snapshot.hasLoadedContent {
             ProgressView("Loading issues…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if viewModel.groups.isEmpty {
+        } else if snapshot.groups.isEmpty {
             ScrollView {
                 ContentUnavailableView(
-                    viewModel.emptyStateMessage,
+                    snapshot.emptyStateMessage,
                     systemImage: "checklist",
                     description: Text("Adjust your filters or pull to refresh.")
                 )
             }
             .refreshable {
-                await viewModel.load()
+                await store.reload()
             }
         } else {
             List {
-                ForEach(viewModel.groups) { group in
+                ForEach(snapshot.groups) { group in
                     Section {
                         ForEach(group.rows) { item in
                             Button {
@@ -388,7 +368,7 @@ public struct IssuesWorkspaceView: View {
                             } label: {
                                 IssueRowView(
                                     item: item,
-                                    isSelected: isSplitMode && viewModel.selectedIssueID == item.id
+                                    isSelected: isSplitMode && selectedIssueID == item.id
                                 )
                             }
                             .buttonStyle(.plain)
@@ -414,7 +394,7 @@ public struct IssuesWorkspaceView: View {
             }
             .listStyle(.insetGrouped)
             .refreshable {
-                await viewModel.load()
+                await store.reload()
             }
         }
     }
@@ -426,7 +406,7 @@ public struct IssuesWorkspaceView: View {
             EmptyView()
         case .unread:
             Button {
-                Task { await viewModel.loadFirstPage(forGroup: group.key) }
+                Task { await store.loadMore(group: group.key) }
             } label: {
                 Label(
                     "Show \(group.total ?? 0) \(group.name.lowercased()) \(group.total == 1 ? "issue" : "issues")",
@@ -437,7 +417,7 @@ public struct IssuesWorkspaceView: View {
             .accessibilityIdentifier("issues.group.expand.\(group.key)")
         case .available:
             Button {
-                Task { await viewModel.loadNextPage(forGroup: group.key) }
+                Task { await store.loadMore(group: group.key) }
             } label: {
                 Label("Load more \(group.name.lowercased()) issues", systemImage: "ellipsis")
                     .font(.subheadline)
@@ -457,7 +437,7 @@ public struct IssuesWorkspaceView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Retry") {
-                    Task { await viewModel.loadNextPage(forGroup: group.key) }
+                    Task { await store.loadMore(group: group.key) }
                 }
                 .font(.subheadline.weight(.semibold))
                 .accessibilityIdentifier("issues.group.retry.\(group.key)")
@@ -468,13 +448,13 @@ public struct IssuesWorkspaceView: View {
     private var shortcutTriggerButtons: some View {
         ZStack {
             Button("Jump to issue") {
-                viewModel.openQuickJump()
+                isShowingQuickJump = true
             }
             .keyboardShortcut("k", modifiers: .command)
 
-            if !viewModel.editableProjects.isEmpty || !viewModel.hasLoadedContent {
+            if !snapshot.editableProjects.isEmpty || !snapshot.hasLoadedContent {
                 Button("New issue") {
-                    viewModel.isShowingCreateSheet = true
+                    isShowingCreateSheet = true
                 }
                 .keyboardShortcut("n", modifiers: .command)
             }
@@ -484,8 +464,14 @@ public struct IssuesWorkspaceView: View {
         .accessibilityHidden(true)
     }
 
+    private func filter(_ change: (inout IssueFilters) -> Void) {
+        var filters = snapshot.filters
+        change(&filters)
+        Task { await store.setFilters(filters) }
+    }
+
     private func selectIssue(id: String, isSplitMode: Bool? = nil) {
-        viewModel.selectedIssueID = id
+        selectedIssueID = id
         let useSplit = isSplitMode ?? isSplitLayout
         if !useSplit {
             compactPath = [id]

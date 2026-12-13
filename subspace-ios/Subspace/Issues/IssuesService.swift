@@ -200,5 +200,8 @@ public protocol IssuesService: Sendable {
     /// Subscribes to foreground live events from `GET /api/v1/updates` for the given project keys.
     /// Terminating the stream or cancelling the consuming task disconnects the SSE stream.
     /// Adapters must bound buffering and emit `resyncRequired` after an overflow.
+    /// The caller owns reconnection: when the server closes the stream or refuses it (503, 429,
+    /// 400 or 404), the adapter finishes the stream and does not retry. `IssuesStore` reconnects
+    /// with backoff and never asks for no projects or more than 64.
     func updates(projectKeys: [String]) -> AsyncStream<IssueLiveEvent>
 }

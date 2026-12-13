@@ -26,17 +26,15 @@ export function useTargetUploads(target: IssueUploadTarget) {
 }
 
 /**
- * Files refused by the attachment rules stay on this issue page until
- * dismissed or until the person leaves the issue. Only checked files
- * enter the session's upload queue.
+ * Files refused by the attachment rules stay on this page until dismissed
+ * or until the person leaves it. Only checked files enter the session's
+ * upload queue, for an issue's or a project's attachments.
  */
 export function useAttachmentUploads(
-  key: string,
+  target: Extract<IssueUploadTarget, { kind: "attachment" | "project" }>,
   canEdit: boolean,
   pasteEnabled: boolean,
 ) {
-  const target = { key, kind: "attachment" } as const;
-
   const { uploads, entries, handleRetry, handleDismiss } =
     useTargetUploads(target);
 

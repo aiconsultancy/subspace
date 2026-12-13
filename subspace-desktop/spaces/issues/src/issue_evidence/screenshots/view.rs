@@ -38,10 +38,7 @@ pub(in crate::issue_evidence) fn draft_rows(
         .accessibility_label(format!("Remove {file} from the draft"))
         .disabled(saving)
         .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some((_, draft)) = this.issue_evidence_draft_mut() {
-                draft.screenshots.retain(|image| image.id != id);
-                cx.notify();
-            }
+            this.discard_draft_screenshot(id, cx);
         }));
         rows = rows.child(layout(
             ("issue-evidence-draft-image", &id.to_string()),
@@ -63,13 +60,13 @@ pub(in crate::issue_evidence) fn draft_rows(
                 "issue-evidence-pick-screenshots",
                 Intent::Neutral,
                 Some(IconName::ImagePlus),
-                if draft.preparing {
+                if draft.preparing.is_some() {
                     "Preparing…"
                 } else {
                     "Choose screenshots…"
                 },
             )
-            .disabled(saving || draft.preparing)
+            .disabled(saving || draft.preparing.is_some())
             .on_click(cx.listener(move |_, _, _, cx| {
                 Issues::pick_issue_evidence_screenshots(origin.clone(), cx)
             })),
@@ -84,18 +81,22 @@ pub(in crate::issue_evidence) fn upload_rows(
     tokens: &Tokens,
     cx: &mut Context<Issues>,
 ) -> impl Iterator<Item = AnyElement> {
-    let rows = &board.issue_evidence.writes.uploads.rows;
-    let key = board.issue_view.issue_evidence.key.as_ref();
+    let uploads = &board.issue_evidence.writes.uploads;
+    let issue = board
+        .issue_view
+        .issue_evidence
+        .key
+        .as_ref()
+        .map_or("", |key| key.issue.as_str());
     let editable = board.can_edit_issue_evidence(entry);
-    rows.iter()
-        .filter(move |row| {
-            key.is_some_and(|key| row.issue == key.issue) && row.entry == entry.data.id
-        })
+    uploads
+        .visible(issue)
+        .filter(move |row| row.entry == entry.data.id)
         .map(move |row| {
             layout(
                 ("issue-evidence-upload", &row.screenshot.id.to_string()),
                 row.screenshot.file.declaration.file_name(),
-                upload_label(row.state),
+                upload_label(&row.state),
                 upload_actions(row, editable, cx),
                 tokens,
             )
@@ -110,7 +111,7 @@ fn upload_actions(row: &Upload, editable: bool, cx: &mut Context<Issues>) -> Vec
     let id = row.screenshot.id;
     let file = row.screenshot.file.declaration.file_name();
     let mut actions = Vec::new();
-    if editable {
+    if editable && row.state.retryable() {
         actions.push(
             action_button(
                 format!("issue-evidence-retry-upload:{id}"),
@@ -139,19 +140,21 @@ fn upload_actions(row: &Upload, editable: bool, cx: &mut Context<Issues>) -> Vec
     actions
 }
 
-fn upload_label(state: UploadState) -> String {
+pub(super) fn upload_label(state: &UploadState) -> String {
     match state {
         UploadState::Queued => "Waiting to upload".into(),
         UploadState::Sending => "Uploading…".into(),
         UploadState::Paused => "Upload paused.".into(),
-        UploadState::Failed(UploadFailure::AtCapacity) => {
-            "The entry has reached its screenshot limit.".into()
-        }
+        UploadState::ReadOnly => "You can no longer change this evidence.".into(),
+        UploadState::Failed(UploadFailure::Problem(detail)) => detail.clone(),
         UploadState::Failed(UploadFailure::Refused(code)) => {
             format!("The service refused this screenshot ({code}).")
         }
         UploadState::Failed(UploadFailure::MissingIssue | UploadFailure::MissingEntry) => {
             "This record is unavailable.".into()
+        }
+        UploadState::Failed(UploadFailure::Removed) => {
+            "This screenshot has since been removed.".into()
         }
         UploadState::Failed(UploadFailure::NoPermission) => {
             "You do not have permission to read this record.".into()

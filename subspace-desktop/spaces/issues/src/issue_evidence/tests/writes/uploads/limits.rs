@@ -1,3 +1,5 @@
+mod lifecycle;
+
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use subspace_api_client::issue_evidence::{
@@ -162,11 +164,21 @@ fn screenshot_budget_includes_paused_uploads_from_another_issue(cx: &mut TestApp
             board.open_detail("SUB-2".into(), cx);
             assert_eq!(
                 board.issue_evidence.writes.uploads.stopped(ISSUE).count(),
-                11
+                10
+            );
+            assert!(
+                board
+                    .issue_evidence
+                    .writes
+                    .uploads
+                    .sending(ISSUE, "entry-a")
             );
         })
     });
-    settle_board(&board, cx, |board| board.issue_evidence_count().is_some());
+    settle_board(&board, cx, |board| {
+        board.issue_evidence_count().is_some()
+            && board.issue_evidence.writes.uploads.stopped(ISSUE).count() == 11
+    });
     wait_for_evidence(&board, cx);
     crate::tests::click_detail_control(&board, cx, ADD);
     pick_paths(cx, vec![path]);

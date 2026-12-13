@@ -16,7 +16,6 @@ pub(in crate::samples) fn reference_cards(
     cx: &mut Context<ComponentGallery>,
 ) -> Vec<Sample> {
     use crate::samples::ignore_click;
-    use subspace_dashboard::action::card_button;
     [
         ("Issue", Treatment::Outline, issue_content(false, tokens)),
         (
@@ -28,7 +27,7 @@ pub(in crate::samples) fn reference_cards(
     ]
     .into_iter()
     .map(|(name, treatment, content)| {
-        let button = card_button(
+        let button = reference_card::tile_button(
             gpui_kit::SharedString::from(format!("gallery-reference:{name}")),
             format!("Open fixture {name}"),
             content,

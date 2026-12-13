@@ -70,6 +70,9 @@ describe("viewerKeyAction", () => {
     expect(viewerKeyAction(key("ArrowLeft"), tableCell(320), false)).toBe(
       "previous",
     );
+    expect(viewerKeyAction(key("ArrowLeft"), tableCell(321), false)).toBe(
+      "previous",
+    );
     expect(viewerKeyAction(key("ArrowLeft"), tableCell(640), false)).toBeNull();
   });
 

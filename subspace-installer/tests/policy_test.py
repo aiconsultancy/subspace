@@ -266,6 +266,7 @@ class SiteTests(unittest.TestCase):
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
                     runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096})
+                runtime.render_firewall(cfg, {"example": 4096}, collector_uid=708)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
@@ -288,6 +289,10 @@ class SiteTests(unittest.TestCase):
         self.assertNotIn("web_destinations", write.call_args_list[2].args[1])
         self.assertIn("dport 8080 meta skuid != { 0, 701, 705 }", rules)
         self.assertIn("dport 8317 meta skuid != { 0, 703, 704, 705 }", rules)
+        self.assertEqual(write.call_args_list[6].args[1], rules.replace(
+            "dport 8317 meta skuid != { 0, 703, 704, 705 }",
+            "dport 8317 meta skuid != { 0, 703, 704, 705, 708 }",
+        ))
         self.assertIn("dport 8070 meta skuid != { 0 }", rules)
         self.assertIn("dport 8484 meta skuid != { 0 }", rules)
         # Each loopback listener is for its own overlay node alone, by address and port: two sites on one listener
@@ -311,7 +316,7 @@ class SiteTests(unittest.TestCase):
                 patch.object(runtime.web, "management_hash", return_value="$2a$10$fixture") as hashed, \
                 tempfile.TemporaryDirectory() as etc, patch.object(runtime, "ETC", Path(etc)), \
                 patch.object(runtime, "save_settings") as save, patch.object(runtime, "serve_unit") as unit:
-            runtime.render_proxy(cfg, {"proxy-management-key": "fixture-management-key"})
+            runtime.render_proxy(cfg, "fixture-management-key")
             options = save.call_args.args[1]["management"]
             self.assertFalse(options["disable-control-panel"])
             # The panel can read proxy.json back: it holds only the bcrypt form CLIProxyAPI accepts.
@@ -324,7 +329,7 @@ class SiteTests(unittest.TestCase):
             self.assertEqual(unit.call_args.kwargs["env"], {"MANAGEMENT_STATIC_PATH": "/fixture/static"})
             self.assertEqual(unit.call_args.kwargs["user_paths"], [Path("/fixture")])
             cfg["sites"] = []
-            runtime.render_proxy(cfg, {"proxy-management-key": "fixture-management-key"})
+            runtime.render_proxy(cfg, "fixture-management-key")
             self.assertTrue(save.call_args.args[1]["management"]["disable-control-panel"])
             self.assertEqual(save.call_args.args[1]["management"]["secret-key"], "fixture-management-key")
             self.assertIsNone(unit.call_args.kwargs["env"])
@@ -388,6 +393,70 @@ class IncidentMonitoringTests(unittest.TestCase):
                          [{**watch, "mode": "observe"}])
         with self.assertRaisesRegex(Invalid, "agent tools cannot read monitoring credentials"):
             runtime.incident_monitoring_config([{**watch, "mode": "observe"}], None, None, "claude")
+
+
+class AgentEgressTests(unittest.TestCase):
+    def test_configuration_accepts_and_deduplicates_networks_and_hosts(self):
+        config = example_config()
+        config["agentEgress"] = ["10.42.0.0/24:1", "[FD12:3456::/64]:65535", "git.example.com:443",
+                                 "[fd12:3456:0:0::/64]:65535", "GIT.EXAMPLE.COM:443", "169.254.169.254/32:80"]
+        cfg = validate(config, officer_secrets(), check_files=False)
+        self.assertEqual(cfg["agentEgress"], [
+            (ipaddress.ip_network("10.42.0.0/24"), 1),
+            (ipaddress.ip_network("fd12:3456::/64"), 65535),
+            ("git.example.com", 443),
+            (ipaddress.ip_network("169.254.169.254/32"), 80),
+        ])
+
+    def test_rejects_malformed_cidrs(self):
+        for destination in ("10.42.0.0/24", "db.example.com/24:443", "[10.42.0.0/24]:443", "fd12::/64:443",
+                            "[fe80::%eth0/64]:443", "10.42.0.0/255.255.255.0:443", "10.42.0.0/24:443 "):
+            with self.subTest(destination), self.assertRaisesRegex(Invalid, "Invalid agent egress destination"):
+                runtime.agent_egress([destination])
+
+    def test_rejects_host_bits_invalid_prefix_lengths_and_invalid_ports(self):
+        for destination in ("10.42.0.1/24:443", "[fd12::1/64]:443", "10.42.0.0/33:443", "[fd12::/129]:443"):
+            with self.subTest(destination), self.assertRaisesRegex(Invalid, "valid prefix length and no host bits"):
+                runtime.agent_egress([destination])
+        for destination in ("10.42.0.0/24:0", "[fd12::/64]:65536", "10.42.0.0/24:100000"):
+            with self.subTest(destination), self.assertRaisesRegex(Invalid, "port must be between 1 and 65535"):
+                runtime.agent_egress([destination])
+
+    def test_rejects_cidrs_that_overlap_metadata_destinations(self):
+        for destination in (
+            "169.254.0.0/16:443", "169.254.0.23/32:80", "169.254.10.10/32:80", "169.254.42.42/32:80",
+            "169.254.169.0/24:80",
+            "100.64.0.0/10:443", "100.100.100.200/32:80", "0.0.0.0/0:80",
+            "[fc00::/7]:443", "[fd00:42::42/128]:80", "[fd00:a9fe:a9fe::1/128]:80", "[fd00:c1::a9fe:a9fe/128]:80",
+            "[fd00:ec2::254/128]:80", "[fd20:ce::254/128]:80",
+            "[fe80::/10]:443", "[fe80::a9fe:a9fe/128]:80", "[::/0]:80",
+        ):
+            with self.subTest(destination), self.assertRaisesRegex(Invalid, "metadata"):
+                runtime.agent_egress([destination])
+
+    def test_rendered_rules_allow_cidrs_without_resolving_them(self):
+        config = example_config()
+        config["agentEgress"] = ["10.42.0.0/24:5432", "[fd12:3456::/64]:443", "db.example.com:8443",
+                                 "169.254.169.254/32:80"]
+        cfg = validate(config, officer_secrets(), check_files=False)
+        uids = {f"ss-{person['id']}": uid for uid, person in enumerate(cfg["members"], 701)}
+        uids.update({runtime.GATEWAY: 900, runtime.VIEW: 901})
+        dns_result = [(None, None, None, "", ("10.42.0.0", 8443))]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "identity").mkdir()
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
+                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+                    patch.object(runtime.network, "resolvers", return_value=[]), \
+                    patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
+                runtime.render_firewall(cfg, {})
+        resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
+        rendered = write.call_args_list[0].args[1]
+        self.assertIn("meta skuid { 701, 702 } jump officer_destinations", rendered)
+        reject = rendered.index("ip daddr { 10.0.0.0/8")
+        for allowance in ("ip daddr 10.42.0.0/24 tcp dport 5432 return", "ip6 daddr fd12:3456::/64 tcp dport 443 return",
+                          "ip daddr 10.42.0.0 tcp dport 8443 return", "ip daddr 169.254.169.254/32 tcp dport 80 return"):
+            self.assertLess(rendered.index(allowance), reject)
 
 
 class FleetPolicyTests(unittest.TestCase):
@@ -458,6 +527,50 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertIn('oifname "lo" tcp dport 8080 meta skuid != { 0, 703, 1700 } reject', result)
         self.assertIn('oifname "lo" tcp dport 8317 meta skuid != { 0, 701, 702, 1700 } reject', result)
         self.assertIn('iifname != "lo" tcp dport { 8070, 8080, 8317 } reject', result)
+
+    def test_engine_firewall_follows_active_allocations_and_officer_code_routes(self):
+        config = example_config()
+        config["operatorUsers"] = ["operator"]
+        config["officerCode"] = OfficerCodeTests.options
+        cfg = validate(config, officer_secrets(), check_files=False)
+        uids = {"operator": 1700, runtime.VIEW: 701, "ss-atlas": 702, "ss-ouzel": 703,
+                runtime.GATEWAY: 704, runtime.web.USER: 705}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "identity").mkdir()
+            saved = root / runtime.ENGINE_PORTS
+            firewall = root / "firewall.nft"
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "ETC", root), \
+                    patch.object(runtime, "SYSTEMD", root), \
+                    patch.object(runtime, "write", side_effect=lambda path, content, *_: path.write_text(content)), \
+                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+                    patch.object(runtime.network, "resolvers", return_value=[]), \
+                    patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
+                        (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
+                saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg))
+                initial = firewall.read_text()
+                unit = (root / runtime.FIREWALL).read_text()
+                self.assertIn(f"ExecReload=/usr/sbin/nft -f {firewall}\n", unit)
+                # The web server still serves an operator site after OfficerCode is disabled.
+                cfg = {**cfg, "officerCode": None, "sites": [{"upstream": "dashboard", "target": 8070}]}
+                saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4096}))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg))
+                updated = firewall.read_text()
+                self.assertEqual(json.loads(saved.read_text())["retired"], 4096)
+                saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4103}))
+                with self.assertRaisesRegex(Invalid, "OpenCode engines need distinct ports"):
+                    runtime.allocate_ports(cfg)
+        for destination in ("ip daddr 127.0.0.1", "ip6 daddr ::1"):
+            self.assertIn(f'oifname "lo" {destination} tcp dport 4097 meta skuid != {{ 0, 702, 704, 705 }} reject', initial)
+            self.assertIn(f'oifname "lo" {destination} tcp dport 4102 meta skuid != {{ 0, 703, 704, 705 }} reject', initial)
+            self.assertIn(f'oifname "lo" {destination} tcp dport 4103 meta skuid != {{ 0, 702, 704 }} reject', updated)
+            self.assertIn(f'oifname "lo" {destination} tcp dport 4102 meta skuid != {{ 0, 703, 704 }} reject', updated)
+        self.assertIn("ip daddr 127.0.0.1 tcp dport 4097 return", initial)
+        self.assertIn("web_destinations", updated)
+        self.assertNotIn("4097", updated)
+        self.assertNotIn("4096", initial)
+        self.assertNotIn("4096", updated)
 
     def test_firewall_applies_private_egress_only_to_officers_before_dnat(self):
         result = rules({"dashboard": 8070}, [1700], [701, 702, 900], 703,

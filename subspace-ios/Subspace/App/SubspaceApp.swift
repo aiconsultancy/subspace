@@ -24,13 +24,14 @@ struct SubspaceApp: App {
                 channelsService: environment.channelsService,
                 networkService: environment.networkService,
                 initialSection: environment.initialSection,
-                issuesService: environment.issuesService
+                fixtureIssues: environment.fixtureIssues?.issues
             )
             .task {
                 await environment.session.launch()
             }
             .onChange(of: scenePhase) { _, phase in
                 environment.session.scenePhaseChanged(phase, returnedToForeground: foregroundReturn.record(phase))
+                environment.fixtureIssues?.scenePhaseChanged(phase)
             }
             .onOpenURL { url in
                 Task {
@@ -56,7 +57,8 @@ struct SubspaceApp: App {
 struct AppEnvironment {
     var isFixture = false
     var channelsService: (any ChannelsService)?
-    var issuesService: (any IssuesService)?
+    /// A paired session over in-memory Issues data, shown without pairing; fixture mode only.
+    var fixtureIssues: PairedSession?
     var session: AppSession
     var networkService: NetworkServiceProtocol = NetworkController()
     var initialSection: AppSection = .defaultSelection
@@ -83,29 +85,23 @@ enum FixtureEnvironment {
                 ? FakeChannelsService.scrollExample : FakeChannelsService.example)
             if arguments.contains("-channels-send-uncertain") { channels?.sendOutcome = .uncertain }
         }
-        var issuesService: (any IssuesService)?
+        var issues: PairedSession?
         if arguments.contains("--fixture-issues") {
             let service = FakeIssuesService.sample()
             if arguments.contains("--fixture-issues-offline") {
                 service.setNextListFailure(.offline)
             }
             if arguments.contains("--fixture-issues-conflict") {
-                let remote = service.simulateServerEdit(
-                    issueId: "issue-sub-101",
-                    title: "Title changed elsewhere"
-                )
-                service.simulateServerEdit(
-                    issueId: "issue-sub-101",
-                    title: "Verify embedded network route recovery"
-                )
-                service.setNextWriteError(.staleVersion(latest: remote))
+                service.simulateConflictOnNextWrite(title: "Title changed elsewhere")
             }
-            issuesService = service
+            issues = PairedSession(
+                id: UUID(), identity: fixtureIdentity, active: true, channels: nil, issues: service, reportRevoked: {}
+            )
         }
         return AppEnvironment(
             isFixture: true,
             channelsService: channels,
-            issuesService: issuesService,
+            fixtureIssues: issues,
             session: AppSession(
                 pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment),
                 channels: nil
@@ -119,6 +115,15 @@ enum FixtureEnvironment {
         )
     }
 }
+
+private let fixtureIdentity = ConfirmedPairingIdentity(
+    api: "https://api.example.test",
+    caFingerprint: nil,
+    deviceKey: DeviceKeyMaterial(keyReference: "fixture-key", certificate: "fixture-certificate", storedInSecureEnclave: false),
+    tokenProfile: DeviceTokenProfile(audience: "https://api.example.test"),
+    member: PairedMember(userID: "member-1", displayName: "Corin Tarrowmere"),
+    pairedAt: Date(timeIntervalSince1970: 0)
+)
 
 private struct FixtureNetworkPathMonitor: NetworkPathMonitoring {
     func start(onChange: @escaping @Sendable () -> Void) {}

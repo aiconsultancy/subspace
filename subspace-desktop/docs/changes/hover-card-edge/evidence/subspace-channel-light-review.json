@@ -1,0 +1,13 @@
+{
+  "title": "Reference cards in Subspace Channel Light, whose border is its background",
+  "description": "Hover cards for an issue, a pull request, a Backlog issue, a decision and a document, then the resting tiles: a 2 px edge on a set-apart surface.",
+  "background": "#f5f5f7",
+  "panels": [
+    {
+      "image": "subspace-channel-light-before.png"
+    },
+    {
+      "image": "subspace-channel-light-after.png"
+    }
+  ]
+}

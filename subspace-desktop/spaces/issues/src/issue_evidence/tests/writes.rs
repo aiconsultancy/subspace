@@ -50,13 +50,29 @@ fn open_with_row(
     cx: &mut TestAppContext,
     row: serde_json::Value,
 ) -> (Offline, Entity<Issues>, &mut VisualTestContext) {
-    let (api, _) = fixture(EvidenceFixture {
-        row: Some(row),
-        ..Default::default()
-    });
+    let (api, _, board, cx) = open_with_fixture(
+        cx,
+        EvidenceFixture {
+            row: Some(row),
+            ..Default::default()
+        },
+    );
+    (api, board, cx)
+}
+
+fn open_with_fixture(
+    cx: &mut TestAppContext,
+    state: EvidenceFixture,
+) -> (
+    Offline,
+    std::sync::Arc<std::sync::Mutex<EvidenceFixture>>,
+    Entity<Issues>,
+    &mut VisualTestContext,
+) {
+    let (api, remote) = fixture(state);
     let (board, cx) = open(&api, cx);
     wait_for_evidence(&board, cx);
-    (api, board, cx)
+    (api, remote, board, cx)
 }
 
 #[gpui_kit::test]
@@ -148,7 +164,9 @@ fn adds_note_only_evidence_and_keeps_it_through_a_failed_refresh(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn a_stale_edit_rebases_untouched_fields_and_keeps_user_changes(cx: &mut TestAppContext) {
-    let row = entry("entry-a", "Saved title", &[], 0);
+    let mut row = entry("entry-a", "Saved title", &[], 0);
+    row["pullRequestUrl"] = json!("https://example.com/fixture/pull/42");
+    row["commitSha"] = json!("a1b2c3d");
     let (api, state) = fixture(EvidenceFixture {
         row: Some(row),
         conflict: true,
@@ -172,7 +190,7 @@ fn a_stale_edit_rebases_untouched_fields_and_keeps_user_changes(cx: &mut TestApp
             .dialog
             .as_ref()
             .unwrap();
-        assert!(dialog.phase == Submission::Ready);
+        assert!(matches!(dialog.phase, Submission::Ready));
         assert!(dialog.notice.as_ref().unwrap().contains("changed"));
         let draft = dialog.form.draft().unwrap();
         assert_eq!(draft.title.read(cx).value().as_ref(), "My changed title");

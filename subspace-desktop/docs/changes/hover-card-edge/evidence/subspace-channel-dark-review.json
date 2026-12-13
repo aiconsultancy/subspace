@@ -1,0 +1,13 @@
+{
+  "title": "Reference cards in Subspace Channel Dark",
+  "description": "Hover cards for an issue, a pull request, a Backlog issue, a decision and a document, then the resting tiles: a 2 px edge on a set-apart surface.",
+  "background": "#090d13",
+  "panels": [
+    {
+      "image": "subspace-channel-dark-before.png"
+    },
+    {
+      "image": "subspace-channel-dark-after.png"
+    }
+  ]
+}

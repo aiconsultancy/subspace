@@ -18,12 +18,21 @@ import {
   restoreFile,
 } from "./media";
 import {
+  addProjectAttachment,
+  deleteProjectAttachment,
+  listProjectAttachments,
+  projectAttachment,
+  projectAttachmentBytes,
+} from "./project-media";
+import {
   Attachment,
   ChatUpload,
   ChatUploadId,
   ChatUploadInput,
   Image,
   mediaBody,
+  ProjectAttachment,
+  ProjectAttachmentQuery,
   ReferenceCards,
   ResolveInput,
 } from "./media-contract";
@@ -34,6 +43,8 @@ import { pageOf, PageQuery, Ref, Uuid } from "./validation";
 const chatParams = { reference: ChatUploadId };
 const issueParams = { reference: Ref };
 const mediaParams = { id: Uuid };
+const projectParams = { reference: Ref };
+const projectAttachmentParams = { ...projectParams, attachment: Ref };
 /** One image file, as the issue and evidence image routes take it. */
 export const imageFile = Schema.Struct({ file: Multipart.SingleFileSchema }).pipe(
   HttpApiSchema.asMultipart({ maxParts: 1, maxFileSize: "10 MiB" }),
@@ -129,6 +140,33 @@ export const mediaGroup = HttpApiGroup.make("media")
       success: Schema.Boolean,
       error: endpointErrors,
     }),
+    HttpApiEndpoint.get("projectAttachments", "/projects/:reference/attachments", {
+      params: projectParams,
+      query: ProjectAttachmentQuery,
+      success: pageOf(ProjectAttachment),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.post("uploadProjectAttachment", "/projects/:reference/attachments", {
+      params: projectParams,
+      payload: attachmentFile,
+      success: ProjectAttachment.pipe(HttpApiSchema.status(201)),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get("projectAttachment", "/projects/:reference/attachments/:attachment", {
+      params: projectAttachmentParams,
+      success: ProjectAttachment,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get(
+      "projectAttachmentBytes",
+      "/projects/:reference/attachments/:attachment/content",
+      { params: projectAttachmentParams, success: mediaBody, error: endpointErrors },
+    ),
+    HttpApiEndpoint.delete(
+      "deleteProjectAttachment",
+      "/projects/:reference/attachments/:attachment",
+      { params: projectAttachmentParams, success: Schema.Boolean, error: endpointErrors },
+    ),
   )
   .prefix(versionedApi)
   .middleware(BearerAuth)
@@ -202,5 +240,40 @@ export const mediaHandlers = (
     .handle("removeFile", ({ params }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) => deleteMedia(member, params.id, "file", true)),
+      ),
+    )
+    .handle("projectAttachments", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          listProjectAttachments(member, params.reference, query),
+        ),
+      ),
+    )
+    .handle("uploadProjectAttachment", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          addProjectAttachment(member, params.reference, payload.file),
+        ),
+      ),
+    )
+    .handle("projectAttachment", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          projectAttachment(member, params.attachment, params.reference),
+        ),
+      ),
+    )
+    .handle("projectAttachmentBytes", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          projectAttachmentBytes(member, params.attachment, params.reference),
+        ),
+      ),
+    )
+    .handle("deleteProjectAttachment", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          deleteProjectAttachment(member, params.attachment, params.reference),
+        ),
       ),
     );
