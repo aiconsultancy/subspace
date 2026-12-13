@@ -1633,7 +1633,7 @@ class CaptainPolicyTests(unittest.TestCase):
                 path.write_bytes((dispatch.PACKAGE / name).read_bytes())
             # Import only the shipped runtime, with no modules from this checkout.
             subprocess.run([sys.executable, "-I", "-B", "-c",
-                            "import sys; sys.path.insert(0, 'lib'); import runtime"], cwd=root, check=True)
+                            "import sys; sys.path.insert(0, 'lib'); import runtime, build_health"], cwd=root, check=True)
             with patch.object(roles, "ROLES", root / "lib/roles"):
                 cfg = captain_fleet()
                 docs = roles.role_documents(cfg, cfg["members"][1], None, Path("/h"))

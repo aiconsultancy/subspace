@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -20,10 +21,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vm"))
+import build_health  # noqa: E402
 import fleet_setup  # noqa: E402
 import runtime  # noqa: E402
 import screenshots  # noqa: E402
 import toolchains  # noqa: E402
+import workspaces  # noqa: E402
 from toolchains import Invalid  # noqa: E402
 
 import setup_stubs  # noqa: E402
@@ -833,6 +836,129 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(execve.call_args.args[2]["MISE_DATA_DIR"], "/opt/subspace-fleet/toolchains")
 
 
+class BuildHealthTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def test_settings_are_opt_in_and_checked(self):
+        for bad in (0, True, 10001, -1):
+            with self.assertRaises(Invalid):
+                runtime.maintenance_config({"mbxMinFreeGiB": bad}, tools=["mr-boxington"])
+        for settings in ({"mbxMinFreeGiB": 80}, {"prekRepositories": ["unknown"]}):
+            with self.assertRaises(Invalid):
+                runtime.maintenance_config(settings)
+        self.assertNotIn("cacheCalendar", runtime.maintenance_config({}))
+        settings = runtime.maintenance_config({"mbxMinFreeGiB": 80, "prekRepositories": ["repo"]},
+                                              ["repo"], ["mr-boxington", "prek"])
+        self.assertEqual(settings["cacheCalendar"], "hourly")
+
+    def test_handoffs_survive_repeated_preparation(self):
+        path = self.home / ".local/state/subspace/handoffs"
+        build_health.handoffs(self.home, True)
+        (path / "draft").write_text("saved")
+        build_health.handoffs(self.home, True)
+        self.assertEqual((path / "draft").read_text(), "saved")
+        path.chmod(0o755)
+        with self.assertRaises(ValueError):
+            build_health.handoffs(self.home, False)
+
+    def test_ignored_dangling_link_is_reported_then_moved_only_when_idle(self):
+        with patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, clear=True):
+            subprocess.run(["git", "init", "-q", "--template="], cwd=self.home, check=True)
+            package = self.home / "nested project"
+            package.mkdir()
+            (package / "Cargo.toml").touch()
+            subprocess.run(["git", "add", "."], cwd=self.home, check=True)
+            link = package / "target"
+            link.symlink_to("missing")
+            self.assertEqual(list(build_health.targets(self.home)), [link])
+            with patch.object(build_health, "idle", return_value=False), self.assertRaises(ValueError):
+                build_health.checkpoint(link)
+            with patch.object(build_health, "idle", return_value=True):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    build_health.checkpoint(link)
+                (package / ".gitignore").write_text("target\n")
+                build_health.checkpoint(link)
+                self.assertFalse(link.is_symlink())
+                self.assertEqual(next(self.home.glob(".git/saved-link-*/target")).readlink(), Path("missing"))
+                link.mkdir()
+                with self.assertRaises(ValueError):
+                    build_health.checkpoint(link)
+
+    def test_cache_collects_only_below_threshold_when_idle(self):
+        (self.home / ".cache/mbx").mkdir(parents=True)
+        with patch.object(shutil, "disk_usage") as disk, patch.object(subprocess, "run") as run:
+            disk.return_value.free = 80 * 2**30
+            build_health.collect(self.home, 80)
+            run.assert_not_called()
+            disk.return_value.free -= 1
+            with patch.object(build_health.fcntl, "flock", side_effect=BlockingIOError):
+                build_health.collect(self.home, 80)
+            run.assert_not_called()
+            for status in (0, 2):
+                run.return_value.returncode = status
+                build_health.collect(self.home, 80)
+                self.assertEqual(run.call_args.args[0][0], "pgrep")
+            run.return_value.returncode = 1
+            build_health.collect(self.home, 80)
+            run.assert_called_with(["/usr/bin/timeout", "-k", "10s", "9m", "mbx", "gc"], cwd=self.home, check=True)
+
+    def test_every_captain_gets_default_probes_and_all_checkouts(self):
+        cfg = {"members": [{"id": name, "role": "captain", "crew": [{"id": "worker"}]}
+                           for name in ("alpha", "beta")],
+               "repositories": {"repo": {}}, "maintenance": {"prekRepositories": ["repo"]},
+               "toolchains": toolchains.toolchain_config({"rust": "1.99.0", "mr-boxington": "2.0.0", "prek": "0.6.0"})}
+        with patch.object(toolchains, "verify_repository", side_effect=[(False, "bad"), (True, "ok")]) as verify:
+            self.assertEqual(runtime.build_health(cfg, "verify"), ["ss-alpha"])
+        self.assertEqual(len(verify.call_args_list), 2)
+        for call in verify.call_args_list:
+            user, home, cwd, env, checks, timeout = call.args
+            self.assertEqual(cwd, home)
+            self.assertEqual(env["MISE_AUTO_INSTALL"], "0")
+            self.assertIn(str(home / "worktrees/worker/repo"), checks[0][0])
+            self.assertNotIn("--apply", checks[0][0])
+            self.assertEqual({cmd[0] for cmd, _, _ in checks[1:]}, {"node", "rustc", "cargo", "mbx", "prek"})
+
+    def test_missing_worktree_does_not_skip_other_repositories(self):
+        with patch.object(sys, "argv", ["health", "--apply", "--prek", "repo", "missing"]), (
+            patch.object(build_health.os, "getuid", return_value=1000)
+        ), patch.object(build_health, "handoffs"), patch.object(build_health, "hooks") as install, (
+            patch.object(build_health, "targets", side_effect=FileNotFoundError)
+        ):
+            self.assertEqual(build_health.main(), 1)
+            install.assert_called_once_with(Path("repo"), True, False)
+
+    def test_hooks_preserve_guard_and_refuse_custom_code(self):
+        hooks = self.home / ".git/hooks"
+        hooks.mkdir(parents=True)
+        (self.home / "prek.toml").touch()
+        guard = self.home / "guard"
+        guard.touch(mode=0o700)
+        push = hooks / "pre-push"
+        push.symlink_to(guard)
+        with patch.object(build_health, "GUARD", guard), patch.object(build_health, "idle", return_value=True):
+            commit = hooks / "pre-commit"
+            commit.write_text("custom")
+            with self.assertRaisesRegex(ValueError, "custom"):
+                build_health.hooks(self.home, True, True)
+            self.assertEqual(commit.read_text(), "custom")
+            push.rename(hooks / "pre-push.legacy")
+            for path in (commit, push):
+                path.write_text(f'# File generated by prek:\nPREK="{guard}"\n')
+                path.chmod(0o700)
+            build_health.hooks(self.home, False, True)
+            workspaces.manage_hook(self.home / ".git", guard, False)
+            self.assertFalse((hooks / "pre-push.legacy").exists())
+            self.assertTrue(push.is_file())
+            workspaces.manage_hook(self.home / ".git", guard, True)
+            build_health.hooks(self.home, False, True)
+            guard.unlink()
+            with self.assertRaisesRegex(ValueError, "guard"):
+                build_health.hooks(self.home, False, True)
+
+
 class VerificationTests(unittest.TestCase):
     def test_a_repositorys_basic_check(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1522,6 +1648,7 @@ class SetupRecordTests(unittest.TestCase):
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), \
                 patch.object(fleet_setup, "installed_stargate_source"), \
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
+                patch.object(runtime, "provision_accounts"), \
                 patch.object(toolchains, "detect", side_effect=RuntimeError("a repository's file")), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
             fleet_setup.setup(fleet_setup.parse_args(argv))
