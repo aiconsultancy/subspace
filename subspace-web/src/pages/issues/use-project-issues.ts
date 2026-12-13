@@ -8,7 +8,7 @@ import {
   projectIssuesQuery,
   readView,
 } from "./query.ts";
-import { useProjectSelection } from "@/integrations/projects/selection.ts";
+import { useIssueProjectScope } from "./use-issue-project-scope.ts";
 
 import { useIssueListView } from "./use-issue-list.ts";
 import { useListLive } from "./use-list-live.ts";
@@ -26,45 +26,50 @@ export function useProjectIssues(
   controls: ListControls,
 ) {
   const identity = useIdentity();
-  const { selection, refetch } = useProjectSelection(search.project);
+  const { selection, refetch } = useIssueProjectScope(search.project, false);
   const view = readView(search.view);
   const { empty, isInitiallyFolded } = issueViews[view];
 
   const project =
     selection.status === "selected" ? selection.project : undefined;
 
+  const all = selection.status === "all";
+  const projects = "projects" in selection ? selection.projects : [];
+
+  const selectedKeys = project ? [project.key] : [];
+  const keys = all ? projects.map(({ key }) => key) : selectedKeys;
+
   const workflow = useWorkflow(project?.key ?? null);
 
   const list = useIssueListView(
-    project ? projectIssuesQuery(project.key, view, applied) : null,
+    project || all ? projectIssuesQuery(project?.key, view, applied) : null,
     {
       showSubIssues: controls.subIssues,
-      groupBy: "state",
+      groupBy: all ? "stateType" : "state",
       isInitiallyFolded,
       states: workflow.data,
       trackerProject: project?.key ?? null,
     },
   );
 
-  const refresh = useListLive(project ? [project.key] : [], () => {
+  const refresh = useListLive(keys, () => {
     controls.handleCreatingChange(false);
   });
 
-  const editable = editableProjects(
-    identity,
-    "projects" in selection ? selection.projects : [],
-  );
+  const editable = editableProjects(identity, projects);
 
-  const canCreate =
-    project !== undefined && editable.some((item) => item.key === project.key);
+  const canCreate = all
+    ? editable.length > 0
+    : editable.some((item) => item.key === project?.key);
 
   return {
     view,
     fields: allFilterFields,
     applied,
     filtered: isFiltered(applied),
-    ownerProjects: project ? [project.key] : [],
-    emptyText: empty,
+    ownerProjects: keys,
+    emptyText: view === "all" && all ? "No issues yet." : empty,
+    all,
     project,
     selection,
     list,

@@ -178,6 +178,28 @@ issues without a dedicated tracker as children by setting their `parentId` to
 the tracker's ID or issue key. Keep its title so agents can find it. Its state follows
 its children, so completing all the children can close the tracker until new work is filed.
 
+## Global search
+
+`GET /api/v1/search?q=<text>` searches the issues, decisions and projects the
+caller can list. `q` takes 1 to 200 characters after trimming. The optional
+`types` parameter is a comma-separated selection of `issues`, `decisions`
+and `projects`. The per-type `limit` defaults to 6 and accepts 1 to 20.
+
+A project key or UUID in `project` narrows issues and decisions. An unknown
+or inaccessible project gives empty issue and decision groups. Each group
+contains `items` and `hasMore`, including groups left out of `types`.
+
+- Issues match exact keys, former keys, UUIDs, titles and summaries. Exact
+  matches lead, followed by most recent activity. Archived issues and issues
+  in archived projects are excluded.
+- Decisions match exact keys, key prefixes, titles and tags in any status.
+  Exact matches lead, followed by newest first.
+- Projects match keys and names. Exact keys lead, followed by name. Archived
+  projects are excluded.
+
+Issue and decision hits contain an ID, identifier, title and project key.
+Project hits contain an ID, key, name and archive flag.
+
 ## Issue attachments and recent project documents
 
 Projects can set `requireFrontendDesignApproval` and
