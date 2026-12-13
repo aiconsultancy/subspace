@@ -652,10 +652,12 @@ attachment upload.
   apply. Work with no pull request gets one entry, which you edit in the
   same way. Never attach the same files to the issue's attachments or
   images as well, or paste them into a comment or the description.
-- **Tools.** The `subspace` server's issue-evidence tools list an issue's
-  evidence, add an entry, edit it and add or remove its images, where the
-  server offers them. Find them in `tools/list` and take their names and
-  inputs from there.
+- **Tools.** `subspace_list_issue_evidence` lists an issue's entries,
+  `subspace_add_issue_evidence` adds one, `subspace_update_issue_evidence`
+  edits one with its current `version` (`addUploads` adds screenshots and
+  `removeMediaIds` removes them) and `subspace_remove_issue_evidence`
+  removes one. Reuse an `idempotencyKey` to retry an add or an edit that
+  adds screenshots.
 - **Local files.** A person's local agent uploads PNG, JPEG, GIF or WebP
   files with the `subspace_evidence.mjs` helper, the supported way to put a
   local file on an issue as evidence (Connecting shows how to run it here).
@@ -664,7 +666,8 @@ attachment upload.
   whole path, from fixture captures and Capn cards to the pull request and
   its entry, use the `subspace-evidence` skill.
 - **Fleet agents** stage the file as a chat upload and pass its `UPL-…`
-  reference in the add tool's `uploads`, or the edit tool's `addUploads`.
+  reference in `subspace_add_issue_evidence`'s `uploads`, or
+  `subspace_update_issue_evidence`'s `addUploads`.
 - **The note** starts with the on-behalf marker when you are a person's
   local agent, as every text you write does. A fleet agent writes as
   itself.
