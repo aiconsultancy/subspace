@@ -6,6 +6,7 @@ use std::{
 };
 
 use serde::Deserialize;
+#[cfg(any(target_os = "macos", all(windows, feature = "agentsview")))]
 use subspace_api_client::initiatives::Catalog;
 #[cfg(any(test, target_os = "macos", all(windows, feature = "agentsview")))]
 use subspace_api_client::model::Fleet;
@@ -92,6 +93,7 @@ impl Service {
         })
     }
 
+    #[cfg(any(target_os = "macos", all(windows, feature = "agentsview")))]
     pub(crate) fn selected(self, catalogue: &Catalog) -> Option<&str> {
         let selected = catalogue.selected()?;
         let fleet = selected.fleet_id.as_deref()?;
