@@ -24,15 +24,31 @@ describe("issue evidence cache", () => {
     const covered = issueKeys.count({ project: "PLAT", hasEvidence: "true" });
     const total = issueKeys.count({ project: "PLAT" });
 
+    await signInAs(services);
     queryClient.setQueryData(gaps, 2);
     queryClient.setQueryData(covered, 3);
     queryClient.setQueryData(total, 5);
 
-    await refreshIssueEvidenceAfterWrite(services, "PLAT-8");
+    const issueId = issueEvidenceEntry.issueId;
+    const projectRead = Promise.withResolvers<void>();
+    server.use(
+      http.get(`*/api/v1/issues/${issueId}`, async () => {
+        await projectRead.promise;
 
-    expect(queryClient.getQueryState(gaps)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(covered)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(total)?.isInvalidated).toBe(false);
+        return HttpResponse.json({ projectKey: "PLAT" });
+      }),
+    );
+
+    const refresh = refreshIssueEvidenceAfterWrite(services, issueId);
+
+    try {
+      expect(queryClient.getQueryState(gaps)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(covered)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(total)?.isInvalidated).toBe(false);
+    } finally {
+      projectRead.resolve();
+      await refresh;
+    }
   });
 
   it("reads the issue by its UUID for its project when no detail is cached", async () => {
