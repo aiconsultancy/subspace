@@ -34,6 +34,7 @@ export type ProjectEvidenceRow<Time extends number | string = string> =
     groupIssuesWithEvidence: number;
     groupIssuesTotal: number;
     previewIds: string;
+    revisionDigest: string | null;
     revisionKeys: string | null;
   } & (
       | (GroupColumns & ItemColumns<Time>)
@@ -55,8 +56,9 @@ export function assembleProjectEvidencePage(
   limit: number,
 ): ProjectEvidencePage {
   // The summary guarantees one row. The query puts the ordered keys on that first row only.
-  const { issuesWithEvidence, entries, completedWithoutEvidence, revisionKeys } = rows[0]!;
-  const revision = createHash("sha256").update(revisionKeys!).digest("hex");
+  const { issuesWithEvidence, entries, completedWithoutEvidence, revisionDigest, revisionKeys } =
+    rows[0]!;
+  const revision = revisionDigest ?? createHash("sha256").update(revisionKeys!).digest("hex");
   const groups = new Map<string, Group>();
   for (const row of rows) {
     const { groupKey: key, groupLabel, groupTitle } = row;

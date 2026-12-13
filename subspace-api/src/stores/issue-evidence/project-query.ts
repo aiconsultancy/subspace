@@ -99,12 +99,16 @@ export function projectEvidencePage(
   const previewIds =
     backend === "postgres" ? sql`cast(json_agg(id) as text)` : sql`json_group_array(id)`;
   const latest = backend === "postgres" ? cursorTime(sql`p.latest`) : sql`p.latest`;
-  const revisionTime = backend === "postgres" ? cursorTime(sql`latest`) : sql`latest`;
-  const jsonArray = backend === "postgres" ? sql`json_build_array` : sql`json_array`;
-  const jsonAggregate = backend === "postgres" ? sql`json_agg` : sql`json_group_array`;
-  const orderedKeys = sql`${jsonAggregate}(
-    ${jsonArray}(group_position, group_label, group_key, ${revisionTime}, id) order by rn
-  )`;
+  // Hash PostgreSQL's ordered keys there to avoid transferring the full result to the API.
+  // SQLite supplies ordered JSON through a subquery, which also works before SQLite 3.44.
+  const revision =
+    backend === "postgres"
+      ? sql`select encode(sha256(convert_to(coalesce(cast(json_agg(
+          json_build_array(group_position, group_label, group_key, ${cursorTime(sql`latest`)}, id)
+          order by rn
+        ) as text), '[]'), 'UTF8')), 'hex') as digest, null::text as keys from ordered_issues`
+      : sql`select null as digest, json_group_array(json_array(group_position, group_label, group_key, latest, id))
+          as keys from (select * from ordered_issues order by rn)`;
   const ungrouped = filters.groupBy === "none";
   // SQLite keeps the project issues on the outer side of CROSS JOIN, so the entry lookup
   // uses both the organisation and issue columns of the index.
@@ -163,7 +167,7 @@ export function projectEvidencePage(
         ) as rn
       from project_issues i join entry_counts c on c.issue_id = i.id
     ), revision as (
-      select coalesce(cast(${orderedKeys} as text), '[]') as keys from ordered_issues
+      ${revision}
     ), issue_page as (
       select i.* from ordered_issues i
       where true ${pageAfter(backend, after)}
@@ -182,6 +186,7 @@ export function projectEvidencePage(
     )
     select s.issues_with_evidence as "issuesWithEvidence", s.entries,
       s.completed_without_evidence as "completedWithoutEvidence",
+      r.digest as "revisionDigest",
       case when row_number() over page_order = 1 then r.keys end as "revisionKeys",
       g.group_key as "groupKey",
       g.group_position as "groupPosition", g.group_label as "groupLabel", g.group_title as "groupTitle",
