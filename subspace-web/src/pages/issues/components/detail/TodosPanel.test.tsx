@@ -4,6 +4,7 @@ import { axe } from "jest-axe";
 import { http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { issueKeys } from "@/integrations/issues/keys.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -16,7 +17,7 @@ const original = "Send a keepalive every 15 seconds";
 
 async function openEditor(path = issuePath) {
   const user = userEvent.setup();
-  const { container } = await renderApp(path);
+  const { container, services } = await renderApp(path);
   const trigger = await screen.findByRole("button", { name: "Edit to-do 2" });
 
   await user.click(trigger);
@@ -26,7 +27,7 @@ async function openEditor(path = issuePath) {
   expect(field).toHaveFocus();
   expect(field).toHaveValue(original);
 
-  return { user, container, trigger, field };
+  return { user, container, services, trigger, field };
 }
 
 describe("inline checklist editing", () => {
@@ -111,6 +112,26 @@ describe("inline checklist editing", () => {
     const item = await screen.findByRole("checkbox", { name: original });
 
     expect(item).toBeChecked();
+  });
+
+  it("keeps an untouched draft from replacing a newer edit", async () => {
+    const { services, field } = await openEditor();
+    const latest = "Record the time of the last keepalive.";
+
+    const remote = await call(todoPath, {
+      method: "PATCH",
+      body: { text: latest, version: 1 },
+    });
+
+    expect(remote.status).toBe(200);
+    await services.queryClient.invalidateQueries({
+      queryKey: issueKeys.detail("PLAT-31"),
+    });
+
+    const apply = await screen.findByRole("button", { name: "Apply draft" });
+
+    expect(apply).toBeDisabled();
+    expect(field).toHaveValue(original);
   });
 
   it("asks before discarding a draft with Escape", async () => {

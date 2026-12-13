@@ -28,12 +28,13 @@ export function TodoEditor({
   current,
   onClose,
 }: TodoEditorProps) {
-  const [draft, setDraft] = useState(original.text);
+  const [draft, setDraft] = useState<string>();
 
   const field = useRef<HTMLTextAreaElement>(null);
   const id = useId();
 
-  const text = draft.trim();
+  const input = draft ?? original.text;
+  const text = input.trim();
   const dirty = text !== original.text;
   const guard = useDiscardGuard({ dirty, onClose });
 
@@ -46,9 +47,10 @@ export function TodoEditor({
   );
 
   const error =
-    current === undefined ? null : (edit.fieldProblem ?? todoTextError(draft));
+    current === undefined ? null : (edit.fieldProblem ?? todoTextError(input));
 
   const canSubmit =
+    draft !== undefined &&
     current !== undefined &&
     text !== current.text &&
     error === null &&
@@ -129,7 +131,7 @@ export function TodoEditor({
           id={id}
           ref={field}
           rows={4}
-          value={draft}
+          value={input}
           readOnly={unavailable || edit.saving}
           aria-invalid={invalidWith(error)}
           aria-describedby={describedBy(error && `${id}-error`)}
