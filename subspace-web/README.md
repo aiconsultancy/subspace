@@ -160,6 +160,19 @@ forgotten, and the sign-in page says so. If the API has stopped pairing or
 now expects another token audience, the key is kept and the sign-in page
 says that pairing has changed; with no answer, the key is kept too.
 
+## Global search
+
+Select **Search** in the top bar, press Cmd+K or Ctrl+K, or press `/` when
+focus is outside an editor. The palette searches issues, decisions and
+projects you can read. Filter by type or project, or type the full key to
+open an issue or decision. Use the arrow keys to select a result, Enter to
+open it, and Escape to return to the page.
+
+With no search text, the palette offers page shortcuts and up to five recent
+records from the current signed-in page session. Access changes, sign-out and
+reloading the app clear recent records. The palette appears when the signed-in
+API supports global search.
+
 ## Project issues: list or board
 
 A project's issues show as a list grouped by state or as a board with a
@@ -183,19 +196,6 @@ switches; oldest first puts the box under the threads. Replies in a thread stay 
 saved in this browser under `localStorage` `subspace.comments.order`
 (`newest` or `oldest`; newest until one is chosen). Details:
 [the change record](docs/changes/comment-order/README.md).
-
-## Global search
-
-Select **Search** in the top bar, press Cmd+K or Ctrl+K, or press `/` when
-focus is outside an editor. The palette searches issues, decisions and
-projects you can read. Filter by type or project, or type the full key to
-open an issue or decision. Use the arrow keys to select a result, Enter to
-open it, and Escape to return to the page.
-
-With no search text, the palette offers page shortcuts and up to five recent
-records from the current signed-in page session. Access changes, sign-out and
-reloading the app clear recent records. The palette appears when the signed-in
-API supports global search.
 
 ## Checks
 
