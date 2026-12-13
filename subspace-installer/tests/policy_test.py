@@ -923,6 +923,7 @@ class FleetPolicyTests(unittest.TestCase):
         [plugin] = engine["plugins"]
         self.assertEqual(plugin["package"], f"/opt/subspace-fleet/src/stargate-{runtime.STARGATE_REF}")
         self.assertEqual(plugin["options"]["captainSessionID"], "ses_fixture")
+        self.assertIs(plugin["options"]["completionWake"], True)
         self.assertEqual(backend["sessionID"], "ses_fixture")
         self.assertEqual((backend["agent"], backend["enforcePermissions"]), ("build", True))
         self.assertEqual(backend["permissions"][-len(runtime.CREW_GRANTS):], runtime.CREW_GRANTS)
