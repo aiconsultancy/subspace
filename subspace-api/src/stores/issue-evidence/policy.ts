@@ -203,11 +203,10 @@ function changeableEntry(
   member: Member,
   issue: ScopedIssue,
   evidenceId: string,
-  allowRemoved = false,
 ) {
   return Effect.gen(function* () {
     const row = yield* scopedEntry(store, member, issue, evidenceId);
-    if (row.removedAt && !allowRemoved) return yield* Effect.fail(missingEntry());
+    if (row.removedAt) return yield* Effect.fail(missingEntry());
     if (!mayChange(member, row))
       return yield* Effect.fail(problem(403, "An agent may change only the evidence it added."));
     return row;
@@ -284,16 +283,21 @@ export function addIssueEvidence(
     const { organisationId } = member;
     const { idempotencyKey } = input;
     yield* store.lockIssues(organisationId);
+    // The requested issue is resolved and checked first, so a key is never replayed elsewhere.
+    const { issue, archived } = yield* lockedEvidenceIssue(store, member, reference);
     const saved =
       idempotencyKey === undefined
         ? undefined
         : yield* store.replayEntry(organisationId, member.id, idempotencyKey);
-    const { issue, archived } = yield* lockedEvidenceIssue(
-      store,
-      member,
-      saved?.issueId ?? reference,
-    );
     if (saved) {
+      if (saved.issueId !== issue.id)
+        return yield* Effect.fail(
+          typedProblem(
+            409,
+            problemTypes.idempotencyKeyReused,
+            "This idempotency key already added evidence to another issue. Use a new key.",
+          ),
+        );
       if (saved.removedAt)
         return yield* Effect.fail(
           typedProblem(
@@ -389,7 +393,9 @@ export function removeIssueEvidence(
 /**
  * Registers a pending screenshot on a live entry the member may change, within the entry's limit.
  * The bytes are written after this transaction commits, and `publishIssueEvidenceImage` makes the
- * screenshot ready.
+ * screenshot ready. A keyed retry is looked up first, for the caller on the entry, so a replay
+ * answers the same whatever has happened to the entry since; only a fresh reservation needs a live
+ * entry the caller may change.
  */
 export function reserveIssueEvidenceImage(
   store: IssueEvidenceStore,
@@ -403,15 +409,9 @@ export function reserveIssueEvidenceImage(
     const { organisationId } = member;
     yield* store.lockIssues(organisationId);
     const { issue, archived } = yield* lockedEvidenceIssue(store, member, reference);
-    const row = yield* changeableEntry(
-      store,
-      member,
-      issue,
-      evidenceId,
-      idempotencyKey !== undefined,
-    );
     if (idempotencyKey !== undefined) {
-      const saved = yield* store.replayImage(organisationId, row.id, member.id, idempotencyKey);
+      const entry = yield* scopedEntry(store, member, issue, evidenceId);
+      const saved = yield* store.replayImage(organisationId, entry.id, member.id, idempotencyKey);
       if (saved?.state === "pending") {
         if (saved.createdAt >= pendingUploadCutoff(new Date()))
           return yield* Effect.fail(
@@ -423,7 +423,7 @@ export function reserveIssueEvidenceImage(
           );
         yield* store.discardPendingImage(saved);
       } else if (saved?.state === "ready") {
-        const published = yield* imageSnapshot(store, member, row, saved);
+        const published = yield* imageSnapshot(store, member, entry, saved);
         return { kind: "replay", published } as const;
       } else if (saved) {
         return yield* Effect.fail(
@@ -435,7 +435,7 @@ export function reserveIssueEvidenceImage(
         );
       }
     }
-    if (row.removedAt) return yield* Effect.fail(missingEntry());
+    const row = yield* changeableEntry(store, member, issue, evidenceId);
     if (archived) return yield* Effect.fail(archivedEvidence());
     if ((yield* store.imageCount(organisationId, row.id)) >= issueEvidenceImageMaximum)
       return yield* Effect.fail(

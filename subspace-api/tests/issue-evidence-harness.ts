@@ -58,6 +58,8 @@ type Fixture = {
   readonly destination: string;
   readonly issue: string;
   readonly identifier: string;
+  /** A second issue in the same project, for writes that must stay on their own issue. */
+  readonly otherIssue: string;
 };
 
 export type EvidenceHarness = {
@@ -119,6 +121,7 @@ function plan() {
     destination: id(),
     issue: id(),
     identifier: "EVI-1",
+    otherIssue: id(),
   } satisfies Fixture;
   const state = id();
   const destinationState = id();
@@ -178,6 +181,17 @@ function plan() {
       stateId: state,
       createdById: f.admin,
     },
+    otherIssue: {
+      id: f.otherIssue,
+      organisationId: f.org,
+      projectId: f.project,
+      number: 2,
+      identifier: "EVI-2",
+      title: "Show other work",
+      summary: "Another issue in the same project",
+      stateId: state,
+      createdById: f.admin,
+    },
   };
 }
 
@@ -205,7 +219,11 @@ function seedSqlite(db: SqliteDatabase, rows: ReturnType<typeof plan>) {
     yield* db
       .insert(sqlite.states)
       .values(rows.states.map((state) => ({ ...state, ...workflowStateNameValues(state) })));
-    yield* db.insert(sqlite.issues).values({ ...rows.issue, ...issueTextValues(rows.issue) });
+    yield* db
+      .insert(sqlite.issues)
+      .values(
+        [rows.issue, rows.otherIssue].map((issue) => ({ ...issue, ...issueTextValues(issue) })),
+      );
   });
 }
 
@@ -215,7 +233,7 @@ function seedPostgres(db: (typeof Database)["Service"], rows: ReturnType<typeof 
     yield* db.insert(postgres.users).values([...rows.people, ...rows.agents]);
     yield* db.insert(postgres.projects).values(rows.projects);
     yield* db.insert(postgres.states).values(rows.states);
-    yield* db.insert(postgres.issues).values(rows.issue);
+    yield* db.insert(postgres.issues).values([rows.issue, rows.otherIssue]);
   });
 }
 

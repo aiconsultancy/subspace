@@ -44273,17 +44273,10 @@
                     ]
                   },
                   "idempotencyKey": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128,
-                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
                   }
                 },
                 "required": [
@@ -44966,17 +44959,10 @@
                     "format": "binary"
                   },
                   "idempotencyKey": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128,
-                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
                   }
                 },
                 "required": [

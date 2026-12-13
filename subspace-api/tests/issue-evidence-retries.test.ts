@@ -174,6 +174,59 @@ function retryScenarios(open: () => Promise<EvidenceHarness>) {
     expect(await h.activity(f.issue)).toHaveLength(3);
   }, 60_000);
 
+  test("replays a keyed add only on its own issue, by UUID or key", async () => {
+    const f = h.fixture;
+    const admin = await h.member(f.admin);
+    const body = { title: "On its own issue", idempotencyKey: "evidence:issue" };
+    const first = await h.run(addEvidence(admin, f.identifier, body));
+    expect(await h.run(addEvidence(admin, f.issue, body))).toEqual(first);
+    expect(await h.run(addEvidence(admin, f.identifier.toLowerCase(), body))).toEqual(first);
+    expect(await refuse(addEvidence(admin, f.otherIssue, body))).toMatchObject({
+      status: 409,
+      type: "urn:subspace:problem:idempotency-key-reused",
+    });
+    expect(await refuse(addEvidence(admin, "EVI-2", body))).toMatchObject({ status: 409 });
+    expect(await h.entries(f.otherIssue)).toEqual([]);
+    expect(await h.activity(f.otherIssue)).toEqual([]);
+    expect(await h.entries(f.issue)).toHaveLength(1);
+    // The requested issue is checked first: an issue the caller cannot see is not found.
+    expect(await refuse(addEvidence(admin, "EVI-404", body))).toMatchObject({
+      status: 404,
+      type: "urn:subspace:problem:issue-not-found",
+    });
+  });
+
+  test("looks up a screenshot retry before the checks a fresh upload needs", async () => {
+    const f = h.fixture;
+    const captain = await h.member(f.captain);
+    const other = await h.member(f.otherCaptain);
+    const entry = await h.run(addEvidence(captain, f.issue, { title: "Captain's screens" }));
+    const file = await shot();
+    const key = "screenshot:order";
+    const published = await h.run(addEvidenceImage(captain, f.issue, entry.id, file, key));
+    // Another agent may not add to the entry, with or without a key of its own.
+    const forbidden = { status: 403, detail: "An agent may change only the evidence it added." };
+    expect(await refuse(addEvidenceImage(other, f.issue, entry.id, file, key))).toMatchObject(
+      forbidden,
+    );
+    expect(await refuse(addEvidenceImage(other, f.issue, entry.id, file))).toMatchObject(forbidden);
+    await h.run(removeEvidence(captain, f.issue, entry.id, entry.version));
+    // Once the entry is removed, its uploader's retry learns the screenshot was removed, and any
+    // other upload, keyed or not, finds no entry.
+    expect(await refuse(addEvidenceImage(captain, f.issue, entry.id, file, key))).toMatchObject({
+      status: 410,
+      type: "urn:subspace:problem:evidence-removed",
+    });
+    const missing = { status: 404, type: "urn:subspace:problem:evidence-not-found" };
+    for (const retry of [
+      addEvidenceImage(other, f.issue, entry.id, file, key),
+      addEvidenceImage(other, f.issue, entry.id, file),
+      addEvidenceImage(captain, f.issue, entry.id, file, "screenshot:fresh"),
+    ])
+      expect(await refuse(retry)).toMatchObject(missing);
+    expect(await h.uploads(f.issue)).toMatchObject([{ id: published.id, state: "deleted" }]);
+  }, 30_000);
+
   test("each screenshot transition advances the media revision and answers with its result", async () => {
     const f = h.fixture;
     const admin = await h.member(f.admin);

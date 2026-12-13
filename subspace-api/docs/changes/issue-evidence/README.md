@@ -232,6 +232,26 @@ payloads, different callers and entries, activity counts, media separation
 and replays at the screenshot limit. HTTP tests send both kinds of keys and
 check the original response and invalid-key errors.
 
+### Follow-ups (SUB-163)
+
+- An Add resolves and checks the requested issue before it looks for a
+  replay. A key that already added an entry to another issue returns a typed
+  409 (`idempotency-key-reused`) and writes nothing; the issue's UUID and its
+  key replay alike.
+- A keyed screenshot upload looks for the caller's replay on the entry first,
+  whatever has happened to the entry since. With no replay, one fresh path
+  needs a live entry the caller may change, so a retry on another author's
+  removed entry gets the same typed 404 as a request without a key, not a 403.
+- Publishing a screenshot, removing one and removing an entry are each one
+  store operation that also advances `mediaRevision` and returns the entry
+  with its ready screenshots. Removing an entry advances the revision by the
+  ready screenshots it held.
+- Every way an upload ends (a failed write, the cleanup and a removal) uses
+  one transition in `stores/uploads/query.ts`: a published upload keeps its
+  key and a pending one releases it.
+- The Add body's and the multipart upload's `idempotencyKey` are optional
+  keys: omit them or send a string. OpenAPI no longer allows `null`.
+
 ## Captures
 
 TODO(captures): Add captures for the evidence follow-ups.

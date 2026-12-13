@@ -25258,7 +25258,7 @@ export interface operations {
                         name: string;
                         model: string;
                     } | null;
-                    idempotencyKey?: string | null;
+                    idempotencyKey?: string;
                 };
             };
         };
@@ -25670,7 +25670,7 @@ export interface operations {
                 "multipart/form-data": {
                     /** Format: binary */
                     file: string;
-                    idempotencyKey?: string | null;
+                    idempotencyKey?: string;
                 };
             };
         };
