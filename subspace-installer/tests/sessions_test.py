@@ -1584,6 +1584,8 @@ class InstalledFleet(unittest.TestCase):
         config["captains"][1].pop("harness")
         config["fleetCheckout"] = {"defaultRepository": "project", "calendar": "daily"}
         config["stargate"]["api"] = {"port": 8484}
+        # The first render installs the crew mapping command before use_snapshot_checkout redirects APP.
+        self.start(patch.object(runtime, "APP", Path(self.root.name) / "app"))
         runtime.render_proxy.side_effect = self.render_proxy
         runtime.render(runtime.validate(config, private), extra)
         gateway = self.etc / "stargate.json"
