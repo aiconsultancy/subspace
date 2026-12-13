@@ -41,7 +41,7 @@ work, and see which completed issues still need evidence.
 
 ## Delivery
 
-The top-level route loads the page separately from the shell. Its
+The top-level route loads the page separately from the shared app layout. Its
 project-scoped query keeps one snapshot per filter set, refreshes on live
 issue updates and is cleared when access changes. The state labelled **Done** uses the API's `completed`
 value. Filters determine the summary and matching counts. The row previews
