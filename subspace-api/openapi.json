@@ -27497,6 +27497,15 @@
                 "x-effect-stream": {
                   "encoding": "uint8array"
                 }
+              },
+              "text/vnd.mermaid": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "x-effect-stream": {
+                  "encoding": "uint8array"
+                }
               }
             }
           },
@@ -28707,6 +28716,15 @@
                 "x-effect-stream": {
                   "encoding": "uint8array"
                 }
+              },
+              "text/vnd.mermaid": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "x-effect-stream": {
+                  "encoding": "uint8array"
+                }
               }
             }
           },
@@ -28911,6 +28929,15 @@
                 }
               },
               "application/vnd.openxmlformats-officedocument.presentationml.presentation": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "x-effect-stream": {
+                  "encoding": "uint8array"
+                }
+              },
+              "text/vnd.mermaid": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -30057,6 +30084,15 @@
                 }
               },
               "application/vnd.openxmlformats-officedocument.presentationml.presentation": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "x-effect-stream": {
+                  "encoding": "uint8array"
+                }
+              },
+              "text/vnd.mermaid": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -45403,6 +45439,15 @@
                 }
               },
               "application/vnd.openxmlformats-officedocument.presentationml.presentation": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "x-effect-stream": {
+                  "encoding": "uint8array"
+                }
+              },
+              "text/vnd.mermaid": {
                 "schema": {
                   "type": "string",
                   "format": "binary"

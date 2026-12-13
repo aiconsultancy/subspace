@@ -19,7 +19,7 @@ export interface ViewerToolsProps {
   readonly download: FileDownload;
 }
 
-/** The header's tools: zoom for images, the source toggle for Markdown, and download or open. */
+/** The header's tools: zoom for images, the source toggle for Markdown and Mermaid, and download or open. */
 export function ViewerTools({
   item,
   choice,
@@ -46,7 +46,7 @@ export function ViewerTools({
           onToggle={onToggleZoom}
         />
       ) : null}
-      {choice === "markdown" ? (
+      {choice === "markdown" || choice === "mermaid" ? (
         <Button
           size="sm"
           variant="ghost"

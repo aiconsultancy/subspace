@@ -17,8 +17,11 @@ import { readPairingInvite } from "./pairing-invites";
  */
 const apiPath = /^\/(?:api|mcp|health|openapi\.json)(?:\/|$)/u;
 
-/** Vite's content-hashed build output: a name changes whenever its content does. */
+/** Build assets get a plain 404 when missing. */
 const assetPath = /^\/assets(?:\/|$)/u;
+
+/** These fixed names work together and must pick up each new build. */
+const mermaidAssetPath = /^\/assets\/mermaid\//u;
 
 const immutable = "public, max-age=31536000, immutable";
 const revalidate = "no-cache";
@@ -199,7 +202,8 @@ export function webAppRoutes(
         );
         return HttpServerResponse.setHeaders(response, {
           ...headers,
-          "Cache-Control": asset && response.status < 400 ? immutable : revalidate,
+          "Cache-Control":
+            asset && response.status < 400 && !mermaidAssetPath.test(path) ? immutable : revalidate,
         });
       });
       yield* router.add("GET", "/*", handler);

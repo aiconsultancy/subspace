@@ -85,6 +85,7 @@ const TYPE_EXTENSIONS: Readonly<Record<string, string>> = {
   "image/svg+xml": "svg",
   "image/webp": "webp",
   "text/markdown": "md",
+  "text/vnd.mermaid": "mmd",
   "text/plain": "txt",
 };
 

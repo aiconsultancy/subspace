@@ -41,6 +41,7 @@
     "jszip": "3.10.2",
     "lucide-react": "1.86.0",
     "marked": "18.4.0",
+    "mermaid": "12.4.1",
     "openapi-fetch": "0.17.0",
     "radix-ui": "1.8.1",
     "react": "19.3.1",

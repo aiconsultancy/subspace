@@ -29,7 +29,7 @@ export function ProjectOverviewPage() {
   if (project === undefined)
     return (
       <>
-        <PageHeader title={key} />
+        <PageHeader title={key} width="full" />
         {overview.project.error ? (
           <ProblemState
             error={toApiError(overview.project.error)}
@@ -46,6 +46,7 @@ export function ProjectOverviewPage() {
     <>
       <PageHeader
         title={project.name}
+        width="full"
         description={
           overview.initiativeName === undefined
             ? project.key

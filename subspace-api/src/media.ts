@@ -7,6 +7,7 @@ import {
   excel,
   imageTypes,
   issueFileTypes,
+  mermaid,
   pdf,
   validContent,
   word,
@@ -796,9 +797,13 @@ export function textRange(row: Row, offset: number, limit: number) {
         truncated: projection.truncated,
       };
     }
-    if (row.contentType !== "text/markdown" && row.contentType !== "text/plain")
+    if (
+      row.contentType !== "text/markdown" &&
+      row.contentType !== "text/plain" &&
+      row.contentType !== mermaid
+    )
       return yield* Effect.fail(
-        problem(400, "Choose a plain-text, Markdown, DOCX, XLSX or PDF file."),
+        problem(400, "Choose a plain-text, Markdown, Mermaid, DOCX, XLSX or PDF file."),
       );
     const size = row.sizeBytes;
     if (offset > size)
