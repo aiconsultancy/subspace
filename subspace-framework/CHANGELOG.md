@@ -4,6 +4,20 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.21.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.20.0...subspace-framework-v0.21.0) (2026-12-13)
+
+
+### Features
+
+* **dashboard:** set reference cards apart from the page ([212a886](https://github.com/aiconsultancy/subspace/commit/212a8868747616c9797e10f268460b86255d37ee))
+* **dashboard:** set reference cards apart from the page ([b41dcbb](https://github.com/aiconsultancy/subspace/commit/b41dcbb2cac06a69e89a01f7ca4d9207e4b574af))
+* **projects:** add a Project evidence page to the desktop Projects Space ([ab90288](https://github.com/aiconsultancy/subspace/commit/ab90288caae478072d5ceb308d28290e3cd19bda))
+
+
+### Bug Fixes
+
+* **framework:** let a preview worker hold its slot through fetch and decode ([f8f7d8d](https://github.com/aiconsultancy/subspace/commit/f8f7d8d88c94186bffab5d0e67ebbb739b31625b))
+
 ## [0.20.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.19.0...subspace-framework-v0.20.0) (2026-12-12)
 
 
