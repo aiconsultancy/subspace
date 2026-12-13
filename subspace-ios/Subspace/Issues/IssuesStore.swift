@@ -82,6 +82,7 @@ final class IssuesStore {
     @ObservationIgnored private let debounce: Duration
     /// Only asks for the identity check: whether to end the session is decided there.
     @ObservationIgnored private let onRevoked: @MainActor () -> Void
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var scope: Scope? = Scope()
     @ObservationIgnored private var isForeground = false
     @ObservationIgnored private var wasAway = false
@@ -94,12 +95,14 @@ final class IssuesStore {
         service: any IssuesService,
         drafts: DraftStore,
         debounce: Duration = .milliseconds(250),
-        onRevoked: @escaping @MainActor () -> Void = {}
+        onRevoked: @escaping @MainActor () -> Void = {},
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.service = service
         self.drafts = drafts
         self.debounce = debounce
         self.onRevoked = onRevoked
+        self.sleep = sleep
     }
 
     // MARK: Reads
@@ -250,6 +253,19 @@ final class IssuesStore {
 
     // MARK: Live updates
 
+    /// The longest first reconnect delay; each further end in a row doubles it, up to five
+    /// minutes, less up to a quarter of jitter.
+    static let firstReconnect = Duration.seconds(1)
+    /// How long a stream must stay open before its end counts as a fresh start.
+    static let stableStream = Duration.seconds(60)
+    /// The API refuses a subscription to no projects or to more than this many.
+    static let maxLiveProjects = 64
+
+    static func reconnectDelay(after ends: Int) -> Duration {
+        let ceiling = min(Double(1 << min(ends, 16)), 300)
+        return .seconds(ceiling * Double.random(in: 0.75...1))
+    }
+
     /// The app became active or went to the background; the paired session reports it, whatever
     /// screen shows. While active, the current scope follows its projects' live updates; the
     /// background ends the subscription, and coming back catches up first.
@@ -272,27 +288,43 @@ final class IssuesStore {
     /// Subscribes the current scope to its projects' updates: one subscription per scope, made
     /// again only when the scope's projects change.
     private func followLive() {
-        guard isForeground, let scope, let catalogue = snapshot.catalogue else { return }
+        guard isForeground, let scope, !scope.isWaitingToReconnect, let catalogue = snapshot.catalogue else { return }
         let keys = catalogue.projects.map(\.key).sorted()
-        guard scope.liveKeys != keys else { return }
+        // The API refuses these on purpose, so they mean no live updates; catch-ups still run.
+        guard (1...Self.maxLiveProjects).contains(keys.count), scope.liveKeys != keys else { return }
         let events = service.updates(projectKeys: keys)
-        scope.follow(keys, Task { [weak self] in
+        let live = Task { [weak self] in
             for await event in events {
                 // A stopped or replaced subscription's last event changes nothing.
                 guard !Task.isCancelled else { return }
+                scope.ends = 0
                 self?.receive(event, in: scope)
             }
             guard !Task.isCancelled else { return }
             self?.streamEnded(in: scope)
-        })
+        }
+        let sleep = sleep
+        let stable = Task { [weak scope] in
+            guard (try? await sleep(Self.stableStream)) != nil, !Task.isCancelled else { return }
+            scope?.ends = 0
+        }
+        scope.follow(keys, live: live, stable: stable)
     }
 
-    /// The server closed the stream, as it does after a while: catch up, and the list that lands
-    /// subscribes again.
+    /// The server closed or refused the stream. The store owns reconnection: after a delay that
+    /// grows with each end in a row, it catches up once and subscribes again.
     private func streamEnded(in origin: Scope) {
         guard origin === scope else { return }
         origin.stopLive()
-        refresh()
+        let delay = Self.reconnectDelay(after: origin.ends)
+        origin.ends += 1
+        let sleep = sleep
+        origin.waitToReconnect(Task { [weak self] in
+            guard (try? await sleep(delay)) != nil, !Task.isCancelled, let self, origin === scope else { return }
+            origin.waitToReconnect(nil)
+            refresh()
+            followLive()
+        })
     }
 
     private func receive(_ event: IssueLiveEvent, in origin: Scope) {
@@ -662,17 +694,30 @@ private final class Scope {
 
     /// The project keys this scope's live subscription follows.
     private(set) var liveKeys: [String]?
+    /// Streams that ended in a row without staying open or delivering an event.
+    var ends = 0
     private var live: Task<Void, Never>?
+    private var stable: Task<Void, Never>?
+    private var reconnect: Task<Void, Never>?
 
-    func follow(_ keys: [String], _ task: Task<Void, Never>) {
-        live?.cancel()
+    var isWaitingToReconnect: Bool { reconnect != nil }
+
+    func follow(_ keys: [String], live: Task<Void, Never>, stable: Task<Void, Never>) {
+        stopLive()
         liveKeys = keys
-        live = task
+        self.live = live
+        self.stable = stable
+    }
+
+    func waitToReconnect(_ task: Task<Void, Never>?) {
+        reconnect = task
     }
 
     func stopLive() {
-        live?.cancel()
+        for task in [live, stable, reconnect] { task?.cancel() }
         live = nil
+        stable = nil
+        reconnect = nil
         liveKeys = nil
     }
 

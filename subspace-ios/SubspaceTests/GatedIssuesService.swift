@@ -34,9 +34,18 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     private var kinds: [String] = []
     private var observesCancellation = false
 
+    private var endsStreamsAtOnce = false
+
     init(pageSize: Int = 1) {
         base = FakeIssuesService.sample(pageSize: pageSize)
     }
+
+    init(base: FakeIssuesService) {
+        self.base = base
+    }
+
+    /// Makes every new subscription end as soon as it opens, as a refused stream does.
+    func setEndsStreamsAtOnce(_ value: Bool) { lock.withLock { endsStreamsAtOnce = value } }
 
     var pending: [Call] { lock.withLock { waiting.values.map(\.call).sorted { $0.id < $1.id } } }
     var requestCount: Int { lock.withLock { requests } }
@@ -202,6 +211,48 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
                 guard let self else { return }
                 _ = lock.withLock { self.streams.removeValue(forKey: id) }
             }
+            if lock.withLock({ endsStreamsAtOnce }) { continuation.finish() }
         }
+    }
+}
+
+/// A clock for the store's waits that only moves when the test says so.
+final class GatedSleeper: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [Int: (duration: Duration, resume: CheckedContinuation<Void, any Error>)] = [:]
+    private var next = 0
+    private var requested: [Duration] = []
+
+    /// Every wait asked for, in order.
+    var durations: [Duration] { lock.withLock { requested } }
+    var pending: [Duration] { lock.withLock { waiting.keys.sorted().compactMap { waiting[$0]?.duration } } }
+
+    func sleep(for duration: Duration) async throws {
+        let id = lock.withLock { () -> Int in
+            next += 1
+            requested.append(duration)
+            return next
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.withLock { waiting[id] = (duration, continuation) }
+                if Task.isCancelled { cancel(id) }
+            }
+        } onCancel: {
+            cancel(id)
+        }
+    }
+
+    /// Lets every pending wait of `duration` finish.
+    func advance(_ duration: Duration) {
+        let due = lock.withLock { () -> [CheckedContinuation<Void, any Error>] in
+            let ids = waiting.filter { $0.value.duration == duration }.map(\.key)
+            return ids.compactMap { waiting.removeValue(forKey: $0)?.resume }
+        }
+        for resume in due { resume.resume() }
+    }
+
+    private func cancel(_ id: Int) {
+        lock.withLock { waiting.removeValue(forKey: id) }?.resume.resume(throwing: CancellationError())
     }
 }

@@ -88,9 +88,15 @@ the edit changed, against the version the edit was made on.
   drives Channels: only the background ends the subscription, an inactive
   moment such as Control Centre changes nothing, and a return to active after
   the background catches up by reloading the list and rereading the open issue
-  and Quick Jump, then subscribes again. When the server closes the stream, as
-  the API does within a few minutes, the store catches up the same way and
-  subscribes again.
+  and Quick Jump, then subscribes again.
+- The store owns reconnection; an adapter only finishes the stream. When the
+  server closes or refuses the stream (it closes it within a few minutes, and
+  refuses with 503, 429, 400 or 404), the store waits, then catches up once
+  and subscribes again. The wait starts at up to a second and doubles with
+  each end in a row, up to five minutes, less up to a quarter of jitter. It
+  starts again from the first step once a stream has stayed open for a minute
+  or delivered an event. No projects, or more than 64, means no live updates,
+  as the API refuses both; a return to the foreground still catches up.
 - An `accessChanged` event starts a new scope at once, ending the old one's
   subscription; the new scope follows the new projects once its list lands.
   `resyncRequired` reloads within the scope, and `issueChanged` rereads a
