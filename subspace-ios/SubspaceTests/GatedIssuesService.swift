@@ -31,6 +31,7 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     private var readLag: Int64 = 0
     private var streams: [Int: (keys: [String], continuation: AsyncStream<IssueLiveEvent>.Continuation)] = [:]
     private var subscriptions: [[String]] = []
+    private var kinds: [String] = []
     private var observesCancellation = false
 
     init(pageSize: Int = 1) {
@@ -82,6 +83,7 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
         if lock.withLock({ checksCancellation }) { try Task.checkCancellation() }
         let (call, hidden, through) = lock.withLock { () -> (Call, Set<String>, Bool) in
             requests += 1
+            kinds.append(kind)
             nextID += 1
             let epoch = hiddenByEpoch.count - 1
             return (Call(id: nextID, kind: kind, epoch: epoch), hiddenByEpoch[epoch], passThrough)
@@ -170,6 +172,16 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     var openSubscriptions: [[String]] { lock.withLock { streams.keys.sorted().compactMap { streams[$0]?.keys } } }
     /// The project keys of every live subscription made, in order.
     var allSubscriptions: [[String]] { lock.withLock { subscriptions } }
+
+    /// How many calls of `kind` were made.
+    func calls(_ kind: String) -> Int { lock.withLock { kinds.filter { $0 == kind }.count } }
+
+    /// Ends every open subscription from the server's side, as the API does after a while.
+    func finishStreams() {
+        for stream in lock.withLock({ Array(streams.values) }) {
+            stream.continuation.finish()
+        }
+    }
 
     /// Delivers a live event to every open subscription.
     func send(_ event: IssueLiveEvent) {

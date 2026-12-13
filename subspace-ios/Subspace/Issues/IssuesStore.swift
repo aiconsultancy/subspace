@@ -235,17 +235,24 @@ final class IssuesStore {
     /// Starts a new access scope, so nothing the old one asked for can land. What it showed
     /// stays until the new scope's reads replace it: the list never goes blank.
     func accessChanged() async {
-        guard let old = scope else { return }
+        for task in swapScope() { await task?.value }
+    }
+
+    /// Cancels the old scope's reads and its subscription, and starts the new scope's reads,
+    /// all without suspending.
+    @discardableResult
+    private func swapScope() -> [Task<Void, Never>?] {
+        guard let old = scope else { return [] }
         old.cancelReads()
         scope = Scope()
-        for task in refresh() { await task?.value }
+        return refresh()
     }
 
     // MARK: Live updates
 
-    /// The scene moved. In the foreground the current scope follows its projects' live updates;
-    /// leaving it ends the subscription, and coming back catches up first. The view only reports
-    /// the scene, so cancelling its task stops nothing the store started.
+    /// The app became active or went to the background; the paired session reports it, whatever
+    /// screen shows. While active, the current scope follows its projects' live updates; the
+    /// background ends the subscription, and coming back catches up first.
     func setForeground(_ active: Bool) {
         guard let scope, active != isForeground else { return }
         isForeground = active
@@ -271,16 +278,28 @@ final class IssuesStore {
         let events = service.updates(projectKeys: keys)
         scope.follow(keys, Task { [weak self] in
             for await event in events {
+                // A stopped or replaced subscription's last event changes nothing.
+                guard !Task.isCancelled else { return }
                 self?.receive(event, in: scope)
             }
+            guard !Task.isCancelled else { return }
+            self?.streamEnded(in: scope)
         })
+    }
+
+    /// The server closed the stream, as it does after a while: catch up, and the list that lands
+    /// subscribes again.
+    private func streamEnded(in origin: Scope) {
+        guard origin === scope else { return }
+        origin.stopLive()
+        refresh()
     }
 
     private func receive(_ event: IssueLiveEvent, in origin: Scope) {
         guard origin === scope else { return }
         switch event {
         case .accessChanged:
-            Task { await accessChanged() }
+            swapScope()
         case .resyncRequired:
             refresh()
         case .issueChanged(let change):

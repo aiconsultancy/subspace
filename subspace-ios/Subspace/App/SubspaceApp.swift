@@ -31,6 +31,7 @@ struct SubspaceApp: App {
             }
             .onChange(of: scenePhase) { _, phase in
                 environment.session.scenePhaseChanged(phase, returnedToForeground: foregroundReturn.record(phase))
+                environment.fixtureIssues?.scenePhaseChanged(phase)
             }
             .onOpenURL { url in
                 Task {

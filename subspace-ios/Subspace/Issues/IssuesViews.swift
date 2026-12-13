@@ -4,7 +4,6 @@ import SwiftUI
 /// renders `IssuesStore.snapshot` and sends the store intents.
 struct IssuesWorkspaceView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.scenePhase) private var scenePhase
     private let store: IssuesStore
     @State private var selectedIssueID: String?
     @State private var createdOutOfSight: IssuesSnapshot.CreatedIssue?
@@ -93,9 +92,6 @@ struct IssuesWorkspaceView: View {
         }
         .task {
             if !snapshot.hasLoadedContent { await store.reload() }
-        }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            store.setForeground(phase == .active)
         }
         .environment(\.issueURLOpener, urlOpener)
     }

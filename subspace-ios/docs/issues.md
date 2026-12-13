@@ -35,7 +35,7 @@ are passed to it.
 - **Listing, filtering and paging.** `IssuesWorkspaceView` renders `IssuesStore.snapshot`. The list groups issues by project workflow state (`stateId` set) when filtered to one project and by `IssueStateKind` across all projects, matching `subspace_api_client::ListQuery`. Users can switch tabs (`My issues`, `Active`, `Backlog` and `All issues`), filter by **Assigned to me**, project, state and search text, and load subsequent pages with `IssuePageRequest`. Terminal groups (`Done`, `Cancelled` and `Duplicate`) start folded as `.unread` and load their first page on demand.
 - **Offline and error states.** Network, offline and unknown failures retain previously loaded content and drafts. Initial failures and account-level failures show an error; only account-level failures clear cached content.
 - **Detail, Markdown and writes.** `IssueDetailView` reads the issue from the snapshot and binds its editor and comment field to `DraftStore` through `IssuesStore.edit(for:)`. It displays the identifier, project, parent reference, state, assignee, priority, wrapping label pills, structured Markdown description and comments (`IssueMarkdownView` escapes raw HTML tag openers outside code spans and code blocks). Title, description, state, assignee and comment writes update UI state only after `IssuesService` confirms them, and respect `IssueProject.canEditWork`.
-- **Foreground live updates and conflict recovery.** `IssuesWorkspaceView` only reports the scene phase to the store; the store owns the `IssuesService.updates(projectKeys:)` subscription (`GET /api/v1/updates`), as described under the store below. Adapters bound their event buffers and emit `resyncRequired` after overflow. When a write fails with `IssueServiceError.staleVersion`, the store caches the latest server issue and comments while keeping the user's unsent title, description or comment text; see the store below.
+- **Foreground live updates and conflict recovery.** The paired session reports the scene phase to the store, as it does to Channels, whatever screen shows; the store owns the `IssuesService.updates(projectKeys:)` subscription (`GET /api/v1/updates`), as described under the store below. Adapters bound their event buffers and emit `resyncRequired` after overflow. When a write fails with `IssueServiceError.staleVersion`, the store caches the latest server issue and comments while keeping the user's unsent title, description or comment text; see the store below.
 - **Access and the end of the session.** See the store below. The workspace
   clears its selection, and with it the detail pane, when the open issue
   becomes unavailable, the account is refused or the store ends; an ended
@@ -84,14 +84,20 @@ the edit changed, against the version the edit was made on.
 
 - While the app is active, the current scope follows its projects' live
   updates with one subscription, made once its list has loaded and made again
-  only when the scope's projects change. Leaving the active state ends the
-  subscription; a return after it catches up by reloading the list and
-  rereading the open issue and Quick Jump, then subscribes again. An
-  `accessChanged` event starts a new scope, whose subscription follows the
-  new projects once its list lands; `resyncRequired` reloads within the scope;
-  `issueChanged` rereads a listed or shown issue when the event is newer. The
-  store owns this work, so cancelling a view's task stops none of it, and the
-  store's end ends the subscription.
+  only when the scope's projects change. The paired session drives this, as it
+  drives Channels: only the background ends the subscription, an inactive
+  moment such as Control Centre changes nothing, and a return to active after
+  the background catches up by reloading the list and rereading the open issue
+  and Quick Jump, then subscribes again. When the server closes the stream, as
+  the API does within a few minutes, the store catches up the same way and
+  subscribes again.
+- An `accessChanged` event starts a new scope at once, ending the old one's
+  subscription; the new scope follows the new projects once its list lands.
+  `resyncRequired` reloads within the scope, and `issueChanged` rereads a
+  listed or shown issue when the event is newer. An event that arrives after
+  its subscription was stopped or replaced changes nothing. The store owns
+  this work, so no view's task can stop it, and the store's end ends the
+  subscription.
 - An access change or a refused account cancels reads only. A write runs on
   until its request settles, whichever scope asked, and stays marked in flight
   until then, so the same write is not sent twice while the server may still

@@ -64,19 +64,75 @@ final class IssuesStoreLiveTests: XCTestCase {
         XCTAssertEqual(store.snapshot.rows.first { $0.id == "issue-sub-101" }?.title, "Changed elsewhere")
     }
 
-    /// The view only tells the store about the scene; cancelling its task leaves the reload an
-    /// access change started, and the subscription, running.
-    func testCancellingTheViewsTaskNeverStopsTheStoresReload() async throws {
-        let view = Task { self.store.setForeground(true) }
-        await finish(view)
-        service.send(.accessChanged)
+    /// Cancelling a task that awaits the store's reload, as a view's task might, leaves the reload
+    /// running: the store owns it.
+    func testCancellingATaskAwaitingTheReloadNeverStopsIt() async throws {
+        let caller = Task { await store.reload() }
         try await waitFor("list")
-        view.cancel()
-
-        await serve(until: { !self.store.snapshot.listLoading })
+        caller.cancel()
+        service.release(kind: "list")
+        await finish(caller)
 
         XCTAssertEqual(store.snapshot.phase, .ready)
-        XCTAssertEqual(service.openSubscriptions.count, 1)
+        XCTAssertFalse(store.snapshot.listLoading)
+    }
+
+    func testAStreamTheServerEndsIsFollowedByACatchUpAndANewSubscription() async throws {
+        service.finishStreams()
+        try await waitFor("list")
+        await serve(until: { !self.service.openSubscriptions.isEmpty })
+
+        XCTAssertEqual(service.allSubscriptions.count, 2)
+        XCTAssertEqual(service.openSubscriptions, [keys])
+    }
+
+    func testAnEventThatArrivesAfterTheSubscriptionStoppedIsDropped() async throws {
+        // Let the subscription wait for its next event, so the send hands it straight over.
+        try await Task.sleep(for: .milliseconds(20))
+        let lists = service.calls("catalogue")
+        service.send(.resyncRequired)
+        store.setForeground(false)
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(service.calls("catalogue"), lists, "the stopped subscription's event changed nothing")
+    }
+
+    func testAnAccessChangeSwapsTheScopeBeforeTheNextEvent() async throws {
+        try await Task.sleep(for: .milliseconds(20))
+        let lists = service.calls("catalogue")
+        service.send(.accessChanged)
+        service.send(.resyncRequired)
+        try await waitFor("list")
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(service.calls("catalogue"), lists + 1, "the resync belonged to the old scope's subscription")
+        await serve(until: { !self.store.snapshot.listLoading })
+    }
+
+    func testThePairedSessionDrivesTheSubscriptionWithNoViewMounted() async throws {
+        let service = GatedIssuesService()
+        service.setPassThrough(true)
+        let session = PairedSession(
+            id: UUID(), identity: pairingTestConfirmed(), active: true, channels: nil, issues: service, reportRevoked: {}
+        )
+        let store = try XCTUnwrap(session.issues)
+        await store.reload()
+        await eventually { service.openSubscriptions.count == 1 }
+        XCTAssertEqual(service.openSubscriptions.count, 1, "the session's active state reaches the store")
+
+        session.scenePhaseChanged(.inactive)
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(service.openSubscriptions.count, 1, "Control Centre changes nothing")
+
+        session.scenePhaseChanged(.background)
+        await eventually { service.openSubscriptions.isEmpty }
+        XCTAssertTrue(service.openSubscriptions.isEmpty)
+
+        let lists = service.calls("list")
+        session.scenePhaseChanged(.active)
+        await eventually { service.openSubscriptions.count == 1 }
+        XCTAssertEqual(service.calls("list"), lists + 1, "the return catches up")
+        session.shutdown()
     }
 
     func testTheBackgroundEndsTheSubscriptionAndTheForegroundCatchesUp() async throws {
@@ -94,6 +150,10 @@ final class IssuesStoreLiveTests: XCTestCase {
     }
 
     func testEndingTheStoreEndsItsSubscription() async throws {
+        service.send(.resyncRequired)
+        try await waitFor("list")
+        await serve(until: { !self.store.snapshot.listLoading })
+
         store.end()
         await eventually { self.service.openSubscriptions.isEmpty }
 
