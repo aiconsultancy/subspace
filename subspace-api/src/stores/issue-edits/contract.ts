@@ -17,6 +17,7 @@ export type IssueEditRow = Pick<
   | "number"
   | "fleetOffer"
   | "type"
+  | "title"
   | "stateId"
   | "assigneeId"
   | "readyForAgents"
@@ -104,6 +105,9 @@ export type IssueEditStore = Pick<
     /** The workflow state type of a stored state, which may be a state in any project. */
     readonly stateTypeOf: (stateId: string) => Query<(typeof stateTypes)[number] | undefined>;
     readonly trackerChildren: (trackerId: string) => Query<readonly TrackerChild[]>;
+    readonly notifyTrackerEvidence: (
+      tracker: Pick<IssueEditRow, "id" | "projectId">,
+    ) => Query<void>;
     /** The states of one type in a project, in no particular order. */
     readonly statesOfType: (
       projectId: string,

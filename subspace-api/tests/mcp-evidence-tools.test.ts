@@ -581,11 +581,26 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
     test("replays keyed MCP adds and screenshot edits and returns typed refusals", async () => {
       const { identifier: issue, id } = await createIssue("Check keyed evidence tools");
+      const { identifier: otherIssue } = await createIssue("A different evidence target");
       const { reference } = await stage();
       const create = { uploads: [reference], idempotencyKey: "create:proof" };
+      const crossIssue = { issue: otherIssue, title: "Wrong target", ...create };
+      const put = api.store.put;
+      const pendingMismatch = spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
+        expect(await refusal("add_issue_evidence", crossIssue, 409)).toHaveProperty(
+          "type",
+          "urn:subspace:problem:idempotency-key-reused",
+        );
+        return put(...args);
+      });
       const entry = await add(issue, "Proof", create);
+      pendingMismatch.mockRestore();
       expect(entry.mediaRevision).toBe(1);
-      expect(await add(issue, "Changed title", create)).toEqual(entry);
+      expect(await add(id, "Changed title", create)).toEqual(entry);
+      expect(await refusal("add_issue_evidence", crossIssue, 409)).toHaveProperty(
+        "type",
+        "urn:subspace:problem:idempotency-key-reused",
+      );
 
       const edit = {
         issue,
@@ -597,7 +612,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(
         await refusal("update_issue_evidence", { ...edit, evidenceId: crypto.randomUUID() }, 404),
       ).toHaveProperty("type", "urn:subspace:problem:evidence-not-found");
-      const put = api.store.put;
       let inProgress: unknown;
       const writes = spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
         inProgress = await refusal("update_issue_evidence", edit, 409);
@@ -621,6 +635,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(await refusal("update_issue_evidence", edit, 410)).toHaveProperty(
         "type",
         "urn:subspace:problem:evidence-removed",
+      );
+      expect(await refusal("update_issue_evidence", edit, 404, captain)).toHaveProperty(
+        "type",
+        "urn:subspace:problem:evidence-not-found",
       );
       expect(
         await refusal("add_issue_evidence", { issue, title: "Proof", ...create }, 410),

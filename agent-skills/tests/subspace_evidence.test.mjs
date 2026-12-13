@@ -122,6 +122,8 @@ function fakeApi() {
     requests.push(request);
     const fault = faults.findIndex(candidate => candidate.method === incoming.method && candidate.match.test(incoming.url));
     const chosen = fault === -1 ? undefined : faults.splice(fault, 1)[0];
+    // Another writer acting just before this request is handled.
+    if (chosen?.before) chosen.before();
     if (chosen?.status) {
       outgoing.writeHead(chosen.status, { "Content-Type": "application/json", ...(chosen.headers ?? {}) });
       outgoing.end(JSON.stringify({ status: chosen.status, type: chosen.type ?? "about:blank", detail: "refused by the test" }));
@@ -293,6 +295,43 @@ describe("add", () => {
     assert.match(result.stderr, /changed by someone else meanwhile.*Nothing was undone/s);
     assert.deepEqual(removals(api), []);
     assert.deepEqual(api.live()[0].media.map(image => image.fileName), ["old.png", "fresh.png"]);
+  });
+
+  test("an edit overtaken by another writer keeps their work and does not advise running it again", async t => {
+    const { api, file, run } = await fixture(t);
+    const [old, fresh] = await Promise.all([file("old.png", png(10, 10, "old")), file("fresh.png", png(10, 10, "fresh"))]);
+    assert.equal((await run(evidenceArgs([old]))).code, 0);
+    const [{ id }] = api.live();
+    // The other writer saves a new title and adds a screenshot after this run read the entry.
+    api.faults.push({ method: "PATCH", match: /evidence\//, before: () => {
+      const entry = api.entries.get(id);
+      entry.title = "Winner's title";
+      entry.version += 1;
+      entry.media.push({ id: randomUUID(), fileName: "winner.png", contentType: "image/png", sizeBytes: 1,
+        sha256: sha(Buffer.from("winner")), url: `/images/${id}` });
+      entry.mediaRevision += 1;
+    } });
+    const result = await run(["add", "--issue", "SUB-146", "--pr", PR, "--title", "Loser's title", "--image", fresh]);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /changed by someone else meanwhile/);
+    assert.match(result.stderr, /Do not run this command again as it is: first read entry .* and the pull request's current head/);
+    assert.doesNotMatch(result.stderr, /Run the same command again/);
+    assert.deepEqual(removals(api), []);
+    const [entry] = api.live();
+    assert.equal(entry.title, "Winner's title");
+    assert.deepEqual(entry.media.map(image => image.fileName), ["old.png", "fresh.png", "winner.png"]);
+  });
+
+  test("an edit with no answer keeps everything and asks for the entry to be read first", async t => {
+    const { api, file, run } = await fixture(t);
+    const [old, fresh] = await Promise.all([file("old.png", png(10, 10, "old")), file("fresh.png", png(10, 10, "fresh"))]);
+    assert.equal((await run(evidenceArgs([old]))).code, 0);
+    api.faults.push({ method: "PATCH", match: /evidence\//, drop: true });
+    const result = await run(["add", "--issue", "SUB-146", "--pr", PR, "--title", "Changed", "--image", fresh]);
+    assert.equal(result.code, 3);
+    assert.match(result.stderr, /may or may not have happened.*Do not run this command again as it is/s);
+    assert.doesNotMatch(result.stderr, /Run the same command again/);
+    assert.deepEqual(removals(api), []);
   });
 
   test("a picture removed earlier can be added again", async t => {

@@ -66,11 +66,48 @@ function visibleIssueTargets() {
 }
 
 describe("live project evidence", () => {
+  it("restarts the child project's evidence when a tracker in another project is renamed", async () => {
+    const { body: tracker } = await call<{ id: string; version: number }>(
+      "/issues/MOB-1",
+    );
+
+    const { body: child } = await call<{ version: number }>("/issues/PLAT-31");
+
+    const reparented = await send("PATCH", "/issues/PLAT-31", {
+      parentId: tracker.id,
+      version: child.version,
+    });
+
+    expect(reparented.status).toBe(200);
+
+    const { live } = await renderLive(page, { api: "organisation" });
+    await screen.findByRole("main");
+    await content().findByText("Offline mode");
+    await waitFor(() => {
+      expect(live.watched()).toStrictEqual(["PLAT"]);
+    });
+
+    const title = "Offline mode for field work";
+
+    const renamed = await send("PATCH", "/issues/MOB-1", {
+      title,
+      version: tracker.version,
+    });
+
+    expect(renamed.status).toBe(200);
+    act(() => {
+      live.evidenceChanged("PLAT");
+    });
+
+    await expect(content().findByText(title)).resolves.toBeVisible();
+    expect(content().queryByText("Offline mode")).toBeNull();
+  });
+
   it("restarts at page one after evidence is added to an issue on page two", async () => {
     const user = userEvent.setup();
     const { full, first, second } = await newestEvidence();
-    const firstTarget = "/issues/" + first.identifier;
-    const secondTarget = "/issues/" + second.identifier;
+    const firstTarget = `/issues/${first.identifier}#issue-evidence`;
+    const secondTarget = `/issues/${second.identifier}#issue-evidence`;
 
     serveTwoPages(full, [first, second], "second-page");
 

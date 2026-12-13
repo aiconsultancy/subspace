@@ -58,6 +58,19 @@ export type NewIssueEvidenceImage = {
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
+/** An entry after a screenshot transition, at its new media revision, with its ready screenshots. */
+export type IssueEvidenceSnapshot = {
+  readonly entry: IssueEvidenceRow;
+  readonly images: readonly IssueEvidenceImageRow[];
+};
+
+/** The screenshots one transition publishes and removes on an entry. */
+export type IssueEvidenceImageChange = {
+  /** Pending reservations for a new entry (`reservedFor` null) or for this entry. */
+  readonly publish?: { readonly reservedFor: string | null; readonly mediaIds: readonly string[] };
+  readonly remove?: readonly string[];
+};
+
 /** The reads an evidence list, a served screenshot and every write's preconditions use. */
 export type IssueEvidenceReadStore = IssueScopeReads & {
   /**
@@ -129,18 +142,16 @@ export type IssueEvidenceStore = IssueEvidenceReadStore &
       change: IssueEvidenceChange,
     ) => Query<IssueEvidenceRow | undefined>;
     readonly discardPendingImage: (row: IssueEvidenceImageRow) => Query<void>;
-    readonly incrementMediaRevision: (
-      organisationId: string,
-      issueId: string,
-      evidenceId: string,
-      count: number,
-    ) => Query<IssueEvidenceRow>;
-    readonly markRemoved: (
+    /**
+     * Removes an entry and deletes its screenshots, advancing the media revision by the ready ones
+     * it held, or returns nothing if the entry is not there.
+     */
+    readonly removeEntry: (
       organisationId: string,
       issueId: string,
       evidenceId: string,
       change: { readonly version: number; readonly removedById: string },
-    ) => Query<IssueEvidenceRow | undefined>;
+    ) => Query<IssueEvidenceSnapshot | undefined>;
     /** The pending and ready screenshots of an entry, which count towards its limit. */
     readonly activeImages: (
       organisationId: string,
@@ -157,18 +168,14 @@ export type IssueEvidenceStore = IssueEvidenceReadStore &
       row: Pick<IssueEvidenceImageRow, "id" | "organisationId">,
       lease: Date,
     ) => Query<boolean>;
-    /** Publishes pending reservations for this issue and attaches them to their entry. */
-    readonly publishImages: (
+    /**
+     * Publishes pending reservations onto the entry and deletes the listed screenshots, advancing
+     * the media revision by every screenshot that changed, and returns those it published.
+     */
+    readonly changeImages: (
       organisationId: string,
       issueId: string,
-      reservedFor: string | null,
       evidenceId: string,
-      mediaIds: readonly string[],
-    ) => Query<readonly IssueEvidenceImageRow[]>;
-    /** Marks the listed screenshots deleted, or every screenshot on the entry if omitted. */
-    readonly deleteImages: (
-      organisationId: string,
-      evidenceId: string,
-      mediaIds?: readonly string[],
-    ) => Query<void>;
+      change: IssueEvidenceImageChange,
+    ) => Query<IssueEvidenceSnapshot & { readonly published: readonly IssueEvidenceImageRow[] }>;
   };

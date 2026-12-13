@@ -341,6 +341,17 @@ function failed(error, ...notes) {
   return new (error instanceof UncertainError ? UncertainError : CommandError)(parts.join(" "));
 }
 
+/**
+ * The error that ends an edit someone else may have overtaken. Running the same command again
+ * would update from their version and could remove their screenshots, so the person looks first.
+ */
+function inspectFirst(error, entry, ...notes) {
+  const parts = [error.message, ...notes.filter(Boolean),
+    `Nothing was undone and nothing else was changed. Do not run this command again as it is: first read entry ${entry.id} `
+      + "(list --issue) and the pull request's current head, then decide whether a new update is still right."];
+  return new (error instanceof UncertainError ? UncertainError : CommandError)(parts.join(" "));
+}
+
 const uploadedNote = (uploaded, entry) => uploaded.length
   ? `${plural(uploaded.length, "screenshot")} of this run ${uploaded.length === 1 ? "is" : "are"} on entry ${entry.id}.`
   : "";
@@ -376,9 +387,13 @@ async function update(api, { issue, images, fields }, entry) {
     try {
       await api.edit(issue, entry.id, { version: entry.version, ...changed });
     } catch (failure) {
-      const stale = failure instanceof ApiProblem && failure.status === 409;
-      const reason = stale ? new CommandError(`Entry ${entry.id} was changed by someone else meanwhile.`) : failure;
-      throw failed(reason, uploadedNote(uploaded, entry));
+      // A stale version means another writer won; an unanswered edit may or may not have been saved.
+      if (failure instanceof ApiProblem && failure.status === 409) {
+        throw inspectFirst(new CommandError(`Entry ${entry.id} was changed by someone else meanwhile.`), entry,
+          uploadedNote(uploaded, entry));
+      }
+      if (failure instanceof UncertainError) throw inspectFirst(failure, entry, uploadedNote(uploaded, entry));
+      throw failed(failure, uploadedNote(uploaded, entry));
     }
   }
   const left = [];

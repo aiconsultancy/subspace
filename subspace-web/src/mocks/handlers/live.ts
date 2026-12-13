@@ -37,9 +37,15 @@ function stream(keys: readonly string[], signal: AbortSignal) {
         const key = event.data["projectKey"];
 
         if (
-          event.event === "issueChanged" &&
+          event.event !== "accessChanged" &&
           typeof key === "string" &&
           !keys.includes(key)
+        )
+          return;
+
+        if (
+          event.trackerProjectKey !== undefined &&
+          !canReadProject(event.trackerProjectKey)
         )
           return;
 

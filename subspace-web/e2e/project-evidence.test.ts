@@ -42,7 +42,12 @@ test("the project evidence row, screenshot and pull request each open their own 
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await row.click({ position: { x: 8, y: 8 } });
-  await expect(page).toHaveURL(/\/issues\/PLAT-31$/u);
+  await expect(page).toHaveURL(/\/issues\/PLAT-31#issue-evidence$/u);
+  const heading = page.getByRole("heading", { name: /^Evidence \d/u });
+
+  await expect(heading).toBeInViewport({ ratio: 1 });
+  await page.goto(`/issues/PLAT-31${asAdmin}#issue-evidence`);
+  await expect(heading).toBeInViewport({ ratio: 1 });
 });
 
 for (const theme of ["dark", "light"] as const) {
@@ -111,7 +116,7 @@ for (const theme of ["dark", "light"] as const) {
 
     await issue.focus();
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\/issues\/PLAT-31$/u);
+    await expect(page).toHaveURL(/\/issues\/PLAT-31#issue-evidence$/u);
     const attachments = page.getByRole("region", { name: /^Attachments/u });
 
     await expect(

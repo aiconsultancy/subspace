@@ -99,7 +99,10 @@ describe("evidence live updates", { timeout: 15_000 }, () => {
     });
 
     // A retry after the move refreshes the destination project's Evidence page.
-    const generation = watchProjectEvidence(services, "MOB");
+    const destinationInvalidated = watchProjectEvidence(
+      services.queryClient,
+      "MOB",
+    );
 
     server.use(
       http.post("*/api/v1/issues/:reference/evidence/:entry/images", () =>
@@ -111,7 +114,7 @@ describe("evidence live updates", { timeout: 15_000 }, () => {
     );
     await user.click(screen.getByRole("button", { name: "Retry failed.png" }));
     await waitFor(() => {
-      expect(generation()).toBe(1);
+      expect(destinationInvalidated()).toBe(true);
     });
 
     remote = {

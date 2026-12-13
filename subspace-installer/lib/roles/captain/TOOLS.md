@@ -35,6 +35,42 @@ or report the specific permission needed. Crew report to their captain.
   tests check Xvfb and a Vulkan driver such as Mesa. For offline diagrams
   use `mermaid-render`. For charts check for Flint. Inspect the output.
 
+### Shared build capacity
+
+On a shared VM coordinate one heavy job at a time unless the operator
+provides independent capacity. Include pushes with expensive hooks, large
+builds, full suites and database test runs. Continue light work in parallel.
+
+1. Prepare the checkout and pin the head first. Crew ask their captain.
+   The captain requests a slot in fleet command with the ship, job, head
+   and expected duration. Wait for the rear admiral's grant. Never occupy
+   a slot while waiting for a worker, quota, review or dependency.
+2. Before starting, check `uptime`, `nproc`, `free -h` and the ship's
+   resource report. On Linux with cgroup v2, find your group from the
+   `0::` entry in `/proc/self/cgroup` under `/sys/fs/cgroup`. Check
+   `memory.current`, `memory.high`, `memory.max`, `memory.pressure` and
+   changes to `memory.events` there and at the engine limit if readable.
+   The ship shares memory with its crew and reviewers. File cache counts
+   too. Spare VM memory does not rule out ship throttling. Respect local
+   stop limits. Defer extra reviews and cap build workers at the source.
+3. On Linux where permitted, guard the foreground command with a shared
+   advisory lock on the installed fleet directory. For example, for an
+   authorised Rust push from a branch with the correct upstream, use
+   `flock -n -E 75 --close /opt/subspace-fleet env CARGO_BUILD_JOBS=2 git push`.
+   Substitute the actual approved command and explicit destination when
+   needed. Keep normal hooks and all checks. This lock only coordinates
+   participants on the same filesystem. If busy, report back and requeue.
+   A child can also exit 75, so check whether it started. If the lock is
+   unavailable, coordinate directly through the rear admiral.
+4. Release the slot in the same thread on completion, failure, interruption
+   or inability to start. Record the head, step, exit status, peak usage
+   if known and whether anything was published. Check for surviving jobs
+   before handing over. A closed task can leave a build running. If you
+   cannot safely stop your own abandoned job, report the process, checkout
+   and task to the operator. After a resource stop, change conditions before
+   retrying. Arrange a quiet window or approved runner for that exact head.
+   Never change limits or interrupt another ship's work to make room.
+
 ### Test services
 
 A missing daemon need not block a test. Prefer the project's fixture.

@@ -288,3 +288,24 @@ The shared store tests exercise concurrent requests, repeated and changed
 payloads, different callers and entries, activity counts, media separation
 and replays at the screenshot limit. HTTP tests send both kinds of keys and
 check the original response and invalid-key errors.
+
+### Follow-ups (SUB-163)
+
+- An Add resolves and checks the requested issue before it looks for a
+  replay. A key that already added an entry to another issue returns a typed
+  409 (`idempotency-key-reused`) and writes nothing; the issue's UUID and its
+  key replay alike.
+- A keyed screenshot upload looks for the caller's replay on the entry first,
+  whatever has happened to the entry since. With no replay, one fresh path
+  needs a live entry the caller may change, so a retry on another author's
+  removed entry gets the same typed 404 as a request without a key, not a 403.
+- Every screenshot transition is one store operation that also advances
+  `mediaRevision` and returns the entry with its ready screenshots: publishing
+  and removing screenshots together (a single upload, an Add with screenshots,
+  an MCP edit, a removal) and removing an entry, which advances the revision
+  by the ready screenshots it held.
+- Every way an upload ends (a failed or expired write, the cleanup and a
+  removal) uses one transition in `stores/uploads/query.ts`: a published
+  upload keeps its client ID and key, and a pending one releases them.
+- The Add body's and the multipart upload's `idempotencyKey` are optional
+  keys: omit them or send a string. OpenAPI no longer allows `null`.

@@ -5,6 +5,10 @@ description: Complete a bounded assignment from your captain in your own worktre
 
 1. Read the assignment's scope, files and acceptance criteria. If anything is
    unclear, ask your captain with `stargate_dm` rather than guess.
+   Use your own worktree and build directory. For a long job, report the
+   actual start time, command and head to the captain once it starts.
+   If blocked before launch, say explicitly that the job never started
+   and return the blocker immediately.
    For a fresh review follow **Fresh independent reviews** below, return
    the evidence and stop. Skip the branch and implementation steps.
    For an ordinary crew review with a required effort, check your model

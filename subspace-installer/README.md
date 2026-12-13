@@ -2989,6 +2989,14 @@ cap, so a leak in either cannot take the fleet off the air by itself;
 when the whole VM runs out of memory. Limits need the unified cgroup
 hierarchy (cgroup v2), which Ubuntu 24.04 and Debian 12 use.
 
+### Scheduling heavy checks
+
+Captains and crew share a [build procedure](lib/roles/captain/TOOLS.md#shared-build-capacity).
+The rear admiral coordinates heavy jobs on the VM. The optional Linux
+`flock` example guards cooperating foreground commands on that host.
+It does not enforce a queue or change memory limits. Reduce parallel
+build workers when several linkers could exhaust one ship's allowance.
+
 ### How the installer sizes them
 
 The installer reads the VM's memory (`MemTotal`) on every run.
@@ -3858,3 +3866,14 @@ The default is off. Each pinned OpenCode captain with crew can use `stargate_dm`
 another pinned crew-hosting captain by ID with `via: "ship"` or `via: "command"`.
 Omit `via` for local crew mail. Agent dispatch has its own switch. Setup saves the choice
 for upgrades. Use `--no-captain-peer-messages` to turn it off.
+
+### Crew hand-backs and timed check-ins
+
+The installer enables Stargate completion wakes for pinned OpenCode captains
+with crew. With agent dispatch enabled and an installed Stargate checkout
+that supports IRC timers, it also configures the command channel, pinned
+rear admiral and captain timer permissions. Older gateway pins keep their
+existing fleet tools. A captain sets one earliest deadline in an IRC turn.
+Setting another deadline or cancelling acknowledges the reminder. After ten
+minutes without acknowledgement Stargate queues one rear admiral escalation.
+No timer runs until a captain sets it.

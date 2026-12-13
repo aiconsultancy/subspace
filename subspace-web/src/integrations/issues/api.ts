@@ -209,6 +209,18 @@ export async function fetchIssueEvidence(
   return { items, more };
 }
 
+export async function fetchIssueEvidenceEntry(
+  api: ApiClient,
+  reference: string,
+  evidenceId: string,
+): Promise<IssueEvidence> {
+  return api.unwrap(
+    api.client.GET("/api/v1/issues/{reference}/evidence/{evidenceId}", {
+      params: { path: { reference, evidenceId } },
+    }),
+  );
+}
+
 export async function fetchIssuePullRequests(
   api: ApiClient,
   reference: string,
