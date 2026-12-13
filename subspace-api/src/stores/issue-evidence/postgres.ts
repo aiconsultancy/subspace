@@ -4,12 +4,11 @@ import { uploadWriteLease } from "../../storage";
 import { type Database } from "../../db";
 import { issueEvidence, uploads } from "../../schema";
 import { issueScopeReadsPostgres, issueScopeWritesPostgres } from "../issue-scope/postgres";
-import { discardPendingUpload } from "../uploads/query";
+import { deletedUpload, discardPendingUpload } from "../uploads/query";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
 import { assembleProjectEvidencePage, type ProjectEvidenceRow } from "./project-page";
 import { projectEvidencePage } from "./project-query";
 import {
-  deletedEvidenceImageKey,
   entryImagesFilter,
   evidenceImagesFilter,
   evidenceImageReplayFilter,
@@ -81,8 +80,21 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
 
 /** The PostgreSQL evidence statements. The caller's transaction supplies the locks and its snapshot. */
 export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
+  const reads = postgresIssueEvidenceReadStore(db);
+  /** Advances the media revision by the screenshots a transition changed, and reads the result. */
+  const advance = (organisationId: string, issueId: string, evidenceId: string, count: number) =>
+    Effect.gen(function* () {
+      const [entry] = count
+        ? yield* db
+            .update(issueEvidence)
+            .set({ mediaRevision: sql`${issueEvidence.mediaRevision} + ${count}` })
+            .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
+            .returning()
+        : [yield* reads.entry(organisationId, issueId, evidenceId)];
+      return { entry: entry!, images: yield* reads.images(organisationId, [evidenceId]) };
+    });
   return {
-    ...postgresIssueEvidenceReadStore(db),
+    ...reads,
     ...issueScopeWritesPostgres(db),
     replayEntry: (...scope) =>
       db
@@ -111,25 +123,6 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
         .pipe(Effect.map(([row]) => row)),
     discardPendingImage: (row) =>
       db.execute(discardPendingUpload(uploads, row)).pipe(Effect.asVoid),
-    incrementMediaRevision: (organisationId, issueId, evidenceId, count) =>
-      db
-        .update(issueEvidence)
-        .set({ mediaRevision: sql`${issueEvidence.mediaRevision} + ${count}` })
-        .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
-        .returning()
-        .pipe(Effect.map(([row]) => row!)),
-    markRemoved: (organisationId, issueId, evidenceId, change) =>
-      db
-        .update(issueEvidence)
-        .set({
-          version: change.version,
-          removedById: change.removedById,
-          removedAt: sql`now()`,
-          updatedAt: sql`now()`,
-        })
-        .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
     activeImages: (organisationId, evidenceId) =>
       db
         .select({ id: uploads.id, state: uploads.state })
@@ -149,17 +142,57 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
           })),
         )
         .returning(),
-    publishImages: (organisationId, issueId, reservedFor, evidenceId, mediaIds) =>
-      db
-        .update(uploads)
-        .set({ state: "ready", evidenceId, writeLeaseUntil: null })
-        .where(pendingEvidenceImagesFilter(uploads, organisationId, issueId, reservedFor, mediaIds))
-        .returning(),
-    deleteImages: (organisationId, evidenceId, mediaIds) =>
-      db
-        .update(uploads)
-        .set({ state: "deleted", idempotencyKey: deletedEvidenceImageKey(uploads) })
-        .where(entryImagesFilter(uploads, organisationId, evidenceId, mediaIds))
-        .pipe(Effect.asVoid),
+    changeImages: (organisationId, issueId, evidenceId, { publish, remove }) =>
+      Effect.gen(function* () {
+        const published = publish?.mediaIds.length
+          ? yield* db
+              .update(uploads)
+              .set({ state: "ready", evidenceId, writeLeaseUntil: null })
+              .where(
+                pendingEvidenceImagesFilter(
+                  uploads,
+                  organisationId,
+                  issueId,
+                  publish.reservedFor,
+                  publish.mediaIds,
+                ),
+              )
+              .returning()
+          : [];
+        const removed = remove?.length
+          ? yield* db
+              .update(uploads)
+              .set(deletedUpload(uploads))
+              .where(entryImagesFilter(uploads, organisationId, evidenceId, remove))
+              .returning({ id: uploads.id })
+          : [];
+        const snapshot = yield* advance(
+          organisationId,
+          issueId,
+          evidenceId,
+          published.length + removed.length,
+        );
+        return { ...snapshot, published };
+      }),
+    removeEntry: (organisationId, issueId, evidenceId, change) =>
+      Effect.gen(function* () {
+        const [removed] = yield* db
+          .update(issueEvidence)
+          .set({
+            version: change.version,
+            removedById: change.removedById,
+            removedAt: sql`now()`,
+            updatedAt: sql`now()`,
+          })
+          .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
+          .returning();
+        if (!removed) return undefined;
+        const ready = yield* reads.images(organisationId, [evidenceId]);
+        yield* db
+          .update(uploads)
+          .set(deletedUpload(uploads))
+          .where(entryImagesFilter(uploads, organisationId, evidenceId));
+        return yield* advance(organisationId, issueId, evidenceId, ready.length);
+      }),
   };
 }

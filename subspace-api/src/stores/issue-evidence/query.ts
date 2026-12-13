@@ -136,10 +136,6 @@ export const entryImagesFilter = (
     inArray(uploads.state, ["pending", "ready"]),
   );
 
-/** Deletion preserves replay keys only for screenshots that were published. */
-export const deletedEvidenceImageKey = (uploads: Uploads) =>
-  sql`case when ${uploads.state} = 'pending' then null else ${uploads.idempotencyKey} end`;
-
 /** The pending reservations being published together, scoped to their original owner. */
 export const pendingEvidenceImagesFilter = (
   uploads: Uploads,

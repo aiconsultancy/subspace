@@ -1,4 +1,17 @@
-import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+  type SQL,
+  type SQLWrapper,
+} from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { UploadIdentity } from "../chat-uploads/contract";
@@ -64,17 +77,32 @@ export const setUploadState = (
   where ${uploadRowFilter(table, row)}
 `;
 
+/**
+ * The one transition to `deleted`, for every way an upload ends: a failed or expired write, the
+ * cleanup and a removal. A published upload keeps its client ID and replay key, so a retry learns
+ * it was removed; a pending one releases them, so a retry can start again.
+ */
+export const deletedUpload = (table: UploadTable) => {
+  const unlessPending = (column: SQLWrapper) =>
+    sql`case when ${eq(table.state, "pending")} then null else ${column} end`;
+  return {
+    state: "deleted" as const,
+    clientId: unlessPending(table.clientId),
+    idempotencyKey: unlessPending(table.idempotencyKey),
+  };
+};
+
 const deleteUploadStatement = (
   table: UploadTable,
   row: UploadIdentity,
   eligible: SQL | undefined,
   leaseUntil?: Date | null,
-) => sql`
-  update ${table} set ${sql.identifier(table.state.name)} = ${sql.param("deleted", table.state)},
-    ${sql.identifier(table.clientId.name)} = case when ${eq(table.state, "pending")}
-      then null else ${table.clientId} end,
-    ${sql.identifier(table.idempotencyKey.name)} = case when ${eq(table.state, "pending")}
-      then null else ${table.idempotencyKey} end
+) => {
+  const deleted = deletedUpload(table);
+  return sql`
+  update ${table} set ${sql.identifier(table.state.name)} = ${sql.param(deleted.state, table.state)},
+    ${sql.identifier(table.clientId.name)} = ${deleted.clientId},
+    ${sql.identifier(table.idempotencyKey.name)} = ${deleted.idempotencyKey}
     ${
       leaseUntil === undefined
         ? sql.empty()
@@ -83,6 +111,7 @@ const deleteUploadStatement = (
   where ${and(uploadRowFilter(table, row), eligible)}
   returning ${table.id}
 `;
+};
 
 /** Releases an expired pending reservation without changing its cleanup lease. */
 export const discardPendingUpload = (table: UploadTable, row: UploadIdentity) =>
