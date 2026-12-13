@@ -18,6 +18,7 @@ import {
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 import type {
   ProjectEvidence,
+  ProjectEvidenceConflict,
   ProjectEvidenceFilters,
   ProjectEvidenceGroup,
   ProjectEvidenceRow,
@@ -244,7 +245,7 @@ async function pageEvidence(
         "Project evidence changed. Start again from page one.",
         {
           type: staleCursorType,
-        },
+        } satisfies Pick<ProjectEvidenceConflict, "type">,
       );
 
     if (page.nextCursor !== null) nextCursor = `${page.nextCursor}.${revision}`;

@@ -3,7 +3,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { AppProviders } from "@/app/AppProviders.tsx";
-import { projectEvidenceGeneration } from "@/integrations/project-evidence/keys.ts";
+import { projectEvidenceKeys } from "@/integrations/project-evidence/keys.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
@@ -17,6 +17,13 @@ const destination = "WEB";
 const unrelated = "DATA";
 const issuePath = "/issues/PLAT-31";
 
+const evidenceFilters = {
+  state: "all",
+  groupBy: "tracker",
+  addedBy: "anyone",
+  q: "",
+} as const;
+
 async function setup() {
   const services = createTestServices();
   const { queryClient } = services;
@@ -25,12 +32,17 @@ async function setup() {
   const issue = await fetchIssue(services.api, "PLAT-31");
 
   for (const project of [source, destination, unrelated])
-    queryClient.setQueryData(projectEvidenceGeneration(project).queryKey, 0);
+    queryClient.setQueryData(
+      projectEvidenceKeys.list(project, evidenceFilters),
+      { pages: [], pageParams: [] },
+    );
 
   return {
     issue,
-    generation: (project: string) =>
-      queryClient.getQueryData(projectEvidenceGeneration(project).queryKey),
+    invalidated: (project: string) =>
+      queryClient.getQueryState(
+        projectEvidenceKeys.list(project, evidenceFilters),
+      )?.isInvalidated,
     wrapper: ({ children }: { readonly children: ReactNode }) => (
       <AppProviders services={services}>{children}</AppProviders>
     ),
@@ -39,7 +51,7 @@ async function setup() {
 
 describe("issue lifecycle writes", () => {
   it("invalidates Project evidence only for the archived issue's project", async () => {
-    const { issue, generation, wrapper } = await setup();
+    const { issue, invalidated, wrapper } = await setup();
 
     server.use(
       http.post(`*/api/v1${issuePath}/archive`, () =>
@@ -56,14 +68,14 @@ describe("issue lifecycle writes", () => {
     });
 
     expect([
-      generation(source),
-      generation(destination),
-      generation(unrelated),
-    ]).toStrictEqual([1, 0, 0]);
+      invalidated(source),
+      invalidated(destination),
+      invalidated(unrelated),
+    ]).toStrictEqual([true, false, false]);
   });
 
   it("invalidates Project evidence for the source and destination of a move", async () => {
-    const { issue, generation, wrapper } = await setup();
+    const { issue, invalidated, wrapper } = await setup();
 
     server.use(
       http.post(`*/api/v1${issuePath}/move`, () =>
@@ -87,9 +99,9 @@ describe("issue lifecycle writes", () => {
     });
 
     expect([
-      generation(source),
-      generation(destination),
-      generation(unrelated),
-    ]).toStrictEqual([1, 1, 0]);
+      invalidated(source),
+      invalidated(destination),
+      invalidated(unrelated),
+    ]).toStrictEqual([true, true, false]);
   });
 });

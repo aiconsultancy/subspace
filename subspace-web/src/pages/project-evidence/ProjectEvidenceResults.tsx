@@ -4,7 +4,6 @@ import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { FoldingGroup } from "@/components/patterns/FoldingGroup.tsx";
 import { ShowMore } from "@/components/patterns/ShowMore.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { isApiError } from "@/lib/api/errors.ts";
 
 import { ProjectEvidenceIssue } from "./ProjectEvidenceIssue.tsx";
 
@@ -104,14 +103,6 @@ export function ProjectEvidenceResults({
     ));
   }
 
-  function moreProblem() {
-    if (!list.isFetchNextPageError) return null;
-
-    return isApiError(list.error, "invalid")
-      ? "This evidence page could not be opened. Reload the page to continue."
-      : "More evidence did not load. Try again.";
-  }
-
   return (
     <>
       <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
@@ -144,9 +135,28 @@ export function ProjectEvidenceResults({
       <ShowMore
         hasMore={list.hasNextPage}
         loading={list.isFetching}
-        problem={moreProblem()}
+        problem={
+          list.isFetchNextPageError && !list.restartRequired
+            ? "More evidence did not load. Try again."
+            : null
+        }
         onMore={list.handleMore}
       />
+      {list.restartRequired ? (
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          <p role="alert" className="text-[13px] text-danger">
+            This evidence page could not be opened.
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={list.isFetching}
+            onClick={list.handleRestart}
+          >
+            Restart from page one
+          </Button>
+        </div>
+      ) : null}
     </>
   );
 }

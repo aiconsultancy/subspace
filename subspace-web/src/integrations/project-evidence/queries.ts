@@ -1,21 +1,20 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { useLiveRefresh } from "@/integrations/live/hooks.ts";
 import { isApiError } from "@/lib/api/errors.ts";
+import { shouldRetry } from "@/lib/query-client.ts";
 
 import { fetchProjectEvidence, staleCursorType } from "./api.ts";
-import { invalidateProjectEvidence } from "./invalidation.ts";
-import { projectEvidenceGeneration, projectEvidenceKeys } from "./keys.ts";
-import { projectEvidenceResults } from "./results.ts";
+import {
+  invalidateProjectEvidence,
+  restartProjectEvidence,
+} from "./invalidation.ts";
+import { projectEvidenceKeys } from "./keys.ts";
+import { matchesEvidenceDirectory, projectEvidenceResults } from "./results.ts";
 
-import type {
-  InfiniteData,
-  QueryClient,
-  QueryKey,
-} from "@tanstack/react-query";
-import type { ProjectEvidence, ProjectEvidenceFilters } from "./types.ts";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type { EvidenceContinuation, ProjectEvidenceFilters } from "./types.ts";
 
 function projectReadDenied(error: unknown) {
   return (
@@ -34,13 +33,15 @@ function staleCursor(error: unknown) {
 
 function discardProjectEvidence(
   client: QueryClient,
-  projectKey: ReturnType<typeof projectEvidenceKeys.project>,
+  project: string,
   deniedKey: QueryKey,
 ) {
   const cache = client.getQueryCache();
   const denied = cache.find({ queryKey: deniedKey });
 
-  for (const query of cache.findAll({ queryKey: projectKey })) {
+  for (const query of cache.findAll({
+    queryKey: projectEvidenceKeys.project(project),
+  })) {
     if (query === denied) {
       // Keep the denying read running so it can publish its error.
       query.setState({ data: undefined, dataUpdatedAt: 0 });
@@ -52,71 +53,70 @@ function discardProjectEvidence(
   }
 }
 
-/** One project and filter set, with the rest of the pages pulled on demand. */
+/** One cached snapshot per project and filter set, with more pages on demand. */
 export function useProjectEvidence(
   project: string | null,
   filters: ProjectEvidenceFilters,
 ) {
   const { api, queryClient } = useServices();
   const key = project ?? "";
-  const generationOptions = projectEvidenceGeneration(key);
-  const { data: generation = 0 } = useQuery(generationOptions);
-  const queryKey = projectEvidenceKeys.list(key, filters, generation);
-
-  const previous = queryClient
-    .getQueriesData<InfiniteData<ProjectEvidence, string | undefined>>({
-      queryKey: projectEvidenceKeys.filters(key, filters),
-    })
-    .findLast(
-      ([oldKey, data]) => oldKey.at(-1) !== generation && data !== undefined,
-    )?.[1];
+  const queryKey = projectEvidenceKeys.list(key, filters);
 
   const list = useInfiniteQuery({
     queryKey,
     enabled: project !== null,
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    initialPageParam: undefined as EvidenceContinuation | undefined,
+    getNextPageParam: (page, [first]) =>
+      page.nextCursor === null || first === undefined
+        ? undefined
+        : {
+            cursor: page.nextCursor,
+            directory: { groups: first.groups, summary: first.summary },
+          },
     queryFn: async ({ client, pageParam, signal }) => {
       try {
-        return await fetchProjectEvidence(api, key, filters, pageParam, signal);
+        const page = await fetchProjectEvidence(
+          api,
+          key,
+          filters,
+          pageParam?.cursor,
+          signal,
+        );
+
+        if (
+          !signal.aborted &&
+          pageParam !== undefined &&
+          !matchesEvidenceDirectory(pageParam.directory, page)
+        ) {
+          restartProjectEvidence(client, queryKey);
+        }
+
+        return page;
       } catch (error) {
         if (!signal.aborted) {
           if (projectReadDenied(error))
-            discardProjectEvidence(
-              client,
-              projectEvidenceKeys.project(key),
-              queryKey,
-            );
-          else if (
-            pageParam !== undefined &&
-            staleCursor(error) &&
-            client.getQueryData(generationOptions.queryKey) === generation
-          )
-            invalidateProjectEvidence(client, key);
+            discardProjectEvidence(client, key, queryKey);
+          else if (pageParam !== undefined && staleCursor(error))
+            restartProjectEvidence(client, queryKey);
         }
 
         throw error;
       }
     },
-    placeholderData: () => previous,
     select: projectEvidenceResults,
   });
 
-  // Placeholder data lasts until the response. A transient failure still
-  // shows the previous generation, with a retry and without its cursor.
-  const data = useMemo(
-    () =>
-      projectReadDenied(list.error)
-        ? undefined
-        : (list.data ?? (previous && projectEvidenceResults(previous))),
-    [list.data, list.error, previous],
-  );
+  const data = projectReadDenied(list.error) ? undefined : list.data;
 
-  const rejected = staleCursor(list.error);
-  const hasNextPage = list.hasNextPage && !rejected && data !== undefined;
+  const restartRequired =
+    list.isFetchNextPageError &&
+    !shouldRetry(0, list.error) &&
+    data !== undefined;
 
-  // Evidence writes arrive as ordinary issue changes. Reconnection may also
-  // have missed a change, so start a fresh read in either case.
+  const hasNextPage =
+    list.hasNextPage && !restartRequired && data !== undefined;
+
+  // Reconnection may have missed an issue change: start at page one too.
   useLiveRefresh(project === null ? [] : [project], () => {
     if (project !== null) invalidateProjectEvidence(queryClient, project);
   });
@@ -125,15 +125,13 @@ export function useProjectEvidence(
     data,
     error: list.error,
     hasNextPage,
-    isFetching: list.isFetching || rejected,
-    isFetchNextPageError: list.isFetchNextPageError && !rejected,
+    isFetching: list.isFetching,
+    isFetchNextPageError: list.isFetchNextPageError,
     isRefetchError:
-      list.isError &&
-      !rejected &&
-      !list.isFetchNextPageError &&
-      data !== undefined,
+      list.isError && !list.isFetchNextPageError && data !== undefined,
+    restartRequired,
     handleRestart: () => {
-      invalidateProjectEvidence(queryClient, key);
+      restartProjectEvidence(queryClient, queryKey);
     },
     handleMore: () => {
       if (hasNextPage) void list.fetchNextPage({ cancelRefetch: false });
