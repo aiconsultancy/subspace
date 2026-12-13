@@ -87,6 +87,30 @@ class OptionRules(unittest.TestCase):
         for name in names:
             self.assertRegex(name, r"^CAPTURE_[A-Z_]+$")
 
+    def test_listed_choices_are_the_fixture_servers_own(self):
+        flags = {"subspace_api_test_server.py": {"--decision-scenario": "CAPTURE_DECISION_SCENARIO",
+                                                 "--phone-pairing": "CAPTURE_PHONE_PAIRING",
+                                                 "--managed-irc": "CAPTURE_MANAGED_IRC",
+                                                 "--direct-project-role": "CAPTURE_DIRECT_PROJECT_ROLE"},
+                 "fleet_api_test_server.py": {"--crew-detail-mode": "CAPTURE_CREW_DETAIL_MODE"}}
+        for script, options in flags.items():
+            tree = ast.parse((SCRIPTS / script).read_text())
+            constants = {target.id: node.value for node in tree.body if isinstance(node, ast.Assign)
+                         for target in node.targets if isinstance(target, ast.Name)}
+            found = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument" and node.args:
+                    flag = getattr(node.args[0], "value", None)
+                    for keyword in node.keywords:
+                        if keyword.arg == "choices" and flag in options:
+                            value = keyword.value
+                            if isinstance(value, ast.Name):
+                                value = constants[value.id]
+                            found[options[flag]] = tuple(ast.literal_eval(value))
+            self.assertEqual(set(found), set(options.values()), script)
+            for name, choices in found.items():
+                self.assertEqual(capture.OPTIONS_BY_NAME[name].choices, choices, name)
+
     def test_every_option_is_read(self):
         source = (SCRIPTS / "capture.py").read_text()
         api = (SCRIPTS / "subspace_api_test_server.py").read_text()

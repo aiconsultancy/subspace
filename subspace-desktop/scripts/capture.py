@@ -112,7 +112,8 @@ OPTIONS = (
     Option("CAPTURE_RELATIONS_UNAVAILABLE", "1", "the Subspace API fixture omits embedded relations and refuses "
            "the separate read; the fixture reads this variable itself"),
     Option("CAPTURE_DECISION_SCENARIO", "<scenario>", "the Decisions fixture",
-           ("normal", "missing", "forbidden", "unavailable", "conflict", "paging", "choices")),
+           ("normal", "missing", "forbidden", "unavailable", "conflict", "paging", "choices", "choices-expired",
+            "answer-notes", "design-approval", "document-approval", "named-approval-group")),
     Option("CAPTURE_IRC_CREDENTIAL", "1", "the Subspace API fixture issues fictional IRC sign-ins, so Channels "
            "keeps a network for each server the fixture's fleets use"),
     Option("CAPTURE_MANAGED_IRC", "<1|credential-error>", "start loopback Ergo with the real IRC auth hook and "
@@ -464,7 +465,7 @@ class LinuxBackend(Backend):
         # capture with a stub app on machines that have no Vulkan driver.
         if self._vulkan():
             return []
-        return [f"Linux capture needs a Vulkan driver, and there is none in {' or '.join(VULKAN_ICD_DIRS[:2])}. "
+        return [f"Linux capture needs a Vulkan driver, and there is none in {spoken_list(VULKAN_ICD_DIRS)}. "
                 f"Install one with: {install_command(self.manager, VULKAN_DRIVER)}"]
 
     def folders(self, home: Path) -> tuple:

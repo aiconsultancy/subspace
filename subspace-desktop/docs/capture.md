@@ -94,8 +94,8 @@ On Ubuntu 24.04 these runtime packages are `dbus-daemon`, `fonts-dejavu-core`,
 `libvulkan1`, `mesa-vulkan-drivers`, `xvfb` and `xauth`.
 Capture stops when a tool is missing and gives the command that installs
 it, with `apt-get` on Debian and Ubuntu or `dnf` on Fedora. It warns when no
-Vulkan driver manifest is in `/usr/share/vulkan/icd.d` or
-`/etc/vulkan/icd.d`, and suggests `mesa-vulkan-drivers`.
+Vulkan driver manifest is in `/usr/share/vulkan/icd.d`, `/etc/vulkan/icd.d`
+or `/usr/local/share/vulkan/icd.d`, and suggests `mesa-vulkan-drivers`.
 
 An X server alone does not provide the GPU API. If GPUI reports no suitable
 adapter or cannot initialise its renderer, check that the Vulkan loader and
@@ -222,10 +222,14 @@ install it.
 
 ## Option reference
 
-Unset and empty options are the same. Capture refuses an unknown
-`CAPTURE_FLEET_TOKEN` or `CAPTURE_UPLOAD_SCENARIO`; the fixture servers
-refuse other unknown values, and capture then reports that a fixture server
-did not start.
+Unset and empty options are the same. Capture itself refuses an unknown
+`CAPTURE_FLEET_TOKEN` or `CAPTURE_UPLOAD_SCENARIO`. The fixture servers
+refuse an unknown `CAPTURE_DECISION_SCENARIO`, `CAPTURE_PHONE_PAIRING`,
+`CAPTURE_MANAGED_IRC`, `CAPTURE_DIRECT_PROJECT_ROLE` or
+`CAPTURE_CREW_DETAIL_MODE`, and a delay or port that is not a number; capture
+then reports that a fixture server did not start. Nothing checks the other
+values: `CAPTURE_STARTUP_FAILURE` treats any value but `system` or
+`headscale-error` as `1`, and an option shown as `=1` is on for any value.
 
 - `CAPTURE_THEME=<name>`: Saved `appearance.theme` (default: none saved, which shows Cupertino Dark).
 - `CAPTURE_FIRST_RUN=1`: No `state.json` or `config.json`, as at a new install's first start; it refuses `CAPTURE_THEME`, `CAPTURE_STATE`, `CAPTURE_CONFIG`, `CAPTURE_IRC_CONFIG` and `CAPTURE_FLEET_API`.
@@ -242,7 +246,7 @@ did not start.
 - `CAPTURE_NO_UPDATES_STREAM=1`: The Subspace API fixture has no live updates stream.
 - `CAPTURE_NO_EVIDENCE=1`: The Subspace API fixture has no issue evidence routes.
 - `CAPTURE_RELATIONS_UNAVAILABLE=1`: The Subspace API fixture omits embedded relations and refuses the separate read; the fixture reads this variable itself.
-- `CAPTURE_DECISION_SCENARIO=<scenario>`: The Decisions fixture. One of `normal`, `missing`, `forbidden`, `unavailable`, `conflict`, `paging` or `choices`.
+- `CAPTURE_DECISION_SCENARIO=<scenario>`: The Decisions fixture. One of `normal`, `missing`, `forbidden`, `unavailable`, `conflict`, `paging`, `choices`, `choices-expired`, `answer-notes`, `design-approval`, `document-approval` or `named-approval-group`.
 - `CAPTURE_IRC_CREDENTIAL=1`: The Subspace API fixture issues fictional IRC sign-ins, so Channels keeps a network for each server the fixture's fleets use.
 - `CAPTURE_MANAGED_IRC=<1|credential-error>`: Start loopback Ergo with the real IRC auth hook and one initiative; `credential-error` shows the failed credential read.
 - `CAPTURE_INITIATIVE_SETTINGS=1`: Let the fictional administrator edit initiative settings.
