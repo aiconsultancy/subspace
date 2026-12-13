@@ -121,6 +121,101 @@ class EvidenceTests(SERVER.FixtureCase):
                           'The evidence this request added has since been removed.'))
         self.assertEqual(self.get(path)['items'], [])
 
+    def test_project_evidence_groups_keep_totals_and_filter_the_preview_rows(self):
+        path = '/projects/SUB/evidence'
+        with self.server.lock:
+            issue = self.server.fixture.find_issue('SUB-4')
+            issue['state'] = next(state for state in FIXTURE.states('SUB') if state['type'] == 'completed')
+        tracker = self.get(path)
+        self.assertEqual(tracker['summary'], dict(
+            issuesWithEvidence=2, entries=3, completedWithoutEvidence=1))
+        group, = tracker['groups']
+        self.assertEqual((group['tracker']['identifier'], group['issuesWithEvidence'], group['issuesTotal']),
+                         ('SUB-1', 2, 2))
+
+        done = self.get(path + '?groupBy=milestone&state=completed')
+        group, = done['groups']
+        self.assertEqual((group['milestone']['name'], group['issuesWithEvidence'], group['issuesTotal']),
+                         ('First delivery', 1, 2))
+        self.assertEqual([row['identifier'] for row in done['items']], ['SUB-3'])
+
+        opened = self.get(path + '?groupBy=none&state=open')
+        self.assertEqual(opened['summary']['completedWithoutEvidence'], 0)
+        self.assertEqual(opened['groups'], [dict(key='all', tracker=None, milestone=None,
+                                                 issuesWithEvidence=1, issuesTotal=4)])
+        self.assertEqual([row['identifier'] for row in opened['items']], ['SUB-2'])
+        self.assertEqual(self.get('/projects/OPS/evidence?groupBy=none')['groups'][0]['issuesWithEvidence'], 0)
+
+    def test_project_evidence_cursor_filters_and_absent_route(self):
+        path = '/projects/SUB/evidence'
+        first = self.get(path + '?limit=1')
+        cursor = urlencode({'cursor': first['nextCursor']})
+        second = self.get(path + '?' + cursor)
+        self.assertNotEqual(first['items'][0]['id'], second['items'][0]['id'])
+        self.assertEqual(second['groups'], first['groups'])
+        self.assertEqual(second['summary'], first['summary'])
+        self.assertEqual(self.request(path + '?groupBy=none&' + cursor)[0], 400)
+        self.assertIsNone(second['nextCursor'])
+
+        person = self.get(path + '?addedBy=people&q=cold%20cache')
+        row, = person['items']
+        self.assertEqual((row['evidenceCount'], len(row['evidence'])), (1, 1))
+        self.assertEqual(self.get(path + '?addedBy=agents&q=cold%20cache')['items'], [])
+        self.server.fixture.issue_evidence.available = False
+        self.assertEqual(self.media_request(path)[:2], (404, b""))
+
+    def test_project_preview_breaks_timestamp_ties_by_descending_entry_id(self):
+        with self.server.lock:
+            fixture = self.server.fixture
+            issue = fixture.find_issue('SUB-2')
+            entries = fixture.issue_evidence.entries[issue['id']]
+            for entry in entries:
+                entry['createdAt'] = '2026-11-28T12:00:00Z'
+            expected = sorted((entry['id'] for entry in entries), reverse=True)
+
+        report = self.get('/projects/SUB/evidence')
+        row = next(item for item in report['items'] if item['identifier'] == 'SUB-2')
+        self.assertEqual([entry['id'] for entry in row['evidence']], expected)
+
+    def test_project_evidence_cursor_stales_when_order_changes_with_the_same_totals(self):
+        path = '/projects/SUB/evidence?groupBy=none'
+        first = self.get(path + '&limit=1')
+        cursor = urlencode({'cursor': first['nextCursor']})
+        second = self.get(path + '&' + cursor)
+        with self.server.lock:
+            fixture = self.server.fixture
+            for entry in fixture.issue_evidence.entries[second['items'][0]['id']]:
+                entry['createdAt'] = '2099-01-01T00:00:00Z'
+
+        status, problem, headers = self.request(path + '&' + cursor)
+        self.assertEqual((status, problem['type'], headers['Content-Type']),
+                         (409, 'urn:subspace:problem:stale-cursor', 'application/problem+json'))
+        rebuilt = self.get(path + '&limit=1')
+        self.assertEqual(rebuilt['summary'], first['summary'])
+        self.assertEqual(rebuilt['groups'], first['groups'])
+        self.assertEqual(rebuilt['items'][0]['id'], second['items'][0]['id'])
+        continuation = self.get(path + '&' + urlencode({'cursor': rebuilt['nextCursor']}))
+        self.assertEqual(continuation['items'][0]['id'], first['items'][0]['id'])
+
+    def test_project_evidence_previews_never_mix_screenshots_and_attachments(self):
+        issue = '/issues/SUB-2'
+        path = '/projects/SUB/evidence'
+        project = self.get(path)
+        row = next(item for item in project['items'] if item['identifier'] == 'SUB-2')
+        entry = next(entry for entry in row['evidence'] if entry['media'])
+        image = entry['media'][0]
+        image_path = image['url'].removeprefix('/api/v1')
+        status, data, _ = self.media_request(image_path)
+        self.assertEqual(status, 200)
+        for suffix, key in [('/images', 'id'), ('/attachments', 'mediaId'),
+                            ('/attachments/removed', 'mediaId')]:
+            self.assertNotIn(image['id'], [item[key] for item in self.get(issue + suffix)['items']])
+        self.assertEqual(self.media_request('/issues/attachments/' + image['id'])[0], 404)
+        status, attachment = self.upload(issue + '/attachments', 'diagram.png', 'image/png', data)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.get(path), project)
+        self.assertEqual(self.media_request(image_path.replace(image['id'], attachment['mediaId']))[0], 404)
+
     def test_screenshot_replay_returns_the_current_media_snapshot(self):
         path = '/issues/SUB-1/evidence'
         _, entry, _ = self.request(path, {'title': 'Playback'})

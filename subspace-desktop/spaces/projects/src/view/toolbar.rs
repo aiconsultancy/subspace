@@ -11,7 +11,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use crate::{Projects, Tab, initiative};
+use crate::{Projects, Tab, initiative, navigation::Destination};
 
 pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspace::Toolbar {
     let units = leading_units(this, cx);
@@ -19,11 +19,12 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspa
     // A hidden initiative picker opens from the overflow menu's chevron.
     this.menu_anchors.set_toolbar(&leading);
     let mut bar = workspace::Toolbar::new("projects-toolbar").strip();
-    if let Some(detail) = &this.milestone_pages.detail {
-        let label = match detail.from {
+    if this.milestone_pages.detail.is_some() {
+        let label = match this.tab {
             Tab::Overview => "Back to overview",
             Tab::Milestones => "Back to milestones",
             Tab::Documents => "Back to documents",
+            Tab::Evidence => "Back to project evidence",
         };
         bar = bar.leading(
             icon_button("milestone-back", Intent::Quiet, IconName::ArrowLeft, label)
@@ -37,12 +38,18 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspa
 fn leading_units(this: &Projects, cx: &mut Context<Projects>) -> Vec<OverflowUnit> {
     let owner = cx.entity().downgrade();
     let initiative = initiative_unit(this, owner.clone(), cx);
-    let overview = page_unit(this, Tab::Overview, owner.clone());
-    let milestones = page_unit(this, Tab::Milestones, owner.clone());
-    let documents = page_unit(this, Tab::Documents, owner);
-    [initiative, overview, milestones, documents]
+    initiative
         .into_iter()
-        .flatten()
+        .chain(
+            [
+                Tab::Overview,
+                Tab::Milestones,
+                Tab::Documents,
+                Tab::Evidence,
+            ]
+            .into_iter()
+            .filter_map(|tab| page_unit(this, tab, owner.clone())),
+        )
         .collect()
 }
 
@@ -69,18 +76,27 @@ fn initiative_unit(this: &Projects, owner: WeakEntity<Projects>, cx: &App) -> Op
     ))
 }
 
-/// Overview and Milestones, with the current view selected.
+/// Project pages, with the current view latched.
 fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<OverflowUnit> {
     this.selected.as_ref()?;
+    if this.available_page(tab) != tab {
+        return None;
+    }
     let blocked = this.editing_held();
     let label = match tab {
         Tab::Overview => "Overview",
         Tab::Milestones => "Milestones",
         Tab::Documents => "Documents",
+        Tab::Evidence => "Project evidence",
     };
-    let open = tab == this.tab;
+    let active = if this.milestone_pages.detail.is_some() {
+        Tab::Milestones
+    } else {
+        this.tab
+    };
+    let open = tab == active;
     let show = move |owner: &WeakEntity<Projects>, cx: &mut App| {
-        _ = owner.update(cx, |this, cx| show_page(this, tab, cx));
+        _ = owner.update(cx, |this, cx| this.show_page(Destination::Page(tab), cx));
     };
     let menu_owner = owner.clone();
     let entry = PopupEntry::new(move || {
@@ -102,24 +118,4 @@ fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<O
         },
         vec![entry],
     ))
-}
-
-/// Shows the open project's overview or its milestones, leaving a
-/// milestone's page.
-pub(super) fn show_page(this: &mut Projects, tab: Tab, cx: &mut Context<Projects>) {
-    if this.editing_held() || (this.tab == tab && this.milestone_pages.detail.is_none()) {
-        return;
-    }
-    this.milestone_pages.detail = None;
-    this.milestone_pages.preview = None;
-    if this.tab != tab {
-        this.documents.close_page();
-    }
-    this.tab = tab;
-    if tab == Tab::Documents {
-        this.show_documents(cx);
-    } else {
-        this.read_recent_documents(cx);
-    }
-    cx.notify();
 }

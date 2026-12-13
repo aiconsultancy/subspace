@@ -2,7 +2,7 @@
 
 ## Overview
 
-Open **Projects**, next to **Issues**, to browse projects and manage their milestones and documents.
+Open **Projects**, next to **Issues**, to browse projects, manage milestones and documents, and review project evidence.
 
 App-wide **Search** finds previously fetched projects and milestones in the
 local cache. Choose **Search → Sources & model** to turn off or clear that
@@ -48,6 +48,29 @@ the panel. While it is hidden, the properties appear in the page.
 Open a linked issue to work on it in Issues. **Back** returns to the milestone
 and its scroll position. **Back** from the milestone restores the project view
 you came from.
+
+### Project evidence
+
+Select **Project evidence** after **Documents** to see issues with evidence in
+the selected project. Group the list by **Tracker** or **Milestone**, or choose
+**None** for one list. Filter for **All states**, **Done** or **Open**. A group
+heading shows how many issues match out of the total in that group. Use
+**Load more issues** to continue through the results. If the next page fails
+to load, the current rows stay visible and **Retry** requests that page again.
+
+Each row shows the issue state and key, evidence titles, the latest entry's
+date and author, and its screenshot previews. Select the issue title or a
+screenshot to open the issue in **Issues**, where you can view the full
+screenshots. **Back** restores the original filters and reveals the issue
+you opened, loading further pages when needed.
+
+The **Evidence** inspector group shows the number of matching issues and
+entries, and how many completed issues have no evidence. The status bar shows
+the number of matching issues. **Refresh** updates the list while keeping
+the current results in view. **Project evidence** appears when the connected
+API supports the project evidence read. If the project is unavailable, the
+page shows the error and offers **Retry**. App-wide Search finds the underlying
+issues and projects through their existing sources.
 
 ## Actions
 

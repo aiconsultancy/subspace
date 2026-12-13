@@ -12,7 +12,7 @@ use super::{client, page, person};
 
 const ISSUE: &str = "00000000-0000-4000-8000-000000000001";
 
-fn entry(id: &str, issue: &str) -> Value {
+pub(super) fn entry(id: &str, issue: &str) -> Value {
     json!({
         "id":id, "issueId":issue, "title":"Fixture evidence", "note":null,
         "media":[{"id":"screenshot","fileName":"Fixture.png","contentType":"image/png",
