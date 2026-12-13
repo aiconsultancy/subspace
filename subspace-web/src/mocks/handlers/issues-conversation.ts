@@ -1,10 +1,11 @@
 /**
  * The conversation on an issue: comments and replies, editing and resolving
- * threads, the activity feed, ticking to-dos, and following.
+ * threads, the activity feed, to-dos, and following.
  */
 import { HttpResponse, http } from "msw";
 
 import { isRecord } from "@/lib/is-record.ts";
+import { todoTextError } from "@/lib/todo-text.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
@@ -193,34 +194,64 @@ function setTodo(
   todoId: string | readonly string[] | undefined,
   body: Readonly<Record<string, unknown>>,
 ) {
+  const { text, done, version } = body;
+
+  if (
+    typeof version !== "number" ||
+    !Number.isInteger(version) ||
+    version < 1 ||
+    (text !== undefined &&
+      (typeof text !== "string" || todoTextError(text) !== null)) ||
+    (done !== undefined && typeof done !== "boolean")
+  )
+    return problem(400, "The request contains invalid fields.");
+
+  if (!canEdit(issue.projectKey)) return forbidden();
+
+  if (issue.archivedAt !== null)
+    return problem(
+      409,
+      "Unarchive the issue and project before changing todos.",
+    );
+
   const todo = issueStore().todos.find(
     (item) => item.id === todoId && item.issueId === issue.id,
   );
 
-  if (!todo) return problem(404, "That to-do isn't on this issue.");
+  if (!todo) return problem(404, "Todo not found.");
 
-  if (!canEdit(issue.projectKey)) return forbidden();
-
-  if (body["version"] !== todo.version)
-    return problem(409, "Someone else changed this to-do.", {
+  if (version !== todo.version)
+    return problem(409, "The todo version is stale.", {
       currentVersion: todo.version,
     });
 
-  if (typeof body["done"] === "boolean" && body["done"] !== todo.done) {
-    const me = signedInPerson().id;
+  if (text === undefined && done === undefined)
+    return problem(400, "Supply todo text or completion status.");
 
-    todo.done = body["done"];
-    todo.doneAt = todo.done ? new Date().toISOString() : null;
-    todo.doneById = todo.done ? me : null;
-    recordActivity(issue, todo.done ? "item.completed" : "item.reopened", me, {
-      todoId: todo.id,
-    });
+  const trimmed = typeof text === "string" ? text.trim() : todo.text;
+  const completionChanged = typeof done === "boolean" && done !== todo.done;
+
+  if (trimmed === todo.text && !completionChanged)
+    return HttpResponse.json(todoOf(todo));
+
+  const me = signedInPerson().id;
+  const at = new Date().toISOString();
+
+  if (completionChanged) {
+    todo.done = done;
+    todo.doneAt = done ? at : null;
+    todo.doneById = done ? me : null;
   }
 
-  if (typeof body["text"] === "string" && body["text"].trim() !== "")
-    todo.text = body["text"];
-
+  todo.text = trimmed;
   todo.version += 1;
+  todo.updatedById = me;
+  todo.updatedAt = at;
+  const action = done ? "item.completed" : "item.reopened";
+
+  recordActivity(issue, completionChanged ? action : "item.edited", me, {
+    todoId: todo.id,
+  });
   liveChange(issue, "issueTodoChanged");
 
   return HttpResponse.json(todoOf(todo));

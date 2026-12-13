@@ -13,10 +13,10 @@ import {
   listTodosSqlite,
   reorderTodosSqlite,
 } from "./stores/todos/sqlite";
-import { Todo } from "./todo-model";
-import { Line, pageOf, Ref, Uuid } from "./validation";
+import { Todo, TodoText } from "./todo-model";
+import { pageOf, Ref, Uuid } from "./validation";
 
-const Text = Schema.Trim.pipe(Schema.decodeTo(Line(500)));
+const Text = Schema.Trim.pipe(Schema.decodeTo(TodoText));
 export const Add = Schema.Struct({
   text: Schema.optional(Text),
   items: Schema.optional(

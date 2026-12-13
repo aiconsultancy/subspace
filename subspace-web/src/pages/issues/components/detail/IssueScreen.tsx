@@ -51,6 +51,7 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
       {issue ? (
         <IssueDetailView
           key={accessResets}
+          issueKey={issueKey}
           issue={issue}
           project={page.project}
           canEdit={page.canEdit}

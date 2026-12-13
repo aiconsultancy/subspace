@@ -23,6 +23,7 @@ import type {
   IssueTodo,
   Label,
   MoveIssueBody,
+  TodoChange,
   WorkflowState,
 } from "./types.ts";
 
@@ -456,16 +457,16 @@ export async function moveIssueToProject(
   );
 }
 
-export async function setTodoDone(
+export async function updateTodo(
   api: ApiClient,
   reference: string,
   todo: Pick<IssueTodo, "id" | "version">,
-  done: boolean,
+  change: TodoChange,
 ) {
   return api.unwrap(
     api.client.PATCH("/api/v1/issues/{reference}/todos/{todoId}", {
       params: { path: { reference, todoId: todo.id } },
-      body: { version: todo.version, done },
+      body: { ...change, version: todo.version },
     }),
   );
 }

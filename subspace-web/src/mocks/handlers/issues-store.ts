@@ -78,6 +78,8 @@ export interface TodoRecord {
   doneAt: string | null;
   createdById: string;
   doneById: string | null;
+  updatedById: string | null;
+  updatedAt: string;
   version: number;
 }
 
@@ -205,6 +207,8 @@ function seedTodos(): TodoRecord[] {
       doneAt: seed.done ? "2026-11-29T15:40:00Z" : null,
       createdById: people[seed.by].id,
       doneById: seed.done ? people[seed.by].id : null,
+      updatedById: null,
+      updatedAt: seed.done ? "2026-11-29T15:40:00Z" : "2026-11-23T09:00:00Z",
       version: 1,
     };
   });
