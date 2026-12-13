@@ -28,7 +28,19 @@ if (window.origin === "null" && window.parent !== window) {
           root.setAttribute("width", String(width));
           root.setAttribute("height", String(height));
         }
-        port1.postMessage(new XMLSerializer().serializeToString(root));
+        port1.postMessage({
+          svg: new XMLSerializer().serializeToString(root),
+          title:
+            root
+              .querySelector(":scope > title")
+              ?.textContent?.trim()
+              .slice(0, 200) ?? "",
+          description:
+            root
+              .querySelector(":scope > desc")
+              ?.textContent?.trim()
+              .slice(0, 2000) ?? "",
+        });
       } catch {
         port1.postMessage(null);
       } finally {

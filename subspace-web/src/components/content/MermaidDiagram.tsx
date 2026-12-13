@@ -1,9 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 
 import { renderMermaid } from "@/lib/markdown/mermaid-renderer.ts";
 import { themeStore } from "@/lib/theme.ts";
 
 import type { ReactNode } from "react";
+import type { DiagramImage } from "@/lib/markdown/mermaid-renderer.ts";
 import type { ThemeName } from "@/lib/theme.ts";
 
 export interface MermaidDiagramProps {
@@ -17,7 +18,7 @@ export interface MermaidDiagramProps {
 interface Result {
   readonly source: string;
   readonly theme: ThemeName;
-  readonly url: string | null;
+  readonly image: DiagramImage | null;
 }
 
 /** Render a Mermaid block without showing its source while the image loads. */
@@ -32,14 +33,15 @@ export function MermaidDiagram({
   );
 
   const [result, setResult] = useState<Result>();
+  const descriptionId = useId();
 
   useEffect(() => {
     const controller = new AbortController();
 
     async function update() {
-      const url = await renderMermaid(source, theme, controller.signal);
+      const image = await renderMermaid(source, theme, controller.signal);
 
-      if (!controller.signal.aborted) setResult({ source, theme, url });
+      if (!controller.signal.aborted) setResult({ source, theme, image });
     }
 
     void update();
@@ -49,14 +51,14 @@ export function MermaidDiagram({
     };
   }, [source, theme]);
 
-  const url =
+  const image =
     result?.source === source && result.theme === theme
-      ? result.url
+      ? result.image
       : undefined;
 
   let preview: ReactNode;
 
-  if (url === undefined) {
+  if (image === undefined) {
     preview = (
       <output className="flex items-center gap-2 text-sm text-muted-foreground">
         <span
@@ -66,14 +68,30 @@ export function MermaidDiagram({
         Rendering diagram…
       </output>
     );
-  } else if (url === null) {
+  } else if (image === null) {
     preview = fallback ?? (
       <output className="text-sm text-muted-foreground">
         The diagram could not be rendered.
       </output>
     );
   } else {
-    preview = <img className="max-w-none" src={url} alt="Mermaid diagram" />;
+    preview = (
+      <>
+        <img
+          className="max-w-none"
+          src={image.url}
+          alt={image.title || "Mermaid diagram"}
+          aria-describedby={
+            image.description === "" ? undefined : descriptionId
+          }
+        />
+        {image.description === "" ? null : (
+          <span id={descriptionId} className="sr-only">
+            {image.description}
+          </span>
+        )}
+      </>
+    );
   }
 
   return (
@@ -89,7 +107,7 @@ export function MermaidDiagram({
       >
         {preview}
       </div>
-      {showDisclosure && url !== undefined ? (
+      {showDisclosure && result !== undefined ? (
         <details className="mt-1 text-sm text-muted-foreground">
           <summary className="w-fit cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring">
             Diagram source
@@ -103,7 +121,7 @@ export function MermaidDiagram({
             className="my-2 overflow-auto text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
             data-scrolls=""
           >
-            <code>{source}</code>
+            <code>{image === undefined ? "Rendering diagram…" : source}</code>
           </pre>
         </details>
       ) : null}

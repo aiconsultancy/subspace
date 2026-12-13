@@ -62,7 +62,9 @@ test("an uploaded project diagram opens as an image with an explicit source view
     {
       name: "release-flow.mmd",
       mimeType: "application/octet-stream",
-      buffer: Buffer.from("graph LR\n  Build --> Deploy"),
+      buffer: Buffer.from(
+        "graph LR\n  accTitle: Release work\n  accDescr: Shows build followed by deployment.\n  Build --> Deploy",
+      ),
     },
   ]);
 
@@ -72,13 +74,39 @@ test("an uploaded project diagram opens as an image with an explicit source view
 
   const viewer = page.getByRole("dialog", { name: "release-flow.mmd" });
 
-  await expect(
-    viewer.getByRole("img", { name: "Mermaid diagram" }),
-  ).toBeVisible();
+  const image = viewer.getByRole("img", { name: "Release work" });
+
+  await expect(image).toBeVisible();
+  await expect(image).toHaveAccessibleDescription(
+    "Shows build followed by deployment.",
+  );
   await expect(viewer.getByText("Build --> Deploy")).toHaveCount(0);
 
   const source = viewer.getByRole("button", { name: "Show source" });
 
   await source.click();
   await expect(viewer.getByText("Build --> Deploy")).toBeVisible();
+});
+
+test("all queued diagrams time out when the renderer cannot start", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.route("**/assets/mermaid/index.html", async (route) => {
+    await route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>Diagram renderer</title>",
+    });
+  });
+  await page.goto(gallery, { waitUntil: "domcontentloaded" });
+
+  const diagrams = page.getByRole("region", { name: "Diagrams" });
+
+  await expect(
+    diagrams.getByText("Rendering diagram…", { exact: true }),
+  ).toHaveCount(2);
+  await page.clock.fastForward(16_000);
+  await expect(
+    diagrams.getByText("The diagram could not be rendered."),
+  ).toHaveCount(2);
 });
