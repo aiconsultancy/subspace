@@ -390,6 +390,70 @@ class IncidentMonitoringTests(unittest.TestCase):
             runtime.incident_monitoring_config([{**watch, "mode": "observe"}], None, None, "claude")
 
 
+class AgentEgressTests(unittest.TestCase):
+    def test_configuration_accepts_and_deduplicates_networks_and_hosts(self):
+        config = example_config()
+        config["agentEgress"] = ["10.42.0.0/24:1", "[FD12:3456::/64]:65535", "git.example.com:443",
+                                 "[fd12:3456:0:0::/64]:65535", "GIT.EXAMPLE.COM:443", "169.254.169.254/32:80"]
+        cfg = validate(config, officer_secrets(), check_files=False)
+        self.assertEqual(cfg["agentEgress"], [
+            (ipaddress.ip_network("10.42.0.0/24"), 1),
+            (ipaddress.ip_network("fd12:3456::/64"), 65535),
+            ("git.example.com", 443),
+            (ipaddress.ip_network("169.254.169.254/32"), 80),
+        ])
+
+    def test_rejects_malformed_cidrs(self):
+        for destination in ("10.42.0.0/24", "db.example.com/24:443", "[10.42.0.0/24]:443", "fd12::/64:443",
+                            "[fe80::%eth0/64]:443", "10.42.0.0/255.255.255.0:443", "10.42.0.0/24:443 "):
+            with self.subTest(destination), self.assertRaisesRegex(Invalid, "Invalid agent egress destination"):
+                runtime.agent_egress([destination])
+
+    def test_rejects_host_bits_invalid_prefix_lengths_and_invalid_ports(self):
+        for destination in ("10.42.0.1/24:443", "[fd12::1/64]:443", "10.42.0.0/33:443", "[fd12::/129]:443"):
+            with self.subTest(destination), self.assertRaisesRegex(Invalid, "valid prefix length and no host bits"):
+                runtime.agent_egress([destination])
+        for destination in ("10.42.0.0/24:0", "[fd12::/64]:65536", "10.42.0.0/24:100000"):
+            with self.subTest(destination), self.assertRaisesRegex(Invalid, "port must be between 1 and 65535"):
+                runtime.agent_egress([destination])
+
+    def test_rejects_cidrs_that_overlap_metadata_destinations(self):
+        for destination in (
+            "169.254.0.0/16:443", "169.254.0.23/32:80", "169.254.10.10/32:80", "169.254.42.42/32:80",
+            "169.254.169.0/24:80",
+            "100.64.0.0/10:443", "100.100.100.200/32:80", "0.0.0.0/0:80",
+            "[fc00::/7]:443", "[fd00:42::42/128]:80", "[fd00:a9fe:a9fe::1/128]:80", "[fd00:c1::a9fe:a9fe/128]:80",
+            "[fd00:ec2::254/128]:80", "[fd20:ce::254/128]:80",
+            "[fe80::/10]:443", "[fe80::a9fe:a9fe/128]:80", "[::/0]:80",
+        ):
+            with self.subTest(destination), self.assertRaisesRegex(Invalid, "metadata"):
+                runtime.agent_egress([destination])
+
+    def test_rendered_rules_allow_cidrs_without_resolving_them(self):
+        config = example_config()
+        config["agentEgress"] = ["10.42.0.0/24:5432", "[fd12:3456::/64]:443", "db.example.com:8443",
+                                 "169.254.169.254/32:80"]
+        cfg = validate(config, officer_secrets(), check_files=False)
+        uids = {f"ss-{person['id']}": uid for uid, person in enumerate(cfg["members"], 701)}
+        uids.update({runtime.GATEWAY: 900, runtime.VIEW: 901})
+        dns_result = [(None, None, None, "", ("10.42.0.0", 8443))]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "identity").mkdir()
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
+                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+                    patch.object(runtime.network, "resolvers", return_value=[]), \
+                    patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
+                runtime.render_firewall(cfg, {})
+        resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
+        rendered = write.call_args_list[0].args[1]
+        self.assertIn("meta skuid { 701, 702 } jump officer_destinations", rendered)
+        reject = rendered.index("ip daddr { 10.0.0.0/8")
+        for allowance in ("ip daddr 10.42.0.0/24 tcp dport 5432 return", "ip6 daddr fd12:3456::/64 tcp dport 443 return",
+                          "ip daddr 10.42.0.0 tcp dport 8443 return", "ip daddr 169.254.169.254/32 tcp dport 80 return"):
+            self.assertLess(rendered.index(allowance), reject)
+
+
 class FleetPolicyTests(unittest.TestCase):
     def test_cloudflare_previews_need_https_and_a_credential_path_without_a_local_port(self):
         config = example_config()

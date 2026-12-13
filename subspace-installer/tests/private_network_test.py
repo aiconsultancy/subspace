@@ -15,7 +15,9 @@ from unittest.mock import patch
 
 VM = Path(__file__).resolve().parents[1] / "vm"
 sys.path.insert(0, str(VM))
+sys.path.insert(0, str(VM.parent / "lib"))
 import fleet_setup  # noqa: E402
+import network  # noqa: E402
 import private_network  # noqa: E402
 from private_network import IngressPlan, Network, PrivateNetworkError, check_certificate, check_running_api  # noqa: E402
 
@@ -747,7 +749,7 @@ class RenderTests(unittest.TestCase):
 
 class AuditTests(unittest.TestCase):
     def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
-              fleet_output=None, fleet_policy=None):
+              isolation="", key_vault=False, fleet_output=None, fleet_policy=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -760,6 +762,7 @@ case ${0##*/} in
     nft) case "$*" in
              *'chain inet subspace_lockdown prerouting') echo 'tcp dport 9443 ip saddr != { 10.0.0.0/8 } drop' ;;
              *'table inet subspace_lockdown') echo 'policy drop' ;;
+             '-n list table inet subspace_isolation') printf '%s\\n' "$AUDIT_ISOLATION" ;;
              *'table inet subspace_fleet') printf '%s\\n' "$AUDIT_FLEET_OUTPUT" ;;
              *'chain inet subspace_fleet private_egress')
                  printf '%s\\n' 'type filter hook output' 'meta skuid { 701, 702 } jump officer_destinations' ;;
@@ -770,7 +773,9 @@ case ${0##*/} in
          esac ;;
     id) case "$*" in '-u -- ss-atlas') echo 701 ;; '-u -- ss-ouzel') echo 702 ;; *) exec /usr/bin/id "$@" ;; esac ;;
     python3) if [[ $3 == listeners ]]; then exec /usr/bin/python3 -B "$AUDIT_HELPER" listeners "$4";
+             elif [[ $3 == metadata-uids ]]; then exec "$AUDIT_PYTHON" "$@";
              else test "$AUDIT_GUARD" = yes; fi ;;
+    getent) if [[ $* == 'passwd 0' ]]; then echo 'root:x:0:0:root:/root:/bin/bash'; else exit 2; fi ;;
     openssl) test "$AUDIT_NEAR_EXPIRY" = no ;;
     docker) case $1 in
                 ps) echo mock-id ;;
@@ -781,9 +786,13 @@ case ${0##*/} in
 esac
 ''')
             mock.chmod(0o755)
-            for command in ("ss", "jq", "nft", "id", "python3", "docker", "ip", "systemctl", "curl", "sshd", "openssl"):
+            for command in ("ss", "jq", "nft", "id", "python3", "getent", "docker", "ip", "systemctl", "curl",
+                            "sshd", "openssl"):
                 (bin_dir / command).symlink_to("fixture")
-            (root / "answers.json").touch(mode=0o600)
+            answers = root / "answers.json"
+            answers.touch(mode=0o600)
+            if key_vault:
+                answers.write_text('{"keyVault": "https://vault.example.com"}')
             (root / "subspace-private-network").mkdir()
             (root / "subspace-private-network/tls.pem").touch(mode=0o600)
             fleet = root / "subspace-fleet"
@@ -798,6 +807,7 @@ esac
             if fleet_policy is not None:
                 (fleet / "firewall.nft").write_text(fleet_policy)
             program = (VM / "audit.sh").read_text().replace("export PATH=", f'export PATH="{bin_dir}":', 1)
+            program = re.sub(r"^here=.*$", 'here="$AUDIT_VM"', program, flags=re.M)
             program = re.sub(r"^\(\( EUID == 0 \)\).*$", "", program, flags=re.M)
             # Use only fixtures, never live host files or firewall. The fixture owns its answers, not root.
             program = program.replace('/root/fleet', str(root)).replace('[[ $owner != root ]]',
@@ -809,10 +819,31 @@ esac
             return subprocess.run(["bash", str(script)], text=True, capture_output=True, env={
                 **os.environ, "AUDIT_CHOICE": choice, "AUDIT_GUARD": "yes" if guard else "no",
                 "AUDIT_HELPER": str(VM / "private_network.py"),
+                "AUDIT_VM": str(VM), "AUDIT_PYTHON": sys.executable, "AUDIT_ISOLATION": isolation,
                 "AUDIT_SOCKETS": sockets, "AUDIT_PUBLISHED": published or "{}",
                 "AUDIT_NEAR_EXPIRY": "yes" if near_expiry else "no",
                 "AUDIT_FLEET_OUTPUT": fleet_output or "",
             })
+
+    def test_metadata_requires_the_live_jump_and_every_endpoint_rule(self):
+        isolation = network.isolation_rules([], metadata_users=[])
+        # nft lists an inet default reject in its shorter form.
+        isolation = isolation.split("table inet subspace_isolation {", 1)[1]
+        isolation = "table inet subspace_isolation {" + isolation.replace(" with icmpx port-unreachable", "")
+        passed = "PASS  Only these users can reach the cloud metadata service: root."
+        result = self.audit("", choice="", isolation=isolation, key_vault=True)
+        self.assertIn(passed, result.stdout)
+        for missing in ("jump metadata_destinations", "ip daddr 100.100.100.200", "ip6 daddr fd00:ec2::254"):
+            with self.subTest(missing=missing):
+                partial = "\n".join(line for line in isolation.splitlines() if missing not in line)
+                result = self.audit("", choice="", isolation=partial, key_vault=True)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("FAIL  Cloud metadata protection is missing or incomplete.", result.stdout)
+                self.assertNotIn(passed, result.stdout)
+        partial = isolation.replace("fd00:ec2::254 meta skuid != 0", "fd00:ec2::254 meta skuid != { 0, 64502 }")
+        result = self.audit("", choice="", isolation=partial)
+        self.assertIn("WARN  Cloud metadata protection is missing or incomplete.", result.stdout)
+        self.assertNotIn(passed, result.stdout)
 
     def test_fleet_firewall_audit_matches_the_generated_output_chain_in_order(self):
         hook = "type filter hook output priority filter; policy accept;"

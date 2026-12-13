@@ -3577,11 +3577,21 @@ def render_web(cfg, ports, seed, tokens, after):
 
 def agent_egress(values):
     require(isinstance(values, list) and all(isinstance(value, str) for value in values),
-            "agentEgress must be an array of HOST:PORT entries.")
-    try:
-        return list(dict.fromkeys((host(name), port) for name, port in map(network.endpoint, values)))
-    except (Invalid, ValueError):
-        raise Invalid("Invalid agent egress destination. Use HOST:PORT or [IPv6]:PORT.") from None
+            "agentEgress must be an array of TCP destinations.")
+    entries = []
+    for value in values:
+        if "/" in value:
+            try:
+                entries.append(network.cidr_endpoint(value))
+            except ValueError as error:
+                raise Invalid(f"Invalid agent egress destination. {error}") from None
+            continue
+        try:
+            name, port = network.endpoint(value)
+            entries.append((host(name), port))
+        except (Invalid, ValueError):
+            raise Invalid("Invalid agent egress destination. Use HOST:PORT or [IPv6]:PORT.") from None
+    return list(dict.fromkeys(entries))
 
 
 def slack_model_proxy_uids(agents, operators):
@@ -3615,7 +3625,7 @@ def render_firewall(cfg, engines):
     native = [person for person in cfg["members"] if person["harness"]["type"] == "claude-sdk"]
     irc = cfg["irc"]
     try:
-        allowed = {address for name, port in cfg["agentEgress"] for address in network.destinations(name, port)}
+        allowed = {row for destination, port in cfg["agentEgress"] for row in network.destinations(destination, port)}
         if native and irc["mode"] == "remote":
             for person in native:
                 allowed.update(network.destinations(irc["host"], irc["port"], officers[person["id"]]))
