@@ -184,6 +184,18 @@ saved in this browser under `localStorage` `subspace.comments.order`
 (`newest` or `oldest`; newest until one is chosen). Details:
 [the change record](docs/changes/comment-order/README.md).
 
+## Global search
+
+Select **Search** in the top bar, press Cmd+K or Ctrl+K, or press `/` when
+focus is outside an editor. The palette searches issues, decisions and
+projects you can read. Filter by type or project, or type the full key to
+open an issue or decision. Use the arrow keys to select a result, Enter to
+open it, and Escape to return to the page.
+
+With no search text, the palette offers page shortcuts and up to five recent
+records from the signed-in account. Access changes and sign-out clear recent
+records. The palette appears when the signed-in API supports global search.
+
 ## Checks
 
 ```sh

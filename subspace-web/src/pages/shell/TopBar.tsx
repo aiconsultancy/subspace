@@ -1,6 +1,7 @@
 import { Icon } from "@/components/patterns/Icon.tsx";
 
 import { UserMenu } from "./UserMenu.tsx";
+import { SearchAction } from "./search/SearchAction.tsx";
 
 import type { Ref } from "react";
 
@@ -63,6 +64,7 @@ export function TopBar({
         ref={actionsRef}
         className="flex shrink-0 items-center gap-2 whitespace-nowrap"
       />
+      <SearchAction />
       <UserMenu onSignOut={onSignOut} />
     </header>
   );
