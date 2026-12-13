@@ -156,7 +156,8 @@ evidence list --issue NAV-12
   it again whenever the head moves or the captures change. It prints
   whether it added, updated or left the entry unchanged.
 - **Work with no pull request** gets one entry: run `add` without `--pr`
-  and with the same title and commit to bring it up to date.
+  and with the same title to bring it up to date in place, whatever the
+  commit. Use a different title for a different piece of work.
 - The helper checks every image first (PNG, JPEG, GIF or WebP, at most
   10 MiB and 4,096 px on a side; at most 12 on an entry) and uploads only
   to the entry's own routes, never the issue's images or attachments.

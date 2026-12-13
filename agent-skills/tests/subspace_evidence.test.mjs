@@ -305,6 +305,36 @@ describe("add", () => {
     assert.equal(uploads(api).length, 0);
   });
 
+  test("work with no pull request keeps one entry, found by its title, when the commit moves", async t => {
+    const { api, file, run } = await fixture(t);
+    const [first, second] = await Promise.all([file("first.png", png(10, 10, "1")), file("second.png", png(10, 10, "2"))]);
+    const args = (commit, image) => ["add", "--issue", "SUB-146", "--title", "Local check", "--commit", commit, "--image", image];
+    assert.equal((await run(args("aaaaaaa", first))).code, 0);
+    const moved = await run(args("bbbbbbb", second));
+    assert.equal(moved.code, 0, moved.stderr);
+    assert.match(moved.stdout, /^updated evidence .*: kept 0, uploaded 1, removed 1/);
+    const entries = api.live();
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].commitSha, "bbbbbbb");
+    assert.deepEqual(entries[0].media.map(image => image.fileName), ["second.png"]);
+    // A different title is different work, and gets an entry of its own.
+    assert.equal((await run(["add", "--issue", "SUB-146", "--title", "Other check"])).code, 0);
+    assert.equal(api.live().length, 2);
+  });
+
+  test("refuses to guess between two entries with no pull request and the same title", async t => {
+    const { api, run } = await fixture(t);
+    for (const commit of ["aaaaaaa", "bbbbbbb"]) {
+      assert.equal((await run(["add", "--issue", "SUB-146", "--title", "Twin", "--commit", commit, "--pr", `${PR}${commit}`])).code, 0);
+    }
+    for (const entry of api.entries.values()) entry.pullRequestUrl = null;
+    const writes = api.requests.filter(request => request.method !== "GET").length;
+    const result = await run(["add", "--issue", "SUB-146", "--title", "Twin", "--commit", "ccccccc"]);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /has 2 entries for "Twin" with no pull request .* not clear which to update/);
+    assert.equal(api.requests.filter(request => request.method !== "GET").length, writes);
+  });
+
   test("an entry removed after an earlier run is not added again with the same key", async t => {
     const { api, run } = await fixture(t);
     const args = ["add", "--issue", "SUB-146", "--title", "Once"];

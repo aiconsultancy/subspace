@@ -426,14 +426,18 @@ export async function add(api, request) {
   const { issue, fields } = request;
   const { id: issueId } = await api.issue(issue);
   const live = await api.list(issue);
-  if (fields.pullRequestUrl) {
-    const matches = live.filter(entry => entry.pullRequestUrl === fields.pullRequestUrl);
-    if (matches.length > 1) {
-      throw new CommandError(`${issue} has ${matches.length} entries for ${fields.pullRequestUrl} `
-        + `(${matches.map(entry => entry.id).join(", ")}), so it is not clear which to update. Keep one, then run again.`);
-    }
-    if (matches.length) return update(api, request, matches[0]);
+  // One live entry per piece of work: the entry for the same pull request, or, with none, the
+  // entry with no pull request and the same title.
+  const same = fields.pullRequestUrl
+    ? entry => entry.pullRequestUrl === fields.pullRequestUrl
+    : entry => entry.pullRequestUrl === null && entry.title === fields.title;
+  const matches = live.filter(same);
+  if (matches.length > 1) {
+    const work = fields.pullRequestUrl ?? `"${fields.title}" with no pull request`;
+    throw new CommandError(`${issue} has ${matches.length} entries for ${work} `
+      + `(${matches.map(entry => entry.id).join(", ")}), so it is not clear which to update. Keep one, then run again.`);
   }
+  if (matches.length) return update(api, request, matches[0]);
   let created;
   try {
     created = await api.create(issue, { ...fields, idempotencyKey: entryKey(issueId, fields) });
