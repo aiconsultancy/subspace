@@ -20,6 +20,9 @@ import {
   entryOn,
   evidenceAuthor,
   evidenceDto,
+  evidenceRequest,
+  evidenceRequests,
+  keyedScreenshotOwners,
   recordChange,
   screenshots,
   writeRefusal,
@@ -38,15 +41,42 @@ const imagesPath = `${entryPath}/images`;
 const imagePath = `${imagesPath}/:mediaId`;
 
 function issueMissing() {
-  return problem(404, "Issue not found.");
+  return problem(404, "Issue not found.", {
+    type: "urn:subspace:problem:issue-not-found",
+  });
 }
 
 function entryMissing() {
-  return problem(404, "Evidence not found.");
+  return problem(404, "Evidence not found.", {
+    type: "urn:subspace:problem:evidence-not-found",
+  });
 }
 
 function imageMissing() {
-  return problem(404, "Evidence screenshot not found.");
+  return problem(404, "Evidence screenshot not found.", {
+    type: "urn:subspace:problem:evidence-image-not-found",
+  });
+}
+
+function removed(detail: string) {
+  return problem(410, detail, {
+    type: "urn:subspace:problem:evidence-removed",
+  });
+}
+
+function uploadReply(
+  issue: IssueRecord,
+  entry: IssueEvidence,
+  image: IssueEvidenceImage,
+) {
+  return HttpResponse.json(
+    {
+      ...image,
+      mediaRevision: entry.mediaRevision,
+      media: evidenceDto(issue, entry).media,
+    },
+    { status: 201 },
+  );
 }
 
 function saveEntry(
@@ -73,6 +103,23 @@ function saveEntry(
 
   if (fields instanceof Response) return fields;
 
+  const key =
+    entry === undefined ? evidenceRequest(body["idempotencyKey"]) : undefined;
+
+  if (key instanceof Response) return key;
+
+  const replayId = key === undefined ? undefined : evidenceRequests.get(key);
+
+  if (replayId !== undefined) {
+    const saved = entries.get(replayId);
+    const savedIssue = saved && findIssue(saved.issueId);
+
+    return saved && savedIssue
+      ? (writeRefusal(savedIssue) ??
+          HttpResponse.json(evidenceDto(savedIssue, saved), { status: 201 }))
+      : removed("The evidence this request added has since been removed.");
+  }
+
   if (
     entry &&
     issueEvidenceFieldNames.every((field) => entry[field] === fields[field])
@@ -95,6 +142,7 @@ function saveEntry(
         id: nextId(),
         issueId: issue.id,
         media: [],
+        mediaRevision: 0,
         createdAt: now,
         updatedAt: now,
         createdBy: person,
@@ -106,6 +154,8 @@ function saveEntry(
       };
 
   entries.set(saved.id, saved);
+
+  if (key !== undefined) evidenceRequests.set(key, saved.id);
   recordChange(issue, saved, entry ? "evidence.edited" : "evidence.added");
 
   return HttpResponse.json(evidenceDto(issue, saved), {
@@ -132,6 +182,21 @@ async function uploadImage(
   const bytes = new Uint8Array(await file.arrayBuffer());
   const entry = entryOn(issue, evidenceId);
 
+  const idempotencyKey = form?.get("idempotencyKey");
+  const key = evidenceRequest(idempotencyKey, evidenceId);
+
+  if (key instanceof Response) return key;
+
+  const replayId = key === undefined ? undefined : evidenceRequests.get(key);
+
+  if (replayId !== undefined) {
+    const saved = entry?.media.find(({ id }) => id === replayId);
+
+    return saved && entry
+      ? uploadReply(issue, entry, saved)
+      : removed("The screenshot this request uploaded has since been removed.");
+  }
+
   if (!entry) return entryMissing();
 
   const refusal = writeRefusal(issue, entry);
@@ -155,11 +220,26 @@ async function uploadImage(
     url: `/api/v1/issues/${issue.id}/evidence/${entry.id}/images/${id}`,
   };
 
+  if (key !== undefined) {
+    evidenceRequests.set(key, id);
+    keyedScreenshotOwners.set(id, evidenceAuthor().userId);
+  }
+
+  const published =
+    typeof idempotencyKey === "string" ? { ...image, idempotencyKey } : image;
+
   screenshots.set(id, bytes);
-  entries.set(entry.id, { ...entry, media: [...entry.media, image] });
+
+  const updated = {
+    ...entry,
+    media: [...entry.media, published],
+    mediaRevision: entry.mediaRevision + 1,
+  };
+
+  entries.set(entry.id, updated);
   recordChange(issue, entry, "evidence.edited", { addedMediaId: id });
 
-  return HttpResponse.json(image, { status: 201 });
+  return uploadReply(issue, updated, published);
 }
 
 export const handlers = [
@@ -187,6 +267,19 @@ export const handlers = [
       return issue ? saveEntry(body, issue) : issueMissing();
     }),
   ),
+  http.get(
+    entryPath,
+    mockRoute(({ params }) => {
+      const issue = findIssue(String(params["reference"]));
+      const entry = issue && entryOn(issue, String(params["evidenceId"]));
+
+      if (!issue) return issueMissing();
+
+      return entry
+        ? HttpResponse.json(evidenceDto(issue, entry))
+        : entryMissing();
+    }),
+  ),
   http.patch(
     entryPath,
     mockRoute(async ({ params, request }) => {
@@ -194,7 +287,9 @@ export const handlers = [
       const issue = findIssue(String(params["reference"]));
       const entry = issue && entryOn(issue, String(params["evidenceId"]));
 
-      return issue && entry ? saveEntry(body, issue, entry) : entryMissing();
+      if (!issue) return issueMissing();
+
+      return entry ? saveEntry(body, issue, entry) : entryMissing();
     }),
   ),
   http.post(
@@ -204,7 +299,9 @@ export const handlers = [
       const issue = findIssue(String(params["reference"]));
       const entry = issue && entryOn(issue, String(params["evidenceId"]));
 
-      if (!issue || !entry) return entryMissing();
+      if (!issue) return issueMissing();
+
+      if (!entry) return entryMissing();
 
       const refusal =
         writeRefusal(issue, entry) ??
@@ -223,6 +320,7 @@ export const handlers = [
         ...entry,
         version: entry.version + 1,
         media: [],
+        mediaRevision: entry.mediaRevision + entry.media.length,
         canEdit: false,
       });
     }),
@@ -234,7 +332,7 @@ export const handlers = [
 
       return issue
         ? uploadImage(issue, String(params["evidenceId"]), request)
-        : entryMissing();
+        : issueMissing();
     }),
   ),
   http.get(
@@ -244,6 +342,10 @@ export const handlers = [
       const entry = issue && entryOn(issue, String(params["evidenceId"]));
       const image = entry?.media.find(({ id }) => id === params["mediaId"]);
       const bytes = image && screenshots.get(image.id);
+
+      if (!issue) return issueMissing();
+
+      if (!entry) return entryMissing();
 
       if (!image || !bytes) return imageMissing();
 
@@ -264,7 +366,11 @@ export const handlers = [
       const entry = issue && entryOn(issue, String(params["evidenceId"]));
       const image = entry?.media.find(({ id }) => id === params["mediaId"]);
 
-      if (!issue || !entry || !image) return imageMissing();
+      if (!issue) return issueMissing();
+
+      if (!entry) return entryMissing();
+
+      if (!image) return imageMissing();
 
       const refusal = writeRefusal(issue, entry);
 
@@ -274,6 +380,7 @@ export const handlers = [
 
       const saved = {
         ...entry,
+        mediaRevision: entry.mediaRevision + 1,
         media: entry.media.filter(({ id }) => id !== image.id),
       };
 

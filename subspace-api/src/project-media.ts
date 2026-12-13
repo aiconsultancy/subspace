@@ -203,13 +203,12 @@ function storeProjectAttachment(
       {
         reserve: (reserved) => writes.reserveProject(member, reference, reserved, reuseOriginal),
         publish: (row) => writes.publishProject(member, row),
-        stateOf: writes.stateOf,
-        discardPending: writes.discardPending,
+        cleanup: writes.cleanup,
       },
       file,
       bytes,
       // Finish or release the reservation if the caller disconnects during the blob write.
-      { settle: true },
+      { finishOnDisconnect: true },
     ),
     // Reservation and publication checked that the project is active, so the file can be deleted.
     (row) => projectAttachmentDto(row, member, "available"),

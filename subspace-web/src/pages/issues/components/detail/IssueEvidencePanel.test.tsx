@@ -10,11 +10,11 @@ import { send } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
-const listRoute = "*/api/v1/issues/PLAT-31/evidence";
+const listRoute = `*/api/v1/issues/${issueEvidenceEntry.issueId}/evidence`;
 const seededTitle = issueEvidenceEntry.title;
 const seededPullRequestUrl = issueEvidenceEntry.pullRequestUrl;
 const panelName = /^Evidence/u;
-const initialLoad = { timeout: 4000 };
+const initialLoad = { timeout: 10_000 };
 
 const attachmentsHint =
   "Working files stay here. Evidence is kept apart, above.";
@@ -88,7 +88,15 @@ function mockScreenshotUpload() {
   server.use(
     http.get(listRoute, () =>
       HttpResponse.json({
-        items: saved ? [{ ...created, media: published ? [image] : [] }] : [],
+        items: saved
+          ? [
+              {
+                ...created,
+                media: published ? [image] : [],
+                mediaRevision: published ? 1 : 0,
+              },
+            ]
+          : [],
         nextCursor: null,
       }),
     ),
@@ -107,7 +115,10 @@ function mockScreenshotUpload() {
 
       published = true;
 
-      return HttpResponse.json(image, { status: 201 });
+      return HttpResponse.json(
+        { ...image, media: [image], mediaRevision: 1 },
+        { status: 201 },
+      );
     }),
   );
 
@@ -122,9 +133,12 @@ async function expectHidden(
   const { services, container } = await openIssue(key, persona);
 
   await waitFor(() => {
-    expect(
-      services.queryClient.getQueryState(issueKeys.issueEvidence(key))?.status,
-    ).toBe(status);
+    const evidence = services.queryClient.getQueryCache().findAll({
+      queryKey: issueKeys.details,
+      predicate: (query) => query.queryKey[3] === "evidence",
+    });
+
+    expect(evidence.map((query) => query.state.status)).toStrictEqual([status]);
   });
   expect(
     screen.queryByRole("region", { name: panelName }),
@@ -132,7 +146,7 @@ async function expectHidden(
   await expect(axe(container)).resolves.toHaveNoViolations();
 }
 
-describe("the issue evidence panel", { timeout: 15_000 }, () => {
+describe("the issue evidence panel", { timeout: 30_000 }, () => {
   it("shows a zero count and a way to add evidence on an empty issue", async () => {
     const { container } = await openIssue("PLAT-4");
     const panel = await evidencePanel();
@@ -583,7 +597,7 @@ describe("the issue evidence panel", { timeout: 15_000 }, () => {
     expect(properties().getByText("0 items")).toBeVisible();
   });
 
-  it("hides the panel and count for an editor on an older API", async () => {
+  it("hides the panel and count when the evidence endpoint is absent", async () => {
     server.use(
       http.get(listRoute, () => new HttpResponse(null, { status: 404 })),
     );

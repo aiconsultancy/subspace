@@ -178,6 +178,28 @@ issues without a dedicated tracker as children by setting their `parentId` to
 the tracker's ID or issue key. Keep its title so agents can find it. Its state follows
 its children, so completing all the children can close the tracker until new work is filed.
 
+## Global search
+
+`GET /api/v1/search?q=<text>` searches the issues, decisions and projects the
+caller can list. `q` takes 1 to 200 characters after trimming. The optional
+`types` parameter is a comma-separated selection of `issues`, `decisions`
+and `projects`. The per-type `limit` defaults to 6 and accepts 1 to 20.
+
+A project key or UUID in `project` narrows issues and decisions. An unknown
+or inaccessible project gives empty issue and decision groups. Each group
+contains `items` and `hasMore`, including groups left out of `types`.
+
+- Issues match exact keys, former keys, UUIDs, titles and summaries. Exact
+  matches lead, followed by most recent activity. Archived issues and issues
+  in archived projects are excluded.
+- Decisions match exact keys, key prefixes, titles and tags in any status.
+  Exact matches lead, followed by newest first.
+- Projects match keys and names. Exact keys lead, followed by name. Archived
+  projects are excluded.
+
+Issue and decision hits contain an ID, identifier, title and project key.
+Project hits contain an ID, key, name and archive flag.
+
 ## Issue attachments and recent project documents
 
 Projects can set `requireFrontendDesignApproval` and
@@ -283,6 +305,9 @@ discarding an unposted comment attachment.
 
 ### Project attachments
 
+Agents can delete the project files they uploaded. Human project contributors
+can delete any project file.
+
 A project can hold files of its own, such as briefs, spreadsheets and
 diagrams, apart from any issue. They take the same types and 10 MB limit as
 issue attachments and are read in the same ways. Anyone who can read the
@@ -313,7 +338,7 @@ Each upload records `project.attachmentAdded` in the audit log. MCP clients use
 `subspace_list_project_attachments`, `subspace_get_project_attachment`,
 `subspace_read_project_attachment` (a page of extracted text, or the image
 itself), `subspace_create_project_attachment` (base64 content of a file of at most
-180,000 bytes, so that it fits in one MCP request, with larger files uploaded
+10,000,000 bytes, with the same limit for files uploaded
 through the route above; a retry of the same file by the same caller returns
 the file already added) and
 `subspace_delete_project_attachment`. See the
@@ -349,12 +374,24 @@ Every change, screenshots included, records issue activity
 only), so the audit log and live issue updates follow. Evidence sends no inbox
 notification. Moving an issue to another project carries its evidence with it.
 
+The web app sends an `idempotencyKey` in the Add JSON body and as a multipart
+field beside `file` for screenshots. Other API callers may omit either key.
+Keys use 1 to 128 characters, starting with an ASCII letter or digit and
+continuing with letters, digits,
+`_`, `.`, `:` or `-`. Reuse the key if a reply is lost. Each caller has their
+own keys within the organisation, and screenshot keys also belong to a
+single entry. A replay returns the first result even if the request changed.
+It records no further activity or screenshot slot. The uploader can read the
+key on their own screenshots to recognise an upload before its reply arrives.
+Entries and upload replies carry the complete media collection and its
+`mediaRevision`.
+
 Evidence screenshots are not attachments. They are uploads of their own kind,
 tied to their entry, and the two never mix:
 
 - The images, attachments and removed attachments lists never include an
-  evidence screenshot. The attachment routes and MCP tools cannot read, view,
-  share, remove, restore or delete one.
+  evidence screenshot. Use the evidence routes or the
+  [MCP evidence tools](#issue-and-project-evidence-tools) to work with screenshots.
 - An evidence screenshot has no `subspace-media:` reference, so a
   description, comment or document cannot embed one.
 - An evidence screenshot never counts towards frontend design approval. That
@@ -719,6 +756,13 @@ for clients and the backing database and take credentials from runtime configura
 
 Update streams return 429 at the configured limits and 503 while the listener
 reconnects. Clients can retry with backoff and refresh their issue data over REST.
+
+### File storage
+
+For S3-compatible storage, a client timeout cannot prove that the bucket has
+stopped processing an accepted PUT. As a backstop, set a bucket lifecycle rule
+to expire abandoned objects under the `<organisation ID>-` upload key prefix,
+with a filter that excludes uploads you need to keep.
 
 ## The web app
 
@@ -1255,8 +1299,9 @@ using the same URL and header. Keep the bearer in the harness's credential store
 and refresh it before expiry. `tools/list` gives the current input schemas.
 `initialize` returns short server instructions on filing work: search before
 creating, size an issue to one working session, give it a one-line summary,
-group related issues under a tracker, and start a person's local agent's text
-with the on-behalf marker.
+group related issues under a tracker, start a person's local agent's text
+with the on-behalf marker, and add evidence when an issue is finished, with
+screenshots for UI changes.
 The issue and comment tools' descriptions repeat them where they apply, and
 the [tracker skills](../agent-skills/README.md) hold the full rules.
 Issue, comment, checklist, planning, decision, review and document mutations
@@ -1298,6 +1343,47 @@ Use `archived=true` when listing comments over REST or MCP to find archived
 roots. Read replies with the usual endpoint or tool. Restoring a thread brings
 back the original root and replies with their authors, timestamps and IDs.
 Clients can check for `issueThreadArchive` in the `/api/v1/me` feature list.
+
+### Issue and project evidence tools
+
+| Tool                             | What to pass                                                                                                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `subspace_list_issue_evidence`   | `issue` (key or UUID), with optional `cursor` and `limit`.                                                                            |
+| `subspace_add_issue_evidence`    | `issue` and `title`, with optional `note`, `pullRequestUrl`, `commitSha`, `uploads` and `relayedCrew`.                                |
+| `subspace_update_issue_evidence` | `issue`, `evidenceId` and `version`, plus changed text fields, `addUploads` or `removeMediaIds`.                                      |
+| `subspace_remove_issue_evidence` | `issue`, `evidenceId` and `version`. Removes the entry and its screenshots.                                                           |
+| `subspace_list_project_evidence` | `project` (key or UUID), with the [Project evidence](#project-evidence) filters, `cursor` and `limit`. Returns the same JSON as REST. |
+
+Use readable chat upload references (`UPL-…`) in `uploads` and
+`addUploads`. Each accepts up to 12 references. The server checks every
+source's type and size before reading any bytes. Screenshots must be PNG,
+JPEG, GIF or WebP images of at most 10 MiB each. An add publishes the entry
+and all its screenshots together and records one `evidence.added` event.
+An update publishes text changes, screenshot additions and removals, and
+their activity together. An effective update advances the entry's version
+once, including when it changes only screenshots. The 12-screenshot limit
+counts the slots freed by the same update. If a copy or publication fails,
+the server discards the staged copies and leaves the entry and activity as
+they were.
+
+For a local file, upload through the evidence helper script or the
+[multipart evidence route](#issue-evidence). Multipart and MCP uploads reserve
+screenshot rows before writing destination bytes and publish after the writes
+succeed. A write lease bounds the PUT and gives an unknown outcome one hour
+for reconciliation. Once the lease clears or expires, the sweeper can delete
+the blob of an eligible upload and acknowledge the purge after deletion
+succeeds. The same rules apply to ordinary issue images and chat uploads.
+The [upload-cleanup suite](tests/upload-cleanup-store.test.ts) tests this
+behaviour on both database engines. MCP requests are capped at 256 KB.
+Inspect a screenshot with `subspace_view_image`, passing
+`kind: "evidence"` and the screenshot's media UUID as `reference`.
+Attachment tools continue to work with issue attachments.
+
+The tools share the REST access and version checks. Agents may edit or remove
+their own entries, and a person with write access may change any entry. A
+person's local agent starts the note with
+`**On behalf of <Name> (<Model and version>):**`. Captains and rear admirals
+can include `relayedCrew` on entry adds, edits and removals.
 
 ### MCP Apps
 

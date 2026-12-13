@@ -7,19 +7,25 @@ import { IssueEvidenceByline } from "./IssueEvidenceByline.tsx";
 import { IssueEvidenceGallery } from "./IssueEvidenceGallery.tsx";
 import { IssueEvidenceForm } from "./IssueEvidenceForm.tsx";
 
+import type { FocusEventHandler } from "react";
 import type {
+  EvidenceIssue,
   IssueEvidence,
   IssuePullRequest,
 } from "@/integrations/issues/types.ts";
 
 interface IssueEvidenceEntryProps {
   readonly entry: IssueEvidence;
-  readonly issueKey: string;
+  readonly issue: EvidenceIssue;
   readonly canEdit: boolean;
   readonly orphaned: boolean;
   readonly linkedPull: IssuePullRequest | undefined;
   readonly editing: boolean;
   readonly editorOpen: boolean;
+  readonly focus: {
+    handleFocus: FocusEventHandler<HTMLElement>;
+    handleBlur: FocusEventHandler<HTMLElement>;
+  };
   readonly onHeading: (heading: HTMLHeadingElement | null) => void;
   readonly onEdit: (opener: HTMLButtonElement) => void;
   readonly onClose: () => void;
@@ -30,12 +36,13 @@ interface IssueEvidenceEntryProps {
 /** One entry and its screenshot gallery, with actions for its editor. */
 export function IssueEvidenceEntry({
   entry,
-  issueKey,
+  issue,
   canEdit,
   orphaned,
   linkedPull,
   editing,
   editorOpen,
+  focus,
   onHeading,
   onEdit,
   onClose,
@@ -47,7 +54,11 @@ export function IssueEvidenceEntry({
   const editButton = useRef<HTMLButtonElement>(null);
 
   return (
+    // The article observes focus from its controls for restoration after removal.
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <article
+      onBlur={focus.handleBlur}
+      onFocus={focus.handleFocus}
       aria-label={orphaned ? `${entry.title} (removed)` : undefined}
       aria-labelledby={orphaned ? undefined : titleId}
       className="flex min-w-0 flex-col gap-2.5 py-3 last:pb-0"
@@ -98,7 +109,7 @@ export function IssueEvidenceEntry({
             <Markdown source={entry.note} fileImages="link" />
           ) : null}
           <IssueEvidenceGallery
-            issueKey={issueKey}
+            issue={issue}
             entry={entry}
             canEdit={canEdit}
             heading={heading}
@@ -108,7 +119,7 @@ export function IssueEvidenceEntry({
       )}
       {editing ? (
         <IssueEvidenceForm
-          issueKey={issueKey}
+          issue={issue}
           entry={entry}
           orphaned={orphaned}
           onClose={onClose}

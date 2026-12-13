@@ -14,6 +14,7 @@ import type { Project } from "@/integrations/projects/types.ts";
 
 export interface IssueDetailViewProps {
   readonly issue: IssueDetail;
+  readonly issueKey: string;
   readonly project: Project | undefined;
   readonly canEdit: boolean;
   readonly viewer: boolean;
@@ -25,6 +26,7 @@ export interface IssueDetailViewProps {
 /** The loaded issue: breadcrumbs and notices, the main column and the Properties panel. */
 export function IssueDetailView({
   issue,
+  issueKey,
   project,
   canEdit,
   viewer,
@@ -34,7 +36,7 @@ export function IssueDetailView({
 }: IssueDetailViewProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [version, setVersion] = useState(issue.version);
-  const evidence = useIssueEvidenceState(issue.identifier);
+  const evidence = useIssueEvidenceState(issue.id);
 
   // A saved change (or someone else's) brings a new version: the notice about
   // a failed follow no longer applies.
@@ -53,6 +55,7 @@ export function IssueDetailView({
       />
       <div className="grid grid-cols-[minmax(0,1fr)_300px] items-start gap-6 max-[980px]:grid-cols-1">
         <IssueMain
+          issueKey={issueKey}
           issue={issue}
           states={states}
           canEdit={canEdit}

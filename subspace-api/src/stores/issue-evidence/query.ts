@@ -8,6 +8,33 @@ type Uploads = typeof postgres.uploads | typeof sqlite.uploads;
 /** Evidence screenshots are their own upload kind, never an issue image or attachment. */
 export const evidenceUploadKind = "evidence";
 
+export const evidenceReplayFilter = (
+  evidence: Evidence,
+  organisationId: string,
+  creatorId: string,
+  key: string,
+) =>
+  and(
+    eq(evidence.organisationId, organisationId),
+    eq(evidence.createdById, creatorId),
+    eq(evidence.idempotencyKey, key),
+  );
+
+export const evidenceImageReplayFilter = (
+  uploads: Uploads,
+  organisationId: string,
+  evidenceId: string,
+  uploaderId: string,
+  key: string,
+) =>
+  and(
+    eq(uploads.organisationId, organisationId),
+    eq(uploads.kind, evidenceUploadKind),
+    eq(uploads.evidenceId, evidenceId),
+    eq(uploads.uploadedById, uploaderId),
+    eq(uploads.idempotencyKey, key),
+  );
+
 export const evidenceRowScope = (
   evidence: Evidence,
   organisationId: string,
@@ -78,50 +105,54 @@ export const evidenceImagesFilter = (
 export const uploadOrder = (uploads: Uploads) => [asc(uploads.createdAt), asc(uploads.id)];
 
 /**
- * A ready screenshot, found by the entry route's three IDs. Removing an entry deletes its
+ * A ready screenshot in the caller's organisation. Removing an entry deletes its
  * screenshots in the same transaction, and publishing checks the entry again, so a ready
  * screenshot's entry is live.
  */
 export const servedEvidenceImageFilter = (
   uploads: Uploads,
   organisationId: string,
-  issueId: string,
-  evidenceId: string,
   mediaId: string,
 ) =>
   and(
     eq(uploads.organisationId, organisationId),
-    eq(uploads.issueId, issueId),
-    eq(uploads.evidenceId, evidenceId.toLowerCase()),
     eq(uploads.id, mediaId.toLowerCase()),
     eq(uploads.kind, evidenceUploadKind),
     eq(uploads.state, "ready"),
   );
 
-/** The pending and ready screenshots of an entry, or one of them. */
+/** The pending and ready screenshots of an entry, or a subset by UUID. */
 export const entryImagesFilter = (
   uploads: Uploads,
   organisationId: string,
   evidenceId: string,
-  mediaId?: string,
+  mediaIds?: readonly string[],
 ) =>
   and(
     eq(uploads.organisationId, organisationId),
     eq(uploads.kind, evidenceUploadKind),
     eq(uploads.evidenceId, evidenceId.toLowerCase()),
-    mediaId === undefined ? undefined : eq(uploads.id, mediaId.toLowerCase()),
+    mediaIds === undefined ? undefined : inArray(uploads.id, mediaIds),
     inArray(uploads.state, ["pending", "ready"]),
   );
 
-/** The one pending evidence screenshot a finished upload makes ready. */
-export const pendingEvidenceImageFilter = (
+/** Deletion preserves replay keys only for screenshots that were published. */
+export const deletedEvidenceImageKey = (uploads: Uploads) =>
+  sql`case when ${uploads.state} = 'pending' then null else ${uploads.idempotencyKey} end`;
+
+/** The pending reservations being published together, scoped to their original owner. */
+export const pendingEvidenceImagesFilter = (
   uploads: Uploads,
   organisationId: string,
-  mediaId: string,
+  issueId: string,
+  reservedFor: string | null,
+  mediaIds: readonly string[],
 ) =>
   and(
     eq(uploads.organisationId, organisationId),
-    eq(uploads.id, mediaId.toLowerCase()),
+    eq(uploads.issueId, issueId),
+    reservedFor === null ? isNull(uploads.evidenceId) : eq(uploads.evidenceId, reservedFor),
+    inArray(uploads.id, mediaIds),
     eq(uploads.kind, evidenceUploadKind),
     eq(uploads.state, "pending"),
   );

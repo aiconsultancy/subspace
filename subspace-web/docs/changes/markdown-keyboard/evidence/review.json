@@ -1,0 +1,5 @@
+{
+  "title": "Keyboard focus on Markdown tables",
+  "crop": [250, 480, 1235, 800],
+  "panels": [{ "image": "before.png" }, { "image": "after.png" }]
+}

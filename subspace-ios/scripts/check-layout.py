@@ -14,8 +14,8 @@ def capture_classes(root: Path) -> set[str]:
         return classes
     subclass = re.compile(r"\bclass\s+(\w+)\s*:\s*CaptureTestCase\b")
     for path in target.rglob("*.swift"):
-        text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.DOTALL)
-        text = re.sub(r"//[^\n]*", "", text)
+        # One pass, so a `/*` inside a `//` comment cannot start a block that swallows code.
+        text = re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(), flags=re.DOTALL)
         classes.update(subclass.findall(text))
     return classes
 
@@ -25,19 +25,45 @@ def plan_entries(plan: Path, key: str) -> set[str]:
     return {name for target in data["testTargets"] for name in target.get(key, [])}
 
 
+def ui_test_classes(root: Path) -> set[str]:
+    """Every class declared in the UI test target, so a Smoke allow-list entry must still exist."""
+    target = root / "SubspaceUITests"
+    classes = set()
+    if not target.is_dir():
+        return classes
+    declared = re.compile(r"\bclass\s+(\w+)\s*:")
+    for path in target.rglob("*.swift"):
+        text = re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(), flags=re.DOTALL)
+        classes.update(declared.findall(text))
+    return classes
+
+
+def class_names(entries: set[str]) -> set[str]:
+    """Test plan entries may name a class or a class/method, so compare by class."""
+    return {entry.split("/", 1)[0] for entry in entries}
+
+
 def check_capture_plans(root: Path) -> list[str]:
     classes = capture_classes(root)
     if not classes:
         return []
     try:
         selected = plan_entries(root / "TestPlans" / "Capture.xctestplan", "selectedTests")
-        skipped = plan_entries(root / "TestPlans" / "Smoke.xctestplan", "skippedTests")
+        smoke_selected = plan_entries(root / "TestPlans" / "Smoke.xctestplan", "selectedTests")
+        smoke_skipped = plan_entries(root / "TestPlans" / "Smoke.xctestplan", "skippedTests")
     except (OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
         return [f"Capture test plans are invalid: {error}"]
     errors = [f"Capture class is missing from TestPlans/Capture.xctestplan: {name}"
-              for name in sorted(classes - selected)]
-    errors += [f"Capture class is not skipped in TestPlans/Smoke.xctestplan: {name}"
-               for name in sorted(classes - skipped)]
+              for name in sorted(classes - class_names(selected))]
+    smoke_classes = class_names(smoke_selected)
+    errors += [f"Capture class is selected in TestPlans/Smoke.xctestplan: {name}"
+               for name in sorted(classes & smoke_classes)]
+    errors += [f"TestPlans/Smoke.xctestplan selects a missing class: {name}"
+               for name in sorted(smoke_classes - ui_test_classes(root))]
+    if smoke_skipped:
+        errors.append("TestPlans/Smoke.xctestplan uses skippedTests; list smoke classes in selectedTests instead")
+    elif not smoke_selected:
+        errors.append("TestPlans/Smoke.xctestplan must list smoke classes in selectedTests")
     return errors
 
 

@@ -1,9 +1,8 @@
-/** The largest request `/mcp` accepts, in bytes, for every tool. */
+/** The request limit for every tool except project attachment uploads. */
 export const maxMcpRequestBytes = 256_000;
 
-/**
- * The largest file an MCP tool can take as base64: 180,000 bytes, which encode to 240,000
- * characters and leave room in the request for the JSON-RPC envelope.
- */
-export const maxMcpFileBytes = 180_000;
-export const maxMcpFileBase64 = (maxMcpFileBytes / 3) * 4;
+/** A 10 MB project file takes up to 13,333,336 canonical base64 characters. */
+export const maxMcpProjectFileBase64 = 13_333_336;
+
+/** Includes room for the tool arguments and JSON-RPC envelope. */
+export const maxMcpProjectUploadRequestBytes = 14_000_000;

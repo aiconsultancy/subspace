@@ -2,11 +2,11 @@
 
 mod actions;
 mod inspector;
-mod linked_issues;
+pub(crate) mod linked_issues;
 mod milestones;
 mod overview;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod timeline;
 mod toolbar;
 
@@ -112,20 +112,7 @@ fn content_body(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) ->
 
 fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyElement {
     let body = content_body(this, tokens, cx);
-    let (id, scroll) = if this.documents.reader.is_some() {
-        (
-            "project-document-reader-scroll",
-            &this.documents.reader_scroll,
-        )
-    } else {
-        let id = match (this.milestone_pages.detail.is_some(), this.tab) {
-            (true, _) => "project-milestone-detail-scroll",
-            (_, Tab::Overview) => "project-overview-scroll",
-            (_, Tab::Milestones) => "project-milestones-scroll",
-            (_, Tab::Documents) => "project-documents-scroll",
-        };
-        (id, this.milestone_pages.scroll(this.tab))
-    };
+    let (id, scroll) = scroll_state(this);
     v_flex()
         .id(id)
         .size_full()
@@ -147,6 +134,25 @@ fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyE
             ),
         )
         .into_any_element()
+}
+
+pub(crate) fn scroll_state(this: &Projects) -> (&'static str, &gpui_kit::ScrollHandle) {
+    let milestones = &this.milestone_pages;
+    if milestones.detail.is_some() {
+        return ("project-milestone-detail-scroll", &milestones.detail_scroll);
+    }
+    if this.documents.reader.is_some() && matches!(this.tab, Tab::Overview | Tab::Documents) {
+        return (
+            "project-document-reader-scroll",
+            &this.documents.reader_scroll,
+        );
+    }
+    match this.tab {
+        Tab::Overview => ("project-overview-scroll", &milestones.overview_scroll),
+        Tab::Milestones => ("project-milestones-scroll", &milestones.list_scroll),
+        Tab::Documents => ("project-documents-scroll", &milestones.documents_scroll),
+        Tab::Evidence => ("project-evidence-scroll", &this.evidence.scroll),
+    }
 }
 
 fn failure(message: &str, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {
@@ -201,14 +207,20 @@ fn record_body(
                         .text_color(tokens.fg_strong)
                         .child(project.name.clone()),
                 )
-                .children(initiative_name.map(|name| div().text_color(tokens.muted).child(name))),
+                .children(
+                    (this.tab != Tab::Evidence)
+                        .then_some(initiative_name)
+                        .flatten()
+                        .map(|name| div().text_color(tokens.muted).child(name)),
+                ),
         )
         .children((!this.inspector_open).then(|| overview::facts(project, tokens)))
-        .child(overview::stages(project, tokens))
+        .children((this.tab != Tab::Evidence).then(|| overview::stages(project, tokens)))
         .child(match this.tab {
             Tab::Overview => overview::render(this, record, tokens, cx),
             Tab::Milestones => milestones::render(this, record, tokens, cx),
             Tab::Documents => crate::documents::render(this, tokens, cx),
+            Tab::Evidence => crate::evidence::view::render(this, tokens, cx),
         })
         .into_any_element()
 }
@@ -221,7 +233,7 @@ fn prose(id: &str, value: &str) -> AnyElement {
         .into_any_element()
 }
 
-fn date_label(value: Option<&str>) -> String {
+pub(crate) fn date_label(value: Option<&str>) -> String {
     value.map_or_else(
         || "—".into(),
         |date| {

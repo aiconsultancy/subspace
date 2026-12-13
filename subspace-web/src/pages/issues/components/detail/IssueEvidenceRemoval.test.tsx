@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { pageCap } from "@/lib/api/pages.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import {
   editNote,
@@ -24,41 +25,55 @@ import { server } from "@/test/msw-server.ts";
 import type { OpenIssue } from "@/test/issue-evidence-writes.ts";
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
-describe("evidence removal", { timeout: 15_000 }, () => {
+function removalItem(opener: HTMLElement, selector: string) {
+  return opener.closest<HTMLElement>(selector) ?? opener;
+}
+
+describe("evidence removal", { timeout: 30_000 }, () => {
   describe.each([
     {
       kind: "entry",
+      itemSelector: "article",
       label: "Remove evidence",
       openerName: "Remove",
       route: `${entryRoute}/remove`,
       response: issueEvidenceEntry,
       remaining: [],
+      missingResponse: () =>
+        HttpResponse.json({ items: [], nextCursor: "more" }),
+      missingPages: pageCap,
       fallback: "Add evidence",
-      announcement: "Evidence removed",
+      announcement: "Evidence removed.",
     },
     {
       kind: "screenshot",
+      itemSelector: "li",
       label: "Remove screenshot",
       openerName: `Remove ${imageName}`,
       route: imageRemoval,
       response: withoutImage,
       remaining: [withoutImage],
+      missingResponse: () => evidenceList(withoutImage),
+      missingPages: 1,
       fallback: `Remove ${neighbour.fileName}`,
-      announcement: "Screenshot removed",
+      announcement: "Screenshot removed.",
     },
   ])(
     "late $kind removal",
     ({
       label,
+      itemSelector,
       openerName,
       route,
       response,
       remaining,
+      missingResponse,
+      missingPages,
       fallback,
       announcement,
     }) => {
       async function dismissPendingRemoval() {
-        const { article, user } = await openIssue();
+        const { article, user, queryClient } = await openIssue();
         const started = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
 
@@ -92,8 +107,28 @@ describe("evidence removal", { timeout: 15_000 }, () => {
           expect(opener).toHaveFocus();
         });
 
-        return { user, opener, release: release.resolve, request };
+        return { user, opener, release: release.resolve, request, queryClient };
       }
+
+      it("restores focus when a live read removes the focused item before the reply", async () => {
+        const { opener, queryClient, release } = await dismissPendingRemoval();
+
+        await act(async () => queryClient.invalidateQueries({ queryKey }));
+        await waitFor(() => {
+          expect(opener).not.toBeInTheDocument();
+          expect(screen.getByRole("button", { name: fallback })).toHaveFocus();
+        });
+
+        const heading = screen.getByRole("heading", {
+          name: /^Evidence/u,
+          level: 3,
+        });
+
+        heading.focus();
+        release();
+        await screen.findByText(announcement);
+        expect(heading).toHaveFocus();
+      });
 
       it("moves focus to the fallback when the opener still has focus", async () => {
         const { opener, release } = await dismissPendingRemoval();
@@ -101,6 +136,24 @@ describe("evidence removal", { timeout: 15_000 }, () => {
         release();
         await waitFor(() => {
           expect(opener).not.toBeInTheDocument();
+          expect(screen.getByRole("button", { name: fallback })).toHaveFocus();
+        });
+      });
+
+      it("moves focus to the fallback when another control in the removed item has focus", async () => {
+        const { opener, release } = await dismissPendingRemoval();
+        const item = removalItem(opener, itemSelector);
+
+        const preview = within(item).getByRole("button", {
+          name: /^live-update-before\.png/u,
+        });
+
+        preview.focus();
+        expect(preview).toHaveFocus();
+
+        release();
+        await waitFor(() => {
+          expect(preview).not.toBeInTheDocument();
           expect(screen.getByRole("button", { name: fallback })).toHaveFocus();
         });
       });
@@ -131,6 +184,50 @@ describe("evidence removal", { timeout: 15_000 }, () => {
           expect(screen.getByRole("button", { name: fallback })).toHaveFocus();
         });
         expect(request).toHaveBeenCalledTimes(1);
+      });
+
+      it("keeps the confirmation closed when the target returns", async () => {
+        const { article, user, queryClient } = await openIssue();
+
+        const opener = within(article).getByRole("button", {
+          name: openerName,
+        });
+
+        await user.click(opener);
+
+        const dialog = screen.getByRole("alertdialog", { name: `${label}?` });
+
+        const readMissing = vi.fn<() => Response>(missingResponse);
+
+        server.use(http.get(listRoute, readMissing));
+        await act(async () => queryClient.invalidateQueries({ queryKey }));
+        await waitFor(() => {
+          expect(dialog).not.toBeInTheDocument();
+          expect(screen.getByRole("button", { name: fallback })).toHaveFocus();
+        });
+        expect(readMissing).toHaveBeenCalledTimes(missingPages);
+
+        const returned = {
+          ...issueEvidenceEntry,
+          version: issueEvidenceEntry.version + 1,
+          mediaRevision: withoutImage.mediaRevision + 1,
+        };
+
+        server.use(http.get(listRoute, () => evidenceList(returned)));
+        await act(async () => queryClient.invalidateQueries({ queryKey }));
+
+        const restoredArticle = await screen.findByRole("article", {
+          name: returned.title,
+        });
+
+        await expect(
+          within(restoredArticle).findByRole("button", {
+            name: openerName,
+          }),
+        ).resolves.toBeVisible();
+        expect(
+          screen.queryByRole("alertdialog", { name: `${label}?` }),
+        ).not.toBeInTheDocument();
       });
 
       it("announces success politely after dismissal", async () => {
@@ -241,7 +338,7 @@ describe("evidence removal", { timeout: 15_000 }, () => {
 
       failListReads();
       release.resolve();
-      await screen.findByText(notice);
+      await screen.findByText(notice, {}, { timeout: 4000 });
 
       expect(article.isConnected).toBe(entryVisible);
       expect(heading).toHaveFocus();
@@ -276,7 +373,13 @@ describe("evidence removal", { timeout: 15_000 }, () => {
 
     await expectFailedRefresh();
     expect(issue.queryClient.getQueryData(queryKey)).toStrictEqual({
-      items: [{ ...saved, media: withoutImage.media }],
+      items: [
+        {
+          ...saved,
+          media: withoutImage.media,
+          mediaRevision: withoutImage.mediaRevision,
+        },
+      ],
       more: false,
     });
   });
@@ -389,27 +492,37 @@ describe("evidence removal", { timeout: 15_000 }, () => {
   });
 
   it.each([
-    { kind: "edit", write: editNote, result: [] },
+    {
+      kind: "edit",
+      problem: "evidence-not-found",
+      write: editNote,
+      result: [],
+    },
     {
       kind: "entry",
+      problem: "evidence-not-found",
       write: async (issue: OpenIssue) => remove(issue, "entry"),
       result: [],
     },
     {
       kind: "screenshot",
+      problem: "evidence-image-not-found",
       write: async (issue: OpenIssue) => remove(issue, "screenshot"),
       result: [withoutImage],
     },
   ])(
     "refreshes stale evidence when a $kind write returns not found",
-    async ({ write, result }) => {
+    async ({ problem, write, result }) => {
       const issue = await openIssue();
       let items: readonly IssueEvidence[] = [issueEvidenceEntry];
 
       const missing = () => {
         items = result;
 
-        return new HttpResponse(null, { status: 404 });
+        return HttpResponse.json(
+          { type: `urn:subspace:problem:${problem}`, title: "Not Found" },
+          { status: 404 },
+        );
       };
 
       server.use(

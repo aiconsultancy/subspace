@@ -11,9 +11,9 @@ before publishing a count. A refresh starts a read for the visible revision and 
 between pages. A successful read or an issue-level problem response confirms
 endpoint support. Transient failures before that
 stay quiet and the next refresh can try again. An issue-level 404 or an
-unavailable issue clears its cached evidence and previews. If the first
-probe finds an older API without the route, Evidence stays hidden until the
-scope changes.
+unavailable issue clears its cached evidence and previews. If the evidence
+endpoint is absent on the first read, Evidence stays hidden until the scope
+changes.
 
 The screenshot binding uses the entry's authenticated route. Removing a
 screenshot clears its preview and cancels pending preview work. Notes use
@@ -48,9 +48,8 @@ the version. On a conflict, the dialog keeps its draft and refreshes before
 allowing another save. If the issue goes offline, use **Reload issue** in
 the dialog to reconnect and refresh the evidence while keeping the draft.
 An entry removed elsewhere is marked unavailable in the editor, and Evidence
-refreshes. If an Add reply is lost, the dialog keeps
-the draft, asks the person to check Evidence before saving again and refreshes
-the list.
+refreshes. If an Add reply is lost, the dialog locks the submitted fields,
+refreshes the list and offers Retry.
 
 Successful writes update the visible entry immediately. Evidence replaces
 list results that started before a local write with a fresh read. Refresh
@@ -59,6 +58,28 @@ own Retry action. Navigating away retires the dialog and pending requests
 while keeping the recent issue cache. A 405, 501 or unmarked 404 from a write
 route keeps any active draft open with Save disabled. Evidence remains
 readable and write actions stay hidden after Cancel.
+
+## Reliable Add and screenshot retries
+
+Every Add and screenshot upload sends a request key. After a lost reply,
+timeout or server error, Retry resends the original fields or screenshot
+with the same key. The server deduplicates the request. Screenshot uploads
+and removals use the entry's media revision to keep old replies from
+replacing newer screenshots. An image removal confirmed by the service
+updates the visible entry immediately, including when a refresh fails.
+
+A screenshot upload releases its place in the queue when its worker settles,
+including when a refresh has removed the entry. Cancelled file preparation
+holds its byte reservation until the worker stops. An issue detail 404 clears
+retained uploads from the budget. Add on a deleted issue disables Save, and
+archive refusals show the API's reason. When a list refresh or write reply
+makes an entry read-only, its waiting uploads show the reason and offer Dismiss. Closing a
+dialog returns focus to an action that is still available or to the issue page.
+
+Stay on the issue until a saving entry appears in Evidence. If you navigate
+away before the save completes, the server may save the entry and the
+desktop discards its staged screenshots. The existing per-issue sequence
+continues to guard against stale reads.
 
 ## Verification
 
@@ -73,6 +94,11 @@ readable and write actions stay hidden after Cancel.
   replies, missing edits, version conflicts and changed-field validation.
 - Upper-case issue UUIDs in replies still update the scoped cache and keep
   failed uploads visible and counted towards the entry limit after a refresh.
+- Retry tests cover a gateway timeout after Add saved, both reply orders
+  for a malformed Add response and an unsupported upload, and replay of a
+  published screenshot. Lifecycle tests cover concurrent removal during
+  upload, cancelled preparation, issue detail and evidence 404s, archive
+  refusals and focus when the opener disappears.
 - Upload and interaction tests cover the scoped byte budget, refused files,
   Retry and Dismiss, unsupported writes, file-specific accessible names,
   paste routing, read-only access, issue-level Retry when offline and focus
@@ -171,12 +197,14 @@ Testing and evidence
 
 ## Captures
 
+TODO(captures) for the retry and recovery changes.
+
 Captured on macOS with `make capture` in Twilight Two at 1440 x 900 against
 the loopback fixture, SUB-2 opened full-size. The before capture shows
 `main` and the after captures show this branch. The fixture's pull request
 link is not one of SUB-2's linked pull requests, so it shows its host and
 path.
-The older-API capture sets `CAPTURE_NO_EVIDENCE=1`.
+The capture with the evidence endpoint disabled sets `CAPTURE_NO_EVIDENCE=1`.
 
 - Issue page. [Before](evidence/issue-before.png) ·
   [After](evidence/issue-after.png) · [Card](evidence/card-issue.png)

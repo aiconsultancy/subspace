@@ -63,21 +63,26 @@ class FixtureCase(unittest.TestCase):
         self.assertEqual(headers['X-Correlation-Id'], 'fixture')
         return value
 
-    def media_request(self, path, data=None, method=None, mime='application/json'):
+    def media_request(self, path, data=None, method=None, mime='application/json', *, timeout=3):
         request = Request(self.server.origin + '/api/v1' + path, data=data, method=method,
                           headers={'User-Agent': 'Subspace/fixture', 'Authorization': 'Bearer fixture-access', 'Content-Type': mime})
         try:
-            response = urlopen(request, timeout=3)
+            response = urlopen(request, timeout=timeout)
         except HTTPError as error:
             response = error
         with response:
             return response.status, response.read(), response.headers
 
-    def upload(self, route, name, mime, data):
+    def upload(self, route, name, mime, data, *, request_key=None, timeout=3):
         boundary = 'fixture-boundary'
         body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
-                + data + f'\r\n--{boundary}--\r\n'.encode())
-        status, body, _ = self.media_request(route, body, 'POST', f'multipart/form-data; boundary={boundary}')
+                + data)
+        if request_key is not None:
+            body += (f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="idempotencyKey"'
+                     f'\r\n\r\n{request_key}').encode()
+        body += f'\r\n--{boundary}--\r\n'.encode()
+        status, body, _ = self.media_request(
+            route, body, 'POST', f'multipart/form-data; boundary={boundary}', timeout=timeout)
         return status, json.loads(body)
 
 

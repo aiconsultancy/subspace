@@ -162,6 +162,15 @@ pub(crate) fn get<T: DeserializeOwned>(
     read_json(check_response(get_response(agent, url, jwt)?)?)
 }
 
+/// An unmarked 404 might be a missing route. Keep it distinct from a
+/// problem response for a missing or unreadable record.
+pub(super) fn check_evidence_response(response: Response<Body>) -> Result<Response<Body>, Error> {
+    if unmarked_not_found(&response) {
+        return Err(Error::UnexpectedStatus(response.status().as_u16()));
+    }
+    check_response(response)
+}
+
 pub(super) fn get_response(
     agent: &ureq::Agent,
     url: &Url,
@@ -259,20 +268,12 @@ pub(crate) fn prepare(url: &Url) {
     crate::pacing::wait(url);
 }
 
-pub(crate) fn get_bytes(
-    agent: &ureq::Agent,
-    url: &Url,
-    jwt: Option<&Secret>,
-    (mime, limit): (&str, usize),
-) -> Result<Vec<u8>, Error> {
-    get_bytes_with_timeout(agent, url, jwt, (mime, limit), READ_TIMEOUT)
-}
 pub(crate) fn get_bytes_with_timeout(
     agent: &ureq::Agent,
     url: &Url,
     jwt: Option<&Secret>,
     (mime, limit): (&str, usize),
-    timeout: std::time::Duration,
+    timeout: Duration,
 ) -> Result<Vec<u8>, Error> {
     prepare(url);
     let mut request = agent
@@ -345,6 +346,10 @@ pub(super) fn is_problem_response(response: &Response<Body>) -> bool {
         .split(';')
         .next()
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/problem+json"))
+}
+
+pub(super) fn unmarked_not_found(response: &Response<Body>) -> bool {
+    response.status() == StatusCode::NOT_FOUND && !is_problem_response(response)
 }
 
 pub(crate) fn header<'a>(response: &'a Response<Body>, name: &str) -> &'a str {

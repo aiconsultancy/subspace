@@ -1,35 +1,40 @@
 import SwiftUI
 
-public struct IssueDetailView: View {
+/// One issue from the store's snapshot. Edits and comments are drafts in `DraftStore`, read
+/// through `IssuesStore.edit(for:)`, so they survive Split View resizing and conflicts.
+struct IssueDetailView: View {
     private enum FocusedField: Hashable {
         case title
         case description
         case comment
     }
 
-    @Bindable private var viewModel: IssueDetailViewModel
+    let id: String
+    let store: IssuesStore
     @FocusState private var focusedField: FocusedField?
 
-    public init(viewModel: IssueDetailViewModel) {
-        self.viewModel = viewModel
-    }
+    private var snapshot: IssuesSnapshot { store.snapshot }
+    private var detail: IssueDetail? { snapshot.details[id] }
+    private var status: IssuesSnapshot.DetailStatus? { snapshot.openIssue?.id == id ? snapshot.openIssue?.status : nil }
+    private var edit: DraftStore.Edit? { store.edit(for: id) }
+    private var isEditing: Bool { edit != nil }
 
     private var commandReturnTargetsEditSave: Bool {
-        viewModel.isEditing && focusedField != .comment
+        isEditing && focusedField != .comment
     }
 
-    public var body: some View {
+    var body: some View {
         Group {
-            if let detail = viewModel.detail {
+            if let detail, !isUnavailable {
                 detailScrollView(detail)
-            } else if case .failed(let failure) = viewModel.status {
+            } else if let failure = shownFailure {
                 ContentUnavailableView {
                     Label(failure.screenTitle, systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(failure.screenMessage)
                 } actions: {
                     Button("Try again") {
-                        Task { await viewModel.load() }
+                        Task { await store.open(id) }
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -38,71 +43,87 @@ public struct IssueDetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle(viewModel.detail?.fields.identifier ?? "Issue")
+        .navigationTitle(detail?.fields.identifier ?? "Issue")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if viewModel.detail != nil && viewModel.canEdit {
+            if let detail, snapshot.canEdit(detail) {
                 ToolbarItem(placement: .topBarTrailing) {
-                    if viewModel.isEditing {
+                    if isEditing {
                         Button("Cancel") {
-                            viewModel.cancelEditing()
+                            store.drafts.cancelEditing(id)
                         }
                     } else {
                         Button("Edit") {
-                            viewModel.beginEditing()
+                            store.drafts.beginEditing(detail)
                         }
                         .accessibilityIdentifier("issueDetail.editButton")
                     }
                 }
             }
         }
-        .task(id: viewModel.issueId) {
-            if viewModel.status == .idle {
-                await viewModel.load()
-            }
+        .task(id: id) {
+            await store.open(id)
         }
+    }
+
+    private var isUnavailable: Bool {
+        if case .unavailable = status { return true }
+        return false
+    }
+
+    private var shownFailure: IssueFailure? {
+        switch status {
+        case .failed(let failure), .unavailable(let failure): failure
+        default: nil
+        }
+    }
+
+    private func editField(_ field: WritableKeyPath<DraftStore.Edit, String>) -> Binding<String> {
+        Binding(
+            get: { store.edit(for: id)?[keyPath: field] ?? "" },
+            set: { store.drafts.edits[id]?[keyPath: field] = $0 }
+        )
+    }
+
+    private var commentDraft: Binding<String> {
+        Binding(
+            get: { store.drafts.comments[id] ?? "" },
+            set: { store.drafts.comments[id] = $0.isEmpty ? nil : $0 }
+        )
     }
 
     private func detailScrollView(_ detail: IssueDetail) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let offlineFailure = viewModel.offlineFailure {
-                    IssueOfflineBanner(
-                        failure: offlineFailure,
-                        lastReadAt: viewModel.lastReadAt
-                    ) {
-                        Task { await viewModel.load() }
+                if case .failed(let failure) = status, failure == .offline || failure == .network {
+                    IssueOfflineBanner(failure: .offline, lastReadAt: snapshot.lastReadAt) {
+                        Task { await store.open(id) }
                     }
                 }
 
-                if let notice = viewModel.staleVersionNotice {
+                if let notice = snapshot.openIssue?.id == id ? snapshot.openIssue?.notice : nil {
                     noticeBanner(text: notice, isWarning: true)
-                        .accessibilityIdentifier("issueDetail.staleVersionBanner")
+                        .accessibilityIdentifier("issueDetail.noticeBanner")
                 }
 
-                if viewModel.requiresConflictResolution {
+                if let conflict = edit?.conflict {
                     VStack(alignment: .leading, spacing: 6) {
-                        if let serverTitle = viewModel.conflictingServerTitle {
+                        if let serverTitle = conflict.title {
                             Text("Server title: \(serverTitle)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .accessibilityIdentifier("issueDetail.serverTitleConflict")
                         }
-                        if let serverDescription = viewModel.conflictingServerDescription {
+                        if let serverDescription = conflict.description {
                             Text("Server description: \(serverDescription.isEmpty ? "Empty" : serverDescription)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .accessibilityIdentifier("issueDetail.serverDescriptionConflict")
                         }
                         Button("Keep my changes") {
-                            viewModel.keepMyConflictingChanges()
+                            store.drafts.keepMine(id)
                         }
                     }
-                }
-
-                if let errorMessage = viewModel.writeErrorMessage {
-                    noticeBanner(text: errorMessage, isWarning: false)
-                        .accessibilityIdentifier("issueDetail.writeErrorBanner")
                 }
 
                 headerSection(detail)
@@ -116,7 +137,7 @@ public struct IssueDetailView: View {
             .frame(maxWidth: 740, alignment: .leading)
         }
         .refreshable {
-            await viewModel.load()
+            await store.open(id)
         }
     }
 
@@ -133,7 +154,7 @@ public struct IssueDetailView: View {
                 .font(.subheadline)
             Spacer()
             Button {
-                viewModel.dismissNotices()
+                store.dismissNotice(id)
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.bold))
@@ -154,7 +175,7 @@ public struct IssueDetailView: View {
                 Text("·")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text(viewModel.projectDisplayName)
+                Text(snapshot.project(of: detail).map { "\($0.key) · \($0.name)" } ?? detail.fields.projectKey)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("issueDetail.project")
@@ -167,8 +188,8 @@ public struct IssueDetailView: View {
                     .accessibilityIdentifier("issueDetail.parentReference")
             }
 
-            if viewModel.isEditing {
-                TextField("Issue title", text: $viewModel.draftTitle)
+            if isEditing {
+                TextField("Issue title", text: editField(\.title))
                     .font(.title3.weight(.semibold))
                     .textFieldStyle(.roundedBorder)
                     .focused($focusedField, equals: .title)
@@ -183,8 +204,20 @@ public struct IssueDetailView: View {
     }
 
     private func propertiesSection(_ detail: IssueDetail) -> some View {
-        let shownState = viewModel.displayedState ?? detail.fields.state
-        let shownAssignee = viewModel.displayedAssignee
+        let canEdit = snapshot.canEdit(detail)
+        let states = snapshot.project(of: detail)?.states.nilIfEmpty ?? [IssueWorkflowState(
+            id: detail.fields.state.id, projectId: detail.fields.projectId, name: detail.fields.state.name,
+            kind: detail.fields.state.kind, position: 0, isDefault: true
+        )]
+        let assignees = snapshot.catalogue?.assignees ?? []
+        let shownState = edit.flatMap { edit in states.first { $0.id == edit.stateId } }
+            .map { IssueStateSummary(id: $0.id, name: $0.name, kind: $0.kind) } ?? detail.fields.state
+        let shownAssignee: IssuePerson? = if let edit {
+            assignees.first { $0.userId == edit.assigneeId }
+                ?? (detail.fields.assignee?.userId == edit.assigneeId ? detail.fields.assignee : nil)
+        } else {
+            detail.fields.assignee
+        }
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -192,14 +225,14 @@ public struct IssueDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if viewModel.canEdit {
+                if canEdit {
                     Menu {
-                        ForEach(viewModel.availableStates) { state in
+                        ForEach(states) { state in
                             Button {
-                                if viewModel.isEditing {
-                                    viewModel.draftStateId = state.id
+                                if isEditing {
+                                    store.drafts.edits[id]?.stateId = state.id
                                 } else {
-                                    Task { await viewModel.changeState(to: state.id) }
+                                    Task { await store.changeState(id, to: state.id) }
                                 }
                             } label: {
                                 Label(state.name, systemImage: state.kind.symbol)
@@ -223,21 +256,21 @@ public struct IssueDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if viewModel.canEdit {
+                if canEdit {
                     Menu {
                         Button("Unassigned") {
-                            if viewModel.isEditing {
-                                viewModel.draftAssigneeId = nil
+                            if isEditing {
+                                store.drafts.edits[id]?.assigneeId = nil
                             } else {
-                                Task { await viewModel.changeAssignee(to: nil) }
+                                Task { await store.changeAssignee(id, to: nil) }
                             }
                         }
-                        ForEach(viewModel.assignees) { person in
+                        ForEach(assignees) { person in
                             Button(person.factLabel) {
-                                if viewModel.isEditing {
-                                    viewModel.draftAssigneeId = person.userId
+                                if isEditing {
+                                    store.drafts.edits[id]?.assigneeId = person.userId
                                 } else {
-                                    Task { await viewModel.changeAssignee(to: person.userId) }
+                                    Task { await store.changeAssignee(id, to: person.userId) }
                                 }
                             }
                         }
@@ -305,10 +338,10 @@ public struct IssueDetailView: View {
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
 
-            if viewModel.isEditing {
+            if isEditing {
                 TextField(
                     "Markdown description",
-                    text: $viewModel.draftDescription,
+                    text: editField(\.description),
                     axis: .vertical
                 )
                 .lineLimit(4...12)
@@ -341,10 +374,10 @@ public struct IssueDetailView: View {
     private var saveChangesButton: some View {
         Button("Save changes") {
             focusedField = nil
-            Task { await viewModel.saveEdits() }
+            Task { await store.save(id) }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(viewModel.isSavingEdit || viewModel.requiresConflictResolution)
+        .disabled(snapshot.saving.contains(id) || edit?.conflict != nil)
         .accessibilityIdentifier("issueDetail.saveButton")
     }
 
@@ -383,7 +416,7 @@ public struct IssueDetailView: View {
             }
 
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Add a comment…", text: $viewModel.commentDraft, axis: .vertical)
+                TextField("Add a comment…", text: commentDraft, axis: .vertical)
                     .lineLimit(1...5)
                     .textFieldStyle(.roundedBorder)
                     .focused($focusedField, equals: .comment)
@@ -402,16 +435,19 @@ public struct IssueDetailView: View {
 
     private var sendCommentButton: some View {
         Button {
-            Task { await viewModel.submitComment() }
+            Task { await store.comment(on: id) }
         } label: {
             Label("Send", systemImage: "paperplane.fill")
         }
         .buttonStyle(.borderedProminent)
         .disabled(
-            viewModel.isSendingComment
-                || viewModel.commentDraft
-                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            snapshot.commenting.contains(id)
+                || commentDraft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         )
         .accessibilityIdentifier("issueDetail.sendCommentButton")
     }
+}
+
+private extension Array {
+    var nilIfEmpty: Self? { isEmpty ? nil : self }
 }

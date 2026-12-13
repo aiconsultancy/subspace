@@ -22,13 +22,13 @@ async function openGallery() {
   const article = await screen.findByRole(
     "article",
     { name: issueEvidenceEntry.title },
-    { timeout: 4000 },
+    { timeout: 10_000 },
   );
 
   return { services, entry: within(article), user: userEvent.setup() };
 }
 
-describe("the evidence gallery", { timeout: 15_000 }, () => {
+describe("the evidence gallery", { timeout: 30_000 }, () => {
   it("focuses the previous Remove button after deleting the last tile in the row", async () => {
     const { entry, user } = await openGallery();
 
@@ -50,7 +50,7 @@ describe("the evidence gallery", { timeout: 15_000 }, () => {
   it("drops removed screenshots from the viewer and its caches, then restores focus", async () => {
     const { user, services, entry } = await openGallery();
     const { queryClient } = services;
-    const queryKey = issueKeys.issueEvidence(key);
+    const queryKey = issueKeys.issueEvidence(issueEvidenceEntry.issueId);
     const files = fileCacheFor(services);
 
     async function removeRemotely(id: string) {

@@ -1270,10 +1270,22 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       doneBy: { userId: string } | null;
     };
     const path = `/issues/${issue.id}/todos`;
+    const longText = "a".repeat(2000);
+    await json(400, path, admin, "POST", { text: longText + "a" });
     const created = await json<Page<Todo>>(201, path, admin, "POST", {
-      items: [{ text: "First item" }, { text: "Second item" }],
+      items: [{ text: longText }, { text: "Second item" }],
     });
     const [first, second] = created.items;
+    expect(first?.text).toBe(longText);
+    await json(400, `${path}/${second!.id}`, ordinary, "PATCH", {
+      version: second!.version,
+      text: longText + "a",
+    });
+    const edited = await json<Todo>(200, `${path}/${second!.id}`, ordinary, "PATCH", {
+      version: second!.version,
+      text: longText,
+    });
+    expect(edited.text).toBe(longText);
     const saved = await json<Todo>(200, `${path}/${first!.id}`, ordinary, "PATCH", {
       version: first!.version,
       done: true,
@@ -1313,6 +1325,7 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       commitSha: string | null;
       media: Screenshot[];
       version: number;
+      mediaRevision: number;
       canEdit: boolean;
     };
     const path = `/issues/${issue.identifier}/evidence`;
@@ -1326,6 +1339,7 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       { title: "Shown", commitSha: "not-hexadecimal" },
       { title: "x".repeat(201) },
       { title: "Shown", note: "x".repeat(10_001) },
+      { title: "Shown", idempotencyKey: "invalid key" },
     ])
       await json(400, path, admin, "POST", invalid);
 
@@ -1334,25 +1348,41 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       note: "Tested on two phones.",
       pullRequestUrl: "https://example.com/acme/shop/pull/12",
       commitSha: "ABCDEF1",
+      idempotencyKey: "add:checkout",
     });
     expect(entry).toMatchObject({
       title: "Checkout works on mobile",
       commitSha: "abcdef1",
       media: [],
+      mediaRevision: 0,
       version: 1,
       canEdit: true,
     });
 
-    const upload = await multipart(
-      `${path}/${entry.id}/images`,
-      "mobile.gif",
-      new Blob([gif], { type: "image/gif" }),
-    );
+    expect(
+      await json(201, path, admin, "POST", {
+        title: "Changed title",
+        idempotencyKey: "add:checkout",
+      }),
+    ).toEqual(entry);
+    const imagePath = `${path}/${entry.id}/images`;
+    const keyedImage = (key: string) => {
+      const body = new FormData();
+      body.set("file", new File([gif], "mobile.gif", { type: "image/gif" }));
+      body.set("idempotencyKey", key);
+      return request(imagePath, { method: "POST", body }, admin);
+    };
+    expect((await keyedImage("invalid key")).status).toBe(400);
+    const upload = await keyedImage("upload:mobile");
     expect(upload.status).toBe(201);
-    const screenshot = (await upload.json()) as Screenshot;
+    const screenshot = (await upload.json()) as Screenshot & { mediaRevision: number };
+    expect(screenshot.mediaRevision).toBe(1);
     expect(screenshot.url).toBe(
       `${version}/issues/${issue.id}/evidence/${entry.id}/images/${screenshot.id}`,
     );
+    const replay = await keyedImage("upload:mobile");
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toEqual(screenshot);
     const notImage = await multipart(
       `${path}/${entry.id}/images`,
       "notes.txt",
@@ -1365,7 +1395,14 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
     expect(served.headers.get("content-type")).toBe("image/gif");
     expect(served.headers.get("x-content-type-options")).toBe("nosniff");
     expect(Buffer.from(await served.arrayBuffer())).toEqual(gif);
-    expect((await request(screenshot.url.slice(version.length), {}, other)).status).toBe(404);
+    expect(await json(404, screenshot.url.slice(version.length), other)).toMatchObject({
+      type: "urn:subspace:problem:issue-not-found",
+    });
+    expect(await json<Evidence>(200, `${path}/${entry.id}`, ordinary)).toMatchObject({
+      id: entry.id,
+      mediaRevision: 1,
+      media: [{ id: screenshot.id }],
+    });
 
     // The screenshot is not an attachment: neither listed nor served by the attachment routes.
     const attachments = `/issues/${issue.id}`;
@@ -1386,7 +1423,12 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       version: 1,
       note: null,
     });
-    expect(edited).toMatchObject({ note: null, version: 2, media: [{ id: screenshot.id }] });
+    expect(edited).toMatchObject({
+      note: null,
+      version: 2,
+      mediaRevision: 1,
+      media: [{ id: screenshot.id }],
+    });
     expect(
       await json(409, `${path}/${entry.id}`, admin, "PATCH", { version: 1, title: "Stale" }),
     ).toMatchObject({ currentVersion: 2 });
@@ -1402,10 +1444,28 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
         admin,
         "POST",
       ),
-    ).toMatchObject({ media: [] });
-    expect((await request(screenshot.url.slice(version.length), {}, admin)).status).toBe(404);
+    ).toMatchObject({ media: [], mediaRevision: 2 });
+    expect(await json(404, screenshot.url.slice(version.length), admin)).toMatchObject({
+      type: "urn:subspace:problem:evidence-image-not-found",
+    });
+    const removedUpload = await keyedImage("upload:mobile");
+    expect(removedUpload.status).toBe(410);
+    expect(await removedUpload.json()).toMatchObject({
+      type: "urn:subspace:problem:evidence-removed",
+    });
     await json(200, `${path}/${entry.id}/remove`, admin, "POST", { version: 2 });
     expect(await json<Page<Evidence>>(200, path, admin)).toMatchObject({ items: [] });
-    await json(404, `/issues/${issue.id}/evidence`, other);
+    expect(await json(404, `${path}/${entry.id}`, admin)).toMatchObject({
+      type: "urn:subspace:problem:evidence-not-found",
+    });
+    expect(
+      await json(410, path, admin, "POST", {
+        title: entry.title,
+        idempotencyKey: "add:checkout",
+      }),
+    ).toMatchObject({
+      type: "urn:subspace:problem:evidence-removed",
+      detail: "The evidence this request added has since been removed.",
+    });
   });
 });

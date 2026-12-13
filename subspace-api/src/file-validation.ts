@@ -4,9 +4,18 @@ export const word = "application/vnd.openxmlformats-officedocument.wordprocessin
 export const excel = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const slides = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 export const pdf = "application/pdf";
+export const mermaid = "text/vnd.mermaid";
 
 export const imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
-export const fileTypes = ["text/plain", "text/markdown", pdf, word, excel, slides] as const;
+export const fileTypes = [
+  "text/plain",
+  "text/markdown",
+  mermaid,
+  pdf,
+  word,
+  excel,
+  slides,
+] as const;
 /** The types an issue's or a project's files may have: documents and images. */
 export const issueFileTypes = [...fileTypes, ...imageTypes] as const;
 export const chatTypes = [
@@ -52,6 +61,7 @@ const extensions: Readonly<Record<string, readonly string[]>> = {
   "image/webp": ["webp"],
   "text/plain": ["txt", "text"],
   "text/markdown": ["md", "markdown"],
+  [mermaid]: ["mmd", "mermaid"],
   [zip]: ["zip"],
   [pdf]: ["pdf"],
   [word]: ["docx"],
@@ -157,7 +167,8 @@ export function validContent(name: string, type: string, bytes: Buffer, chat = f
         bytes.readUInt32LE(4) + 8 === bytes.length
       );
     case "text/plain":
-    case "text/markdown": {
+    case "text/markdown":
+    case mermaid: {
       try {
         return !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(
           new TextDecoder("utf-8", { fatal: true }).decode(bytes),

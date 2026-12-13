@@ -1,3 +1,5 @@
+import type { EvidenceIssue } from "@/integrations/issues/types.ts";
+
 import { useEffect, useState } from "react";
 
 import { AttachmentsPanel } from "./AttachmentsPanel.tsx";
@@ -9,14 +11,14 @@ import type {
 } from "./use-issue-evidence-state.ts";
 
 interface IssueEvidenceAndAttachmentsProps {
-  readonly issueKey: string;
+  readonly issue: EvidenceIssue;
   readonly canEdit: boolean;
   readonly evidence: IssueEvidenceState;
 }
 
 /** Evidence and attachments share the issue's page-level paste target. */
 export function IssueEvidenceAndAttachments({
-  issueKey,
+  issue,
   canEdit,
   evidence,
 }: IssueEvidenceAndAttachmentsProps) {
@@ -45,7 +47,7 @@ export function IssueEvidenceAndAttachments({
     <>
       {panelVisible ? (
         <IssueEvidencePanel
-          issueKey={issueKey}
+          issue={issue}
           evidence={evidence}
           canEdit={canEdit}
           editor={editorAvailable ? editor : null}
@@ -53,7 +55,7 @@ export function IssueEvidenceAndAttachments({
         />
       ) : null}
       <AttachmentsPanel
-        issueKey={issueKey}
+        issueKey={issue.identifier}
         canEdit={canEdit}
         pasteEnabled={!editorAvailable}
         note={

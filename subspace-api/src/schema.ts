@@ -1065,11 +1065,13 @@ export const issueEvidence = pgTable(
     pullRequestUrl: text("pull_request_url"),
     commitSha: text("commit_sha"),
     createdById: uuid("created_by_id").notNull(),
+    idempotencyKey: text("idempotency_key"),
     updatedById: uuid("updated_by_id"),
     removedById: uuid("removed_by_id"),
     source: text({ enum: issueEvidenceSources }).notNull().default("rest"),
     relayedCrew: jsonb("relayed_crew").$type<{ name: string; model: string }>(),
     version: integer().default(1).notNull(),
+    mediaRevision: integer("media_revision").notNull().default(0),
     removedAt: timestamp("removed_at", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -1080,6 +1082,9 @@ export const issueEvidence = pgTable(
     index("issue_evidence_live_issue_created_idx")
       .on(table.organisationId, table.issueId, table.createdAt, table.id)
       .where(sql`${table.removedAt} is null`),
+    uniqueIndex("issue_evidence_creator_key_unique")
+      .on(table.organisationId, table.createdById, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} is not null`),
     check("issue_evidence_source", sql`${table.source} in ('rest', 'mcp')`),
     foreignKey({
       columns: [table.organisationId, table.issueId],
@@ -1114,6 +1119,7 @@ export const uploads = pgTable(
     chatSourceVerified: boolean("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
+    idempotencyKey: text("idempotency_key"),
     kind: text({ enum: ["chat", "image", "file", "evidence", "project"] }).notNull(),
     state: text({ enum: ["pending", "ready", "removed", "deleted"] })
       .notNull()
@@ -1124,6 +1130,7 @@ export const uploads = pgTable(
     sha256: text().notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
+    writeLeaseUntil: timestamp("write_lease_until", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (table) => [
@@ -1131,6 +1138,9 @@ export const uploads = pgTable(
     index().on(table.organisationId, table.issueId, table.kind),
     index().on(table.organisationId, table.evidenceId),
     index().on(table.organisationId, table.projectId, table.state),
+    uniqueIndex("uploads_evidence_uploader_key_unique")
+      .on(table.organisationId, table.evidenceId, table.uploadedById, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} is not null`),
     foreignKey({
       columns: [table.organisationId, table.issueId],
       foreignColumns: [issues.organisationId, issues.id],
@@ -1154,13 +1164,13 @@ export const uploads = pgTable(
     check(
       "upload_ownership",
       sql`(
-    (${table.kind} = 'chat' and ${table.issueId} is null and ${table.projectId} is null and ${table.clientId} is not null and ${table.expiresAt} is not null and ${table.evidenceId} is null)
+    (${table.kind} = 'chat' and ${table.issueId} is null and ${table.projectId} is null and (${table.clientId} is not null or ${table.state} = 'deleted') and ${table.expiresAt} is not null and ${table.evidenceId} is null)
     or
     (${table.kind} in ('image', 'file') and ${table.issueId} is not null and ${table.projectId} is null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
     or
     (${table.kind} = 'project' and ${table.issueId} is null and ${table.projectId} is not null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
     or
-    (${table.kind} = 'evidence' and ${table.issueId} is not null and ${table.projectId} is null and ${table.evidenceId} is not null and ${table.clientId} is null and ${table.expiresAt} is null)
+    (${table.kind} = 'evidence' and ${table.issueId} is not null and ${table.projectId} is null and (${table.evidenceId} is not null or ${table.state} in ('pending', 'deleted')) and ${table.clientId} is null and ${table.expiresAt} is null)
   )`,
     ),
     check("upload_size", sql`${table.sizeBytes} between 1 and 25000000`),

@@ -1,0 +1,5 @@
+{
+  "title": "Mention names in an issue comment",
+  "crop": [244, 0, 1128, 900],
+  "panels": [{ "image": "before.png" }, { "image": "after.png" }]
+}
