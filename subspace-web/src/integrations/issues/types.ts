@@ -97,8 +97,6 @@ export type IssueUploadTarget =
       readonly key: string;
       readonly kind: "evidence";
       readonly evidenceId: string;
-      /** Lets a queued write using the stable issue ID refresh its project's evidence. */
-      readonly issueIdentifier?: string;
     };
 
 /** The query of `GET /issues`, writable for building. */

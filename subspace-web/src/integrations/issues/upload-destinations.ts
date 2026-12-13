@@ -42,7 +42,7 @@ export function destinationFor(
 
   switch (job.kind) {
     case "evidence": {
-      const { evidenceId, idempotencyKey, issueIdentifier } = job;
+      const { evidenceId, idempotencyKey } = job;
 
       return async (progress) => {
         const snapshot = await uploadIssueEvidenceImage(
@@ -56,11 +56,7 @@ export function destinationFor(
 
         return () => {
           applyEvidenceMedia(services, key, evidenceId, snapshot);
-          void refreshIssueEvidenceAfterWrite(
-            queryClient,
-            key,
-            issueIdentifier,
-          );
+          void refreshIssueEvidenceAfterWrite(queryClient, key);
         };
       };
     }

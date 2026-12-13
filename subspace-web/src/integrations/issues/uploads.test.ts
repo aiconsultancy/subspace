@@ -1,6 +1,7 @@
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { projectEvidenceGeneration } from "@/integrations/project-evidence/keys.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
@@ -189,12 +190,16 @@ describe("issue uploads", () => {
     expect(new Set(keys).size).toBe(2);
   });
 
-  it("retries with the same key and invalidates Activity after an issue move", async () => {
+  it("retries with the same key and refreshes Activity and the destination project after an issue move", async () => {
     const services = createTestServices();
     const { queryClient } = services;
     const uploads = issueUploadsFor(services);
     const target = { ...evidence, key: issueEvidenceEntry.issueId };
-    const newActivity = issueKeys.activity("NEW-1");
+    const newActivity = issueKeys.activity(target.key);
+
+    const generation = (project: string) =>
+      queryClient.getQueryData(projectEvidenceGeneration(project).queryKey);
+
     const keys: (FormDataEntryValue | null)[] = [];
 
     const replies = [
@@ -218,17 +223,30 @@ describe("issue uploads", () => {
     await expect
       .poll(() => uploads.entries(target))
       .toMatchObject([{ state: "failed", canRetry: true }]);
-    await queryClient.query({
-      queryKey: newActivity,
-      queryFn: async () => [],
-      meta: { issueId: target.key },
-    });
+    await queryClient.query({ queryKey: newActivity, queryFn: async () => [] });
+
+    // The issue moved while the upload waited: its old detail is still cached, read earlier.
+    for (const [identifier, projectKey, updatedAt] of [
+      ["PLAT-31", "PLAT", Date.now() - 1],
+      ["NEW-1", "NEW", Date.now() + 1],
+    ] as const) {
+      queryClient.setQueryData(
+        projectEvidenceGeneration(projectKey).queryKey,
+        0,
+      );
+      queryClient.setQueryData(
+        issueKeys.detail(identifier),
+        { id: target.key, identifier, projectKey },
+        { updatedAt },
+      );
+    }
 
     for (const { id } of uploads.entries(target)) uploads.retry(target, id);
 
     await expect.poll(() => uploads.entries(target)).toHaveLength(0);
     expect(keys).toStrictEqual([expect.any(String), keys[0]]);
     expect(queryClient.getQueryState(newActivity)?.isInvalidated).toBe(true);
+    expect([generation("PLAT"), generation("NEW")]).toStrictEqual([0, 1]);
   });
 
   it("keeps a removed screenshot out of the list when its upload response arrives late", async () => {

@@ -214,7 +214,6 @@ export function useIssueEvidenceEditor(
           kind: "evidence",
           key: issue.id,
           evidenceId: saved.id,
-          issueIdentifier: issue.identifier,
         },
         files.accepted,
       );

@@ -153,16 +153,13 @@ export function useRemovedAttachments(key: string, enabled: boolean) {
   });
 }
 
-export function useActivity(
-  { id, identifier: key }: EvidenceIssue,
-  enabled: boolean,
-) {
+/** An issue's activity, keyed by its UUID so a move or an alias reads and refreshes one list. */
+export function useActivity({ id }: EvidenceIssue, enabled: boolean) {
   const { api } = useServices();
 
   return useQuery({
-    queryKey: issueKeys.activity(key),
-    meta: { issueId: id },
-    queryFn: async () => fetchActivity(api, key),
+    queryKey: issueKeys.activity(id),
+    queryFn: async () => fetchActivity(api, id),
     enabled,
   });
 }

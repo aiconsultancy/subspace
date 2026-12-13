@@ -56,33 +56,65 @@ export function useIssueEvidence(key: string) {
   return useQuery(issueEvidenceQuery(useServices(), key));
 }
 
+/** Reads an issue's evidence and activity again, both keyed by the issue's UUID. */
 export async function refreshIssueEvidence(
   queryClient: QueryClient,
-  key: string,
+  issueId: string,
 ) {
-  const marker = issueKeys.activity("").at(-1);
-
   await Promise.all([
-    queryClient.invalidateQueries({ queryKey: issueKeys.issueEvidence(key) }),
     queryClient.invalidateQueries({
-      queryKey: issueKeys.details,
-      predicate: (query) =>
-        query.queryKey.at(-1) === marker && query.meta?.["issueId"] === key,
+      queryKey: issueKeys.issueEvidence(issueId),
     }),
+    queryClient.invalidateQueries({ queryKey: issueKeys.activity(issueId) }),
   ]);
+}
+
+const goneKinds: ReadonlySet<string> = new Set([
+  "issueNotFound",
+  "evidenceNotFound",
+  "evidenceImageNotFound",
+  "evidenceRemoved",
+]);
+
+/** An API error saying the evidence's issue, entry or screenshot has gone. */
+export const evidenceGone = ({ kind }: { readonly kind: string }) =>
+  goneKinds.has(kind);
+
+/**
+ * The project the issue is in now, from its most recently read detail. A queued write keeps
+ * only the issue's UUID, so after a move this names the destination project.
+ */
+function currentProject(queryClient: QueryClient, issueId: string) {
+  const [area, detail] = issueKeys.details;
+  let latest: { project: string; at: number } | undefined;
+
+  for (const query of queryClient.getQueryCache().findAll({
+    queryKey: issueKeys.details,
+  })) {
+    const { queryKey, state } = query;
+    // TanStack erases the types here; an issue detail key holds an IssueDetail.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const issue = state.data as IssueDetail | undefined;
+
+    if (
+      queryKey.length === 3 &&
+      queryKey[0] === area &&
+      queryKey[1] === detail &&
+      issue?.id === issueId &&
+      (latest === undefined || state.dataUpdatedAt > latest.at)
+    )
+      latest = { project: issue.projectKey, at: state.dataUpdatedAt };
+  }
+
+  return latest?.project;
 }
 
 /** Refreshes the issue and the views affected by a successful evidence write. */
 export async function refreshIssueEvidenceAfterWrite(
   queryClient: QueryClient,
-  key: string,
-  identifier = key,
+  issueId: string,
 ) {
-  const project =
-    queryClient.getQueryData<IssueDetail>(issueKeys.detail(key))?.projectKey ??
-    queryClient.getQueryData<IssueDetail>(issueKeys.detail(identifier))
-      ?.projectKey ??
-    identifier.slice(0, identifier.lastIndexOf("-"));
+  const project = currentProject(queryClient, issueId);
 
   const dependentLists = {
     queryKey: issueKeys.all,
@@ -96,10 +128,11 @@ export async function refreshIssueEvidenceAfterWrite(
 
   // An in-flight read could otherwise publish its result after invalidation.
   void queryClient.cancelQueries(dependentLists);
-  invalidateProjectEvidence(queryClient, project);
+
+  if (project !== undefined) invalidateProjectEvidence(queryClient, project);
 
   await Promise.all([
-    refreshIssueEvidence(queryClient, key),
+    refreshIssueEvidence(queryClient, issueId),
     queryClient.invalidateQueries(dependentLists),
   ]);
 }

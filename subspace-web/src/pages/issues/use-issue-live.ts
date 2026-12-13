@@ -72,9 +72,10 @@ export function useIssueLive(
 
     void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
 
+    // Evidence and activity are keyed by the issue's UUID.
     if (issue && issue.id !== key)
       void queryClient.invalidateQueries({
-        queryKey: issueKeys.issueEvidence(issue.id),
+        queryKey: issueKeys.detail(issue.id),
       });
 
     if (issue && issue.identifier !== key)

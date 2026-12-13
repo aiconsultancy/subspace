@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { expect } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
+import { projectEvidenceGeneration } from "@/integrations/project-evidence/keys.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import { server } from "./msw-server.ts";
 import { renderApp } from "./render.tsx";
@@ -32,6 +33,18 @@ export const withoutImage = {
 
 export function evidenceList(...items: IssueEvidence[]) {
   return HttpResponse.json({ items, nextCursor: null });
+}
+
+/** Starts counting a project's Evidence page invalidations from zero, and reads the count. */
+export function watchProjectEvidence(
+  { queryClient }: Awaited<ReturnType<typeof renderApp>>["services"],
+  project: string,
+) {
+  const { queryKey } = projectEvidenceGeneration(project);
+
+  queryClient.setQueryData(queryKey, 0);
+
+  return () => queryClient.getQueryData(queryKey);
 }
 
 export function screenshot(name: string) {

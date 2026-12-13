@@ -4,13 +4,13 @@ import {
   useResolveThread,
 } from "@/integrations/issues/mutations.ts";
 
-import type { Comment } from "@/integrations/issues/types.ts";
+import type { Comment, EvidenceIssue } from "@/integrations/issues/types.ts";
 
 /** The conversation's writes, and whether one is running. */
-export function useCommentWrites(key: string) {
-  const post = usePostComment(key);
-  const edit = useEditComment(key);
-  const resolve = useResolveThread(key);
+export function useCommentWrites(issue: EvidenceIssue) {
+  const post = usePostComment(issue);
+  const edit = useEditComment(issue);
+  const resolve = useResolveThread(issue);
 
   return {
     busy: post.isPending || edit.isPending || resolve.isPending,
