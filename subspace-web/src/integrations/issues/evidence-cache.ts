@@ -80,6 +80,34 @@ const goneKinds: ReadonlySet<string> = new Set([
 export const evidenceGone = ({ kind }: { readonly kind: string }) =>
   goneKinds.has(kind);
 
+/** Whether the cached entry already lists the screenshot uploaded with this key. */
+export function evidenceKeyPublished(
+  queryClient: QueryClient,
+  { key, evidenceId }: { readonly key: string; readonly evidenceId: string },
+  idempotencyKey: string,
+) {
+  return (
+    evidenceList(queryClient, key)
+      ?.state.data?.items.find(({ id }) => id === evidenceId)
+      ?.media.some((image) => image.idempotencyKey === idempotencyKey) ?? false
+  );
+}
+
+/** Calls back whenever a cached evidence list changes. */
+export function onEvidenceListChange(
+  queryClient: QueryClient,
+  listener: () => void,
+) {
+  const [area, detail, , evidence] = issueKeys.issueEvidence("");
+
+  return queryClient.getQueryCache().subscribe((event) => {
+    const query: EvidenceQuery = event.query;
+    const key = query.queryKey;
+
+    if (key[0] === area && key[1] === detail && key[3] === evidence) listener();
+  });
+}
+
 /**
  * The project the issue is in now, from its most recently read detail. A queued write keeps
  * only the issue's UUID, so after a move this names the destination project.

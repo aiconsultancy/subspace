@@ -12,6 +12,12 @@ import { useServices } from "@/app/services-context.ts";
 
 import { toApiError } from "@/lib/api/errors.ts";
 
+import {
+  evidenceGone,
+  evidenceKeyPublished,
+  onEvidenceListChange,
+  refreshIssueEvidence,
+} from "./evidence-cache.ts";
 import { destinationFor } from "./upload-destinations.ts";
 
 import type { IssueUploadTarget } from "./types.ts";
@@ -105,6 +111,8 @@ function createIssueUploads(services: Services) {
   const listeners = new Set<() => void>();
   // The files of the entries being sent or failed, to send again.
   const files = new Map<number, UploadJob>();
+  // Uploads already seen published whose own reply has yet to arrive, to refresh after it.
+  const published = new Set<number>();
 
   const update = (
     key: string,
@@ -134,6 +142,26 @@ function createIssueUploads(services: Services) {
     update(key, (list) => list.filter((entry) => entry.id !== id));
   };
 
+  /**
+   * A screenshot seen on its entry by its key is published, whatever its own reply says later:
+   * the job ends there, so a later removal cannot bring it back or count it again.
+   */
+  const settlePublished = () => {
+    for (const [id, job] of files) {
+      if (
+        job.kind === "evidence" &&
+        evidenceKeyPublished(services.queryClient, job, job.idempotencyKey)
+      ) {
+        published.add(id);
+        dismiss(targetKey(job), id);
+      }
+    }
+  };
+
+  onEvidenceListChange(services.queryClient, () => {
+    if (files.size > 0) settlePublished();
+  });
+
   const transmit = async (id: number, job: UploadJob) => {
     if (!files.has(id)) return;
 
@@ -145,12 +173,20 @@ function createIssueUploads(services: Services) {
         replace(key, id, sending(job, id, Math.round((sent / total) * 100)));
       });
 
-      if (!files.has(id)) return;
+      const seen = published.delete(id);
+
+      if (!files.has(id) && !seen) return;
 
       await settle();
       dismiss(key, id);
     } catch (error_) {
+      published.delete(id);
+
       const error = toApiError(error_);
+
+      // A removed entry or screenshot may still be on screen: read the evidence again.
+      if (job.kind === "evidence" && evidenceGone(error))
+        void refreshIssueEvidence(services.queryClient, job.key);
 
       replace(key, id, {
         ...uploadIdentity(job, id),
@@ -220,6 +256,7 @@ function createIssueUploads(services: Services) {
     uploads,
     clear: () => {
       files.clear();
+      published.clear();
       lists = new Map();
 
       for (const listener of listeners) listener();

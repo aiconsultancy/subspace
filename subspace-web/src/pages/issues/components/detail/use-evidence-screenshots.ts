@@ -21,9 +21,12 @@ function screenshotSpaces(
 ) {
   const published = new Set(ready.map(({ idempotencyKey }) => idempotencyKey));
 
+  // A failed upload that cannot be retried will never add a screenshot.
   const unpublished = queued.filter(
-    ({ idempotencyKey }) =>
-      idempotencyKey === undefined || !published.has(idempotencyKey),
+    (upload) =>
+      (upload.state === "sending" || upload.canRetry) &&
+      (upload.idempotencyKey === undefined ||
+        !published.has(upload.idempotencyKey)),
   );
 
   return Math.max(
