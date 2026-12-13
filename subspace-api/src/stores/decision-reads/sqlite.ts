@@ -4,7 +4,6 @@ import { alias } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import { sqliteLiteralSearch } from "../../db/literal-search";
-import { sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import { decisionRevisions, decisions, issues, projects, users } from "../../db/sqlite-schema";
 import { cursorTimeFromDate, encodeCursor, readCursor } from "../../paging";
 import * as schema from "../../db/sqlite-schema";
@@ -129,7 +128,7 @@ function searchConditionSqlite(search: SearchPlan) {
           decisions.whyKey,
           decisions.implicationsKey,
           decisions.alternativesKey,
-        ].map(sqliteLiteralSearch(sqliteComparisonKey(search.needle))),
+        ].map(sqliteLiteralSearch(search.needle)),
       );
   }
 }

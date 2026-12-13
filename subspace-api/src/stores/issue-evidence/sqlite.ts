@@ -58,22 +58,15 @@ export function sqliteIssueEvidenceReadStore(tx: SqliteIssueTransaction): IssueE
             after,
           ),
         )
-        .pipe(
-          Effect.flatMap((rows) =>
-            assembleProjectEvidencePage(rows, filters.groupBy, limit, (ids) =>
-              tx
-                .select()
-                .from(issueEvidence)
-                .where(
-                  and(
-                    eq(issueEvidence.organisationId, organisationId),
-                    inArray(issueEvidence.id, ids),
-                  ),
-                )
-                .orderBy(...newestEvidenceFirst(issueEvidence)),
-            ),
-          ),
-        ),
+        .pipe(Effect.map((rows) => assembleProjectEvidencePage(rows, filters.groupBy, limit))),
+    projectPreviews: (organisationId, ids) =>
+      tx
+        .select()
+        .from(issueEvidence)
+        .where(
+          and(eq(issueEvidence.organisationId, organisationId), inArray(issueEvidence.id, ids)),
+        )
+        .orderBy(...newestEvidenceFirst(issueEvidence)),
     servedImage: (organisationId, mediaId) =>
       tx
         .select()

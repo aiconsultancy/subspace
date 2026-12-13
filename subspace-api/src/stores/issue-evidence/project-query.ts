@@ -1,6 +1,9 @@
 import { sql } from "drizzle-orm";
-import { postgresLiteralSearch, sqliteLiteralSearch } from "../../db/literal-search";
-import { sqliteComparisonGlob, sqliteComparisonKey } from "../../db/sqlite-lowercase";
+import {
+  postgresLiteralSearch,
+  sqliteLiteralSearch,
+  sqliteRawLiteralSearch,
+} from "../../db/literal-search";
 import { issueEvidence as sqliteEvidence } from "../../db/sqlite-schema";
 import { cursorTime, type CursorPosition } from "../../paging";
 import type { ProjectEvidenceQuery } from "../../project-evidence-model";
@@ -8,7 +11,6 @@ import { issueEvidence as postgresEvidence } from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableProjectIds } from "../initiative-access/postgres";
 import { readableProjectIdsSqlite } from "../initiative-access/sqlite";
-import { projectEvidenceRevision } from "./project-revision";
 import { liveEvidenceForIssue } from "./query";
 
 export type ProjectEvidenceFilters = Required<
@@ -44,11 +46,10 @@ function entrySearch(backend: "postgres" | "sqlite", q: string) {
     return sql`(${contains(sql`i.identifier`)} or ${contains(sql`i.title`)}
       or ${contains(sql`e.title`)} or ${contains(sql`e.note`)})`;
   }
-  const needle = sqliteComparisonKey(q);
-  const contains = sqliteLiteralSearch(needle);
-  const pattern = sqliteComparisonGlob(needle);
+  const contains = sqliteLiteralSearch(q);
+  const rawContains = sqliteRawLiteralSearch(q);
   return sql`(${contains(sql`lower(i.identifier)`)} or ${contains(sql`i.title_key`)}
-    or e.title glob ${pattern} or e.note glob ${pattern})`;
+    or ${rawContains(sql`e.title`)} or ${rawContains(sql`e.note`)})`;
 }
 
 function pageAfter(backend: "postgres" | "sqlite", after?: ProjectEvidencePosition) {
@@ -98,16 +99,18 @@ export function projectEvidencePage(
   const previewIds =
     backend === "postgres" ? sql`cast(json_agg(id) as text)` : sql`json_group_array(id)`;
   const latest = backend === "postgres" ? cursorTime(sql`p.latest`) : sql`p.latest`;
-  const latestMs =
-    backend === "postgres"
-      ? sql`cast(floor(extract(epoch from c.latest) * 1000) as bigint)`
-      : sql`c.latest`;
+  const revisionTime = backend === "postgres" ? cursorTime(sql`latest`) : sql`latest`;
+  const jsonArray = backend === "postgres" ? sql`json_build_array` : sql`json_array`;
+  const jsonAggregate = backend === "postgres" ? sql`json_agg` : sql`json_group_array`;
+  const orderedKeys = sql`${jsonAggregate}(
+    ${jsonArray}(group_position, group_label, group_key, ${revisionTime}, id) order by rn
+  )`;
   const ungrouped = filters.groupBy === "none";
   // SQLite keeps the project issues on the outer side of CROSS JOIN, so the entry lookup
   // uses both the organisation and issue columns of the index.
   return sql`
     with project_issues as materialized (
-      select i.id, i.number, i.identifier, i.title, i.type${titleKey},
+      select i.id, i.identifier, i.title, i.type${titleKey},
         s.id as state_id, s.name as state_name, s.type as state_type,
         p.id as parent_id, p.identifier as parent_identifier, p.title as parent_title,
         m.id as milestone_id, m.name as milestone_name,
@@ -155,13 +158,12 @@ export function projectEvidencePage(
       from totals
     ), ordered_issues as (
       select i.*, c.latest, c.evidence_count,
-        ((${latestMs} % 1000000007 + 1000000007) % 1000000007) as time_residue,
         row_number() over (
           order by i.group_position, i.group_label, i.group_key, c.latest desc, i.id
         ) as rn
       from project_issues i join entry_counts c on c.issue_id = i.id
     ), revision as (
-      ${projectEvidenceRevision(backend)}
+      select coalesce(cast(${orderedKeys} as text), '[]') as keys from ordered_issues
     ), issue_page as (
       select i.* from ordered_issues i
       where true ${pageAfter(backend, after)}
@@ -180,7 +182,7 @@ export function projectEvidencePage(
     )
     select s.issues_with_evidence as "issuesWithEvidence", s.entries,
       s.completed_without_evidence as "completedWithoutEvidence",
-      r.revision,
+      case when row_number() over page_order = 1 then r.keys end as "revisionKeys",
       g.group_key as "groupKey",
       g.group_position as "groupPosition", g.group_label as "groupLabel", g.group_title as "groupTitle",
       cast(coalesce(g.issues_total, 0) as integer) as "groupIssuesTotal",
@@ -194,6 +196,7 @@ export function projectEvidencePage(
     left join totals g on ${ungrouped ? sql`true` : sql`g.issues_with_evidence > 0`}
     left join issue_page p on p.group_key = g.group_key
     left join previews v on v.issue_id = p.id
+    window page_order as (order by g.group_position, g.group_label, g.group_key, p.rn)
     order by g.group_position, g.group_label, g.group_key, p.rn
   `;
 }

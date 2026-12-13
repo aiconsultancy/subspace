@@ -412,7 +412,10 @@ Anyone who can read the project can read its evidence. The response includes
 `summary`, the full list of matching `groups`, one page of issue `items`
 and `nextCursor`. Use the same filters, including the same search text after
 trimming, and the returned cursor to continue. A cursor whose group position
-does not match the requested grouping returns 400.
+does not match the requested grouping returns 400. If the matching issues
+or their pagination keys change, the API returns 409 with problem type
+`urn:subspace:problem:stale-cursor`. Retry from the first page with the same
+filters and omit the cursor.
 `limit` defaults to 50 and accepts 1 to 200.
 
 - `groupBy` defaults to `tracker`. Tracker groups follow their issue
