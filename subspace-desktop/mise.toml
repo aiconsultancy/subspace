@@ -201,9 +201,9 @@ run = '''
 set -euo pipefail
 mkdir -p .local/tear-models
 cargo build --locked -p subspace-issues-core --example tear_hub_listing
-cp target/debug/examples/tear_hub_listing .local/tear-models/
+cp -- "${CARGO_TARGET_DIR:-target}/debug/examples/tear_hub_listing" .local/tear-models/
 cargo build --locked -p subspace-irc-core --features test-support --example tear_server_login
-cp target/debug/examples/tear_server_login .local/tear-models/
+cp -- "${CARGO_TARGET_DIR:-target}/debug/examples/tear_server_login" .local/tear-models/
 '''
 
 [tasks.tear]
