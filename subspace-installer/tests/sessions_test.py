@@ -1023,6 +1023,12 @@ class InstalledFleet(unittest.TestCase):
             self.assertEqual(rule in ouzel["backend"]["permissions"], timers)
             self.assertEqual(rule in servers[4097].sessions[captain_session]["permissions"], timers)
             self.assertNotIn(rule, rear["backend"]["permissions"])
+            if timers:
+                captain = validated["members"][1]
+                deny = {**rule, "effect": "deny"}
+                captain["harness"]["permissions"].append(deny)
+                policy = runtime.captain_permissions(validated, captain)
+                self.assertLess(policy.index(rule), policy.index(deny))
         unit = (self.systemd / "subspace-fleet-gateway.service").read_text()
         self.assertIn(f"ReadWritePaths={self.state}/fleet-control/ouzel", unit.splitlines())
         directories.assert_any_call(self.state / "fleet-control/ouzel", 0o2750, runtime.GATEWAY, "ss-ouzel")

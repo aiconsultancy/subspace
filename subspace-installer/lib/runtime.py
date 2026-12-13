@@ -2681,10 +2681,11 @@ def captain_permissions(cfg, person, *, flint=False):
     dispatch answer tool when agent dispatch is on."""
     if not person["crew"]:
         return harness_permissions(cfg, person, flint=flint)
-    permissions = harness_permissions(cfg, person, CREW_EFFORT_GRANTS, flint=flint)
+    grants = list(CREW_EFFORT_GRANTS)
     if irc_checkins(cfg):
-        permissions = [*permissions, *({"action": action, "resource": "irc", "effect": "allow"}
-                                      for action in ("stargate_timer", "fleet_timer"))]
+        grants.extend({"action": action, "resource": "irc", "effect": "allow"}
+                      for action in ("stargate_timer", "fleet_timer"))
+    permissions = harness_permissions(cfg, person, grants, flint=flint)
     return [*permissions, *CREW_GRANTS, *([DISPATCH_GRANT] if issue_dispatch_enabled(cfg) else [])]
 
 
