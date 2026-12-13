@@ -5,8 +5,9 @@ import SwiftUI
 struct IssuesWorkspaceView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
-    private let model: IssuesWorkspaceModel
+    private let store: IssuesStore
     @State private var selectedIssueID: String?
+    @State private var createdOutOfSight: IssuesSnapshot.CreatedIssue?
     @State private var isShowingCreateSheet = false
     @State private var isShowingQuickJump = false
     @State private var compactPath: [String] = []
@@ -14,13 +15,20 @@ struct IssuesWorkspaceView: View {
     @State private var isSplitLayout = false
     private let urlOpener: (any IssueURLOpening)?
 
-    init(model: IssuesWorkspaceModel, urlOpener: (any IssueURLOpening)? = nil) {
-        self.model = model
+    init(store: IssuesStore, urlOpener: (any IssueURLOpening)? = nil) {
+        self.store = store
         self.urlOpener = urlOpener
     }
 
-    private var store: IssuesStore { model.store }
-    private var snapshot: IssuesSnapshot { model.store.snapshot }
+    private var snapshot: IssuesSnapshot { store.snapshot }
+
+    /// The selection to keep: none once its issue is unavailable, the account is refused or
+    /// the store has ended, so the detail pane never shows content the device has lost.
+    static func selection(_ selected: String?, in snapshot: IssuesSnapshot) -> String? {
+        guard let selected, !snapshot.hasEnded, snapshot.phase != .refused else { return nil }
+        if let open = snapshot.openIssue, open.id == selected, case .unavailable = open.status { return nil }
+        return selected
+    }
 
     public var body: some View {
         GeometryReader { proxy in
@@ -42,6 +50,10 @@ struct IssuesWorkspaceView: View {
                     compactPath = Self.compactPathForSplitTransition(selectedIssueID: selectedIssueID)
                 }
             }
+            .onChange(of: snapshot) { _, snapshot in
+                let kept = Self.selection(selectedIssueID, in: snapshot)
+                if kept != selectedIssueID { selectedIssueID = kept }
+            }
             .onChange(of: selectedIssueID) { _, newValue in
                 let nextPath = Self.compactPathAfterSelectionChange(newValue, currentPath: compactPath)
                 if nextPath != compactPath {
@@ -55,12 +67,25 @@ struct IssuesWorkspaceView: View {
             }
         }
         .sheet(isPresented: $isShowingCreateSheet) {
-            IssueCreateSheet(viewModel: model.makeCreateModel(defaultProjectScope: snapshot.filters.projectScope)) { created in
+            IssueCreateSheet(store: store, defaultProjectScope: snapshot.filters.projectScope) { created in
                 Task {
                     await store.reload()
-                    selectIssue(id: created.id)
+                    if store.snapshot.createdIssueToOpen == created.id {
+                        selectIssue(id: created.id)
+                    } else {
+                        createdOutOfSight = created
+                    }
                 }
             }
+        }
+        .alert(
+            "Issue created",
+            isPresented: Binding(get: { createdOutOfSight != nil }, set: { if !$0 { createdOutOfSight = nil } }),
+            presenting: createdOutOfSight
+        ) { _ in
+            Button("OK") {}
+        } message: { created in
+            Text("\(created.identifier) was created, but it is not in a project you can see here.")
         }
         .sheet(isPresented: $isShowingQuickJump, onDismiss: { store.closeQuickJump() }) {
             IssueQuickJumpSheet(store: store) { chosen in
@@ -94,7 +119,7 @@ struct IssuesWorkspaceView: View {
 
             NavigationStack {
                 if let selectedID = selectedIssueID {
-                    IssueDetailView(viewModel: model.detailModel(for: selectedID))
+                    IssueDetailView(id: selectedID, store: store)
                         .id(selectedID)
                 } else {
                     ContentUnavailableView(
@@ -112,7 +137,7 @@ struct IssuesWorkspaceView: View {
         NavigationStack(path: $compactPath) {
             listColumn(isSplitMode: false)
                 .navigationDestination(for: String.self) { issueID in
-                    IssueDetailView(viewModel: model.detailModel(for: issueID))
+                    IssueDetailView(id: issueID, store: store)
                 }
         }
         .onChange(of: compactPath) { _, newPath in
@@ -187,6 +212,7 @@ struct IssuesWorkspaceView: View {
     }
 
     private var shouldShowControls: Bool {
+        if snapshot.hasEnded { return false }
         if let failure = snapshot.fullScreenFailure, failure.isAccountLevel {
             return false
         }
@@ -312,7 +338,13 @@ struct IssuesWorkspaceView: View {
 
     @ViewBuilder
     private func listContent(isSplitMode: Bool) -> some View {
-        if let failure = snapshot.fullScreenFailure {
+        if snapshot.hasEnded {
+            ContentUnavailableView(
+                "Issues closed",
+                systemImage: "lock",
+                description: Text("This device's pairing has ended.")
+            )
+        } else if let failure = snapshot.fullScreenFailure {
             ContentUnavailableView {
                 Label(failure.screenTitle, systemImage: "exclamationmark.triangle")
             } description: {
@@ -452,7 +484,6 @@ struct IssuesWorkspaceView: View {
 
     private func selectIssue(id: String, isSplitMode: Bool? = nil) {
         selectedIssueID = id
-        Task { await store.open(id) }
         let useSplit = isSplitMode ?? isSplitLayout
         if !useSplit {
             compactPath = [id]

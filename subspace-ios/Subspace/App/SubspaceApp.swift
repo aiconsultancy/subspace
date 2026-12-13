@@ -91,15 +91,7 @@ enum FixtureEnvironment {
                 service.setNextListFailure(.offline)
             }
             if arguments.contains("--fixture-issues-conflict") {
-                let remote = service.simulateServerEdit(
-                    issueId: "issue-sub-101",
-                    title: "Title changed elsewhere"
-                )
-                service.simulateServerEdit(
-                    issueId: "issue-sub-101",
-                    title: "Verify embedded network route recovery"
-                )
-                service.setNextWriteError(.staleVersion(latest: remote))
+                service.simulateConflictOnNextWrite(title: "Title changed elsewhere")
             }
             issues = PairedSession(
                 id: UUID(), identity: fixtureIdentity, active: true, channels: nil, issues: service, reportRevoked: {}

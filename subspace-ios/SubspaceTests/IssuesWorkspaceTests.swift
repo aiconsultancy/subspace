@@ -6,12 +6,11 @@ import XCTest
 @MainActor
 final class IssuesWorkspaceTests: XCTestCase {
     private var service: FakeIssuesService!
-    private var issues: IssuesWorkspaceModel!
-    private var store: IssuesStore { issues.store }
+    private var store: IssuesStore!
 
     override func setUp() async throws {
         service = FakeIssuesService.sample(pageSize: 1)
-        issues = IssuesWorkspaceModel(service: service, debounce: .zero)
+        store = IssuesStore(service: service, drafts: DraftStore(), debounce: .zero)
         await store.select(tab: .all)
         if store.snapshot.phase != .ready { await store.reload() }
     }
@@ -32,6 +31,7 @@ final class IssuesWorkspaceTests: XCTestCase {
         filters.stateKind = .started
         await store.setFilters(filters)
         let me = try XCTUnwrap(store.snapshot.catalogue?.currentUser.userId)
+        XCTAssertFalse(store.snapshot.rows.isEmpty)
         XCTAssertTrue(store.snapshot.rows.allSatisfy { $0.assignee?.userId == me && $0.state.kind == .started })
 
         filters.reset()
@@ -71,20 +71,101 @@ final class IssuesWorkspaceTests: XCTestCase {
         await store.reload()
         XCTAssertEqual(store.snapshot.readErrorFailure, .unknown)
 
-        let fresh = IssuesWorkspaceModel(service: service, debounce: .zero)
+        let fresh = IssuesStore(service: service, drafts: DraftStore(), debounce: .zero)
         service.setNextListFailure(.unknown)
-        await fresh.store.reload()
-        XCTAssertEqual(fresh.store.snapshot.fullScreenFailure, .unknown)
+        await fresh.reload()
+        XCTAssertEqual(fresh.snapshot.fullScreenFailure, .unknown)
     }
 
-    func testTheDetailModelIsKeptPerIssueAndEndsWithTheSession() async throws {
-        let detail = issues.detailModel(for: "issue-sub-101")
-        XCTAssertTrue(issues.detailModel(for: "issue-sub-101") === detail, "resizing keeps the same model")
+    func testQuickJumpNeverOffersTheLastQuerysMatchesForANewOne() async throws {
+        let gated = GatedIssuesService()
+        let store = IssuesStore(service: gated, drafts: DraftStore(), debounce: .zero)
+        gated.setPassThrough(true)
+        await store.select(tab: .all)
+        await store.quickJump("SAMPLE")
+        gated.setPassThrough(false)
+        XCTAssertTrue(store.snapshot.quickJumpResults.contains { $0.identifier.hasPrefix("SAMPLE") })
 
-        issues.end()
+        let next = Task { await store.quickJump("DEMO-12") }
+        await eventually { gated.pending.contains { $0.kind == "search" } }
 
-        XCTAssertEqual(store.snapshot.phase, .ended)
-        XCTAssertFalse(issues.detailModel(for: "issue-sub-101") === detail)
+        XCTAssertFalse(store.snapshot.quickJumpResults.contains { $0.identifier.hasPrefix("SAMPLE") })
+        XCTAssertEqual(store.snapshot.quickJumpResults.first?.identifier, "DEMO-12", "Return opens the issue asked for")
+        gated.release(kind: "search")
+        await finish(next)
+    }
+
+    func testAConfirmedStateChangeMovesTheRowToItsNewGroup() async throws {
+        await store.select(tab: .active)
+        let row = try XCTUnwrap(store.snapshot.rows.first { $0.projectId == "project-sub" })
+        let done = try XCTUnwrap(store.snapshot.catalogue?.projects.first { $0.id == row.projectId }?
+            .states.first { $0.kind == .completed })
+        await store.open(row.id)
+
+        await store.changeState(row.id, to: done.id)
+
+        XCTAssertEqual(store.snapshot.openDetail?.fields.state.id, done.id)
+        XCTAssertFalse(store.snapshot.rows.contains { $0.id == row.id }, "Done is not in Active")
+        XCTAssertTrue(store.snapshot.groups.allSatisfy { group in group.rows.allSatisfy { $0.state.kind == group.kind } })
+    }
+
+    func testTheSelectionClearsWhenTheIssueOrTheAccountIsLostOrTheStoreEnds() async throws {
+        await store.open("issue-sub-101")
+        XCTAssertEqual(IssuesWorkspaceView.selection("issue-sub-101", in: store.snapshot), "issue-sub-101")
+
+        service.setNextReadFailure(.forbidden)
+        await store.open("issue-sub-101")
+        XCTAssertNil(IssuesWorkspaceView.selection("issue-sub-101", in: store.snapshot), "an issue lost to access")
+
+        store.end()
+        XCTAssertTrue(store.snapshot.hasEnded)
+        XCTAssertNil(IssuesWorkspaceView.selection("issue-sub-102", in: store.snapshot))
+    }
+
+    func testANoticeCanBeDismissedAndAReadOnlyProjectOffersNoEditing() async throws {
+        let drafts = DraftStore()
+        let store = IssuesStore(service: service, drafts: drafts, debounce: .zero)
+        await store.select(tab: .all)
+        await store.open("issue-sub-101")
+        let detail = try XCTUnwrap(store.snapshot.openDetail)
+        XCTAssertTrue(store.snapshot.canEdit(detail))
+        drafts.beginEditing(detail)
+        drafts.edits[detail.id]?.title = ""
+        await store.save(detail.id)
+        XCTAssertNotNil(store.snapshot.openIssue?.notice)
+        store.dismissNotice(detail.id)
+        XCTAssertNil(store.snapshot.openIssue?.notice)
+
+        let readOnly = IssueProject(id: "project-ro", key: "RO", name: "Read Only", defaultStateId: "ro-todo", canEditWork: false)
+        let person = IssuePerson(userId: "user-alex", displayName: "alex@example.com")
+        let issue = IssueDetail(fields: IssueListItem(
+            id: "issue-ro-1", identifier: "RO-1", projectId: "project-ro", projectKey: "RO", title: "Read-only issue",
+            state: IssueStateSummary(id: "ro-todo", name: "Todo", kind: .unstarted)
+        ))
+        let roStore = IssuesStore(
+            service: FakeIssuesService(projects: [readOnly], people: [person], currentUser: person, issues: [issue]),
+            drafts: DraftStore(), debounce: .zero
+        )
+        await roStore.reload()
+        await roStore.open(issue.id)
+        XCTAssertFalse(roStore.snapshot.canEdit(try XCTUnwrap(roStore.snapshot.openDetail)))
+        XCTAssertTrue(roStore.snapshot.editableProjects.isEmpty)
+        XCTAssertFalse(IssuesStore(service: service, drafts: DraftStore()).snapshot.canEdit(detail), "nothing is editable before the catalogue loads")
+    }
+
+    func testAConflictTheFixtureSimulatesNeedsResolutionBeforeSaving() async throws {
+        let drafts = DraftStore()
+        let store = IssuesStore(service: service, drafts: drafts, debounce: .zero)
+        await store.select(tab: .all)
+        await store.open("issue-sub-101")
+        drafts.beginEditing(try XCTUnwrap(store.snapshot.openDetail))
+        drafts.edits["issue-sub-101"]?.title = "Mine"
+        service.simulateConflictOnNextWrite(title: "Title changed elsewhere")
+
+        await store.save("issue-sub-101")
+
+        XCTAssertEqual(store.edit(for: "issue-sub-101")?.conflict?.title, "Title changed elsewhere")
+        XCTAssertEqual(store.edit(for: "issue-sub-101")?.title, "Mine")
     }
 
     func testEndingThePairedSessionEndsItsIssues() throws {
@@ -96,6 +177,6 @@ final class IssuesWorkspaceTests: XCTestCase {
 
         session.shutdown()
 
-        XCTAssertEqual(issues.store.snapshot.phase, .ended)
+        XCTAssertEqual(issues.snapshot.phase, .ended)
     }
 }

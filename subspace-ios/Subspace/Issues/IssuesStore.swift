@@ -77,7 +77,8 @@ final class IssuesStore {
     private(set) var snapshot = IssuesSnapshot()
 
     @ObservationIgnored private let service: any IssuesService
-    @ObservationIgnored private let drafts: DraftStore
+    /// The unsent text the detail, editor and create screens bind to.
+    @ObservationIgnored let drafts: DraftStore
     @ObservationIgnored private let debounce: Duration
     /// Only asks for the identity check: whether to end the session is decided there.
     @ObservationIgnored private let onRevoked: @MainActor () -> Void
@@ -195,7 +196,8 @@ final class IssuesStore {
 
     private func startQuickJump(_ query: String) -> Task<Void, Never>? {
         guard let scope else { return nil }
-        mutate { $0.quickJump = .init(query: query, matches: $0.quickJump?.matches) }
+        // Matches for another query never stand in for this one's.
+        mutate { $0.quickJump = .init(query: query, matches: $0.quickJump?.query == query ? $0.quickJump?.matches : nil) }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             scope.cancel(.quickJump)
@@ -207,6 +209,10 @@ final class IssuesStore {
         } apply: { state, response in
             state.quickJump?.matches = response.groups.flatMap(\.rows)
         }
+    }
+
+    func dismissNotice(_ id: String) {
+        mutate { $0.setNotice(id, nil) }
     }
 
     func closeQuickJump() {
@@ -353,6 +359,10 @@ final class IssuesStore {
             state.setNotice(id, "This issue was updated elsewhere. Your unsent text is still here.")
             if let latest { state.store(latest) }
         }?.value
+        // A confirmed state change can move the row to another group, or out of this tab.
+        if let stateId = request.stateId, snapshot.details[id]?.fields.state.id == stateId {
+            await reload()
+        }
     }
 
     // MARK: The one gateway
