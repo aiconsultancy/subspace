@@ -14,7 +14,17 @@ impl Client {
         declaration: &ImageDeclaration,
         bytes: &[u8],
     ) -> Result<ureq::http::Response<ureq::Body>, UploadError> {
-        let (boundary, body) = multipart(declaration, bytes);
+        self.send_multipart_for_request(url, declaration, bytes, None)
+    }
+
+    pub(crate) fn send_multipart_for_request(
+        &self,
+        url: &url::Url,
+        declaration: &ImageDeclaration,
+        bytes: &[u8],
+        key: Option<uuid::Uuid>,
+    ) -> Result<ureq::http::Response<ureq::Body>, UploadError> {
+        let (boundary, body) = multipart(declaration, bytes, key);
         self.send_media(
             "POST",
             url,
@@ -102,7 +112,11 @@ pub(super) fn classify(
     }
 }
 
-fn multipart(declaration: &ImageDeclaration, bytes: &[u8]) -> (String, Vec<u8>) {
+fn multipart(
+    declaration: &ImageDeclaration,
+    bytes: &[u8],
+    key: Option<uuid::Uuid>,
+) -> (String, Vec<u8>) {
     let mut boundary = format!("subspace-{}", declaration.sha256);
     while bytes
         .windows(boundary.len())
@@ -112,6 +126,9 @@ fn multipart(declaration: &ImageDeclaration, bytes: &[u8]) -> (String, Vec<u8>) 
     }
     let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n", declaration.file_name, declaration.content_type).into_bytes();
     body.extend_from_slice(bytes);
+    if let Some(key) = key {
+        body.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"idempotencyKey\"\r\n\r\n{key}").as_bytes());
+    }
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     (boundary, body)
 }

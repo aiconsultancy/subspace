@@ -1,6 +1,10 @@
+mod lifecycle;
+pub(super) mod replay;
+
 use gpui_kit::TestAppContext;
 use subspace_api_client::hub::IssueStatus;
 
+use super::PATH;
 use super::fixture::{EvidenceFixture, ISSUE, fixture};
 use super::{ADD, EDIT, SUBMIT, click, entry, fields, has_count, open, wait_for_evidence};
 use crate::{
@@ -69,7 +73,7 @@ fn an_edit_problem_404_keeps_the_unavailable_dialog_and_refreshes_the_list(
             .dialog
             .as_ref()
             .unwrap();
-        assert!(dialog.phase == Submission::Unavailable);
+        assert!(matches!(dialog.phase, Submission::Unavailable));
         assert_eq!(
             dialog.notice.as_deref(),
             Some("This evidence entry is no longer available.")
@@ -86,57 +90,6 @@ fn an_edit_problem_404_keeps_the_unavailable_dialog_and_refreshes_the_list(
                 .is_focused(window)
         );
     });
-}
-
-#[gpui_kit::test]
-fn a_lost_add_reply_keeps_the_draft_and_checks_evidence(cx: &mut TestAppContext) {
-    let response = EvidenceFixture {
-        drop_add_reply: true,
-        ..Default::default()
-    };
-    assert_eq!(uncertain_add_requests(cx, response), 1);
-}
-
-#[gpui_kit::test]
-fn a_malformed_created_reply_keeps_the_draft_and_checks_evidence(cx: &mut TestAppContext) {
-    let response = EvidenceFixture {
-        malformed_add_reply: true,
-        ..Default::default()
-    };
-    assert_eq!(uncertain_add_requests(cx, response), 1);
-}
-
-// qual:test_helper
-fn uncertain_add_requests(cx: &mut TestAppContext, response: EvidenceFixture) -> usize {
-    let (api, _) = fixture(response);
-    let (board, cx) = open(&api, cx);
-    wait_for_evidence(&board, cx);
-    click_detail_control(&board, cx, ADD);
-    fields(&board, cx, "Playback", "Fixture note");
-    click(cx, SUBMIT);
-    settle_board(&board, cx, |board| board.issue_evidence_count() == Some(1));
-    cx.update(|_, cx| {
-        let dialog = board
-            .read(cx)
-            .issue_evidence
-            .writes
-            .dialog
-            .as_ref()
-            .unwrap();
-        assert_eq!(
-            dialog.notice.as_deref(),
-            Some("The entry may have been saved. Check Evidence before saving again.")
-        );
-        assert_eq!(
-            dialog.form.draft().unwrap().title.read(cx).value().as_ref(),
-            "Playback"
-        );
-    });
-    api.mock
-        .requests()
-        .iter()
-        .filter(|request| request.method == "POST")
-        .count()
 }
 
 #[gpui_kit::test]
@@ -238,9 +191,10 @@ fn opening_a_missing_issue_retires_a_saving_dialog_and_escape_goes_back(cx: &mut
             board.read_issue_evidence(cx);
             let visit = board.issue_evidence_scope().unwrap();
             board.submit_issue_evidence(window, cx);
-            assert!(
-                board.issue_evidence.writes.dialog.as_ref().unwrap().phase == Submission::Saving
-            );
+            assert!(matches!(
+                board.issue_evidence.writes.dialog.as_ref().unwrap().phase,
+                Submission::Saving
+            ));
             board.open_detail("SUB-404".into(), cx);
             assert!(!visit.active());
         })

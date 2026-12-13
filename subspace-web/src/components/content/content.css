@@ -19,7 +19,7 @@
     margin-bottom: 0;
   }
 
-  .markdown :is(p, ul, ol, pre, blockquote, table, hr) {
+  .markdown :is(p, ul, ol, pre, blockquote, .markdown-table-scroll, hr) {
     margin-block: 0 0.75em;
   }
 
@@ -101,15 +101,18 @@
     border-top: 1px solid var(--line);
   }
 
-  .markdown table {
-    display: block;
+  .markdown-table-scroll {
+    width: max-content;
     max-width: 100%;
     overflow-x: auto;
+  }
+
+  .markdown table {
     border-collapse: collapse;
   }
 
   /* Tables and code blocks take focus so the arrow keys can scroll them. */
-  .markdown :is(table, pre):focus-visible {
+  .markdown :is(.markdown-table-scroll, pre):focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: -2px;
   }

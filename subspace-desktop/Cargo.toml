@@ -26,6 +26,7 @@ rust-version = "1.100.0"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+crc32fast = "1"
 uuid = { version = "=1.29.2", features = ["v4"] }
 unicode-general-category = "=1.1.0"
 # The one Framework crate. Deleting `path` switches to crates.io.

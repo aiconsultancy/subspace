@@ -14,10 +14,7 @@ import {
   myIssuesQuery,
   noFilters,
 } from "./query.ts";
-import {
-  liveProjectKeys,
-  useProjectDirectory,
-} from "@/integrations/projects/directory.ts";
+import { useIssueProjectScope } from "./use-issue-project-scope.ts";
 
 import { useIssueListView } from "./use-issue-list.ts";
 import { useListLive } from "./use-list-live.ts";
@@ -42,13 +39,23 @@ function firstTabWithIssues(
 /** Everything My issues shows, for the tab in the URL (or the default). */
 export function useMyIssues(
   urlTab: MyIssuesTab | undefined,
+  projectReference: string | undefined,
   controls: ListControls,
 ) {
   const identity = useIdentity();
-  const directory = useProjectDirectory();
+  const { selection, refetch } = useIssueProjectScope(projectReference, true);
+  const project = selection.status === "selected" ? selection.project : null;
+  const key = project?.key;
+  const ready = selection.status === "all" || project !== null;
   const { subIssues } = controls;
   const [filters, setFilters] = useState(noFilters);
-  const [firstTab, setFirstTab] = useState<MyIssuesTab | null>(null);
+
+  const [firstTab, setFirstTab] = useState<{
+    readonly project: string | undefined;
+    readonly tab: MyIssuesTab;
+  } | null>(null);
+
+  const defaultTab = firstTab?.project === key ? firstTab?.tab : undefined;
 
   const tabQueries = useMemo(
     () =>
@@ -56,36 +63,40 @@ export function useMyIssues(
         myIssuesQuery(
           tab.id,
           applicableFilters(filters, myIssuesFilterFields(tab.id)),
+          key,
         ),
       ),
-    [filters],
+    [filters, key],
   );
 
-  const counts = useIssueCounts(tabQueries);
+  const counts = useIssueCounts(tabQueries, ready);
 
-  // Chosen once, from the first counts, so a live refresh never switches tab.
+  // Choose from the first counts for this scope. Live refresh keeps the tab.
   if (
     urlTab === undefined &&
-    firstTab === null &&
+    ready &&
+    defaultTab === undefined &&
     counts.every((count) => !count.isPending)
   )
-    setFirstTab(firstTabWithIssues(counts));
+    setFirstTab({ project: key, tab: firstTabWithIssues(counts) });
 
-  const tab = urlTab ?? firstTab;
+  const tab = urlTab ?? defaultTab ?? null;
   const fields = myIssuesFilterFields(tab);
   const applied = applicableFilters(filters, fields);
 
   const list = useIssueListView(
-    tab === null ? null : myIssuesQuery(tab, applied),
+    !ready || tab === null ? null : myIssuesQuery(tab, applied, key),
     { showSubIssues: subIssues, groupBy: "stateType", trackerProject: null },
   );
 
-  const projects = directory.data ?? [];
+  const projects = "projects" in selection ? selection.projects : [];
   const editable = editableProjects(identity, projects);
-  const canEdit = editable.length > 0 || canEditAnywhere(identity);
+
+  const canEdit =
+    editable.length > 0 || (key === undefined && canEditAnywhere(identity));
 
   // Readable projects that are not archived.
-  const current = [...liveProjectKeys(projects)];
+  const current = key ? [key] : projects.map((item) => item.key);
 
   const refresh = useListLive(current, () => {
     controls.handleCreatingChange(false);
@@ -93,6 +104,8 @@ export function useMyIssues(
 
   return {
     tab,
+    selection,
+    project,
     fields,
     applied,
     handleFiltersChange: (patch: typeof noFilters) => {
@@ -107,8 +120,10 @@ export function useMyIssues(
     canCreate: canEdit && editable.length > 0,
     readOnlyNames: canEdit ? null : viewedInitiativeNames(identity),
     handleRetry: () => {
-      void directory.refetch();
+      void refetch();
       refresh();
     },
   };
 }
+
+export type MyIssues = ReturnType<typeof useMyIssues>;

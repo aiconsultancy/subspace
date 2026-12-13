@@ -37,17 +37,16 @@ final class RevocationRoutingTests: XCTestCase {
         XCTAssertEqual(reports, 1)
     }
 
-    func testIssuesReportsARevocationAndClearsOnlyItsOwnState() async throws {
+    func testIssuesReportsARevocationWithoutEndingItsStore() async throws {
+        let service = FakeIssuesService.sample()
+        service.setNextListFailure(.deviceRevoked)
         var reports = 0
-        let viewModel = IssuesListViewModel(
-            service: FakeIssuesService.sample(),
-            onDeviceRevokedSignal: { reports += 1 }
-        )
+        let issues = IssuesWorkspaceModel(service: service, debounce: .zero) { reports += 1 }
 
-        viewModel.handleDeviceRevoked()
+        await issues.store.reload()
 
         XCTAssertEqual(reports, 1)
-        XCTAssertEqual(viewModel.status, .failed(.deviceRevoked))
+        XCTAssertNotEqual(issues.store.snapshot.phase, .ended, "only the session's identity check ends it")
     }
 
     func testConcurrentIdentityChecksShareOneRunAndOneFollowUp() async throws {

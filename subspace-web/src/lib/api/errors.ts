@@ -16,6 +16,11 @@ export type ApiErrorKind =
   | "forbidden"
   /** 404: missing, or not readable by this person. */
   | "notFound"
+  | "issueNotFound"
+  | "evidenceNotFound"
+  | "evidenceImageNotFound"
+  | "evidenceRemoved"
+  | "uploadInProgress"
   /** 409 with `currentVersion`: someone else saved first. */
   | "versionConflict"
   /** Any other 409: the API refused the change; its message says why. */
@@ -141,7 +146,31 @@ function kindOf(status: number, problem: Problem | null): ApiErrorKind {
       ? "accessRequired"
       : "forbidden";
 
-  if (status === 404) return "notFound";
+  if (status === 404) {
+    switch (problem?.type) {
+      case "urn:subspace:problem:issue-not-found": {
+        return "issueNotFound";
+      }
+
+      case "urn:subspace:problem:evidence-not-found": {
+        return "evidenceNotFound";
+      }
+
+      case "urn:subspace:problem:evidence-image-not-found": {
+        return "evidenceImageNotFound";
+      }
+
+      default: {
+        return "notFound";
+      }
+    }
+  }
+
+  if (
+    status === 409 &&
+    problem?.type === "urn:subspace:problem:upload-in-progress"
+  )
+    return "uploadInProgress";
 
   if (status === 409)
     return problem?.currentVersion === null || problem === null
@@ -150,7 +179,10 @@ function kindOf(status: number, problem: Problem | null): ApiErrorKind {
 
   if (status === 400 || status === 422) return "invalid";
 
-  if (status === 410) return "gone";
+  if (status === 410)
+    return problem?.type === "urn:subspace:problem:evidence-removed"
+      ? "evidenceRemoved"
+      : "gone";
 
   if (status === 429 || status === 503) return "unavailable";
 

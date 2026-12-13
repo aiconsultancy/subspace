@@ -2,18 +2,24 @@ import { QueryClient } from "@tanstack/react-query";
 
 import { isApiError } from "@/lib/api/errors.ts";
 
+import type { ApiErrorKind } from "@/lib/api/errors.ts";
+
 const maxRetries = 2;
 
 /* Answers that another try will not change. */
-const final = new Set([
+const final = new Set<ApiErrorKind>([
   "unauthorised",
   "accessRequired",
   "forbidden",
   "notFound",
+  "issueNotFound",
+  "evidenceNotFound",
+  "evidenceImageNotFound",
   "versionConflict",
   "refused",
   "invalid",
   "gone",
+  "evidenceRemoved",
 ]);
 
 /** Retries network and server failures twice; never a client error. */

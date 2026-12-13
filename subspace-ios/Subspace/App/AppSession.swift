@@ -9,12 +9,15 @@ final class PairedSession {
     let identity: ConfirmedPairingIdentity
     /// Channels over the Rust core; `nil` in fixture mode.
     let channels: LiveChannels?
+    /// Issues, when a service for them exists; the live build still shows the placeholder.
+    let issues: IssuesWorkspaceModel?
 
     init(
         id: UUID,
         identity: ConfirmedPairingIdentity,
         active: Bool,
         channels: LiveChannels.Dependencies?,
+        issues: (any IssuesService)? = nil,
         reportRevoked: @escaping @MainActor () -> Void
     ) {
         self.id = id
@@ -22,10 +25,12 @@ final class PairedSession {
         self.channels = channels.map {
             LiveChannels(identity: identity, active: active, dependencies: $0, reportRevoked: reportRevoked)
         }
+        self.issues = issues.map { IssuesWorkspaceModel(service: $0, reportRevoked: reportRevoked) }
     }
 
     func shutdown() {
         channels?.shutdown()
+        issues?.end()
     }
 }
 

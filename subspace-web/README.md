@@ -14,6 +14,10 @@ a note or screenshots. You can include a linked pull request or paste an
 HTTPS URL and enter a commit. Choose, drop or paste PNG, JPEG, GIF or WebP
 screenshots. Each entry holds up to 12 screenshots of up to 10 MiB each.
 
+If saving or uploading times out, returns a server error or loses its reply,
+choose **Retry**. The browser sends the same attempt, and the API returns the
+existing result if it already saved the entry or screenshot.
+
 Open a screenshot tile and use the viewer to move through that entry’s
 screenshots. An editor can confirm permanent removal of one screenshot
 or an entry and all of its screenshots. See the
@@ -168,6 +172,11 @@ move a card to another state by dragging it or with its **Move to…** menu.
 Resting the pointer on a card or row, or focusing it from the keyboard,
 shows a preview of the issue. My issues is always a list. Details:
 [the change record](docs/changes/issue-board/README.md).
+
+The project picker on **Issues** and **My issues** remembers the last choice in
+this browser. A project in the address takes precedence. Choose **All projects**
+to group the list by state type across workflows. The board and manually
+ordered backlog are available for one project at a time.
 
 ## Issue comments: newest or oldest first
 

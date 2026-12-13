@@ -62,10 +62,21 @@ export type IssueEvidence = components["schemas"]["IssueEvidence"];
 
 export type IssueEvidenceImage = components["schemas"]["IssueEvidenceImage"];
 
+export type EvidenceMediaSnapshot = Pick<
+  IssueEvidence,
+  "media" | "mediaRevision"
+>;
+
+export type EvidenceIssue = Pick<IssueDetail, "id" | "identifier">;
+
 export type IssuePullRequest = components["schemas"]["IssuePullRequest"];
 
-export type AddIssueEvidence =
+type AddEvidenceBody =
   operations["issueEvidence.addIssueEvidence"]["requestBody"]["content"]["application/json"];
+
+export type AddIssueEvidence = AddEvidenceBody & {
+  idempotencyKey: NonNullable<AddEvidenceBody["idempotencyKey"]>;
+};
 
 export type EditIssueEvidence =
   operations["issueEvidence.editIssueEvidence"]["requestBody"]["content"]["application/json"];
@@ -81,6 +92,8 @@ export type IssueUploadTarget =
       readonly key: string;
       readonly kind: "evidence";
       readonly evidenceId: string;
+      /** Lets a queued write using the stable issue ID refresh its project's evidence. */
+      readonly issueIdentifier?: string;
     };
 
 /** The query of `GET /issues`, writable for building. */
