@@ -15,7 +15,9 @@ from unittest.mock import patch
 
 VM = Path(__file__).resolve().parents[1] / "vm"
 sys.path.insert(0, str(VM))
+sys.path.insert(0, str(VM.parent / "lib"))
 import fleet_setup  # noqa: E402
+import network  # noqa: E402
 import private_network  # noqa: E402
 from private_network import IngressPlan, Network, PrivateNetworkError, check_certificate, check_running_api  # noqa: E402
 
@@ -550,8 +552,8 @@ class RenderTests(unittest.TestCase):
         functions = source[source.index("unique_list()"):]
         kernel = os.environ.get("SUBSPACE_KERNEL_TEST") == "1"
         program = r"""
-state=$1; isolation=$state/isolation.nft; live=$state/live.nft
-kernel=$2; scenario=$3; gateway_unit=subspace-fleet-gateway.service
+state=$1; isolation=$state/isolation.nft; kernel_rules=$state/live.nft
+kernel=$2; scenario=$3; self=$4; live_missing=$5; gateway_unit=subspace-fleet-gateway.service
 die() { echo "$*" >&2; exit 1; }
 say() { :; }
 """ + functions + r"""
@@ -568,15 +570,40 @@ systemctl() {
     [[ $* == "stop $gateway_unit" && ! -e $state/checked ]] || die 'Unexpected gateway operation.'
     touch "$state/stopped"
 }
+mv() {
+    if ! "$kernel" && [[ $1 == -fT ]]; then shift; set -- -f "$@"; fi
+    command mv "$@"
+}
 nft() {
-    if [[ $1 == -nn ]]; then
-        if "$kernel"; then command nft "$@"; else cat "$live"; fi
+    if [[ $1 == list ]]; then
+        if "$kernel"; then command nft "$@"; elif [[ -s $kernel_rules ]]; then echo 'table inet subspace_isolation'; fi
         return
     fi
-    if [[ -e $state/rerun ]]; then
+    if [[ $1 == -nn ]]; then
+        if "$kernel"; then command nft "$@"; else cat "$kernel_rules"; fi
+        return
+    fi
+    if [[ $1 == -j ]]; then
+        if "$kernel"; then
+            command nft "$@" || return
+        elif [[ $2 != -c ]]; then
+            python3 -B "$state/nft-fixture.py" "$2" "$kernel_rules" "${3:-}" || return
+        fi
+        if "$kernel" && [[ $2 == -f ]]; then
+            command nft -nn list table inet subspace_isolation > "$kernel_rules"
+        fi
+        return
+    fi
+    if [[ ${!#} != "$state/isolation.recovery.nft" && -e $state/rerun ]]; then
         [[ -e $state/stopped ]] || die 'Gateway must be stopped before checking or loading the rules.'
     fi
-    if [[ -e $state/cutover ]]; then
+    if [[ ${!#} == "$state/isolation.recovery.nft" ]]; then
+        if [[ $1 == -c ]]; then
+            touch "$state/recovery-checked"
+        else
+            [[ -e $state/recovery-checked ]] || die 'Expected to validate the recovery policy before loading it.'
+        fi
+    elif [[ -e $state/cutover ]]; then
         if [[ $1 == -c ]]; then
             cmp -s "$isolation" "$state/original" || die 'Boot policy changed before validation.'
             touch "$state/checked"
@@ -594,18 +621,18 @@ nft() {
     if "$kernel"; then
         command nft "$@" || return
         if [[ $1 == -f ]]; then
-            command nft -nn list chain inet subspace_isolation output > "$live" || return
+            command nft -nn list table inet subspace_isolation > "$kernel_rules" || return
         fi
     elif [[ $1 == -f ]]; then
-        cp "$2" "$live"
+        cp "$2" "$kernel_rules"
     fi
 }
 check_metadata() {
     local rules matches
     rules=$(awk '$1 ~ /^ip6?$/ && $2 == "daddr" && /skuid != .* reject/' "$1")
-    [[ $(wc -l <<<"$rules") -eq 2 ]] || die "Expected IPv4 and IPv6 metadata rules in $1."
+    [[ $(wc -l <<<"$rules") -eq 11 ]] || die "Expected all IPv4 and IPv6 metadata rules in $1."
     matches=$(grep -cw "$2" <<<"$rules" || true)
-    if [[ $3 == exempt && $matches == 2 || $3 == blocked && $matches == 0 ]]; then return; fi
+    if [[ $3 == exempt && $matches == 11 || $3 == blocked && $matches == 0 ]]; then return; fi
     die "Expected UID $2 to be $3 for IPv4 and IPv6 in $1: $rules"
 }
 options=(--operator operator --protect-metadata --metadata-user reader)
@@ -616,12 +643,12 @@ elif [[ $scenario == switch-* ]]; then
 else
     old_uid=901; old_user=ss-fleet-gateway; new=()
 fi
-isolate "${options[@]}" --metadata-user "$old_user" --operator-only-port 3001
-check_metadata "$live" "$old_uid" exempt
+isolate "$state" "${options[@]}" --metadata-user "$old_user" --operator-only-port 3001
+check_metadata "$kernel_rules" "$old_uid" exempt
 if [[ $scenario == live-drift ]]; then
-    sed 's/,902//g' "$isolation" > "$state/without-reader.nft"
+    sed 's/, 902//g' "$isolation" > "$state/without-reader.nft"
     nft -f "$state/without-reader.nft"
-    check_metadata "$live" 902 blocked
+    check_metadata "$kernel_rules" 902 blocked
 fi
 cp "$isolation" "$state/original"
 touch "$state/rerun"
@@ -629,8 +656,8 @@ touch "$state/rerun"
 if [[ $scenario == clear-provision || $scenario == live-drift ||
       $scenario == switch-install || $scenario == switch-boot-unit ]]; then
     snapshot=$state/revocations.nft
-    update_metadata revoke "$snapshot" "${options[@]}" ${new[@]+"${new[@]}"}
-    for file in "$isolation" "$live"; do
+    update_metadata revoke "$state" "$snapshot" "${options[@]}" ${new[@]+"${new[@]}"}
+    for file in "$isolation" "$kernel_rules"; do
         check_metadata "$file" 900 blocked
         check_metadata "$file" 901 blocked
         if [[ $scenario == live-drift ]]; then
@@ -646,46 +673,102 @@ if [[ $scenario == clear-provision || $scenario == live-drift ||
 fi
 
 # Run in a separate shell with errexit enabled, as the command runs on the VM.
+if "$live_missing"; then
+    if "$kernel"; then command nft delete table inet subspace_isolation; fi
+    rm "$kernel_rules"
+fi
 touch "$state/cutover"
 set +e
-(set -e; isolate "${options[@]}" ${new[@]+"${new[@]}"} --operator-only-port 3000)
+(set -e; isolate "$state" "${options[@]}" ${new[@]+"${new[@]}"} --operator-only-port 3000)
 result=$?
 set -e
 if [[ $scenario == switch-install || $scenario == switch-boot-unit ]]; then
     if [[ $scenario == switch-install ]]; then
         [[ $result == 0 ]] || die 'The policy must apply before the fleet installer fails.'
+        check_metadata "$isolation" 900 exempt
+        check_metadata "$kernel_rules" 900 exempt
     else
         [[ $result != 0 ]] || die 'Expected boot-unit setup to fail.'
+        check_metadata "$isolation" 900 blocked
+        check_metadata "$kernel_rules" 900 blocked
     fi
-    check_metadata "$isolation" 900 exempt
-    check_metadata "$live" 900 exempt
     rm "$state/cutover"
-    update_metadata restore "$snapshot"
+    update_metadata restore "$state" "$snapshot"
 else
     [[ $result != 0 && -e $state/stopped ]] || die 'Expected a failed install with the gateway stopped.'
 fi
 if [[ $scenario == switch-load ]]; then
     [[ -e $state/rejected ]] || die 'Expected the new live load to be rejected.'
 fi
-for file in "$isolation" "$live"; do
+if "$live_missing" && ! "$kernel"; then
+    cmp -s "$isolation" "$kernel_rules" || die 'Expected the same restricted policy on disk and in the live table.'
+fi
+for file in "$isolation" "$kernel_rules"; do
     check_metadata "$file" 900 blocked
     check_metadata "$file" 901 blocked
     check_metadata "$file" 902 exempt
-    if [[ $scenario == switch-load || $scenario == switch-validation ]]; then
-        grep -q 'dport.*3001' "$file"
-    else
+    if [[ $scenario == switch-install ]]; then
         grep -q 'dport.*3000' "$file"
+    else
+        grep -q 'dport.*3001' "$file"
     fi
 done
 """
-        for scenario in ("switch-load", "switch-validation", "boot-unit", "clear-provision", "switch-install",
-                         "switch-boot-unit", "live-drift"):
-            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as root:
-                command = ["bash", "-eu", "-c", program, "bash", root, str(kernel).lower(), scenario]
+        failures = ("switch-load", "switch-validation", "boot-unit")
+        scenarios = [(scenario, False) for scenario in (*failures, "clear-provision", "switch-install",
+                                                        "switch-boot-unit", "live-drift")]
+        scenarios.extend((scenario, True) for scenario in failures)
+        for scenario, live_missing in scenarios:
+            with self.subTest(scenario=scenario, live_missing=live_missing), tempfile.TemporaryDirectory() as root:
+                (Path(root) / "nft-fixture.py").write_text(r"""
+import json
+from pathlib import Path
+import re
+import sys
+
+action, live, source = sys.argv[1:]
+live = Path(live)
+rule = re.compile(r"(ip6? daddr (\S+) meta skuid != )([0-9]+|\{[0-9, ]+\})( reject.*)")
+if action == "list":
+    entries = []
+    for line in live.read_text().splitlines():
+        match = rule.search(line)
+        if match:
+            ids = [int(uid) for uid in re.findall(r"\d+", match[3])]
+            right = {"set": ids} if len(ids) > 1 else ids[0]
+            entries.append({"rule": {"line": line, "expr": [
+                {"match": {"left": {"payload": {"field": "daddr"}}, "op": "==", "right": match[2]}},
+                {"match": {"left": {"meta": {"key": "skuid"}}, "op": "!=", "right": right}},
+                {"reject": None},
+            ]}})
+        else:
+            entries.append({"line": line})
+    print(json.dumps({"nftables": entries}))
+else:
+    lines = []
+    for entry in json.loads(Path(source).read_text())["nftables"]:
+        if "rule" in entry:
+            line = entry["rule"]["line"]
+            right = entry["rule"]["expr"][1]["match"]["right"]
+            uids = "{ " + ", ".join(map(str, right["set"])) + " }" if isinstance(right, dict) else str(right)
+            lines.append(rule.sub(lambda match: match[1] + uids + match[4], line))
+        elif "line" in entry:
+            lines.append(entry["line"])
+    live.write_text("\n".join(lines) + "\n")
+""")
+                command = ["bash", "-eu", "-c", program, "bash", root, str(kernel).lower(), scenario,
+                           str(VM / "lockdown.sh"), str(live_missing).lower()]
                 if kernel:
                     command = ["unshare", "--net", *command]
                 result = subprocess.run(command, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
+                if live_missing:
+                    error = {
+                        "switch-load": "Could not load agent isolation.",
+                        "switch-validation": "The generated agent isolation rules are invalid",
+                        "boot-unit": "Could not install the boot unit.",
+                    }[scenario]
+                    self.assertIn(error, result.stderr)
 
     def test_lockdown_accepts_distinct_private_ports_in_either_order(self):
         source = (VM / "lockdown.sh").read_text()
@@ -889,7 +972,8 @@ done
 
 
 class AuditTests(unittest.TestCase):
-    def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None):
+    def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
+              isolation="", key_vault=False, fleet_output=None, fleet_policy=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -902,10 +986,20 @@ case ${0##*/} in
     nft) case "$*" in
              *'chain inet subspace_lockdown prerouting') echo 'tcp dport 9443 ip saddr != { 10.0.0.0/8 } drop' ;;
              *'table inet subspace_lockdown') echo 'policy drop' ;;
+             '-n list table inet subspace_isolation') printf '%s\\n' "$AUDIT_ISOLATION" ;;
+             *'table inet subspace_fleet') printf '%s\\n' "$AUDIT_FLEET_OUTPUT" ;;
+             *'chain inet subspace_fleet private_egress')
+                 printf '%s\\n' 'type filter hook output' 'meta skuid { 701, 702 } jump officer_destinations' ;;
+             *'chain inet subspace_fleet officer_destinations')
+                 printf '%s\\n' 'ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } reject' \\
+                     'ip6 daddr { fc00::/7, fe80::/10 } reject' ;;
              *) exit 1 ;;
          esac ;;
+    id) case "$*" in '-u -- ss-atlas') echo 701 ;; '-u -- ss-ouzel') echo 702 ;; *) exec /usr/bin/id "$@" ;; esac ;;
     python3) if [[ $3 == listeners ]]; then exec /usr/bin/python3 -B "$AUDIT_HELPER" listeners "$4";
+             elif [[ $3 == metadata-uids ]]; then exec "$AUDIT_PYTHON" "$@";
              else test "$AUDIT_GUARD" = yes; fi ;;
+    getent) if [[ $* == 'passwd 0' ]]; then echo 'root:x:0:0:root:/root:/bin/bash'; else exit 2; fi ;;
     openssl) test "$AUDIT_NEAR_EXPIRY" = no ;;
     docker) case $1 in
                 ps) echo mock-id ;;
@@ -916,27 +1010,128 @@ case ${0##*/} in
 esac
 ''')
             mock.chmod(0o755)
-            for command in ("ss", "jq", "nft", "python3", "docker", "ip", "systemctl", "curl", "sshd", "openssl"):
+            for command in ("ss", "jq", "nft", "id", "python3", "getent", "docker", "ip", "systemctl", "curl",
+                            "sshd", "openssl"):
                 (bin_dir / command).symlink_to("fixture")
-            (root / "answers.json").touch(mode=0o600)
+            answers = root / "answers.json"
+            answers.touch(mode=0o600)
+            if key_vault:
+                answers.write_text('{"keyVault": "https://vault.example.com"}')
             (root / "subspace-private-network").mkdir()
             (root / "subspace-private-network/tls.pem").touch(mode=0o600)
+            fleet = root / "subspace-fleet"
+            fleet.mkdir()
             if web_listeners is not None:
-                (root / "subspace-fleet").mkdir()
-                (root / "subspace-fleet/web-listeners").write_text(web_listeners)
+                (fleet / "web-listeners").write_text(web_listeners)
+            if fleet_output is not None:
+                (fleet / "fleet.json").write_text('{"rearAdmiral":{"id":"atlas"},"captains":[{"id":"ouzel"}]}')
+                (fleet / "units").write_text("subspace-fleet-engine-atlas.service\nsubspace-fleet-engine-ouzel.service\n")
+                for member, port in (("atlas", 4096), ("ouzel", 4097), ("retired", 4098)):
+                    (fleet / f"engine-{member}.json").write_text(json.dumps({"port": port}))
+            if fleet_policy is not None:
+                (fleet / "firewall.nft").write_text(fleet_policy)
             program = (VM / "audit.sh").read_text().replace("export PATH=", f'export PATH="{bin_dir}":', 1)
+            program = re.sub(r"^here=.*$", 'here="$AUDIT_VM"', program, flags=re.M)
             program = re.sub(r"^\(\( EUID == 0 \)\).*$", "", program, flags=re.M)
             # Use only fixtures, never live host files or firewall. The fixture owns its answers, not root.
             program = program.replace('/root/fleet', str(root)).replace('[[ $owner != root ]]',
                                                                          '[[ $owner != "$(id -un)" ]]')
             for path in ("/etc/subspace-lockdown", "/etc/subspace-fleet", "/etc/subspace-private-network", "/root/irc"):
                 program = program.replace(path, str(root / Path(path).name))
-            return subprocess.run(["bash", "-c", program], text=True, capture_output=True, env={
+            script = root / "audit.sh"
+            script.write_text(program)
+            return subprocess.run(["bash", str(script)], text=True, capture_output=True, env={
                 **os.environ, "AUDIT_CHOICE": choice, "AUDIT_GUARD": "yes" if guard else "no",
                 "AUDIT_HELPER": str(VM / "private_network.py"),
+                "AUDIT_VM": str(VM), "AUDIT_PYTHON": sys.executable, "AUDIT_ISOLATION": isolation,
                 "AUDIT_SOCKETS": sockets, "AUDIT_PUBLISHED": published or "{}",
                 "AUDIT_NEAR_EXPIRY": "yes" if near_expiry else "no",
+                "AUDIT_FLEET_OUTPUT": fleet_output or "",
             })
+
+    def test_metadata_requires_the_live_jump_and_every_endpoint_rule(self):
+        isolation = network.isolation_rules([], metadata_users=[])
+        # nft lists an inet default reject in its shorter form.
+        isolation = isolation.split("table inet subspace_isolation {", 1)[1]
+        isolation = "table inet subspace_isolation {" + isolation.replace(" with icmpx port-unreachable", "")
+        passed = "PASS  Only these users can reach the cloud metadata service: root."
+        result = self.audit("", choice="", isolation=isolation, key_vault=True)
+        self.assertIn(passed, result.stdout)
+        for missing in ("jump metadata_destinations", "ip daddr 100.100.100.200", "ip6 daddr fd00:ec2::254"):
+            with self.subTest(missing=missing):
+                partial = "\n".join(line for line in isolation.splitlines() if missing not in line)
+                result = self.audit("", choice="", isolation=partial, key_vault=True)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("FAIL  Cloud metadata protection is missing or incomplete.", result.stdout)
+                self.assertNotIn(passed, result.stdout)
+        partial = isolation.replace("fd00:ec2::254 meta skuid != 0", "fd00:ec2::254 meta skuid != { 0, 64502 }")
+        result = self.audit("", choice="", isolation=partial)
+        self.assertIn("WARN  Cloud metadata protection is missing or incomplete.", result.stdout)
+        self.assertNotIn(passed, result.stdout)
+
+    def test_fleet_firewall_audit_matches_the_generated_output_chain_in_order(self):
+        hook = "type filter hook output priority filter; policy accept;"
+        uid_sets = ((4096, "0, 701, 710, 711"), (4097, "0, 702, 710"))
+        rules = [f'oifname "lo" {address} tcp dport {port} meta skuid != {{ {uids} }} reject with tcp reset'
+                 for port, uids in uid_sets for address in ("ip daddr 127.0.0.1", "ip6 daddr ::1")]
+        service_rule = 'oifname "lo" tcp dport 8070 meta skuid != { 0 } reject with tcp reset'
+
+        def chain(selected, *, annotation=""):
+            return "\n".join(["table inet subspace_fleet {", f"\tchain output {{{annotation}",
+                              *("\t\t" + line for line in [hook, *selected]), "\t}", "}", ""])
+
+        policy = chain([service_rule, *rules])
+
+        def audit_rules(live_rules, generated=policy):
+            return self.audit("", choice="", fleet_output=chain([service_rule, *live_rules]), fleet_policy=generated)
+
+        decorated = [
+            rule.replace("0, 701, 710, 711", "711,710, 701,0").replace("0, 702, 710", "710,702,0")
+            .replace(" reject", "\t counter packets 12 bytes 720 reject") + f" # handle {index}"
+            for index, rule in enumerate(rules, start=3)
+        ]
+        live = chain([service_rule.replace("{ 0 }", "0"), *decorated], annotation=" # handle 1")
+        live = live.replace(hook, hook.replace("; ", " ;\t") + "\n \t")
+        for listing in (policy, live):
+            complete = self.audit("", choice="", fleet_output=listing, fleet_policy=policy)
+            self.assertEqual(complete.returncode, 0, complete.stdout + complete.stderr)
+            self.assertIn("output chain matches the generated policy", complete.stdout)
+
+        dormant = policy.replace("\tchain output", "\tflags dormant\n\n\tchain output", 1)
+        result = self.audit("", choice="", fleet_output=dormant, fleet_policy=policy)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("firewall table is dormant", result.stdout)
+        self.assertNotIn("output chain matches the generated policy", result.stdout)
+
+        for change, live_rules in (
+            ("early accept", ['oifname "lo" tcp dport 4096 accept', *rules]),
+            ("reordered chain", [rules[1], rules[0], *rules[2:]]),
+        ):
+            with self.subTest(change=change):
+                result = audit_rules(live_rules)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("output chain differs from the generated policy", result.stdout)
+
+        for index, rule in enumerate(rules):
+            for change, replacement in (("missing rule", ""),
+                                        ("extra UID", rule.replace(" }", ", 799 }")),
+                                        ("missing gateway", rule.replace(", 710", "")),
+                                        ("wrong officer", re.sub(r"70[12]", "799", rule))):
+                with self.subTest(rule=rule, change=change):
+                    result = audit_rules([*rules[:index], replacement, *rules[index + 1:]])
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("output chain differs from the generated policy", result.stdout)
+
+        for index in (0, 1):
+            with self.subTest(family=rules[index]):
+                incomplete = [*rules[:index], *rules[index + 1:]]
+                result = audit_rules(incomplete, generated=chain([service_rule, *incomplete]))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("Loopback firewall rule for subspace-fleet-engine-atlas.service", result.stdout)
+
+        missing_policy = audit_rules(rules, generated=None)
+        self.assertEqual(missing_policy.returncode, 1, missing_policy.stdout + missing_policy.stderr)
+        self.assertIn("generated fleet firewall policy", missing_policy.stdout)
 
     def test_recorded_listener_pair_passes_and_an_unexpected_listener_or_publish_fails(self):
         allowed = ('tcp LISTEN 0 20 10.20.1.4:443 0.0.0.0:* users:(("haproxy",pid=123,fd=6))\n'

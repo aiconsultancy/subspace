@@ -11,15 +11,15 @@ import { createTestServices, signInAs } from "@/test/services.ts";
 
 import { IssueEvidenceForm } from "./IssueEvidenceForm.tsx";
 
-const key = "PLAT-31";
-const listRoute = "*/api/v1/issues/PLAT-31/evidence";
+const issue = { identifier: "PLAT-31", id: issueEvidenceEntry.issueId };
+const listRoute = `*/api/v1/issues/${issueEvidenceEntry.issueId}/evidence`;
 
 describe("the evidence form", () => {
   it.each(["https:example.com/pull/1", "https:/example.com/pull/1"])(
     "shows an inline error and does not send an invalid pull request URL (%s)",
     async (url) => {
       const { services } = renderWithProviders(
-        <IssueEvidenceForm issueKey={key} onClose={vi.fn<() => void>()} />,
+        <IssueEvidenceForm issue={issue} onClose={vi.fn<() => void>()} />,
       );
 
       await act(async () => signInAs(services));
@@ -69,7 +69,7 @@ describe("the evidence form", () => {
 
     await signInAs(services);
     renderWithProviders(
-      <IssueEvidenceForm issueKey={key} onClose={vi.fn<() => void>()} />,
+      <IssueEvidenceForm issue={issue} onClose={vi.fn<() => void>()} />,
       services,
     );
     const user = userEvent.setup();
@@ -138,7 +138,7 @@ describe("the evidence form", () => {
 
     await signInAs(services, "admin");
     renderWithProviders(
-      <IssueEvidenceForm issueKey={key} onClose={close} />,
+      <IssueEvidenceForm issue={issue} onClose={close} />,
       services,
     );
     const user = userEvent.setup();
@@ -160,16 +160,21 @@ describe("the evidence form", () => {
     await act(async () => {
       await services.auth.signOut();
       await signInAs(services, "contributor");
-      queryClient.setQueryData(issueKeys.issueEvidence(key), newSessionEntries);
+      queryClient.setQueryData(
+        issueKeys.issueEvidence(issueEvidenceEntry.issueId),
+        newSessionEntries,
+      );
       response.resolve();
     });
 
     await waitFor(() => {
       expect(save?.state.status).toBe("success");
     });
-    expect(queryClient.getQueryData(issueKeys.issueEvidence(key))).toBe(
-      newSessionEntries,
-    );
+    expect(
+      queryClient.getQueryData(
+        issueKeys.issueEvidence(issueEvidenceEntry.issueId),
+      ),
+    ).toBe(newSessionEntries);
     expect(upload).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
   });

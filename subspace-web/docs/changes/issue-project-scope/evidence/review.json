@@ -1,0 +1,5 @@
+{
+  "title": "Project scope on the Issues page",
+  "crop": [225, 0, 1440, 580],
+  "panels": [{ "image": "before.png" }, { "image": "after.png" }]
+}

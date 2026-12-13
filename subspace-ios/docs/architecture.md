@@ -24,9 +24,10 @@ keyboard shortcuts are subsequent implementation work.
 
 `AppSession` is the one owner of the paired identity. It follows
 `PairingModel`'s confirmed identity on every state change, and for each
-identity makes one `PairedSession`, which owns the services made for it, such
-as `LiveChannels`. When the identity goes or is replaced, the old
-`PairedSession` shuts down as a unit before the new one starts: after that, no
+identity makes one `PairedSession`, which owns the services made for it:
+`LiveChannels`, and the Issues workspace where an Issues service exists. When
+the identity goes or is replaced, the old `PairedSession` shuts down as a unit
+before the new one starts: after that, no
 service made for the old identity sends a request or changes what the app
 shows. `RootView` switches on the session's state and gives the paired shell
 the session's ID, so SwiftUI discards the old identity's views too.

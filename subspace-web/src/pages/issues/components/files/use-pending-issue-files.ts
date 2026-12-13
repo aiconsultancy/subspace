@@ -78,7 +78,7 @@ export function usePendingIssueFiles(
     locked,
     handleFiles,
     handleRemove: (id: number) => {
-      if (locked) return;
+      if (!enabled || locked) return;
 
       setChosen((list) => list.filter(({ entry }) => entry.id !== id));
     },

@@ -259,20 +259,12 @@ pub(crate) fn prepare(url: &Url) {
     crate::pacing::wait(url);
 }
 
-pub(crate) fn get_bytes(
-    agent: &ureq::Agent,
-    url: &Url,
-    jwt: Option<&Secret>,
-    (mime, limit): (&str, usize),
-) -> Result<Vec<u8>, Error> {
-    get_bytes_with_timeout(agent, url, jwt, (mime, limit), READ_TIMEOUT)
-}
 pub(crate) fn get_bytes_with_timeout(
     agent: &ureq::Agent,
     url: &Url,
     jwt: Option<&Secret>,
     (mime, limit): (&str, usize),
-    timeout: std::time::Duration,
+    timeout: Duration,
 ) -> Result<Vec<u8>, Error> {
     prepare(url);
     let mut request = agent

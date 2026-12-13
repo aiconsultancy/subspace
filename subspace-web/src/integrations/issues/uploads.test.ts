@@ -25,10 +25,24 @@ const [image] = issueEvidenceEntry.media;
 
 if (image === undefined) throw new Error("Missing screenshot fixture.");
 
+const uploadReply = {
+  ...image,
+  media: [image],
+  mediaRevision: issueEvidenceEntry.mediaRevision + 1,
+};
+
 const screenshot = {
   file: new File(["sample"], "screenshot.png", { type: "image/png" }),
   type: "image/png",
 };
+
+async function uploadKey(request: Request) {
+  return (
+    /name="idempotencyKey"\r?\n\r?\n([^\r\n]+)/u.exec(
+      await request.text(),
+    )?.[1] ?? null
+  );
+}
 
 /** An issue file the rules take; jsdom never sends its bytes. */
 const notes = {
@@ -138,12 +152,83 @@ describe("issue uploads", () => {
       ]);
 
     server.use(
-      http.post(imageRoute, () => HttpResponse.json(image, { status: 201 })),
+      http.post(imageRoute, () =>
+        HttpResponse.json(uploadReply, { status: 201 }),
+      ),
     );
 
     for (const { id } of uploads.entries(evidence)) uploads.retry(evidence, id);
 
     await expect.poll(() => uploads.entries(evidence)).toHaveLength(0);
+  });
+
+  it("sends a single request on 413 and gives each queued job its own key", async () => {
+    const services = createTestServices();
+    const uploads = issueUploadsFor(services);
+    const keys: (FormDataEntryValue | null)[] = [];
+
+    await signInAs(services);
+    server.use(
+      http.post(imageRoute, async ({ request }) => {
+        const key = await uploadKey(request);
+
+        keys.push(key);
+
+        return new HttpResponse(null, { status: 413 });
+      }),
+    );
+    uploads.send(evidence, [screenshot, screenshot]);
+
+    await expect
+      .poll(() => uploads.entries(evidence))
+      .toMatchObject([
+        { state: "failed", error: { status: 413 } },
+        { state: "failed", error: { status: 413 } },
+      ]);
+    expect(keys).toStrictEqual([expect.any(String), expect.any(String)]);
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  it("retries with the same key and invalidates Activity after an issue move", async () => {
+    const services = createTestServices();
+    const { queryClient } = services;
+    const uploads = issueUploadsFor(services);
+    const target = { ...evidence, key: issueEvidenceEntry.issueId };
+    const newActivity = issueKeys.activity("NEW-1");
+    const keys: (FormDataEntryValue | null)[] = [];
+
+    const replies = [
+      HttpResponse.error(),
+      HttpResponse.json(uploadReply, { status: 201 }),
+    ];
+
+    await signInAs(services);
+    server.use(
+      http.post(
+        `*/api/v1/issues/${target.key}/evidence/${target.evidenceId}/images`,
+        async ({ request }) => {
+          keys.push(await uploadKey(request));
+
+          return replies.shift();
+        },
+      ),
+    );
+
+    uploads.send(target, [screenshot]);
+    await expect
+      .poll(() => uploads.entries(target))
+      .toMatchObject([{ state: "failed", canRetry: true }]);
+    await queryClient.query({
+      queryKey: newActivity,
+      queryFn: async () => [],
+      meta: { issueId: target.key },
+    });
+
+    for (const { id } of uploads.entries(target)) uploads.retry(target, id);
+
+    await expect.poll(() => uploads.entries(target)).toHaveLength(0);
+    expect(keys).toStrictEqual([expect.any(String), keys[0]]);
+    expect(queryClient.getQueryState(newActivity)?.isInvalidated).toBe(true);
   });
 
   it("keeps a removed screenshot out of the list when its upload response arrives late", async () => {
@@ -172,7 +257,10 @@ describe("issue uploads", () => {
         started.resolve();
         await response.promise;
 
-        return HttpResponse.json(image, { status: 201 });
+        return HttpResponse.json(
+          { ...image, mediaRevision: 1, media: [image] },
+          { status: 201 },
+        );
       }),
     );
     await signInAs(services);
@@ -180,14 +268,14 @@ describe("issue uploads", () => {
     uploads.send(evidence, [screenshot]);
     await started.promise;
 
-    remote = { ...without, media: [image] };
+    remote = { ...without, mediaRevision: 1, media: [image] };
     await expect(read()).resolves.toStrictEqual({
       items: [remote],
       more: false,
     });
-    remote = without;
+    remote = { ...without, mediaRevision: 2 };
     await expect(read()).resolves.toStrictEqual({
-      items: [without],
+      items: [remote],
       more: false,
     });
     response.resolve();
@@ -195,6 +283,6 @@ describe("issue uploads", () => {
     await expect.poll(() => uploads.entries(evidence)).toHaveLength(0);
     expect(
       queryClient.getQueryData(issueKeys.issueEvidence(evidence.key)),
-    ).toStrictEqual({ items: [without], more: false });
+    ).toStrictEqual({ items: [remote], more: false });
   });
 });

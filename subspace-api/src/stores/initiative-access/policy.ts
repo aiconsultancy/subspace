@@ -296,6 +296,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
         "issueThreadArchive",
         "fleetOfferRotation",
         "projectEvidence",
+        "globalSearch",
       ],
       initiativeAccessMode: accessMode,
       accessStatus: waiting ? ("waitingForInitiative" as const) : ("available" as const),

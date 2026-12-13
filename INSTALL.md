@@ -1637,10 +1637,11 @@ reported firewall or sign-in problem before rerunning setup.
 
 Setup limits officers and their crew to public network destinations and local
 fleet services. Private IPv4 and IPv6 destinations are blocked, with access to
-the VM's configured DNS resolvers. If officers need a private TCP service,
-set it explicitly with `--agent-egress HOST:PORT`, for example
-`--agent-egress git.example.com:443`. Repeat the option to set several
-destinations. The list is saved, and `--agent-egress ''` clears it.
+the VM's configured DNS resolvers. To allow private TCP services, pass
+`--agent-egress` with a host or CIDR and a port. See
+[Officer egress](subspace-installer/README.md#officer-egress) for syntax and
+examples. Repeat the option to set several destinations. The list is saved,
+and `--agent-egress ''` clears it.
 
 - Local Lima VM: `limactl shell <target>` uses SSH too; if that fails, wait
   for the rollback, or stop and start the VM (`./install.sh stop`, then

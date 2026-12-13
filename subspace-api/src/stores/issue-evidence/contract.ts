@@ -31,6 +31,7 @@ export type IssueEvidenceFields = {
 
 export type NewIssueEvidence = IssueEvidenceFields & {
   readonly createdById: string;
+  readonly idempotencyKey?: string | undefined;
   readonly source: (typeof issueEvidenceSources)[number];
   readonly relayedCrew: RelayedCrew | null;
 };
@@ -47,6 +48,7 @@ export type IssueEvidenceChange = {
 export type NewIssueEvidenceImage = {
   readonly evidenceId: string;
   readonly uploadedById: string;
+  readonly idempotencyKey?: string | undefined;
   readonly fileName: string;
   readonly contentType: string;
   readonly sizeBytes: number;
@@ -99,6 +101,17 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
 /** The reads and writes of one evidence operation, in a single transaction. */
 export type IssueEvidenceStore = IssueEvidenceReadStore &
   IssueScopeWrites & {
+    readonly replayEntry: (
+      organisationId: string,
+      creatorId: string,
+      key: string,
+    ) => Query<IssueEvidenceRow | undefined>;
+    readonly replayImage: (
+      organisationId: string,
+      evidenceId: string,
+      uploaderId: string,
+      key: string,
+    ) => Query<IssueEvidenceImageRow | undefined>;
     readonly insert: (
       organisationId: string,
       issueId: string,
@@ -110,6 +123,13 @@ export type IssueEvidenceStore = IssueEvidenceReadStore &
       evidenceId: string,
       change: IssueEvidenceChange,
     ) => Query<IssueEvidenceRow | undefined>;
+    readonly discardPendingImage: (row: IssueEvidenceImageRow) => Query<void>;
+    readonly incrementMediaRevision: (
+      organisationId: string,
+      issueId: string,
+      evidenceId: string,
+      count: number,
+    ) => Query<IssueEvidenceRow>;
     readonly markRemoved: (
       organisationId: string,
       issueId: string,

@@ -1,17 +1,18 @@
+mod add;
+mod focus;
 mod submit;
+pub(super) use add::AddAttempt;
 
+use focus::RemovalFocus;
 use gpui_kit::{Context, FocusHandle, Window};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use subspace_api_client::{
-    hub::{Hub, ScopeGeneration},
-    issue_evidence::IssueEvidence,
-};
+use subspace_api_client::hub::{Hub, HubSnapshot, ScopeGeneration};
 
 use super::{
-    Endpoint, Entry, EvidenceNotice,
+    CachedEvidence, Endpoint, Entry, EvidenceNotice,
     dialog::{IssueEvidenceDialog, IssueEvidenceDraft, IssueEvidenceForm, Submission},
     screenshots::IssueEvidenceUploads,
 };
@@ -21,6 +22,7 @@ pub(super) struct IssueEvidenceWrites {
     pub(super) dialog: Option<IssueEvidenceDialog>,
     pub(super) add_focus: FocusHandle,
     pub(super) uploads: IssueEvidenceUploads,
+    pub(super) preparation_bytes: usize,
     available: bool,
     visit: Arc<AtomicBool>,
 }
@@ -31,6 +33,7 @@ impl IssueEvidenceWrites {
             dialog: None,
             add_focus: cx.focus_handle().tab_stop(true),
             uploads: IssueEvidenceUploads::default(),
+            preparation_bytes: 0,
             available: true,
             visit: Arc::new(AtomicBool::new(true)),
         }
@@ -38,12 +41,7 @@ impl IssueEvidenceWrites {
 
     pub(super) fn leave_issue(&mut self) {
         self.retire_visit();
-        self.uploads.pause();
-    }
-
-    pub(super) fn issue_missing(&mut self, issue: &str) {
-        self.retire_visit();
-        self.uploads.drop_issue(issue);
+        self.uploads.pause_queued();
     }
 
     fn retire_visit(&mut self) {
@@ -59,22 +57,25 @@ impl IssueEvidenceWrites {
 
     pub(super) fn reset(&mut self) {
         self.leave_issue();
-        self.uploads = IssueEvidenceUploads::default();
+        self.uploads.clear();
         self.available = true;
     }
 
     pub(super) fn awaiting_conflict_refresh(&self) -> bool {
         self.dialog
             .as_ref()
-            .is_some_and(|dialog| dialog.phase == Submission::Conflict)
+            .is_some_and(|dialog| matches!(dialog.phase, Submission::Conflict))
     }
 
     pub(super) fn writes_available(&self) -> bool {
         self.available
     }
 
-    pub(super) fn follow_entries(&mut self, issue: &str, entries: &[IssueEvidence]) -> bool {
-        let uploads_changed = self.uploads.follow_entries(issue, entries);
+    pub(super) fn follow_entries(&mut self, cached: &CachedEvidence, showing: bool) -> bool {
+        let uploads_changed = self.uploads.follow_entries(cached);
+        if !showing {
+            return uploads_changed;
+        }
         let Some(dialog) = self
             .dialog
             .as_mut()
@@ -85,11 +86,11 @@ impl IssueEvidenceWrites {
         let Some(entry) = dialog.form.entry() else {
             return uploads_changed;
         };
-        let Some(current) = entries.iter().find(|row| row.id == entry) else {
+        let Some(current) = cached.entries.iter().find(|row| row.data.id == entry) else {
             dialog.entry_unavailable();
             return true;
         };
-        if !current.can_edit {
+        if !current.data.can_edit {
             dialog.phase = Submission::Unavailable;
             dialog.notice = Some("You no longer have permission to change this evidence.".into());
             return true;
@@ -106,19 +107,24 @@ pub(super) enum Outcome<T> {
 pub(super) struct IssueEvidenceScope {
     pub(super) hub: Hub,
     pub(super) issue: String,
+    pub(super) identifier: String,
     generation: ScopeGeneration,
     epoch: u64,
     visit: Arc<AtomicBool>,
 }
 
 impl IssueEvidenceScope {
+    pub(super) fn retained(&self, snapshot: &HubSnapshot) -> bool {
+        !self.hub.account_changed()
+            && snapshot.generation() == self.generation
+            && snapshot.scope_epoch() == self.epoch
+            && !super::access_lost(snapshot)
+    }
+
     pub(super) fn active(&self) -> bool {
         let snapshot = self.hub.snapshot();
         self.visit.load(Ordering::Acquire)
-            && !self.hub.account_changed()
-            && snapshot.generation() == self.generation
-            && snapshot.scope_epoch() == self.epoch
-            && !super::access_lost(&snapshot)
+            && self.retained(&snapshot)
             && snapshot
                 .issue()
                 .and_then(|issue| issue.detail())
@@ -132,9 +138,9 @@ impl Issues {
         self.issue_evidence.writes.dialog.is_some()
     }
 
-    fn issue_evidence_write_available(&self) -> bool {
+    pub(super) fn issue_evidence_write_available(&self) -> bool {
         self.issue_evidence.cache.endpoint == Endpoint::Supported
-            && self.issue_evidence.writes.available
+            && self.issue_evidence.writes.writes_available()
             && self.issue_view.issue_evidence.notice != EvidenceNotice::Missing
             && self.can_edit_retained_issue()
     }
@@ -172,7 +178,7 @@ impl Issues {
             .writes
             .dialog
             .as_mut()
-            .filter(|dialog| dialog.phase == Submission::Conflict)
+            .filter(|dialog| matches!(dialog.phase, Submission::Conflict))
         else {
             return;
         };
@@ -286,7 +292,7 @@ impl Issues {
             .writes
             .dialog
             .as_ref()
-            .is_some_and(|dialog| dialog.phase != Submission::Saving)
+            .is_some_and(|dialog| !matches!(dialog.phase, Submission::Saving))
         {
             self.close_issue_evidence_dialog(None, window, cx);
         }
@@ -294,19 +300,33 @@ impl Issues {
 
     fn close_issue_evidence_dialog(
         &mut self,
-        focus: Option<FocusHandle>,
+        focus: Option<RemovalFocus>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(dialog) = self.issue_evidence.writes.dialog.take() {
-            let focus = focus.unwrap_or_else(|| self.focus_after_closing(&dialog));
+            let focus = if self.has_issue_evidence_section() {
+                focus.map_or_else(
+                    || self.focus_after_closing(&dialog),
+                    |target| target.resolve(self),
+                )
+            } else {
+                self.focus.clone()
+            };
             window.focus(&focus, cx);
             cx.notify();
         }
     }
 
     fn focus_after_closing(&self, dialog: &IssueEvidenceDialog) -> FocusHandle {
-        let unavailable = dialog.phase == Submission::Unavailable;
+        if let IssueEvidenceForm::RemoveImage { entry, image, .. } = &dialog.form
+            && !self.issue_evidence_entry(entry).is_some_and(|row| {
+                self.can_edit_issue_evidence(row) && row.image_actions.contains_key(image)
+            })
+        {
+            return RemovalFocus::capture(self, entry, Some(image)).resolve(self);
+        }
+        let unavailable = matches!(dialog.phase, Submission::Unavailable);
         match dialog.form.entry() {
             Some(id)
                 if unavailable
@@ -314,7 +334,7 @@ impl Issues {
                         .issue_evidence_entry(id)
                         .is_some_and(|entry| self.can_edit_issue_evidence(entry)) =>
             {
-                self.issue_evidence_focus_after_removal(id, None)
+                RemovalFocus::capture(self, id, None).resolve(self)
             }
             None if unavailable || !self.can_add_issue_evidence() => {
                 self.issue_evidence.focus.clone()
@@ -336,6 +356,7 @@ impl Issues {
         Some(IssueEvidenceScope {
             hub,
             issue: key.issue.clone(),
+            identifier: key.identifier.clone(),
             generation: snapshot.generation(),
             epoch: snapshot.scope_epoch(),
             visit: self.issue_evidence.writes.visit.clone(),

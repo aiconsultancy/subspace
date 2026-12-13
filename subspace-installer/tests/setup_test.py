@@ -35,6 +35,7 @@ import fixture  # noqa: E402
 import fleet_records  # noqa: E402
 import fleet_setup  # noqa: E402
 import irc_accounts  # noqa: E402
+import network  # noqa: E402
 import roles  # noqa: E402
 import runtime  # noqa: E402
 from runtime import irc_officer, validate  # noqa: E402
@@ -2864,34 +2865,49 @@ class AgentDispatchSetupTests(unittest.TestCase):
         exceptions = [args[i + 1] for i, arg in enumerate(args) if arg == "--port-user"]
         self.assertEqual(exceptions, ["3000:ss-fleet-gateway", "3001:ss-atlas"])
 
-    def test_lockdown_admits_only_the_named_users_to_each_protected_port(self):
+    def test_lockdown_restricts_metadata_and_protected_ports_to_their_named_users(self):
         script = Path(fleet_setup.HERE) / "lockdown.sh"
-        source = script.read_text()
-        functions = re.findall(r"^(?:unique_list|isolation_wanted)\(\).*$", source, re.M)
-        render = re.findall(r"^(?:metadata_rules|render_isolation)\(\) \{.*?^\}$", source, re.M | re.S)
-        with tempfile.TemporaryDirectory() as directory:
-            out = Path(directory) / "isolation.nft"
-            program = "\n".join([
-                *functions, *render,
-                "protected=(3000 5432 3001) uids=(0 1000) port_uids=(3000:900 3001:901 3001:902)",
-                "metadata_uids=(900) protect_metadata=true", f"render_isolation {out}",
-            ])
-            subprocess.run(["bash", "-c", program], check=True)
-            rules = [line.strip() for line in out.read_text().splitlines()]
+        render = re.search(r"^render_isolation\(\) \{.*?^\}$", script.read_text(), re.M | re.S).group()
+        program = "\n".join([
+            render, 'self=$1',
+            "protected=(3000 5432 3001) operator_uids=(1000) port_uids=(3000:900 3001:901 3001:902)",
+            "metadata_uids=(900) protect_metadata=true", "render_isolation",
+        ])
+        rendered = network.isolation_rules(
+            [1000], metadata_users=[900],
+            protected=[3000, 5432, 3001], port_users=[(3000, 900), (3001, 901), (3001, 902)],
+        )
+        self.assertEqual(subprocess.check_output(["bash", "-eu", "-c", program, "bash", script], text=True), rendered)
+        output, metadata = rendered.split("    chain metadata_destinations {\n")
+        rules = [line.strip() for line in output.splitlines()]
         accepts = [rule for rule in rules if rule.endswith("accept") and "dport" in rule]
         self.assertEqual(accepts, [
             'oifname "lo" tcp dport 3000 meta skuid 900 accept',
             'oifname "lo" tcp dport 3001 meta skuid 901 accept',
             'oifname "lo" tcp dport 3001 meta skuid 902 accept',
         ])
-        reject = 'oifname "lo" tcp dport { 3000,5432,3001 } meta skuid != { 0,1000 } reject with tcp reset'
+        reject = 'oifname "lo" tcp dport { 3000, 5432, 3001 } meta skuid != { 0, 1000 } reject with tcp reset'
         self.assertIn(reject, rules)
         # The exceptions come before the reject, so they win; container addresses get no exceptions.
         self.assertLess(rules.index(accepts[-1]), rules.index(reject))
-        self.assertIn('oifname { "docker0", "br-*" } tcp dport { 3000,5432,3001 } meta skuid != { 0,1000 } '
+        self.assertIn('oifname { "docker0", "br-*" } tcp dport { 3000, 5432, 3001 } meta skuid != { 0, 1000 } '
                       'reject with tcp reset', rules)
-        self.assertIn('ip daddr 169.254.169.254 meta skuid != { 0,1000,900 } reject', rules)
-        self.assertIn('ip6 daddr fd00:ec2::254 meta skuid != { 0,1000,900 } reject', rules)
+        port_rules = [i for i, rule in enumerate(rules) if "dport" in rule]
+        self.assertLess(rules.index("jump metadata_destinations"), min(port_rules))
+        self.assertNotIn("return", output)
+        dns = "ip6 daddr fd20:ce::254 meta l4proto { 6, 17 } th dport 53 return"
+        chain_rules = [line.strip() for line in metadata.splitlines() if line.strip() != "}"]
+        self.assertEqual(chain_rules[0], dns)
+        destinations = {
+            "ip daddr 169.254.169.254", "ip daddr 100.100.100.200", "ip daddr 169.254.0.23",
+            "ip daddr 169.254.10.10", "ip daddr 169.254.42.42", "ip6 daddr fd00:42::42",
+            "ip6 daddr fd00:a9fe:a9fe::1", "ip6 daddr fd00:c1::a9fe:a9fe", "ip6 daddr fd00:ec2::254",
+            "ip6 daddr fd20:ce::254", "ip6 daddr fe80::a9fe:a9fe",
+        }
+        self.assertEqual(set(chain_rules[1:]), {
+            f"{destination} meta skuid != {{ 0, 900, 1000 }} reject with icmpx port-unreachable"
+            for destination in destinations
+        })
 
 
 class ExternalDatabaseTests(unittest.TestCase):

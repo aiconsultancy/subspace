@@ -19,7 +19,7 @@ import type { IssueEvidenceDraftProps } from "./use-issue-evidence-editor.ts";
 
 /** Creates or edits an entry, then sends its staged screenshots. */
 export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
-  const { issueKey, entry, onClose } = props;
+  const { issue, entry, onClose } = props;
   const id = useId();
   const form = useRef<HTMLFormElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
@@ -32,6 +32,8 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
     pending,
     blocked,
     orphaned,
+    fieldsLocked,
+    uncertain,
     files,
     problem,
     retryConflict,
@@ -39,7 +41,11 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
 
   const heading = entry === undefined ? "Add evidence" : "Edit evidence";
   const defaultAction = entry === undefined ? "Add evidence" : "Save";
-  const action = orphaned ? "Add as new evidence" : defaultAction;
+
+  let action = defaultAction;
+
+  if (uncertain) action = "Retry";
+  else if (orphaned) action = "Add as new evidence";
 
   useEffect(() => {
     titleInput.current?.focus();
@@ -77,7 +83,15 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
           and screenshots.
         </p>
       ) : null}
-      <fieldset disabled={pending} className="flex min-w-0 flex-col gap-3">
+      {uncertain ? (
+        <p role="alert" className="text-[13px] text-danger">
+          This evidence may already be saved
+        </p>
+      ) : null}
+      <fieldset
+        disabled={pending || fieldsLocked}
+        className="flex min-w-0 flex-col gap-3"
+      >
         <FormField
           id={fieldId("title")}
           label="What does it show?"
@@ -121,9 +135,14 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
           entries={files.entries}
           onDismiss={files.handleRemove}
         />
-        <div className="flex flex-wrap items-start gap-3">
+      </fieldset>
+      <div className="flex flex-wrap items-start gap-3">
+        <fieldset
+          disabled={pending || fieldsLocked}
+          className="flex min-w-0 flex-wrap items-start gap-3"
+        >
           <IssueEvidencePullRequest
-            issueKey={issueKey}
+            issueKey={issue.identifier}
             id={fieldId("pullRequestUrl")}
             value={valueOf("pullRequestUrl")}
             error={errors.pullRequestUrl}
@@ -149,32 +168,38 @@ export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
               }}
             />
           </FormField>
-          <div className="ml-auto flex flex-wrap justify-end gap-2 pt-[23px]">
-            <Button type="button" size="sm" variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" size="sm" disabled={blocked}>
-              {action}
-            </Button>
-          </div>
-        </div>
-        {problem ? (
-          <p role="alert" className="text-[13px] text-danger">
-            {problem}
-          </p>
-        ) : null}
-        {retryConflict === undefined ? null : (
+        </fieldset>
+        <div className="ml-auto flex flex-wrap justify-end gap-2 pt-[23px]">
           <Button
             type="button"
             size="sm"
-            variant="outline"
-            className="self-start"
-            onClick={retryConflict}
+            variant="ghost"
+            disabled={pending}
+            onClick={onClose}
           >
-            Retry reading evidence
+            Cancel
           </Button>
-        )}
-      </fieldset>
+          <Button type="submit" size="sm" disabled={pending || blocked}>
+            {action}
+          </Button>
+        </div>
+      </div>
+      {problem ? (
+        <p role="alert" className="text-[13px] text-danger">
+          {problem}
+        </p>
+      ) : null}
+      {retryConflict === undefined ? null : (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="self-start"
+          onClick={retryConflict}
+        >
+          Retry reading evidence
+        </Button>
+      )}
     </form>
   );
 }

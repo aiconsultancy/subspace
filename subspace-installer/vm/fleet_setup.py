@@ -407,8 +407,8 @@ def parse_args(argv):
     parser.add_argument("--accept-officer-tracker-access-loss", action="store_true",
                         help="allow private ingress to remove an existing local API's officer tracker tools, "
                         "signed enrolment and dispatch; not saved")
-    parser.add_argument("--agent-egress", action="append", metavar="HOST:PORT",
-                        help="allow a private TCP destination for officers. Repeat to set several; "
+    parser.add_argument("--agent-egress", action="append", metavar="DESTINATION",
+                        help="allow HOST:PORT or CIDR:PORT for officers (bracket IPv6). Repeat to set several; "
                         "use --agent-egress '' to clear the saved list")
     parser.add_argument("--key-vault", help="Azure Key Vault name for the generated secrets (managed identity)")
     parser.add_argument("--metadata-user", help="comma-separated Linux users, besides root and the operator, that "

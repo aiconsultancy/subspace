@@ -58,19 +58,19 @@ fn preview_png() -> Vec<u8> {
 fn media_answer(request: &Request, size: usize, screenshot: bool) -> Option<Value> {
     let path = request.path.split('?').next()?;
     let data = match path {
-        PATH => vec![
-            entry(
-                "entry-a",
-                "Chart replay",
-                if screenshot {
-                    &["screenshot-a", "screenshot-b"]
-                } else {
-                    &["screenshot-b"]
-                },
-                size,
-            ),
-            entry("entry-b", "Keyboard replay", &["screenshot-c"], size),
-        ],
+        PATH => {
+            let images = if screenshot {
+                &["screenshot-a", "screenshot-b"][..]
+            } else {
+                &["screenshot-b"][..]
+            };
+            let mut first = entry("entry-a", "Chart replay", images, size);
+            first["mediaRevision"] = json!(if screenshot { 2 } else { 3 });
+            vec![
+                first,
+                entry("entry-b", "Keyboard replay", &["screenshot-c"], size),
+            ]
+        }
         "/api/v1/issues/1/documents" => vec![
             json!({"id":"doc","reference":"SUB-DOC-1","title":"Fixture design",
             "revision":1,"type":"spec","archived":false}),

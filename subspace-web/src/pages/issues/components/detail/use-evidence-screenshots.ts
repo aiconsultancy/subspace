@@ -8,10 +8,28 @@ import {
 import { usePendingIssueFiles } from "@/pages/issues/components/files/use-pending-issue-files.ts";
 
 import type { RefObject } from "react";
-import type { IssueEvidence } from "@/integrations/issues/types.ts";
+import type {
+  EvidenceIssue,
+  IssueEvidence,
+  IssueEvidenceImage,
+} from "@/integrations/issues/types.ts";
+import type { IssueUpload } from "@/integrations/issues/uploads.ts";
 
-function screenshotSpaces(ready: number, queued: number) {
-  return Math.max(0, maxIssueEvidenceImages - ready - queued);
+function screenshotSpaces(
+  ready: readonly IssueEvidenceImage[],
+  queued: readonly IssueUpload[],
+) {
+  const published = new Set(ready.map(({ idempotencyKey }) => idempotencyKey));
+
+  const unpublished = queued.filter(
+    ({ idempotencyKey }) =>
+      idempotencyKey === undefined || !published.has(idempotencyKey),
+  );
+
+  return Math.max(
+    0,
+    maxIssueEvidenceImages - ready.length - unpublished.length,
+  );
 }
 
 export function screenshotCapacityProblem(count: number, spaces: number) {
@@ -24,7 +42,7 @@ export function screenshotCapacityProblem(count: number, spaces: number) {
 
 /** Stages screenshots and checks their capacity against the latest ready and queued files. */
 export function useEvidenceScreenshots(
-  key: string,
+  { id: key }: EvidenceIssue,
   entry: IssueEvidence | undefined,
   form: RefObject<HTMLFormElement | null>,
   enabled: boolean,
@@ -38,7 +56,7 @@ export function useEvidenceScreenshots(
 
   const { uploads, entries } = useIssueUploadList(target);
   const ready = entry?.media.length ?? 0;
-  const spaces = screenshotSpaces(ready, entries.length);
+  const spaces = screenshotSpaces(entry?.media ?? [], entries);
 
   const hasScreenshot =
     ready > 0 ||
@@ -66,7 +84,7 @@ export function useEvidenceScreenshots(
       evidenceId: saved.id,
     });
 
-    return screenshotSpaces(latest.media.length, queued.length);
+    return screenshotSpaces(latest.media, queued);
   }
 
   return { files, uploads, spaces, hasScreenshot, spacesAfterSave };

@@ -20,7 +20,7 @@
 #
 # Agent isolation (`isolate`, table inet subspace_isolation) only limits what
 # users other than root and the operators can connect to, so it cannot lock
-# you out: it applies at once, loads at boot and is independent of inbound rollback.
+# you out: it applies at once, loads at boot and survives inbound lockdown rollback.
 # --operator-only-port keeps a loopback or container port to root and the
 # operators; --port-user also lets one service user reach one of those ports,
 # such as Stargate's gateway user the API for agent dispatch. --protect-metadata
@@ -100,7 +100,7 @@ ssh_listen_ports() {
 parse() {
     # parse OPTIONS...: set the option globals shared by isolate and apply.
     operators=() v4=() v6=() allow=() protected=() ssh_ports=() metadata_users=() port_users=()
-    uids=(0) metadata_uids=() port_uids=()
+    operator_uids=() metadata_uids=() port_uids=()
     tailscale=false cloudflare=false protect_metadata=false
     private_ip=''
     local user source uid
@@ -132,7 +132,7 @@ parse() {
     for user in "${operators[@]}"; do
         [[ $user =~ ^[a-z_][a-z0-9_.-]{0,31}$ && $user != root ]] || die "Invalid operator $user."
         uid=$(id -u -- "$user" 2>/dev/null) || die "No Linux user $user."
-        uids+=("$uid")
+        operator_uids+=("$uid")
     done
     for user in ${metadata_users[@]+"${metadata_users[@]}"}; do
         [[ $user =~ ^[a-z_][a-z0-9_.-]{0,31}$ && $user != root ]] || die "Invalid metadata user $user."
@@ -152,20 +152,16 @@ parse() {
 isolation_wanted() { "$protect_metadata" || (( ${#protected[@]} )); }
 
 metadata_access() {
-    # Report whether each address family is blocked for this UID.
+    # List the destinations blocked for this UID.
     awk -v uid="$2" '
         $1 ~ /^ip6?$/ && $2 == "daddr" && / skuid != .* reject( with |$)/ {
-            family = $1
-            access[family] = "blocked"
+            address = $3
             sub(/^.* skuid != /, "")
             sub(/ reject.*$/, "")
             count = split($0, parts, /[{},[:space:]]+/)
             for (i = 1; i <= count; i++)
-                if (parts[i] == uid) access[family] = "open"
-        }
-        END {
-            print access["ip"] ? access["ip"] : "open"
-            print access["ip6"] ? access["ip6"] : "open"
+                if (parts[i] == uid) next
+            print address
         }
     ' "$1"
 }
@@ -180,37 +176,14 @@ running_service_uid() {
     awk '/^Uid:/ { print $5; found=1 } END { exit !found }' "/proc/$pid/status"
 }
 
-metadata_rules() {
-    printf '        ip daddr 169.254.169.254 meta skuid != { %s } reject\n' "$1"
-    printf '        ip6 daddr fd00:ec2::254 meta skuid != { %s } reject\n' "$1"
-}
-
 render_isolation() {
-    local entry
-    {
-        printf 'add table inet subspace_isolation\ndelete table inet subspace_isolation\n'
-        isolation_wanted || return 0
-        printf 'table inet subspace_isolation {\n'
-        printf '    chain output {\n'
-        # Before Docker's DNAT (priority -100), so published loopback ports are matched whether
-        # or not Docker's userland proxy is in use. Container traffic is forwarded, so it does
-        # not pass through this chain.
-        printf '        type filter hook output priority -110; policy accept;\n'
-        if (( ${#protected[@]} )); then
-            for entry in ${port_uids[@]+"${port_uids[@]}"}; do
-                printf '        oifname "lo" tcp dport %s meta skuid %s accept\n' "${entry%%:*}" "${entry#*:}"
-            done
-            printf '        oifname "lo" tcp dport { %s } meta skuid != { %s } reject with tcp reset\n' \
-                "$(unique_list "${protected[@]}")" "$(unique_list "${uids[@]}")"
-            printf '        oifname { "docker0", "br-*" } tcp dport { %s } meta skuid != { %s } reject with tcp reset\n' \
-                "$(unique_list "${protected[@]}")" "$(unique_list "${uids[@]}")"
-        fi
-        if "$protect_metadata"; then
-            metadata_rules "$(unique_list "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})"
-        fi
-        printf '    }\n'
-        printf '}\n'
-    } > "$1"
+    local -a metadata=()
+    if "$protect_metadata"; then
+        metadata=(--metadata-users ${metadata_uids[@]+"${metadata_uids[@]}"})
+    fi
+    python3 -B "${self%/*}/../lib/network.py" isolation-rules "${operator_uids[@]}" \
+        --protected ${protected[@]+"${protected[@]}"} --port-users ${port_uids[@]+"${port_uids[@]}"} \
+        ${metadata[@]+"${metadata[@]}"}
 }
 
 private_ingress_rules() {
@@ -339,8 +312,8 @@ render_lockdown() {
 }
 
 change_id() {
-    # change_id RULES SSHD: a short ID for this exact inbound firewall and sshd change.
-    cat -- "$1" "$2" | sha256sum | cut -c1-16
+    # A short ID for the contents of the staged files.
+    cat -- "$@" | sha256sum | cut -c1-16
 }
 
 reload_sshd() {
@@ -390,10 +363,50 @@ start_private_ingress() {
     fi
 }
 
-install_boot_unit() {
-    install -o root -g root -m 0755 -- "$self" "$stable.new" &&
-        mv -f -- "$stable.new" "$stable" || return 1
-    cat > "$boot_unit.new" <<UNIT || return 1
+run_change() (
+    local action=$1 source=${self%/vm/lockdown.sh} staging bundle version
+    shift
+    # Run the command and its renderer from the bundle we will install.
+    if [[ $source == "$state"/run.*/installer-* ]]; then
+        "$action" "${source%/*}" "$@"
+        return
+    fi
+    install -d -m 0700 "$state"
+    staging=$(mktemp -d "$state/run.XXXXXX")
+    trap 'rm -rf -- "$staging"' EXIT
+    bundle=$staging/bundle
+    mkdir -- "$bundle"
+    # Pin the source directory for all copies. A missing file aborts staging.
+    (
+        cd -- "$source" &&
+            install -D -m 0755 -- vm/lockdown.sh "$bundle/vm/lockdown.sh" &&
+            install -D -m 0644 -- lib/network.py "$bundle/lib/network.py" &&
+            install -D -m 0644 -- vm/private_network.py "$bundle/vm/private_network.py"
+    ) || die 'Could not stage the lockdown bundle.'
+    version=$(change_id "$bundle/vm/lockdown.sh" "$bundle/lib/network.py" "$bundle/vm/private_network.py")
+    mv -T -- "$bundle" "$staging/installer-$version"
+    "$staging/installer-$version/vm/lockdown.sh" "$action" "$@"
+)
+
+publish_bundle() {
+    local bundle=${self%/vm/lockdown.sh} installed
+    # Keep boot and rollback independent of bootstrap. Switch the command and renderer together.
+    installed=$state/${bundle##*/}
+    if [[ ! -d $installed ]]; then
+        mv -T -- "$bundle" "$installed" || return 1
+    fi
+    ln -sfnT -- "$installed/vm/lockdown.sh" "$stable.new" || return 1
+    if ! mv -fT -- "$stable.new" "$stable"; then
+        rm -f -- "$stable.new"
+        return 1
+    fi
+}
+
+install_boot_unit() (
+    local work was_enabled=false
+    work=$(mktemp -d "$boot_unit.XXXXXX") || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    cat > "$work/next" <<UNIT || return 1
 [Unit]
 Description=Subspace fleet VM lockdown firewall
 DefaultDependencies=no
@@ -409,147 +422,270 @@ ExecStart=$stable boot
 [Install]
 WantedBy=sysinit.target
 UNIT
-    mv -f -- "$boot_unit.new" "$boot_unit" &&
-        systemctl daemon-reload && systemctl enable --quiet subspace-lockdown.service
+    if [[ -e $boot_unit || -L $boot_unit ]]; then
+        cp -aT -- "$boot_unit" "$work/previous" || return 1
+    fi
+    if systemctl is-enabled --quiet subspace-lockdown.service 2>/dev/null; then was_enabled=true; fi
+    mv -fT -- "$work/next" "$boot_unit" || return 1
+    if systemctl daemon-reload; then
+        if systemctl enable --quiet subspace-lockdown.service && publish_bundle; then
+            return 0
+        fi
+        if ! "$was_enabled"; then
+            systemctl disable --quiet --no-reload subspace-lockdown.service ||
+                say 'could not undo boot-unit enablement.' >&2
+        fi
+    fi
+
+    if [[ -e $work/previous || -L $work/previous ]]; then
+        if ! mv -fT -- "$work/previous" "$boot_unit"; then
+            trap - EXIT
+            say "could not restore the boot unit from $work/previous." >&2
+        fi
+    else
+        rm -f -- "$boot_unit" || say 'could not remove the new boot unit.' >&2
+    fi
+    systemctl daemon-reload || say 'could not reload the restored boot-unit configuration.' >&2
+    return 1
+)
+
+snapshot_isolation() {
+    # JSON keeps details such as an inet reject type that nft's text listing can omit.
+    {
+        if "$1"; then
+            nft -j list table inet subspace_isolation
+        else
+            printf '%s\n' '{"nftables":[]}'
+        fi
+    } | python3 -B -c '
+import json
+import sys
+
+snapshot = json.load(sys.stdin)["nftables"]
+table = {"table": {"family": "inet", "name": "subspace_isolation"}}
+# Replace the current table in one transaction, even if it is absent.
+json.dump({"nftables": [{"add": table}, {"delete": table}, *snapshot]}, sys.stdout)
+'
 }
 
 stop_gateway_for_metadata_revocation() {
-    local staged=$1 current=${2:-$isolation} uid before=$'open\nopen' after
+    local staged=$1 current=$2 uid before='' after changed
     # Stop an indeterminate running gateway as well.
     if uid=$(running_service_uid); then
         [[ -n $uid ]] || return 0
-        if [[ -f $current ]]; then before=$(metadata_access "$current" "$uid") || return 1; fi
-        after=$(metadata_access "$staged" "$uid") || return 1
-        [[ $before == open* && $after == blocked* || $before == *open && $after == *blocked ]] || return 0
+        if [[ -s $current ]]; then before=$(metadata_access "$current" "$uid" | sort -u) || return 1; fi
+        after=$(metadata_access "$staged" "$uid" | sort -u) || return 1
+        changed=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after")) || return 1
+        [[ -n $changed ]] || return 0
     fi
     systemctl stop "$gateway_unit"
 }
 
-restrict_metadata() {
-    # Copy the current policy, intersecting each metadata allow-list with the ceiling in $1.
-    SUBSPACE_MISSING_METADATA_RULES=${4:-} awk '
-        BEGIN { split(ENVIRON["SUBSPACE_MISSING_METADATA_RULES"], missing, "\n") }
-        function uids(line, ids) {
-            sub(/^.* skuid != /, "", line)
-            sub(/ reject.*$/, "", line)
-            gsub(/[{}[:space:]]/, "", line)
-            return split(line, ids, ",")
-        }
-        $1 ~ /^ip6?$/ && $2 == "daddr" && / skuid != .* reject( with |$)/ {
-            family = $1
-            n = uids($0, ids)
-            if (FILENAME == ARGV[1]) {
-                limited[family] = 1
-                for (i = 1; i <= n; i++) keep[family, ids[i]] = 1
-            } else {
-                found[family] = 1
-                if (limited[family]) {
-                    list = ""
-                    for (i = 1; i <= n; i++)
-                        if ((family, ids[i]) in keep) list = list (list == "" ? "" : ",") ids[i]
-                    sub(/\{ .* \}/, "{ " list " }")
-                }
-            }
-        }
-        FILENAME == ARGV[1] { next }
-        /^    \}$/ && 1 in missing {
-            if (!found["ip"]) print missing[1]
-            if (!found["ip6"]) print missing[2]
-        }
-        { print }
-    ' "$1" "$2" > "$3"
+metadata_policy() {
+    python3 -B - "$@" <<'PYTHON'
+import json
+from pathlib import Path
+import re
+import sys
+
+rule = re.compile(r"(^[ \t]*ip6? daddr ([0-9a-fA-F:.]+) meta skuid != )"
+                  r"([0-9]+|\{[0-9, \t]+\})( reject(?: with icmpx port-unreachable)?$)", re.M)
+metadata_chain = re.compile(r"^    chain metadata_destinations \{\n.*?^    \}\n", re.M | re.S)
+output_hook = "        type filter hook output priority -110; policy accept;\n"
+jump = "        jump metadata_destinations\n"
+
+
+def ids(match):
+    return {int(uid) for uid in re.findall(r"\d+", match[3])}
+
+
+def allowed(policy):
+    return {match[2]: ids(match) for match in rule.finditer(policy)}
+
+
+def replace(match, uids):
+    if uids == ids(match):
+        return match[0]
+    values = ", ".join(map(str, sorted(uids | {0})))
+    return match[1] + ("{ " + values + " }" if "," in values else values) + match[4]
+
+
+action, ceiling_path, current_path, *extra = sys.argv[1:]
+ceiling = allowed(Path(ceiling_path).read_text())
+current = Path(current_path).read_text()
+if action == "restrict":
+    print(rule.sub(lambda match: replace(match, ids(match) & ceiling.get(match[2], ids(match))), current), end="")
+elif action == "revoke":
+    # Upgrade legacy inline rules while retaining the output chain's port policy.
+    template = Path(extra[0]).read_text()
+    old = allowed(current)
+    chain = metadata_chain.search(template)[0]
+    chain = rule.sub(lambda match: replace(match, old.get(match[2], {0}) & ceiling[match[2]]), chain)
+    output = metadata_chain.sub("", current).replace(jump, "")
+    output = rule.sub("", output)
+    if output_hook not in output:
+        output = metadata_chain.sub("", template).replace(jump, "")
+    print(output.replace(output_hook, output_hook + jump).removesuffix("}\n") + chain + "}\n", end="")
+elif action == "recover-live":
+    # Remove only the saved exemptions that the new policy revokes. Keep live-only rules
+    # and exemptions, including the details that nft's text listing can omit.
+    revoked = {address: uids - ceiling.get(address, uids) for address, uids in allowed(current).items()}
+    snapshot = json.loads(Path(extra[0]).read_text())
+    for item in snapshot["nftables"]:
+        entry = item.get("rule", {})
+        matches = [expr["match"] for expr in entry.get("expr", []) if "match" in expr]
+        address = next((match["right"] for match in matches
+                        if isinstance(match["left"], dict)
+                        and match["left"].get("payload", {}).get("field") == "daddr"
+                        and isinstance(match["right"], str)), None)
+        removed = revoked.get(address)
+        if not removed or not any("reject" in expr for expr in entry["expr"]):
+            continue
+        for match in matches:
+            if (match["op"] == "!=" and isinstance(match["left"], dict)
+                    and match["left"].get("meta", {}).get("key") == "skuid"):
+                right = match["right"]
+                uids = set(right["set"] if isinstance(right, dict) else [right])
+                if uids & removed:
+                    values = sorted((uids - removed) | {0})
+                    match["right"] = {"set": values} if len(values) > 1 else values[0]
+    json.dump(snapshot, sys.stdout)
+PYTHON
 }
 
-update_metadata() (
+update_metadata() {
     # Keep the current port policy, including any restrictions installed during cutover.
-    local action=$1 snapshot=$2 staging stopped=true
-    shift 2
+    local action=$1 staging=$2 snapshot=$3 stopped=true
+    shift 3
     ensure_nft
-    install -d -m 0700 "$state"
-    staging=$(mktemp -d "$state/metadata.XXXXXX")
-    trap 'rm -rf -- "$staging"' EXIT
     lock_state
+    local next=$staging/isolation.nft.new live=$staging/isolation.live
     if [[ $action == revoke ]]; then
         parse "$@"
-        if [[ -f $isolation ]] && grep -q '^    chain output {' "$isolation"; then
-            render_isolation "$staging/allowed.nft"
-            restrict_metadata "$staging/allowed.nft" "$isolation" "$staging/isolation.nft" "$(metadata_rules 0)"
-        else
-            # With no saved allow-list, start with root access only.
-            uids=(0) metadata_uids=()
-            render_isolation "$staging/isolation.nft"
-        fi
+        protect_metadata=true
+        render_isolation > "$staging/allowed.nft"
+        python3 -B "${self%/*}/../lib/network.py" isolation-rules 0 --metadata-users > "$staging/root.nft"
+        local current=$isolation
+        if [[ ! -f $current ]]; then current=$staging/root.nft; fi
+        metadata_policy revoke "$staging/allowed.nft" "$current" "$staging/root.nft" > "$next"
     else
-        restrict_metadata "$snapshot" "$isolation" "$staging/isolation.nft"
+        metadata_policy restrict "$snapshot" "$isolation" > "$next"
     fi
-    # A saved exemption may already be absent from the kernel, for example after a failed live load.
-    if nft -nn list chain inet subspace_isolation output > "$staging/live.nft" 2>/dev/null; then
-        restrict_metadata "$staging/live.nft" "$staging/isolation.nft" "$staging/limited.nft"
-        mv -f -- "$staging/limited.nft" "$staging/isolation.nft"
+    # A saved exemption may already be absent from the kernel.
+    if nft -nn list table inet subspace_isolation > "$live" 2>/dev/null; then
+        metadata_policy restrict "$live" "$next" > "$staging/limited.nft"
+        mv -fT -- "$staging/limited.nft" "$next"
+    else
+        : > "$live"
     fi
-    if [[ $action == revoke ]]; then
-        cp -- "$staging/isolation.nft" "$snapshot"
-    fi
-    stop_gateway_for_metadata_revocation "$staging/isolation.nft" "$staging/live.nft" || stopped=false
-    mv -f -- "$staging/isolation.nft" "$isolation"
+    if [[ $action == revoke ]]; then cp -- "$next" "$snapshot"; fi
+    stop_gateway_for_metadata_revocation "$next" "$live" || stopped=false
+    mv -fT -- "$next" "$isolation"
     sync
     nft -f "$isolation" || die 'Could not load the metadata revocations.'
     "$stopped" || die 'Could not stop the gateway before revoking metadata access.'
     if [[ $action == revoke ]]; then
         install_boot_unit || die 'Could not install the boot unit.'
     fi
-)
+}
 
 load_isolation() {
-    # The caller holds the state lock through the live and boot policy update.
-    local staged=$1 previous=$1.previous
-    if [[ -f $isolation ]]; then restrict_metadata "$staged" "$isolation" "$previous"; fi
-    if ! stop_gateway_for_metadata_revocation "$staged" || ! nft -c -f "$staged"; then
-        if [[ -f $previous ]] && ! cmp -s -- "$previous" "$isolation"; then
-            mv -f -- "$previous" "$isolation"
-            nft -f "$isolation" || die 'Could not load the metadata revocations.'
-            sync
-        fi
-        die 'Could not stop the gateway or validate agent isolation.'
+    local staging=$1 next previous live recovery error tables live_present=false saved=false loaded=false
+    local -a recovery_format=(-j)
+    next=$staging/isolation.nft.new
+    previous=$staging/isolation.previous
+    live=$staging/isolation.live.json
+    recovery=$staging/isolation.recovery.json
+    lock_state
+    render_isolation > "$next" || die 'Could not generate the agent isolation rules.'
+    tables=$(nft list tables) || die 'Could not prepare live agent isolation recovery.'
+    if grep -Fxq 'table inet subspace_isolation' <<< "$tables"; then live_present=true; fi
+    if ! snapshot_isolation "$live_present" > "$live"; then
+        die 'Could not prepare live agent isolation recovery.'
     fi
-    mv -f -- "$staged" "$isolation"
-    if ! nft -f "$isolation"; then
-        if [[ -f $previous ]]; then
-            mv -f -- "$previous" "$isolation"
-            nft -f "$isolation" || die 'Could not reload the previous agent isolation rules with metadata revocations.'
+    if [[ -f $isolation ]]; then
+        metadata_policy restrict "$next" "$isolation" > "$previous"
+        if "$live_present"; then
+            metadata_policy recover-live "$next" "$isolation" "$live" > "$recovery"
         else
-            rm -f -- "$isolation"
+            # Reinstall the restricted saved policy if there was no live table to restore.
+            recovery=$staging/isolation.recovery.nft
+            cp -- "$previous" "$recovery"
+            recovery_format=()
         fi
-        sync
-        die 'Could not load agent isolation.'
+    else
+        cp -- "$live" "$recovery"
     fi
-    install_boot_unit || die 'Could not install the boot unit.'
+    nft ${recovery_format[@]+"${recovery_format[@]}"} -c -f "$recovery" ||
+        die 'Could not prepare live agent isolation recovery.'
+    # Prefer the live rules when deciding whether the gateway needs to stop.
+    if ! nft -nn list table inet subspace_isolation > "$staging/isolation.live" 2>/dev/null; then
+        : > "$staging/isolation.live"
+    fi
+    if ! stop_gateway_for_metadata_revocation "$next" "$staging/isolation.live"; then
+        error='Could not stop the gateway before revoking metadata access.'
+    elif [[ ! -s $next ]] || ! nft -c -f "$next"; then
+        error='The generated agent isolation rules are invalid; nothing changed beyond any metadata revocations.'
+    elif ! mv -fT -- "$next" "$isolation"; then
+        error='Could not save the agent isolation rules.'
+    else
+        saved=true
+        if ! nft -f "$isolation"; then
+            error='Could not load agent isolation.'
+        else
+            loaded=true
+            if install_boot_unit; then
+                sync
+                return
+            fi
+            error='Could not install the boot unit.'
+        fi
+    fi
+
+    if [[ -f $previous ]]; then
+        if ! cmp -s -- "$previous" "$isolation" && ! mv -fT -- "$previous" "$isolation"; then
+            local backup_file
+            backup_file=$(mktemp "$state/isolation-previous.XXXXXX")
+            cp -- "$previous" "$backup_file"
+            error+=" Could not restore the saved policy from $backup_file."
+        fi
+    elif "$saved" && ! rm -f -- "$isolation"; then
+        error+=' Could not remove the saved policy.'
+    fi
+    if { "$loaded" || ! cmp -s -- "$live" "$recovery"; } &&
+        ! nft ${recovery_format[@]+"${recovery_format[@]}"} -f "$recovery"; then
+        local recovery_file
+        recovery_file=$(mktemp "$state/isolation-recovery.XXXXXX")
+        cp -- "$recovery" "$recovery_file"
+        error+=" Could not restore the live policy from $recovery_file."
+    fi
     sync
+    die "$error"
 }
 
 ensure_nft() {
     command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables; }
 }
 
-isolate() (
-    local staging
+revoke-metadata() { update_metadata revoke "$@"; }
+restore-metadata() { update_metadata restore "$@"; }
+
+isolate() {
+    local staging=$1
+    shift
     ensure_nft
     parse "$@"
-    install -d -m 0700 "$state"
-    staging=$(mktemp -d "$state/isolate.XXXXXX")
-    trap 'rm -rf -- "$staging"' EXIT
-    lock_state
-    render_isolation "$staging/isolation.nft"
-    load_isolation "$staging/isolation.nft"
+    load_isolation "$staging"
     if isolation_wanted; then
         say 'agent isolation loaded: only root and the operators reach operator-only ports and cloud metadata.'
     else
         say 'agent isolation is off.'
     fi
-)
+}
 
-apply() (
-    local timeout=180 confirm_now=false inbound_only=false staging id
+apply() {
+    local timeout=180 confirm_now=false inbound_only=false staging=$1 id
+    shift
     local -a args=()
     while (( $# )); do
         case $1 in
@@ -562,17 +698,15 @@ apply() (
     done
     command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables; }
     parse "${args[@]}"
-    install -d -m 0700 "$state"
-    staging=$(mktemp -d "$state/apply.XXXXXX")
-    trap 'rm -rf -- "$staging"' EXIT
     render_lockdown "$staging/rules.nft.new" "$staging/sshd.conf.new"
     nft -c -f "$staging/rules.nft.new" || die 'The generated firewall rules are invalid; nothing changed.'
     id=$(change_id "$staging/rules.nft.new" "$staging/sshd.conf.new")
 
     lock_state
     if ! "$inbound_only" && { isolation_wanted || [[ -f $isolation ]]; }; then
-        render_isolation "$staging/isolation.nft"
-        load_isolation "$staging/isolation.nft"
+        load_isolation "$staging"
+    else
+        install_boot_unit || die 'Could not install the boot unit.'
     fi
     if [[ -z $private_ip ]]; then stop_private_ingress stop; fi
     cancel_rollback
@@ -581,7 +715,6 @@ apply() (
             nft -f "$rules"
             printf '%s\n' "$id" > "$state/rules.id"
             printf '%s\n' "$id" > "$state/applied.id"
-            install_boot_unit
             sync
             say "unchanged; the confirmed lockdown stays in place (ID $id)."
             return
@@ -592,7 +725,7 @@ apply() (
     mv -f -- "$staging/rules.nft.new" "$pending"
     printf '%s\n' "$id" > "$state/pending.id"
     printf '%s\n' "$id" > "$state/applied.id"
-    if ! install_boot_unit || ! sync; then
+    if ! sync; then
         rollback
         die 'Could not prepare lockdown recovery.'
     fi
@@ -622,7 +755,7 @@ apply() (
     else
         say "applied change $id. Rolls back automatically in ${timeout}s unless you run 'sudo $stable confirm $id' from a NEW SSH session."
     fi
-)
+}
 
 restore_pending() {
     [[ -f $backup ]] || die 'Could not find the previous sshd settings for this pending change.'
@@ -663,8 +796,8 @@ boot() {
 }
 
 delete_table() {
-    if nft list table inet subspace_lockdown >/dev/null 2>&1; then
-        nft delete table inet subspace_lockdown
+    if nft list table inet "$1" >/dev/null 2>&1; then
+        nft delete table inet "$1"
     fi
 }
 
@@ -682,7 +815,7 @@ rollback() {
         if [[ -f $rules ]]; then
             nft -f "$rules"
         else
-            delete_table
+            delete_table subspace_lockdown
         fi
         if sshd -t; then reload_sshd; fi
         sync
@@ -695,7 +828,7 @@ rollback() {
         return
     else
         stop_private_ingress disable --now
-        delete_table
+        delete_table subspace_lockdown
         rm -f -- "$rules" "$state/rules.id" "$sshd_conf" "$backup"
         if [[ ! -f $isolation ]]; then
             systemctl disable --quiet subspace-lockdown.service || true
@@ -731,10 +864,7 @@ status() {
 }
 
 case ${1:-} in
-    isolate) shift; isolate "$@" ;;
-    revoke-metadata) shift; update_metadata revoke "$@" ;;
-    restore-metadata) shift; update_metadata restore "$@" ;;
-    apply) shift; apply "$@" ;;
+    isolate|apply|revoke-metadata|restore-metadata) run_change "$@" ;;
     confirm) confirm "${2:-}" ;;
     rollback) rollback "${2:-}" ;;
     status) status ;;

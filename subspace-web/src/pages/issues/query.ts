@@ -152,11 +152,14 @@ function filterQuery(filters: IssueFilters) {
 export function myIssuesQuery(
   tab: MyIssuesTab,
   applied: IssueFilters,
+  projectKey?: string,
 ): IssueQuery {
   const query: IssueQuery = {
     ...filterQuery(applied),
     order: "priority",
   };
+
+  if (projectKey) query.project = projectKey;
 
   if (tab === "assigned") query.assignee = ["me"];
   else if (tab === "owned") query.owner = ["me"];
@@ -170,15 +173,16 @@ export function myIssuesQuery(
  * them. The backlog keeps its manual order.
  */
 export function projectIssuesQuery(
-  projectKey: string,
+  projectKey: string | undefined,
   view: IssueView,
   applied: IssueFilters,
 ): IssueQuery {
   const query: IssueQuery = {
     ...filterQuery(applied),
-    project: projectKey,
-    order: view === "backlog" ? "manual" : "priority",
+    order: view === "backlog" && projectKey ? "manual" : "priority",
   };
+
+  if (projectKey) query.project = projectKey;
 
   const { stateTypes } = issueViews[view];
 

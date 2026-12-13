@@ -27,12 +27,11 @@ import {
 } from "./api.ts";
 import {
   addCachedEvidenceEntry,
-  issueEvidenceQuery,
+  applyEvidenceEdit,
+  applyEvidenceMedia,
   refreshIssueEvidence,
   refreshIssueEvidenceAfterWrite,
   removeCachedEvidenceEntry,
-  removeCachedEvidenceImage,
-  updateIssueEvidence,
 } from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
 import { useSessionMutation } from "./session-mutation.ts";
@@ -45,6 +44,7 @@ import type {
   CreateIssueBody,
   EditIssueBody,
   EditIssueEvidence,
+  EvidenceIssue,
   IssueDetail,
   IssueSummary,
   IssueTodo,
@@ -53,50 +53,47 @@ import type {
 } from "./types.ts";
 
 type EvidenceChange =
-  | { readonly fields: AddIssueEvidence; readonly evidenceId?: never }
+  | {
+      readonly fields: Readonly<AddIssueEvidence>;
+      readonly evidenceId?: never;
+    }
   | { readonly fields: EditIssueEvidence; readonly evidenceId: string };
 
-export function useSaveIssueEvidence(key: string) {
+export function useSaveIssueEvidence({ id: key, identifier }: EvidenceIssue) {
   const services = useServices();
   const { api, queryClient, sessionResets } = services;
 
   return useSessionMutation(sessionResets, {
-    onMutate: ({ evidenceId }: EvidenceChange) =>
-      evidenceId === undefined
-        ? undefined
-        : queryClient
-            .getQueryData(issueEvidenceQuery(services, key).queryKey)
-            ?.items.find(({ id }) => id === evidenceId)?.media,
-    mutationFn: async (change: EvidenceChange) =>
-      change.evidenceId === undefined
-        ? addIssueEvidence(api, key, change.fields)
-        : editIssueEvidence(api, key, change.evidenceId, change.fields),
-    onSuccess: async (entry, change, previousMedia) => {
+    mutationFn: async (change: EvidenceChange) => {
+      if (change.evidenceId !== undefined)
+        return editIssueEvidence(api, key, change.evidenceId, change.fields);
+
+      return addIssueEvidence(api, key, change.fields);
+    },
+    onSuccess: async (entry, change) => {
       if (change.evidenceId === undefined)
         addCachedEvidenceEntry(services, key, entry);
-      else
-        updateIssueEvidence(services, key, (entries) =>
-          entries.map((current) => {
-            if (current.id !== entry.id || current.version > entry.version)
-              return current;
+      else applyEvidenceEdit(services, key, entry);
 
-            // Keep any screenshots that changed in the cache while the edit was in flight.
-            return current.media === previousMedia
-              ? entry
-              : { ...entry, media: current.media };
-          }),
-        );
-
-      await refreshIssueEvidenceAfterWrite(queryClient, key);
+      await refreshIssueEvidenceAfterWrite(queryClient, key, identifier);
     },
     onError: async (error) => {
-      if (isApiError(error, "notFound"))
-        await refreshIssueEvidence(queryClient, key);
+      if (evidenceMissing(error)) await refreshIssueEvidence(queryClient, key);
     },
   });
 }
 
-export function useRemoveIssueEvidence(key: string) {
+function evidenceMissing(error: unknown) {
+  return (
+    isApiError(error) &&
+    (error.kind === "issueNotFound" ||
+      error.kind === "evidenceNotFound" ||
+      error.kind === "evidenceImageNotFound" ||
+      error.kind === "evidenceRemoved")
+  );
+}
+
+export function useRemoveIssueEvidence({ id: key, identifier }: EvidenceIssue) {
   const services = useServices();
   const { api, queryClient, sessionResets } = services;
 
@@ -107,43 +104,42 @@ export function useRemoveIssueEvidence(key: string) {
     }: {
       evidenceId: string;
       version: number;
-      onRemoved: () => void;
     }) => removeIssueEvidence(api, key, evidenceId, version),
-    onSuccess: (_removed, { evidenceId, onRemoved }) => {
-      onRemoved();
+    onSuccess: (_removed, { evidenceId }) => {
       removeCachedEvidenceEntry(services, key, evidenceId);
       issueUploadsFor(services).clearTarget({
         kind: "evidence",
         key,
         evidenceId,
       });
-      void refreshIssueEvidenceAfterWrite(queryClient, key);
+      void refreshIssueEvidenceAfterWrite(queryClient, key, identifier);
     },
     onError: (error) => {
-      if (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
+      if (isApiError(error, "versionConflict") || evidenceMissing(error))
         void refreshIssueEvidence(queryClient, key);
     },
   });
 }
 
-export function useRemoveIssueEvidenceImage(key: string, evidenceId: string) {
+export function useRemoveIssueEvidenceImage(
+  { id: key, identifier }: EvidenceIssue,
+  evidenceId: string,
+) {
   const services = useServices();
   const { api, queryClient, sessionResets } = services;
 
   return useSessionMutation(sessionResets, {
-    mutationFn: async ({
-      mediaId,
-    }: {
-      mediaId: string;
-      onRemoved: () => void;
-    }) => removeIssueEvidenceImage(api, key, evidenceId, mediaId),
-    onSuccess: (_saved, { mediaId, onRemoved }) => {
-      onRemoved();
-      removeCachedEvidenceImage(services, key, evidenceId, mediaId);
-      void refreshIssueEvidenceAfterWrite(queryClient, key);
+    mutationFn: async ({ mediaId }: { mediaId: string }) =>
+      removeIssueEvidenceImage(api, key, evidenceId, mediaId),
+    onSuccess: (saved) => {
+      applyEvidenceMedia(services, key, evidenceId, {
+        media: saved.media,
+        mediaRevision: saved.mediaRevision,
+      });
+      void refreshIssueEvidenceAfterWrite(queryClient, key, identifier);
     },
     onError: (error) => {
-      if (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
+      if (isApiError(error, "versionConflict") || evidenceMissing(error))
         void refreshIssueEvidence(queryClient, key);
     },
   });
