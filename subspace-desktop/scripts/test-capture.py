@@ -699,8 +699,13 @@ class EndToEnd(unittest.TestCase):
                 base[name] = os.environ[name]
         if wrapper:
             uv = shutil.which("uv")
-            if uv is None:
-                self.skipTest("uv is not installed")
+            # A version manager's shim is on PATH everywhere but runs only in a folder
+            # that pins uv. capture.sh runs from this test's own folder, as here.
+            usable = uv is not None and subprocess.run(
+                [uv, "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            ).returncode == 0
+            if not usable:
+                self.skipTest("no uv runs here; run from subspace-desktop or under mise")
             base["PATH"] = os.pathsep.join([self.path, os.path.dirname(uv)])
             command = ["bash", str(self.root / "scripts/capture.sh")]
         else:
