@@ -45,16 +45,17 @@ export function ProjectIssuesSection({
 
   usePreviewGuards();
 
-  const problem = (
-    <ProjectSelectionProblem
-      selection={page.selection}
-      loading={<Skeleton variant="rows" count={8} label="Loading issues" />}
-      onRetry={page.handleRetry}
-    />
-  );
+  const problem =
+    page.selection.status === "all" ? undefined : (
+      <ProjectSelectionProblem
+        selection={page.selection}
+        loading={<Skeleton variant="rows" count={8} label="Loading issues" />}
+        onRetry={page.handleRetry}
+      />
+    );
 
   const board =
-    layout === "board" ? (
+    project && layout === "board" ? (
       <Suspense
         fallback={
           <Skeleton variant="cards" count={6} label="Loading the board" />
@@ -72,6 +73,7 @@ export function ProjectIssuesSection({
         <ProjectTabs
           view={page.view}
           layout={layout}
+          canUseBoard={!page.all}
           onLayoutChange={onLayoutChange}
         />
       }
@@ -83,7 +85,7 @@ export function ProjectIssuesSection({
       onChange={onChange}
       filtered={page.filtered}
       ownerProjects={page.ownerProjects}
-      instead={project ? board : problem}
+      instead={project || page.all ? board : problem}
       what="project"
       loadingLabel="Loading issues"
       skeletonRows={8}

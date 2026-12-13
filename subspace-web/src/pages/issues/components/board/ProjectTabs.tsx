@@ -12,6 +12,7 @@ const layouts = [
 export interface ProjectTabsProps {
   readonly view: IssueView;
   readonly layout: IssueLayout;
+  readonly canUseBoard: boolean;
   readonly onLayoutChange: (layout: IssueLayout) => void;
 }
 
@@ -19,17 +20,20 @@ export interface ProjectTabsProps {
 export function ProjectTabs({
   view,
   layout,
+  canUseBoard,
   onLayoutChange,
 }: ProjectTabsProps) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <ProjectViewTabs current={view} />
-      <ToggleTabs
-        label="Layout"
-        items={layouts}
-        current={layout}
-        onSelect={onLayoutChange}
-      />
+      {canUseBoard ? (
+        <ToggleTabs
+          label="Layout"
+          items={layouts}
+          current={layout}
+          onSelect={onLayoutChange}
+        />
+      ) : null}
     </div>
   );
 }

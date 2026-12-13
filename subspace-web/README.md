@@ -173,6 +173,11 @@ Resting the pointer on a card or row, or focusing it from the keyboard,
 shows a preview of the issue. My issues is always a list. Details:
 [the change record](docs/changes/issue-board/README.md).
 
+The project picker on **Issues** and **My issues** remembers the last choice in
+this browser. A project in the address takes precedence. Choose **All projects**
+to group the list by state type across workflows. The board and manually
+ordered backlog are available for one project at a time.
+
 ## Issue comments: newest or oldest first
 
 An issue's comments open newest first: the thread started most recently is
