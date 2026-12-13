@@ -42,7 +42,7 @@ export const evidenceTools = {
     (member, { issue, ...query }) => listEvidence(member, issue, query),
   ),
   subspace_add_issue_evidence: tool(
-    `Add evidence that an issue's work succeeds. Give it a one-line title and an optional Markdown note, pull request URL or commit. As a person's local agent, start the note with ${onBehalfMarker}. Captains and rear admirals may pass relayedCrew. Reuse an idempotencyKey to retry the add. ${screenshotGuidance}`,
+    `Add evidence that an issue's work succeeds. Give it a one-line title and an optional Markdown note, pull request URL or commit. As a person's local agent, start the note with ${onBehalfMarker}. Captains and rear admirals may pass relayedCrew. List the issue's evidence first, and edit the entry for the same pull request with subspace_update_issue_evidence instead of adding another. Reuse an idempotencyKey to retry the add. ${screenshotGuidance}`,
     false,
     AddInput,
     (member, { issue, relayedCrew, uploads = [], ...input }) =>
