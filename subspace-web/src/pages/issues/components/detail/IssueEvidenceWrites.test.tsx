@@ -8,7 +8,8 @@ import {
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { projectEvidenceGeneration } from "@/integrations/project-evidence/keys.ts";
+import { projectEvidenceKeys } from "@/integrations/project-evidence/keys.ts";
+import { defaultEvidenceFilters } from "@/pages/project-evidence/filters.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import {
   entryRoute,
@@ -89,11 +90,25 @@ describe("evidence writes", { timeout: 15_000 }, () => {
   it("keeps a successful upload visible when the list refresh fails", async () => {
     const issue = await openIssue();
     const form = await openEdit(issue);
-    const projectEvidence = projectEvidenceGeneration("PLAT").queryKey;
-    const otherEvidence = projectEvidenceGeneration("MOB").queryKey;
 
-    issue.queryClient.setQueryData(projectEvidence, 0);
-    issue.queryClient.setQueryData(otherEvidence, 0);
+    const projectEvidence = projectEvidenceKeys.list(
+      "PLAT",
+      defaultEvidenceFilters,
+    );
+
+    const otherEvidence = projectEvidenceKeys.list(
+      "MOB",
+      defaultEvidenceFilters,
+    );
+
+    issue.queryClient.setQueryData(projectEvidence, {
+      pages: [],
+      pageParams: [],
+    });
+    issue.queryClient.setQueryData(otherEvidence, {
+      pages: [],
+      pageParams: [],
+    });
 
     const added = {
       ...image,
@@ -128,8 +143,12 @@ describe("evidence writes", { timeout: 15_000 }, () => {
     expect(
       within(issue.article).queryByRole("progressbar"),
     ).not.toBeInTheDocument();
-    expect(issue.queryClient.getQueryData(projectEvidence)).toBe(1);
-    expect(issue.queryClient.getQueryData(otherEvidence)).toBe(0);
+    expect(
+      issue.queryClient.getQueryState(projectEvidence)?.isInvalidated,
+    ).toBe(true);
+    expect(issue.queryClient.getQueryState(otherEvidence)?.isInvalidated).toBe(
+      false,
+    );
   });
 
   it("keeps both screenshots when uploads settle across a successful and a failed refresh", async () => {

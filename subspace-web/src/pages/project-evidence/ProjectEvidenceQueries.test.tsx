@@ -103,10 +103,12 @@ function changedPages(
 }
 
 async function showMoreMilestoneEvidence() {
-  await renderApp(`${page}&groupBy=milestone`);
+  const app = await renderApp(`${page}&groupBy=milestone`);
   await screen.findByRole("main");
   await content().findByRole("link", { name: streamIssue });
   await userEvent.click(content().getByRole("button", { name: "Show more" }));
+
+  return app;
 }
 
 function staleCursor() {
@@ -260,10 +262,15 @@ describe("the project evidence queries", () => {
       heldReload,
     );
 
-    await showMoreMilestoneEvidence();
+    const { services } = await showMoreMilestoneEvidence();
     await waitFor(() => {
       expect(requests).toStrictEqual([null, "second-page", null]);
     });
+    expect(
+      services.queryClient.getQueriesData({
+        queryKey: projectEvidenceKeys.project("PLAT"),
+      }),
+    ).toHaveLength(1);
     const first = content().getByRole("link", { name: streamIssue });
 
     expect(first).toBeVisible();
@@ -276,7 +283,7 @@ describe("the project evidence queries", () => {
   });
 
   it.each([400, 409])(
-    "keeps the accepted page after a %i without the stale-cursor type",
+    "offers a restart rather than retrying the continuation after a %i",
     async (status) => {
       const { body: full } = await call<ProjectEvidence>(
         "/projects/PLAT/evidence?groupBy=milestone",
@@ -285,17 +292,94 @@ describe("the project evidence queries", () => {
       const requests = changedPages(
         { ...full, items: full.items.slice(0, 1), nextCursor: "second-page" },
         Promise.resolve(problem(status, "Cannot continue.")),
+        { ...full, nextCursor: null },
       );
 
       await showMoreMilestoneEvidence();
       await content().findByRole("alert");
       expect(content().getByRole("link", { name: streamIssue })).toBeVisible();
-      expect(
-        content().getByRole("button", { name: "Show more" }),
-      ).toBeEnabled();
+      expect(content().queryByRole("button", { name: "Show more" })).toBeNull();
       expect(requests).toStrictEqual([null, "second-page"]);
+
+      await userEvent.click(
+        content().getByRole("button", { name: "Restart from page one" }),
+      );
+      await content().findByRole("link", { name: /^PLAT-2 /u });
+      expect(requests).toStrictEqual([null, "second-page", null]);
     },
   );
+
+  it.each([
+    ["groups", (page: ProjectEvidence) => ({ ...page, groups: [] })],
+    [
+      "summary",
+      (page: ProjectEvidence) => ({
+        ...page,
+        summary: { ...page.summary, entries: 99 },
+      }),
+    ],
+  ] as const)(
+    "restarts when continuation %s differ",
+    async (_field, change) => {
+      const { body: full } = await call<ProjectEvidence>(
+        "/projects/PLAT/evidence?groupBy=milestone",
+      );
+
+      const second = { ...full, items: full.items.slice(1), nextCursor: null };
+
+      const { promise: held, resolve: release } =
+        Promise.withResolvers<Response>();
+
+      onTestFinished(() => {
+        release(HttpResponse.json(full));
+      });
+
+      const requests = changedPages(
+        { ...full, items: full.items.slice(0, 1), nextCursor: "second-page" },
+        change(second),
+        held,
+      );
+
+      await showMoreMilestoneEvidence();
+      await waitFor(() => {
+        expect(requests).toStrictEqual([null, "second-page", null]);
+      });
+      expect(content().getByRole("link", { name: streamIssue })).toBeVisible();
+      expect(content().queryByRole("link", { name: /^PLAT-2 /u })).toBeNull();
+      release(HttpResponse.json(second));
+      await content().findByRole("link", { name: /^PLAT-2 /u });
+      expect(content().queryByRole("link", { name: streamIssue })).toBeNull();
+    },
+  );
+
+  it("keeps Show more for a temporary continuation failure", async () => {
+    const { body: full } = await call<ProjectEvidence>(
+      "/projects/PLAT/evidence?groupBy=milestone",
+    );
+
+    const unavailable = () =>
+      Promise.resolve(problem(503, "Please try again."));
+
+    const requests = changedPages(
+      { ...full, items: full.items.slice(0, 1), nextCursor: "second-page" },
+      unavailable(),
+      unavailable(),
+      unavailable(),
+      { ...full, items: full.items.slice(1), nextCursor: null },
+    );
+
+    await showMoreMilestoneEvidence();
+    await content().findByRole("alert");
+    expect(
+      content().queryByRole("button", { name: "Restart from page one" }),
+    ).toBeNull();
+    await userEvent.click(content().getByRole("button", { name: "Show more" }));
+    await content().findByRole("link", { name: /^PLAT-2 /u });
+    expect(requests).toStrictEqual([
+      null,
+      ...Array<string>(4).fill("second-page"),
+    ]);
+  });
 
   it("keeps two accepted pages through a failed reload and retries from page one", async () => {
     const user = userEvent.setup();

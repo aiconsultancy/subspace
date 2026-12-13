@@ -1,10 +1,15 @@
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { ProjectEvidenceFilters, ProjectEvidenceQuery } from "./types.ts";
+import type {
+  ProjectEvidenceConflict,
+  ProjectEvidenceFilters,
+  ProjectEvidenceQuery,
+} from "./types.ts";
 
 const pageSize = "50";
 
 /** The problem returned when a continuation's result has changed. */
-export const staleCursorType = "urn:subspace:problem:stale-cursor";
+export const staleCursorType =
+  "urn:subspace:problem:stale-cursor" satisfies ProjectEvidenceConflict["type"];
 
 /** One page of evidence, with the project-wide summary and group directory. */
 export async function fetchProjectEvidence(
