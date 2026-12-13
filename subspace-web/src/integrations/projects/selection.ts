@@ -19,23 +19,46 @@ export type ProjectSelection =
   | LoadedProjectSelection;
 
 const lastProjectKey = "subspace.issues.project";
+const localChange = "subspace:last-project";
+export const allProjects = "all";
+let inMemory: string | null = null;
 
 export const missingProjectError = apiErrorFor(404, null);
 
-function readLastProject() {
+export function readLastProject() {
   try {
-    return globalThis.localStorage.getItem(lastProjectKey);
+    return inMemory ?? globalThis.localStorage.getItem(lastProjectKey);
   } catch {
-    return null;
+    return inMemory;
   }
+}
+
+export function subscribeToLastProject(notify: () => void) {
+  const onStorage = ({ key }: StorageEvent) => {
+    if (key === lastProjectKey || key === null) {
+      inMemory = null;
+      notify();
+    }
+  };
+
+  globalThis.addEventListener("storage", onStorage);
+  globalThis.addEventListener(localChange, notify);
+
+  return () => {
+    globalThis.removeEventListener("storage", onStorage);
+    globalThis.removeEventListener(localChange, notify);
+  };
 }
 
 export function rememberProject(key: string) {
   try {
     globalThis.localStorage.setItem(lastProjectKey, key);
+    inMemory = null;
   } catch {
-    // Storage can be blocked: the choice lasts for the page.
+    inMemory = key;
   }
+
+  globalThis.dispatchEvent(new Event(localChange));
 }
 
 /** Resolve the requested or remembered project against the readable directory. */
@@ -43,6 +66,7 @@ export function resolveProjectSelection(
   fromUrl: string | undefined,
   directory: readonly Project[] | undefined,
   error: ApiError | null,
+  remembered = readLastProject(),
 ): ProjectSelection {
   if (directory === undefined)
     return error === null ? { status: "loading" } : { status: "failed", error };
@@ -58,10 +82,10 @@ export function resolveProjectSelection(
       : { status: "selected", project, projects };
   }
 
-  const remembered = readLastProject();
-
   const preferred =
-    remembered === null ? undefined : projectByKey(projects, remembered);
+    remembered === null || remembered === allProjects
+      ? undefined
+      : projectByKey(projects, remembered);
 
   const project = preferred ?? projects[0];
 
