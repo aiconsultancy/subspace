@@ -82,7 +82,10 @@ final class IssuesStore {
     @ObservationIgnored private let debounce: Duration
     /// Only asks for the identity check: whether to end the session is decided there.
     @ObservationIgnored private let onRevoked: @MainActor () -> Void
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var scope: Scope? = Scope()
+    @ObservationIgnored private var isForeground = false
+    @ObservationIgnored private var wasAway = false
     /// Every write still running, whichever scope started it: an access change lets writes run
     /// on in a scope it has left, and only the end cancels them.
     @ObservationIgnored private var writes: [Int: Task<Void, Never>] = [:]
@@ -92,12 +95,14 @@ final class IssuesStore {
         service: any IssuesService,
         drafts: DraftStore,
         debounce: Duration = .milliseconds(250),
-        onRevoked: @escaping @MainActor () -> Void = {}
+        onRevoked: @escaping @MainActor () -> Void = {},
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.service = service
         self.drafts = drafts
         self.debounce = debounce
         self.onRevoked = onRevoked
+        self.sleep = sleep
     }
 
     // MARK: Reads
@@ -233,17 +238,121 @@ final class IssuesStore {
     /// Starts a new access scope, so nothing the old one asked for can land. What it showed
     /// stays until the new scope's reads replace it: the list never goes blank.
     func accessChanged() async {
-        guard let old = scope else { return }
+        for task in swapScope() { await task?.value }
+    }
+
+    /// Cancels the old scope's reads and its subscription, and starts the new scope's reads,
+    /// all without suspending.
+    @discardableResult
+    private func swapScope() -> [Task<Void, Never>?] {
+        guard let old = scope else { return [] }
         old.cancelReads()
         scope = Scope()
-        // Started before any suspension, so each belongs to this scope: a later refusal, close or
-        // access change cancels it like any other request.
-        let work = [
+        return refresh()
+    }
+
+    // MARK: Live updates
+
+    /// The longest first reconnect delay; each further end in a row doubles it, up to five
+    /// minutes, less up to a quarter of jitter.
+    static let firstReconnect = Duration.seconds(1)
+    /// How long a stream must stay open before its end counts as a fresh start.
+    static let stableStream = Duration.seconds(60)
+    /// The API refuses a subscription to no projects or to more than this many.
+    static let maxLiveProjects = 64
+
+    static func reconnectDelay(after ends: Int) -> Duration {
+        let ceiling = min(Double(1 << min(ends, 16)), 300)
+        return .seconds(ceiling * Double.random(in: 0.75...1))
+    }
+
+    /// The app became active or went to the background; the paired session reports it, whatever
+    /// screen shows. While active, the current scope follows its projects' live updates; the
+    /// background ends the subscription, and coming back catches up first.
+    func setForeground(_ active: Bool) {
+        guard let scope, active != isForeground else { return }
+        isForeground = active
+        guard active else {
+            scope.stopLive()
+            wasAway = true
+            return
+        }
+        if wasAway, snapshot.hasLoadedContent {
+            refresh()
+        } else {
+            followLive()
+        }
+        wasAway = false
+    }
+
+    /// Subscribes the current scope to its projects' updates: one subscription per scope, made
+    /// again only when the scope's projects change.
+    private func followLive() {
+        guard isForeground, let scope, !scope.isWaitingToReconnect, let catalogue = snapshot.catalogue else { return }
+        let keys = catalogue.projects.map(\.key).sorted()
+        // The API refuses these on purpose, so they mean no live updates; catch-ups still run.
+        guard (1...Self.maxLiveProjects).contains(keys.count), scope.liveKeys != keys else { return }
+        let events = service.updates(projectKeys: keys)
+        let live = Task { [weak self] in
+            for await event in events {
+                // A stopped or replaced subscription's last event changes nothing.
+                guard !Task.isCancelled else { return }
+                scope.ends = 0
+                self?.receive(event, in: scope)
+            }
+            guard !Task.isCancelled else { return }
+            self?.streamEnded(in: scope)
+        }
+        let sleep = sleep
+        let stable = Task { [weak scope] in
+            guard (try? await sleep(Self.stableStream)) != nil, !Task.isCancelled else { return }
+            scope?.ends = 0
+        }
+        scope.follow(keys, live: live, stable: stable)
+    }
+
+    /// The server closed or refused the stream. The store owns reconnection: after a delay that
+    /// grows with each end in a row, it catches up once and subscribes again.
+    private func streamEnded(in origin: Scope) {
+        guard origin === scope else { return }
+        origin.stopLive()
+        let delay = Self.reconnectDelay(after: origin.ends)
+        origin.ends += 1
+        let sleep = sleep
+        origin.waitToReconnect(Task { [weak self] in
+            guard (try? await sleep(delay)) != nil, !Task.isCancelled, let self, origin === scope else { return }
+            origin.waitToReconnect(nil)
+            refresh()
+            followLive()
+        })
+    }
+
+    private func receive(_ event: IssueLiveEvent, in origin: Scope) {
+        guard origin === scope else { return }
+        switch event {
+        case .accessChanged:
+            swapScope()
+        case .resyncRequired:
+            refresh()
+        case .issueChanged(let change):
+            let id = change.issueId
+            guard snapshot.shows(id) || snapshot.row(id) != nil,
+                  max(snapshot.details[id]?.fields.version ?? .min, snapshot.row(id)?.version ?? .min) < change.version
+            else { return }
+            _ = startRead(id)
+        }
+    }
+
+    /// Reloads the list and rereads the open issue and Quick Jump. Each is started before any
+    /// suspension, so it belongs to the current scope: a later refusal, close or access change
+    /// cancels it like any other request.
+    @discardableResult
+    private func refresh() -> [Task<Void, Never>?] {
+        [
             startReload(),
             snapshot.openIssue.flatMap { startRead($0.id) },
             snapshot.quickJump.flatMap { startQuickJump($0.query) },
         ]
-        for task in work { await task?.value }
     }
 
     /// Ends the store for good: in-flight work is cancelled and every later result is dropped.
@@ -464,6 +573,8 @@ final class IssuesStore {
         switch outcome {
         case .success(let value):
             mutate { apply(&$0, value) }
+            // A new list may bring the scope's projects: follow their updates.
+            if key == .list { followLive() }
             // A detail older than its row was not cached: read the issue again, once per row version.
             if case .issue(let id) = level, let version = snapshot.rereadVersion(id) {
                 mutate { $0.rereads[id] = version }
@@ -578,12 +689,43 @@ private final class Scope {
         for key in Set(tokens.keys).union(tasks.keys) where !key.isWrite {
             cancel(key)
         }
+        stopLive()
+    }
+
+    /// The project keys this scope's live subscription follows.
+    private(set) var liveKeys: [String]?
+    /// Streams that ended in a row without staying open or delivering an event.
+    var ends = 0
+    private var live: Task<Void, Never>?
+    private var stable: Task<Void, Never>?
+    private var reconnect: Task<Void, Never>?
+
+    var isWaitingToReconnect: Bool { reconnect != nil }
+
+    func follow(_ keys: [String], live: Task<Void, Never>, stable: Task<Void, Never>) {
+        stopLive()
+        liveKeys = keys
+        self.live = live
+        self.stable = stable
+    }
+
+    func waitToReconnect(_ task: Task<Void, Never>?) {
+        reconnect = task
+    }
+
+    func stopLive() {
+        for task in [live, stable, reconnect] { task?.cancel() }
+        live = nil
+        stable = nil
+        reconnect = nil
+        liveKeys = nil
     }
 
     func cancelAll() {
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
         tokens.removeAll()
+        stopLive()
     }
 }
 
