@@ -44,6 +44,13 @@ FILES = {
     ".agents/skills/subspace-tracker/SKILL.md": "agent-skills/codex/subspace-tracker/SKILL.md",
 }
 ENTRY_POINTS = ("subspace_irc.mjs", "subspace_token.mjs")
+# The evidence skill and its helper arrived together; a pin from before them has neither.
+EVIDENCE_SKILL = "agent-skills/skills/subspace-evidence/SKILL.md"
+EVIDENCE_HELPER = "subspace_evidence.mjs"
+EVIDENCE_FILES = {
+    ".claude/skills/subspace-evidence/SKILL.md": EVIDENCE_SKILL,
+    ".agents/skills/subspace-evidence/SKILL.md": EVIDENCE_SKILL,
+}
 
 
 def die(message):
@@ -93,8 +100,14 @@ def clone_with(repository, commit, source):
 def pinned_paths(clone, commit):
     tree = git("ls-tree", "-z", "--name-only", f"{commit}:agent-skills/bin", cwd=clone)
     # Always require the commands that the kit registers, even when the pin lacks the bin directory.
-    helpers = {*ENTRY_POINTS, *(name for name in tree.stdout.decode().split("\0") if name.endswith(".mjs"))}
-    return {**FILES, **{f"agent-kit/bin/{name}": f"agent-skills/bin/{name}" for name in sorted(helpers)}}
+    pinned = {name for name in tree.stdout.decode().split("\0") if name.endswith(".mjs")}
+    helpers = {*ENTRY_POINTS, *pinned}
+    has_skill = git("cat-file", "-e", f"{commit}:{EVIDENCE_SKILL}", cwd=clone).returncode == 0
+    if has_skill != (EVIDENCE_HELPER in pinned):
+        die(f"the pin has {'the evidence skill but not its helper' if has_skill else 'the evidence helper but not its skill'};"
+            " they ship together.")
+    files = {**FILES, **(EVIDENCE_FILES if has_skill else {})}
+    return {**files, **{f"agent-kit/bin/{name}": f"agent-skills/bin/{name}" for name in sorted(helpers)}}
 
 
 def pinned_files(source=None):

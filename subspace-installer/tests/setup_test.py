@@ -21,9 +21,10 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
@@ -514,7 +515,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                 self.assertRaisesRegex(fleet_setup.SetupError, "Site sessions"):
             fleet_setup.setup(args)
         preflight.assert_called_once()
-        self.assertNotIn("isolate", [str(arg) for call in run.call_args_list for arg in call.args])
+        run.assert_not_called()
         api.assert_not_called()
         # Every saved file is as it was, and nothing was added.
         self.assertEqual(inputs_snapshot(Path(root.name)), before)
@@ -539,6 +540,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                     patch.object(fleet_setup, "stargate_release", return_value=("pinned", "a" * 40)), \
                     patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
                     patch.object(fleet_setup, "preflight"), patch.object(fleet_setup, "run"), \
+                    patch.object(runtime, "provision_accounts"), \
                     patch.object(fleet_setup, "installer", side_effect=fleet_setup.SetupError("installed")), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "installed"):
                 fleet_setup.setup(args)
@@ -565,6 +567,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                     patch.object(fleet_setup, "stargate_release", return_value=("pinned", "a" * 40)), \
                     patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
                     patch.object(fleet_setup, "preflight"), patch.object(fleet_setup, "run"), \
+                    patch.object(runtime, "provision_accounts"), \
                     patch.object(fleet_setup, "check_certificates") as check, publish_and_drop_the_copy(), \
                     patch.object(fleet_setup, "installer", side_effect=fleet_setup.SetupError("installed")), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "installed"):
@@ -652,10 +655,13 @@ class UsageGuardAnswersTests(unittest.TestCase):
                         patch.object(fleet_setup, "preflight",
                                      side_effect=lambda config, private: planned.append(config)), \
                         patch.object(fleet_setup, "installer", side_effect=fleet_setup.SetupError("installed")), \
-                        patch.object(fleet_setup, "run"), \
-                        self.assertRaisesRegex(fleet_setup.SetupError, "installed"):
+                        patch.object(fleet_setup, "run"), patch.object(runtime, "provision_accounts"), \
+                        self.assertRaisesRegex(fleet_setup.SetupError, "installed" if expected else "names stargate"):
                     fleet_setup.setup(args)
                 installed = json.loads((Path(root) / "fleet.json").read_text())
+                if not expected:
+                    self.assertNotIn("stargate", installed)
+                    continue
                 self.assertEqual(planned[0]["sites"], [stargate_site])
                 for config in (planned[0], installed):
                     self.assertEqual(bool(config.get("stargate", {}).get("api")), expected)
@@ -696,7 +702,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
             with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
                     patch.object(fleet_setup, "check_officer_tool_source", check_officer_tool_source), \
                     patch.object(runtime.subprocess, "run", side_effect=replies), \
-                    patch.object(fleet_setup, "installer") as install, \
+                    patch.object(fleet_setup, "run"), patch.object(fleet_setup, "installer") as install, \
                     self.assertRaisesRegex(fleet_setup.SetupError, "incompatible officer tool interfaces"):
                 fleet_setup.setup(args)
             install.assert_not_called()
@@ -900,21 +906,11 @@ class SetupInputsTests(unittest.TestCase):
                          ("127.0.0.1", 18444, "api", 3000))
         self.assertEqual(fleet_setup.fleet_config(answers, members, "a" * 40)["sites"],
                          [{"name": "local-demo-api", "hosts": ["old.example.com"]}, {"name": "kept"}])
-        # The web server may reach the API's port once the installer has recorded that a site needs it, whichever
-        # site that is; before the first install there is no record, and setup isolates again after it.
         isolation = {"operator": "operator", "api": True, "agentDispatch": False, "metadataUsers": []}
-        with tempfile.TemporaryDirectory() as etc, patch.object(runtime, "ETC", Path(etc)), \
-                patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
-
-            def port_users():
-                args = fleet_setup.isolation_args(isolation, {}, access(isolation))
-                return [arg for previous, arg in zip(args, args[1:]) if previous == "--port-user"]
-
-            self.assertEqual(port_users(), ["3000:ss-fleet-gateway"])
-            (Path(etc) / "web-services").write_text("agentsview\n")
-            self.assertEqual(port_users(), ["3000:ss-fleet-gateway"])
-            (Path(etc) / "web-services").write_text("agentsview\nsubspace-api\n")
-            self.assertEqual(port_users(), ["3000:ss-fleet-web", "3000:ss-fleet-gateway"])
+        for sites, expected in (([], False), ([{"upstream": "agentsview"}], False), ([site], True)):
+            with self.subTest(sites=sites):
+                rules = fleet_setup.isolation_args(isolation, {"sites": sites}, access(isolation))
+                self.assertEqual("3000:ss-fleet-web" in rules, expected)
 
     def test_a_fresh_local_demo_dry_run_plans_its_certificate_and_names_the_missing_account(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel,Vireo", "--no-demo"]
@@ -2037,12 +2033,16 @@ class SetupInputsTests(unittest.TestCase):
             fleet_setup.adopt_initiative("t", "second", initiative)
             self.assertEqual(sum(entry.args[1] == "PUT" for entry in api.call_args_list), 1)
 
-    def test_a_first_local_api_run_writes_its_irc_hook_through_the_guard(self):
+    def test_a_first_local_api_run_isolates_all_service_accounts_and_writes_its_irc_hook(self):
         # A fresh single-VM fleet: local Ergo and a local API with development sign-in. api_up runs for real but for
         # Compose, after publishing, so the guard sees its writes, the IRC hook files among them (0444).
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
                 "--captains", "Ouzel", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
-                "--irc-auth", "password"]
+                "--irc-auth", "password", "--agent-listener"]
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {"sites": [{
+            "name": "tracker", "hosts": ["fleet.example.com"], "address": "10.20.1.4", "upstream": "api",
+            "certificate": "fleet.crt", "key": "fleet.key", "allow": ["10.20.1.5/32"],
+        }]})
         api = fixture.Subspace()
         payload = Path(self.directory.name) / "payload"
         (payload / "subspace-api").mkdir(parents=True)
@@ -2050,18 +2050,42 @@ class SetupInputsTests(unittest.TestCase):
         (payload / "subspace-web").mkdir()
         (payload / "subspace-web" / "package.json").write_text("{}\n")
         installed = []
+        events = []
+        state = Path(self.directory.name) / "state"
+        users = {"root": SimpleNamespace(pw_uid=0), "operator": SimpleNamespace(pw_uid=1000)}
+
+        def useradd(*command):
+            user, home = command[-1], command[command.index("--home-dir") + 1]
+            users[user] = SimpleNamespace(pw_uid=900 + len(users), pw_dir=str(home))
+
+        def run(*command, **_):
+            if command[:2] == (fleet_setup.HERE / "lockdown.sh", "isolate"):
+                events.append("isolate")
+                grants = {value for flag, value in zip(command[2:], command[3:]) if flag == "--port-user"}
+                self.assertEqual(grants, {"3000:ss-fleet-web", "3001:ss-atlas", "3001:ss-ouzel",
+                                          f"5432:{runtime.VIEW}", f"5432:{runtime.VIEW_READER}"})
+                for grant in grants:
+                    self.assertIn(grant.split(":")[1], users)
+            return ""
+
+        def installer(path, dry_run=False, **_):
+            installed.append((path, dry_run))
+            if not dry_run:
+                events.append("install")
 
         def call(_token, method, path, body=None):
             if method == "POST" and path == "/fleets/example-fleet/enrolment-tokens":
                 return {"token": "senr1." + "B" * 64}
             return api.call(method, path, body)
-        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
-                patch.object(runtime, "directory"), patch.object(runtime, "account"), \
+        with patch.object(fleet_setup.os, "geteuid", return_value=0), \
+                patch.object(runtime.pwd, "getpwnam", users.__getitem__), patch.object(runtime, "STATE", state), \
+                patch.object(runtime, "run", side_effect=useradd), \
+                patch.object(runtime.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=0)), \
+                patch.object(runtime.os, "chown"), patch.object(runtime.os, "fchown"), \
                 patch.object(fleet_setup, "PAYLOAD", payload), \
                 patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "opt" / "api"), \
-                patch.object(fleet_setup, "compose"), patch.object(fleet_setup, "run"), \
-                patch.object(fleet_setup, "installer", side_effect=lambda path, dry_run=False, **_: installed.append(
-                    (path, dry_run))), \
+                patch.object(fleet_setup, "compose", side_effect=lambda *_, **__: events.append("api")), \
+                patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "installer", installer), \
                 patch.object(fleet_setup, "history_database", return_value=None), \
                 patch.object(fleet_setup, "api_token", return_value="header.payload.signature"), \
                 patch.object(fleet_setup, "api_call", side_effect=call), \
@@ -2071,6 +2095,10 @@ class SetupInputsTests(unittest.TestCase):
             fleet_setup.setup(fleet_setup.parse_args(argv))
         # The check (a dry run), then the install, which the guard let through.
         self.assertEqual([dry_run for _, dry_run in installed], [True, False])
+        self.assertEqual(events[0], "isolate")
+        self.assertIn("api", events[1:-1])
+        self.assertEqual(events[-1], "install")
+        self.assertEqual(events.count("isolate"), 1)
         for name in ("hook-token", "credential-secret"):
             self.assertEqual(stat.S_IMODE((fleet_setup.INPUTS / "api-irc-auth" / name).stat().st_mode), 0o444)
 
@@ -2219,18 +2247,24 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual((error.startswith(f"There is no initiative {missing}"), recorded), (True, workspace))
 
     def test_teams_with_key_vault_needs_a_separate_gateway_user(self):
-        config = {"stakeholders": {"teams": {"botClientId": "x"}}}
-        etc = Path(self.directory.name) / "etc"
-        etc.mkdir()
-        answers = {"metadataUsers": [], "keyVault": "example-vault"}
-        with patch.object(fleet_setup, "FLEET_ETC", etc), patch.object(fleet_setup.pwd, "getpwnam"):
-            fleet_setup.write_json(etc / "gateway-checks.json", [["ss-atlas", "/var/lib/x/gateway.json"]])
-            with self.assertRaises(fleet_setup.SetupError):
-                fleet_setup.metadata_users(answers, config)
-            fleet_setup.write_json(etc / "gateway-checks.json", [["ss-fleet-gateway", "/var/lib/x/gateway.json"]])
-            self.assertEqual(fleet_setup.metadata_users(answers, config), ["ss-fleet-gateway"])
-            self.assertEqual(fleet_setup.metadata_users({"metadataUsers": []}, config), ["ss-fleet-gateway"])
-            self.assertEqual(fleet_setup.metadata_users({"metadataUsers": []}, {}), [])
+        _, _, config, private, _ = self.generate(
+            ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"])
+        config["stakeholders"] = {"teams": {"botClientId": fixture.FLEET, "tenantId": fixture.INITIATIVE,
+                                           "users": [fixture.ADMIN]}}
+        config["harness"] = {"type": "opencode"}
+        config["rearAdmiral"]["harness"] = {"type": "claude-sdk"}
+        fleet = validate(config, private, check_files=False)
+        self.assertEqual(fleet["members"][0]["harness"]["type"], "claude-sdk")
+        answers = {"keyVault": "example-vault"}
+        with self.assertRaisesRegex(fleet_setup.SetupError, "could use the VM's Key Vault identity"):
+            fleet_setup.teams_metadata_user(answers, fleet)
+        self.assertEqual(runtime.gateway_account(fleet["members"][0]), ("ss-atlas", runtime.STATE / "agents" / "atlas"))
+        self.assertEqual(fleet_setup.teams_metadata_user({}, fleet), "ss-atlas")
+        del config["rearAdmiral"]["harness"]
+        fleet = validate(config, private, check_files=False)
+        self.assertEqual(runtime.gateway_account(fleet["members"][0]), (runtime.GATEWAY, runtime.STATE / "gateway"))
+        self.assertEqual(fleet_setup.teams_metadata_user(answers, fleet), runtime.GATEWAY)
+        self.assertIsNone(fleet_setup.teams_metadata_user(answers, {"integrations": {"teams": None}}))
 
 
 class TrackerOwnershipTests(unittest.TestCase):
@@ -2807,32 +2841,43 @@ class AgentDispatchSetupTests(unittest.TestCase):
                                                                      access({**answers, "agentDispatch": False})))
             listening = {**answers, "agentDispatch": False, "agentListener": True, "organisation": "local"}
             self.assertNotIn("--port-user", fleet_setup.isolation_args(listening, {}, access(listening)))
-        with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), \
-                patch.object(fleet_setup, "metadata_users", return_value=[]):
-            self.assertNotIn("--port-user", fleet_setup.isolation_args(answers, {}, access(answers)))
 
     def test_only_the_officers_may_reach_the_agent_listener(self):
         answers = {"operator": "operator", "api": True, "agentDispatch": True, "metadataUsers": [],
                    "agentListener": True, "organisation": "local"}
-        config = {"rearAdmiral": {"id": "atlas"}, "captains": [{"id": "ouzel"}, {"id": "vireo"}]}
-        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
-            args = fleet_setup.isolation_args(answers, config, access(answers))
+        config = {"members": [{"id": name} for name in ("atlas", "ouzel", "vireo", "wren")]}
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            registry = state / "identity"
+            registry.mkdir()
+            users = {runtime.GATEWAY: SimpleNamespace(pw_uid=900)}
+            for uid, name in enumerate(("atlas", "ouzel", "vireo", "wren"), start=901):
+                users[f"ss-{name}"] = SimpleNamespace(pw_uid=uid, pw_dir=str(state / "agents" / name))
+            (registry / "ss-atlas").write_text("901\n")
+            # Ouzel has no registration, Vireo has a different UID and Wren has a different home.
+            (registry / "ss-vireo").write_text("999\n")
+            (registry / "ss-wren").write_text("904\n")
+            users["ss-wren"].pw_dir = str(state / "other")
+            with patch.object(runtime, "STATE", state), patch.object(fleet_setup.pwd, "getpwnam", users.__getitem__):
+                args = fleet_setup.isolation_args(answers, config, access(answers))
         protected = [args[i + 1] for i, arg in enumerate(args) if arg == "--operator-only-port"]
         self.assertEqual(protected, [str(fleet_setup.API_PORT), "5432", str(fleet_setup.AGENT_API_PORT)])
         exceptions = [args[i + 1] for i, arg in enumerate(args) if arg == "--port-user"]
-        self.assertEqual(exceptions, ["3000:ss-fleet-gateway", "3001:ss-atlas", "3001:ss-ouzel", "3001:ss-vireo"])
-        # Officers not yet created get no exception; setup isolates again after the installer has run.
-        with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), \
-                patch.object(fleet_setup, "metadata_users", return_value=[]):
-            args = fleet_setup.isolation_args(answers, config, access(answers))
-        self.assertIn(str(fleet_setup.AGENT_API_PORT), args)
-        self.assertNotIn("--port-user", args)
+        self.assertEqual(exceptions, ["3000:ss-fleet-gateway", "3001:ss-atlas"])
 
     def test_lockdown_restricts_metadata_and_protected_ports_to_their_named_users(self):
+        script = Path(fleet_setup.HERE) / "lockdown.sh"
+        render = re.search(r"^render_isolation\(\) \{.*?^\}$", script.read_text(), re.M | re.S).group()
+        program = "\n".join([
+            render, 'self=$1',
+            "protected=(3000 5432 3001) operator_uids=(1000) port_uids=(3000:900 3001:901 3001:902)",
+            "metadata_uids=(900) protect_metadata=true", "render_isolation",
+        ])
         rendered = network.isolation_rules(
-            [1000], metadata_users=[900, 1000],
+            [1000], metadata_users=[900],
             protected=[3000, 5432, 3001], port_users=[(3000, 900), (3001, 901), (3001, 902)],
         )
+        self.assertEqual(subprocess.check_output(["bash", "-eu", "-c", program, "bash", script], text=True), rendered)
         output, metadata = rendered.split("    chain metadata_destinations {\n")
         rules = [line.strip() for line in output.splitlines()]
         accepts = [rule for rule in rules if rule.endswith("accept") and "dport" in rule]
@@ -3041,7 +3086,7 @@ class ExternalDatabaseTests(unittest.TestCase):
     def test_the_lockdown_keeps_the_api_ports_and_drops_the_postgresql_one(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
-            args = fleet_setup.isolation_args(answers, {"rearAdmiral": {"id": "atlas"}}, access(answers))
+            args = fleet_setup.isolation_args(answers, {"members": [{"id": "atlas"}]}, access(answers))
         protected = [args[i + 1] for i, arg in enumerate(args) if arg == "--operator-only-port"]
         self.assertEqual(protected, [str(fleet_setup.API_PORT), str(fleet_setup.AGENT_API_PORT)])
         self.assertIn(f"{fleet_setup.API_PORT}:ss-fleet-gateway", args)
@@ -3185,7 +3230,7 @@ class ExternalDatabaseTests(unittest.TestCase):
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
             fleet_setup.setup(fleet_setup.parse_args(argv))
-        self.assertEqual(order[:4], ["check", "lockdown.sh", "docker.sh", ("api", True)])
+        self.assertEqual(order[:5], ["check", "lockdown.sh", "lockdown.sh", "docker.sh", ("api", True)])
 
     def test_the_dry_run_checks_the_database_read_only_and_says_what_it_found(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
@@ -4043,7 +4088,7 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertEqual((fleet_setup.INPUTS / "answers.json").read_bytes(), before)
         self.assertFalse((fleet_setup.INPUTS / "fleet.json").exists())
 
-    def hosted_rerun(self, *extra, installer=None, preflight=None, order=None):
+    def hosted_rerun(self, *extra, installer=None, preflight=None, provision=None, run=None):
         """Rerun an installed hosted fleet (saved answers, a toolchain record and its enrolment token) up to the
         installer, with this run's options."""
         ref = "a" * 40
@@ -4055,7 +4100,13 @@ class HostedApiSetupTests(unittest.TestCase):
             secrets.mkdir(mode=0o700)
             (secrets / runtime.ENROLMENT_TOKEN).write_text(HostedApi.token + "\n")
             (fleet_setup.INPUTS / fleet_setup.TOOLCHAIN_RECORD).write_text(json.dumps(fleet_setup.blank_record()))
-        order = [] if order is None else order
+        order = []
+
+        def run_command(*command, **kwargs):
+            order.append(" ".join(str(part).rsplit("/", 1)[-1] for part in command[:2]))
+            if run is not None:
+                return run(*command, **kwargs)
+
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
                 patch.object(fleet_setup, "say"), \
                 patch.object(fleet_setup, "configure_decision_outcome_dms"), \
@@ -4069,8 +4120,8 @@ class HostedApiSetupTests(unittest.TestCase):
                 patch.object(fleet_setup, "preflight", side_effect=preflight or (lambda *_: order.append("check"))), \
                 patch.object(fleet_setup.private_network, "remove", side_effect=lambda **_: order.append("remove")), \
                 patch.object(fleet_setup, "api_up", side_effect=lambda *_: order.append("api")), \
-                patch.object(fleet_setup, "run", side_effect=lambda *command, **_: order.append(
-                    " ".join(str(part).rsplit("/", 1)[-1] for part in command[:2]))), \
+                patch.object(runtime, "provision_accounts", side_effect=provision), \
+                patch.object(fleet_setup, "run", side_effect=run_command), \
                 patch.object(fleet_setup, "installer", side_effect=installer or (lambda *_, **__: order.append(
                     "install"))), \
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
@@ -4079,7 +4130,7 @@ class HostedApiSetupTests(unittest.TestCase):
             fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
         return str(stopped.exception), order
 
-    def test_a_refused_hosted_rerun_changes_no_saved_file(self):
+    def test_a_refused_hosted_rerun_leaves_the_gateway_and_saved_inputs_untouched(self):
         # A rerun that gives a new enrolment token and changes the answers, refused by the installer's check: the
         # answers, the stored token and the toolchain record are as they were, byte for byte.
         self.hosted_rerun()
@@ -4105,7 +4156,8 @@ class HostedApiSetupTests(unittest.TestCase):
             error, order = self.hosted_rerun()
         # A secret setup never reads is found just before the install.
         self.assertIn("added-by-hand changed after setup checked", error)
-        self.assertEqual(order, ["check", "remove", "lockdown.sh isolate"])
+        self.assertEqual(order, ["check", "lockdown.sh revoke-metadata", "remove", "lockdown.sh isolate",
+                                 "systemctl stop", "lockdown.sh restore-metadata"])
 
         def editing(staging):
             publish(staging)
@@ -4132,16 +4184,8 @@ class HostedApiSetupTests(unittest.TestCase):
                          sorted(path.name for path in (Path(config_path).parent / "fleet.secrets").iterdir()),
                          (Path(config_path).parent / "fleet.secrets.json").is_file(),
                          stat.S_IMODE(Path(config_path).parent.stat().st_mode)))
-        isolation_args, isolated = fleet_setup.isolation_args, []
-
-        def isolating(answers, config, access, ingress=None):
-            isolated.append(config)
-            return isolation_args(answers, config, access, ingress)
-        with patch.object(fleet_setup, "isolation_args", isolating):
-            error, _ = self.hosted_rerun(installer=installing)
+        error, _ = self.hosted_rerun(installer=installing)
         self.assertEqual(error, "stop here")
-        # The run's later decisions (here the isolation after the install) go by what was installed too.
-        self.assertEqual(isolated[-1], seen[0][1])
         [(config_path, config, secrets, credentials, mode)] = seen
         self.assertFalse(Path(config_path).is_relative_to(fleet_setup.INPUTS))
         self.assertNotIn("edited", config)
@@ -4172,8 +4216,159 @@ class HostedApiSetupTests(unittest.TestCase):
     def test_a_hosted_run_checks_then_removes_ingress_isolates_and_installs(self):
         error, order = self.hosted_rerun()
         self.assertEqual(error, "stop here")
-        self.assertEqual(order[:4], ["check", "remove", "lockdown.sh isolate", "install"])
+        self.assertEqual(order[:5], ["check", "lockdown.sh revoke-metadata", "remove", "lockdown.sh isolate",
+                                     "install"])
         self.assertNotIn("api", order)
+
+    def test_a_cleared_grant_is_revoked_before_publishing_and_provisioning(self):
+        self.hosted_rerun("--metadata-user", "metadata-reader")
+        saved = fleet_setup.INPUTS / "answers.json"
+        revoke = Mock()
+
+        def run(*command, **_):
+            self.assertEqual(command[:2], (fleet_setup.HERE / "lockdown.sh", "revoke-metadata"))
+            self.assertEqual(command[3:], ("--operator", "operator", "--protect-metadata"))
+            self.assertEqual(fleet_setup.read_json(saved)["metadataUsers"], ["metadata-reader"])
+            revoke()
+
+        def provision(_):
+            revoke.assert_called_once()
+            self.assertEqual(fleet_setup.read_json(saved)["metadataUsers"], [])
+            raise runtime.Invalid("Officer account already exists outside the fleet.")
+
+        error, order = self.hosted_rerun("--metadata-user", "", provision=provision, run=run)
+        self.assertIn("Officer account already exists outside the fleet", error)
+        self.assertEqual(order, ["check", "lockdown.sh revoke-metadata", "remove"])
+
+    def test_an_sdk_switch_with_a_failed_install_restores_metadata_revocations(self):
+        config_path = fleet_setup.INPUTS / "fleet.json"
+        teams = {"botClientId": "00000000-0000-4000-8000-000000000001",
+                 "tenantId": "00000000-0000-4000-8000-000000000002",
+                 "users": ["00000000-0000-4000-8000-000000000003"]}
+        fleet_setup.write_json(config_path, {"stakeholders": {"teams": teams}})
+        self.hosted_rerun()
+        config = fleet_setup.read_json(config_path)
+        config["rearAdmiral"]["harness"] = {"type": "claude-sdk"}
+        fleet_setup.write_json(config_path, config)
+        run = Mock()
+
+        def fail_install(config):
+            self.assertEqual(fleet_setup.read_json(config)["rearAdmiral"]["harness"]["type"], "claude-sdk")
+            self.assertEqual(run.call_args.args[-2:], ("--metadata-user", "ss-atlas"))
+            raise fleet_setup.SetupError("service installation failed")
+
+        error, order = self.hosted_rerun(installer=fail_install, run=run)
+        self.assertEqual(error, "service installation failed")
+        self.assertEqual(order, ["check", "lockdown.sh revoke-metadata", "remove", "lockdown.sh isolate",
+                                 "systemctl stop", "lockdown.sh restore-metadata"])
+        first, _, _, last = run.call_args_list
+        self.assertEqual(first.args[3:], ("--operator", "operator", "--protect-metadata",
+                                         "--metadata-user", "ss-atlas"))
+        self.assertEqual(first.args[2], last.args[2])
+
+    def test_hosted_setup_grants_teams_metadata_to_the_shared_gateway(self):
+        self.check_hosted_teams_setup("opencode", runtime.GATEWAY, "gateway")
+
+    def test_hosted_setup_deduplicates_an_explicit_shared_gateway_grant(self):
+        self.check_hosted_teams_setup("opencode", runtime.GATEWAY, "gateway",
+                                      explicit=(runtime.GATEWAY, "metadata-reader"), key_vault=True)
+
+    def test_hosted_setup_grants_teams_metadata_to_the_claude_sdk_account(self):
+        self.check_hosted_teams_setup("claude-sdk", "ss-atlas", "agents/atlas")
+
+    def check_hosted_teams_setup(self, harness, gateway_user, home_path, *, explicit=(), key_vault=False):
+        config_path = fleet_setup.INPUTS / "fleet.json"
+        state = self.root / "state"
+        home = state / home_path
+        teams = {"botClientId": "00000000-0000-4000-8000-000000000001",
+                 "tenantId": "00000000-0000-4000-8000-000000000002",
+                 "users": ["00000000-0000-4000-8000-000000000003"],
+                 "attachmentFileHosts": ["example-files.sharepoint.com"]}
+        fleet_setup.write_json(config_path, {"stakeholders": {"teams": teams},
+                                            "rearAdmiral": {"id": "atlas", "harness": {"type": harness}}})
+        database = "history.example.com/agentsview?sslmode=verify-full"
+        writer_url = f"postgresql://publisher:fixture@{database}"
+        reader_url = f"postgresql://reader:fixture@{database}"
+        writer_path, reader_path = self.root / "writer-url", self.root / "reader-url"
+        fleet_setup.write_private(writer_path, writer_url + "\n")
+        fleet_setup.write_private(reader_path, reader_url + "\n")
+        common = ["--inputs", str(fleet_setup.INPUTS), "--non-interactive", "--operator", "operator"]
+        first = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
+                 "--api-url", "https://subspace.example.com", "--api-enrolment-token-file", str(self.token_file),
+                 "--irc", "remote", "--irc-host", "irc.example.com", "--irc-auth", "password",
+                 "--agentsview-database-url-file", str(writer_path), "--agentsview-reader-url-file", str(reader_path),
+                 "--repositories", "https://git.example.com/example/project.git", *CREW]
+        if explicit:
+            first += ["--metadata-user", ",".join(explicit)]
+        if key_vault:
+            first += ["--key-vault", "example-vault"]
+        events = []
+        users = {"operator": SimpleNamespace(pw_uid=1000), "root": SimpleNamespace(pw_uid=0)}
+        rules = ["--operator", "operator", "--protect-metadata"]
+        for uid, user in enumerate(explicit, start=901):
+            if user != gateway_user:
+                users[user] = SimpleNamespace(pw_uid=uid)
+                rules += ["--metadata-user", user]
+        rules += ["--metadata-user", gateway_user]
+
+        def useradd(*command):
+            self.assertEqual(command[0], "useradd")
+            user, user_home = command[-1], command[command.index("--home-dir") + 1]
+            uid = 900 if user == gateway_user else 910 + len(users)
+            users[user] = SimpleNamespace(pw_uid=uid, pw_dir=str(user_home))
+
+        def run(*command, **_):
+            if command[:2] == (fleet_setup.HERE / "lockdown.sh", "isolate"):
+                self.assertEqual(command[2:], tuple(rules))
+                self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
+                self.assertEqual((state / "identity" / gateway_user).read_text(), "900\n")
+                if harness == "claude-sdk":
+                    self.assertEqual(stat.S_IMODE(home.parent.stat().st_mode), 0o711)
+                events.append("isolate")
+            if command[:2] == (fleet_setup.HERE / "lockdown.sh", "apply"):
+                self.assertEqual(command[2:], ("--inbound-only", "--operator", "operator"))
+                events.append("apply")
+            if command[0] == fleet_setup.HERE / "audit.sh":
+                events.append("audit")
+            return ""
+
+        def install(config, *, dry_run=False, **_):
+            events.append("check" if dry_run else "install")
+            cfg = fleet_setup.read_json(config)
+            private = fleet_setup.read_json(config.with_name("fleet.secrets.json"))
+            rendered = validate(cfg, private, check_files=False)
+            self.assertEqual(rendered["integrations"]["teams"], teams)
+            self.assertEqual(rendered["members"][0]["harness"]["type"], harness)
+            self.assertEqual(cfg["api"], {"url": "https://subspace.example.com", "enrolment": True})
+            self.assertNotIn("apiToken", private)
+            self.assertEqual(private["agentsviewDatabaseUrl"], writer_url)
+            self.assertEqual(private["agentsviewReaderUrl"], reader_url)
+            self.assertEqual(cfg["irc"]["auth"], "password")
+            self.assertEqual(cfg["officerNames"], "plain")
+            self.assertEqual(len(rendered["members"][1]["crew"]), 4)
+
+        with patch.object(fleet_setup.os, "geteuid", return_value=0), patch.object(fleet_setup, "say"), \
+                patch.object(fleet_setup, "KeyVault", **{"return_value.get.return_value": None}), \
+                patch.object(runtime, "STATE", state), patch.object(runtime, "run", side_effect=useradd), \
+                patch.object(runtime.pwd, "getpwnam", users.__getitem__), \
+                patch.object(runtime.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=0)), \
+                patch.object(runtime.os, "chown"), patch.object(runtime.os, "fchown"), \
+                patch.object(fleet_setup, "stargate_files", return_value={runtime.SUBSPACE_AGENTS_FILE}), \
+                patch.object(fleet_setup, "hosted_checks"), patch.object(fleet_setup, "hosted_name_problems", return_value=[]), \
+                patch.object(runtime.agentsview, "check_writer") as writer, \
+                patch.object(runtime.agentsview, "check_reader") as reader, \
+                patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "installer", side_effect=install):
+            fleet_setup.setup(fleet_setup.parse_args([*common, *first, "--dry-run"]))
+            self.assertEqual(events, ["check"])
+            self.assertFalse(state.exists())
+            events.clear()
+            fleet_setup.setup(fleet_setup.parse_args([*common, *first]))
+            self.assertEqual(events, ["check", "isolate", "install", "apply", "audit"])
+            events.clear()
+            fleet_setup.setup(fleet_setup.parse_args(common))
+            self.assertEqual(events, ["check", "isolate", "install", "apply", "audit"])
+            self.assertEqual(writer.call_count, 3)
+            self.assertEqual(reader.call_count, 3)
 
     def test_a_rerun_of_an_installed_fleet_with_fleet_checkout_keeps_its_fleet_api(self):
         # An installed hosted fleet whose fleet.json has fleetCheckout, which needs api.enrolment and stargate.api.
@@ -4222,7 +4417,8 @@ class HostedApiSetupTests(unittest.TestCase):
                             patch.object(fleet_setup, "local_irc_tls"), \
                             patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
                             patch.object(fleet_setup, "ownership_check"), \
-                            patch.object(fleet_setup, "run"), patch.object(fleet_setup, "installer", installer):
+                            patch.object(fleet_setup, "run"), patch.object(runtime, "provision_accounts"), \
+                            patch.object(fleet_setup, "installer", installer):
                         if dry:
                             fleet_setup.setup(args)
                         else:
@@ -4515,6 +4711,7 @@ class HostedApiSetupTests(unittest.TestCase):
             patch.object(fleet_setup, "crew_names_supported", return_value=True),
             # The switch is setup's real run, with the VM's commands and the hosted API's own checks stubbed.
             patch.object(fleet_setup, "run", return_value=""), patch.object(fleet_setup, "irc_source", return_value="b" * 40),
+            patch.object(runtime, "provision_accounts"),
             patch.object(fleet_setup, "api_down"), patch.object(fleet_setup, "stargate_agents", return_value=True),
             patch.object(fleet_setup, "hosted_checks"), patch.object(fleet_setup, "hosted_name_problems", return_value=[])]
         for patcher in patches:

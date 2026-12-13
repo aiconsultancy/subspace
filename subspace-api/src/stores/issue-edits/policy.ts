@@ -324,6 +324,11 @@ export function editIssueWith(
       updated.parentId,
       issue.parentId,
     ]);
+    if (
+      (issue.type === "tracker" || updated.type === "tracker") &&
+      (issue.title !== updated.title || issue.type !== updated.type)
+    )
+      yield* store.notifyTrackerEvidence(updated);
     return issue.id;
   });
 }

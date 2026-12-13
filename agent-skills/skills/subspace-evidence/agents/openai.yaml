@@ -1,0 +1,6 @@
+interface:
+  display_name: "Subspace evidence"
+  short_description: "Capture fixture screenshots and post them as issue evidence"
+  default_prompt: "Check my evidence tools, then capture and post this PR's evidence."
+policy:
+  allow_implicit_invocation: true

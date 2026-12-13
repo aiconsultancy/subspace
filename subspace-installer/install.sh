@@ -388,11 +388,11 @@ start_services() {
         # Restore the table even if another firewall reload removed it while the unit stayed active.
         systemctl reload-or-restart subspace-fleet-firewall.service
     fi
+    local publisher
+    publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
     # After every fallible step before the units start: the old preview publisher stops while earlier previews become
     # the web server's group's, then starts again with the units below, or here if starting them fails. A failure to
     # share only warns: the next install tries again.
-    local publisher
-    publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
     python3 "$app/lib/runtime.py" share-previews ||
         printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
     local activation=start

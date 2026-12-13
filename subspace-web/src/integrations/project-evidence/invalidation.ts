@@ -1,14 +1,27 @@
-import { projectEvidenceGeneration } from "./keys.ts";
+import { projectEvidenceKeys } from "./keys.ts";
+import { retireEvidenceCursor } from "./results.ts";
 
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type { ProjectEvidenceSnapshot } from "./types.ts";
+
+/** Cancel old reads before retiring their cursors, without dropping accepted rows. */
+export function restartProjectEvidence(
+  client: QueryClient,
+  queryKey: QueryKey,
+) {
+  const filters = { queryKey };
+
+  void client.cancelQueries(filters);
+  client.setQueriesData<ProjectEvidenceSnapshot>(filters, (snapshot) =>
+    snapshot === undefined ? undefined : retireEvidenceCursor(snapshot),
+  );
+  void client.invalidateQueries(filters);
+}
 
 /** Start the project's next evidence read at page one across all filters. */
 export function invalidateProjectEvidence(
   client: QueryClient,
   project: string,
 ) {
-  client.setQueryData<number>(
-    projectEvidenceGeneration(project).queryKey,
-    (generation) => (generation === undefined ? undefined : generation + 1),
-  );
+  restartProjectEvidence(client, projectEvidenceKeys.project(project));
 }

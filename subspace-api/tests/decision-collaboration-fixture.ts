@@ -139,12 +139,16 @@ export async function collaborationFixture(engine: "postgres" | "sqlite") {
 
 export type CollaborationFixture = Awaited<ReturnType<typeof collaborationFixture>>;
 
-export async function decisionStream(fixture: CollaborationFixture, project: string) {
-  let response = await fixture.call(`/api/v1/updates?project=${project}`, fixture.admin.token);
+export async function decisionStream(
+  fixture: CollaborationFixture,
+  project: string,
+  who = fixture.admin,
+) {
+  let response = await fixture.call(`/api/v1/updates?project=${project}`, who.token);
   for (let attempt = 0; response.status === 503 && attempt < 30; attempt++) {
     await response.body?.cancel();
     await Bun.sleep(25);
-    response = await fixture.call(`/api/v1/updates?project=${project}`, fixture.admin.token);
+    response = await fixture.call(`/api/v1/updates?project=${project}`, who.token);
   }
   expect(response.status).toBe(200);
   const reader = response.body!.getReader();

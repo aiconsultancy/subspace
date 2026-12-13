@@ -197,6 +197,7 @@ class SetupTests(unittest.TestCase):
                         (fleet_setup.pwd, "getpwnam", {}), (fleet_setup.os, "geteuid", {"return_value": 0}),
                         (fleet_setup, "say", {"side_effect": said.append}), (fleet_setup, "print", {"create": True}),
                         (fleet_setup, "installer", {}),
+                        (fleet_setup.runtime, "provision_accounts", {}),
                         (fleet_setup, "run", {"side_effect": run}), (fleet_setup, "check_outbound", {}),
                         (fleet_setup, "irc_source", {"return_value": "a" * 40}),
                         (fleet_setup, "installed_stargate_source", {}),
@@ -218,7 +219,7 @@ class SetupTests(unittest.TestCase):
                 else:
                     self.assertEqual(receipt.read_text(), "901:902\n")
                 # Off disables the proxy, once its check has passed, before it records off or replaces isolation.
-                self.assertEqual(order[0], "remove")
+                self.assertEqual(order[:2], ["lockdown.sh revoke-metadata", "remove"])
                 self.assertIn("lockdown.sh isolate", order)
                 if warning is None:
                     self.assertEqual(order[-1], "lockdown.sh applied-id")
@@ -546,6 +547,229 @@ class AccountTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
+    def test_metadata_policy_retains_revocations_on_failure(self):
+        source = (VM / "lockdown.sh").read_text().split("\ncase ${1:-} in")[0]
+        functions = source[source.index("unique_list()"):]
+        kernel = os.environ.get("SUBSPACE_KERNEL_TEST") == "1"
+        program = r"""
+state=$1; isolation=$state/isolation.nft; kernel_rules=$state/live.nft
+kernel=$2; scenario=$3; self=$4; live_missing=$5; gateway_unit=subspace-fleet-gateway.service
+die() { echo "$*" >&2; exit 1; }
+say() { :; }
+""" + functions + r"""
+lock_state() { :; }
+install_boot_unit() { [[ $scenario != *boot-unit || ! -e $state/cutover ]]; }
+sync() { :; }
+id() {
+    case $3 in operator) echo 1000 ;; ss-atlas) echo 900 ;; ss-fleet-gateway) echo 901 ;; reader) echo 902 ;; esac
+}
+running_service_uid() {
+    if [[ -e $state/rerun && ! -e $state/stopped ]]; then echo "$old_uid"; fi
+}
+systemctl() {
+    [[ $* == "stop $gateway_unit" && ! -e $state/checked ]] || die 'Unexpected gateway operation.'
+    touch "$state/stopped"
+}
+mv() {
+    if ! "$kernel" && [[ $1 == -fT ]]; then shift; set -- -f "$@"; fi
+    command mv "$@"
+}
+nft() {
+    if [[ $1 == list ]]; then
+        if "$kernel"; then command nft "$@"; elif [[ -s $kernel_rules ]]; then echo 'table inet subspace_isolation'; fi
+        return
+    fi
+    if [[ $1 == -nn ]]; then
+        if "$kernel"; then command nft "$@"; else cat "$kernel_rules"; fi
+        return
+    fi
+    if [[ $1 == -j ]]; then
+        if "$kernel"; then
+            command nft "$@" || return
+        elif [[ $2 != -c ]]; then
+            python3 -B "$state/nft-fixture.py" "$2" "$kernel_rules" "${3:-}" || return
+        fi
+        if "$kernel" && [[ $2 == -f ]]; then
+            command nft -nn list table inet subspace_isolation > "$kernel_rules"
+        fi
+        return
+    fi
+    if [[ ${!#} != "$state/isolation.recovery.nft" && -e $state/rerun ]]; then
+        [[ -e $state/stopped ]] || die 'Gateway must be stopped before checking or loading the rules.'
+    fi
+    if [[ ${!#} == "$state/isolation.recovery.nft" ]]; then
+        if [[ $1 == -c ]]; then
+            touch "$state/recovery-checked"
+        else
+            [[ -e $state/recovery-checked ]] || die 'Expected to validate the recovery policy before loading it.'
+        fi
+    elif [[ -e $state/cutover ]]; then
+        if [[ $1 == -c ]]; then
+            cmp -s "$isolation" "$state/original" || die 'Boot policy changed before validation.'
+            touch "$state/checked"
+            if [[ $scenario == switch-validation ]]; then return 1; fi
+        else
+            [[ $2 == "$isolation" && -e $state/checked ]] || die 'Expected to load the checked, saved policy.'
+            if [[ $scenario == switch-load && ! -e $state/rejected ]]; then
+                check_metadata "$2" 900 blocked
+                check_metadata "$2" 901 exempt
+                touch "$state/rejected"
+                return 1
+            fi
+        fi
+    fi
+    if "$kernel"; then
+        command nft "$@" || return
+        if [[ $1 == -f ]]; then
+            command nft -nn list table inet subspace_isolation > "$kernel_rules" || return
+        fi
+    elif [[ $1 == -f ]]; then
+        cp "$2" "$kernel_rules"
+    fi
+}
+check_metadata() {
+    local rules matches
+    rules=$(awk '$1 ~ /^ip6?$/ && $2 == "daddr" && /skuid != .* reject/' "$1")
+    [[ $(wc -l <<<"$rules") -eq 11 ]] || die "Expected all IPv4 and IPv6 metadata rules in $1."
+    matches=$(grep -cw "$2" <<<"$rules" || true)
+    if [[ $3 == exempt && $matches == 11 || $3 == blocked && $matches == 0 ]]; then return; fi
+    die "Expected UID $2 to be $3 for IPv4 and IPv6 in $1: $rules"
+}
+options=(--operator operator --protect-metadata --metadata-user reader)
+if [[ $scenario == switch-install || $scenario == switch-boot-unit ]]; then
+    old_uid=901; old_user=ss-fleet-gateway; new=(--metadata-user ss-atlas)
+elif [[ $scenario == switch-* ]]; then
+    old_uid=900; old_user=ss-atlas; new=(--metadata-user ss-fleet-gateway)
+else
+    old_uid=901; old_user=ss-fleet-gateway; new=()
+fi
+isolate "$state" "${options[@]}" --metadata-user "$old_user" --operator-only-port 3001
+check_metadata "$kernel_rules" "$old_uid" exempt
+if [[ $scenario == live-drift ]]; then
+    sed 's/, 902//g' "$isolation" > "$state/without-reader.nft"
+    nft -f "$state/without-reader.nft"
+    check_metadata "$kernel_rules" 902 blocked
+fi
+cp "$isolation" "$state/original"
+touch "$state/rerun"
+
+if [[ $scenario == clear-provision || $scenario == live-drift ||
+      $scenario == switch-install || $scenario == switch-boot-unit ]]; then
+    snapshot=$state/revocations.nft
+    update_metadata revoke "$state" "$snapshot" "${options[@]}" ${new[@]+"${new[@]}"}
+    for file in "$isolation" "$kernel_rules"; do
+        check_metadata "$file" 900 blocked
+        check_metadata "$file" 901 blocked
+        if [[ $scenario == live-drift ]]; then
+            check_metadata "$file" 902 blocked
+        else
+            check_metadata "$file" 902 exempt
+        fi
+        grep -q 'dport.*3001' "$file"
+    done
+    # Provisioning can fail here, before the complete policy has granted any new access.
+    if [[ $scenario == clear-provision || $scenario == live-drift ]]; then exit 0; fi
+    cp "$isolation" "$state/original"
+fi
+
+# Run in a separate shell with errexit enabled, as the command runs on the VM.
+if "$live_missing"; then
+    if "$kernel"; then command nft delete table inet subspace_isolation; fi
+    rm "$kernel_rules"
+fi
+touch "$state/cutover"
+set +e
+(set -e; isolate "$state" "${options[@]}" ${new[@]+"${new[@]}"} --operator-only-port 3000)
+result=$?
+set -e
+if [[ $scenario == switch-install || $scenario == switch-boot-unit ]]; then
+    if [[ $scenario == switch-install ]]; then
+        [[ $result == 0 ]] || die 'The policy must apply before the fleet installer fails.'
+        check_metadata "$isolation" 900 exempt
+        check_metadata "$kernel_rules" 900 exempt
+    else
+        [[ $result != 0 ]] || die 'Expected boot-unit setup to fail.'
+        check_metadata "$isolation" 900 blocked
+        check_metadata "$kernel_rules" 900 blocked
+    fi
+    rm "$state/cutover"
+    update_metadata restore "$state" "$snapshot"
+else
+    [[ $result != 0 && -e $state/stopped ]] || die 'Expected a failed install with the gateway stopped.'
+fi
+if [[ $scenario == switch-load ]]; then
+    [[ -e $state/rejected ]] || die 'Expected the new live load to be rejected.'
+fi
+if "$live_missing" && ! "$kernel"; then
+    cmp -s "$isolation" "$kernel_rules" || die 'Expected the same restricted policy on disk and in the live table.'
+fi
+for file in "$isolation" "$kernel_rules"; do
+    check_metadata "$file" 900 blocked
+    check_metadata "$file" 901 blocked
+    check_metadata "$file" 902 exempt
+    if [[ $scenario == switch-install ]]; then
+        grep -q 'dport.*3000' "$file"
+    else
+        grep -q 'dport.*3001' "$file"
+    fi
+done
+"""
+        failures = ("switch-load", "switch-validation", "boot-unit")
+        scenarios = [(scenario, False) for scenario in (*failures, "clear-provision", "switch-install",
+                                                        "switch-boot-unit", "live-drift")]
+        scenarios.extend((scenario, True) for scenario in failures)
+        for scenario, live_missing in scenarios:
+            with self.subTest(scenario=scenario, live_missing=live_missing), tempfile.TemporaryDirectory() as root:
+                (Path(root) / "nft-fixture.py").write_text(r"""
+import json
+from pathlib import Path
+import re
+import sys
+
+action, live, source = sys.argv[1:]
+live = Path(live)
+rule = re.compile(r"(ip6? daddr (\S+) meta skuid != )([0-9]+|\{[0-9, ]+\})( reject.*)")
+if action == "list":
+    entries = []
+    for line in live.read_text().splitlines():
+        match = rule.search(line)
+        if match:
+            ids = [int(uid) for uid in re.findall(r"\d+", match[3])]
+            right = {"set": ids} if len(ids) > 1 else ids[0]
+            entries.append({"rule": {"line": line, "expr": [
+                {"match": {"left": {"payload": {"field": "daddr"}}, "op": "==", "right": match[2]}},
+                {"match": {"left": {"meta": {"key": "skuid"}}, "op": "!=", "right": right}},
+                {"reject": None},
+            ]}})
+        else:
+            entries.append({"line": line})
+    print(json.dumps({"nftables": entries}))
+else:
+    lines = []
+    for entry in json.loads(Path(source).read_text())["nftables"]:
+        if "rule" in entry:
+            line = entry["rule"]["line"]
+            right = entry["rule"]["expr"][1]["match"]["right"]
+            uids = "{ " + ", ".join(map(str, right["set"])) + " }" if isinstance(right, dict) else str(right)
+            lines.append(rule.sub(lambda match: match[1] + uids + match[4], line))
+        elif "line" in entry:
+            lines.append(entry["line"])
+    live.write_text("\n".join(lines) + "\n")
+""")
+                command = ["bash", "-eu", "-c", program, "bash", root, str(kernel).lower(), scenario,
+                           str(VM / "lockdown.sh"), str(live_missing).lower()]
+                if kernel:
+                    command = ["unshare", "--net", *command]
+                result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if live_missing:
+                    error = {
+                        "switch-load": "Could not load agent isolation.",
+                        "switch-validation": "The generated agent isolation rules are invalid",
+                        "boot-unit": "Could not install the boot unit.",
+                    }[scenario]
+                    self.assertIn(error, result.stderr)
+
     def test_lockdown_accepts_distinct_private_ports_in_either_order(self):
         source = (VM / "lockdown.sh").read_text()
         parse = re.search(r"^parse_private_ingress\(\) \{.*?^\}$", source, re.M | re.S).group()

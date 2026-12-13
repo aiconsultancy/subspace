@@ -1,15 +1,23 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-import { evidenceWriteUncertain } from "@/integrations/issues/evidence-retry.ts";
 import {
   issueEvidenceFieldNames,
   issueEvidenceFieldRules,
 } from "@/integrations/issues/evidence-fields.ts";
 import { useSaveIssueEvidence } from "@/integrations/issues/mutations.ts";
-import { toApiError } from "@/lib/api/errors.ts";
 import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 
+import {
+  afterFailedWrite,
+  busyProblem,
+  claimAdd,
+  draftOf,
+  heldScreenshots,
+  initialWrite,
+  settleSavedAdd,
+  shownAttempt,
+} from "./evidence-editor-write.ts";
 import {
   screenshotCapacityProblem,
   useEvidenceScreenshots,
@@ -27,17 +35,13 @@ import type {
   IssueEvidence,
 } from "@/integrations/issues/types.ts";
 import type { RefObject } from "react";
+import type { EditorWrite, EvidenceDraft } from "./evidence-editor-write.ts";
 
 const fieldMap = Object.fromEntries(
   issueEvidenceFieldNames.map((field) => [field, field] as const),
 );
 
 type FieldMessages = Partial<Record<IssueEvidenceField, string | undefined>>;
-
-interface AddRecovery {
-  readonly attempt: AddAttempt;
-  readonly status: "uncertain" | "removed";
-}
 
 export interface IssueEvidenceDraftProps {
   readonly issue: EvidenceIssue;
@@ -60,38 +64,46 @@ export function useIssueEvidenceEditor(
 ) {
   const services = useServices();
   const { sessionResets } = services;
-  const [recovery, setRecovery] = useState<AddRecovery | null>(null);
-  const fieldsLocked = recovery !== null;
+
+  const [write, setWrite] = useState<EditorWrite>(() =>
+    initialWrite(services, issue.id, entry),
+  );
+
+  // Two submit events can arrive before the next render.
+  const inFlight = useRef(false);
+  const fieldsLocked = write.kind === "submit" || write.kind === "retry";
 
   const [base, setBase] = useState(entry);
   const [createdThenRemoved, setCreatedThenRemoved] = useState(false);
 
-  const orphaned =
-    recovery?.status === "removed" ||
+  const removed =
+    write.kind === "recover" ||
+    (write.kind === "submit" && write.from === "recover") ||
     (entry === undefined ? createdThenRemoved : missing);
 
-  const current = orphaned ? undefined : (entry ?? base);
+  const current =
+    removed || write.kind === "retry" ? undefined : (entry ?? base);
 
-  const [draft, setDraft] = useState<
-    Partial<Record<IssueEvidenceField, string>>
-  >({});
-
+  const [draft, setDraft] = useState<EvidenceDraft>({});
   const [errors, setErrors] = useState<FieldMessages>({});
   const [problem, setProblem] = useState<string | null>(null);
   const save = useSaveIssueEvidence(issue);
   const conflict = useIssueEvidenceConflict(issue.id, current);
-  const blocked = !orphaned && conflict.blocked;
+  const blocked = !removed && conflict.blocked;
 
   const { files, uploads, spaces, hasScreenshot, spacesAfterSave } =
     useEvidenceScreenshots(
       issue,
       current,
       form,
-      !save.isPending && !fieldsLocked,
+      !fieldsLocked,
+      heldScreenshots(services, issue.id, entry),
     );
 
   function valueOf(field: IssueEvidenceField) {
-    if (recovery !== null) return recovery.attempt[field] ?? "";
+    const attempt = shownAttempt(write);
+
+    if (attempt !== null) return attempt[field] ?? "";
 
     return draft[field] ?? (conflict.latest ?? base)?.[field] ?? "";
   }
@@ -138,115 +150,168 @@ export function useIssueEvidenceEditor(
       : null;
   }
 
+  /**
+   * Sends the Add or the edit; resolves to the saved entry, undefined with nothing to save,
+   * or why an Add was not sent.
+   */
+  async function send(
+    body: EvidenceFields,
+    attempt: AddAttempt | null,
+    from: "edit" | "recover" | "retry",
+  ) {
+    if (attempt !== null) {
+      if (!claimAdd(services, issue.id, attempt, files.staged)) return "busy";
+
+      setWrite({ kind: "submit", attempt, from });
+
+      return save.mutateAsync({ fields: attempt });
+    }
+
+    if (current === undefined || Object.keys(draft).length === 0)
+      return current;
+
+    const edits: EditIssueEvidence = {
+      version: conflict.latest?.version ?? base?.version ?? current.version,
+    };
+
+    for (const field of issueEvidenceFieldNames)
+      if (draft[field] !== undefined) edits[field] = body[field];
+
+    setWrite({ kind: "submit", attempt: null, from });
+
+    return save.mutateAsync({ evidenceId: current.id, fields: edits });
+  }
+
+  function saved(entrySaved: IssueEvidence, attempt: AddAttempt | null) {
+    // Another form for this issue already settled the same attempt and sent its screenshots.
+    if (!settleSavedAdd(services, issue.id, attempt)) {
+      onClose();
+
+      return;
+    }
+
+    const available = spacesAfterSave(entrySaved);
+
+    if (available === null) {
+      if (attempt === null) {
+        if (entry === undefined) setCreatedThenRemoved(true);
+
+        setWrite({ kind: "edit" });
+      } else {
+        setDraft(draftOf(attempt));
+        setWrite({ kind: "recover" });
+      }
+
+      return;
+    }
+
+    setWrite({ kind: "edit" });
+
+    const lateProblem = screenshotCapacityProblem(
+      files.accepted.length,
+      available,
+    );
+
+    if (lateProblem !== null) {
+      setBase(entrySaved);
+      setDraft({});
+      conflict.clear();
+      setProblem(lateProblem);
+
+      if (attempt !== null) {
+        if (entry === undefined) setCreatedThenRemoved(false);
+        // Only a late capacity problem keeps the draft open on the saved entry.
+        onRecover?.(entrySaved);
+      }
+
+      return;
+    }
+
+    uploads.send(
+      { kind: "evidence", key: issue.id, evidenceId: entrySaved.id },
+      files.accepted,
+    );
+    onClose();
+  }
+
+  async function failed(
+    error: unknown,
+    attempt: AddAttempt | null,
+    from: "edit" | "recover" | "retry",
+  ) {
+    const outcome = afterFailedWrite(
+      services,
+      issue.id,
+      { attempt, current, from },
+      error,
+    );
+
+    if (outcome.draft !== null) setDraft(outcome.draft);
+
+    setWrite(outcome.write);
+
+    const { failure } = outcome;
+
+    if (failure === null) return;
+
+    if (failure.kind === "versionConflict" && current !== undefined) {
+      const version = conflict.latest?.version ?? base?.version;
+
+      await conflict.read(
+        failure.currentVersion ?? (version ?? current.version) + 1,
+      );
+
+      return;
+    }
+
+    const { fields: invalidFields, others } = splitFieldErrors(
+      failure,
+      fieldMap,
+    );
+
+    setErrors(invalidFields);
+    setProblem(
+      others.join(" ") ||
+        (Object.keys(invalidFields).length === 0
+          ? writeProblem(failure, "evidence")
+          : null),
+    );
+  }
+
   async function submit() {
-    if (blocked || save.isPending) return;
+    if (blocked || inFlight.current) return;
 
     const scope = sessionResets.scope();
 
     setProblem(null);
 
-    const body = recovery?.attempt ?? validatedFields();
+    const retrying = write.kind === "retry" ? write.attempt : null;
+    const body = retrying ?? validatedFields();
 
     if (body === null) return;
 
-    const version = conflict.latest?.version ?? base?.version;
-    let attempt: AddAttempt | undefined;
+    let from: "edit" | "recover" | "retry" = removed ? "recover" : "edit";
+
+    if (retrying !== null) from = "retry";
+
+    let attempt = retrying;
+
+    if (attempt === null && current === undefined)
+      attempt = { ...body, idempotencyKey: crypto.randomUUID() };
+
+    inFlight.current = true;
 
     try {
-      let saved = current;
+      const result = await send(body, attempt, from);
 
-      if (current === undefined || recovery !== null) {
-        attempt =
-          recovery?.status === "uncertain"
-            ? recovery.attempt
-            : { ...body, idempotencyKey: crypto.randomUUID() };
-
-        saved = await save.mutateAsync({ fields: attempt });
-      } else if (Object.keys(draft).length > 0) {
-        const edits: EditIssueEvidence = {
-          version: version ?? current.version,
-        };
-
-        for (const field of issueEvidenceFieldNames)
-          if (draft[field] !== undefined) edits[field] = body[field];
-
-        saved = await save.mutateAsync({
-          evidenceId: current.id,
-          fields: edits,
-        });
-      }
-
-      if (!scope.current || saved === undefined) return;
-
-      const available = spacesAfterSave(saved);
-
-      if (available === null) {
-        if (attempt !== undefined) setRecovery({ attempt, status: "removed" });
-        else if (entry === undefined) setCreatedThenRemoved(true);
-
-        return;
-      }
-
-      setRecovery(null);
-
-      const lateProblem = screenshotCapacityProblem(
-        files.accepted.length,
-        available,
-      );
-
-      if (lateProblem !== null) {
-        setBase(saved);
-        setDraft({});
-        conflict.clear();
-        setProblem(lateProblem);
-
-        if (attempt !== undefined) {
-          if (entry === undefined) setCreatedThenRemoved(false);
-          // Only a late capacity problem keeps the draft open on the saved entry.
-          onRecover?.(saved);
-        }
-
-        return;
-      }
-
-      uploads.send(
-        {
-          kind: "evidence",
-          key: issue.id,
-          evidenceId: saved.id,
-          issueIdentifier: issue.identifier,
-        },
-        files.accepted,
-      );
-      onClose();
+      // The issue's other unresolved Add keeps its place; this draft stays editable.
+      if (result === "busy") setProblem(busyProblem);
+      else if (scope.current && result !== undefined) saved(result, attempt);
     } catch (error) {
-      if (!scope.current) return;
-
-      const failure = toApiError(error);
-
-      if (attempt !== undefined && failure.kind === "evidenceRemoved") {
-        setRecovery({ attempt, status: "removed" });
-      } else if (attempt !== undefined && evidenceWriteUncertain(failure)) {
-        setRecovery({ attempt, status: "uncertain" });
-      } else if (failure.kind === "versionConflict" && current !== undefined) {
-        await conflict.read(
-          failure.currentVersion ?? (version ?? current.version) + 1,
-        );
-      } else {
-        const { fields: invalidFields, others } = splitFieldErrors(
-          failure,
-          fieldMap,
-        );
-
-        setErrors(invalidFields);
-        setProblem(
-          others.join(" ") ||
-            (Object.keys(invalidFields).length === 0
-              ? writeProblem(failure, "evidence")
-              : null),
-        );
-      }
+      if (scope.current) await failed(error, attempt, from);
     }
+
+    inFlight.current = false;
   }
 
   return {
@@ -254,13 +319,13 @@ export function useIssueEvidenceEditor(
     valueOf,
     change,
     submit,
-    pending: save.isPending,
+    pending: write.kind === "submit",
     blocked,
-    orphaned,
+    orphaned: removed && write.kind !== "retry",
     fieldsLocked,
-    uncertain: recovery?.status === "uncertain",
+    uncertain: write.kind === "retry",
     files,
-    problem: problem ?? (orphaned ? null : conflict.message),
-    retryConflict: orphaned ? undefined : conflict.retry,
+    problem: problem ?? (removed ? null : conflict.message),
+    retryConflict: removed ? undefined : conflict.retry,
   };
 }

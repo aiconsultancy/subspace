@@ -42,6 +42,9 @@ Tick every kind that applies, then read the linked rules before finishing.
   (Twilight Two with `CAPTURE_THEME="Twilight Two"`, before and after,
   fixture data, at most 1600 px) with `make capture`. Prepare the review
   cards with [Capn](../../../docs/capture.md#prepare-pr-evidence-with-capn).
+  The plugin's [`subspace-evidence` skill](../../../../agent-skills/skills/subspace-evidence/SKILL.md)
+  covers the whole path, from its tool preflight to the issue's evidence
+  entry; follow it rather than repeating it here.
 - [ ] **New or changed Space** (a board; the same rules): complete the
   Framework's [board checklist](../../../../subspace-framework/docs/board-checklist.md) in the change
   record, using [What the Framework gives a board](../../../../subspace-framework/docs/board-integration.md);

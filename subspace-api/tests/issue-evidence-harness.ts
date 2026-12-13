@@ -58,6 +58,8 @@ type Fixture = {
   readonly destination: string;
   readonly issue: string;
   readonly identifier: string;
+  /** A second issue in the same project, for writes that must stay on their own issue. */
+  readonly otherIssue: string;
 };
 
 export type EvidenceHarness = {
@@ -75,6 +77,8 @@ export type EvidenceHarness = {
   readonly events: (issueId: string) => Promise<readonly Published[]>;
   readonly entries: (issueId: string) => Promise<readonly EntryState[]>;
   readonly uploads: (issueId: string) => Promise<readonly UploadState[]>;
+  /** Each upload's replay key, by upload ID. */
+  readonly uploadKeys: (issueId: string) => Promise<Record<string, string | null>>;
   readonly lastActivityAt: (issueId: string) => Promise<number>;
   /** Subscribes a person to the fixture issue, so any inbox activity on it would notify them. */
   readonly subscribe: (userId: string) => Promise<void>;
@@ -117,6 +121,7 @@ function plan() {
     destination: id(),
     issue: id(),
     identifier: "EVI-1",
+    otherIssue: id(),
   } satisfies Fixture;
   const state = id();
   const destinationState = id();
@@ -176,6 +181,17 @@ function plan() {
       stateId: state,
       createdById: f.admin,
     },
+    otherIssue: {
+      id: f.otherIssue,
+      organisationId: f.org,
+      projectId: f.project,
+      number: 2,
+      identifier: "EVI-2",
+      title: "Show other work",
+      summary: "Another issue in the same project",
+      stateId: state,
+      createdById: f.admin,
+    },
   };
 }
 
@@ -203,7 +219,11 @@ function seedSqlite(db: SqliteDatabase, rows: ReturnType<typeof plan>) {
     yield* db
       .insert(sqlite.states)
       .values(rows.states.map((state) => ({ ...state, ...workflowStateNameValues(state) })));
-    yield* db.insert(sqlite.issues).values({ ...rows.issue, ...issueTextValues(rows.issue) });
+    yield* db
+      .insert(sqlite.issues)
+      .values(
+        [rows.issue, rows.otherIssue].map((issue) => ({ ...issue, ...issueTextValues(issue) })),
+      );
   });
 }
 
@@ -213,7 +233,7 @@ function seedPostgres(db: (typeof Database)["Service"], rows: ReturnType<typeof 
     yield* db.insert(postgres.users).values([...rows.people, ...rows.agents]);
     yield* db.insert(postgres.projects).values(rows.projects);
     yield* db.insert(postgres.states).values(rows.states);
-    yield* db.insert(postgres.issues).values(rows.issue);
+    yield* db.insert(postgres.issues).values([rows.issue, rows.otherIssue]);
   });
 }
 
@@ -306,6 +326,13 @@ async function sqliteHarness(): Promise<EvidenceHarness> {
         state: row.state,
         evidenceId: row.evidence_id,
       })),
+    uploadKeys: async (issueId) =>
+      Object.fromEntries(
+        all<{ id: string; key: string | null }>(
+          "SELECT id, idempotency_key AS key FROM uploads WHERE issue_id = ?",
+          issueId,
+        ).map((row) => [row.id, row.key]),
+      ),
     lastActivityAt: async (issueId) =>
       timestamp(
         all<{ at: number }>("SELECT last_activity_at AS at FROM issues WHERE id = ?", issueId)[0]
@@ -454,6 +481,15 @@ async function postgresHarness(root: PostgresRoot): Promise<EvidenceHarness> {
         state: row.state,
         evidenceId: row.evidence_id,
       })),
+    uploadKeys: async (issueId) =>
+      Object.fromEntries(
+        (
+          await all<{ id: string; key: string | null }>(
+            "SELECT id, idempotency_key AS key FROM uploads WHERE issue_id = $1",
+            issueId,
+          )
+        ).map((row) => [row.id, row.key]),
+      ),
     lastActivityAt: async (issueId) =>
       timestamp(
         (

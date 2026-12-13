@@ -61,6 +61,22 @@ the callouts across cards. See
 [UI change evidence](../../subspace-desktop/AGENTS.md#ui-change-evidence) for
 what to keep and embed in the PR.
 
+## Name the evidence
+
+A spec can also say which issue evidence its card belongs to, with three
+optional keys that Capn itself ignores:
+
+| Key | What it holds |
+| --- | --- |
+| `issue` | The issue's key, such as `NAV-12`. |
+| `pullRequest` | The pull request's `https://` URL. |
+| `commit` | The commit the captures were taken from, 7 to 64 hexadecimal characters. |
+
+The Subspace plugin's `subspace_evidence.mjs add --spec review.json` reads
+them with the card's `title` and `description`, which become the evidence
+entry's title and note. See the
+[`subspace-evidence` skill](../../agent-skills/skills/subspace-evidence/SKILL.md).
+
 ## Test
 
 ```sh

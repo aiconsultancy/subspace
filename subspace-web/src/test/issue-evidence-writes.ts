@@ -10,6 +10,8 @@ import { renderApp } from "./render.tsx";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
+export { watchProjectEvidence } from "./project-evidence.ts";
+
 export const key = "PLAT-31";
 export const listRoute = `*/api/v1/issues/${issueEvidenceEntry.issueId}/evidence`;
 export const entryRoute = `${listRoute}/${issueEvidenceEntry.id}`;

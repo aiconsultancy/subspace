@@ -9,6 +9,7 @@ import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { IssueChange, IssueEditStore } from "./contract";
+import { notifyTrackerEvidence, type EvidenceProject } from "../../updates/project-evidence";
 
 type Db = (typeof Database)["Service"];
 
@@ -62,6 +63,14 @@ export function issueEditsPostgres(db: Db, member: Member): IssueEditStore {
     fleet,
     approvals: humanApprovalStorePostgres(db, member),
     issue: (reference) => lookupIssuePostgres(db, org, reference),
+    notifyTrackerEvidence: (tracker) =>
+      notifyTrackerEvidence(
+        (statement) => db.execute<EvidenceProject>(statement, "objects"),
+        (payload) =>
+          db.execute(sql`select pg_notify('subspace_issues', ${payload})`).pipe(Effect.asVoid),
+        org,
+        tracker,
+      ),
     ...projectAccessPostgres(db),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectPostgres(db, organisationId, reference, policy),

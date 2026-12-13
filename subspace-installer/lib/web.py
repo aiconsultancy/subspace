@@ -72,10 +72,8 @@ MANAGEMENT_KEY = f"{KEYS_FOLDER}/management-key"
 MANAGEMENT_HASH = "proxy-management-key.bcrypt"
 # bcrypt reads at most this many bytes of a key; Caddy's hash-password refuses more.
 BCRYPT_BYTES = 72
-# Files in /etc/subspace-fleet the render writes for others: the TLS listeners, which vm/audit.sh reads, and the
-# fleet services the web server connects to, which subspace-setup admits it to in the lockdown.
+# The TLS listeners in /etc/subspace-fleet, which vm/audit.sh reads.
 LISTENERS_FILE = "web-listeners"
-SERVICES_FILE = "web-services"
 # Caddy's http_port: a site there cannot serve HTTPS.
 HTTP_PORT = 80
 # The folders of Layout.settings that render() owns: each holds exactly the plan's files.
@@ -810,7 +808,9 @@ def render(cfg, layout, officer, files, tokens, management_key, caddy):
 # The separate servers this one replaced: the preview and OfficerCode Caddy servers' accounts and files, and the
 # local demo's own Caddy, which vm/local-demo-network.sh used to install.
 REPLACED_ACCOUNTS = ("ss-fleet-preview", "ss-fleet-officer-code", "subspace-local-gateway")
-REPLACED_FILES = ("preview.Caddyfile", "officer-code/Caddyfile", "officer-code/tls.crt", "officer-code/tls.key")
+# Guided setup now gets the web server's port grants directly from the validated sites.
+REPLACED_FILES = ("preview.Caddyfile", "officer-code/Caddyfile", "officer-code/tls.crt", "officer-code/tls.key",
+                  "web-services")
 REPLACED_UNITS = ("subspace-local-gateway.service",)
 # The local demo's Caddyfile and its API certificate, in /etc/subspace-local-network beside the demo's Headscale
 # files, which stay.
@@ -823,7 +823,7 @@ PREVIEWS_SHARED = "web-previews-shared"
 
 
 def migrate(etc, systemd):
-    """Remove the replaced servers' files. Returns the replaced units still installed, for the installer to
+    """Remove obsolete web server files. Returns the replaced units still installed, for the installer to
     retire."""
     replaced = [*(etc / name for name in REPLACED_FILES), *(LOCAL_DEMO_NETWORK / name for name in REPLACED_DEMO_FILES)]
     for path in replaced:

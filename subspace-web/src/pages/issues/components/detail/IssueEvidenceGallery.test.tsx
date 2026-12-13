@@ -108,4 +108,28 @@ describe("the evidence gallery", { timeout: 30_000 }, () => {
       ).toHaveFocus();
     });
   });
+
+  it("restores focus to the panel when the entry of an open viewer is removed", async () => {
+    const { user, services, entry } = await openGallery();
+    const queryKey = issueKeys.issueEvidence(issueEvidenceEntry.issueId);
+
+    await user.click(
+      entry.getByRole("button", { name: /^live-update-before\.png/u }),
+    );
+    await screen.findByRole("dialog", { name: first.fileName });
+
+    await send(
+      "POST",
+      `/issues/${key}/evidence/${issueEvidenceEntry.id}/remove`,
+      { version: issueEvidenceEntry.version },
+    );
+    await act(async () => services.queryClient.invalidateQueries({ queryKey }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Add evidence" }),
+      ).toHaveFocus();
+    });
+  });
 });

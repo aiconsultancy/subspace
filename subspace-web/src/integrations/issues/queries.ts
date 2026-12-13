@@ -16,6 +16,7 @@ import {
   fetchAttachments,
   fetchChildren,
   fetchIssue,
+  fetchIssueEvidenceEntry,
   fetchIssuePullRequests,
   fetchIssues,
   fetchLabels,
@@ -133,6 +134,26 @@ export function useAttachments(key: string, enabled: boolean) {
   });
 }
 
+/**
+ * One evidence entry, read only to settle whether an entry a list read no longer shows was
+ * removed. A failure is the answer, so it is not retried.
+ */
+export function useIssueEvidenceEntry(
+  { id: key }: EvidenceIssue,
+  evidenceId: string,
+  enabled: boolean,
+) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.issueEvidenceEntry(key, evidenceId),
+    queryFn: async () => fetchIssueEvidenceEntry(api, key, evidenceId),
+    enabled,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
 export function useIssuePullRequests(key: string, enabled = true) {
   const { api } = useServices();
 
@@ -153,16 +174,13 @@ export function useRemovedAttachments(key: string, enabled: boolean) {
   });
 }
 
-export function useActivity(
-  { id, identifier: key }: EvidenceIssue,
-  enabled: boolean,
-) {
+/** An issue's activity, keyed by its UUID so a move or an alias reads and refreshes one list. */
+export function useActivity({ id }: EvidenceIssue, enabled: boolean) {
   const { api } = useServices();
 
   return useQuery({
-    queryKey: issueKeys.activity(key),
-    meta: { issueId: id },
-    queryFn: async () => fetchActivity(api, key),
+    queryKey: issueKeys.activity(id),
+    queryFn: async () => fetchActivity(api, id),
     enabled,
   });
 }

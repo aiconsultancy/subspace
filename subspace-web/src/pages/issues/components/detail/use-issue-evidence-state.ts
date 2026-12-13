@@ -11,6 +11,8 @@ export { useEvidenceItemFocus } from "./use-evidence-item-focus.ts";
 
 export { useIssueEvidenceRemoval } from "./use-issue-evidence-removal.ts";
 
+export { useSettleMissingEvidence } from "./use-settle-missing-evidence.ts";
+
 export type {
   EvidenceIssue,
   IssueEvidence,

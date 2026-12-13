@@ -39,8 +39,9 @@ export interface MockFailure {
 
 /** An event for the mock live stream, in the API's wire format. */
 export interface MockLiveEvent {
-  readonly event: "issueChanged" | "accessChanged";
+  readonly event: "issueChanged" | "accessChanged" | "projectEvidenceChanged";
   readonly data: Readonly<Record<string, unknown>>;
+  readonly trackerProjectKey?: string;
 }
 
 export const personas: readonly Persona[] = [

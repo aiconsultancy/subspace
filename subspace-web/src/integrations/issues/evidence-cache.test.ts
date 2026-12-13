@@ -1,6 +1,7 @@
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { watchProjectEvidence } from "@/test/project-evidence.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
@@ -17,20 +18,58 @@ import type { IssueEvidence } from "./types.ts";
 
 describe("issue evidence cache", () => {
   it("invalidates evidence-filtered counts after a write", async () => {
-    const { queryClient } = createTestServices();
+    const services = createTestServices();
+    const { queryClient } = services;
     const gaps = issueKeys.count({ project: "PLAT", hasEvidence: "false" });
     const covered = issueKeys.count({ project: "PLAT", hasEvidence: "true" });
     const total = issueKeys.count({ project: "PLAT" });
 
+    await signInAs(services);
     queryClient.setQueryData(gaps, 2);
     queryClient.setQueryData(covered, 3);
     queryClient.setQueryData(total, 5);
 
-    await refreshIssueEvidenceAfterWrite(queryClient, "PLAT-8");
+    const issueId = issueEvidenceEntry.issueId;
+    const projectRead = Promise.withResolvers<void>();
+    server.use(
+      http.get(`*/api/v1/issues/${issueId}`, async () => {
+        await projectRead.promise;
 
-    expect(queryClient.getQueryState(gaps)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(covered)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(total)?.isInvalidated).toBe(false);
+        return HttpResponse.json({ projectKey: "PLAT" });
+      }),
+    );
+
+    const refresh = refreshIssueEvidenceAfterWrite(services, issueId);
+
+    try {
+      expect(queryClient.getQueryState(gaps)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(covered)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(total)?.isInvalidated).toBe(false);
+    } finally {
+      projectRead.resolve();
+      await refresh;
+    }
+  });
+
+  it("reads the issue by its UUID for its project when no detail is cached", async () => {
+    const services = createTestServices();
+    const { queryClient } = services;
+    const { issueId } = issueEvidenceEntry;
+    await signInAs(services);
+    const destinationInvalidated = watchProjectEvidence(queryClient, "MOB");
+    server.use(
+      http.get(`*/api/v1/issues/${issueId}`, () =>
+        HttpResponse.json({
+          id: issueId,
+          identifier: "MOB-4",
+          projectKey: "MOB",
+        }),
+      ),
+    );
+
+    await refreshIssueEvidenceAfterWrite(services, issueId);
+
+    expect(destinationInvalidated()).toBe(true);
   });
 
   it("keeps a removed entry marked until a complete read lists it again", async () => {

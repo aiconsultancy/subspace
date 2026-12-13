@@ -15,6 +15,7 @@ import {
   invalidEdit,
   labelProblem,
   liveChange,
+  liveTrackerEvidenceChange,
 } from "./issues-rules.ts";
 import { entries } from "./issues-evidence-store.ts";
 import { detailOf, relationsOf, summaryOf } from "./issues-shapes.ts";
@@ -290,6 +291,8 @@ export const handlers = [
 
       const fields = Object.keys(change).filter((field) => field !== "version");
       const previousStateId = issue.stateId;
+      const previousTitle = issue.title;
+      const previousType = issue.type;
 
       Object.assign(issue, applyChange(issue, change));
       issue.version += 1;
@@ -304,6 +307,12 @@ export const handlers = [
 
       recordActivity(issue, "issue.changed", signedInPerson().id, data);
       liveChange(issue, "issueUpdated");
+
+      if (
+        (previousType === "tracker" || issue.type === "tracker") &&
+        (previousTitle !== issue.title || previousType !== issue.type)
+      )
+        liveTrackerEvidenceChange(issue);
 
       return HttpResponse.json(detailOf(issue));
     }),

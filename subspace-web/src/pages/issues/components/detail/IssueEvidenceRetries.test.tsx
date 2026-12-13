@@ -295,4 +295,110 @@ describe("evidence retries and live reads", { timeout: 30_000 }, () => {
     );
     expect(form.getByRole("button", { name: "Remove fits.png" })).toBeVisible();
   });
+
+  it("ends an upload once its publication is seen, so a later removal frees its place", async () => {
+    const ready = Array.from({ length: 10 }, (_, n) => ({
+      ...image,
+      id: `existing-${n}`,
+      fileName: `existing-${n}.png`,
+      url: image.url.replace(image.id, `existing-${n}`),
+    }));
+
+    let remote = { ...issueEvidenceEntry, media: ready };
+    const response = Promise.withResolvers<void>();
+    const published = Promise.withResolvers<void>();
+    onTestFinished(() => {
+      response.resolve();
+    });
+    server.use(
+      http.get(listRoute, () => evidenceList(remote)),
+      http.post(`${entryRoute}/images`, async ({ request }) => {
+        const key = await uploadKey(request);
+
+        const uploaded = {
+          ...image,
+          fileName: "seen.png",
+          idempotencyKey: key,
+        };
+
+        remote = { ...remote, media: [...ready, uploaded], mediaRevision: 1 };
+        published.resolve();
+        await response.promise;
+
+        return HttpResponse.json(
+          { ...uploaded, mediaRevision: 1, media: remote.media },
+          { status: 201 },
+        );
+      }),
+    );
+    const issue = await openIssue();
+    await stage(issue, "seen.png");
+    await published.promise;
+    // A read sees it published, and a later one sees it removed, while its reply is in flight.
+    await act(async () => issue.queryClient.invalidateQueries({ queryKey }));
+    remote = { ...remote, media: ready, mediaRevision: 2 };
+    await act(async () => issue.queryClient.invalidateQueries({ queryKey }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("list", { name: "Screenshots being added" }),
+      ).not.toBeInTheDocument();
+    });
+    const form = within(await openEdit(issue));
+    await issue.user.upload(form.getByLabelText("Add screenshots"), [
+      screenshot("one.png"),
+      screenshot("two.png"),
+    ]);
+    expect(form.getByRole("button", { name: "Remove two.png" })).toBeVisible();
+  });
+
+  it("frees the place of an upload refused as removed and reads the evidence again", async () => {
+    const ready = Array.from({ length: 11 }, (_, n) => ({
+      ...image,
+      id: `existing-${n}`,
+      fileName: `existing-${n}.png`,
+      url: image.url.replace(image.id, `existing-${n}`),
+    }));
+
+    let reads = 0;
+    server.use(
+      http.get(listRoute, () => {
+        reads += 1;
+
+        return evidenceList({ ...issueEvidenceEntry, media: ready });
+      }),
+      http.post(`${entryRoute}/images`, () =>
+        HttpResponse.json(
+          {
+            type: "urn:subspace:problem:evidence-removed",
+            title: "Gone",
+            status: 410,
+            detail:
+              "The screenshot this request uploaded has since been removed.",
+          },
+          { status: 410 },
+        ),
+      ),
+    );
+    const issue = await openIssue();
+    const before = reads;
+
+    await stage(issue, "gone.png");
+
+    const failed = await screen.findByRole("list", {
+      name: "Screenshots being added",
+    });
+
+    expect(
+      within(failed).queryByRole("button", { name: /^Retry gone\.png/u }),
+    ).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(reads).toBeGreaterThan(before);
+    });
+    const form = within(await openEdit(issue));
+    await issue.user.upload(
+      form.getByLabelText("Add screenshots"),
+      screenshot("fits.png"),
+    );
+    expect(form.getByRole("button", { name: "Remove fits.png" })).toBeVisible();
+  });
 });

@@ -129,9 +129,20 @@ approval. From 15 January 2027, add the read-only `File.ReadSelected.User`
 resource-specific consent permission and publish the updated package by
 1 March 2027. [Microsoft Teams file authentication](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4#authenticate-bot-file-requests)
 
-The lockdown keeps the agents away from Azure's metadata service. With Teams
-configured, setup lets Stargate's gateway user reach it, because the bot signs
-in with the managed identity. Watch the gateway on the VM (`./install.sh ssh`):
+With an OpenCode rear admiral, setup gives the shared Stargate gateway
+(`ss-fleet-gateway`) access to the metadata service before starting it.
+With a Claude Agent SDK rear admiral, setup gives access to the rear
+admiral's own Linux account, which runs the gateway. Other officer
+accounts stay blocked, including crew running as their captains. Setup
+uses the fleet configuration for both the first install and updates.
+Teams replies and file downloads use this access to get managed identity
+tokens.
+
+To use Teams with the installer's Key Vault integration on the same VM,
+use an OpenCode rear admiral. The Claude Agent SDK rear admiral shares the
+gateway's access to the VM's managed identity.
+
+Watch the gateway on the VM (`./install.sh ssh`):
 
 ```sh
 sudo journalctl --namespace=subspace-fleet -u subspace-fleet-gateway.service -f
