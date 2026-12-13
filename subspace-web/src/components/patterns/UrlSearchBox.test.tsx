@@ -55,10 +55,14 @@ function SearchBox({
   ) : null;
 }
 
-/** Types into the field, then runs `step` with the search still queued. */
+/**
+ * Types into the field, runs `step` with the search still queued, then
+ * `beforeTimer` before the debounce runs out.
+ */
 function withQueuedSearch(
   onSearch: (text: string) => void,
   step: (history: ReturnType<typeof createMemoryHistory>) => void,
+  beforeTimer?: () => void,
 ) {
   const { history } = renderSearchBox(
     <SearchBox value="" onSearch={onSearch} />,
@@ -73,6 +77,7 @@ function withQueuedSearch(
     act(() => {
       step(history);
     });
+    beforeTimer?.();
     act(() => {
       vi.runAllTimers();
     });
@@ -117,9 +122,15 @@ describe("URL search", () => {
   it("drops the queued search when history leaves the page", () => {
     const onSearch = vi.fn<(text: string) => void>();
 
-    withQueuedSearch(onSearch, (history) => {
-      history.push("/decisions");
-    });
+    withQueuedSearch(
+      onSearch,
+      (history) => {
+        history.push("/decisions");
+      },
+      () => {
+        expect(screen.getByRole("searchbox")).toHaveValue("");
+      },
+    );
 
     expect(onSearch).not.toHaveBeenCalled();
   });
