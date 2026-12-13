@@ -17,6 +17,7 @@ import {
 import { isSession, newSession, sessionHeader } from "./mcp-sessions";
 import { maxMcpProjectUploadRequestBytes, maxMcpRequestBytes } from "./mcp-limits";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
+import { largeUploadString, matchesUploadInput } from "./mcp-upload-request";
 import { BearerAuth } from "./middleware";
 import { endpointErrors, problem } from "./problems";
 import { Line } from "./validation";
@@ -178,16 +179,22 @@ function dispatch(
     const raw = body.value.success;
     if (raw.byteLength > limit) return oversized();
     const large = raw.byteLength > maxMcpRequestBytes;
-    const parsed = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown))(
-      new TextDecoder().decode(raw),
-    );
+    const json = new TextDecoder().decode(raw);
+    const upload = large ? largeUploadString(json, raw.byteLength) : null;
+    if (large && upload === null) return oversized();
+    const parsed = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown))(json);
     if (Result.isFailure(parsed))
       return large ? oversized() : rpcError(null, -32700, "Invalid JSON.", 400);
     const decoded = Schema.decodeUnknownResult(Message)(parsed.success);
     if (Result.isFailure(decoded))
       return large ? oversized() : rpcError(null, -32600, "Invalid JSON-RPC request.", 400);
     const { method, id, params } = decoded.success;
-    if (large && (method !== "tools/call" || params?.name !== "subspace_create_project_attachment"))
+    if (
+      upload !== null &&
+      (method !== "tools/call" ||
+        params?.name !== "subspace_create_project_attachment" ||
+        !matchesUploadInput(params.arguments, upload))
+    )
       return oversized();
     const views = yield* McpViews;
     const bundle = views?.bundle ?? null;

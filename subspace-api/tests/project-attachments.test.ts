@@ -463,16 +463,23 @@ for (const engine of ["sqlite", "postgres"] as const) {
           params: { name: "subspace_create_chat_upload", arguments: { base64 } },
         });
         expect(response.status).toBe(413);
-        const upload = await tool<Attachment>(
-          "admin",
-          "subspace_create_project_attachment",
-          {
-            project: "PAF",
-            fileName: "large.md",
-            contentType: "text/markdown",
-            base64,
+        const oversizedEnvelope = await api.call("/mcp", who("admin").token, "POST", {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "subspace_create_project_attachment",
+            arguments: { project: "PAF", fileName: "too-much-metadata.md", base64 },
+            metadata: Array.from({ length: 10_000 }, () => "sample metadata for the request"),
           },
-        );
+        });
+        expect(oversizedEnvelope.status).toBe(413);
+        const upload = await tool<Attachment>("admin", "subspace_create_project_attachment", {
+          project: "PAF",
+          fileName: "large.md",
+          contentType: "text/markdown",
+          base64,
+        });
         expect(upload).toMatchObject({ isError: false, structuredContent: { sizeBytes: 512_000 } });
       });
 
