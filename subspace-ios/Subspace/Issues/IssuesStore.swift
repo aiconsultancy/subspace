@@ -111,13 +111,17 @@ final class IssuesStore {
         await startReload(debounced: debounced)?.value
     }
 
+    @discardableResult
     private func startReload(debounced: Bool = false) -> Task<Void, Never>? {
         guard scope != nil else { return nil }
         mutate { $0.listLoading = true }
         let tab = snapshot.tab
         let filters = snapshot.filters
-        return start(.list, .account, debounce: debounced ? debounce : nil) { service in
+        let origin = scope
+        return start(.list, .account, debounce: debounced ? debounce : nil) { [weak self] service in
             let catalogue = try await service.catalogue()
+            // Listen before the list is read, so no edit falls between the two.
+            await self?.listen(to: catalogue, in: origin)
             var filters = filters
             if case .project(let key) = filters.projectScope, !catalogue.projects.contains(where: { $0.key == key }) {
                 filters.projectScope = .allProjects
@@ -287,8 +291,15 @@ final class IssuesStore {
 
     /// Subscribes the current scope to its projects' updates: one subscription per scope, made
     /// again only when the scope's projects change.
-    private func followLive() {
-        guard isForeground, let scope, !scope.isWaitingToReconnect, let catalogue = snapshot.catalogue else { return }
+    private func listen(to catalogue: IssueCatalogue, in origin: Scope?) {
+        guard origin === scope else { return }
+        followLive(catalogue)
+    }
+
+    private func followLive(_ catalogue: IssueCatalogue? = nil) {
+        guard isForeground, let scope, !scope.isWaitingToReconnect, let catalogue = catalogue ?? snapshot.catalogue else {
+            return
+        }
         let keys = catalogue.projects.map(\.key).sorted()
         // The API refuses these on purpose, so they mean no live updates; catch-ups still run.
         guard (1...Self.maxLiveProjects).contains(keys.count), scope.liveKeys != keys else { return }
@@ -336,10 +347,14 @@ final class IssuesStore {
             refresh()
         case .issueChanged(let change):
             let id = change.issueId
-            guard snapshot.shows(id) || snapshot.row(id) != nil,
-                  max(snapshot.details[id]?.fields.version ?? .min, snapshot.row(id)?.version ?? .min) < change.version
+            guard max(snapshot.details[id]?.fields.version ?? .min, snapshot.row(id)?.version ?? .min) < change.version
             else { return }
-            _ = startRead(id)
+            if snapshot.shows(id) || snapshot.row(id) != nil {
+                _ = startRead(id)
+            } else {
+                // Not listed here: created elsewhere, or moved into this tab.
+                startReload(debounced: true)
+            }
         }
     }
 
@@ -572,7 +587,12 @@ final class IssuesStore {
         }
         switch outcome {
         case .success(let value):
+            let row = levelRow(level)
             mutate { apply(&$0, value) }
+            // A read that moved its row to another state or assignee regroups the list.
+            if key.isRead, let row, let moved = levelRow(level), moved.state.id != row.state.id || moved.assignee != row.assignee {
+                startReload(debounced: true)
+            }
             // A new list may bring the scope's projects: follow their updates.
             if key == .list { followLive() }
             // A detail older than its row was not cached: read the issue again, once per row version.
@@ -616,6 +636,11 @@ final class IssuesStore {
         )
     }
 
+    private func levelRow(_ level: Level) -> IssueListItem? {
+        guard case .issue(let id) = level else { return nil }
+        return snapshot.row(id)
+    }
+
     private func mutate(_ change: (inout IssuesSnapshot) -> Void) {
         var next = snapshot
         change(&next)
@@ -634,6 +659,11 @@ private enum RequestKey: Hashable {
     case update(String)
     case comment(String)
     case create
+
+    var isRead: Bool {
+        if case .detail = self { return true }
+        return false
+    }
 
     var isWrite: Bool {
         switch self {

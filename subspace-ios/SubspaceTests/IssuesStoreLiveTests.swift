@@ -9,7 +9,7 @@ final class IssuesStoreLiveTests: XCTestCase {
     private var store: IssuesStore!
 
     override func setUp() async throws {
-        service = GatedIssuesService()
+        service = GatedIssuesService(pageSize: 20)
         store = IssuesStore(service: service, drafts: DraftStore(), debounce: .zero)
         service.setPassThrough(true)
         await store.select(tab: .all)
@@ -31,7 +31,7 @@ final class IssuesStoreLiveTests: XCTestCase {
         service.send(.accessChanged)
         try await waitFor("list")
         XCTAssertEqual(store.snapshot.rows, shown, "rows stay until the reload lands")
-        XCTAssertTrue(service.openSubscriptions.isEmpty, "the old scope's subscription ends with it")
+        XCTAssertEqual(service.openSubscriptions, [["SAMPLE"]], "the old scope's subscription ends with it")
         await serve(until: { !self.service.openSubscriptions.isEmpty })
 
         XCTAssertFalse(store.snapshot.rows.contains { $0.projectId == "project-sub" })
@@ -147,6 +147,61 @@ final class IssuesStoreLiveTests: XCTestCase {
 
         XCTAssertEqual(store.snapshot.openDetail?.fields.title, "Changed while away")
         XCTAssertEqual(service.openSubscriptions, [keys])
+    }
+
+    /// Subscribing only after the list landed left a window in which an edit was missed.
+    func testAnAccessChangeSubscribesBeforeItReadsTheList() async throws {
+        service.changeAccess(hiding: ["project-sub"])
+        service.send(.accessChanged)
+        try await waitFor("list")
+
+        XCTAssertEqual(service.openSubscriptions, [["SAMPLE"]], "the new scope listens while its list is read")
+        await serve(until: { !self.store.snapshot.listLoading })
+        XCTAssertEqual(service.openSubscriptions, [["SAMPLE"]])
+    }
+
+    func testTheFirstLoadSubscribesBeforeItReadsTheList() async throws {
+        let service = GatedIssuesService()
+        let store = IssuesStore(service: service, drafts: DraftStore(), debounce: .zero)
+        store.setForeground(true)
+        let load = Task { await store.reload() }
+        let arrived = await eventually {
+            service.release(kind: "catalogue")
+            return service.pending.contains { $0.kind == "list" }
+        }
+        XCTAssertTrue(arrived)
+
+        XCTAssertEqual(service.openSubscriptions, [["DEMO", "SAMPLE"]])
+        service.release(kind: "list")
+        await finish(load)
+        XCTAssertEqual(service.allSubscriptions.count, 1, "the landed list keeps the same subscription")
+        store.end()
+    }
+
+    func testAnIssueThatChangedStateElsewhereIsRegrouped() async throws {
+        let row = try XCTUnwrap(store.snapshot.rows.first { $0.id == "issue-sub-101" })
+        let done = try XCTUnwrap(store.snapshot.catalogue?.projects.first { $0.id == row.projectId }?
+            .states.first { $0.kind == .completed && $0.kind != row.state.kind })
+        let moved = try XCTUnwrap(service.base.simulateServerEdit(
+            issueId: row.id, state: IssueStateSummary(id: done.id, name: done.name, kind: done.kind)
+        ))
+        let catalogues = service.calls("catalogue")
+
+        service.send(.issueChanged(change(moved, version: moved.fields.version)))
+        await serve(until: { self.service.calls("catalogue") > catalogues && !self.store.snapshot.listLoading })
+
+        XCTAssertTrue(store.snapshot.groups.allSatisfy { group in group.rows.allSatisfy { $0.state.kind == group.kind } })
+        XCTAssertNotEqual(store.snapshot.groups.first { $0.rows.contains { $0.id == row.id } }?.kind, row.state.kind)
+    }
+
+    func testAnIssueCreatedElsewhereAppearsInTheList() async throws {
+        let created = try await service.base.createIssue(IssueCreateRequest(projectId: "project-flt", title: "Made elsewhere"))
+        XCTAssertFalse(store.snapshot.rows.contains { $0.id == created.id })
+
+        service.send(.issueChanged(change(created, version: created.fields.version)))
+        await serve(until: { self.store.snapshot.rows.contains { $0.id == created.id } })
+
+        XCTAssertTrue(store.snapshot.rows.contains { $0.id == created.id })
     }
 
     func testEndingTheStoreEndsItsSubscription() async throws {

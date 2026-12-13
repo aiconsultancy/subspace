@@ -83,8 +83,11 @@ quick changes, comments and creating an issue. A save sends only the fields
 the edit changed, against the version the edit was made on.
 
 - While the app is active, the current scope follows its projects' live
-  updates with one subscription, made once its list has loaded and made again
-  only when the scope's projects change. The paired session drives this, as it
+  updates with one subscription, made as soon as the scope's catalogue is read
+  and before its list is, so no edit falls between the two, and made again
+  only when the scope's projects change. The stream reports no `ready`, so an
+  edit made while it is still connecting can be missed until the next update
+  or catch-up. The paired session drives this, as it
   drives Channels: only the background ends the subscription, an inactive
   moment such as Control Centre changes nothing, and a return to active after
   the background catches up by reloading the list and rereading the open issue
@@ -99,8 +102,11 @@ the edit changed, against the version the edit was made on.
   as the API refuses both; a return to the foreground still catches up.
 - An `accessChanged` event starts a new scope at once, ending the old one's
   subscription; the new scope follows the new projects once its list lands.
-  `resyncRequired` reloads within the scope, and `issueChanged` rereads a
-  listed or shown issue when the event is newer. An event that arrives after
+  `resyncRequired` reloads within the scope. `issueChanged` rereads a listed
+  or shown issue when the event is newer, and reloads the list when the reread
+  moves the issue to another state or assignee; for an issue the list does not
+  show, created elsewhere or moved into this tab, it reloads the list. These
+  reloads wait for the search debounce, so a burst of events reloads once. An event that arrives after
   its subscription was stopped or replaced changes nothing. The store owns
   this work, so no view's task can stop it, and the store's end ends the
   subscription.
