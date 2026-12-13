@@ -16,6 +16,10 @@ a tool unavailable or requesting an operator change. Report a denied probe
 if your role cannot run it. For independent reviews, use the skill's fresh
 OpenCode procedure where allowed, even if a local review helper lacks its CLIs.
 
+On every wake collect completed and blocked results by task ID before
+dispatching more work. Report a job as started only after seeing execution
+evidence. Follow **Check-ins** in the captain skill before promising a time.
+
 Before a heavy push, full suite or large build on a shared VM, follow
 **Shared build capacity** in the captain skill. Coordinate with the rear
 admiral before dispatch and release the slot when the job ends.
