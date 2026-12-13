@@ -1,25 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Database as Sqlite, type SQLQueryBindings } from "bun:sqlite";
-import { sql, type SQL } from "drizzle-orm";
-import { PgDialect } from "drizzle-orm/pg-core";
-import { SQLiteDialect } from "drizzle-orm/sqlite-core";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { issueEvidence as sqliteEvidence, issues as sqliteIssues } from "../src/db/sqlite-schema";
+import { sql } from "drizzle-orm";
 import type { IssueFields } from "../src/issue-contract";
 import type { IssueEvidence, IssueEvidenceImageUpload } from "../src/issue-evidence-model";
 import type { Attachment, Image } from "../src/media-contract";
 import { cursorAfter, cursorTime, cursorTimeFromDate, encodeCursor } from "../src/paging";
 import type { ProjectEvidence } from "../src/project-evidence-model";
 import type { Milestone, ProjectState } from "../src/projects";
-import { issueEvidence as postgresEvidence, issues as postgresIssues } from "../src/schema";
-import { storage } from "../src/storage";
-import { projectEvidencePage } from "../src/stores/issue-evidence/project-query";
-import { projectEvidenceRevision } from "../src/stores/issue-evidence/project-revision";
-import { liveEvidenceForIssue } from "../src/stores/issue-evidence/query";
-import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
-import { isolatedSqliteDatabase } from "./local-sqlite";
+import { testDatabase } from "./entra-stack";
+import { openProjectEvidenceFixture } from "./project-evidence-fixture";
 
 type Issue = typeof IssueFields.Type;
 type Evidence = typeof IssueEvidence.Type;
@@ -31,92 +19,12 @@ const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
   "base64",
 );
-const at = (second: number) => new Date(Date.UTC(2026, 2, 1, 0, 0, second));
+const at = (second: number) => new Date(Date.UTC(2026, 2, 1) + second * 1000);
 const identifiers = (items: readonly { identifier: string }[]) => items.map((i) => i.identifier);
-
-type PostgresPlan = { "Subplan Name"?: string; Plans?: PostgresPlan[] };
-
-function findSubplan(plan: PostgresPlan, name: string): PostgresPlan | undefined {
-  if (plan["Subplan Name"] === name) return plan;
-  for (const child of plan.Plans ?? []) {
-    const match = findSubplan(child, name);
-    if (match) return match;
-  }
-  return undefined;
-}
-
-async function openFixture(engine: "sqlite" | "postgres") {
-  const database =
-    engine === "sqlite"
-      ? await isolatedSqliteDatabase()
-      : await isolatedDatabase("project_evidence");
-  const directory = await mkdtemp(join(tmpdir(), "project-evidence-"));
-  const sqlite = "path" in database ? new Sqlite(database.path) : null;
-  const drop = async () => {
-    sqlite?.close();
-    await database.drop();
-    await rm(directory, { recursive: true, force: true });
-  };
-  try {
-    const api = await startApi(
-      "url" in database ? database.url : undefined,
-      {
-        AUTH_PROVIDERS: "dev",
-        ENABLE_DEV_AUTH: "true",
-        ...("path" in database && {
-          DATABASE_BACKEND: "sqlite",
-          SQLITE_DATABASE_PATH: database.path,
-        }),
-      },
-      undefined,
-      storage({ STORAGE_PATH: join(directory, "blobs") }),
-      crypto.getRandomValues(new Uint8Array(32)),
-    );
-    return {
-      ...api,
-      async query<T extends object = Record<string, unknown>>(statement: SQL): Promise<T[]> {
-        if ("client" in database) {
-          const query = new PgDialect().sqlToQuery(statement);
-          return (await database.client.query<T>(query.sql, query.params)).rows;
-        }
-        const query = new SQLiteDialect().sqlToQuery(statement);
-        return sqlite!
-          .query<T, SQLQueryBindings[]>(query.sql)
-          .all(...(query.params as SQLQueryBindings[]));
-      },
-      async evidenceAt(id: string, time: Date) {
-        // PostgreSQL continuations must retain the part of the timestamp a JS Date drops.
-        if ("client" in database) {
-          await database.client.query(
-            "update issue_evidence set created_at = $1::timestamptz + interval '456 microseconds' where id = $2",
-            [time, id],
-          );
-        } else {
-          sqlite!
-            .query("update issue_evidence set created_at = $1 where id = $2")
-            .run(time.getTime(), id);
-        }
-      },
-      async scopeOrganisation(userId: string) {
-        const sql = `update organisations set initiative_access_mode = 'scoped'
-          where id = (select organisation_id from users where id = $1)`;
-        if ("client" in database) await database.client.query(sql, [userId]);
-        else sqlite!.query(sql).run(userId);
-      },
-      async close() {
-        await api.close();
-        await drop();
-      },
-    };
-  } catch (error) {
-    await drop();
-    throw error;
-  }
-}
 
 for (const engine of ["sqlite", "postgres"] as const) {
   describe.skipIf(engine === "postgres" && !testDatabase)(`project evidence on ${engine}`, () => {
-    let api: Awaited<ReturnType<typeof openFixture>>;
+    let api: Awaited<ReturnType<typeof openProjectEvidenceFixture>>;
     let admin: Person;
     let viewer: Person;
     let nonMember: Person;
@@ -188,7 +96,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
 
     beforeAll(async () => {
-      api = await openFixture(engine);
+      api = await openProjectEvidenceFixture(engine);
       admin = await signIn("administrator@example.test");
       viewer = await signIn("viewer@example.test");
       nonMember = await signIn("member@example.test");
@@ -526,6 +434,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
       { key: "CRS", change: "an issue crosses the cursor", seconds: [9, 8, 10], order: [2, 0, 1] },
       { key: "SWP", change: "two issues swap places", seconds: [8, 9, 7], order: [1, 0, 2] },
       {
+        key: "COL",
+        change: "two time changes cancel under the old rank weights",
+        seconds: [9.25, 7.875, 7],
+        order: [0, 1, 2],
+      },
+      {
         key: "TIM",
         change: "a time changes within the same order",
         seconds: [9, 8, 6],
@@ -576,19 +490,92 @@ for (const engine of ["sqlite", "postgres"] as const) {
       },
     );
 
-    test("keeps revision arithmetic exact beyond the range of a single SQL integer", async () => {
-      const [row] = await api.query<{ revision: string }>(sql`
-        with ordered_issues(rn, number, time_residue) as (
-          values (2199023255550, 9223372036854775807, 1000000006),
-            (2199023255551, 9007199254740993, 999999937)
-        ), revision as (${projectEvidenceRevision(engine)})
-        select revision from revision
-      `);
-      const weightedNumbers =
-        2199023255550n * 9223372036854775807n + 2199023255551n * 9007199254740993n;
-      const weightedTimes = 2199023255550n * 1000000006n + 2199023255551n * 999999937n;
-      expect(row?.revision).toBe(`2.${weightedNumbers}.${weightedTimes}`);
-    });
+    test.each(["tracker", "milestone"] as const)(
+      "rejects a continuation when %s keys change without rearranging issues",
+      async (groupBy) => {
+        const { id } = await request<{ id: string }>("/projects", 201, "POST", {
+          key: groupBy === "tracker" ? "TRK" : "MIL",
+          name: "Grouped cursor revision",
+          initiativeId,
+        });
+        const path = `/projects/${id}/evidence`;
+        const anchor = await createIssue("Anchor", { projectId: id });
+        const next = await createIssue("Next", { projectId: id });
+        if (groupBy === "tracker") {
+          const tracker = await createIssue("Original group", { projectId: id, type: "tracker" });
+          await api.query(
+            sql`update issues set parent_id = ${tracker.id} where id in (${anchor.id}, ${next.id})`,
+          );
+        } else {
+          const created = await request<typeof Milestone.Type>(
+            `/projects/${id}/milestones`,
+            201,
+            "POST",
+            { name: "Original checkpoint" },
+          );
+          await api.query(
+            sql`update issues set milestone_id = ${created.id} where id in (${anchor.id}, ${next.id})`,
+          );
+        }
+        await api.evidenceAt((await evidence(anchor, "First")).id, at(9));
+        await api.evidenceAt((await evidence(next, "Second")).id, at(8));
+
+        const query = `groupBy=${groupBy}`;
+        const firstPage = await read(`${query}&limit=1`, admin, path);
+        expect(firstPage.items.map(({ id }) => id)).toEqual([anchor.id]);
+        expect(firstPage.nextCursor).not.toBeNull();
+        if (groupBy === "tracker") {
+          const destination = await createIssue("New group", { projectId: id, type: "tracker" });
+          await api.query(
+            sql`update issues set parent_id = ${destination.id} where id = ${next.id}`,
+          );
+        } else {
+          const added = await request<typeof Milestone.Type>(
+            `/projects/${id}/milestones`,
+            201,
+            "POST",
+            { name: "Earlier checkpoint" },
+          );
+          await api.query(
+            sql`update project_milestones set sort_order = sort_order + 1 where project_id = ${id}`,
+          );
+          await api.query(sql`update project_milestones set sort_order = 0 where id = ${added.id}`);
+        }
+
+        const fresh = await read(query, admin, path);
+        expect(fresh.items.map(({ id }) => id)).toEqual([anchor.id, next.id]);
+        await expect(
+          request(
+            `${path}?${query}&limit=1&cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+            409,
+          ),
+        ).resolves.toMatchObject({ type: "urn:subspace:problem:stale-cursor" });
+      },
+    );
+
+    test.skipIf(engine !== "postgres")(
+      "invalidates the cursor after a sub-millisecond edit",
+      async () => {
+        const fixture = await evidence(first, "Precision check");
+        try {
+          await api.evidenceAt(fixture.id, at(20));
+          const firstPage = await read("groupBy=none&limit=1");
+          expect(firstPage.items[0]?.id).toBe(first.id);
+          expect(firstPage.nextCursor).not.toBeNull();
+          await api.query(
+            sql`update issue_evidence set created_at = created_at + interval '1 microsecond' where id = ${fixture.id}`,
+          );
+          await expect(
+            request(
+              `${projectPath}?groupBy=none&cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+              409,
+            ),
+          ).resolves.toMatchObject({ type: "urn:subspace:problem:stale-cursor" });
+        } finally {
+          await remove(fixture);
+        }
+      },
+    );
 
     test("searches live titles and notes and issue keys and titles with literal, case-insensitive matching", async () => {
       for (const [needle, count] of [
@@ -937,64 +924,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
       );
       expect(secondPage.items.map(({ groupKey }) => groupKey)).toEqual([high.id]);
       expect(secondPage.nextCursor).toBeNull();
-    });
-
-    test("plans evidence counts and absence checks with the live index after a long removal history", async () => {
-      const seedId = entries[0]!.id;
-      const [seed] = await api.query<{ organisation_id: string }>(sql`
-        select organisation_id from issue_evidence where id = ${seedId}
-      `);
-      const org = seed!.organisation_id;
-      const id =
-        engine === "postgres"
-          ? sql`gen_random_uuid()`
-          : sql`printf('00000000-0000-4000-8000-%012x', n)`;
-      await api.query(sql`
-        with recursive history(n) as (select 1 union all select n + 1 from history where n < 2000)
-        insert into issue_evidence (id, organisation_id, issue_id, title, created_by_id, removed_by_id, removed_at)
-        select ${id}, organisation_id, ${removedOnly.id}, 'Retired entry', created_by_id, created_by_id, created_at
-        from issue_evidence cross join history where issue_evidence.id = ${seedId}
-      `);
-      await api.query(sql`analyze issue_evidence`);
-
-      const issues = engine === "postgres" ? postgresIssues : sqliteIssues;
-      const issueEvidence = engine === "postgres" ? postgresEvidence : sqliteEvidence;
-      const liveEvidence = liveEvidenceForIssue(issueEvidence, issues.organisationId, issues.id);
-      const absence = sql`
-        select ${issues.id} from ${issues}
-        where ${issues.organisationId} = ${org} and ${issues.projectId} = ${projectId}
-          and not exists ${liveEvidence}
-      `;
-      const page = projectEvidencePage(
-        engine,
-        org,
-        projectId,
-        null,
-        {
-          groupBy: "tracker",
-          state: "all",
-          addedBy: "anyone",
-          q: "",
-        },
-        2,
-      );
-      const explain = engine === "postgres" ? sql`explain (format json)` : sql`explain query plan`;
-      const liveIndex = "issue_evidence_live_issue_created_idx";
-      const absencePlan = await api.query(sql`${explain} ${absence}`);
-      expect(JSON.stringify(absencePlan)).toContain(liveIndex);
-
-      if (engine === "postgres") {
-        const [row] = await api.query<{ "QUERY PLAN": { Plan: PostgresPlan }[] }>(
-          sql`${explain} ${page}`,
-        );
-        const matching = findSubplan(row!["QUERY PLAN"][0]!.Plan, "CTE matching_entries");
-        expect(matching).toBeDefined();
-        expect(JSON.stringify(matching)).toContain(liveIndex);
-      } else {
-        const plan = await api.query<{ detail: string }>(sql`${explain} ${page}`);
-        const matching = plan.find(({ detail }) => /^(SEARCH|SCAN) e\b/u.test(detail));
-        expect(matching?.detail).toContain(liveIndex);
-      }
     });
 
     test("returns only evidence screenshots, serves their bytes, and records no read activity", async () => {

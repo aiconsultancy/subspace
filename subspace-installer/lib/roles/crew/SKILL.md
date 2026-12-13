@@ -11,7 +11,7 @@ description: Complete a bounded assignment from your captain in your own worktre
    idle and dispatch the review again.
    Include the observed model and effort in the review hand-back.
 2. Check your worktree's status and branch, then create a feature branch for
-   the assignment.
+   the assignment. Check the toolchain and test services below before coding.
 3. Make the smallest change that meets the criteria and run the repository's
    checks.
 4. Note milestones and blockers for your captain with `stargate_journal` or
@@ -22,3 +22,5 @@ description: Complete a bounded assignment from your captain in your own worktre
 
 Use `subspace_read_chat_upload` to open a `UPL-…` reference from your
 captain. Report a missing Subspace connection or unavailable file as a blocker.
+
+$tooling

@@ -1622,6 +1622,61 @@ class CaptainPolicyTests(unittest.TestCase):
         self.assertIn("vireo has no crew, so keeps the standard policy", runtime.captain_tools_line(cfg))
         self.assertIn("Captain tools: standard", runtime.captain_tools_line(captain_fleet()))
 
+    def test_ssh_payload_can_load_the_installer_and_render_the_tool_guide(self):
+        import dispatch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in dispatch.FILES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes((dispatch.PACKAGE / name).read_bytes())
+            # Import only the shipped runtime, with no modules from this checkout.
+            subprocess.run([sys.executable, "-I", "-B", "-c",
+                            "import sys; sys.path.insert(0, 'lib'); import runtime"], cwd=root, check=True)
+            with patch.object(roles, "ROLES", root / "lib/roles"):
+                cfg = captain_fleet()
+                docs = roles.role_documents(cfg, cfg["members"][1], None, Path("/h"))
+                for skill in ("fleet-captain", "fleet-crew"):
+                    self.assertIn("mise ls --current", docs["skills"][skill])
+
+    def test_tool_guidance_reaches_each_build_role_and_claude_prompt(self):
+        for tools in ("standard", "delegate"):
+            cfg = captain_fleet(tools)
+            rear, captain, solo = cfg["members"]
+            for person in (captain, solo):
+                with self.subTest(tools=tools, member=person["id"]):
+                    documents = roles.role_documents(cfg, person, None, Path("/h"))
+                    self.assertIn("check project tools", documents["instructions"])
+                    skills = documents["skills"]
+                    self.assertEqual("fleet-crew" in skills, person is captain)
+                    guides = [skills["fleet-captain"], documents["claudePrompt"]]
+                    if person is captain:
+                        guides.append(skills["fleet-crew"])
+                    for text in guides:
+                        self.assertEqual(text.count("mise ls --current"), 1)
+                        self.assertIn("pg_ctl", text)
+                        self.assertIn("loopback only", text)
+                        self.assertIn("systemPackages", text)
+            prompt = roles.role_documents(cfg, rear, None, Path("/h"))["claudePrompt"]
+            self.assertIn("isolated test services", prompt)
+            self.assertNotIn("pg_ctl", prompt)
+
+    def test_crew_readiness_guidance_reaches_standard_and_delegate_captains(self):
+        for tools in ("standard", "delegate"):
+            with self.subTest(tools=tools):
+                cfg = captain_fleet(tools)
+                _, captain, solo = cfg["members"]
+                documents = roles.role_documents(cfg, captain, None, Path("/h"))
+                self.assertIn("### Keep work moving", documents["instructions"])
+                self.assertIn("escalate in the original thread", documents["instructions"])
+                skill = documents["skills"]["fleet-captain"]
+                self.assertLess(skill.index("`inspect`"), skill.index("`dispatch`"))
+                self.assertLess(skill.index("`workspace`"), skill.index("`dispatch`"))
+                self.assertIn('op: "stash"', skill)
+                self.assertIn("checkpoint OID", skill)
+                self.assertNotIn("### Keep work moving", roles.role_documents(
+                    cfg, solo, None, Path("/h"))["instructions"])
+
     def test_the_delegate_guidance_follows_captain_tools_not_the_permissions(self):
         own = [{"action": "*", "resource": "*", "effect": "allow"}]
         for harness in ({}, {"permissions": own}):

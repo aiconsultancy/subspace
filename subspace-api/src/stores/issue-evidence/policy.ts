@@ -31,6 +31,7 @@ export type EvidenceImageReservation = ReservedFile & {
 export type EvidenceImageBatch = {
   readonly issueId: string;
   readonly rows: readonly IssueEvidenceImageRow[];
+  readonly retryId: string | null;
 };
 
 export type IssueEvidencePageQuery = {
@@ -219,12 +220,17 @@ function changeableEntry(
 ) {
   return Effect.gen(function* () {
     const row = yield* scopedEntry(store, member, issueId, evidenceId);
-    if (row.removedAt) return yield* Effect.fail(missingEntry());
-    if (!mayChange(member, row))
-      return yield* Effect.fail(problem(403, "An agent may change only the evidence it added."));
+    yield* requireLiveOwner(member, row);
     if (version !== undefined) yield* checkEvidenceVersion(row, version);
     return row;
   });
+}
+
+function requireLiveOwner(member: Member, row: IssueEvidenceRow) {
+  if (row.removedAt) return Effect.fail(missingEntry());
+  if (!mayChange(member, row))
+    return Effect.fail(problem(403, "An agent may change only the evidence it added."));
+  return Effect.void;
 }
 
 const checkEvidenceVersion = (row: IssueEvidenceRow, version: number) =>
@@ -298,6 +304,13 @@ const evidenceWriteReplayed = (entry: ReturnType<typeof issueEvidenceDto>) => ({
   entry,
 });
 
+const reusedAddKey = () =>
+  typedProblem(
+    409,
+    problemTypes.idempotencyKeyReused,
+    "This idempotency key already added evidence to another issue. Use a new key.",
+  );
+
 function evidenceAddTarget(
   store: IssueEvidenceStore,
   member: Member,
@@ -314,14 +327,7 @@ function evidenceAddTarget(
         ? undefined
         : yield* store.replayEntry(organisationId, member.id, idempotencyKey);
     if (saved) {
-      if (saved.issueId !== issue.id)
-        return yield* Effect.fail(
-          typedProblem(
-            409,
-            problemTypes.idempotencyKeyReused,
-            "This idempotency key already added evidence to another issue. Use a new key.",
-          ),
-        );
+      if (saved.issueId !== issue.id) return yield* Effect.fail(reusedAddKey());
       if (saved.removedAt)
         return yield* Effect.fail(
           typedProblem(
@@ -331,10 +337,15 @@ function evidenceAddTarget(
           ),
         );
       const [entry] = yield* issueEvidenceDtos(store, member, [saved], !archived);
-      return { issueId: issue.id, replay: entry! };
+      return { issueId: issue.id, replay: entry!, prior: undefined };
     }
+    const prior =
+      idempotencyKey === undefined
+        ? undefined
+        : yield* store.writeRetries.find(organisationId, member.id, idempotencyKey, null);
+    if (prior && prior.issueId !== issue.id) return yield* Effect.fail(reusedAddKey());
     if (archived) return yield* Effect.fail(archivedEvidence());
-    return { issueId: issue.id, replay: undefined };
+    return { issueId: issue.id, replay: undefined, prior };
   });
 }
 
@@ -438,6 +449,7 @@ function reserveImages(
   issueId: string,
   evidenceId: string | null,
   files: readonly EvidenceImageReservation[],
+  batchKey?: string,
 ) {
   return Effect.gen(function* () {
     const pending = yield* store.reserveImages(
@@ -456,7 +468,19 @@ function reserveImages(
     );
     if (pending.length !== files.length)
       return yield* Effect.fail(problem(500, "The screenshot could not be registered."));
-    return { issueId, rows: pending } satisfies EvidenceImageBatch;
+    const retryId = batchKey === undefined ? null : files[0]!.id;
+    if (retryId !== null) {
+      yield* store.writeRetries.reserve({
+        id: retryId,
+        organisationId: member.organisationId,
+        issueId,
+        actorId: member.id,
+        key: batchKey!,
+        targetId: evidenceId,
+        mediaIds: files.map(({ id }) => id),
+      });
+    }
+    return { issueId, rows: pending, retryId } satisfies EvidenceImageBatch;
   });
 }
 
@@ -466,11 +490,18 @@ export function reserveNewIssueEvidenceImages(
   member: Member,
   reference: string,
   files: readonly EvidenceImageReservation[],
+  key?: string,
 ) {
   return Effect.gen(function* () {
-    const issue = yield* evidenceIssue(store, member, reference);
+    const { issueId, replay, prior } = yield* evidenceAddTarget(store, member, reference, key);
+    if (replay) return yield* Effect.fail(evidenceWriteReplayed(replay));
+    if (prior) {
+      if (yield* store.writeRetries.inProgress(member.organisationId, prior))
+        return yield* Effect.fail(uploadInProgress());
+      yield* store.writeRetries.discard(member.organisationId, prior);
+    }
     yield* checkImageCapacity(files.length);
-    return yield* reserveImages(store, member, issue.id, null, files);
+    return yield* reserveImages(store, member, issueId, null, files, key);
   });
 }
 
@@ -485,7 +516,7 @@ export function reserveIssueEvidenceImages(
   idempotencyKey?: string,
 ) {
   return Effect.gen(function* () {
-    const { row, archived, replay, expired } = yield* evidenceImageTarget(
+    const { row, archived, replay } = yield* evidenceEditTarget(
       store,
       member,
       reference,
@@ -497,12 +528,10 @@ export function reserveIssueEvidenceImages(
       return yield* Effect.fail(evidenceWriteReplayed(entry));
     }
     yield* checkEvidenceVersion(row, version);
-    if (expired) yield* store.discardPendingImage(expired);
+    yield* reclaimExpiredEdits(store, row);
     const { active } = yield* imageCountsAfterRemovals(store, row, removals);
     yield* checkImageCapacity(active + files.length);
-    // The first screenshot represents the batch, whose additions publish in one transaction.
-    const keyed = files.map((file, index) => (index === 0 ? { ...file, idempotencyKey } : file));
-    return yield* reserveImages(store, member, row.issueId, row.id, keyed);
+    return yield* reserveImages(store, member, row.issueId, row.id, files, idempotencyKey);
   });
 }
 
@@ -523,10 +552,73 @@ export const replayIssueEvidenceEdit = (
   key: string,
 ) =>
   Effect.flatMap(
-    evidenceImageTarget(store, member, reference, evidenceId, key),
+    evidenceEditTarget(store, member, reference, evidenceId, key),
     ({ row, archived, replay }) =>
       replay ? replayedEntryDto(store, member, row, archived) : Effect.succeed(undefined),
   );
+
+const uploadInProgress = () =>
+  typedProblem(409, problemTypes.uploadInProgress, "The screenshot is still uploading. Try again.");
+
+const evidenceScreenshotRemoved = () =>
+  typedProblem(
+    410,
+    problemTypes.evidenceRemoved,
+    "The screenshot this request uploaded has since been removed.",
+  );
+
+function imageWriteTarget(
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  evidenceId: string,
+  key?: string,
+) {
+  return Effect.gen(function* () {
+    yield* store.lockIssues(member.organisationId);
+    const { issue, archived } = yield* lockedEvidenceIssue(store, member, reference);
+    if (archived && key === undefined) return yield* Effect.fail(archivedEvidence());
+    const row = yield* scopedEntry(store, member, issue.id, evidenceId);
+    return { row, archived };
+  });
+}
+
+function evidenceEditTarget(
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  evidenceId: string,
+  key?: string,
+) {
+  return Effect.gen(function* () {
+    const { organisationId } = member;
+    const { row, archived } = yield* imageWriteTarget(store, member, reference, evidenceId, key);
+    const prior =
+      key === undefined
+        ? undefined
+        : yield* store.writeRetries.find(organisationId, member.id, key, row.id);
+    if (prior?.resultId) {
+      if (row.removedAt || !(yield* store.writeRetries.hasFirstImage(organisationId, prior)))
+        return yield* Effect.fail(evidenceScreenshotRemoved());
+      return { row, archived, replay: true };
+    }
+    if (prior && (yield* store.writeRetries.inProgress(organisationId, prior)))
+      return yield* Effect.fail(uploadInProgress());
+    yield* requireLiveOwner(member, row);
+    if (archived) return yield* Effect.fail(archivedEvidence());
+    return { row, archived, replay: false };
+  });
+}
+
+function reclaimExpiredEdits(store: IssueEvidenceStore, row: IssueEvidenceRow) {
+  return Effect.gen(function* () {
+    const { organisationId, id } = row;
+    for (const retry of yield* store.writeRetries.pendingEdits(organisationId, id)) {
+      if (!(yield* store.writeRetries.inProgress(organisationId, retry)))
+        yield* store.writeRetries.discard(organisationId, retry);
+    }
+  });
+}
 
 function evidenceImageTarget(
   store: IssueEvidenceStore,
@@ -537,42 +629,27 @@ function evidenceImageTarget(
 ) {
   return Effect.gen(function* () {
     const { organisationId } = member;
-    yield* store.lockIssues(organisationId);
-    const { issue, archived } = yield* lockedEvidenceIssue(store, member, reference);
-    if (archived && idempotencyKey === undefined) return yield* Effect.fail(archivedEvidence());
-    // A keyed retry is looked up first, for the caller on the entry, so a replay answers the same
-    // whatever has happened to the entry since. Only a fresh reservation needs a live entry the
-    // caller may change.
-    const entry = yield* scopedEntry(store, member, issue.id, evidenceId);
+    const { row, archived } = yield* imageWriteTarget(
+      store,
+      member,
+      reference,
+      evidenceId,
+      idempotencyKey,
+    );
     const saved =
       idempotencyKey === undefined
         ? undefined
-        : yield* store.replayImage(organisationId, entry.id, member.id, idempotencyKey);
-    if (saved?.state === "ready")
-      return { row: entry, archived, replay: saved, expired: undefined };
-    if (saved && saved.state !== "pending")
-      return yield* Effect.fail(
-        typedProblem(
-          410,
-          problemTypes.evidenceRemoved,
-          "The screenshot this request uploaded has since been removed.",
-        ),
-      );
+        : yield* store.replayImage(organisationId, row.id, member.id, idempotencyKey);
+    if (saved?.state === "ready") return { row, archived, replay: saved, expired: undefined };
+    if (saved && saved.state !== "pending") return yield* Effect.fail(evidenceScreenshotRemoved());
     if (saved) {
       const now = new Date();
       const inProgress = saved.writeLeaseUntil
         ? saved.writeLeaseUntil > now
         : saved.createdAt >= pendingUploadCutoff(now);
-      if (inProgress)
-        return yield* Effect.fail(
-          typedProblem(
-            409,
-            problemTypes.uploadInProgress,
-            "The screenshot is still uploading. Try again.",
-          ),
-        );
+      if (inProgress) return yield* Effect.fail(uploadInProgress());
     }
-    const row = yield* changeableEntry(store, member, issue.id, evidenceId);
+    yield* requireLiveOwner(member, row);
     if (archived) return yield* Effect.fail(archivedEvidence());
     return { row, archived, replay: undefined, expired: saved };
   });
@@ -621,6 +698,7 @@ export function reserveIssueEvidenceImage(
       return { kind: "replay", published } as const;
     }
     if (expired) yield* store.discardPendingImage(expired);
+    yield* reclaimExpiredEdits(store, row);
     const { active } = yield* imageCountsAfterRemovals(store, row, []);
     yield* checkImageCapacity(active + 1);
     const batch = yield* reserveImages(store, member, row.issueId, row.id, [
@@ -786,7 +864,12 @@ export function readIssueEvidenceImage(
       (owner && (image.issueId !== owner.issueId || image.evidenceId !== owner.id))
     )
       return yield* Effect.fail(missingImage());
-    if (!owner) yield* evidenceReadIssue(store, member, image.issueId);
+    if (!owner)
+      yield* readableIssue(store, member, image.issueId).pipe(
+        Effect.mapError((error) =>
+          "status" in error && error.status === 404 ? missingImage() : error,
+        ),
+      );
     return image;
   });
 }

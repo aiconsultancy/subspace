@@ -92,17 +92,21 @@ export const deletedUpload = (table: UploadTable) => {
   };
 };
 
+/** The same deletion transition for a handwritten update. */
+export const deletedUploadAssignments = (table: UploadTable) => {
+  const deleted = deletedUpload(table);
+  return sql`${sql.identifier(table.state.name)} = ${sql.param(deleted.state, table.state)},
+    ${sql.identifier(table.clientId.name)} = ${deleted.clientId},
+    ${sql.identifier(table.idempotencyKey.name)} = ${deleted.idempotencyKey}`;
+};
+
 const deleteUploadStatement = (
   table: UploadTable,
   row: UploadIdentity,
   eligible: SQL | undefined,
   leaseUntil?: Date | null,
-) => {
-  const deleted = deletedUpload(table);
-  return sql`
-  update ${table} set ${sql.identifier(table.state.name)} = ${sql.param(deleted.state, table.state)},
-    ${sql.identifier(table.clientId.name)} = ${deleted.clientId},
-    ${sql.identifier(table.idempotencyKey.name)} = ${deleted.idempotencyKey}
+) => sql`
+  update ${table} set ${deletedUploadAssignments(table)}
     ${
       leaseUntil === undefined
         ? sql.empty()
@@ -111,7 +115,6 @@ const deleteUploadStatement = (
   where ${and(uploadRowFilter(table, row), eligible)}
   returning ${table.id}
 `;
-};
 
 /** Releases an expired pending reservation without changing its cleanup lease. */
 export const discardPendingUpload = (table: UploadTable, row: UploadIdentity) =>

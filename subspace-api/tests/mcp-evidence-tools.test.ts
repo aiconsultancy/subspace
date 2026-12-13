@@ -1,21 +1,11 @@
-import { Database as Sqlite } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
-import { Effect } from "effect";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { Database, databaseLayer } from "../src/db";
-import { openSqlite } from "../src/db/sqlite";
 import { type IssueEvidence, issueEvidenceImageMaximum } from "../src/issue-evidence-model";
 import { maxImageBytes } from "../src/media";
 import type { Attachment, ChatUpload } from "../src/media-contract";
 import type { ProjectEvidence } from "../src/project-evidence-model";
 import type { ProjectState } from "../src/projects";
-import { Storage, storage } from "../src/storage";
-import { purgeUploadsPostgres } from "../src/stores/upload-cleanup/postgres";
-import { purgeUploadsSqlite } from "../src/stores/upload-cleanup/sqlite";
-import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
-import { isolatedSqliteDatabase } from "./local-sqlite";
+import { testDatabase } from "./entra-stack";
+import { mcpEvidenceFixture } from "./mcp-evidence-fixture";
 
 type Evidence = typeof IssueEvidence.Type;
 type Page<T> = { items: T[]; nextCursor: string | null };
@@ -26,82 +16,9 @@ const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 const organisation = "example-evidence";
 
-async function fixture(engine: "sqlite" | "postgres") {
-  const db =
-    engine === "sqlite" ? await isolatedSqliteDatabase() : await isolatedDatabase("mcp_evidence");
-  const directory = await mkdtemp(join(tmpdir(), "mcp-evidence-"));
-  const store = storage({ STORAGE_PATH: directory });
-  const drop = async () => {
-    await db.drop();
-    await rm(directory, { recursive: true, force: true });
-  };
-  try {
-    const api = await startApi(
-      "url" in db ? db.url : undefined,
-      {
-        AUTH_PROVIDERS: "dev",
-        ENABLE_DEV_AUTH: "true",
-        ...("path" in db && { DATABASE_BACKEND: "sqlite", SQLITE_DATABASE_PATH: db.path }),
-      },
-      undefined,
-      store,
-      crypto.getRandomValues(new Uint8Array(32)),
-    );
-    return {
-      ...api,
-      store,
-      blobNames: async () => (await readdir(directory)).sort(),
-      async rows<T extends Record<string, unknown>>(statement: string, issueId: string) {
-        if ("url" in db) return (await db.client.query<T>(statement, [issueId])).rows;
-        using client = new Sqlite(db.path, { readonly: true });
-        return client.query<T, { $1: string }>(statement).all({ $1: issueId });
-      },
-      async trackIssueTouches() {
-        const table = "CREATE TABLE evidence_test_touches (issue_id text NOT NULL);";
-        const insert = "INSERT INTO evidence_test_touches VALUES (NEW.id);";
-        if ("url" in db) {
-          await db.client.query(`
-            ${table}
-            CREATE FUNCTION log_evidence_test_touch() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN ${insert} RETURN NEW; END; $$;
-            CREATE TRIGGER evidence_test_touch AFTER UPDATE OF last_activity_at ON issues
-              FOR EACH ROW EXECUTE FUNCTION log_evidence_test_touch();
-          `);
-        } else {
-          using client = new Sqlite(db.path);
-          client.exec(`
-            ${table}
-            CREATE TRIGGER evidence_test_touch AFTER UPDATE OF last_activity_at ON issues
-              BEGIN ${insert} END;
-          `);
-        }
-      },
-      purge() {
-        const sweep: Effect.Effect<void, unknown, Storage> =
-          "url" in db
-            ? Effect.flatMap(Database, purgeUploadsPostgres).pipe(
-                Effect.provide(databaseLayer(db.url, 2)),
-              )
-            : Effect.scoped(Effect.flatMap(openSqlite(db.path), purgeUploadsSqlite));
-        return Effect.runPromise(sweep.pipe(Effect.provideService(Storage, store)));
-      },
-      async close() {
-        try {
-          await api.close();
-        } finally {
-          await drop();
-        }
-      },
-    };
-  } catch (error) {
-    await drop();
-    throw error;
-  }
-}
-
 for (const engine of ["sqlite", "postgres"] as const) {
   describe.skipIf(engine === "postgres" && !testDatabase)(`MCP issue evidence on ${engine}`, () => {
-    let api: Awaited<ReturnType<typeof fixture>>;
+    let api: Awaited<ReturnType<typeof mcpEvidenceFixture>>;
     let admin: string;
     let person: string;
     let captain: string;
@@ -211,7 +128,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       );
 
     beforeAll(async () => {
-      api = await fixture(engine);
+      api = await mcpEvidenceFixture(engine);
       admin = await signIn("owner@example.test");
       person = await signIn("contributor@example.test");
       outsider = await signIn("owner@example.test", "outside-evidence");
@@ -489,13 +406,201 @@ for (const engine of ["sqlite", "postgres"] as const) {
       for (const [key] of writes.mock.calls) expect(deleteBlob).not.toHaveBeenCalledWith(key);
     });
 
+    test.each([1, 2])("rechecks screenshot source access after copy %d", async (revokeAfter) => {
+      const me = (token: string) =>
+        request<{ userId: string }>("/me", 200, "GET", undefined, token);
+      const [owner, caller] = await Promise.all([me(admin), me(person)]);
+      const [org] = await api.rows<{ organisation_id: string }>(
+        "SELECT organisation_id FROM users WHERE id = $1",
+        owner.userId,
+      );
+      const organisationId = org!.organisation_id;
+      const sourceInitiative = crypto.randomUUID();
+      const destinationInitiative = crypto.randomUUID();
+      for (const id of [sourceInitiative, destinationInitiative]) {
+        await api.execute(
+          "INSERT INTO initiatives (id, organisation_id, owner_id, name) VALUES ($1, $2, $3, $4)",
+          id,
+          organisationId,
+          owner.userId,
+          `Example initiative ${id}`,
+        );
+        await api.execute(
+          "INSERT INTO initiative_memberships (organisation_id, initiative_id, user_id, role) VALUES ($1, $2, $3, 'contributor')",
+          organisationId,
+          id,
+          caller.userId,
+        );
+      }
+      const makeIssue = async (initiativeId: string, key: string) => {
+        const { id } = await request<{ id: string }>("/projects", 201, "POST", {
+          key,
+          name: "Example test project",
+          initiativeId,
+        });
+        return request<Issue>("/issues", 201, "POST", {
+          projectId: id,
+          title: "Work",
+          summary: "Example work",
+        });
+      };
+      const source = await makeIssue(sourceInitiative, revokeAfter === 1 ? "SRB" : "SRP");
+      const target = await makeIssue(destinationInitiative, revokeAfter === 1 ? "DTB" : "DTP");
+      const first = await stage();
+      const second = await stage();
+      for (const { id } of [first, second])
+        await api.execute(
+          "UPDATE uploads SET source_issue_id = $1, chat_source_verified = true WHERE client_id = $2",
+          source.id,
+          id,
+        );
+
+      const sourceEvidence = await add(source.identifier, "Source record", {
+        uploads: [first.reference],
+      });
+      const blobs = await api.blobNames();
+      const put = api.store.put;
+      let copies = 0;
+      const reads = spyOn(api.store, "get");
+      spyOn(api.store, "put").mockImplementation(async (...args) => {
+        const result = await put(...args);
+        if (++copies === revokeAfter)
+          await api.execute(
+            "DELETE FROM initiative_memberships WHERE initiative_id = $1 AND user_id = $2",
+            sourceInitiative,
+            caller.userId,
+          );
+        return result;
+      });
+      await api.execute(
+        "UPDATE organisations SET initiative_access_mode = 'scoped' WHERE id = $1",
+        organisationId,
+      );
+      try {
+        await refusal(
+          "add_issue_evidence",
+          {
+            issue: target.identifier,
+            title: "Access changed",
+            uploads: [first.reference, second.reference],
+          },
+          404,
+        );
+        expect(reads).toHaveBeenCalledTimes(revokeAfter);
+        expect((await list(target.identifier)).items).toEqual([]);
+        expect(await api.blobNames()).toEqual(blobs);
+        const inaccessible = await refusal(
+          "view_image",
+          {
+            kind: "evidence",
+            reference: sourceEvidence.media[0]!.id,
+          },
+          404,
+        );
+        const missing = await refusal(
+          "view_image",
+          {
+            kind: "evidence",
+            reference: crypto.randomUUID(),
+          },
+          404,
+        );
+        expect(inaccessible).toEqual(missing);
+      } finally {
+        await api.execute(
+          "UPDATE organisations SET initiative_access_mode = 'organisation' WHERE id = $1",
+          organisationId,
+        );
+      }
+    });
+
+    test("reclaims every expired reservation in a keyed edit", async () => {
+      const { identifier: issue, id } = await createIssue("Capacity after an expired batch");
+      const { reference } = await stage();
+      const entry = await add(issue, "Proof");
+      const modify = {
+        issue,
+        evidenceId: entry.id,
+        version: entry.version,
+        idempotencyKey: "edit:batch",
+        addUploads: Array(issueEvidenceImageMaximum).fill(reference),
+      };
+      const put = api.store.put;
+      let replacement: Evidence | undefined;
+      spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
+        await api.execute(
+          "UPDATE uploads SET write_lease_until = $1 WHERE issue_id = $2 AND state = 'pending'",
+          engine === "sqlite" ? 1 : "2000-01-01T00:00:00Z",
+          id,
+        );
+        replacement = await value<Evidence>("update_issue_evidence", modify);
+        return put(...args);
+      });
+      await refusal("update_issue_evidence", modify, 409);
+      expect(replacement?.media).toHaveLength(issueEvidenceImageMaximum);
+      const saved = await reservations(id);
+      expect(saved.filter(({ state }) => state === "ready")).toHaveLength(
+        issueEvidenceImageMaximum,
+      );
+      expect(saved.filter(({ state }) => state === "deleted")).toHaveLength(
+        issueEvidenceImageMaximum,
+      );
+      expect(await value<Evidence>("update_issue_evidence", modify)).toEqual(replacement!);
+    });
+
+    test("separates REST image keys from MCP edit keys", async () => {
+      const { identifier: issue } = await createIssue("Independent screenshot retries");
+      const { reference } = await stage();
+      const entry = await add(issue, "Proof");
+      const key = "scope:repeat";
+      const postImage = async (uploadKey = key) => {
+        const form = new FormData();
+        form.set(
+          "file",
+          new File([Buffer.from(png, "base64")], "before.png", { type: "image/png" }),
+        );
+        form.set("idempotencyKey", uploadKey);
+        return json<{ id: string }>(
+          await fetch(`${api.origin}/api/v1/issues/${issue}/evidence/${entry.id}/images`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${person}` },
+            body: form,
+          }),
+          201,
+        );
+      };
+      const rest = await postImage();
+      const edit = { issue, evidenceId: entry.id, version: entry.version, addUploads: [reference] };
+      const updated = await value<Evidence>("update_issue_evidence", {
+        ...edit,
+        idempotencyKey: key,
+      });
+      expect(updated.media).toHaveLength(2);
+      expect((await postImage()).id).toBe(rest.id);
+    });
+
     test("replays keyed MCP adds and screenshot edits and returns typed refusals", async () => {
       const { identifier: issue, id } = await createIssue("Check keyed evidence tools");
+      const { identifier: otherIssue } = await createIssue("A different evidence target");
       const { reference } = await stage();
       const create = { uploads: [reference], idempotencyKey: "create:proof" };
+      const crossIssue = { issue: otherIssue, title: "Wrong target", ...create };
+      const put = api.store.put;
+      const pendingMismatch = spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
+        expect(await refusal("add_issue_evidence", crossIssue, 409)).toHaveProperty(
+          "type",
+          "urn:subspace:problem:idempotency-key-reused",
+        );
+        return put(...args);
+      });
       const entry = await add(issue, "Proof", create);
+      pendingMismatch.mockRestore();
       expect(entry.mediaRevision).toBe(1);
-      expect(await add(issue, "Changed title", create)).toEqual(entry);
+      expect(await add(id, "Changed title", create)).toEqual(entry);
+      expect(await refusal("add_issue_evidence", crossIssue, 409)).toHaveProperty(
+        "type",
+        "urn:subspace:problem:idempotency-key-reused",
+      );
 
       const edit = {
         issue,
@@ -507,7 +612,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(
         await refusal("update_issue_evidence", { ...edit, evidenceId: crypto.randomUUID() }, 404),
       ).toHaveProperty("type", "urn:subspace:problem:evidence-not-found");
-      const put = api.store.put;
       let inProgress: unknown;
       const writes = spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
         inProgress = await refusal("update_issue_evidence", edit, 409);
@@ -531,6 +635,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(await refusal("update_issue_evidence", edit, 410)).toHaveProperty(
         "type",
         "urn:subspace:problem:evidence-removed",
+      );
+      expect(await refusal("update_issue_evidence", edit, 404, captain)).toHaveProperty(
+        "type",
+        "urn:subspace:problem:evidence-not-found",
       );
       expect(
         await refusal("add_issue_evidence", { issue, title: "Proof", ...create }, 410),

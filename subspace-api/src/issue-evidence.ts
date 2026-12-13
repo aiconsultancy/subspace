@@ -17,6 +17,8 @@ import {
 } from "./issue-evidence-model";
 import {
   chatUploadFile,
+  type ChatUploadSource,
+  readChatUploadSource,
   maxImageBytes,
   readBytes,
   storeReservedFile,
@@ -27,7 +29,12 @@ import {
 import { mediaBody } from "./media-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
-import type { Storage } from "./storage";
+import { uploadWriteLease } from "./storage";
+import { chatUploadStorePostgres } from "./stores/chat-uploads/postgres";
+import { chatUploadStoreSqlite } from "./stores/chat-uploads/sqlite";
+import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";
+import { mediaReadStorePostgres } from "./stores/media-reads/postgres";
+import { readableIssueSqlite } from "./stores/media-reads/sqlite";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./stores/issue-evidence/contract";
 import {
   addIssueEvidence,
@@ -55,7 +62,6 @@ import {
   sqliteIssueEvidenceReadStore,
   sqliteIssueEvidenceStore,
 } from "./stores/issue-evidence/sqlite";
-import type { ReservedFile } from "./stores/media-writes/contract";
 import { uploadCleanupPostgres } from "./stores/upload-cleanup/postgres";
 import { uploadCleanupSqlite } from "./stores/upload-cleanup/sqlite";
 import { writeReservedUploads } from "./upload-write";
@@ -76,14 +82,44 @@ export const readIssueEvidenceWith = <A, E>(
       sqliteReadSnapshot(db.transaction((tx) => read(sqliteIssueEvidenceReadStore(tx)))),
   });
 
+type ReadChatSource = (
+  member: Member,
+  source: ChatUploadSource,
+) => ReturnType<typeof readChatUploadSource>;
+
 /** Runs a write in one transaction on the selected engine, with its issue activity. */
 export const writeIssueEvidenceWith = <A, E>(
-  write: (store: IssueEvidenceStore) => Effect.Effect<A, E>,
+  write: (store: IssueEvidenceStore, readSource: ReadChatSource) => Effect.Effect<A, E>,
 ) =>
   onBackend({
-    postgres: (db) => db.transaction((tx) => write(postgresIssueEvidenceStore(tx))),
+    postgres: (db) =>
+      db.transaction((tx) =>
+        write(postgresIssueEvidenceStore(tx), (member, source) =>
+          readChatUploadSource(
+            mediaReadStorePostgres(tx),
+            chatUploadStorePostgres(tx),
+            member,
+            source,
+          ),
+        ),
+      ),
     sqlite: (activity) =>
-      activity.withIssueActivity((tx, append) => write(sqliteIssueEvidenceStore(tx, append))),
+      activity.withIssueActivity((tx, append) =>
+        write(sqliteIssueEvidenceStore(tx, append), (member, source) =>
+          readChatUploadSource(
+            {
+              readableIssue: (member, ref) => readableIssueSqlite(tx, member, ref),
+              scopedAccess: (member) =>
+                sqliteInitiativeAuthorisation(tx)
+                  .scoped(member)
+                  .pipe(Effect.map((policy) => policy !== null)),
+            },
+            chatUploadStoreSqlite(tx),
+            member,
+            source,
+          ),
+        ),
+      ),
   });
 
 export const listEvidence = (member: Member, reference: string, query: IssueEvidencePageQuery) =>
@@ -129,11 +165,6 @@ const evidenceUploadCleanup = onBackend({
   sqlite: ({ db }) => Effect.succeed(uploadCleanupSqlite(db)),
 });
 
-type ScreenshotSource = {
-  readonly file: ReservedFile;
-  readonly loadBytes: Effect.Effect<Uint8Array, ReturnType<typeof problem>, Storage>;
-};
-
 const checkImageMetadata = (contentType: string, sizeBytes: number) =>
   sizeBytes > maxImageBytes || !imageTypes.some((type) => type === contentType)
     ? Effect.fail(problem(400, "This file type or size is not supported."))
@@ -147,17 +178,21 @@ const checkImageBytes = (file: { name: string; contentType: string }, bytes: Buf
 const chatScreenshots = (member: Member, references: readonly string[]) =>
   Effect.forEach(references, (ref) =>
     Effect.gen(function* () {
-      const { file, loadBytes } = yield* chatUploadFile(member, ref);
+      const { source, file, loadBytes } = yield* chatUploadFile(member, ref);
       yield* checkImageMetadata(file.contentType, file.sizeBytes);
       return {
+        source,
         file,
         loadBytes: Effect.flatMap(loadBytes, (bytes) => checkImageBytes(file, bytes)),
       };
     }),
   );
 
+type ScreenshotSource = Effect.Success<ReturnType<typeof chatScreenshots>>[number];
+
 /** Owns the reservation and finishes publishing or releasing it even if the request disconnects. */
-function saveEvidenceImages<A, PublishError, ReserveError>(
+function saveEvidenceImages<A extends { id: string }, PublishError, ReserveError>(
+  member: Member,
   sources: readonly ScreenshotSource[],
   reserve: (
     store: IssueEvidenceStore,
@@ -179,14 +214,35 @@ function saveEvidenceImages<A, PublishError, ReserveError>(
     const cleanup = yield* evidenceUploadCleanup;
     return yield* writeReservedUploads(
       writeIssueEvidenceWith((store) => reserve(store, files)).pipe(
-        Effect.map(({ issueId, rows }) => ({
-          pending: rows.map((row) => ({ row, loadBytes: byId.get(row.id)!.loadBytes })),
-          publish: writeIssueEvidenceWith((store) =>
-            publish(
-              store,
-              issueId,
-              rows.map(({ id }) => id),
+        Effect.map(({ issueId, rows, retryId }) => ({
+          kind: "reserved" as const,
+          pending: rows.map((row) => ({
+            row,
+            loadBytes: byId.get(row.id)!.loadBytes,
+            renewLease: writeIssueEvidenceWith((store) =>
+              Effect.gen(function* () {
+                yield* store.lockIssues(member.organisationId);
+                const lease = uploadWriteLease();
+                if (yield* store.renewImageLease(row, lease)) return lease;
+                return yield* Effect.fail(
+                  problem(409, "The pending upload changed before it could be saved."),
+                );
+              }),
             ),
+          })),
+          publish: writeIssueEvidenceWith((store, readSource) =>
+            Effect.gen(function* () {
+              yield* store.lockIssues(member.organisationId);
+              for (const { source } of sources) yield* readSource(member, source);
+              const result = yield* publish(
+                store,
+                issueId,
+                rows.map(({ id }) => id),
+              );
+              if (retryId !== null)
+                yield* store.writeRetries.complete(member.organisationId, retryId, result.id);
+              return result;
+            }),
           ),
         })),
       ),
@@ -213,8 +269,10 @@ export function addEvidenceFromUploads(
     }
     const sources = yield* chatScreenshots(member, uploads);
     return yield* saveEvidenceImages(
+      member,
       sources,
-      (store, files) => reserveNewIssueEvidenceImages(store, member, reference, files),
+      (store, files) =>
+        reserveNewIssueEvidenceImages(store, member, reference, files, idempotencyKey),
       (store, issueId, mediaIds) => addIssueEvidence(store, member, issueId, input, mediaIds),
     );
   });
@@ -243,6 +301,7 @@ export function editEvidenceFromUploads(
     }
     const sources = yield* chatScreenshots(member, addUploads);
     return yield* saveEvidenceImages(
+      member,
       sources,
       (store, files) =>
         reserveIssueEvidenceImages(

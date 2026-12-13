@@ -69,6 +69,30 @@ describe("the decisions log", () => {
       await expect(rows()).resolves.toHaveLength(1);
     });
 
+    it("keeps a search applied in the same moment as another filter", async () => {
+      const { router } = await renderApp("/decisions?status=all");
+
+      await rows();
+
+      const search = screen.getByRole("searchbox", {
+        name: "Search decisions",
+      });
+
+      act(() => {
+        fireEvent.change(search, { target: { value: "rotate" } });
+        fireEvent.keyDown(search, { key: "Enter" });
+        fireEvent.click(screen.getByRole("button", { name: "Assigned to me" }));
+      });
+
+      await waitFor(() => {
+        expect(router.state.location.search).toMatchObject({
+          status: "all",
+          assignedToMe: true,
+          q: "rotate",
+        });
+      });
+    });
+
     it("shows more decisions on request", async () => {
       const user = userEvent.setup();
 

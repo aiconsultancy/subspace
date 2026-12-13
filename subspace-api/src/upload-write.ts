@@ -1,4 +1,5 @@
 import { Effect, Exit } from "effect";
+import { problem } from "./problems";
 import {
   Storage,
   storageOperation,
@@ -9,9 +10,10 @@ import {
 import type { UploadRow } from "./stores/chat-uploads/contract";
 import { deleteUploadBlob, type UploadCleanup } from "./stores/upload-cleanup/cleanup";
 
-type ReservedUpload<E, R> = {
+type ReservedUpload<E, R, LeaseError, LeaseServices> = {
   readonly row: Pick<UploadRow, "id" | "organisationId" | "writeLeaseUntil">;
   readonly loadBytes: Effect.Effect<Uint8Array, E, R>;
+  readonly renewLease?: Effect.Effect<Date, LeaseError, LeaseServices>;
 };
 
 /** Owns the reservation, writes blobs outside the transaction, then publishes them together. */
@@ -23,12 +25,16 @@ export function writeReservedUploads<
   ReserveServices,
   PublishError,
   PublishServices,
+  LeaseError = never,
+  LeaseServices = never,
 >(
   reserve: Effect.Effect<
-    {
-      readonly pending: readonly ReservedUpload<E, R>[];
-      readonly publish: Effect.Effect<A, PublishError, PublishServices>;
-    },
+    | { readonly kind: "replay"; readonly published: A }
+    | {
+        readonly kind: "reserved";
+        readonly pending: readonly ReservedUpload<E, R, LeaseError, LeaseServices>[];
+        readonly publish: Effect.Effect<A, PublishError, PublishServices>;
+      },
     ReserveError,
     ReserveServices
   >,
@@ -37,15 +43,24 @@ export function writeReservedUploads<
 ) {
   return Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
-      const { pending, publish } = yield* reserve;
+      const reservation = yield* reserve;
+      if (reservation.kind === "replay") return reservation.published;
+      const { pending, publish } = reservation;
       let uncertainWrite: { id: string; leaseUntil: Date } | undefined;
       const save = Effect.gen(function* () {
         const store = yield* Storage;
-        for (const { row, loadBytes } of pending) {
-          const bytes = yield* loadBytes;
-          if (!row.writeLeaseUntil)
-            return yield* Effect.fail(new Error("Missing upload write lease."));
-          const deadline = uploadWriteDeadline(row.writeLeaseUntil);
+        for (const { row, loadBytes, renewLease } of pending) {
+          const readLease = renewLease ? yield* renewLease : row.writeLeaseUntil;
+          if (!readLease) return yield* Effect.fail(new Error("Missing upload write lease."));
+          const readBudget = uploadWriteDeadline(readLease).valueOf() - Date.now();
+          const bytes = yield* Effect.interruptible(loadBytes).pipe(
+            Effect.timeoutOrElse({
+              duration: Math.max(readBudget, 0),
+              orElse: () => Effect.fail(problem(503, "The source file took too long to read.")),
+            }),
+          );
+          const writeLease = renewLease ? yield* renewLease : readLease;
+          const deadline = uploadWriteDeadline(writeLease);
           // Record the PUT outcome before restoring interruption.
           yield* storageOperation(() => store.put(uploadObjectKey(row), bytes, deadline)).pipe(
             Effect.orElseSucceed(() => "unknown" as const),

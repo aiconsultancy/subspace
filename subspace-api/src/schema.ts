@@ -1105,6 +1105,36 @@ export const issueEvidence = pgTable(
   ],
 );
 
+/** One idempotent MCP screenshot write. Its ID is the first of its reserved upload UUIDs. */
+export const evidenceWriteRetries = pgTable(
+  "evidence_write_retries",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    key: text().notNull(),
+    targetId: uuid("target_id"),
+    resultId: uuid("result_id"),
+    mediaIds: jsonb("media_ids").$type<string[]>().notNull(),
+  },
+  (t) => [
+    uniqueIndex("evidence_write_retries_add_key")
+      .on(t.organisationId, t.actorId, t.key)
+      .where(sql`${t.targetId} is null`),
+    uniqueIndex("evidence_write_retries_edit_key")
+      .on(t.organisationId, t.targetId, t.actorId, t.key)
+      .where(sql`${t.targetId} is not null`),
+    index("evidence_write_retries_pending_target")
+      .on(t.organisationId, t.targetId)
+      .where(sql`${t.resultId} is null`),
+    foreignKey({
+      columns: [t.organisationId, t.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const uploads = pgTable(
   "uploads",
   {

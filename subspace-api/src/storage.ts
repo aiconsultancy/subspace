@@ -1,4 +1,4 @@
-import { linkSync } from "node:fs";
+import { constants, copyFileSync, linkSync } from "node:fs";
 import { mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Context, Effect } from "effect";
@@ -8,7 +8,7 @@ type PutOutcome = "written" | "refused" | "unknown";
 
 interface BlobStore {
   put: (key: string, bytes: Uint8Array, deadline?: Date) => Promise<PutOutcome>;
-  get: (key: string) => Promise<Uint8Array>;
+  get: (key: string, signal?: AbortSignal) => Promise<Uint8Array>;
   range: (key: string, offset: number, length: number) => Promise<Uint8Array>;
   delete: (key: string) => Promise<void>;
 }
@@ -63,6 +63,7 @@ async function putRemote(
       redirect: "error",
       signal,
     });
+    void response.body?.cancel().catch(() => undefined);
     if (response.ok) return "written";
     return response.status >= 500 || response.status === 408 ? "unknown" : "refused";
   } catch {
@@ -82,8 +83,17 @@ export function storage(env: NodeJS.ProcessEnv): BlobStore {
     });
     return {
       put: (key, bytes, deadline) => putRemote(client, key, bytes, deadline),
-      async get(key) {
-        return client.file(key).bytes();
+      async get(key, signal) {
+        if (!signal) return client.file(key).bytes();
+        const response = await fetch(client.presign(key, { method: "GET" }), {
+          redirect: "error",
+          signal,
+        });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => undefined);
+          throw new Error("Object storage read failed.");
+        }
+        return new Uint8Array(await response.arrayBuffer());
       },
       async range(key, offset, length) {
         return client
@@ -113,7 +123,17 @@ export function storage(env: NodeJS.ProcessEnv): BlobStore {
           await file.writeFile(bytes, { signal });
           // Check the deadline immediately before making the completed file visible.
           if (deadline) remainingWriteTime(deadline);
-          linkSync(staged, path);
+          try {
+            linkSync(staged, path);
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (code !== "EPERM" && code !== "ENOTSUP") throw error;
+            console.warn(
+              "Local object storage cannot publish by hard link. Using an exclusive copy.",
+              code,
+            );
+            copyFileSync(staged, path, constants.COPYFILE_EXCL);
+          }
           outcome = "written";
         } finally {
           try {
@@ -122,13 +142,15 @@ export function storage(env: NodeJS.ProcessEnv): BlobStore {
             await unlinkIfPresent(staged);
           }
         }
-      } catch {
-        // A failure removing the staged name cannot undo a completed link.
+      } catch (error) {
+        // A failure removing the staged name cannot undo a completed publish.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code) console.warn("Local object storage could not complete an upload.", code);
       }
       return outcome;
     },
-    async get(key) {
-      return readFile(join(directory, key));
+    async get(key, signal) {
+      return readFile(join(directory, key), { signal });
     },
     async range(key, offset, length) {
       const file = await open(join(directory, key), "r");
@@ -153,5 +175,5 @@ export function storage(env: NodeJS.ProcessEnv): BlobStore {
   };
 }
 
-export const storageOperation = <A>(run: () => Promise<A>) =>
+export const storageOperation = <A>(run: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: () => new Error("Object storage operation failed") });

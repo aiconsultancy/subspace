@@ -6,6 +6,7 @@ import type { issueEvidence, uploads } from "../../schema";
 import type { RelayedCrew } from "../issue-activity/activity";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { IssueScopeReads, IssueScopeWrites } from "../issue-scope/contract";
+import type { evidenceWriteRetryStore } from "./retries";
 import type { ProjectEvidenceFilters, ProjectEvidencePosition } from "./project-query";
 
 /** An evidence entry as either backend returns it. */
@@ -16,7 +17,7 @@ export type IssueEvidenceImageRow = typeof uploads.$inferSelect;
 type ProjectEvidenceResult = typeof ProjectEvidence.Type;
 export type ProjectEvidencePage = Pick<ProjectEvidenceResult, "summary" | "groups"> & {
   items: readonly Omit<ProjectEvidenceResult["items"][number], "evidence">[];
-  previewEntries: readonly IssueEvidenceRow[];
+  previewIds: readonly string[];
   nextAnchor: { group: ProjectEvidencePosition["group"]; time: string; id: string } | null;
   revision: string;
 };
@@ -87,7 +88,7 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
     organisationId: string,
     evidenceIds: readonly string[],
   ) => Query<readonly IssueEvidenceImageRow[]>;
-  /** The project page, totals, revision and selected previews from the same read snapshot. */
+  /** The project page, totals, revision and selected preview IDs. */
   readonly projectPage: (
     organisationId: string,
     projectId: string,
@@ -96,6 +97,11 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
     limit: number,
     after?: ProjectEvidencePosition,
   ) => Query<ProjectEvidencePage>;
+  /** Live entries selected as previews, read within the caller's page snapshot. */
+  readonly projectPreviews: (
+    organisationId: string,
+    ids: readonly string[],
+  ) => Query<readonly IssueEvidenceRow[]>;
   /** A ready screenshot and its owning entry and issue. */
   readonly servedImage: (
     organisationId: string,
@@ -112,6 +118,7 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
 /** The reads and writes of one evidence operation, in a single transaction. */
 export type IssueEvidenceStore = IssueEvidenceReadStore &
   IssueScopeWrites & {
+    readonly writeRetries: ReturnType<typeof evidenceWriteRetryStore>;
     readonly replayEntry: (
       organisationId: string,
       creatorId: string,
@@ -157,6 +164,10 @@ export type IssueEvidenceStore = IssueEvidenceReadStore &
       evidenceId: string | null,
       images: readonly NewIssueEvidenceImage[],
     ) => Query<readonly IssueEvidenceImageRow[]>;
+    readonly renewImageLease: (
+      row: Pick<IssueEvidenceImageRow, "id" | "organisationId">,
+      lease: Date,
+    ) => Query<boolean>;
     /**
      * Publishes pending reservations onto the entry and deletes the listed screenshots, advancing
      * the media revision by every screenshot that changed, and returns those it published.

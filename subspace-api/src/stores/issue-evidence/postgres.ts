@@ -1,8 +1,8 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, getColumns, inArray, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { uploadWriteLease } from "../../storage";
 import { type Database } from "../../db";
-import { issueEvidence, uploads } from "../../schema";
+import { evidenceWriteRetries, issueEvidence, uploads } from "../../schema";
 import { issueScopeReadsPostgres, issueScopeWritesPostgres } from "../issue-scope/postgres";
 import { deletedUpload, discardPendingUpload } from "../uploads/query";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
@@ -17,10 +17,13 @@ import {
   evidenceUploadKind,
   liveEvidenceFilter,
   newestEvidenceFirst,
+  pendingEvidenceImage,
   pendingEvidenceImagesFilter,
   servedEvidenceImageFilter,
   uploadOrder,
 } from "./query";
+
+import { evidenceWriteRetryStore } from "./retries";
 
 type Db = (typeof Database)["Service"];
 
@@ -37,8 +40,21 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
         .limit(limit),
     images: (organisationId, evidenceIds) =>
       db
-        .select()
+        .select({
+          ...getColumns(uploads),
+          idempotencyKey: sql<
+            string | null
+          >`coalesce(${uploads.idempotencyKey}, ${evidenceWriteRetries.key})`,
+        })
         .from(uploads)
+        .leftJoin(
+          evidenceWriteRetries,
+          and(
+            eq(evidenceWriteRetries.organisationId, uploads.organisationId),
+            eq(evidenceWriteRetries.id, uploads.id),
+            isNotNull(evidenceWriteRetries.targetId),
+          ),
+        )
         .where(evidenceImagesFilter(uploads, organisationId, evidenceIds))
         .orderBy(...uploadOrder(uploads)),
     projectPage: (organisationId, projectId, policy, filters, limit, after) =>
@@ -47,22 +63,15 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
           projectEvidencePage("postgres", organisationId, projectId, policy, filters, limit, after),
           "objects",
         )
-        .pipe(
-          Effect.flatMap((rows) =>
-            assembleProjectEvidencePage(rows, filters.groupBy, limit, (ids) =>
-              db
-                .select()
-                .from(issueEvidence)
-                .where(
-                  and(
-                    eq(issueEvidence.organisationId, organisationId),
-                    inArray(issueEvidence.id, ids),
-                  ),
-                )
-                .orderBy(...newestEvidenceFirst(issueEvidence)),
-            ),
-          ),
-        ),
+        .pipe(Effect.map((rows) => assembleProjectEvidencePage(rows, filters.groupBy, limit))),
+    projectPreviews: (organisationId, ids) =>
+      db
+        .select()
+        .from(issueEvidence)
+        .where(
+          and(eq(issueEvidence.organisationId, organisationId), inArray(issueEvidence.id, ids)),
+        )
+        .orderBy(...newestEvidenceFirst(issueEvidence)),
     servedImage: (organisationId, mediaId) =>
       db
         .select()
@@ -96,6 +105,9 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
   return {
     ...reads,
     ...issueScopeWritesPostgres(db),
+    writeRetries: evidenceWriteRetryStore(evidenceWriteRetries, uploads, (statement) =>
+      db.execute(statement, "objects"),
+    ),
     replayEntry: (...scope) =>
       db
         .select()
@@ -142,6 +154,13 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
           })),
         )
         .returning(),
+    renewImageLease: (row, writeLeaseUntil) =>
+      db
+        .update(uploads)
+        .set({ writeLeaseUntil })
+        .where(pendingEvidenceImage(uploads, row))
+        .returning({ id: uploads.id })
+        .pipe(Effect.map((rows) => rows.length === 1)),
     changeImages: (organisationId, issueId, evidenceId, { publish, remove }) =>
       Effect.gen(function* () {
         const published = publish?.mediaIds.length

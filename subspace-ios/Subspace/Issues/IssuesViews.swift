@@ -23,9 +23,33 @@ struct IssuesWorkspaceView: View {
     /// The selection to keep: none once its issue is unavailable, the account is refused or
     /// the store has ended, so the detail pane never shows content the device has lost.
     static func selection(_ selected: String?, in snapshot: IssuesSnapshot) -> String? {
-        guard let selected, !snapshot.hasEnded, snapshot.phase != .refused else { return nil }
-        if let open = snapshot.openIssue, open.id == selected, case .unavailable = open.status { return nil }
+        guard let selected, sheetsMayStayOpen(in: snapshot), snapshot.phase != .failed(.deviceRevoked) else { return nil }
+        if let open = snapshot.openIssue, open.id == selected {
+            switch open.status {
+            case .unavailable, .failed(.deviceRevoked): return nil
+            default: break
+            }
+        }
         return selected
+    }
+
+    /// Whether the create and Quick Jump sheets may stay up: not once the account is refused or
+    /// the store has ended.
+    static func sheetsMayStayOpen(in snapshot: IssuesSnapshot) -> Bool {
+        !snapshot.hasEnded && snapshot.phase != .refused
+    }
+
+    enum CreatedOutcome: Equatable {
+        case open
+        case outOfSight
+        case nothing
+    }
+
+    /// What to do with an issue a confirmed create made: open it when its project is in the
+    /// catalogue, say it is out of sight when not, and nothing once the store is closed.
+    static func outcome(of created: IssuesSnapshot.CreatedIssue, in snapshot: IssuesSnapshot) -> CreatedOutcome {
+        guard sheetsMayStayOpen(in: snapshot) else { return .nothing }
+        return snapshot.catalogue?.projects.contains { $0.id == created.projectId } == true ? .open : .outOfSight
     }
 
     public var body: some View {
@@ -51,6 +75,11 @@ struct IssuesWorkspaceView: View {
             .onChange(of: snapshot) { _, snapshot in
                 let kept = Self.selection(selectedIssueID, in: snapshot)
                 if kept != selectedIssueID { selectedIssueID = kept }
+                if !Self.sheetsMayStayOpen(in: snapshot) {
+                    isShowingCreateSheet = false
+                    isShowingQuickJump = false
+                    createdOutOfSight = nil
+                }
             }
             .onChange(of: selectedIssueID) { _, newValue in
                 let nextPath = Self.compactPathAfterSelectionChange(newValue, currentPath: compactPath)
@@ -68,10 +97,10 @@ struct IssuesWorkspaceView: View {
             IssueCreateSheet(store: store, defaultProjectScope: snapshot.filters.projectScope) { created in
                 Task {
                     await store.reload()
-                    if store.snapshot.createdIssueToOpen == created.id {
-                        selectIssue(id: created.id)
-                    } else {
-                        createdOutOfSight = created
+                    switch Self.outcome(of: created, in: store.snapshot) {
+                    case .open: selectIssue(id: created.id)
+                    case .outOfSight: createdOutOfSight = created
+                    case .nothing: break
                     }
                 }
             }

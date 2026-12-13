@@ -17,7 +17,10 @@ export function useDecisionFilters() {
     next: Partial<DecisionFilters>,
     { replace }: { readonly replace: boolean },
   ) {
-    void navigate({ search: searchFor({ ...filters, ...next }), replace });
+    void navigate({
+      search: (previous) => searchFor({ ...readFilters(previous), ...next }),
+      replace,
+    });
   }
 
   const search = useUrlSearchDraft(filters.q, (q) => {
