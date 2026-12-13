@@ -9,8 +9,8 @@ screenshots alongside the notes, pull request and commit.
 
 - Evidence sits between To-dos and Attachments. Properties links to the
   panel and shows the entry count. Viewers see a zero count when the
-  issue has no entries, and the empty panel is hidden. A 404 for the
-  evidence list hides the panel and the count.
+  issue has no entries, and the empty panel is hidden. If the evidence
+  endpoint is absent, the panel and the count are hidden.
 - Each entry shows its author, with an agent label when applicable, the
   date, the pull request and commit when supplied, and the Markdown note.
   Its screenshot tiles open the shared viewer on that entry's gallery.
@@ -53,6 +53,27 @@ mock API tests cover access, paging, upload limits and isolated file
 routes. The browser journey runs in both themes and uses the keyboard to
 open the editor, save, page through screenshots, edit and remove.
 
+## Retry and live updates
+
+- An Add draft and each queued screenshot have their own request key.
+  After a lost reply, timeout or server error, **Retry** resends the same
+  attempt with the same key. The server deduplicates it. A typed 409
+  (`upload-in-progress`) lets the person retry the same upload. A typed 410
+  (`evidence-removed`) reports a removed result. The Add flow offers a
+  fresh attempt.
+- Evidence reads and uploads follow the issue UUID when its project or
+  identifier changes. The editor and failed uploads stay with the open issue.
+- Entries, upload replies and removal replies carry the media collection
+  and its revision. The browser keeps the newer collection when an upload
+  reply arrives late.
+- A capped read is a partial list. Missing entries on that read do not
+  establish deletion. Live reads can identify published uploads by request
+  key so each counts once towards the limit.
+- Closing a removal confirmation restores focus once when it is still
+  inside the dialog or has returned to the page body. Removing a focused item
+  moves focus to the existing fallback. A recovered draft keeps its identity
+  when the former entry reappears in a complete read.
+
 ## Captures
 
 Captures of PLAT-31 from the mock API at 1,440 px wide, before (`main`)
@@ -71,3 +92,5 @@ Review cards made with Capn from those captures:
 [dark](evidence/card-issue-dark.png), [light](evidence/card-issue-light.png),
 [adding](evidence/card-add-form.png), [viewer](evidence/card-viewer.png) and
 [removing a screenshot](evidence/card-remove-screenshot.png).
+
+TODO(captures): Add captures for the evidence follow-ups.

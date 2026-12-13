@@ -335,6 +335,9 @@ record. [Change records](changes/README.md) explains the convention.
 - [Channels tiles once](changes/channels-tiles-once/README.md): an issue or
   pull request tile only under the first message that names it, and fuller
   two-line tiles of a fixed size for both.
+- [Reference card edge](changes/hover-card-edge/README.md): every issue,
+  pull request, decision and document card, inline or hovering, on a surface
+  set apart from the page with a 2 px edge.
 - [Bundled Inter and JetBrains Mono](changes/bundled-fonts/README.md): the
   fonts the Subspace App embeds for Twilight Two, and why themes that name no
   font keep the platform's fonts.

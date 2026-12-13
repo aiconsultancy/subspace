@@ -2,7 +2,7 @@ mod writes;
 
 use crate::{
     Client, Error,
-    issue_evidence::{IssueEvidence, IssueEvidenceFields, IssueEvidenceRead},
+    issue_evidence::{EvidenceWriteError, IssueEvidence, IssueEvidenceFields, IssueEvidenceRead},
     uploads::UploadError,
 };
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ pub(super) fn entry(id: &str, issue: &str) -> Value {
         "id":id, "issueId":issue, "title":"Fixture evidence", "note":null,
         "media":[{"id":"screenshot","fileName":"Fixture.png","contentType":"image/png",
                   "sizeBytes":4,"sha256":"fixture","url":"https://example.com/ignored"}],
-        "pullRequestUrl":null,"commitSha":null, "createdBy":person("me"), "updatedBy":null,
+        "mediaRevision":1,"pullRequestUrl":null,"commitSha":null, "createdBy":person("me"), "updatedBy":null,
         "relayedCrew":{"name":"Fixture crew","model":"Fixture model"}, "source":"mcp",
         "createdAt":"2026-11-28T12:00:00Z","updatedAt":"2026-11-28T12:00:00Z",
         "version":2,"canEdit":true
@@ -93,7 +93,7 @@ fn list_distinguishes_an_unreadable_issue_from_an_absent_route() {
             (
                 404,
                 vec![("Content-Type".into(), "application/problem+json".into())],
-                json!({"type":"about:blank","status":404,"title":"Not Found","detail":"Issue not found."}).to_string(),
+                json!({"type":"urn:subspace:problem:issue-not-found","status":404,"title":"Not Found","detail":"Different wording."}).to_string(),
             )
         } else {
             (404, Vec::new(), String::new())
@@ -108,6 +108,7 @@ fn list_distinguishes_an_unreadable_issue_from_an_absent_route() {
         api.issue_evidence("2", || true),
         Ok(IssueEvidenceRead::UnmarkedNotFound)
     ));
+    assert_eq!(mock.requests().len(), 2);
 }
 
 #[test]
@@ -137,6 +138,24 @@ fn evidence_bytes_use_only_the_entry_route_and_keep_the_shared_limits() {
             .all(|r| r.path == "/api/v1/issues/1/evidence/entry/images/screenshot")
     );
     assert_eq!(mock.requests().len(), 2);
+}
+
+#[test]
+fn missing_evidence_bytes_return_the_shared_not_found_error() {
+    let mock = Mock::with_headers(|_| {
+        (
+            404,
+            vec![("Content-Type".into(), "application/problem+json".into())],
+            json!({"type":"urn:subspace:problem:evidence-image-not-found"}).to_string(),
+        )
+    });
+    let entry: IssueEvidence = serde_json::from_value(entry("entry", "1")).unwrap();
+    let screenshot = entry.screenshots().next().unwrap();
+    assert_eq!(
+        client(&mock).fetch_image(&screenshot, 4),
+        Err(Error::NotFound)
+    );
+    assert_eq!(mock.requests().len(), 1);
 }
 
 #[test]
@@ -182,12 +201,12 @@ fn nett_refuses_evidence_writes_without_an_http_status() {
     let nett = nett_client(&mock);
     let fields = IssueEvidenceFields::new("Playback", "Passed.", "", "").unwrap();
     assert!(matches!(
-        nett.add_issue_evidence(ISSUE, &fields),
-        Err(Error::Unsupported)
+        nett.add_issue_evidence(ISSUE, &fields, uuid::Uuid::new_v4()),
+        Err(EvidenceWriteError::Transport(Error::Unsupported))
     ));
     assert!(matches!(
         nett.remove_issue_evidence_image(ISSUE, "entry", "image"),
-        Err(Error::Unsupported)
+        Err(EvidenceWriteError::Transport(Error::Unsupported))
     ));
     assert!(mock.requests().is_empty());
 }

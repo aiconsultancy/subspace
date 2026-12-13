@@ -21,7 +21,7 @@ from subspace_api_fixture_attachments import (
     AttachmentHandler, AttachmentStore, FIXTURE_PLAN, MediaBytes, descriptor, fixture_png,
 )
 from subspace_api_fixture_decision_comments import decision_comments, seed_conversation
-from subspace_api_fixture_evidence import IssueEvidenceStore
+from subspace_api_fixture_evidence import IssueEvidenceStore, evidence_route
 from subspace_api_fixture_project_evidence import route as project_evidence_route
 from subspace_api_fixture_http import Problem, instant, number, page
 from subspace_api_fixture_notifications import NotificationStore, notification_route
@@ -1732,16 +1732,39 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
                 raise Problem(401, 'A valid bearer token is required.')
             if method == 'GET' and urlsplit(self.path).path == UPDATES_PATH:
                 return self.stream_updates()
+            url = urlsplit(self.path)
+            evidence = evidence_route(method, unquote(url.path))
+            if evidence:
+                match, served = evidence
+                if not served:
+                    self.respond(404, None)
+                    return
+                status, value = self.route_evidence(
+                    method, *match.groups(), parse_qs(url.query, keep_blank_values=True))
+                with self.server.lock:
+                    self.publish_write_hints(method, status, value)
+                self.respond(status, value)
+                return
             with self.server.lock:
                 status, value = self.route(method)
                 self.respond(status, value)
-                for hint in write_hint(self.server.fixture, method, urlsplit(self.path).path, status, value):
-                    self.server.updates.changed(self.server.fixture, *hint)
+                self.publish_write_hints(method, status, value)
         except Problem as error:
             self.respond(error.status, dict(type=f'https://httpstatuses.com/{error.status}',
                                            title=self.responses[error.status][0], status=error.status,
                                            detail=str(error), instance=urlsplit(self.path).path,
                                            errors={}, correlationId='fixture') | error.extensions)
+
+    def publish_write_hints(self, method, status, value):
+        for hint in write_hint(self.server.fixture, method, urlsplit(self.path).path, status, value):
+            self.server.updates.changed(self.server.fixture, *hint)
+
+    def route_evidence(self, method, reference, suffix, query):
+        fixture = self.server.fixture
+        store = fixture.issue_evidence
+        if not store.available:
+            return 404, None
+        return store.route(method, reference, suffix, query, self)
 
     def stream_updates(self):
         feed = self.server.updates
@@ -1830,6 +1853,8 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         path = unquote(url.path)
         query = parse_qs(url.query, keep_blank_values=True)
         fixture = self.server.fixture
+        if method == 'GET' and (evidence := project_evidence_route(fixture, path, query, planning_rows)):
+            return evidence
         if method == 'GET' and self.server.member_management:
             membership = re.fullmatch(r'/api/v1/(initiatives|projects)/([^/]+)/members', path)
             if membership:
@@ -1897,8 +1922,6 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             return 200, self.server.initiative_repositories(catalogue[1])
         if method == 'GET' and path == '/api/v1/fleets/borealis' and self.server.secondary_fleet:
             return 200, self.server.secondary_fleet
-        if method == 'GET' and (evidence := project_evidence_route(fixture, path, query, planning_rows)):
-            return evidence
         if method == 'GET' and path == '/api/v1/projects':
             return 200, page(fixture.projects, query, 'projects')
         checkout = re.fullmatch(r'/api/v1/projects/([^/]+)/repositories(/fleet-checkout)?', path)
@@ -2099,11 +2122,6 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         if method == 'GET' and suffix == '/documents':
             rows = [EXAMPLE_ISSUE_DOCUMENT] if row['identifier'] == 'SUB-1' else []
             return 200, page(rows, query, row['id'] + suffix)
-        if suffix == '/evidence' or suffix.startswith('/evidence/'):
-            project = next(project for project in fixture.projects if project['id'] == row['projectId'])
-            writable = (not row.get('archivedAt') and not project.get('archivedAt')
-                        and project.get('access', {}).get('canEditWork', True))
-            return fixture.issue_evidence.route(method, row['id'], suffix, query, self, writable=writable)
         media = self.issue_media_route(method, row, suffix, query)
         if media is not None:
             return media

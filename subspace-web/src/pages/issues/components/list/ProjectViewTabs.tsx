@@ -1,6 +1,6 @@
 import { getRouteApi } from "@tanstack/react-router";
 
-import { issueViews } from "@/pages/issues/query.ts";
+import { issueViewChoices } from "@/pages/issues/query.ts";
 
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
@@ -15,7 +15,7 @@ export function ProjectViewTabs({ current }: { readonly current: IssueView }) {
   return (
     <ToggleTabs
       label="Which issues"
-      items={issueViews}
+      items={issueViewChoices}
       current={current}
       onSelect={(next) => {
         void navigate({ search: (previous) => ({ ...previous, view: next }) });

@@ -42,7 +42,7 @@ pub(crate) fn render(
     let offline = board.issue_evidence_offline();
     let refreshing = board.evidence_pending();
     let pending = board.issue_evidence.writes.dialog.as_ref()?;
-    if pending.phase == Submission::Conflict && !refreshing && board.can_edit_issue() {
+    if matches!(pending.phase, Submission::Conflict) && !refreshing && board.can_edit_issue() {
         cx.defer_in(window, Issues::refresh_issue_evidence_conflict);
     }
     let title = pending.form.title();
@@ -73,7 +73,7 @@ pub(crate) fn render(
                     fields::field_error(tokens, "issue-evidence-save-notice", notice)
                 }))
                 .children(
-                    (pending.phase == Submission::Conflict && (offline || !refreshing))
+                    (matches!(pending.phase, Submission::Conflict) && (offline || !refreshing))
                         .then(|| conflict_retry(offline, cx)),
                 ),
         )
@@ -131,7 +131,7 @@ fn editor(
     tokens: &Tokens,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
-    let saving = pending.phase == Submission::Saving;
+    let locked = pending.fields_locked();
     let weak = board.weak.clone();
     let paste = move |item: &ClipboardItem, _: &mut Window, cx: &mut App| {
         weak.update(cx, |this, cx| this.paste_issue_evidence(item, cx))
@@ -141,7 +141,7 @@ fn editor(
         fields::form_field(
             label,
             fields::input(state, InputRole::Configuration, label)
-                .disabled(saving)
+                .disabled(locked)
                 .on_paste(paste.clone()),
         )
     };
@@ -151,16 +151,10 @@ fn editor(
         .child(fields::form_field(
             "Notes",
             fields::textarea(&draft.note, "Notes")
-                .disabled(saving)
+                .disabled(locked)
                 .on_paste(paste.clone()),
         ))
-        .child(draft_rows(
-            draft,
-            saving || pending.phase == Submission::Unavailable,
-            &pending.focus,
-            tokens,
-            cx,
-        ))
+        .child(draft_rows(draft, locked, &pending.focus, tokens, cx))
         .child(input(&draft.pull_request, "Pull request URL"))
         .child(input(&draft.commit, "Commit SHA"))
         .into_any_element()
@@ -171,7 +165,12 @@ fn footer(pending: &IssueEvidenceDialog, cx: &mut Context<Issues>) -> impl IntoE
     let (label, progress, icon, intent) = if removal {
         ("Remove", "Removing…", IconName::Trash, Intent::Reject)
     } else {
-        ("Save", "Saving…", IconName::Check, Intent::Primary)
+        let (label, icon) = match pending.phase {
+            Submission::RetryAdd(_) => ("Retry", IconName::RefreshCw),
+            Submission::AddAgain(_) => ("Add as new evidence", IconName::Plus),
+            _ => ("Save", IconName::Check),
+        };
+        (label, "Saving…", icon, Intent::Primary)
     };
     dialog::footer()
         .child(
@@ -181,7 +180,7 @@ fn footer(pending: &IssueEvidenceDialog, cx: &mut Context<Issues>) -> impl IntoE
                 Some(IconName::X),
                 "Cancel",
             )
-            .disabled(pending.phase == Submission::Saving)
+            .disabled(matches!(pending.phase, Submission::Saving))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.dismiss_issue_evidence_dialog(window, cx);
             })),
@@ -191,7 +190,7 @@ fn footer(pending: &IssueEvidenceDialog, cx: &mut Context<Issues>) -> impl IntoE
                 "issue-evidence-submit",
                 intent,
                 Some(icon),
-                if pending.phase == Submission::Saving {
+                if matches!(pending.phase, Submission::Saving) {
                     progress
                 } else {
                     label

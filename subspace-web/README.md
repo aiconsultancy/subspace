@@ -14,10 +14,29 @@ a note or screenshots. You can include a linked pull request or paste an
 HTTPS URL and enter a commit. Choose, drop or paste PNG, JPEG, GIF or WebP
 screenshots. Each entry holds up to 12 screenshots of up to 10 MiB each.
 
+If saving or uploading times out, returns a server error or loses its reply,
+choose **Retry**. The browser sends the same attempt, and the API returns the
+existing result if it already saved the entry or screenshot.
+
 Open a screenshot tile and use the viewer to move through that entry’s
 screenshots. An editor can confirm permanent removal of one screenshot
 or an entry and all of its screenshots. See the
 [issue evidence change record](docs/changes/issue-evidence/README.md).
+
+## Project evidence
+
+In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,
+**Projects** and **Project evidence**. You can also open **Project evidence**
+from the project overview beside **View issues**.
+
+The Issues and Project evidence pickers remember the same project in this
+browser. Filter evidence by state, author or search, and group by tracker
+or milestone. Choose **Newest first** to see a single list. Open a row to
+go to its issue or a tile to view that issue’s evidence screenshots.
+
+When completed issues still need evidence, follow the summary link to
+**Done** in Issues. The **No evidence** chip narrows the list to those
+issues. See the [Project evidence change record](docs/changes/project-evidence/README.md).
 
 ## Requirements
 

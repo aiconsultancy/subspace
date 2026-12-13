@@ -119,26 +119,37 @@ describe("my issues", () => {
     ).resolves.toBeInTheDocument();
   });
 
-  it("filters by priority, counts the filters and clears them", async () => {
+  it("applies and clears local filters without changing the address", async () => {
     const user = userEvent.setup();
 
-    await myIssues();
+    const { router } = await myIssues("/issues/mine?tab=assigned");
     await rowsShown();
 
     const toggle = screen.getByRole("button", { name: /^Filters/u });
 
     await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Priority" }),
       "Urgent",
     );
 
     expect(toggle).toHaveTextContent("Filters1");
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search issues" }),
+      "queue{Enter}",
+    );
+    await waitFor(() => {
+      expect(rowKeys()).not.toContain("PLAT-7");
+    });
+    expect(router.state.location.searchStr).toBe("?tab=assigned");
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
 
     expect(toggle).toHaveTextContent(/^Filters$/u);
+    expect(
+      screen.getByRole("searchbox", { name: "Search issues" }),
+    ).toHaveValue("");
+    expect(router.state.location.searchStr).toBe("?tab=assigned");
   });
 
   it("filters by owner, except on I own, where the tab says who", async () => {

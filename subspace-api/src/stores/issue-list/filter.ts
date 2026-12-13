@@ -2,6 +2,8 @@ import { sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
+import { sqliteLiteralSearch } from "../../db/literal-search";
+import { sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import type { IssueFilter } from "../../issue-filter";
@@ -35,7 +37,7 @@ export function issueConditionsSqlite(
           textId: (column) => sql`${column}`,
           cycleNumber: sql`cast(${sqlite.cycles.number} as text)`,
           stateName: sqlite.states.nameKey,
-          search: (column, q) => sql`instr(${column}, ${q}) > 0`,
+          search: (q) => sqliteLiteralSearch(sqliteComparisonKey(q)),
           searchColumns: [
             sql`lower(${sqlite.issues.identifier})`,
             sqlite.issues.titleKey,

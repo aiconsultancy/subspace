@@ -4,9 +4,11 @@ import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 
 import { NewIssueAction } from "./components/NewIssueAction.tsx";
 import { ProjectIssuesSection } from "./components/ProjectIssuesSection.tsx";
+import { EvidenceFilterChip } from "./components/list/EvidenceFilterChip.tsx";
+import { ProjectSelect } from "@/pages/projects/ProjectSelect.tsx";
 import { ReadOnlyNote } from "./components/list/ReadOnlyNote.tsx";
 import { useIssueLayout } from "./use-issue-layout.ts";
-import { useListControls } from "./use-list-controls.ts";
+import { useListControls, useUrlIssueSearch } from "./use-list-controls.ts";
 import { useProjectIssues } from "./use-project-issues.ts";
 
 const route = getRouteApi("/_shell/issues/");
@@ -17,11 +19,33 @@ const route = getRouteApi("/_shell/issues/");
  * filters) stays put when the layout changes.
  */
 export function IssuesPage() {
-  const search = route.useSearch();
+  const {
+    project: projectKey,
+    view,
+    layout: requestedLayout,
+    ...filters
+  } = route.useSearch();
+
+  const navigate = route.useNavigate();
   const controls = useListControls();
-  const page = useProjectIssues(search, controls);
-  const { layout, choose } = useIssueLayout(search.layout);
-  const { project } = page;
+
+  function changeFilters(patch: typeof filters) {
+    void navigate({
+      search: (previous) => ({ ...previous, ...patch }),
+      replace: true,
+    });
+  }
+
+  const search = useUrlIssueSearch(filters.q, changeFilters);
+
+  const page = useProjectIssues(
+    { project: projectKey, view },
+    filters,
+    controls,
+  );
+
+  const { layout, choose } = useIssueLayout(requestedLayout);
+  const { project, selection } = page;
 
   return (
     <>
@@ -51,6 +75,30 @@ export function IssuesPage() {
         <ProjectIssuesSection
           page={page}
           controls={controls}
+          search={search}
+          onChange={changeFilters}
+          before={
+            "projects" in selection ? (
+              <>
+                <ProjectSelect
+                  selection={selection}
+                  onSelect={(next) => {
+                    void navigate({
+                      search: (previous) => ({ ...previous, project: next }),
+                    });
+                  }}
+                />
+                {page.applied.hasEvidence === undefined ? null : (
+                  <EvidenceFilterChip
+                    hasEvidence={page.applied.hasEvidence}
+                    onRemove={() => {
+                      changeFilters({ hasEvidence: undefined });
+                    }}
+                  />
+                )}
+              </>
+            ) : null
+          }
           layout={layout}
           onLayoutChange={choose}
         />

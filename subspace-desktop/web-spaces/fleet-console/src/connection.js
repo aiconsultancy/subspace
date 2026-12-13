@@ -1,7 +1,7 @@
 // The connection state machine for the live event stream, and the words the
 // window shows for each state. Pure: time and randomness are passed in.
 
-import { lower, wordsFor } from "./universe.js";
+import { lower, universeOf } from "./universe.js";
 
 export const BACKOFF_BASE_MS = 1000;
 export const BACKOFF_CAP_MS = 30_000;
@@ -92,7 +92,7 @@ const subspaceFleets = (words) => `Subspace Settings › ${words.fleets}`;
  * words. A token saved for another address is never sent.
  */
 export function tokenProblem(problem, origin = "local", universe = "space") {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   if (origin === "api") return apiTokenProblem(problem, words);
   const fleet = lower(words.fleet);
   if (problem === "token-address") return { short: "Token for another address", title: "Its token was saved for another address", body: `Edit the ${fleet} and paste the token for this address.` };
@@ -197,7 +197,7 @@ export function describeConnection(state, { endpoint = "", now = 0, universe = "
   const where = endpoint || "the Stargate API";
   switch (state.status) {
     case "sample": {
-      const reasons = sampleReasons(wordsFor(universe));
+      const reasons = sampleReasons(universeOf(universe).words);
       const reason = reasons[state.reason] ?? reasons["no-bridge"];
       return { label: "Sample", tone: "yellow", banner: { ...reason, retry: state.reason !== "no-bridge" } };
     }

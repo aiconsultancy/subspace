@@ -1,22 +1,23 @@
+use std::sync::Arc;
+
 use gpui_kit::Context;
-use subspace_api_client::{
-    Error,
-    issue_evidence::{
-        IssueEvidence, IssueEvidenceChanges, IssueEvidenceFields, MAX_ISSUE_EVIDENCE_IMAGES,
-    },
+use subspace_api_client::issue_evidence::{
+    EvidenceWriteError, IssueEvidence, IssueEvidenceChanges, IssueEvidenceFields,
+    MAX_ISSUE_EVIDENCE_IMAGES,
 };
 
+use super::super::AddAttempt;
 use super::{IssueEvidenceScope, Outcome};
 use crate::{
     Issues,
     issue_evidence::{
         Entry,
-        dialog::{IssueEvidenceDialog, IssueEvidenceForm},
+        dialog::{IssueEvidenceDialog, IssueEvidenceDraft, IssueEvidenceForm, Submission},
     },
 };
 
 pub(super) enum IssueEvidenceWrite {
-    Add(IssueEvidenceFields),
+    Add(Arc<AddAttempt>, bool),
     Edit(String, u32, IssueEvidenceChanges),
     RemoveEntry(String, u32),
     RemoveImage(String, String),
@@ -28,19 +29,27 @@ pub(super) enum Save {
 }
 
 impl IssueEvidenceWrite {
-    pub(super) fn send(&self, scope: &IssueEvidenceScope) -> Outcome<Result<IssueEvidence, Error>> {
+    pub(super) fn send(
+        &self,
+        scope: &IssueEvidenceScope,
+    ) -> Outcome<Result<IssueEvidence, EvidenceWriteError>> {
         if !scope.active() {
             return Outcome::Inactive;
         }
         let issue = &scope.issue;
-        Outcome::Done(scope.hub.call(|client| match self {
-            Self::Add(fields) => client.add_issue_evidence(issue, fields),
-            Self::Edit(id, version, fields) => {
-                client.edit_issue_evidence(issue, id, *version, fields)
-            }
-            Self::RemoveEntry(id, version) => client.remove_issue_evidence(issue, id, *version),
-            Self::RemoveImage(id, image) => client.remove_issue_evidence_image(issue, id, image),
-        }))
+        let result = scope.hub.call(|client| {
+            Ok(match self {
+                Self::Add(attempt, _) => attempt.send(client, issue),
+                Self::Edit(id, version, fields) => {
+                    client.edit_issue_evidence(issue, id, *version, fields)
+                }
+                Self::RemoveEntry(id, version) => client.remove_issue_evidence(issue, id, *version),
+                Self::RemoveImage(id, image) => {
+                    client.remove_issue_evidence_image(issue, id, image)
+                }
+            })
+        });
+        Outcome::Done(result.unwrap_or_else(|error| Err(error.into())))
     }
 
     pub(super) fn removal(&self) -> Option<(&str, Option<&str>)> {
@@ -56,22 +65,13 @@ impl IssueEvidenceWrite {
 impl Issues {
     pub(super) fn issue_evidence_write(
         &self,
-        issue: &str,
+        scope: &IssueEvidenceScope,
         dialog: &IssueEvidenceDialog,
         cx: &Context<Self>,
     ) -> Result<Save, &'static str> {
+        let issue = &scope.issue;
         match &dialog.form {
-            IssueEvidenceForm::Add(draft) => {
-                if !self.can_add_issue_evidence() {
-                    return Err("You can no longer change this evidence.");
-                }
-                let count = draft.screenshots.len();
-                check_capacity(count)?;
-                let [title, note, pull_request, commit] = draft.values(cx);
-                let fields = IssueEvidenceFields::new(&title, &note, &pull_request, &commit)?;
-                check_content(fields.note(), count)?;
-                Ok(Save::Send(IssueEvidenceWrite::Add(fields)))
-            }
+            IssueEvidenceForm::Add(draft) => self.add_evidence_attempt(dialog, draft, cx),
             IssueEvidenceForm::Edit {
                 draft,
                 entry,
@@ -102,6 +102,37 @@ impl Issues {
                 )))
             }
         }
+    }
+
+    fn add_evidence_attempt(
+        &self,
+        dialog: &IssueEvidenceDialog,
+        draft: &IssueEvidenceDraft,
+        cx: &Context<Self>,
+    ) -> Result<Save, &'static str> {
+        if let Submission::RetryAdd(attempt) = &dialog.phase {
+            return Ok(Save::Send(IssueEvidenceWrite::Add(attempt.clone(), true)));
+        }
+        if !self.can_add_issue_evidence() {
+            return Err("You can no longer change this evidence.");
+        }
+        let attempt = match &dialog.phase {
+            Submission::AddAgain(attempt) => Arc::new(attempt.as_new()),
+            _ => {
+                let count = draft.screenshots.len();
+                check_capacity(count)?;
+                let values = draft.values(cx);
+                let fields = IssueEvidenceFields::new(
+                    &values.title,
+                    &values.note,
+                    &values.pull_request,
+                    &values.commit,
+                )?;
+                check_content(fields.note(), count)?;
+                Arc::new(AddAttempt::new(fields))
+            }
+        };
+        Ok(Save::Send(IssueEvidenceWrite::Add(attempt, false)))
     }
 
     fn writable_evidence_entry(&self, issue: &str, id: &str) -> Result<&Entry, &'static str> {

@@ -1,7 +1,9 @@
 //! Issue evidence and its private screenshots.
 mod fields;
+mod problems;
 mod writes;
 pub use fields::{IssueEvidenceChanges, IssueEvidenceFields};
+pub use problems::{EvidenceTarget, EvidenceWriteError};
 use serde::Deserialize;
 pub use writes::{MAX_ISSUE_EVIDENCE_IMAGE_BYTES, MAX_ISSUE_EVIDENCE_IMAGES};
 
@@ -20,6 +22,7 @@ pub struct IssueEvidence {
     pub title: String,
     pub note: Option<String>,
     pub media: Vec<IssueEvidenceImage>,
+    pub media_revision: u64,
     pub pull_request_url: Option<String>,
     pub commit_sha: Option<String>,
     pub created_by: Person,
@@ -52,6 +55,16 @@ pub struct IssueEvidenceImage {
     pub size_bytes: i64,
     pub sha256: String,
     pub url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct IssueEvidenceUpload {
+    #[serde(flatten)]
+    pub image: IssueEvidenceImage,
+    pub media_revision: u64,
+    pub media: Vec<IssueEvidenceImage>,
 }
 
 impl IssueEvidence {
@@ -90,8 +103,25 @@ pub enum IssueEvidenceRead {
 enum ReadStopped {
     #[error("The evidence read was retired.")]
     Retired,
+    #[error("The issue is unavailable.")]
+    Missing,
     #[error(transparent)]
     Failed(#[from] Error),
+}
+
+impl From<EvidenceWriteError> for ReadStopped {
+    fn from(error: EvidenceWriteError) -> Self {
+        match error {
+            EvidenceWriteError::Missing(EvidenceTarget::Issue) => Self::Missing,
+            EvidenceWriteError::Missing(_) => Self::Failed(Error::NotFound),
+            EvidenceWriteError::Transport(error) => Self::Failed(error),
+            EvidenceWriteError::Removed => Self::Failed(Error::UnexpectedStatus(410)),
+            EvidenceWriteError::UploadInProgress => Self::Failed(Error::UnexpectedStatus(409)),
+            EvidenceWriteError::Problem { status, .. } => {
+                Self::Failed(Error::UnexpectedStatus(status))
+            }
+        }
+    }
 }
 
 // qual:allow(coupling, oi) reason: "Evidence reads compose the scoped client transport, checked pagination and shared media byte limits."
@@ -110,16 +140,15 @@ impl Client {
                 return Err(ReadStopped::Retired);
             }
             self.evidence_page(reference, query)
-                .map_err(ReadStopped::Failed)
         }) {
             Err(ReadStopped::Retired) => return Ok(IssueEvidenceRead::Retired),
-            Err(ReadStopped::Failed(Error::UnexpectedStatus(405 | 501))) => {
+            Err(ReadStopped::Failed(Error::Unsupported)) => {
                 return Ok(IssueEvidenceRead::Unsupported);
             }
             Err(ReadStopped::Failed(Error::UnexpectedStatus(404))) => {
                 return Ok(IssueEvidenceRead::UnmarkedNotFound);
             }
-            Err(ReadStopped::Failed(Error::NotFound)) => return Ok(IssueEvidenceRead::Missing),
+            Err(ReadStopped::Missing) => return Ok(IssueEvidenceRead::Missing),
             Err(ReadStopped::Failed(error)) => return Err(error),
             Ok(entries) => entries,
         };
@@ -137,10 +166,11 @@ impl Client {
         &self,
         reference: &str,
         query: &[(String, String)],
-    ) -> Result<Page<IssueEvidence>, Error> {
+    ) -> Result<Page<IssueEvidence>, ReadStopped> {
         let url = transport::endpoint(&self.base, &["issues", reference, "evidence"], query)?;
         let response = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())?;
-        transport::read_json(transport::check_evidence_response(response)?)
+        let response = problems::check_evidence_response(response)?;
+        Ok(transport::read_json(response)?)
     }
 
     pub(crate) fn fetch_issue_evidence_image(

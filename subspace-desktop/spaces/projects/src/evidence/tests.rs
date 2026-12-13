@@ -48,7 +48,7 @@ pub(super) fn row(number: usize, group: &str, screenshots: usize) -> Value {
         })).collect::<Vec<_>>(),
         "createdBy":{"userId":"fixture-maker", "displayName":"Ione Venn", "isFormerMember":false,"kind":"human"},
         "source":"rest", "createdAt":"2026-11-28T12:00:00Z", "updatedAt":"2026-11-28T12:00:00Z",
-        "version":1,"canEdit":false
+        "version":1,"mediaRevision":screenshots,"canEdit":false
     });
     json!({
         "id":id, "identifier":format!("TST-{number}"), "title":"Check playback and document the result",

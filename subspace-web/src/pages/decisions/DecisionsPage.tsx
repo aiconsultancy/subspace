@@ -63,6 +63,7 @@ export function DecisionsPage() {
         />
         <FilterBar
           filters={filters}
+          search={log.search}
           projects={log.projectChoices}
           onChange={change}
         />
@@ -83,12 +84,7 @@ export function DecisionsPage() {
           void list.refetch();
           void counts.refetch();
         }}
-        onClearFilters={() => {
-          change(
-            { project: null, maker: null, assignedToMe: false, q: "" },
-            { replace: false },
-          );
-        }}
+        onClearFilters={log.handleClearFilters}
       />
       {logging ? (
         <LogDecisionDrawer

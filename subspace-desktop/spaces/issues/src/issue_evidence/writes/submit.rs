@@ -1,10 +1,13 @@
 mod operation;
 
-use gpui_kit::{AppContext as _, Context, FocusHandle, Window};
+use gpui_kit::{AppContext as _, Context, Window};
 use operation::{IssueEvidenceWrite, Save};
-use subspace_api_client::{Error, issue_evidence::IssueEvidence};
+use subspace_api_client::{
+    Error,
+    issue_evidence::{EvidenceTarget, EvidenceWriteError, IssueEvidence},
+};
 
-use super::{super::dialog::Submission, IssueEvidenceScope, Outcome};
+use super::{super::dialog::Submission, IssueEvidenceScope, Outcome, focus::RemovalFocus};
 use crate::Issues;
 
 // qual:allow(coupling, oi) reason: "Evidence submission applies scoped API replies to the retained issue and dialog."
@@ -23,7 +26,7 @@ impl Issues {
         if dialog.blocked() {
             return;
         }
-        let write = self.issue_evidence_write(&scope.issue, dialog, cx);
+        let write = self.issue_evidence_write(&scope, dialog, cx);
         let Some(dialog) = &mut self.issue_evidence.writes.dialog else {
             return;
         };
@@ -70,7 +73,7 @@ impl Issues {
         &mut self,
         scope: &IssueEvidenceScope,
         write: &IssueEvidenceWrite,
-        outcome: Outcome<Result<IssueEvidence, Error>>,
+        outcome: Outcome<Result<IssueEvidence, EvidenceWriteError>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -85,7 +88,7 @@ impl Issues {
             (Some(target), Ok(saved)) => {
                 self.finish_issue_evidence_removal(&scope.issue, target, Some(saved), window, cx);
             }
-            (Some(target), Err(Error::NotFound)) => {
+            (Some(target), Err(error)) if target_missing(target.1, &error) => {
                 self.finish_issue_evidence_removal(&scope.issue, target, None, window, cx);
             }
             (None, Ok(saved)) => {
@@ -129,7 +132,7 @@ impl Issues {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let focus = self.issue_evidence_focus_after_removal(id, image);
+        let focus = RemovalFocus::capture(self, id, image);
         match (image, saved) {
             (None, _) => self.drop_issue_evidence_entry(id, cx),
             (Some(_), Some(entry)) => self.apply_issue_evidence_entry(issue, entry, cx),
@@ -143,37 +146,71 @@ impl Issues {
         &mut self,
         issue: &str,
         write: &IssueEvidenceWrite,
-        error: Error,
+        error: EvidenceWriteError,
         cx: &mut Context<Self>,
     ) {
-        if matches!(
-            (write, error),
-            (IssueEvidenceWrite::Add(_), Error::NotFound)
-        ) {
-            self.issue_evidence.writes.uploads.drop_issue(issue);
+        if error == EvidenceWriteError::Missing(EvidenceTarget::Issue) {
+            self.remove_issue_evidence(issue, cx);
+            return;
         }
-        if error == Error::Unsupported || !self.issue_evidence.writes.available {
+        if let IssueEvidenceWrite::Add(attempt, retry) = write {
+            let recovery = match error {
+                EvidenceWriteError::Removed => Some((
+                    Submission::AddAgain(attempt.clone()),
+                    "The evidence this request added has since been removed.",
+                )),
+                _ if *retry || uncertain(&error) => Some((
+                    Submission::RetryAdd(attempt.clone()),
+                    "This evidence may already be saved",
+                )),
+                _ => None,
+            };
+            if let Some((phase, notice)) = recovery
+                && let Some(dialog) = &mut self.issue_evidence.writes.dialog
+            {
+                dialog.phase = phase;
+                dialog.notice = Some(notice.into());
+                self.refresh_issue_evidence(cx);
+                cx.notify();
+                return;
+            }
+        }
+        if matches!(
+            error,
+            EvidenceWriteError::Transport(Error::Unsupported | Error::UnexpectedStatus(404))
+        ) || !self.issue_evidence.writes.available
+        {
             self.mark_issue_evidence_writes_unavailable();
             cx.notify();
             return;
         }
+        self.show_evidence_write_problem(write, &error, cx);
+    }
+
+    fn show_evidence_write_problem(
+        &mut self,
+        write: &IssueEvidenceWrite,
+        error: &EvidenceWriteError,
+        cx: &mut Context<Self>,
+    ) {
         let Some(dialog) = &mut self.issue_evidence.writes.dialog else {
             return;
         };
         let refresh = match (write, error) {
-            (IssueEvidenceWrite::Edit(..), Error::NotFound) => {
+            (IssueEvidenceWrite::Edit(..), EvidenceWriteError::Missing(EvidenceTarget::Entry)) => {
                 dialog.entry_unavailable();
                 true
             }
-            (_, Error::UnexpectedStatus(409)) if dialog.form.versioned() => {
+            (
+                _,
+                EvidenceWriteError::Problem {
+                    status: 409,
+                    current_version: Some(_),
+                    ..
+                },
+            ) if dialog.form.versioned() => {
                 dialog.phase = Submission::Conflict;
                 dialog.notice = Some("This evidence changed. Loading the latest version…".into());
-                true
-            }
-            (IssueEvidenceWrite::Add(_), Error::Network | Error::InvalidResponse) => {
-                dialog.notice = Some(
-                    "The entry may have been saved. Check Evidence before saving again.".into(),
-                );
                 true
             }
             (_, error) => {
@@ -191,40 +228,31 @@ impl Issues {
         self.issue_evidence.writes.available = false;
         self.issue_evidence.writes.uploads.pause_queued();
         if let Some(dialog) = &mut self.issue_evidence.writes.dialog
-            && dialog.phase != Submission::Saving
+            && !matches!(
+                dialog.phase,
+                Submission::Saving | Submission::RetryAdd(_) | Submission::AddAgain(_)
+            )
         {
             dialog.phase = Submission::Unavailable;
             dialog.notice = Some("This server does not accept evidence changes.".into());
         }
     }
+}
 
-    pub(super) fn issue_evidence_focus_after_removal(
-        &self,
-        id: &str,
-        image: Option<&str>,
-    ) -> FocusHandle {
-        let rows = self.issue_evidence_rows().unwrap_or_default();
-        let mut after = rows.iter().skip_while(|row| row.data.id != id);
-        let next_image = after.next().and_then(|row| {
-            let image = image?;
-            row.data
-                .media
-                .iter()
-                .skip_while(|media| media.id != image)
-                .nth(1)
-                .and_then(|media| row.image_actions.get(&media.id))
-        });
-        next_image
-            .cloned()
-            .or_else(|| {
-                after
-                    .find(|entry| self.can_edit_issue_evidence(entry))
-                    .map(|row| row.edit_focus.clone())
-            })
-            .or_else(|| {
-                self.can_add_issue_evidence()
-                    .then(|| self.issue_evidence.writes.add_focus.clone())
-            })
-            .unwrap_or_else(|| self.issue_evidence.focus.clone())
-    }
+fn target_missing(image: Option<&str>, error: &EvidenceWriteError) -> bool {
+    let target = if image.is_some() {
+        EvidenceTarget::Image
+    } else {
+        EvidenceTarget::Entry
+    };
+    *error == EvidenceWriteError::Missing(target)
+}
+
+fn uncertain(error: &EvidenceWriteError) -> bool {
+    matches!(
+        error,
+        EvidenceWriteError::Transport(
+            Error::Network | Error::InvalidResponse | Error::UnexpectedStatus(500..=599)
+        )
+    )
 }

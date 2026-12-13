@@ -71,6 +71,7 @@ def project_evidence(fixture, project, query, milestones):
     live = {row['id']: row for row in fixture.issues if not row.get('archivedAt')}
     milestones_by_id = {row['id']: row for row in milestones}
     order = {row['id']: index for index, row in enumerate(milestones)}
+    evidence_by_issue = fixture.issue_evidence.snapshot_entries()
     totals, counts = Counter(), Counter()
     groups, rows = {}, []
     missing = 0
@@ -85,20 +86,20 @@ def project_evidence(fixture, project, query, milestones):
         totals[key] += 1
         if not state_matches(state, issue):
             continue
-        entries = fixture.issue_evidence.entries.get(issue['id'], [])
+        entries = evidence_by_issue.get(issue['id'], [])
         if not entries:
             missing += issue['type'] != 'tracker' and issue['state']['type'] == 'completed'
             continue
         needle = '' if any(text in issue[field].lower() for field in ('identifier', 'title')) else text
-        count = sum(matches_entry(entry, author, needle) for entry in entries)
-        if not count:
+        matching = [entry for entry in entries if matches_entry(entry, author, needle)]
+        if not matching:
             continue
         counts[key] += 1
         groups[key] = (position, group_tracker, group_milestone)
-        previews = sorted(entries, key=newest, reverse=True)[:6]
+        previews = sorted(matching, key=newest, reverse=True)[:6]
         row = reference(issue, 'identifier', 'title', 'type', 'state')
         writable = not project.get('archivedAt') and project.get('access', {}).get('canEditWork', True)
-        row.update(parent=parent, milestone=milestone, groupKey=key, evidenceCount=count,
+        row.update(parent=parent, milestone=milestone, groupKey=key, evidenceCount=len(matching),
                    latestEvidenceAt=previews[0]['createdAt'],
                    evidence=[dict(entry, canEdit=writable) for entry in previews])
         rows.append((position, -newest(previews[0])[0], issue['id'], row))

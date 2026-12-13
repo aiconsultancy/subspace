@@ -11,7 +11,6 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     rems,
 };
-use subspace_framework::dashboard::action::card_button;
 use subspace_framework::dashboard::density::REFERENCE_REM;
 use subspace_framework::dashboard::reference_card::{self, Treatment};
 use subspace_framework::dashboard::{Tokens, panel::IconName};
@@ -118,7 +117,7 @@ impl Render for TileView {
                     ),
             );
         let (link, open) = (card.link.clone(), card.open);
-        let button = card_button(format!("{}:open", card.id), name, contents)
+        let button = reference_card::tile_button(format!("{}:open", card.id), name, contents)
             .min_w_0()
             .on_click(move |_, window, cx| open(&link, window, cx));
         let surface = reference_card::surface(button, Treatment::Outline, &tokens, cx);
