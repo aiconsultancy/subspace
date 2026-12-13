@@ -398,6 +398,12 @@ class InstalledFleet(unittest.TestCase):
         for name, value in (("ETC", self.etc), ("STATE", self.state), ("SYSTEMD", self.systemd),
                             ("SESSIONS", self.etc / "sessions")):
             self.start(patch.object(runtime, name, value))
+        # A non-enrolled render removes stale launchers and agent socket rules.
+        # Redirect both APP and the paths computed from it at import time.
+        self.installed_app = runtime.APP
+        self.start(patch.object(runtime, "APP", root / "app"))
+        self.start(patch.object(runtime, "SUBSPACE_REQUEST", runtime.APP / "bin/subspace-request"))
+        self.start(patch.object(runtime, "AGENT_TMPFILES", root / "tmpfiles.d" / runtime.AGENT_TMPFILES.name))
         self.start(patch.object(runtime, "OFFICER_EXPORT_TMPFILES",
                                 root / "tmpfiles.d" / runtime.OFFICER_EXPORT_TMPFILES.name))
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))
@@ -406,6 +412,8 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime.sessions, "write_durable", side_effect=durable))
         for name in ("directory", "run", "configure_git", "install_toolchains", "install_screenshots"):
             self.start(patch.object(runtime, name))
+        # Do not record a host-specific Node probe in the golden subprocess calls.
+        self.start(patch.object(runtime.screenshots, "flint_ready", return_value=False))
         self.start(patch.object(runtime.subprocess, "run"))
         self.start(patch.object(runtime, "account", side_effect=lambda user, home, mode=0o700, group=None: home))
         # The migration needs the web server's group, which this host lacks: web_test.py covers it.
@@ -435,6 +443,17 @@ class InstalledFleet(unittest.TestCase):
     def render(self, config, secrets):
         self.events.clear()
         runtime.render(runtime.validate(config, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
+
+    def test_local_render_cleans_up_only_inside_the_fixture(self):
+        stale = (runtime.AGENT_TMPFILES, runtime.SUBSPACE_REQUEST,
+                 runtime.APP / "bin" / runtime.crew_mapping.COMMAND)
+        for path in stale:
+            self.assertTrue(path.is_relative_to(self.root.name), path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("stale")
+        self.render(*self.fleets()["no-api"])
+        for path in stale:
+            self.assertFalse(path.exists(), path)
 
     def test_one_web_server_serves_previews_officer_code_and_sites(self):
         config, secrets = crew_fleet("ouzel")
@@ -706,9 +725,7 @@ class InstalledFleet(unittest.TestCase):
                                    {"id": "library", "url": "https://github.com/example/library"}]
         config["stargate"] = {"api": {"port": 8484}}
         # Only a Stargate whose Fleet API takes the key gets it: v0.40 and v0.41 refuse it in their config check.
-        app = Path(self.root.name) / "app"
-        self.start(patch.object(runtime, "APP", app))
-        checkout = app / "src" / f"stargate-{runtime.STARGATE_REF}"
+        checkout = runtime.APP / "src" / f"stargate-{runtime.STARGATE_REF}"
         schema = checkout / "src/api/v1/config.ts"
         schema.parent.mkdir(parents=True)
         schema.write_text("const ApiConfig = Schema.Struct({ listen: Schema.String })\n")
@@ -1153,7 +1170,9 @@ class InstalledFleet(unittest.TestCase):
             runtime.render(runtime.validate(config, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
             runtime.commission(False)
         calls = [[call.args[0], call.kwargs.get("input")] for call in runtime.subprocess.run.call_args_list]
-        return {**self.snapshot(), "subprocess calls": json.dumps(calls, indent=1).replace(self.root.name, "<root>")}
+        files = {**self.snapshot(), "subprocess calls": json.dumps(calls, indent=1).replace(self.root.name, "<root>")}
+        # Compare the same installed command paths as the original golden files.
+        return {name: text.replace("<root>/app/", f"{self.installed_app}/") for name, text in files.items()}
 
     def hosted(self):
         """A fleet on a hosted API (api.enrolment) with an OpenCode captain with crew and a Claude Agent SDK captain,
@@ -1168,10 +1187,9 @@ class InstalledFleet(unittest.TestCase):
         for name, value in (("fleet.json", config), ("secrets.json", secrets), ("extra-secrets.json", extra)):
             (self.etc / name).write_text(json.dumps(value))
             (self.etc / name).chmod(0o600)
-        sockets, tmpfiles = Path(self.root.name) / "run/agents", self.etc / "tmpfiles.conf"
-        self.request = Path(self.root.name) / "bin/subspace-request"
-        for name, value in (("AGENT_SOCKETS", sockets), ("AGENT_TMPFILES", tmpfiles), ("SUBSPACE_REQUEST", self.request)):
-            self.start(patch.object(runtime, name, value))
+        sockets, tmpfiles = Path(self.root.name) / "run/agents", runtime.AGENT_TMPFILES
+        self.request = runtime.SUBSPACE_REQUEST
+        self.start(patch.object(runtime, "AGENT_SOCKETS", sockets))
         self.start(patch.object(runtime, "stargate_has_subspace_agents", return_value=True))
         (self.state / "gateway").mkdir()  # account() makes it on a VM
         self.start(patch.object(runtime.pwd, "getpwnam", return_value=runtime.pwd.getpwuid(os.getuid())))
@@ -1212,8 +1230,8 @@ class InstalledFleet(unittest.TestCase):
         runtime.commission(False)
         gateway_home = self.state / "gateway"
         stargate = json.loads((self.etc / "stargate.json").read_text())
-        bridge = ["/opt/subspace-fleet/bin/bun",
-                  f"/opt/subspace-fleet/src/stargate-{runtime.SUBSPACE_AGENTS_COMMIT}/src/main.ts", "subspace", "mcp"]
+        bridge = [f"{runtime.APP}/bin/bun",
+                  f"{runtime.APP}/src/stargate-{runtime.SUBSPACE_AGENTS_COMMIT}/src/main.ts", "subspace", "mcp"]
         self.assertEqual(stargate["subspaceAgents"], {
             "enabled": True, "api": {"baseUrl": "https://subspace.example.com"},
             "enrolment": {"tokenFile": str(gateway_home / runtime.ENROLMENT_TOKEN)},
@@ -1285,10 +1303,12 @@ class InstalledFleet(unittest.TestCase):
         script = self.request.read_text()
         self.assertEqual(script.splitlines()[-1], f'exec {bridge[0]} {bridge[1]} subspace request --socket "$socket" "$@"')
         self.assertIn(f'socket="{sockets}/$officer/api.sock"', script)
-        # Run by a user that is not an officer's (subprocess.run is this suite's mock), it refuses.
-        self.assertFalse(pwd.getpwuid(os.getuid()).pw_name.startswith("ss-"))
-        shell = subprocess.Popen(["sh", str(self.request), "/api/v1/me"], stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True)
+        # Exercise the non-officer refusal even when an officer runs the tests.
+        identity = self.request.with_name("id")
+        identity.write_text("#!/bin/sh\necho visitor\n")
+        identity.chmod(0o755)
+        shell = subprocess.Popen(["/bin/sh", str(self.request), "/api/v1/me"], env={"PATH": str(identity.parent)},
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         _, error = shell.communicate(timeout=30)
         self.assertEqual(shell.returncode, 2, error)
         self.assertIn("run it as a fleet officer", error)
@@ -1407,7 +1427,6 @@ class InstalledFleet(unittest.TestCase):
                          runtime.crew_options(cfg, cfg["members"][1], self.state, 4097, "ses_fixture"))
 
     def use_snapshot_checkout(self, config):
-        self.start(patch.object(runtime, "APP", Path(self.root.name) / "app"))
         self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
         runtime.render_proxy.side_effect = self.render_proxy
         config["stargate"] = {**config.get("stargate", {}), "ref": "b" * 40}
@@ -1584,8 +1603,6 @@ class InstalledFleet(unittest.TestCase):
         config["captains"][1].pop("harness")
         config["fleetCheckout"] = {"defaultRepository": "project", "calendar": "daily"}
         config["stargate"]["api"] = {"port": 8484}
-        # The first render installs the crew mapping command before use_snapshot_checkout redirects APP.
-        self.start(patch.object(runtime, "APP", Path(self.root.name) / "app"))
         runtime.render_proxy.side_effect = self.render_proxy
         runtime.render(runtime.validate(config, private), extra)
         gateway = self.etc / "stargate.json"
