@@ -18,7 +18,11 @@ description: Plan a change, delegate bounded parts to your crew through Stargate
    Check the branch, base and changes with `workspace` in the target project.
    If dirty, follow **Prepare a worktree** below. Then `ensure` and `dispatch`
    independent assignments in parallel. Use `queue: true` only for an
-   intentional wait.
+   intentional wait. Give each worker its own worktree and build directory.
+   Retain the task ID. A dispatch receipt proves submission only. Check
+   history or a worker's report for the actual command, head and start time.
+   Until verified, say queued or dispatched. Investigate a missing start
+   within five minutes and release any unused shared slot.
    For an isolated review follow **Fresh independent reviews** below.
    Launch it yourself where permitted or ask authorised crew or another
    captain to launch it and return the evidence.
@@ -30,13 +34,30 @@ description: Plan a change, delegate bounded parts to your crew through Stargate
    required variant, choose another worker that does.
 3. Collect each hand-back with `wait` or `status` on its `taskID`. A crew
    member's final answer can report a blocker. If a wait expires, retain
-   the task ID and check it on the next wake. If completion notifications
+   the task ID and arrange a timed follow-up. On every wake collect all
+   outstanding results before dispatching more work. If completion wakes
    are off, arrange a direct hand-back. Resolve or escalate blockers that
    turn and continue independent work. Answer questions that arrive through
    `stargate_dm` and read `stargate_mail` when a notice points you there.
    Finish a review or investigation by reporting the result to the requester.
    Continue with steps 4 and 5 for changes assigned for delivery.
 $completion
+
+## Check-ins
+
+- In an IRC turn, before leaving work unattended or promising a check-in,
+  set `stargate_timer` with `op: "set"` and whole `minutes` until the
+  earliest outstanding deadline. Round down and handle sub-minute waits
+  now. Omit notes. Verify the returned deadline. One timer covers the ship.
+  Check `op: "status"` first so a later job never postpones an earlier one.
+- When it fires, inspect live work and collect hand-backs. Report progress
+  or a blocker in command without private details. Set the next deadline
+  or use `op: "cancel"` when all work is accounted for. A missed response
+  escalates once to the rear admiral after ten minutes. Never replay a job.
+- A local completion wake can collect results but cannot use fleet tools.
+  Reconcile the timer on the next IRC turn. If scheduling is unavailable,
+  use bounded waits or arrange a named follow-up with the rear admiral
+  before yielding. Never assume a future message will wake you.
 
 ## Prepare a worktree
 
