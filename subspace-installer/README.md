@@ -2238,14 +2238,28 @@ in its existing, separate state file.
 
 Each snapshot install generates a fresh random management key for
 CLIProxyAPI and the collector. The installer keeps it within the proxy's
-trust boundary. It restarts CLIProxyAPI and the collector timer together.
-An install with `--no-systemd` writes both configurations. To apply the new
-key, reload the systemd units and restart CLIProxyAPI and the timer together.
+trust boundary. It stages both configurations, stops collection before
+replacing them, then restarts CLIProxyAPI and the collector timer together.
+
+On an existing systemd fleet, a successful `--no-systemd` run leaves the
+new proxy and collector configuration staged. To activate it manually,
+reload the unit definitions, apply the staged files, and restart the
+firewall, proxy, collector timer and gateway in one operation. This loads
+the collector's firewall rule and switches the gateway to snapshots when
+upgrading from direct polling.
 
 ```sh
-sudo systemctl daemon-reload
-sudo systemctl restart subspace-fleet-proxy.service subspace-fleet-usage-collect.timer
+sudo flock /run/lock/subspace-fleet.lock bash -e <<'SH'
+systemctl daemon-reload
+systemctl enable subspace-fleet-usage-collect.timer
+/opt/subspace-fleet/lib/runtime.py activate-proxy
+systemctl restart subspace-fleet-firewall.service subspace-fleet-proxy.service \
+  subspace-fleet-usage-collect.timer subspace-fleet-gateway.service
+SH
 ```
+
+Checkout maintenance waits for a successful systemd-enabled installer run
+to clear the pending install marker.
 
 After CLIProxyAPI restarts with a replacement key, operators may delete
 earlier copies from gateway and officer homes.

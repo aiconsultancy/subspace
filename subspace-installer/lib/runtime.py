@@ -2,6 +2,7 @@
 """Validate fleet inputs and converge the system configuration."""
 
 import base64
+from contextvars import ContextVar
 import difflib
 import fcntl
 import grp
@@ -52,6 +53,7 @@ APP = Path("/opt/subspace-fleet")
 ETC = Path("/etc/subspace-fleet")
 STATE = Path("/var/lib/subspace-fleet")
 SYSTEMD = Path("/etc/systemd/system")
+TRACK_INSTALL_CHANGES = ContextVar("track_install_changes", default=True)
 PREFIX = "subspace-fleet-"
 GATEWAY = "ss-fleet-gateway"
 PROXY = "ss-fleet-proxy"
@@ -180,6 +182,8 @@ USAGE_COLLECTOR_UNITS = (f"{PREFIX}{USAGE_COLLECTOR}.service", f"{PREFIX}{USAGE_
 USAGE_SNAPSHOT_DIR = f"{PREFIX}usage"
 USAGE_SNAPSHOT = Path("/run") / USAGE_SNAPSHOT_DIR / "balances.json"
 QUOTA_MANAGEMENT_KEY = "quota-management-key"
+USAGE_COLLECTOR_CONFIG = "usage-collector.json"
+USAGE_COLLECTOR_FILES = (USAGE_COLLECTOR_CONFIG, QUOTA_MANAGEMENT_KEY)
 
 MODEL = r"[a-zA-Z0-9][a-zA-Z0-9._/:#-]{0,127}"
 SESSIONS = ETC / "sessions"
@@ -1957,6 +1961,11 @@ def json_text(data):
     return json.dumps(data, indent=2, ensure_ascii=True) + "\n"
 
 
+def mark_install_pending():
+    if TRACK_INSTALL_CHANGES.get():
+        (STATE / "pending").touch()
+
+
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False):
     gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
     if path.exists() and not path.is_symlink():
@@ -1964,7 +1973,7 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
         if info.st_uid == 0 and info.st_gid == gid and stat.S_IMODE(info.st_mode) == mode and path.read_text() == content:
             return
     if pending:
-        (STATE / "pending").touch()
+        mark_install_pending()
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as stream:
         temp = Path(stream.name)
         try:
@@ -3254,7 +3263,7 @@ def own_file(path, content, user):
                 return
         except ValueError:
             pass  # Replace an invalid file with the installer-managed contents.
-    (STATE / "pending").touch()
+    mark_install_pending()
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="ascii") as stream:
         temp = Path(stream.name)
         try:
@@ -3372,7 +3381,7 @@ def irc_officer(cfg, person, registration):
     }
 
 
-def render_proxy(cfg, management_key):
+def render_proxy(cfg, management_key, *, stage=None):
     home = account(PROXY, STATE / "proxy")
     proxy = cfg["proxy"]
     panel = web.management(cfg)
@@ -3393,24 +3402,22 @@ def render_proxy(cfg, management_key):
             web.management_hash(APP / "bin/caddy", hashed, management_key) if panel else management_key)
     if not panel:
         (ETC / web.MANAGEMENT_HASH).unlink(missing_ok=True)
-    config_path = save_settings("proxy", options, PROXY)
+    config_path = ETC / "proxy.json"
+    if stage is None:
+        save_settings("proxy", options, PROXY)
+    else:
+        write(stage / config_path.name, json_text(options), 0o640, PROXY)
     # CLIProxyAPI keeps the panel it downloads beside its config unless told otherwise; /etc is read-only to it.
     env = {"MANAGEMENT_STATIC_PATH": str(home / "static")} if panel else None
     return serve_unit("proxy", "CLIProxyAPI model proxy", f"{APP}/bin/cli-proxy-api --local-model --config {config_path}", PROXY, user_paths=[home],
                       env=env, service_options=memory.SHARED_OPTIONS)
 
 
-def usage_collector_units(cfg, management_key):
-    config = ETC / "usage-collector.json"
+def usage_collector_units(cfg, management_key, stage):
+    config = ETC / USAGE_COLLECTOR_CONFIG
     proxy = quota_proxy(cfg, ETC)
-    key = Path(proxy["managementKeyFile"])
-    if management_key is None:
-        for path in (config, key):
-            path.unlink(missing_ok=True)
-        return []
-
-    own_file(key, management_key, PROXY)
-    own_file(config, json_text({"usageCollector": {
+    own_file(stage / QUOTA_MANAGEMENT_KEY, management_key, PROXY)
+    own_file(stage / config.name, json_text({"usageCollector": {
         "enabled": True, "providers": list(USAGE_GUARD_MODELS),
         "proxy": proxy, "snapshotFile": str(USAGE_SNAPSHOT),
     }}), PROXY)
@@ -3418,7 +3425,8 @@ def usage_collector_units(cfg, management_key):
     description = "Collect Stargate provider quota"
     serve_unit(
         USAGE_COLLECTOR, description, f"{APP}/bin/bun {stargate_entry(cfg)} usage collect --config {config}",
-        PROXY, [proxy_unit], oneshot=True, toolchain=False, unit_options=[f"PartOf={proxy_unit}"],
+        PROXY, oneshot=True, toolchain=False,
+        unit_options=[f"After={proxy_unit}", f"Requisite={proxy_unit}", f"PartOf={proxy_unit}"],
         # The collector reads quota over HTTP. Hide the proxy's home before any OAuth files exist there.
         service_options=[f"RuntimeDirectory={USAGE_SNAPSHOT_DIR}", "RuntimeDirectoryMode=0755",
                          "RuntimeDirectoryPreserve=yes", "TimeoutStartSec=15s",
@@ -3431,6 +3439,27 @@ def usage_collector_units(cfg, management_key):
         "", "[Install]", "WantedBy=timers.target", "",
     ]), 0o644)
     return USAGE_COLLECTOR_UNITS
+
+
+def activate_proxy():
+    stage = ETC / "staged-proxy"
+    proxy = stage / "proxy.json"
+    if not proxy.exists():
+        return
+    # Quiesce collection before changing the key. The installer restarts the proxy and timer together.
+    service, timer = USAGE_COLLECTOR_UNITS
+    require(stop_units([timer]) and stop_units([service]), "Could not stop the usage collector.")
+    for name in USAGE_COLLECTOR_FILES:
+        source = stage / name
+        if source.exists():
+            own_file(ETC / name, source.read_text(), PROXY)
+        else:
+            (ETC / name).unlink(missing_ok=True)
+    write(ETC / proxy.name, proxy.read_text(), 0o640, PROXY)
+    proxy.unlink()
+    for name in USAGE_COLLECTOR_FILES:
+        (stage / name).unlink(missing_ok=True)
+    stage.rmdir()
 
 
 def loopback_api(api):
@@ -4073,7 +4102,9 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
     if not cfg["fleetCheckout"]:
         return
-    dirty = STATE / "pending"
+    if (STATE / "pending").exists():
+        print("Fleet checkout waits for the current installer changes to be applied.")
+        return
     receipt = STATE / "pending-fleet-checkouts"
     rejected = ETC / "fleet-checkouts-rejected.json"
     rear, *captains = cfg["members"]
@@ -4084,9 +4115,6 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     progress = (read_json(receipt, private=True) if receipt.exists() else
                 {"previous": active, "phase": "staging", "staged": active})
     recovering = progress["phase"] == "activating"
-    if dirty.exists() and not recovering:
-        print("Fleet checkout waits for the current installer changes to be applied.")
-        return
     previous = progress["previous"]
     saved = progress["staged"]
     sources = ETC / "repository-sources.json"
@@ -4187,7 +4215,12 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     def activate(rows, restart=True, recovering=False):
         nonlocal restart_attempted
         candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=rows)
-        render(candidate, read_json(ETC / "extra-secrets.json", private=True), install=False)
+        # The checkout receipt tracks these writes and allows checkout recovery to retry them.
+        tracking = TRACK_INSTALL_CHANGES.set(False)
+        try:
+            render(candidate, read_json(ETC / "extra-secrets.json", private=True), install=False)
+        finally:
+            TRACK_INSTALL_CHANGES.reset(tracking)
         run(APP / "lib/runtime.py", "check")
         if not restart:
             return
@@ -4220,14 +4253,13 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         require(fleet_checkout.wait_for(healthy, 90), "The fleet did not report the expected crew checkouts.")
 
     users = [GATEWAY, *(f"ss-{person['id']}" for person in cfg["members"])]
-    if progress["phase"] == "activating":
+    if recovering:
         with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
             require(fleet_checkout.wait_for(lambda: services_idle(recovering=True), 90),
                     "Fleet checkout recovery is waiting for running work to finish.")
             activate(previous, recovering=True)
-            write(registry, json_text(previous), durable=True)
+            write(registry, json_text(previous), pending=False, durable=True)
             write(rejected, json_text(progress["signature"]), pending=False, durable=True)
-            dirty.unlink(missing_ok=True)
             receipt.unlink()
         return
 
@@ -4285,7 +4317,6 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
             authorized = set(desired(defer_failure=True))
             ready = [row for row in saved if row in previous or fleet_checkout.canonical(row["url"]) in authorized]
             if ready == previous:
-                dirty.unlink(missing_ok=True)
                 receipt.unlink()
                 return
             signature["repositories"] = sorted(authorized)
@@ -4297,7 +4328,6 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
             except CheckoutBusy as error:
                 activate(previous, restart=False)
                 run("systemctl", "daemon-reload")
-                dirty.unlink(missing_ok=True)
                 write(receipt, json_text(progress), pending=False, durable=True)
                 print(error)
                 for row in ready:
@@ -4310,12 +4340,10 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
                         events.append(("failed", "Checkout activation failed. See the fleet journal for the recovery result.", fleet_checkout.canonical(row["url"])))
                 activate(previous, restart=restart_attempted, recovering=True)
                 write(rejected, json_text(signature), pending=False, durable=True)
-                dirty.unlink(missing_ok=True)
                 receipt.unlink()
                 raise
-            write(registry, json_text(ready), durable=True)
+            write(registry, json_text(ready), pending=False, durable=True)
             rejected.unlink(missing_ok=True)
-            dirty.unlink(missing_ok=True)
             receipt.unlink()
             for row in ready:
                 if row not in previous:
@@ -4742,8 +4770,15 @@ def render(cfg, extra, prune=False, *, install=True):
     if install:
         # A dot keeps snapshot keys outside the alphabet accepted for model client keys.
         snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg) else None
-        units = [render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key")),
-                 *usage_collector_units(cfg, snapshot_key)]
+        stage = ETC / "staged-proxy"
+        for name in ("proxy.json", *USAGE_COLLECTOR_FILES):
+            (stage / name).unlink(missing_ok=True)
+        staged = snapshot_key is not None or (ETC / USAGE_COLLECTOR_CONFIG).exists()
+        if staged:
+            directory(stage, 0o700)
+        units = [render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"), stage=stage if staged else None)]
+        if snapshot_key is not None:
+            units.extend(usage_collector_units(cfg, snapshot_key, stage))
         collector_uid = pwd.getpwnam(PROXY).pw_uid if snapshot_key is not None else None
         quota_settings = {}
     else:
@@ -5019,7 +5054,7 @@ def render(cfg, extra, prune=False, *, install=True):
     publish_ready(pins)
 
 
-def commission(prune, existing=False):
+def commission(prune, existing=False, *, restart_marker=None):
     """Pin every crew-hosting captain's root session on its running engine; re-render once if any is new.
 
     With existing, only reconcile already pinned roots on engines that answer now, so a changed policy
@@ -5063,13 +5098,9 @@ def commission(prune, existing=False):
         if new:
             pinned.append(person["id"])
     if pinned:
-        try:
-            render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune, install=False)
-        except BaseException:
-            # A failed re-render restarts nothing: running services keep the configuration they loaded, and
-            # a captain's readiness marker is only written once a render completes.
-            (STATE / "pending").unlink(missing_ok=True)
-            raise
+        render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune, install=False)
+        if restart_marker is not None:
+            restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
     require(not failed, " ".join(failed) + " The gateway keeps serving the rest of the fleet without "
             "unpinned captains. Fix the cause and run the installer again.")
@@ -5441,7 +5472,9 @@ def main(args):
                 print(line)
             print("\n".join(irc_sign_in(cfg, bundles, installed=False)))
     elif verb == "commission":
-        commission(tail[0] == "true", existing="existing" in tail[1:])
+        existing = tail[1:] == ["existing"]
+        commission(tail[0] == "true", existing=existing,
+                   restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None)
     elif verb == "engine":
         engine(tail[0], attach="attach" in tail[1:])
     elif verb == "gateway":
@@ -5461,6 +5494,8 @@ def main(args):
     elif verb == "preview-publisher":
         # The publisher's unit, for install.sh to start it again if activation fails after share-previews.
         print(f"{PREFIX}{PREVIEW_PUBLISHER}.service")
+    elif verb == "activate-proxy":
+        activate_proxy()
     elif verb == "share-previews":
         # In install.sh's activation, just before the units start: previews published before the web server served
         # them become its group's (lib/web.py share_previews).

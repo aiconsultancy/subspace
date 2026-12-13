@@ -421,7 +421,7 @@ class MigrationTests(unittest.TestCase):
 
 
 class ActivationTests(unittest.TestCase):
-    def activate(self, failing="", share=1, pending=False):
+    def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False):
         """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -429,15 +429,22 @@ class ActivationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             (root / "etc").mkdir()
-            (root / "etc" / "units").write_text("subspace-fleet-web.service\n")
+            units = ["subspace-fleet-web.service"]
+            if snapshot:
+                units += ["subspace-fleet-proxy.service", "subspace-fleet-usage-collect.timer"]
+                stage = root / "etc/staged-proxy"
+                stage.mkdir()
+                (stage / "proxy.json").touch()
+            (root / "etc" / "units").write_text("\n".join(units) + "\n")
             if pending:
                 (root / "pending").touch()
             program = f"""set -euo pipefail
-no_systemd=false etc={root}/etc state={root} app={root}/app
+no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} app={root}/app
 systemctl() {{ echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi; }}
 python3() {{
     if [[ $2 == preview-publisher ]]; then echo subspace-fleet-preview-publisher.service; return 0; fi
-    echo "python3 $2"; return {share}
+    echo "python3 $2"
+    if [[ $2 == activate-proxy ]]; then [[ $2 != "{failing}" ]]; else return {share}; fi
 }}
 grep() {{ return 0; }}
 disable_units() {{ :; }}
@@ -467,6 +474,24 @@ echo activated
         self.assertEqual(result.stdout.splitlines()[2:], [
             "python3 share-previews", "systemctl restart subspace-fleet-web.service",
             "systemctl start subspace-fleet-preview-publisher.service"])
+
+    def test_staged_proxy_is_applied_only_when_activating_services(self):
+        manual = self.activate(pending=True, snapshot=True, no_systemd=True)
+        self.assertEqual(manual.returncode, 0, manual.stderr)
+        self.assertNotIn("activate-proxy", manual.stdout)
+        self.assertNotIn("systemctl", manual.stdout)
+
+        automatic = self.activate(pending=True, snapshot=True)
+        self.assertEqual(automatic.returncode, 0, automatic.stderr)
+        self.assertEqual(automatic.stdout.splitlines()[-3:], [
+            "python3 activate-proxy",
+            "systemctl restart subspace-fleet-web.service subspace-fleet-proxy.service subspace-fleet-usage-collect.timer",
+            "activated"])
+
+        failed = self.activate(pending=True, snapshot=True, failing="activate-proxy")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("activate-proxy", failed.stdout)
+        self.assertNotIn("systemctl restart", failed.stdout)
 
 
 class PlanTests(unittest.TestCase):

@@ -920,13 +920,15 @@ class InstalledFleet(unittest.TestCase):
         self.assertTrue(self.store.confirmed.exists())
         self.assertFalse(sessions.SessionRecord(self.etc / "sessions", "vireo").confirmed.exists())
 
-    def test_a_failed_re_render_asks_for_no_restart(self):
+    def test_a_failed_re_render_keeps_install_pending_and_asks_for_no_restart(self):
         self.commission_setup("ouzel")
         pending = self.state / "pending"
+        restart = self.state / "restart-after-commission"
         with patch.object(runtime, "render", side_effect=lambda *_args, **_kwargs: pending.touch() or 1 / 0), \
                 self.assertRaises(ZeroDivisionError):
-            runtime.commission(False)
-        self.assertFalse(pending.exists())
+            runtime.commission(False, restart_marker=restart)
+        self.assertTrue(pending.exists())
+        self.assertFalse(restart.exists())
         self.assertTrue(self.store.confirmed.exists())
         self.assertFalse((self.etc / "sessions/ouzel.ready").exists())
 
@@ -1426,16 +1428,37 @@ class InstalledFleet(unittest.TestCase):
             runtime.write(self.state / home / "quota-management-key", old_key)
         proxy = self.etc / "proxy.json"
         collector = self.etc / "usage-collector.json"
+        key_file = self.etc / runtime.QUOTA_MANAGEMENT_KEY
+        live = (proxy, collector, key_file)
+        stage = self.etc / "staged-proxy"
+        stopped = self.start(patch.object(runtime, "stop_units", return_value=True))
+        service, timer = runtime.USAGE_COLLECTOR_UNITS
         previous_key = old_key
 
         for _ in range(2):
+            before = [path.read_bytes() if path.exists() else None for path in live]
             runtime.subprocess.run.reset_mock()
             runtime.main(["render", str(fleet), str(secrets), "false"])
 
+            self.assertEqual([path.read_bytes() if path.exists() else None for path in live], before)
+            settings = runtime.read_json(stage / collector.name)["usageCollector"]
+            key = (stage / key_file.name).read_text()
+            self.assertEqual(runtime.read_json(stage / proxy.name)["management"]["secret-key"], key)
+            self.assertEqual(Path(settings["proxy"]["managementKeyFile"]), key_file)
+            stopped.reset_mock()
+            stopped.return_value = False
+            with self.assertRaisesRegex(runtime.Invalid, "Could not stop the usage collector"):
+                runtime.main(["activate-proxy"])
+            self.assertEqual([path.read_bytes() if path.exists() else None for path in live], before)
+            stopped.reset_mock()
+            stopped.return_value = True
+            runtime.main(["activate-proxy"])
+            self.assertEqual([call.args for call in stopped.call_args_list], [([timer],), ([service],)])
+            self.assertFalse(stage.exists())
+
             guard = runtime.read_json(self.etc / "stargate.json")["usageGuard"]
-            settings = runtime.read_json(collector)["usageCollector"]
-            key_file = Path(settings["proxy"]["managementKeyFile"])
-            key = key_file.read_text()
+            self.assertEqual(runtime.read_json(collector)["usageCollector"], settings)
+            self.assertEqual(key_file.read_text(), key)
             self.assertRegex(key, r"^ss\.[a-f0-9]{64}$")
             self.assertNotEqual(key, previous_key)
             self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], key)
@@ -1456,12 +1479,26 @@ class InstalledFleet(unittest.TestCase):
             (self.state / "pending").unlink()
             previous_key = key
 
-        service, timer = runtime.USAGE_COLLECTOR_UNITS
-        self.assertIn("PartOf=subspace-fleet-proxy.service", (self.systemd / service).read_text())
+        collector_unit = (self.systemd / service).read_text().splitlines()
+        proxy_unit = "subspace-fleet-proxy.service"
+        for directive in ("After", "Requisite", "PartOf"):
+            self.assertIn(f"{directive}={proxy_unit}", collector_unit)
+        self.assertFalse(any(proxy_unit in line for line in collector_unit
+                             if line.startswith(("Wants=", "Requires="))))
         self.assertTrue({service, timer, "subspace-fleet-proxy.service"} <=
                         set((self.etc / "units").read_text().splitlines()))
         for home in ("gateway", "agents/atlas"):
             self.assertEqual((self.state / home / "quota-management-key").read_text(), old_key)
+
+        with patch.object(runtime, "collects_usage", return_value=False):
+            runtime.main(["render", str(fleet), str(secrets), "false"])
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
+        self.assertEqual(key_file.read_text(), previous_key)
+        self.assertTrue(collector.exists())
+        runtime.main(["activate-proxy"])
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], old_key)
+        self.assertFalse(key_file.exists())
+        self.assertFalse(collector.exists())
 
     def test_direct_polling_uses_the_supplied_management_key(self):
         config, private = crew_fleet("ouzel")
@@ -1511,6 +1548,9 @@ class InstalledFleet(unittest.TestCase):
         self.store.save({"sessionID": "ses_fixture", "directory": str(workspace), "project": str(workspace / "project"),
                          "crew": list(fixture.CREW), "confirmed": True})
         runtime.render(runtime.validate(config, private, checkout_rows=staged), extra)
+        with patch.object(runtime, "stop_units", return_value=True):
+            runtime.activate_proxy()
+        (self.state / "pending").unlink()
         protected = [self.etc / name for name in ("proxy.json", "usage-collector.json", "quota-management-key")]
         protected.extend(self.systemd / unit for unit in ("subspace-fleet-proxy.service", *runtime.USAGE_COLLECTOR_UNITS))
         before = [(path.read_bytes(), path.stat().st_ino) for path in protected]
@@ -1538,6 +1578,42 @@ class InstalledFleet(unittest.TestCase):
         after = runtime.read_json(gateway)
         self.assertEqual(after["usageGuard"], settings["usageGuard"])
         self.assertNotIn("example/library", after["api"]["pullRequestRepositories"].values())
+
+    def test_checkout_recovery_defers_an_interrupted_upgrade_to_snapshots(self):
+        config, private, extra, _, _, _ = self.hosted()
+        config["captains"][1].pop("harness")
+        config["fleetCheckout"] = {"defaultRepository": "project", "calendar": "daily"}
+        config["stargate"]["api"] = {"port": 8484}
+        runtime.render_proxy.side_effect = self.render_proxy
+        runtime.render(runtime.validate(config, private), extra)
+        gateway = self.etc / "stargate.json"
+        proxy = self.etc / "proxy.json"
+        self.assertIn("proxy", runtime.read_json(gateway)["usageGuard"])
+        direct_proxy = proxy.read_bytes()
+
+        receipt = self.state / "pending-fleet-checkouts"
+        runtime.write(receipt, runtime.json_text({
+            "previous": [], "staged": [], "phase": "activating", "ircKeys": [],
+            "signature": {"stargateRef": config["stargate"]["ref"], "repositories": []},
+        }))
+        self.use_snapshot_checkout(config)
+        cfg = runtime.validate(config, private)
+        runtime.render(cfg, extra)
+        self.assertIn("snapshotFile", runtime.read_json(gateway)["usageGuard"])
+        self.assertEqual(proxy.read_bytes(), direct_proxy)
+        self.assertFalse((self.etc / "usage-collector.json").exists())
+        pending = self.state / "pending"
+        self.assertTrue(pending.exists())
+
+        before = self.snapshot()
+        runtime.subprocess.run.reset_mock()
+        runtime.run.reset_mock()
+        with patch.object(runtime, "render") as render:
+            runtime.provision_fleet_checkouts(config, private, cfg, {})
+        render.assert_not_called()
+        runtime.run.assert_not_called()
+        runtime.subprocess.run.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
 
     def test_usage_guard_keeps_the_management_key_away_from_a_native_rear_admirals_tools(self):
         config, private = crew_fleet("ouzel")
