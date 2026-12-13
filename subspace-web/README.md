@@ -184,6 +184,13 @@ saved in this browser under `localStorage` `subspace.comments.order`
 (`newest` or `oldest`; newest until one is chosen). Details:
 [the change record](docs/changes/comment-order/README.md).
 
+## Decision discussion
+
+Open a decision to read its comments and expand replies. The browser
+remembers one comment order across issue and decision discussions. Newest
+first puts the comment box above the threads. Oldest first puts it below.
+Replies stay in conversation order.
+
 ## Checks
 
 ```sh
