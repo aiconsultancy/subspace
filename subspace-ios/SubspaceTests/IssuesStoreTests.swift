@@ -187,6 +187,22 @@ final class IssuesStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot.rows.first { $0.id == "issue-sub-101" }, newer)
     }
 
+    func testAnOlderReadAfterANewerListIsNotCachedButReread() async throws {
+        let open = Task { await store.open("issue-sub-101") }
+        try await waitFor("read")
+        service.base.simulateServerEdit(issueId: "issue-sub-101", title: "Newer title")
+        try await passThrough { await store.reload() }
+
+        service.release(kind: "read")
+        await finish(open)
+        XCTAssertNil(store.snapshot.details["issue-sub-101"], "the older detail is not cached")
+
+        try await waitFor("read")
+        service.release(kind: "read")
+        await eventually { self.store.snapshot.openDetail != nil }
+        XCTAssertEqual(store.snapshot.openDetail?.fields.title, "Newer title")
+    }
+
     /// The open P1 on #248: a superseded request's `forbidden` tore down the newer session.
     func testAForbiddenFromAnOldScopeNeverRefusesTheNewOne() async throws {
         for kind in ["list", "page", "search"] {

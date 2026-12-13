@@ -204,12 +204,6 @@ final class IssuesStore {
         guard let old = scope else { return }
         old.cancelAll()
         scope = Scope()
-        // The old scope's writes were cancelled with it; their drafts stay unless the server answers.
-        mutate {
-            $0.saving = []
-            $0.commenting = []
-            $0.isCreating = false
-        }
         // Started before any suspension, so each belongs to this scope: a later refusal, close or
         // access change cancels it like any other request.
         let work = [
@@ -230,9 +224,14 @@ final class IssuesStore {
 
     // MARK: Writes
 
+    /// The edit to show for an issue, only while the device can read that issue.
+    func edit(for id: String) -> DraftStore.Edit? {
+        snapshot.details[id] == nil ? nil : drafts.edits[id]
+    }
+
     /// Saves the issue's edit as a sparse update against the version the edit was made on.
     func save(_ id: String) async {
-        guard scope != nil, let edit = drafts.edits[id] else { return }
+        guard scope != nil, !snapshot.saving.contains(id), let edit = drafts.edits[id] else { return }
         switch edit.submission {
         case .invalid(let message): mutate { $0.setNotice(id, message) }
         case .unchanged: drafts.cancelEditing(id)
@@ -258,17 +257,19 @@ final class IssuesStore {
         case .success(let valid): body = valid
         case .failure(let message): return mutate { $0.setNotice(id, message) }
         }
-        mutate { $0.commenting.insert(id) }
+        mutate {
+            $0.commenting.insert(id)
+            $0.setNotice(id, nil)
+        }
+        let sent = drafts.sent(id)
         let confirm = Effect<IssueDetail>(confirmed: { [drafts] _ in drafts.confirmComment(id, submitted: text) }) { [drafts] in
-            drafts.discard(id)
+            drafts.discard(id, unchangedSince: sent)
         }
         await start(.comment(id), .issue(id), effect: confirm) { service in
             try await service.addComment(IssueCommentCreateRequest(issueId: id, body: body))
         } apply: { state, updated in
-            state.commenting.remove(id)
             state.store(updated)
         } otherwise: { state, error in
-            state.commenting.remove(id)
             state.setNotice(id, error.writeMessage)
         }?.value
     }
@@ -291,17 +292,14 @@ final class IssuesStore {
             $0.createError = nil
         }
         let confirm = Effect<IssueDetail>(confirmed: { [drafts] _ in drafts.confirmNewIssue(draft) }) { [drafts] in
-            drafts.newIssue = .init()
+            if drafts.newIssue == draft { drafts.newIssue = .init() }
         }
         await start(.create, .project, effect: confirm) { service in
             try await service.createIssue(IssueCreateRequest(projectId: projectId, title: title, description: description))
         } apply: { state, created in
-            state.isCreating = false
-            guard state.catalogue?.projects.contains(where: { $0.id == created.fields.projectId }) == true else { return }
             state.store(created)
-            state.openIssue = .init(id: created.id, status: .loaded)
+            if state.details[created.id] != nil { state.openIssue = .init(id: created.id, status: .loaded) }
         } otherwise: { state, error in
-            state.isCreating = false
             state.createError = error.writeMessage
         }?.value
     }
@@ -314,18 +312,17 @@ final class IssuesStore {
             $0.saving.insert(id)
             $0.setNotice(id, nil)
         }
+        let sent = drafts.sent(id)
         let confirm = Effect<IssueDetail>(confirmed: { [drafts] saved in
             if let submitted { drafts.confirm(id, submitted: submitted, saved: saved) }
         }) { [drafts] in
-            drafts.discard(id)
+            drafts.discard(id, unchangedSince: sent)
         }
         await start(.update(id), .issue(id), effect: confirm) { service in
             try await service.updateIssue(request)
         } apply: { state, saved in
-            state.saving.remove(id)
             state.store(saved)
         } otherwise: { state, error in
-            state.saving.remove(id)
             guard case .staleVersion(let latest) = error else { return state.setNotice(id, error.writeMessage) }
             state.setNotice(id, "This issue was updated elsewhere. Your unsent text is still here.")
             if let latest { state.store(latest) }
@@ -371,17 +368,16 @@ final class IssuesStore {
         let service = service
         let task = Task { [weak self] in
             if let debounce { try? await Task.sleep(for: debounce) }
-            guard !Task.isCancelled else { return }
             await self?.settle(key, token, scope, level, effect, { try await call(service) }, apply, otherwise)
         }
         scope.hold(key, task)
         return task
     }
 
-    /// Runs one call and decides what its outcome means. The order matters: an ended store
-    /// drops everything, a revocation is always reported, a write's answer settles its drafts,
-    /// and only then does the one staleness check decide whether the outcome may touch the
-    /// snapshot at all.
+    /// Runs one call, unless it was cancelled first, and decides what its outcome means. The
+    /// order matters: an ended store drops everything; a write is no longer in flight, whichever
+    /// scope asked; a revocation is always reported; a write's answer settles its drafts; and
+    /// only then does the one staleness check decide whether the outcome may touch the snapshot.
     private func settle<Value: Sendable>(
         _ key: RequestKey,
         _ token: Int,
@@ -394,21 +390,31 @@ final class IssuesStore {
     ) async {
         let outcome: Result<Value, IssueServiceError>
         do {
+            try Task.checkCancellation()
             outcome = .success(try await call())
         } catch {
             outcome = .failure(error as? IssueServiceError ?? .failure(.unknown))
         }
         guard scope != nil else { return }
+        if key.isWrite { mutate { $0.finishWrite(key) } }
         if case .failure(.failure(.deviceRevoked)) = outcome { onRevoked() }
         switch outcome {
         case .success(let value): effect?.confirmed(value)
         case .failure(let error) where error.lostAccess != nil: effect?.refused()
         case .failure: break
         }
-        guard origin === scope, origin.finish(key, token) else { return }
+        guard origin === scope, origin.finish(key, token) else {
+            // The server applied a write an older scope asked for: reread it here if it is shown.
+            if case .success = outcome, key.isWrite, case .issue(let id) = level, snapshot.shows(id) {
+                _ = startRead(id)
+            }
+            return
+        }
         switch outcome {
         case .success(let value):
             mutate { apply(&$0, value) }
+            // A detail older than its row was not cached: read the issue again.
+            if case .issue(let id) = level, snapshot.isBehindItsRow(id) { _ = startRead(id) }
         case .failure(.failure(.forbidden)) where level == .account:
             refuse()
         case .failure(let error):
@@ -438,7 +444,10 @@ final class IssuesStore {
     private func refuse() {
         scope?.cancelAll()
         scope = Scope()
-        snapshot = IssuesSnapshot(phase: .refused, tab: snapshot.tab, filters: snapshot.filters)
+        snapshot = IssuesSnapshot(
+            phase: .refused, tab: snapshot.tab, filters: snapshot.filters,
+            saving: snapshot.saving, commenting: snapshot.commenting, isCreating: snapshot.isCreating
+        )
     }
 
     private func mutate(_ change: (inout IssuesSnapshot) -> Void) {
@@ -459,6 +468,13 @@ private enum RequestKey: Hashable {
     case update(String)
     case comment(String)
     case create
+
+    var isWrite: Bool {
+        switch self {
+        case .update, .comment, .create: true
+        case .list, .page, .quickJump, .detail: false
+        }
+    }
 
     func supersedes(_ other: RequestKey) -> Bool {
         if self == other { return true }
@@ -512,8 +528,6 @@ private extension IssuesSnapshot {
     /// Drops one issue the API no longer lets this device read.
     mutating func forget(_ id: String, because failure: IssueFailure) {
         details[id] = nil
-        saving.remove(id)
-        commenting.remove(id)
         for index in groups.indices {
             groups[index].rows.removeAll { $0.id == id }
         }
@@ -523,12 +537,38 @@ private extension IssuesSnapshot {
         }
     }
 
-    /// Caches a detail unless a newer one is cached, and shows it in its row and when open.
+    /// Caches a detail and shows it in its row and when open, unless the catalogue no longer
+    /// shows its project or a newer version is cached or listed.
     mutating func store(_ detail: IssueDetail) {
-        if let cached = details[detail.id], cached.fields.version > detail.fields.version { return }
+        if let catalogue, !catalogue.projects.contains(where: { $0.id == detail.fields.projectId }) { return }
+        let newest = max(details[detail.id]?.fields.version ?? .min, row(detail.id)?.version ?? .min)
+        if newest > detail.fields.version { return }
         details[detail.id] = detail
         replaceRow(detail.fields)
         if openIssue?.id == detail.id { openIssue?.status = .loaded }
+    }
+
+    func row(_ id: String) -> IssueListItem? {
+        rows.first { $0.id == id }
+    }
+
+    func shows(_ id: String) -> Bool {
+        openIssue?.id == id || details[id] != nil
+    }
+
+    /// Whether the open issue's detail is missing or older than its row.
+    func isBehindItsRow(_ id: String) -> Bool {
+        guard openIssue?.id == id, let row = row(id) else { return false }
+        return (details[id]?.fields.version ?? .min) < row.version
+    }
+
+    mutating func finishWrite(_ key: RequestKey) {
+        switch key {
+        case .update(let id): saving.remove(id)
+        case .comment(let id): commenting.remove(id)
+        case .create: isCreating = false
+        default: break
+        }
     }
 
     mutating func setNotice(_ id: String, _ notice: String?) {

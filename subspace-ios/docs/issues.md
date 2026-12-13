@@ -46,8 +46,8 @@ and write validation. Task 13 owns moving Issues navigation into the app shell.
 
 `IssuesStore` will replace the three view models as the one owner of Issues
 state for a paired identity. It is not wired into the app yet. Views will read
-its `IssuesSnapshot` and send it intents. This version covers reads: the list,
-tabs, search, paging, Quick Jump and the open issue.
+its `IssuesSnapshot` and send it intents. It covers the list, tabs, search,
+paging, Quick Jump, the open issue and writes.
 
 - Every service call goes through one gateway, and its `settle` alone decides
   what an outcome means. An ended store drops every outcome. A device-revoked
@@ -64,22 +64,34 @@ tabs, search, paging, Quick Jump and the open issue.
   details and Quick Jump matches of projects that are no longer visible. If
   that reload fails, the rows stay, the list shows the failure, and a page it
   superseded can be retried.
-- A row is never replaced by an older version of the issue.
+- A detail read never replaces a newer row or cached detail. When the open
+  issue's read is older than its row, it is not cached and the issue is read
+  again; a reload's list replaces rows as it finds them.
+- Nothing caches an issue whose project the catalogue no longer shows.
 
 Writes go through the same gateway: saving an edit, the state and assignee
 quick changes, comments and creating an issue. A save sends only the fields
 the edit changed, against the version the edit was made on.
 
+- A write stays in flight until its request settles, whichever scope asked: an
+  access change does not free it, so the same write is not sent twice while
+  the server may still apply it. A write cancelled before it was sent is freed
+  at once.
 - A write's answer settles its drafts whichever scope asked, because the
   server has acted on it. A confirmed write clears the text it sent and keeps
-  anything typed since. A refused write (`forbidden` or `notFound`) clears
-  the drafts of that issue, or the new-issue draft for a create, as the view
-  models do today; a refused create is not an account refusal.
+  anything typed since; when an older scope asked, the store rereads the
+  issue if it is shown. A refused write (`forbidden` or `notFound`) clears
+  the text it was sent with, for that issue or the new issue, as the view
+  models do today; text typed since stays. A refused create is not an account
+  refusal.
 - A stale-version conflict keeps the drafts. The store caches the latest
   version, rereading it when the conflict did not carry it. Each edit follows
   newer cached versions: fields the member did not touch take the server's
   value, and a field changed differently on both sides is a conflict that
-  blocks saving until the member keeps their changes.
+  blocks saving until the member keeps their changes or the server's value
+  comes to match theirs. A late confirmation never moves an edit back to an
+  older version. Views read an edit through `IssuesStore.edit(for:)`, which
+  offers none for an issue the device can no longer read.
 
 `DraftStore` keeps unsent issue text by issue: edits, comments and the new
 issue. It outlives reloads, access changes and conflicts, and goes when the
