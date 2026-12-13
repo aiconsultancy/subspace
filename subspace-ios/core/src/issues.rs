@@ -195,6 +195,10 @@ pub struct CoreIssueComment {
     pub version: i64,
     pub author: CoreIssuePerson,
     pub created_at: String,
+    /// The body of a deleted comment is empty; show "Comment deleted" instead.
+    pub deleted: bool,
+    /// Direct replies; load them with the comment's thread when this is above zero.
+    pub reply_count: i32,
 }
 impl From<model::Comment> for CoreIssueComment {
     fn from(comment: model::Comment) -> Self {
@@ -206,6 +210,8 @@ impl From<model::Comment> for CoreIssueComment {
             version: comment.version,
             author: comment.actual_author.into(),
             created_at: comment.created_at,
+            deleted: comment.deleted_at.is_some(),
+            reply_count: comment.reply_count,
         }
     }
 }

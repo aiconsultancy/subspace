@@ -233,7 +233,7 @@ fn setup_names_each_invalid_part_of_the_identity() {
 }
 
 #[tokio::test]
-async fn an_unreachable_api_is_offline_without_losing_the_identity() {
+async fn an_unreachable_api_reports_offline() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
@@ -364,4 +364,67 @@ Connection: close
         .next()
         .unwrap();
     assert!(first.contains("/me/initiatives"), "{first}");
+}
+
+#[tokio::test]
+async fn an_unrevoked_refusal_reports_sign_in_needed_not_unknown() {
+    let (client, _) = client(
+        b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"about:blank\"}",
+    )
+    .await;
+    assert!(matches!(
+        client.list_issues(filters(), Cancellation::new()).await,
+        Err(ServiceError::SignInNeeded)
+    ));
+}
+
+const ISSUE: &str = r##"{"id":"issue-1","identifier":"SUB-1","projectId":"project-1","projectKey":"SUB","type":"issue","title":"Fixture issue","summary":null,"state":{"id":"state-1","name":"Started","type":"started"},"assignee":null,"owner":null,"priority":2,"estimate":null,"dueDate":null,"labels":[],"milestoneId":null,"parentId":null,"blocked":false,"archivedAt":null,"createdAt":"2026-11-01T12:00:00Z","updatedAt":"2026-11-01T12:00:00Z","version":1,"progress":null,"commentCount":0,"todoCounts":{"total":0,"done":0},"lastActivityAt":"2026-11-01T12:00:00Z","lastActivity":null,"relayedCrew":null,"provenance":null,"cycle":null,"cycleId":null,"pullRequestSummary":null,"description":"# Example","todos":[],"createdBy":null,"startedAt":null,"completedAt":null,"canceledAt":null,"archivedBy":null,"parent":null,"duplicateOf":null,"children":null,"relations":null,"items":[],"nextCursor":null}"##;
+
+fn leak(response: String) -> &'static [u8] {
+    Box::leak(response.into_bytes().into_boxed_slice())
+}
+
+#[tokio::test]
+async fn a_deleted_comment_is_flagged_and_its_empty_body_is_kept_empty() {
+    let comment = r#"{"id":"comment-2","issueId":"issue-1","parentCommentId":null,"body":"","version":2,"actualAuthor":{"userId":"user-1","displayName":"Ada","isFormerMember":false,"kind":"human","agent":null},"createdAt":"2026-11-01T12:00:00Z","displayCreatedAt":"2026-11-01T12:00:00Z","editedAt":null,"deletedAt":"2026-11-02T09:00:00Z","resolved":false,"resolvedBy":null,"resolvedAt":null,"replyCount":0,"hasReplies":false,"provenance":null,"relayedCrew":null}"#;
+    let response = leak(format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+        ISSUE.replace(r#""items":[]"#, &format!(r#""items":[{comment}]"#))
+    ));
+    let (client, _) = client(response).await;
+    let detail = client
+        .issue_detail("SUB-1".into(), Cancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(detail.comments.len(), 1);
+    assert!(detail.comments[0].deleted);
+    assert!(detail.comments[0].body.is_empty());
+}
+
+#[tokio::test]
+async fn a_comment_reports_how_many_replies_it_has() {
+    let comment = r#"{"id":"comment-3","issueId":"issue-1","parentCommentId":null,"body":"Question","version":1,"actualAuthor":{"userId":"user-1","displayName":"Ada","isFormerMember":false,"kind":"human","agent":null},"createdAt":"2026-11-01T12:00:00Z","displayCreatedAt":"2026-11-01T12:00:00Z","editedAt":null,"deletedAt":null,"resolved":false,"resolvedBy":null,"resolvedAt":null,"replyCount":3,"hasReplies":true,"provenance":null,"relayedCrew":null}"#;
+    let response = leak(format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+        ISSUE.replace(r#""items":[]"#, &format!(r#""items":[{comment}]"#))
+    ));
+    let (client, _) = client(response).await;
+    let detail = client
+        .issue_detail("SUB-1".into(), Cancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(detail.comments[0].reply_count, 3);
+    assert!(!detail.comments[0].deleted);
+}
+
+#[tokio::test]
+async fn a_managed_irc_login_is_refused_for_an_endpoint_without_tls() {
+    let (client, captured) = client(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}").await;
+    assert!(matches!(
+        client
+            .irc_credential("irc://irc.example.test:6667".into(), Cancellation::new())
+            .await,
+        Err(ServiceError::InsecureEndpoint)
+    ));
+    assert!(captured.lock().unwrap().is_empty());
 }

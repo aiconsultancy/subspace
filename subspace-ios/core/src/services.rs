@@ -36,6 +36,10 @@ pub enum ServiceError {
     Unknown,
     #[error("Too soon to ask again; try later")]
     RetryLater,
+    #[error("Sign in under Settings › Account, then reload")]
+    SignInNeeded,
+    #[error("Managed IRC logins need a TLS endpoint")]
+    InsecureEndpoint,
 }
 
 pub(crate) fn service_error(error: Error) -> ServiceError {
@@ -46,8 +50,8 @@ pub(crate) fn service_error(error: Error) -> ServiceError {
         Error::NotFound => ServiceError::NotFound,
         Error::MissingRoot => ServiceError::MissingRoot,
         Error::RootMismatch => ServiceError::RootMismatch,
-        Error::SignInNeeded
-        | Error::InvalidResponse
+        Error::SignInNeeded => ServiceError::SignInNeeded,
+        Error::InvalidResponse
         | Error::InvalidRequest
         | Error::UnexpectedStatus(_)
         | Error::SigningFailed
@@ -92,7 +96,7 @@ pub(crate) fn api_origin(origin: &str) -> Result<String, IssuesSetupError> {
 #[derive(uniffi::Object)]
 pub struct IssuesClient {
     pub(crate) client: Arc<Client>,
-    logins: Mutex<HashMap<(String, u16), Arc<ServerLogin>>>,
+    logins: Mutex<HashMap<(bool, String, u16), Arc<ServerLogin>>>,
 }
 
 #[uniffi::export]
@@ -210,7 +214,10 @@ impl IssuesClient {
         let endpoint = Endpoint::parse(endpoint)
             .filter(Endpoint::sendable)
             .ok_or(ServiceError::Unknown)?;
-        let server = (endpoint.host.clone(), endpoint.port);
+        if !endpoint.tls {
+            return Err(ServiceError::InsecureEndpoint);
+        }
+        let server = (endpoint.tls, endpoint.host.clone(), endpoint.port);
         let mut logins = self.logins.lock().map_err(|_| ServiceError::Unknown)?;
         if !create {
             return Ok(logins.get(&server).cloned());
