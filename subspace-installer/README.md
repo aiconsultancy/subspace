@@ -1185,6 +1185,49 @@ runs the repository's own `check`, if `fleet.json` gives one (`"check": "make
 check"` on the repository). It prints pass or fail per repository, with every
 failure, and never fails the install.
 
+### Build preparation and recovery
+
+The installer creates a private `~/.local/state/subspace/handoffs` for each
+captain and checks the captain and crew checkouts for dangling Cargo target
+links. Use separate task directories there for drafts and logs. Private
+temporary files disappear when the engine stops.
+
+With `--verify-toolchains`, every captain also checks the fleet defaults
+from home, including Cargo with configured Rust and the mbx and prek shims
+when configured. This checks the first version of each supported tool.
+The more expensive repository checks above still run once. After a tool
+upgrade rerun `sudo /opt/subspace-fleet/lib/runtime.py prepare-builds`.
+Inspect failures before dispatch. The installer reports them and continues.
+
+For a fleet using prek and Mr Boxington, merge these entries into the
+existing settings in `fleet.json`. Replace `example` with the repository ID.
+
+```json
+{
+  "toolchains": {"mr-boxington": "2.0.0", "prek": "0.6.0"},
+  "maintenance": {"prekRepositories": ["example"], "mbxMinFreeGiB": 80}
+}
+```
+
+Both maintenance options are off by default. Choose repositories that
+require both pre-commit and pre-push. While the account is idle the
+installer uses normal prek migration, keeps the fleet push guard as
+`pre-push.legacy` and refuses to replace custom hooks. If the account
+is busy, rerun preparation after the build drains. This does not enable
+a global Cargo wrapper.
+
+The hourly cache timer runs `mbx gc` as each idle captain below the
+configured free GiB threshold on the cache volume. Use one timer per
+cache. Collection can evict older build outputs and does not reserve
+space. Check disk space before cold builds and keep drafts outside targets.
+
+For a reported broken target, confirm the owning worktree and stop scheduling
+builds there. As that checkout owner, from the package directory, run
+`python3 /opt/subspace-fleet/lib/build_health.py --checkpoint target`.
+This moves only a dangling, Git-ignored link into a new directory inside the worktree’s Git metadata.
+The command prints the saved path. To undo, move it back only while idle
+and when nothing has replaced it. Never overwrite another build.
+
 ### Channels
 
 **Every fleet has the same standard channels**, named from its slug, and the
@@ -3299,7 +3342,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `toolchains` | mise tool specifications (`node`, `dotnet`, `cargo:cargo-nextest`, `github:example/tool`, ...), each with a version, a list of versions, `false`, or `{"version", "install", "options"}`. `install` is `shared` (root, into `/opt/subspace-fleet/toolchains`; the default) or `user` (each officer's own mise data directory; the default for `rust`, `dotnet` and `yarn` and for the `cargo:`, `npm:`, `gem:`, `pipx:`, `asdf:`, `vfox:` and `conda:` backends, which run third-party code while installing). Node 24 unless `node` is `false`. See [Toolchains](#toolchains). |
 | `systemPackages` | Debian package names that apt installs system-wide, such as `["zsh", "libssl-dev"]`. Default none; one taken off the list stays installed. |
 | `screenshots` | `true` (the default) installs the [screenshot tools](#screenshots), including Xvfb with keyboard maps and fonts, Playwright with its Chromium, Mermaid and Flint. `false` disables the managed Flint MCP registration and skills and skips visual tool installation. |
-| `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). |
+| `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). Optional `prekRepositories` and `mbxMinFreeGiB` control [build preparation and recovery](#build-preparation-and-recovery). |
 | `memory` | Optional. The engines' [memory and task limits](#memory-limits-and-swap): `max`, `high`, `swapMax` and `tasksMax` for every officer, and in `captain` and `rearAdmiral` blocks for a role; sizes such as `24G`, `none` or `0` for no limit (`swapMax: 0` is no swap), or `auto` for the installer's own value. Without them the installer sizes each engine from the VM's memory and the fleet. `swap` is `auto` (the default: a swap file when the VM has none), a size, or `none` to leave swap alone. `localApi: true` says the Subspace API and its PostgreSQL run on this VM, so the sizing leaves them their room; `subspace-setup` sets it whenever it runs the API here. |
 | `medical` | Optional [medical ship](#medical-ship) Sentry polling and IRC alerts. |
 | `usage` | Optional [crew quota](#crew-quota) notices, with a Slack `reportChannel` and provider selection. The rear admiral posts them through `stakeholders.slack` or its own Slack bot, so one of them is required. |

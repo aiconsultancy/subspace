@@ -486,7 +486,7 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-for program in runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py sessions.py standard_channels.py fleet_records.py toolchains.py screenshots.py memory.py mockups.py officer_code.py web.py crew_mapping.py fleet_checkout.py; do
+for program in runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py sessions.py standard_channels.py fleet_records.py toolchains.py build_health.py screenshots.py memory.py mockups.py officer_code.py web.py crew_mapping.py fleet_checkout.py; do
     install_file "$here/lib/$program" "$app/lib/$program" 0755
 done
 # The paired CLIProxyAPI panel's sign-in script, which the web server serves for a management site.
@@ -517,6 +517,7 @@ if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; the
     ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
 fi
 python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
+python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
 python3 "$app/lib/runtime.py" check
 if ! "$no_systemd"; then
     # Swap for the engines' swap allowances, before they start (lib/memory.py). A problem is reported, never fatal.
