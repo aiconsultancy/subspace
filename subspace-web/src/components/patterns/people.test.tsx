@@ -11,7 +11,7 @@ describe("people", () => {
     render(
       <>
         <Avatar name="Ada Kim" />
-        <Avatar name="Orion" kind="agent" />
+        <Avatar name="Perseus" kind="agent" />
         <Avatar name={null} />
       </>,
     );
@@ -19,7 +19,7 @@ describe("people", () => {
     expect(screen.getByRole("img", { name: "Ada Kim" })).toHaveTextContent(
       "AK",
     );
-    expect(screen.getByRole("img", { name: "Orion, agent" })).toBeVisible();
+    expect(screen.getByRole("img", { name: "Perseus, agent" })).toBeVisible();
     expect(screen.getByRole("img", { name: "Unassigned" })).toBeVisible();
   });
 
@@ -52,9 +52,9 @@ describe("accessibility", () => {
     const { container } = render(
       <main>
         <Avatar name="Ada Kim" />
-        <Avatar name="Orion" kind="agent" size="lg" />
+        <Avatar name="Perseus" kind="agent" size="lg" />
         <PersonChip person={{ name: "Rui Barros" }} />
-        <PersonChip person={{ name: "Lyra", kind: "agent" }} />
+        <PersonChip person={{ name: "Lynx", kind: "agent" }} />
         <OwnerAssignee owner={{ name: "Ada Kim" }} assignee={null} />
       </main>,
     );

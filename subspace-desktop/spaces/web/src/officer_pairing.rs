@@ -5,10 +5,11 @@ use gpui_kit::{AnyElement, AppContext as _, ClipboardItem, Context, IntoElement 
 use subspace_api_client::{Client, OpenCodePairingShip, signed_in_generation};
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::anchored;
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::lucide::IconName;
 use url::Url;
 
-use crate::{WebBoard, fleet_picker, fleet_sites::Service};
+use crate::{WebBoard, fleet_picker, fleet_sites::Service, fleet_words};
 
 #[derive(Clone, PartialEq, Eq)]
 struct Scope {
@@ -89,7 +90,12 @@ pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<An
     if pairing.ships.is_empty() || !pairing.is_current(&scope) {
         return None;
     }
-    let names: Vec<_> = pairing.ships.iter().map(ship_label).collect();
+    let universe = FleetUniverse::current(cx);
+    let names: Vec<_> = pairing
+        .ships
+        .iter()
+        .map(|ship| fleet_words::with_crew(universe, &ship.name, ship.crew.len()))
+        .collect();
     let owner = cx.weak_entity();
     let label = if pairing.pending {
         "Creating pairing link…"
@@ -109,10 +115,7 @@ pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<An
             fleet_picker::cover(&owner, WebBoard::set_native_menu, window, cx);
             let owner = owner.clone();
             let scope = scope.clone();
-            let copy_label = match names.len() {
-                1 => "Copy link for one ship".to_owned(),
-                count => format!("Copy link for {count} ships"),
-            };
+            let copy_label = fleet_words::copy_links(universe, names.len());
             let menu = menu
                 .item(PopupMenuItem::new(copy_label).on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |board, cx| issue(board, scope.clone(), cx));
@@ -124,13 +127,6 @@ pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<An
         })
         .into_any_element(),
     )
-}
-
-fn ship_label(ship: &OpenCodePairingShip) -> String {
-    if ship.crew.is_empty() {
-        return ship.name.clone();
-    }
-    format!("{} · {} crew", ship.name, ship.crew.len())
 }
 
 pub(crate) fn crew(
@@ -150,13 +146,15 @@ pub(crate) fn crew(
     }
     let names = ship.crew.clone();
     let owner = cx.weak_entity();
+    let (label, spoken) =
+        fleet_words::crew_menu(FleetUniverse::current(cx), &ship.name, names.len());
     let button = action_button(
         "opencode-ship-crew",
         Intent::Neutral,
         Some(IconName::Users),
-        format!("Crew ({})", names.len()),
+        label,
     )
-    .accessibility_label(format!("Crew on {}", ship.name))
+    .accessibility_label(spoken)
     .dropdown_caret(true);
     Some(
         anchored::dropdown_menu(button, move |menu, window, cx| {
@@ -191,7 +189,7 @@ fn issue(board: &mut WebBoard, scope: Scope, cx: &mut Context<WebBoard>) {
             pairing.feedback = Some(match link {
                 Ok(link) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.expose().to_owned()));
-                    "Fleet pairing link copied"
+                    "Pairing link copied"
                 }
                 Err(_) => "Pairing failed. Try again…",
             });

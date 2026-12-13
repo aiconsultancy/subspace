@@ -19,7 +19,7 @@ pub(in crate::settings) fn reconcile(
         .map(|draft| (draft.id, draft))
         .collect();
     for board in boards {
-        let Some(fields) = board.fields.as_ref().and_then(|source| source()) else {
+        let Some(fields) = board.fields.as_ref().and_then(|source| source(cx)) else {
             continue;
         };
         let next = match retained.remove(board.id) {

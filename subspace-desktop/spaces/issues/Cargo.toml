@@ -15,8 +15,10 @@ serde_json.workspace = true
 subspace-api-client = { workspace = true, features = ["gpui"] }
 subspace-issues-core.workspace = true
 url.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
+crc32fast.workspace = true
 regex.workspace = true
 subspace-framework = { workspace = true, features = ["test-support"] }
 subspace-api-client = { workspace = true, features = ["test-support"] }

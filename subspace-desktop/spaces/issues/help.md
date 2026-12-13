@@ -1,6 +1,6 @@
 # Issues guide
 
-<!-- Sources: spaces/issues/src/{board,view,keys,settings,authoring,detail}. -->
+<!-- Sources: spaces/issues/src/{board,view,keys,settings,authoring,detail,inbox}. -->
 
 ## Overview
 
@@ -41,8 +41,9 @@ not enter a token.
 ## Main view
 
 Issues uses the same layout as every Space. The navigator on the left lists
-where you are looking: **Views** (**My issues**, with the count of your open
-issues, **Active**, **Backlog**, **All issues** and **Activity**),
+where you are looking: **Views** (**Inbox**, where the service keeps
+notifications, **My issues**, with the count of your open issues,
+**Active**, **Backlog**, **All issues** and **Activity**),
 **Projects** (each active project in the selected initiative, or every
 project and **All projects** until your initiatives are read) and, when you
 belong to several initiatives, **Initiatives**. The selected
@@ -92,6 +93,62 @@ show the latest change, its actor when available, and its age. Open a row to
 read the issue. **Back** returns to the same Activity selection. **Load more**
 reads another page for that section. Activity is not updated live: press
 **Reload**, or `r`, to read it again. Activity does not update live yet.
+
+### Inbox
+
+**Inbox**, or `i`, lists your notifications: mentions, assignments, state
+changes and comments on issues you follow, and changes to decisions. It is
+the first view where the service keeps notifications; otherwise Issues
+does not show it. Its badge counts the important unread ones: mentions,
+assignments and anything a person sent. A red **@** shows while a mention
+or an assignment waits. Comments from agents alone never raise it. The
+Issues tab at the top of the window shows the same number.
+
+Each row shows the title, when it arrived and a dot while it is unread,
+then the kind of notification, the issue or decision and what happened.
+People show their initials and agents a square mark. Rows fall under
+**Today**, **Yesterday**, **Earlier this week**, **Last week** and
+**Earlier**; click a day, or focus it with Tab and press Enter or Space, to
+fold it. **Show 25 more** reads the next page.
+
+The toolbar chooses **Unread** or **All**, **From** everyone, **People** or
+**Agents**, **Important only**, and the kinds: **Mentions & assignments**,
+**State changes**, **Comments** and **Decisions**, each with its unread
+count. In a narrow window the kinds fold into one **Types** menu, which
+stays open while you choose several. While the
+navigator is hidden, the toolbar starts with the view menu. **Mark N read**
+marks every unread notification the filters match, and its toast offers
+**Undo**. If more arrived while it ran, the toast says how many; Undo leaves
+those read. Undo puts the rows back in place while the filters are the same,
+and otherwise the list is read again. **Reload**, or `r`, reads the inbox
+again.
+
+Click a row to see its issue or decision in the inspector and mark it
+read. In **Unread** the row stays until you change the filters or reload,
+so the list does not move under you. Changing the filters clears the
+selection. Double-click it, press Enter or choose
+**Open** to open the issue beside the Inbox, or the decision in Decisions.
+Command-click (Ctrl-click elsewhere), Shift-click, the check box on a row,
+or `x` choose several; the inspector then shows how many, how many are
+unread, who sent them and which they are. Mark read and Mark unread sit in
+the inspector's footer and in a row's right-click menu. A right-click
+selects the row without marking it read. For an issue, the
+footer also offers **Unfollow** or **Follow**: unfollowing stops comments
+and state changes, while mentions and assignments still reach you.
+
+While the Inbox shows, the command palette offers the same actions: mark
+the selection read or unread, add a row to the selection, **Open**,
+**Follow** or **Unfollow**, the filters and **Mark N read**. From the issue
+lists, choose **Inbox** in the palette to open it.
+
+The inbox is read again when you return to Issues, when you reload, after
+you mark or follow something, when issues or decisions change elsewhere or
+the connection comes back, and every few minutes while **Load and refresh
+Spaces automatically** is on in Settings. The Issues tab's badge
+keeps up even before you first open Issues, and follows a new sign-in.
+Reading again keeps every page you loaded and your selection, and so does
+coming back to the Inbox from another view.
+Notifications are not added to app-wide Search.
 
 ## Toolbar and filters
 
@@ -152,12 +209,14 @@ project's completed, cancelled and duplicate states; **Edit issue…** changes
 any state. A tracker's end slot follows its sub-issues and cannot be changed.
 Narrow windows show the current state and its position instead.
 
-Description, images, attachments, Sub-issues, Pull requests and Activity
-form the reading column. Properties, Relations and Record sit in the
+Summary (where available), Description, Documents, Evidence, Images, Attachments,
+Sub-issues, checklists, Pull requests and Activity form the reading column.
+Properties, Relations and Record sit in the
 inspector on the right; while the inspector is hidden, or the window is too
 narrow for it, they follow Activity at the end of the reading column.
 Properties show state, priority, owner, assignee, labels, due date, project,
-milestone, parent and type. Populated estimates and cycles also appear. The
+milestone, parent, type and the number of evidence entries when supported.
+Populated estimates and cycles also appear. The
 owner is the person accountable for the issue. The assignee is the person or
 agent doing the work. Click an editable property or its pencil to open the
 field. Choosing a value from a picker saves it and briefly shows a checkmark.
@@ -302,6 +361,39 @@ post automatically.
 may already be posted. Choose **Discard draft** to remove it or **Keep draft**
 to retain it. Quitting warns about unsent or unconfirmed drafts.
 
+### Documents and evidence
+
+Open **Documents** to read an issue's Markdown documents and see their revisions.
+**Evidence · N**, immediately below Documents, shows each entry's title, who
+added it and when, and any pull request, commit, Markdown note and screenshots.
+Open a screenshot and use Left and Right to page through that entry. Escape
+returns to the thumbnail. Evidence screenshots appear in Evidence alone.
+If you can edit the issue, choose **Add evidence** at the foot of the section.
+Describe what the evidence shows and add a note or at least one screenshot.
+Use **Choose screenshots…** to select several files, or paste a screenshot from
+the clipboard. Each screenshot can be up to 10 MiB. You can also add a pull
+request URL and a commit SHA.
+
+Use **Edit** or **Remove…** on an entry you can change. To remove an individual
+screenshot, use the action under its thumbnail. Failed, paused and read-only
+uploads offer **Dismiss**. If you can still edit the entry, you can retry a
+failed or paused upload. If too many
+screenshots are waiting, retry or dismiss an upload to make room.
+
+If someone edits the entry first, your draft stays open while the latest
+version loads. Review your edits before saving again. If the server can no
+longer accept changes, your draft stays open with **Cancel** available. If an
+Add reply is lost, the desktop refreshes **Evidence** and locks the submitted
+fields. After a lost reply or a server error, **Retry** sends the original Add
+or screenshot upload again with the same request key. The service uses that
+key to prevent duplicates.
+
+Stay on the issue until the entry appears to send its staged screenshots.
+Leaving while the entry is saving can leave the entry saved without those
+screenshots. You can reopen it and add the screenshots there.
+
+Choose **All** under Activity to see when evidence was added, edited or removed.
+
 ### Images and attachments
 
 Images appear in descriptions, comments and the Images section. Open an image
@@ -326,9 +418,7 @@ unclear; a failed check does not mean the upload failed. If an upload was
 refused, **Retry** sends it only when you choose that action. File chips show
 the name, type and size. Attachment drafts stay in memory.
 
-Open **Documents** on the issue details page to read a document and see its
-revision. These are Markdown records with revision history. **Attachments**
-holds files uploaded to the issue. Choose **Add attachment** to upload a file,
+**Attachments** holds files uploaded to the issue. Choose **Add attachment** to upload a file,
 select an image thumbnail to open it, or choose **Save** to download a copy.
 An image listed under Attachments appears there once, and any inline links to
 it still work.
@@ -364,11 +454,15 @@ large to show, and an empty file says so. If the file cannot be read, choose
 | Key | Action |
 | --- | --- |
 | `j` / Down, `k` / Up | Move through list rows; `j` / `k` step between issues in detail. |
-| Enter | Open the selected issue, fold a group or read more rows. A click only selects an issue; a double click opens it. |
-| Escape | Close a menu, then dismiss the text attachment viewer, then the decision panel, then follow the issue's Back destination. |
+| Enter | Open the selected issue or notification, fold a group or read more rows. A click only selects an issue; a double click opens it. |
+| Escape | Close a menu, then dismiss the text attachment viewer, then the decision panel, then follow the issue's Back destination. In the Inbox, clear the selection. |
 | ↑ / ↓, Page Up / Page Down, Home / End | Scroll an open decision. |
 | `1`–`4` | My issues, Active, Backlog, All issues. |
 | `5` | Activity. |
+| `i` | Inbox. |
+| Shift+`j` / Shift+`k` | In the Inbox, add the next or previous notification to the selection. |
+| `x` | In the Inbox, add the focused notification to the selection or take it out. |
+| `u` | In the Inbox, mark the selected notifications read, or unread when they are all read. |
 | `m` | Focus the detail timeline. |
 | `y` / Command/Ctrl+Period | Copy the open issue identifier. |
 | `c` / `e` | New issue / edit the loaded issue. |

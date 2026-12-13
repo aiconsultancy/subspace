@@ -22,13 +22,13 @@ fn an_over_cap_reply_shows_only_the_marked_roster_and_does_not_poll() {
     assert!(state.update(Roster::Partial(Box::new(two_contexts(&progress))), 0));
     state.finish(read, Err(Error::CrewDetailTooLarge));
 
-    let (shown, note, previews) = state.shown(true);
+    let (shown, note, previews) = state.shown(true, Default::default());
     assert_eq!(shown.unwrap().current_task().unwrap().progress, progress);
     assert!(previews.fields(Some("chart")).contains(Field::Progress));
     assert_eq!(
-        note,
+        note.as_deref(),
         Some(
-            "Stargate's crew detail reply was larger than any valid reply. Showing the ship's roster data."
+            "Stargate's crew member detail reply was larger than any valid reply. Showing the ship's roster data."
         )
     );
     assert_eq!(state.retry_delay(), None);
@@ -100,7 +100,7 @@ fn a_successful_fallback_that_covers_the_grown_cap_does_not_reread() {
         let mut reply = two_contexts("Full chart progress");
         reply.contexts[1].recent_count = 3;
         state.finish_with_limit(read, Ok(reply.clone()), used_cap);
-        let (shown, note, _) = state.shown(true);
+        let (shown, note, _) = state.shown(true, Default::default());
         assert_eq!(note, None, "the fallback succeeded");
         assert_eq!(shown.unwrap().contexts[1], reply.contexts[1]);
         assert_eq!(

@@ -146,7 +146,7 @@ impl Issues {
     fn search_is_empty(&self) -> bool {
         *self.listing.status() == Status::Idle
             && self.listing.issue_count() == Some(0)
-            && !self.activity.visible
+            && !matches!(self.pane, crate::navigator::Pane::Activity)
             && self.issue_view.snapshot.is_none()
     }
 

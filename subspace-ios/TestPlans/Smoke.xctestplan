@@ -13,7 +13,8 @@
         "LaunchTests",
         "ChannelsSmokeTests",
         "PairingSmokeTests",
-        "SettingsSmokeTests"
+        "SettingsSmokeTests",
+        "IssuesSmokeTests"
       ],
       "target" : {
         "containerPath" : "container:Subspace.xcodeproj",

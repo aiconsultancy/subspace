@@ -72,8 +72,6 @@ export class FileBlobCache {
   private readonly maxFileBytes: number;
   private readonly urls: ObjectUrlFactory;
   private keptBytes = 0;
-  /** Bumped by `clearAll`, so an answer to an older request is not kept. */
-  private generation = 0;
 
   public constructor(options: FileBlobCacheOptions = {}) {
     this.maxBytes = options.maxBytes ?? BLOB_CACHE_MAX_BYTES;
@@ -127,8 +125,10 @@ export class FileBlobCache {
     }
   }
 
-  /** Drops one kept file. Its object URLs stay until released. */
+  /** Drops one kept file and detaches its pending request. Object URLs stay until released. */
   public forget(key: string): void {
+    this.pending.delete(key);
+
     const file = this.files.get(key);
 
     if (file === undefined) return;
@@ -140,7 +140,7 @@ export class FileBlobCache {
   /**
    * A file from memory, or from `fetcher`. Requests for the same key while
    * one is in flight share it. A failed request is not kept. A request that
-   * finishes after `clearAll` still answers its callers, but is not kept.
+   * finishes after eviction still answers its callers, but is not kept.
    */
   public async load(
     key: string,
@@ -154,28 +154,20 @@ export class FileBlobCache {
 
     if (inFlight !== undefined) return inFlight;
 
-    const request = this.fetchAndKeep(key, fetcher, this.generation);
+    const request = fetcher();
 
     this.pending.set(key, request);
 
     try {
-      return await request;
+      const file = await request;
+
+      if (this.pending.get(key) === request) this.put(key, file);
+
+      return file;
     } finally {
-      // Only this request's own entry: `clearAll` may have let a newer one in.
+      // Only this request's own entry: eviction may have let a newer one in.
       if (this.pending.get(key) === request) this.pending.delete(key);
     }
-  }
-
-  private async fetchAndKeep(
-    key: string,
-    fetcher: () => Promise<FileBytes>,
-    generation: number,
-  ): Promise<FileBytes> {
-    const file = await fetcher();
-
-    if (generation === this.generation) this.put(key, file);
-
-    return file;
   }
 
   /**
@@ -226,7 +218,6 @@ export class FileBlobCache {
    * when access changes and on sign-out.
    */
   public clearAll(): void {
-    this.generation += 1;
     this.files.clear();
     this.pending.clear();
     this.keptBytes = 0;

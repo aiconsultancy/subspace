@@ -4,6 +4,7 @@
 
 use gpui_kit::{Context, Window};
 use subspace_client_irc::Command;
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 use super::{ask, batches_lines, validate_draft};
 use crate::conversation::Conversation;
@@ -62,6 +63,13 @@ fn send_ask(
             .draft
             .entity
             .update(cx, |input, cx| input.set_error(reason.to_owned(), cx)),
+        ask::Asked::Nowhere => {
+            let reason = ask::nowhere(FleetUniverse::current(cx));
+            conversation
+                .draft
+                .entity
+                .update(cx, |input, cx| input.set_error(reason, cx));
+        }
     }
 }
 

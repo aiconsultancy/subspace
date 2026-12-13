@@ -173,7 +173,7 @@ describe("the administration mock", () => {
       body: { errors: { role: expect.any(Array), version: expect.any(Array) } },
     });
     await expect(
-      call(`${research}/${people.orion.id}`, {
+      call(`${research}/${people.perseus.id}`, {
         method: "PUT",
         body: { role: "viewer", version: 1 },
       }),

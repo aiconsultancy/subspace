@@ -1,5 +1,36 @@
 mod view;
 
+use subspace_framework::dashboard::avatar::FleetUniverse;
+
+/// The checkout tab's words in `universe`: its tab, a repository's switch,
+/// the note under the switches and the save button.
+pub(super) struct CheckoutWords {
+    pub(super) tab: String,
+    pub(super) note: String,
+    pub(super) save: String,
+    fleet: &'static str,
+}
+
+impl CheckoutWords {
+    pub(super) fn new(universe: FleetUniverse) -> Self {
+        let fleet = universe.fleet();
+        Self {
+            tab: format!("{} checkout", fleet.one),
+            note: format!(
+                "Repositories go to the project's initiative {}. Turning off checkout leaves existing workspaces in place.",
+                fleet.one_lower
+            ),
+            save: format!("Save {} checkout", fleet.one_lower),
+            fleet: fleet.one_lower,
+        }
+    }
+
+    /// The switch beside `repository`.
+    pub(super) fn enable(&self, repository: &str) -> String {
+        format!("Enable {} checkout for {repository}", self.fleet)
+    }
+}
+
 use std::collections::BTreeMap;
 
 use gpui_kit::{AppContext as _, Context, Task, Window};

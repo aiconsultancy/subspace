@@ -22,6 +22,7 @@ import type { IssueFilter } from "../../issue-filter";
 import { today } from "../../validation";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { visibleProjectFilter } from "../initiative-access/query";
+import { liveEvidenceForIssue } from "../issue-evidence/query";
 
 type Tables =
   | "issues"
@@ -29,6 +30,7 @@ type Tables =
   | "cycles"
   | "states"
   | "users"
+  | "issueEvidence"
   | "issueLabels"
   | "issueSubscriptions";
 type IssueQueryBindings = {
@@ -37,7 +39,7 @@ type IssueQueryBindings = {
   textId: (column: AnyColumn) => SQLWrapper;
   cycleNumber: SQLWrapper;
   stateName: SQLWrapper;
-  search: (column: SQLWrapper, q: string) => SQL;
+  search: (q: string) => (column: SQLWrapper) => SQL;
   searchColumns: readonly SQLWrapper[];
   nativeId: (id: string) => string;
 };
@@ -88,7 +90,16 @@ export function issueWhere(
   parent?: string,
 ) {
   const { tables, calendar, textId, nativeId } = bindings;
-  const { issues, projects, cycles, states, users, issueLabels, issueSubscriptions } = tables;
+  const {
+    issues,
+    projects,
+    cycles,
+    states,
+    users,
+    issueLabels,
+    issueSubscriptions,
+    issueEvidence,
+  } = tables;
   const org = member.organisationId;
   const self = nativeId(member.id);
   const personFilter = (column: AnyColumn, values?: readonly string[]) => {
@@ -145,7 +156,8 @@ export function issueWhere(
       eq(issueSubscriptions.userId, self),
       eq(issueSubscriptions.subscribed, true),
     )})`;
-  const q = filters.q?.trim().toLowerCase();
+  const liveEvidence = liveEvidenceForIssue(issueEvidence, issues.organisationId, issues.id);
+  const q = filters.q?.trim();
   return and(
     eq(issues.organisationId, org),
     visibleProjectFilter(policy, projects.id, projects.initiativeId),
@@ -163,6 +175,11 @@ export function issueWhere(
       : filters.subscribed
         ? exists(subscription)
         : notExists(subscription),
+    filters.hasEvidence === undefined
+      ? undefined
+      : filters.hasEvidence
+        ? exists(liveEvidence)
+        : notExists(liveEvidence),
     filters.updatedSince
       ? gte(issues.updatedAt, new Date(filters.updatedSince.epochMilliseconds))
       : undefined,
@@ -215,7 +232,7 @@ export function issueWhere(
         inArray(issueLabels.labelId, filters.label.map(nativeId)),
       )})`)
       : undefined,
-    q ? or(...bindings.searchColumns.map((column) => bindings.search(column, q))) : undefined,
+    q ? or(...bindings.searchColumns.map(bindings.search(q))) : undefined,
     dueFilter(),
   );
 }

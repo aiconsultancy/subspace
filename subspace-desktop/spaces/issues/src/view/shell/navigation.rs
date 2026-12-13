@@ -1,6 +1,7 @@
 //! The navigator and its rows, shared by the list and the issue page.
 
 use gpui_kit::{ClickEvent, Context};
+use subspace_framework::dashboard::badge;
 use subspace_framework::dashboard::overflow_toolbar::OverflowUnit;
 use subspace_framework::dashboard::workspace::{NavRow, Navigator};
 use subspace_framework::lucide::IconName;
@@ -46,11 +47,12 @@ fn new_issue(cx: &Context<Issues>) -> OverflowUnit {
     )
 }
 
-/// My issues, Active, Backlog, All issues and Activity, the current one
-/// selected. A row makes the same change as its key, `1` to `5`.
+/// The Inbox where the service has one, then My issues, Active, Backlog,
+/// All issues and Activity, the current one selected. A row makes the same
+/// change as its key, `i` and `1` to `5`.
 fn view_rows(issues: &Issues, cx: &Context<Issues>) -> Vec<NavRow> {
-    let current = View::current(issues.tab, issues.activity.visible);
-    navigator::views(current, issues.listing.my_issues_count())
+    let inbox = issues.inbox.available();
+    navigator::views(issues.view(), issues.listing.my_issues_count(), inbox)
         .into_iter()
         .map(|entry| {
             let view = entry.view;
@@ -62,10 +64,24 @@ fn view_rows(issues: &Issues, cx: &Context<Issues>) -> Vec<NavRow> {
                 }));
             match entry.count {
                 Some(count) => row.count(count),
+                None if view == View::Inbox => inbox_badge(issues, row, cx),
                 None => row,
             }
         })
         .collect()
+}
+
+/// The Inbox row: strong, with the count of important unread notifications
+/// and a red `@` while a mention or assignment waits.
+fn inbox_badge(issues: &Issues, row: NavRow, cx: &Context<Issues>) -> NavRow {
+    let important = issues.inbox.important();
+    if important == 0 {
+        return row;
+    }
+    let tokens = subspace_framework::dashboard::Tokens::current(cx);
+    let mention = issues.inbox.mention_waiting();
+    row.strong(true)
+        .trailing(badge::attention(important, mention, &tokens))
 }
 
 /// The projects the project picker offers, under Projects (Teams in NETT).

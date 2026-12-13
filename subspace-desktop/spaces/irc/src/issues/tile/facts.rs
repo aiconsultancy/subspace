@@ -1,6 +1,7 @@
 //! Display decisions shared by rendering and accessible names.
 use subspace_framework::contracts::issues::{IssueSummary, PullRequestSummary};
 use subspace_framework::dashboard::Tone;
+use subspace_framework::dashboard::avatar::{AgentRank, FleetUniverse};
 
 pub(super) fn priority(value: Option<u8>) -> Option<&'static str> {
     match value {
@@ -40,10 +41,24 @@ pub(super) fn open_prs(prs: &PullRequestSummary) -> Option<(String, Tone)> {
     Some((format!("{} open{checks}", prs.open), tone))
 }
 
-/// The assignee's rank as words: the API's camelCase `rearAdmiral` reads as
-/// "rear admiral".
-pub(super) fn rank(summary: &IssueSummary) -> Option<String> {
-    summary.assignee_rank().map(words)
+/// The assignee's rank as an agent's avatar knows it, from the API's word.
+pub(super) fn agent_rank(summary: &IssueSummary) -> Option<AgentRank> {
+    match summary.assignee_rank()? {
+        "captain" => Some(AgentRank::Captain),
+        "rearAdmiral" | "rear_admiral" | "rear-admiral" => Some(AgentRank::RearAdmiral),
+        "crew" => Some(AgentRank::Crew),
+        _ => None,
+    }
+}
+
+/// The assignee's rank as words in `universe`: a known rank as its role,
+/// such as "rear admiral" or "director"; another as the API's camelCase
+/// read as words.
+pub(super) fn rank(summary: &IssueSummary, universe: FleetUniverse) -> Option<String> {
+    match agent_rank(summary) {
+        Some(rank) => Some(rank.title_in(universe).to_owned()),
+        None => summary.assignee_rank().map(words),
+    }
 }
 
 fn words(raw: &str) -> String {

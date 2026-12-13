@@ -75,16 +75,17 @@ fn configured_registration(board: &WebBoard) -> BoardRegistration {
     );
     let fleet_console = is_fleet_console(board);
     if fleet_console {
-        registration.settings.description = "View fleet activity and agent status.";
+        registration.settings.description = "View agent activity and status.";
     }
     let settings = board.clone();
     surfaces::order(registration)
         .with_configuration(subspace_web_board::configuration(board))
-        .with_field_source(move || {
+        .with_app_field_source(move |cx| {
             if fleet_console {
                 subspace_web_board::fleet_console_settings_fields(
                     &settings,
                     subspace_client_fleet::headscale_service_auth_configured(),
+                    subspace_framework::dashboard::avatar::FleetUniverse::current(cx),
                 )
             } else {
                 subspace_web_board::settings_fields(&settings)
@@ -111,9 +112,9 @@ fn private_registrations(config: &Config) -> impl Iterator<Item = BoardRegistrat
     })
     .map(|service| {
         let description = if service == Service::OfficerCode {
-            "Browse officer and crew sessions by ship"
+            "Browse agent sessions in OpenCode"
         } else {
-            "A private service on the selected initiative’s fleet"
+            "A private service on the selected initiative’s Stargate VM"
         };
         BoardRegistration::configured::<subspace_web_board::WebBoard>(
             service.id(),

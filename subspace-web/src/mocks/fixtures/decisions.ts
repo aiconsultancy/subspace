@@ -112,8 +112,8 @@ export const linkedIssues = {
   mob7: link("MOB-7"),
 } as const;
 
-const orion = people.orion.id;
-const lyra = people.lyra.id;
+const perseus = people.perseus.id;
+const lynx = people.lynx.id;
 const ada = people.ada.id;
 const rui = people.rui.id;
 
@@ -199,7 +199,7 @@ const current: readonly FixtureDecision[] = [
     title: "Rotate agent API tokens every 30 days",
     status: "proposed",
     decidedOn: "2026-12-02",
-    ...agentMade(orion, "captain"),
+    ...agentMade(perseus, "captain"),
     decision:
       "Agents get API tokens that expire after **30 days**, as PLAT-12 proposes.\n\n## What changes\n\n- Tokens carry their expiry.\n- The account menu shows it (PLAT-17).\n- The update stream (PLAT-31) reads the new tokens.",
     why: "A leaked token stays useful for months today.",
@@ -241,8 +241,8 @@ const current: readonly FixtureDecision[] = [
     title: "Sign off the session storage design (PLAT-DOC-4 revision 5)",
     status: "proposed",
     decidedOn: "2026-12-01",
-    ...agentMade(lyra, "crew"),
-    recordedById: orion,
+    ...agentMade(lynx, "crew"),
+    recordedById: perseus,
     decision:
       "PLAT-DOC-4 revision 5 is ready for sign-off. It keeps sessions in the database, so a restart signs nobody out.",
     choices: {
@@ -280,14 +280,14 @@ const current: readonly FixtureDecision[] = [
     title: "Keep audit events for 400 days",
     status: "proposed",
     decidedOn: "2026-11-30",
-    ...agentMade(orion, "captain"),
+    ...agentMade(perseus, "captain"),
     decision:
       "Audit events stay for **400 days**, then they are deleted.\n\nA year and a month covers yearly reviews that start late.",
     implications: "The audit table grows to about 40 million rows.",
     assigneeId: ada,
     links: [linkedIssues.plat12, linkedIssues.plat23, linkedIssues.plat25],
     revisions: [
-      logged("2026-11-30T09:12:00Z", orion),
+      logged("2026-11-30T09:12:00Z", perseus),
       then(2, "2026-11-30T11:40:00Z", ada, ["assigneeId"]),
     ],
   }),
@@ -298,7 +298,7 @@ const current: readonly FixtureDecision[] = [
     title: "Publish the rate limits in the API guide",
     status: "proposed",
     decidedOn: "2026-11-29",
-    ...agentMade(orion, "captain"),
+    ...agentMade(perseus, "captain"),
     decision: "List every rate limit in the guide that PLAT-24 writes.",
     assigneeId: rui,
     links: [linkedIssues.plat24],
@@ -360,13 +360,13 @@ const current: readonly FixtureDecision[] = [
     title: "Move the API to a second region",
     status: "withdrawn",
     decidedOn: "2026-11-20",
-    ...agentMade(orion, "captain"),
+    ...agentMade(perseus, "captain"),
     decision: "Run a second copy of the API in another region.",
     withdrawalReason: "Out of scope until the launch is done.",
     answeredAt: "2026-11-21T08:15:00Z",
     answeredById: ada,
     revisions: [
-      logged("2026-11-20T10:00:00Z", orion),
+      logged("2026-11-20T10:00:00Z", perseus),
       then(2, "2026-11-21T08:15:00Z", ada, ["status", "withdrawalReason"]),
     ],
   }),
@@ -377,7 +377,7 @@ const current: readonly FixtureDecision[] = [
     title: "Page lists with cursors, not offsets",
     status: "accepted",
     decidedOn: "2026-11-18",
-    ...agentMade(orion, "captain"),
+    ...agentMade(perseus, "captain"),
     decision: "Every list endpoint pages with an opaque cursor.",
     choices: {
       options: [
@@ -394,7 +394,7 @@ const current: readonly FixtureDecision[] = [
     answeredAt: "2026-11-18T14:02:00Z",
     answeredById: rui,
     revisions: [
-      logged("2026-11-18T10:00:00Z", orion),
+      logged("2026-11-18T10:00:00Z", perseus),
       then(2, "2026-11-18T14:02:00Z", rui, [
         "status",
         "selectedOptionId",
@@ -409,8 +409,8 @@ const current: readonly FixtureDecision[] = [
     title: "Sign off the session API spec (PLAT-DOC-2 revision 1)",
     status: "accepted",
     decidedOn: "2026-11-16",
-    ...agentMade(lyra, "crew"),
-    recordedById: orion,
+    ...agentMade(lynx, "crew"),
+    recordedById: perseus,
     decision: "PLAT-DOC-2 revision 1 is ready for sign-off.",
     choices: {
       options: [
@@ -431,7 +431,7 @@ const current: readonly FixtureDecision[] = [
     links: [linkedIssues.plat12],
     primaryIssueId: linkedIssues.plat12.id,
     revisions: [
-      logged("2026-11-16T10:00:00Z", orion),
+      logged("2026-11-16T10:00:00Z", perseus),
       then(2, "2026-11-17T09:00:00Z", ada, ["status", "selectedOptionId"]),
     ],
   }),
@@ -442,7 +442,7 @@ const current: readonly FixtureDecision[] = [
     title: "Answer questions in Slack as well as IRC",
     status: "accepted",
     decidedOn: "2026-11-12",
-    ...agentMade(orion, "captain"),
+    ...agentMade(perseus, "captain"),
     decision: "Agents may ask and take answers in Slack too.",
     choices: {
       options: [
@@ -459,7 +459,7 @@ const current: readonly FixtureDecision[] = [
     answeredAt: "2026-11-12T16:20:00Z",
     answeredById: ada,
     revisions: [
-      logged("2026-11-12T10:00:00Z", orion),
+      logged("2026-11-12T10:00:00Z", perseus),
       then(2, "2026-11-12T16:20:00Z", ada, [
         "status",
         "selectedOptionId",
@@ -491,8 +491,8 @@ const current: readonly FixtureDecision[] = [
     title: "Cache the issue list for offline reading",
     status: "proposed",
     decidedOn: "2026-12-01",
-    ...agentMade(lyra, "crew"),
-    recordedById: orion,
+    ...agentMade(lynx, "crew"),
+    recordedById: perseus,
     decision: "The app keeps the last issue list it read, for MOB-2.",
     links: [linkedIssues.mob2],
   }),
@@ -520,14 +520,14 @@ const current: readonly FixtureDecision[] = [
     title: "Ship a tablet layout in the first release",
     status: "rejected",
     decidedOn: "2026-11-19",
-    ...agentMade(lyra, "crew"),
-    recordedById: orion,
+    ...agentMade(lynx, "crew"),
+    recordedById: perseus,
     decision: "Build a two-pane layout for tablets now.",
     answerNotes: "After the first release.",
     answeredAt: "2026-11-19T15:00:00Z",
     answeredById: rui,
     revisions: [
-      logged("2026-11-19T10:00:00Z", orion),
+      logged("2026-11-19T10:00:00Z", perseus),
       then(2, "2026-11-19T15:00:00Z", rui, ["status", "answerNotes"]),
     ],
   }),
@@ -538,8 +538,8 @@ const current: readonly FixtureDecision[] = [
     title: "Sign off the offline drafts note (MOB-DOC-1 revision 1)",
     status: "proposed",
     decidedOn: "2026-11-28",
-    ...agentMade(lyra, "crew"),
-    recordedById: orion,
+    ...agentMade(lynx, "crew"),
+    recordedById: perseus,
     decision: "MOB-DOC-1 revision 1 describes how drafts wait offline.",
     choices: {
       options: [

@@ -16,9 +16,11 @@ import {
   fetchAttachments,
   fetchChildren,
   fetchIssue,
+  fetchIssuePullRequests,
   fetchIssues,
   fetchLabels,
   fetchRelations,
+  fetchRemovedAttachments,
   fetchThreads,
   fetchTrackers,
   fetchWorkflow,
@@ -27,14 +29,21 @@ import { issueKeys } from "./keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
-import type { IssueQuery } from "./types.ts";
+import type { EvidenceIssue, IssueQuery } from "./types.ts";
 
-/** The rows of an issue list. Refreshes and new filters keep the last rows on screen. */
+/**
+ * The rows of an issue list. Refreshes and new filters keep the last rows
+ * on screen; another project's rows (or its empty answer) do not stand in
+ * for this project's.
+ */
 export function issueListQuery(api: ApiClient, query: IssueQuery) {
   return queryOptions({
     queryKey: issueKeys.list(query),
     queryFn: async () => fetchIssues(api, query),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[2].project === query.project
+        ? previous
+        : undefined,
   });
 }
 
@@ -124,11 +133,35 @@ export function useAttachments(key: string, enabled: boolean) {
   });
 }
 
-export function useActivity(key: string, enabled: boolean) {
+export function useIssuePullRequests(key: string, enabled = true) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.pullRequests(key),
+    queryFn: async () => fetchIssuePullRequests(api, key),
+    enabled,
+  });
+}
+
+export function useRemovedAttachments(key: string, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.removedAttachments(key),
+    queryFn: async () => fetchRemovedAttachments(api, key),
+    enabled,
+  });
+}
+
+export function useActivity(
+  { id, identifier: key }: EvidenceIssue,
+  enabled: boolean,
+) {
   const { api } = useServices();
 
   return useQuery({
     queryKey: issueKeys.activity(key),
+    meta: { issueId: id },
     queryFn: async () => fetchActivity(api, key),
     enabled,
   });

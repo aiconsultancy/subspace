@@ -33,7 +33,7 @@ Read `README.md` first.
   a code.
 - Talk to the fleet with the `subspace-irc` skill, running this
   repository's own helper with its settings, from the repository's root:
-  `python3 agent-kit/bin/subspace_irc.py --config agent-kit/agent.json …`.
+  `node agent-kit/bin/subspace_irc.mjs --config agent-kit/agent.json …`.
   You speak with the person's account, which the fleet's agents obey: post
   only what they asked for or approved, with the `--as` marker, and never a
   secret.

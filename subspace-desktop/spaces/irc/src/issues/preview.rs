@@ -8,8 +8,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 use subspace_framework::contracts::issues::{IssueSummary, ResolutionState};
-use subspace_framework::dashboard::avatar::AgentIcons;
-use subspace_framework::dashboard::{Tokens, action::card_button, reference_card};
+use subspace_framework::dashboard::avatar::{AgentIcons, FleetUniverse};
+use subspace_framework::dashboard::{Tokens, reference_card};
 
 /// The tile for issue `identifier` under `entry`, the message that keeps
 /// it: the tile once available, otherwise a same-sized loading or
@@ -55,9 +55,10 @@ fn reserved(
         Some(reason) => crate::tiles::unresolved(identifier.to_owned(), reason, &tokens, cx),
         None => crate::tiles::loading(identifier.to_owned(), &tokens, cx),
     };
-    let button = card_button(SharedString::from(format!("{id}:slot")), label, content)
-        .min_w_0()
-        .disabled(true);
+    let button =
+        reference_card::tile_button(SharedString::from(format!("{id}:slot")), label, content)
+            .min_w_0()
+            .disabled(true);
     crate::tiles::slot(hoverable(
         id,
         identifier,
@@ -96,9 +97,9 @@ fn chip(entry: &Entry, summary: &IssueSummary, context: &RowContext, cx: &App) -
         .map(|hub| hub.read(cx).now)
         .unwrap_or_default();
     let icons = AgentIcons::current(cx);
-    let button = card_button(
+    let button = reference_card::tile_button(
         SharedString::from(format!("{id}:open")),
-        tile::label(summary, now),
+        tile::label(summary, now, FleetUniverse::current(cx)),
         tile::tile(summary, (now, icons), &tokens, cx),
     )
     .min_w_0()

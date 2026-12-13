@@ -44,6 +44,7 @@ use gpui_kit::App;
 use subspace_api_client::{Backend, Client};
 use subspace_client_irc::{BufferKey, Target};
 use subspace_framework::contracts::issues::{IssueSummary, ResolutionState, StateType};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 use crate::conversation::Conversation;
 use crate::fleet::{ChannelKind, Roster};
@@ -112,13 +113,17 @@ pub(crate) fn available(buffer: &BufferKey, issues: &IssueReferences) -> Result<
 pub(crate) fn facts(conversation: &Conversation, typed: Option<String>, cx: &App) -> Option<Facts> {
     let hub = conversation.hub.read(cx);
     available(&conversation.buffer, &hub.issues).ok()?;
-    Some(gather(
+    let facts = gather(
         &hub.issues,
         &conversation.tiles,
         &conversation.roster,
         &conversation.buffer,
         typed,
-    ))
+    );
+    Some(Facts {
+        universe: FleetUniverse::current(cx),
+        ..facts
+    })
 }
 
 /// The facts from the hub's answers, the conversation's tiles and the
@@ -156,6 +161,7 @@ pub(crate) fn gather(
         captain,
         ship: ship.flatten(),
         agents: agents(roster),
+        universe: FleetUniverse::Space,
     }
 }
 

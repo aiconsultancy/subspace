@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { expectNoViolations } from "./helpers.ts";
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 const asAdmin = "?as=admin&latency=0";
 const title = "Stream issue changes to the web app over server-sent events";
@@ -15,6 +15,27 @@ async function openIssue(page: Page, key = "PLAT-31", query = asAdmin) {
   await expect(
     page.getByRole("region", { name: "Activity" }).getByRole("list").first(),
   ).toBeVisible();
+}
+
+/** Where an element is on the screen. */
+async function edges(locator: Locator) {
+  return locator.evaluate((element) => {
+    const { left, right, top } = element.getBoundingClientRect();
+
+    return { left, right, top };
+  });
+}
+
+/** The comments header's parts and the comment box, for their positions. */
+async function commentsHeader(page: Page) {
+  const activity = page.getByRole("region", { name: "Activity" });
+
+  return {
+    heading: await edges(activity.getByRole("heading", { name: "Comments" })),
+    whose: await edges(activity.getByRole("group", { name: "Whose comments" })),
+    order: await edges(activity.getByRole("group", { name: "Comment order" })),
+    box: await edges(activity.getByRole("textbox", { name: "Add a comment" })),
+  };
 }
 
 function properties(page: Page) {
@@ -70,6 +91,219 @@ for (const theme of ["dark", "light"] as const) {
         page.getByRole("dialog", { name: "Edit issue" }),
       ).toBeVisible();
       await expectNoViolations(page);
+    });
+
+    test("adds, views, edits and removes evidence by keyboard", async ({
+      page,
+    }) => {
+      test.setTimeout(60_000);
+      await openIssue(page);
+
+      const evidence = page.getByRole("region", { name: /^Evidence/u });
+      const add = evidence.getByRole("button", { name: "Add evidence" });
+
+      await expect(
+        evidence.getByRole("article").first().locator(".."),
+      ).toHaveCSS("border-top-width", "1px");
+      await add.focus();
+      await page.keyboard.press("Enter");
+
+      const form = evidence.getByRole("form", { name: "Add evidence" });
+      const title = form.getByRole("textbox", { name: "What does it show?" });
+      const pull = form.getByRole("combobox", { name: "Pull request" });
+      const commit = form.getByRole("textbox", { name: "Commit" });
+      const cancel = form.getByRole("button", { name: "Cancel" });
+      const submit = form.getByRole("button", { name: "Add evidence" });
+
+      await expect(title).toBeFocused();
+      await expect(
+        pull.getByRole("option", { name: "marsh/tracker#42 · merged" }),
+      ).toBeAttached();
+      await expect(commit).toHaveCSS("width", "120px");
+
+      const [pullBox, commitBox, cancelBox, submitBox] = await Promise.all(
+        [pull, commit, cancel, submit].map((control) => control.boundingBox()),
+      );
+
+      if (!pullBox || !commitBox || !cancelBox || !submitBox)
+        throw new Error("Missing evidence footer controls.");
+
+      expect(pullBox.y).toBeCloseTo(commitBox.y, 0);
+      expect(cancelBox.y).toBeCloseTo(commitBox.y, 0);
+      expect(submitBox.y).toBeCloseTo(commitBox.y, 0);
+      expect(pullBox.x).toBeLessThan(commitBox.x);
+      expect(commitBox.x).toBeLessThan(cancelBox.x);
+      expect(cancelBox.x).toBeLessThan(submitBox.x);
+
+      const viewport = page.viewportSize();
+
+      if (viewport === null) throw new Error("Missing viewport size.");
+
+      await page.setViewportSize({ width: 390, height: viewport.height });
+
+      const [narrowPull, narrowSubmit] = await Promise.all([
+        pull.boundingBox(),
+        submit.boundingBox(),
+      ]);
+
+      if (!narrowPull || !narrowSubmit)
+        throw new Error("Missing narrow evidence footer controls.");
+
+      expect(narrowSubmit.y).toBeGreaterThan(narrowPull.y);
+      expect(narrowSubmit.x + narrowSubmit.width).toBeLessThanOrEqual(390);
+      await page.setViewportSize(viewport);
+
+      await page.keyboard.type("Keyboard verification");
+      await page.keyboard.press("Tab");
+      await expect(form.getByRole("textbox", { name: "Notes" })).toBeFocused();
+      await page.keyboard.type("Verified in **this theme**.");
+      await pull.selectOption({ label: "Paste a URL" });
+      await form
+        .getByRole("textbox", { name: "Pull request URL" })
+        .fill("https://example.com/marsh/tracker/pull/57");
+      await commit.fill("abc1234");
+
+      const image = Buffer.from(
+        "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        "base64",
+      );
+
+      await form.getByLabel("Add screenshots").setInputFiles([
+        { name: "keyboard-first.gif", mimeType: "image/gif", buffer: image },
+        { name: "keyboard-second.gif", mimeType: "image/gif", buffer: image },
+      ]);
+      await expectNoViolations(page);
+      await submit.focus();
+      await page.keyboard.press("Enter");
+
+      const added = evidence.getByRole("article", {
+        name: "Keyboard verification",
+      });
+
+      const first = added.getByRole("button", {
+        name: /^keyboard-first\.gif/u,
+      });
+
+      const second = added.getByRole("button", {
+        name: /^keyboard-second\.gif/u,
+      });
+
+      await expect(first).toBeVisible();
+      await expect(second).toBeVisible();
+      await expect(
+        added.getByRole("link", { name: "example.com/marsh/tracker/pull/57" }),
+      ).toBeVisible();
+      await expect(
+        properties(page).getByRole("link", { name: "2 items" }),
+      ).toBeVisible();
+      await expect(
+        page
+          .getByRole("region", { name: /^Attachments/u })
+          .getByRole("button", { name: /^keyboard-/u }),
+      ).toHaveCount(0);
+
+      const screenshots = added
+        .getByRole("list", { name: "Screenshots" })
+        .getByRole("button", { name: /^keyboard-/u });
+
+      const opener = screenshots.first();
+      const firstName = await opener.getAttribute("title");
+      const nextName = await screenshots.last().getAttribute("title");
+
+      if (firstName === null || nextName === null)
+        throw new Error("Missing screenshot titles.");
+
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      const viewer = page.getByRole("dialog", { name: firstName });
+
+      await expect(viewer.getByRole("img", { name: firstName })).toBeVisible();
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByRole("dialog", { name: nextName })).toBeVisible();
+      await expect(
+        page.getByRole("dialog").getByRole("button", { name: "Next" }),
+      ).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await expect(opener).toBeFocused();
+
+      await added
+        .getByRole("button", { name: "Remove keyboard-first.gif" })
+        .focus();
+      await page.keyboard.press("Enter");
+
+      const removeScreenshot = page.getByRole("alertdialog", {
+        name: "Remove screenshot?",
+      });
+
+      await expect(removeScreenshot).toBeVisible();
+      await expect(
+        removeScreenshot.getByRole("button", { name: "Cancel" }),
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
+      await expect(first).toHaveCount(0);
+      await expect(removeScreenshot).toBeHidden();
+
+      await expect(
+        added.getByRole("button", { name: "Remove keyboard-second.gif" }),
+      ).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(removeScreenshot).toBeVisible();
+      await expect(
+        removeScreenshot.getByRole("button", { name: "Cancel" }),
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
+      await expect(second).toHaveCount(0);
+      await expect(removeScreenshot).toBeHidden();
+      await expect(added.getByRole("button", { name: "Edit" })).toBeFocused();
+      await page.keyboard.press("Enter");
+      const edit = added.getByRole("form", { name: "Edit evidence" });
+
+      const editTitle = edit.getByRole("textbox", {
+        name: "What does it show?",
+      });
+
+      await expect(editTitle).toBeFocused();
+      await editTitle.fill("Verified by keyboard");
+      await edit.getByRole("button", { name: "Save" }).focus();
+      await page.keyboard.press("Enter");
+
+      const edited = evidence.getByRole("article", {
+        name: "Verified by keyboard",
+      });
+
+      const removeEntry = edited.getByRole("button", {
+        name: "Remove",
+        exact: true,
+      });
+
+      await expect(edit).toBeHidden();
+      await expect(removeEntry).toBeEnabled();
+      await removeEntry.focus();
+      await page.keyboard.press("Enter");
+
+      const confirm = page.getByRole("alertdialog", {
+        name: "Remove evidence?",
+      });
+
+      await expect(confirm).toBeVisible();
+      await expect(
+        confirm.getByRole("button", { name: "Cancel" }),
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
+      await expect(edited).toHaveCount(0);
+      await expect(confirm).toBeHidden();
+      // Focus moves to the remaining entry's heading.
+      await expect(
+        evidence
+          .getByRole("article", { name: "Live updates reach the issue page" })
+          .getByRole("heading"),
+      ).toBeFocused();
+      await expect(
+        properties(page).getByRole("link", { name: "1 item" }),
+      ).toBeVisible();
     });
 
     test("has no violations when the issue isn't available", async ({
@@ -173,6 +407,25 @@ test.describe("comments on the issue page by keyboard", () => {
     await expect(comment).toContainText("Nginx too.");
   });
 
+  test("shows people's comments first, and everyone's on request", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const activity = page.getByRole("region", { name: "Activity" });
+    const whose = activity.getByRole("group", { name: "Whose comments" });
+    const agentNote = activity.getByText(/sends a keepalive/u);
+
+    await expect(
+      whose.getByRole("button", { name: /^People/u }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(agentNote).toHaveCount(0);
+
+    await whose.getByRole("button", { name: /^All/u }).focus();
+    await page.keyboard.press("Enter");
+    await expect(agentNote).toBeVisible();
+  });
+
   test("a tracker without comments says so", async ({ page }) => {
     await openIssue(page, "PLAT-1");
 
@@ -180,9 +433,91 @@ test.describe("comments on the issue page by keyboard", () => {
 
     await expect(activity.getByText("No comments yet.")).toBeVisible();
     await expect(
-      activity.getByRole("heading", { name: "Comments" }),
-    ).toHaveCount(0);
+      activity.getByRole("group", { name: "Whose comments" }),
+    ).toHaveText("All0People0Agents0");
   });
+});
+
+test.describe("comment order on the issue page", () => {
+  test("opens newest first, switches to oldest and keeps it after a reload", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const activity = page.getByRole("region", { name: "Activity" });
+    const order = activity.getByRole("group", { name: "Comment order" });
+    const newest = order.getByRole("button", { name: "Newest first" });
+    const oldest = order.getByRole("button", { name: "Oldest first" });
+    const firstComment = activity.getByRole("article").first();
+
+    await expect(newest).toHaveAttribute("aria-pressed", "true");
+    await expect(firstComment).toContainText("Proxies buffer responses");
+
+    await oldest.focus();
+    await page.keyboard.press("Enter");
+    await expect(oldest).toHaveAttribute("aria-pressed", "true");
+    await expect(oldest).toBeFocused();
+    await expect(firstComment).toContainText("Should the stream share");
+
+    await page.reload();
+    await expect(oldest).toHaveAttribute("aria-pressed", "true");
+    await expect(firstComment).toContainText("Should the stream share");
+    expect(
+      await page.evaluate(() =>
+        globalThis.localStorage.getItem("subspace.comments.order"),
+      ),
+    ).toBe("oldest");
+  });
+
+  test("puts the filter after the heading and the order at the right edge", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const { heading, whose, order, box } = await commentsHeader(page);
+
+    expect(whose.left).toBeGreaterThan(heading.right);
+    expect(whose.left - heading.right).toBeLessThan(16);
+    expect(Math.abs(order.top - whose.top)).toBeLessThan(2);
+    expect(Math.abs(order.right - box.right)).toBeLessThan(1);
+  });
+
+  test("puts the order on its own line at the right edge on a phone", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openIssue(page);
+
+    const { whose, order, box } = await commentsHeader(page);
+
+    expect(order.top).toBeGreaterThan(whose.top + 10);
+    expect(Math.abs(order.right - box.right)).toBeLessThan(1);
+  });
+
+  for (const [stored, label] of [
+    ["newest", "Newest first"],
+    ["oldest", "Oldest first"],
+  ] as const)
+    test(`never scrolls sideways on a phone, ${stored} first`, async ({
+      page,
+    }) => {
+      await page.addInitScript((value) => {
+        globalThis.localStorage.setItem("subspace.comments.order", value);
+      }, stored);
+      await page.setViewportSize({ width: 375, height: 812 });
+      await openIssue(page);
+      await expect(
+        page
+          .getByRole("group", { name: "Comment order" })
+          .getByRole("button", { pressed: true }),
+      ).toHaveText(label);
+
+      const overflow = await page
+        .locator("html")
+        .evaluate((root) => root.scrollWidth - root.clientWidth);
+
+      expect(overflow).toBe(0);
+    });
 });
 
 test.describe("references and files on the issue page", () => {
@@ -225,6 +560,47 @@ test.describe("references and files on the issue page", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(attachment).toBeFocused();
+  });
+});
+
+test.describe("adding and removing files on the issue page", () => {
+  test("adds picked files, says why one is refused, removes one and puts it back", async ({
+    page,
+  }) => {
+    await openIssue(page, "PLAT-4");
+
+    const panel = page.getByRole("region", { name: /^Attachments/u });
+
+    await panel.getByLabel("Add files").setInputFiles([
+      {
+        name: "notes.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# Release notes\n"),
+      },
+      {
+        name: "archive.zip",
+        mimeType: "application/zip",
+        buffer: Buffer.from("PK"),
+      },
+    ]);
+
+    const tile = panel.getByRole("button", { name: /^notes\.md/u });
+
+    await expect(tile).toBeVisible();
+    await expect(
+      panel.getByText(/^Issues take images, PDF, Word, Excel/u),
+    ).toBeVisible();
+    await expectNoViolations(page);
+
+    await panel.getByRole("button", { name: "Remove notes.md" }).click();
+    await expect(page.getByText("notes.md removed.")).toBeVisible();
+    await expect(tile).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(tile).toBeVisible();
+
+    await tile.click();
+    await expect(page.getByRole("dialog")).toContainText("Release notes");
   });
 });
 

@@ -162,16 +162,18 @@ exit "$status"
 [tasks.tear-cli]
 description = "Build the Tear CLI pinned to the crates' commit into .local/tear-cli"
 # The pin is the commit the workspace manifests pin `tear-host` to, so the CLI
-# and the hosts speak one protocol. It lives in .local, not target, which the
-# Mr Boxington cache prunes. The install runs the toolchain's own cargo without
-# this folder's IPHONEOS_DEPLOYMENT_TARGET, which otherwise makes the CLI's C
-# build script compile its macOS files for iOS.
+# and the hosts speak one protocol. A rev stamp next to the binary makes a pin
+# bump reinstall it; an executable alone would keep the old CLI. It lives in
+# .local, not target, which the Mr Boxington cache prunes. The install runs the
+# toolchain's own cargo without this folder's IPHONEOS_DEPLOYMENT_TARGET, which
+# otherwise makes the CLI's C build script compile its macOS files for iOS.
 shell = "bash -c"
 run = '''
 set -euo pipefail
 rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a
 root="$PWD/.local/tear-cli"
-if [ ! -x "$root/bin/tear" ]; then
+stamp="$root/rev"
+if [ ! -x "$root/bin/tear" ] || [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$rev" ]; then
   # The toolchain's own cargo, so this folder's wrapper and iOS environment
   # do not reach the CLI's C build script.
   if command -v rustup >/dev/null 2>&1; then
@@ -180,12 +182,14 @@ if [ ! -x "$root/bin/tear" ]; then
     cargo_bin="cargo"
   fi
   unset IPHONEOS_DEPLOYMENT_TARGET
-  "$cargo_bin" install --locked --git https://github.com/anomalyco/tear --rev "$rev" --root "$root" tear-cli
+  "$cargo_bin" install --force --locked --git https://github.com/anomalyco/tear --rev "$rev" --root "$root" tear-cli
+  mkdir -p "$root"
+  printf '%s\n' "$rev" > "$stamp"
 fi
 "$root/bin/tear" --version
 '''
 sources = ["mise.toml"]
-outputs = [".local/tear-cli/bin/tear"]
+outputs = [".local/tear-cli/bin/tear", ".local/tear-cli/rev"]
 
 [tasks.tear-build]
 description = "Build both Tear model hosts into .local/tear-models"

@@ -10,6 +10,7 @@ use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{DashboardEvent, Toast, Tokens, prefs, workspace};
 
 use crate::Issues;
+use crate::navigator::Pane;
 
 const NAVIGATOR_PREF: &str = "issues.navigator";
 const INSPECTOR_PREF: &str = "issues.inspector";
@@ -198,13 +199,15 @@ impl Issues {
     }
 
     /// Whether what shows has an inspector: the list's peek of the selected
-    /// issue, or the open issue's Properties once it has loaded. The
-    /// activity feed and the screens that stand in for the list have none.
+    /// issue, the selected notifications in the Inbox, or the open issue's
+    /// Properties once it has loaded. The activity feed and the screens
+    /// that stand in for the list have none.
     pub(crate) fn has_inspector(&self) -> bool {
         match &self.issue_view.snapshot {
             Some(open) => open.detail().is_some(),
+            None if matches!(self.pane, Pane::Inbox) => self.is_ready(),
             None => {
-                !self.activity.visible
+                !matches!(self.pane, Pane::Activity)
                     && !(crate::initiative::no_initiative_projects(self) && self.is_ready())
                     && subspace_issues_core::scope::body(&self.access, &self.listing).controls()
             }

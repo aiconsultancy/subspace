@@ -3,39 +3,68 @@ import { getRouteApi } from "@tanstack/react-router";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 
 import { NewIssueAction } from "./components/NewIssueAction.tsx";
-import { IssueListSection } from "./components/list/IssueListSection.tsx";
-import { ProjectProblem } from "./components/list/ProjectProblem.tsx";
-import { ProjectSwitcher } from "./components/list/ProjectSwitcher.tsx";
-import { ProjectViewTabs } from "./components/list/ProjectViewTabs.tsx";
+import { ProjectIssuesSection } from "./components/ProjectIssuesSection.tsx";
+import { EvidenceFilterChip } from "./components/list/EvidenceFilterChip.tsx";
+import { ProjectSelect } from "@/pages/projects/ProjectSelect.tsx";
 import { ReadOnlyNote } from "./components/list/ReadOnlyNote.tsx";
-import { useListControls } from "./use-list-controls.ts";
+import { useIssueLayout } from "./use-issue-layout.ts";
+import { useListControls, useUrlIssueSearch } from "./use-list-controls.ts";
 import { useProjectIssues } from "./use-project-issues.ts";
 
 const route = getRouteApi("/_shell/issues/");
 
-/** A project's issues, grouped by its workflow states. */
+/**
+ * A project's issues, as a list grouped by state or as a board. Both use the
+ * page's full width, so the toolbar (views, layout switch, project, search and
+ * filters) stays put when the layout changes.
+ */
 export function IssuesPage() {
-  const search = route.useSearch();
+  const {
+    project: projectKey,
+    view,
+    layout: requestedLayout,
+    ...filters
+  } = route.useSearch();
+
+  const navigate = route.useNavigate();
   const controls = useListControls();
-  const page = useProjectIssues(search, controls);
-  const { project } = page;
+
+  function changeFilters(patch: typeof filters) {
+    void navigate({
+      search: (previous) => ({ ...previous, ...patch }),
+      replace: true,
+    });
+  }
+
+  const search = useUrlIssueSearch(filters.q, changeFilters);
+
+  const page = useProjectIssues(
+    { project: projectKey, view },
+    filters,
+    controls,
+  );
+
+  const { layout, choose } = useIssueLayout(requestedLayout);
+  const { project, selection } = page;
+
+  const description = project
+    ? `Every issue in ${project.name}, grouped by state.`
+    : "Every issue and tracker in the projects you can see.";
 
   return (
     <>
       <PageHeader
         title="Issues"
-        description={
-          project
-            ? `Every issue in ${project.name}, grouped by state.`
-            : "Every issue and tracker in a project, grouped by state."
-        }
+        width="full"
+        description={description}
         actions={
           <NewIssueAction
             canCreate={page.canCreate}
-            open={controls.creating}
+            open={controls.creating !== null}
             onOpenChange={controls.handleCreatingChange}
             projects={page.editable}
             projectKey={project?.key ?? null}
+            stateId={controls.creating?.stateId}
           />
         }
       />
@@ -43,38 +72,36 @@ export function IssuesPage() {
         {page.readOnly && project ? (
           <ReadOnlyNote names={[project.name]} />
         ) : null}
-        <IssueListSection
+        <ProjectIssuesSection
+          page={page}
           controls={controls}
-          list={page.list}
-          tabs={<ProjectViewTabs current={page.view} />}
+          search={search}
+          onChange={changeFilters}
           before={
-            page.loadingDirectory ? null : (
-              <ProjectSwitcher
-                projects={page.projects}
-                current={project?.key ?? null}
-              />
-            )
+            "projects" in selection ? (
+              <>
+                <ProjectSelect
+                  selection={selection}
+                  allowAll
+                  onSelect={(next) => {
+                    void navigate({
+                      search: (previous) => ({ ...previous, project: next }),
+                    });
+                  }}
+                />
+                {page.applied.hasEvidence === undefined ? null : (
+                  <EvidenceFilterChip
+                    hasEvidence={page.applied.hasEvidence}
+                    onRemove={() => {
+                      changeFilters({ hasEvidence: undefined });
+                    }}
+                  />
+                )}
+              </>
+            ) : null
           }
-          searchPlaceholder={
-            project ? `Search ${project.name}` : "Search issues"
-          }
-          showAssignee
-          instead={
-            project ? undefined : (
-              <ProjectProblem
-                loading={page.loadingDirectory}
-                error={page.directoryError}
-                noProjects={page.noProjects}
-                missing={page.missing}
-                onRetry={page.handleRetry}
-              />
-            )
-          }
-          what="project"
-          loadingLabel="Loading issues"
-          skeletonRows={8}
-          emptyText={page.emptyText}
-          onRetry={page.handleRetry}
+          layout={layout}
+          onLayoutChange={choose}
         />
       </div>
     </>

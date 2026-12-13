@@ -1,0 +1,19 @@
+{
+  "title": "Settings \u203a Productions in the Movies universe",
+  "description": "The page's title, icon and text name productions.",
+  "background": "#212730",
+  "crop": [
+    180,
+    85,
+    1260,
+    560
+  ],
+  "panels": [
+    {
+      "image": "fleets-movies-before.png"
+    },
+    {
+      "image": "fleets-movies-after.png"
+    }
+  ]
+}

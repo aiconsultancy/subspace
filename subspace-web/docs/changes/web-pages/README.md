@@ -27,6 +27,12 @@ viewer for everything they show.
 - Content: Markdown and plain text render issue, decision and document keys as tiles with hover
   cards; files open in one modal viewer (images with zoom, PDF, text, Markdown, Subspace documents,
   Word in a sandboxed frame, Excel tabs and grid).
+- Text, Markdown and documents fill the viewer's stage rather than a centred 860px column. Table
+  cells keep words whole, so a wide table scrolls inside the text instead of squeezing its columns
+  to a letter or two; on a phone the project overview's latest update scrolls its tables and code
+  inside its panel. Tables and code blocks take keyboard focus and have accessible names. Narrow
+  tables keep the focus outline close to their columns. In the viewer, the arrow keys scroll a
+  focused block when it extends more than one pixel past its box. Before and after: `evidence/document-viewer-*.png` and `evidence/document-table-phone-*.png`.
 - Writes send the record's `version`. On a conflict the person's input stays: their edits are
   rebased onto the newer record and the fields both people changed are named. Drawers ask before
   a filled-in draft is discarded.

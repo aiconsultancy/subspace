@@ -12,4 +12,5 @@ export {
   type Attachment,
   type DocumentItem,
   type FileItem,
+  type FileTile,
 } from "./types.ts";

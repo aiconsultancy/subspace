@@ -1,10 +1,10 @@
 ---
-status: draft
+status: approved
 author: Jack (owner), drafted by Gemini 4 Neon (agent)
 created: "2026-12-10"
 approval:
-  by: null
-  date: null
+  by: Jack
+  date: "2026-12-10"
 work-items: []
 ---
 
@@ -182,3 +182,7 @@ brand-new in public and explicitly unstable at `0.x`:
    only fail the scheduled workflow with an uploaded `--record` trace and job
    summary, or also open/update a tracking GitHub issue (like Stargate's
    `red-main` pattern).
+
+## Approval
+
+Approved by Jack on 2026-12-10 with all defaults.

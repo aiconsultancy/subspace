@@ -41,8 +41,9 @@ pub(crate) struct ShipLive {
     pub detail_pending: bool,
     /// The current roster may omit crew members or project contexts.
     pub crew_partial: bool,
-    /// Why the API could not read the ship's crew, when it could not.
-    pub unavailable: Option<String>,
+    /// Whether the API could not read the ship's crew, with its reason
+    /// when it gave one.
+    pub unavailable: Option<Option<String>>,
     /// Whether the crew's detail is one Stargate kept after a failed read,
     /// so it is not current and its lines are not shown.
     pub crew_kept: bool,
@@ -134,7 +135,6 @@ fn live(ship: &Ship, detail: Option<&ShipDetail>) -> ShipLive {
                     .as_deref()
                     .or_else(|| detail?.ship.error.as_deref());
                 present(error, MAX_TASK_CHARS)
-                    .unwrap_or_else(|| "Crew status unavailable.".to_owned())
             },
         ),
         crew_kept: detail

@@ -1,0 +1,9 @@
+{
+  "title": "Business fleet tier: the engineering group board replaces the roster",
+  "description": "Group header, head of engineering and host load, an org chart of team cards, and Delivery per hour.",
+  "background": "#212730",
+  "panels": [
+    { "image": "business-fleet-before.png" },
+    { "image": "business-fleet-after.png" }
+  ]
+}

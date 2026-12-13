@@ -173,8 +173,10 @@ import { notificationsGroup, notificationHandlers } from "./notifications";
 import { mediaGroup, mediaHandlers } from "./media-http";
 import { purgeUploads } from "./media";
 import { stakeholderGroup, stakeholderHandlers } from "./stakeholders";
+import { searchGroup, searchHandlers } from "./search-http";
 import { Storage, storage } from "./storage";
 import { todoGroup, todoHandlers } from "./todos";
+import { issueEvidenceGroup, issueEvidenceHandlers } from "./issue-evidence";
 import { viewGroup, viewHandlers } from "./views";
 import { workflowGroup, workflowHandlers } from "./workflow";
 import {
@@ -475,6 +477,7 @@ const groups = [
   cycleGroup,
   viewGroup,
   issueGroup,
+  searchGroup,
   commentGroup,
   updatesGroup,
   mediaGroup,
@@ -500,6 +503,7 @@ const api = HttpApi.make("subspace")
     cycleGroup,
     viewGroup,
     issueGroup,
+    searchGroup,
     commentGroup,
     updatesGroup,
     mediaGroup,
@@ -512,6 +516,7 @@ const api = HttpApi.make("subspace")
     githubEventGroup,
     slackDecisionGroup,
     todoGroup,
+    issueEvidenceGroup,
     mcpGroup,
     agentGroup,
     agentCredentialGroup,
@@ -538,6 +543,7 @@ export const documentedApi = api.add(devGroup);
 export const agentApi = HttpApi.make("subspace").add(
   ...groups,
   todoGroup,
+  issueEvidenceGroup,
   mcpGroup,
   agentGroup,
   auditGroup,
@@ -874,6 +880,7 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "cycles", cycleHandlers),
     HttpApiBuilder.group(api, "views", viewHandlers),
     HttpApiBuilder.group(api, "issues", issuesHandlers),
+    HttpApiBuilder.group(api, "search", searchHandlers),
     HttpApiBuilder.group(api, "comments", commentHandlers),
     HttpApiBuilder.group(api, "updates", updatesHandlers),
     HttpApiBuilder.group(api, "media", mediaHandlers),
@@ -886,6 +893,7 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "githubWebhook", githubEventHandlers),
     HttpApiBuilder.group(api, "slackDecisionRelay", slackDecisionHandlers),
     HttpApiBuilder.group(api, "todos", todoHandlers),
+    HttpApiBuilder.group(api, "issueEvidence", issueEvidenceHandlers),
     HttpApiBuilder.group(api, "mcp", mcpHandlersWithout(hiddenTools)),
     HttpApiBuilder.group(api, "agents", agentHandlers),
     HttpApiBuilder.group(api, "audit", auditHandlers),

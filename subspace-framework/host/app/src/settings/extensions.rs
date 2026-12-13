@@ -13,8 +13,10 @@ pub struct SettingsExtension {
     pub create: fn(&mut Window, &mut App) -> AnyView,
     github_credentials: bool,
     group: Option<(&'static str, fn(&App) -> bool)>,
+    named: Option<fn(&App) -> (&'static str, IconName)>,
 }
 
+// qual:allow(dry, boilerplate) reason: "Products register pages in const statics, so the optional choices are const builder methods; derive macros cannot be const."
 impl SettingsExtension {
     pub const fn new(
         id: &'static str,
@@ -29,7 +31,25 @@ impl SettingsExtension {
             create,
             github_credentials: false,
             group: None,
+            named: None,
         }
+    }
+
+    /// Show this page's title and icon from the app's state, such as the
+    /// fleet universe, in place of `title` and `icon`. The id stays the
+    /// same, and Settings asks again when it saves.
+    // qual:api — products name pages after a preference.
+    pub const fn named_by(mut self, named: fn(&App) -> (&'static str, IconName)) -> Self {
+        self.named = Some(named);
+        self
+    }
+
+    /// The page as Settings shows it now.
+    fn presented(mut self, cx: &App) -> Self {
+        if let Some(named) = self.named {
+            (self.title, self.icon) = named(cx);
+        }
+        self
     }
 
     /// Compose the shared GitHub account and token draft above this view.
@@ -72,11 +92,18 @@ pub(super) fn registrations(cx: &App) -> &'static [SettingsExtension] {
         .map_or(&[], |extensions| extensions.0)
 }
 
-pub(in crate::settings) fn visible(cx: &App) -> Vec<SettingsExtension> {
+/// Every registered page with the title and icon it shows now.
+pub(in crate::settings) fn presented(cx: &App) -> Vec<SettingsExtension> {
     registrations(cx)
         .iter()
+        .map(|extension| extension.presented(cx))
+        .collect()
+}
+
+pub(in crate::settings) fn visible(cx: &App) -> Vec<SettingsExtension> {
+    presented(cx)
+        .into_iter()
         .filter(|extension| extension.visible(cx))
-        .copied()
         .collect()
 }
 
@@ -186,6 +213,26 @@ mod tests {
                 settings.restore_preview(window, cx).unwrap();
             })
             .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_named_page_shows_the_title_and_icon_its_product_chooses(cx: &mut TestAppContext) {
+        const NAMED: &[SettingsExtension] = &[EXTENSIONS[0].named_by(|cx| {
+            if cx.global::<Connected>().0 {
+                ("Productions", subspace_lucide::IconName::Clapperboard)
+            } else {
+                ("Fleets", subspace_lucide::IconName::Ship)
+            }
+        })];
+        cx.update(|cx| {
+            cx.set_global(Connected(false));
+            cx.set_global(SettingsExtensions(NAMED));
+            assert_eq!(super::presented(cx)[0].title, "Fleets");
+            cx.global_mut::<Connected>().0 = true;
+            let page = super::visible(cx)[0];
+            assert_eq!((page.id, page.title), ("fixture", "Productions"));
+            assert_eq!(page.icon, subspace_lucide::IconName::Clapperboard);
+        });
     }
 
     #[test]

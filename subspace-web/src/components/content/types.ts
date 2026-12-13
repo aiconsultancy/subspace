@@ -2,6 +2,7 @@
  * Shared props for content components: files shown as tiles and in the
  * viewer, and project documents shown in the viewer.
  */
+import type { ReactNode } from "react";
 import type { components } from "@/lib/api/generated/schema.d.ts";
 
 /** A file attached to an issue, as the API returns it. */
@@ -16,6 +17,12 @@ export interface FileItem {
   readonly sizeBytes: number;
 }
 
+/** One file tile: the file, and anything shown under it, such as Remove. */
+export interface FileTile {
+  readonly file: FileItem;
+  readonly action?: ReactNode | undefined;
+}
+
 /** The tile form of an issue attachment. */
 export function attachmentFile(attachment: Attachment): FileItem {
   return {
@@ -24,6 +31,15 @@ export function attachmentFile(attachment: Attachment): FileItem {
     contentType: attachment.contentType,
     sizeBytes: attachment.sizeBytes,
   };
+}
+
+/** An evidence screenshot, fetched by the URL on its entry. */
+export function evidenceScreenshotFile(
+  image: components["schemas"]["IssueEvidenceImage"],
+): FileItem {
+  const { url, fileName, contentType, sizeBytes } = image;
+
+  return { url, name: fileName, contentType, sizeBytes };
 }
 
 /** A project document shown as a tile and opened in the viewer. */

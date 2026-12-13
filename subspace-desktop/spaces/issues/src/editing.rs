@@ -85,13 +85,20 @@ impl Issues {
     }
 
     pub(crate) fn can_edit_issue(&self) -> bool {
+        self.can_edit_retained_issue()
+            && self.issue_view.snapshot.as_ref().is_some_and(|issue| {
+                *issue.status() == subspace_api_client::hub::IssueStatus::Loaded
+            })
+    }
+
+    pub(crate) fn can_edit_retained_issue(&self) -> bool {
         self.is_ready()
             && self
                 .hub
                 .as_ref()
                 .and_then(|hub| hub.issue_write_scope())
                 .is_some()
-            && editable_detail(self).is_some()
+            && target::writable_detail(self).is_some()
     }
 
     pub(crate) fn open_issue_editor(

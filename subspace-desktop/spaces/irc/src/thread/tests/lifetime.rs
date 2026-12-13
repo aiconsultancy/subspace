@@ -18,7 +18,7 @@ fn the_tab_is_offered_in_verified_fleet_channels_only() {
     let aurora = fleet_with(
         "aurora",
         vec![
-            agent("admiral-vance", "rearAdmiral", Some("aurora-admiral"), None),
+            agent("admiral-titan", "rearAdmiral", Some("aurora-admiral"), None),
             agent("aurora-lark", "captain", Some("aurora-lark"), Some("Lark")),
         ],
         serde_json::json!({"starbaseChannel": "#aurora-starbase", "commandChannel": "#aurora-command"}),

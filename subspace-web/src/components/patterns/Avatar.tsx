@@ -16,7 +16,7 @@ export interface AvatarProps {
   /** True when the name is printed beside it: hidden from assistive tech. */
   readonly decorative?: boolean;
   /**
-   * The accessible name and tooltip. Defaults to the name ("Orion, agent"
+   * The accessible name and tooltip. Defaults to the name ("Perseus, agent"
    * for agents), or "Unassigned" for the empty box.
    */
   readonly label?: string;
@@ -51,7 +51,7 @@ function defaultLabel(name: string, kind: AvatarProps["kind"]) {
  *
  * ```tsx
  * <Avatar name="Ada Kim" />
- * <Avatar name="Orion" kind="agent" size="sm" decorative />
+ * <Avatar name="Perseus" kind="agent" size="sm" decorative />
  * <Avatar name={null} />
  * ```
  */

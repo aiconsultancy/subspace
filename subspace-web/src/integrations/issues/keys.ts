@@ -12,12 +12,18 @@ export const issueKeys = {
     ["issues", "trackers", projectKey?.toUpperCase() ?? null] as const,
   details: ["issues", "detail"] as const,
   detail: (key: string) => ["issues", "detail", key] as const,
+  issueEvidence: (key: string) =>
+    [...issueKeys.detail(key), "evidence"] as const,
+  pullRequests: (key: string) =>
+    [...issueKeys.detail(key), "pull-requests"] as const,
   children: (key: string) => ["issues", "detail", key, "children"] as const,
   relations: (key: string) => ["issues", "detail", key, "relations"] as const,
   relationsAfter: (key: string, cursor: string) =>
     ["issues", "detail", key, "relations", cursor] as const,
   attachments: (key: string) =>
     ["issues", "detail", key, "attachments"] as const,
+  removedAttachments: (key: string) =>
+    ["issues", "detail", key, "attachments", "removed"] as const,
   activity: (key: string) => ["issues", "detail", key, "activity"] as const,
   threads: (key: string) => ["issues", "detail", key, "threads"] as const,
   workflow: (projectKey: string) => ["issues", "workflow", projectKey] as const,

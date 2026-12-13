@@ -52,10 +52,10 @@ const SECTION_GAP_REM: f32 = 1.5;
 
 pub(crate) use panel::section_heading;
 use panel::section_title;
+pub(crate) use record::format_date;
 
 use crate::Issues;
 use crate::docks::Dock;
-use crate::navigator::View;
 
 pub(super) fn render(
     issues: &Issues,
@@ -72,8 +72,8 @@ pub(super) fn render(
             .id("issues-detail-path")
             .child(header::toolbar(issues, open.detail(), tokens, cx));
     let pane = Pane::new("issues-pane")
-        .tabs(panel::behind_decision(strip, modal).test_support())
-        .toolbar(panel::behind_decision(path, modal))
+        .tabs(panel::behind_modal(strip, modal).test_support())
+        .toolbar(panel::behind_modal(path, modal))
         .child(page_content(issues, open, tokens, window, cx));
     Workspace::new("issues-workspace")
         .when(shown.navigator, |workspace| {
@@ -81,7 +81,7 @@ pub(super) fn render(
                 .id("issues-navigator")
                 .size_full()
                 .child(super::shell::navigator(issues, cx));
-            workspace.navigator(panel::behind_decision(navigator, modal))
+            workspace.navigator(panel::behind_modal(navigator, modal))
         })
         .pane(pane)
         .when_some(
@@ -91,7 +91,7 @@ pub(super) fn render(
                     .id("issues-inspector")
                     .size_full()
                     .child(inspector(issues, detail, open, tokens, cx));
-                workspace.inspector(panel::behind_decision(inspector, modal))
+                workspace.inspector(panel::behind_modal(inspector, modal))
             },
         )
         .into_any_element()
@@ -100,7 +100,7 @@ pub(super) fn render(
 /// The tab strip: the list's view, which goes back to the list, and the
 /// open issue, selected, whose Close goes back as Back does.
 fn open_tabs(issues: &Issues, open: &IssueSnapshot, cx: &mut Context<Issues>) -> impl IntoElement {
-    let view = View::current(issues.tab, issues.activity.visible);
+    let view = issues.view();
     let title = header::tab_title(open.detail().map(|detail| detail.fields.title.as_str()));
     let list = tabs::tab(TabSpec::new(view.label(), view.icon()))
         .on_click(cx.listener(|this, _, window, cx| this.back_to_list(window, cx)));
@@ -144,7 +144,7 @@ fn page_content(
                 .items_stretch()
                 .flex_1()
                 .min_h_0()
-                .child(panel::behind_decision(
+                .child(panel::behind_modal(
                     v_flex()
                         .id("issues-detail-scroll")
                         .flex_1()
@@ -319,6 +319,7 @@ fn main_column(
         })
         .child(description::render(issues, detail, tokens, cx))
         .children(crate::documents::section(issues, tokens, cx))
+        .children(crate::issue_evidence::section(issues, tokens, cx))
         .children(crate::media::view::panel(issues, open, cx))
         .children(crate::media::files::panel(issues, open, cx))
         .children(subissues::render(issues, detail, open, tokens, cx))

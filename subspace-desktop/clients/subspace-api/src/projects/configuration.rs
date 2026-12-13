@@ -118,18 +118,18 @@ impl Client {
     }
 
     pub fn project_lead_choices(&self) -> Result<Vec<ProjectLeadChoice>, Error> {
-        self.planning_pages(&["users"], &[])
+        self.get_pages(&["users"], &[])
     }
 
     pub fn project_initiative_choices(&self) -> Result<Vec<ProjectInitiativeChoice>, Error> {
-        self.planning_pages(&["initiatives"], &[])
+        self.get_pages(&["initiatives"], &[])
     }
 
     pub fn planning_workflow_states(
         &self,
         id: &str,
     ) -> Result<Vec<crate::model::WorkflowState>, Error> {
-        self.planning_pages(&["projects", id, "workflow-states"], &[])
+        self.get_pages(&["projects", id, "workflow-states"], &[])
     }
 
     pub fn preview_estimate_scale(&self, id: &str, scale: &str) -> Result<u32, Error> {

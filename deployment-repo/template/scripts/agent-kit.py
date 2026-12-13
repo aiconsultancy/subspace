@@ -38,14 +38,12 @@ ROOT = Path(__file__).resolve().parents[1]
 # The Subspace commit the kit comes from (scripts/update-pins.py moves it).
 PIN_FILE, PIN_KEY = "pins.json", "subspace"
 FILES = {
-    ".claude/skills/subspace-irc/SKILL.md": "agent-skills/subspace-irc/SKILL.md",
+    ".claude/skills/subspace-irc/SKILL.md": "agent-skills/skills/subspace-irc/SKILL.md",
     ".claude/skills/subspace-tracker/SKILL.md": "agent-skills/claude/subspace-tracker/SKILL.md",
-    ".agents/skills/subspace-irc/SKILL.md": "agent-skills/subspace-irc/SKILL.md",
+    ".agents/skills/subspace-irc/SKILL.md": "agent-skills/skills/subspace-irc/SKILL.md",
     ".agents/skills/subspace-tracker/SKILL.md": "agent-skills/codex/subspace-tracker/SKILL.md",
-    "agent-kit/bin/subspace_token.py": "agent-skills/bin/subspace_token.py",
-    "agent-kit/bin/subspace_irc.py": "agent-skills/bin/subspace_irc.py",
 }
-HELPERS = ("subspace_token.py", "subspace_irc.py")
+ENTRY_POINTS = ("subspace_irc.mjs", "subspace_token.mjs")
 
 
 def die(message):
@@ -92,38 +90,45 @@ def clone_with(repository, commit, source):
     return cache
 
 
+def pinned_paths(clone, commit):
+    tree = git("ls-tree", "-z", "--name-only", f"{commit}:agent-skills/bin", cwd=clone)
+    # Always require the commands that the kit registers, even when the pin lacks the bin directory.
+    helpers = {*ENTRY_POINTS, *(name for name in tree.stdout.decode().split("\0") if name.endswith(".mjs"))}
+    return {**FILES, **{f"agent-kit/bin/{name}": f"agent-skills/bin/{name}" for name in sorted(helpers)}}
+
+
 def pinned_files(source=None):
     repository, commit = load_pin()
     clone = clone_with(repository, commit, source)
     files = {}
-    for destination, path in FILES.items():
+    for destination, path in pinned_paths(clone, commit).items():
         shown = git("show", f"{commit}:{path}", cwd=clone)
         if shown.returncode:
             die(f"{repository} {commit[:12]} has no {path}.")
-        files[destination] = shown.stdout
+        files[destination] = path, shown.stdout
     return repository, commit, files
 
 
 def sync(source):
     repository, commit, files = pinned_files(source)
-    for destination, data in files.items():
+    for destination, (_, data) in files.items():
         path = ROOT / destination
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.is_file() or path.read_bytes() != data:
             path.write_bytes(data)
             print(f"updated {destination}")
-        if path.suffix == ".py":
+        if path.suffix == ".mjs":
             path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     print(f"The agent kit matches {repository} {commit[:12]}.")
 
 
 def check(source):
     repository, commit, files = pinned_files(source)
-    differ = [destination for destination, data in files.items()
-              if not (ROOT / destination).is_file() or (ROOT / destination).read_bytes() != data]
-    for destination in differ:
-        print(f"{destination} differs from {FILES[destination]} at {repository} {commit[:12]}", file=sys.stderr)
-    if differ:
+    differences = [(destination, upstream) for destination, (upstream, data) in files.items()
+                   if not (ROOT / destination).is_file() or (ROOT / destination).read_bytes() != data]
+    for destination, upstream in differences:
+        print(f"{destination} differs from {upstream} at {repository} {commit[:12]}", file=sys.stderr)
+    if differences:
         die("the agent kit does not match the pin. Run scripts/agent-kit.py sync and commit the result.")
     print(f"The agent kit matches {repository} {commit[:12]}.")
 
@@ -173,8 +178,8 @@ def setup(name, dry_run, force):
             steps.append(("replace", settings_file, f"keeping a copy; {changes}"))
         else:
             kept.append((settings_file, f"is set up for another API or sign-in: {changes}"))
-    for helper in HELPERS:
-        pinned, target = ROOT / "agent-kit" / "bin" / helper, home / "bin" / helper
+    for pinned in sorted((ROOT / "agent-kit" / "bin").glob("*.mjs")):
+        target = home / "bin" / pinned.name
         if not target.is_file():
             steps.append(("helper", target, "the pinned helper the skills run"))
         elif not filecmp.cmp(pinned, target, shallow=False):
@@ -213,11 +218,12 @@ def setup(name, dry_run, force):
         print("\nThis deployment has no hosted API: keep the fleet's tunnel running, and register the MCP server "
               "with ./install.sh skills from a Subspace checkout.")
     else:
-        token = "python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json"
+        token = "node agent-kit/bin/subspace_token.mjs --config agent-kit/agent.json"
         print(f"""
-Next, from this repository's root:
-  1. Sign in once in your browser:  {token} --login
-     Check it:                      {token} --me
+Next, from this repository's root (the helpers need Node.js 22 or later):
+  1. Sign in once:  {token} --login
+     (WorkOS opens your browser; for Microsoft Entra or device pairing it says what to do.)
+     Check it:      {token} --me
   2. Start Claude Code in this repository and allow the `subspace` server from .mcp.json when asked.
      For Codex, trust this repository when asked: project MCP servers load only in trusted projects.
   3. Agent sessions already running see the skills and the server only after they restart.""")

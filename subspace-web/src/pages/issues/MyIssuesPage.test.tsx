@@ -6,9 +6,10 @@ import { describe, expect, it } from "vitest";
 
 import { server } from "@/test/msw-server.ts";
 import { loaded, rowKeys } from "@/test/issues.ts";
+import { directoryOfProjectOnlyMember } from "@/test/project-only-member.ts";
 import { renderApp } from "@/test/render.tsx";
 
-import type { Persona } from "@/mocks/state.ts";
+import type { ApiMode, Persona } from "@/mocks/state.ts";
 
 /** Fails every issue list read (the tab counts read `/issues/groups`) while `outage.on` is set. */
 function failLists(outage: { on: boolean }) {
@@ -27,8 +28,25 @@ function failLists(outage: { on: boolean }) {
   );
 }
 
-async function myIssues(path = "/issues/mine", persona: Persona = "admin") {
-  const rendered = await renderApp(path, { persona });
+/** The `project` of each people list read, "" for the organisation's. */
+function recordPeopleReads() {
+  const reads: string[] = [];
+
+  server.use(
+    http.get("*/api/v1/users", ({ request }) => {
+      reads.push(new URL(request.url).searchParams.get("project") ?? "");
+    }),
+  );
+
+  return reads;
+}
+
+async function myIssues(
+  path = "/issues/mine",
+  persona: Persona = "admin",
+  api: ApiMode = "accessContract",
+) {
+  const rendered = await renderApp(path, { persona, api });
 
   await screen.findByRole("heading", { level: 1, name: "My issues" });
 
@@ -101,26 +119,115 @@ describe("my issues", () => {
     ).resolves.toBeInTheDocument();
   });
 
-  it("filters by priority, counts the filters and clears them", async () => {
+  it("applies and clears local filters without changing the address", async () => {
     const user = userEvent.setup();
 
-    await myIssues();
+    const { router } = await myIssues("/issues/mine?tab=assigned");
     await rowsShown();
 
     const toggle = screen.getByRole("button", { name: /^Filters/u });
 
     await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Priority" }),
       "Urgent",
     );
 
     expect(toggle).toHaveTextContent("Filters1");
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search issues" }),
+      "queue{Enter}",
+    );
+    await waitFor(() => {
+      expect(rowKeys()).not.toContain("PLAT-7");
+    });
+    expect(router.state.location.searchStr).toBe("?tab=assigned");
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
 
     expect(toggle).toHaveTextContent(/^Filters$/u);
+    expect(
+      screen.getByRole("searchbox", { name: "Search issues" }),
+    ).toHaveValue("");
+    expect(router.state.location.searchStr).toBe("?tab=assigned");
+  });
+
+  it("filters by owner, except on I own, where the tab says who", async () => {
+    const user = userEvent.setup();
+
+    await myIssues("/issues/mine?tab=assigned");
+    await rowsShown();
+
+    const toggle = screen.getByRole("button", { name: /^Filters/u });
+
+    await user.click(toggle);
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Owner" }),
+      "Owned by me",
+    );
+    await waitFor(() => {
+      expect(rowKeys()).not.toContain("PLAT-4");
+    });
+    expect(toggle).toHaveTextContent("Filters1");
+
+    await user.click(screen.getByRole("button", { name: /^I own/u }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("combobox", { name: "Owner" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(toggle).toHaveTextContent(/^Filters$/u);
+  });
+
+  it("asks for the owners of current projects alone with scoped access", async () => {
+    const user = userEvent.setup();
+    const reads = recordPeopleReads();
+
+    await myIssues("/issues/mine?tab=assigned");
+    await rowsShown();
+    await user.click(screen.getByRole("button", { name: /^Filters/u }));
+    await within(screen.getByRole("combobox", { name: "Owner" })).findByRole(
+      "option",
+      { name: "Rui Barros" },
+    );
+
+    expect(reads).toContain("PLAT");
+    expect(reads).not.toContain("LEG");
+  });
+
+  it("asks once for the owners with organisation-wide access", async () => {
+    const user = userEvent.setup();
+    const reads = recordPeopleReads();
+
+    await myIssues("/issues/mine?tab=assigned", "admin", "organisation");
+    await rowsShown();
+    await user.click(screen.getByRole("button", { name: /^Filters/u }));
+    await within(screen.getByRole("combobox", { name: "Owner" })).findByRole(
+      "option",
+      { name: "Rui Barros" },
+    );
+
+    // Other parts of the page read the organisation's list too.
+    expect(reads.filter((project) => project !== "")).toStrictEqual([]);
+  });
+
+  it("offers the people of every project the person reads as owners", async () => {
+    const user = userEvent.setup();
+
+    directoryOfProjectOnlyMember();
+    await myIssues("/issues/mine?tab=assigned");
+    await rowsShown();
+    await user.click(screen.getByRole("button", { name: /^Filters/u }));
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+
+    await expect(
+      within(owner).findByRole("option", { name: "Rui Barros" }),
+    ).resolves.toBeInTheDocument();
+    expect(
+      within(owner).queryByRole("option", { name: "Ada Kim" }),
+    ).not.toBeInTheDocument();
   });
 
   it("hides sub-issues and remembers the choice", async () => {

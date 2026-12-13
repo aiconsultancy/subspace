@@ -345,7 +345,7 @@ pub(super) fn body(
         "irc-activity-back",
         Intent::Quiet,
         Some(IconName::ArrowLeft),
-        FleetUniverse::current(cx).word("Back to Ship", "Back to Set", "Back to Team"),
+        format!("Back to {}", FleetUniverse::current(cx).ship().one),
     )
     .track_focus(&selection.back)
     .on_click(cx.listener(|board, _, window, cx| {
@@ -404,7 +404,7 @@ pub(super) fn note_words(selection: &Selection) -> Vec<(&'static str, String)> {
     });
     let uncollected = activity
         .filter(|activity| !activity.agent.collected)
-        .map(|_| "This officer's backend isn't collected yet.".to_owned());
+        .map(|_| "This agent's backend isn't collected yet.".to_owned());
     let loading = (activity.is_none() && error.is_none()).then(|| "Loading turns…".to_owned());
     let empty = activity
         .filter(|activity| activity.agent.collected && activity.turns.is_empty())

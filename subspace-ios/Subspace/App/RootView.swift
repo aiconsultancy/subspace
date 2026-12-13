@@ -1,8 +1,8 @@
 import SwiftUI
 
 struct RootView: View {
+    let session: AppSession
     var channelsService: (any ChannelsService)?
-    var liveChannels: LiveChannels?
     @Bindable var pairingModel: PairingModel
     let networkService: NetworkServiceProtocol
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -12,19 +12,21 @@ struct RootView: View {
     /// While a replacement is pending, whether the pairing screen or the paired shell shows.
     @State private var showsPendingPairing = false
     @State private var foregroundReturn = ForegroundReturnDetector()
+    var fixtureIssues: IssuesStore?
 
     init(
+        session: AppSession,
         channelsService: (any ChannelsService)? = nil,
-        liveChannels: LiveChannels? = nil,
-        pairingModel: PairingModel,
         networkService: NetworkServiceProtocol,
-        initialSection: AppSection = .defaultSelection
+        initialSection: AppSection = .defaultSelection,
+        fixtureIssues: IssuesStore? = nil
     ) {
+        self.session = session
         self.channelsService = channelsService
-        self.liveChannels = liveChannels
-        self._pairingModel = Bindable(pairingModel)
+        self._pairingModel = Bindable(session.pairingModel)
         self.networkService = networkService
         self._selection = State(initialValue: initialSection)
+        self.fixtureIssues = fixtureIssues
     }
 
     var body: some View {
@@ -35,6 +37,8 @@ struct RootView: View {
                 ProcessInfo.processInfo.arguments.contains("-channels-accessibility-testing")
                     ? .accessibility3 : dynamicTypeSize
             )
+        } else if let fixtureIssues {
+            IssuesWorkspaceView(store: fixtureIssues)
         } else {
             pairingGate
         }
@@ -45,8 +49,10 @@ struct RootView: View {
 
     @ViewBuilder private var pairingGate: some View {
         Group {
-            if pairingModel.isPaired || (pairingModel.replacedIdentity != nil && !showsPendingPairing) {
+            // While a replacement is pending, the session is still the replaced identity's.
+            if let paired = session.paired, pairingModel.isPaired || !showsPendingPairing {
                 pairedShell
+                    .id(paired.id)
             } else {
                 PairingView(
                     model: pairingModel,
@@ -90,8 +96,27 @@ struct RootView: View {
         }
     }
 
+    private var liveChannels: LiveChannels? {
+        session.paired?.channels
+    }
+
     @ViewBuilder
     private var pairedShell: some View {
+        navigation
+            .background {
+                ZStack {
+                    Button("Channels") { selection = .channels }
+                        .keyboardShortcut("1", modifiers: .command)
+                    Button("Issues") { selection = .issues }
+                        .keyboardShortcut("2", modifiers: .command)
+                }
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+            }
+    }
+
+    @ViewBuilder private var navigation: some View {
         if sizeClass == .regular {
             NavigationSplitView {
                 List(AppSection.allCases, id: \.self, selection: $selection) { section in

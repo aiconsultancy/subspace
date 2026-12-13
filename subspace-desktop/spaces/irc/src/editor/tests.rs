@@ -212,3 +212,14 @@ fn removing_asks_with_the_network_name(cx: &mut TestAppContext) {
 fn the_confirmation_names_the_network() {
     assert_eq!(super::view::removal_title("Acme IRC"), "Remove “Acme IRC”?");
 }
+
+#[test]
+fn captain_notifications_are_named_in_the_universe_s_words() {
+    use subspace_framework::dashboard::avatar::FleetUniverse;
+    let words = super::view::captain_notification_words;
+    assert_eq!(words(FleetUniverse::Space).0, "Notify ship captains");
+    assert_eq!(words(FleetUniverse::Movies).0, "Notify set actors");
+    let (label, note) = words(FleetUniverse::Business);
+    assert_eq!(label, "Notify team tech leads");
+    assert!(note.starts_with("Post to the team’s initiative channel"));
+}

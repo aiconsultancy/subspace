@@ -16,6 +16,8 @@ export interface IssueRowProps {
   readonly row: IssueRowModel;
   /** Draw the date column (lists); rows on an issue page leave it out. */
   readonly showDate?: boolean;
+  /** The open preview's id, while the row's preview is open. */
+  readonly describedBy?: string | undefined;
 }
 
 /**
@@ -23,7 +25,7 @@ export interface IssueRowProps {
  * priority, owner and assignee, and the last change. Three lines on narrow
  * screens. Nothing inside is interactive.
  */
-export function IssueRow({ row, showDate = true }: IssueRowProps) {
+export function IssueRow({ row, showDate = true, describedBy }: IssueRowProps) {
   const { issue, depth } = row;
   const { step, start, style } = useRowIndent(depth);
 
@@ -31,6 +33,7 @@ export function IssueRow({ row, showDate = true }: IssueRowProps) {
     <Link
       to="/issues/$issueKey"
       params={{ issueKey: issue.identifier }}
+      aria-describedby={describedBy}
       style={style}
       className={cn(
         "relative grid min-h-11 items-center gap-x-3 border-t border-line py-1.5 pr-4 text-sm text-foreground hover:bg-hair focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring",

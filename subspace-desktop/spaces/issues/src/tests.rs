@@ -9,6 +9,15 @@ mod detail;
 mod editing;
 mod first_pages;
 mod http_details;
+mod inbox;
+mod inbox_keys;
+mod inbox_missing;
+mod inbox_palette;
+mod inbox_place;
+mod inbox_records;
+mod inbox_refresh;
+mod inbox_senders;
+mod inbox_sync;
 mod initiative;
 mod issue_panels;
 mod keyboard;
@@ -116,6 +125,22 @@ pub(crate) fn settle_frames(cx: &mut VisualTestContext) {
         });
         render(cx);
     }
+}
+
+pub(crate) fn click_detail_control(board: &Entity<Issues>, cx: &mut VisualTestContext, id: &str) {
+    render(cx);
+    cx.update(|window, cx| {
+        let scroll = &board.read(cx).issue_view.scroll;
+        let y = scroll.offset().y + scroll.bounds().center().y
+            - window.find(id.to_owned()).bounds().center().y;
+        scroll.set_offset(gpui_kit::point(
+            px(0.),
+            y.clamp(-scroll.max_offset().y, px(0.)),
+        ));
+    });
+    render(cx);
+    cx.update(|window, cx| window.click(id.to_owned(), cx));
+    render(cx);
 }
 
 /// Uses a dock's switch as the shell's status bar does: through the Space's

@@ -1,10 +1,13 @@
-//! Lists and tables: the shared list and its captions, the native grid and
-//! charts.
+//! Lists and tables: the shared list and its captions, the inbox's
+//! notification rows, the native grid and charts.
 //!
 //! `panel::frame` is not here: its resize handle saves the app-wide panel
 //! width, and the gallery must not write preferences.
 
 pub(crate) mod fixture;
+mod notifications;
+
+pub(crate) use notifications::notification_rows;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::{Context, ParentElement as _, Styled as _, Window, div, px};
@@ -38,6 +41,13 @@ pub(crate) const ITEMS: &[Item] = &[
         source: "board-kit/dashboard/src/list/view/rows.rs",
         used_in: "Captions inside a group from ListDashboard::group_captions, such as SHIPS and PEOPLE in a fleet's group. Not rows: the arrow keys pass over them, and folding the group hides them.",
         samples: group_captions,
+        kit: None,
+    },
+    Item {
+        name: "workspace::NotificationRow",
+        source: "board-kit/dashboard/src/workspace/notification_row.rs",
+        used_in: "The Issues Inbox: one two-line row per notification, under workspace::NotificationGroup day headings that fold. Click a row to select it and mark it read, Command-click or use the check box to choose several, or right-click for its menu.",
+        samples: notification_rows,
         kit: None,
     },
     Item {

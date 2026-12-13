@@ -18,7 +18,7 @@ use crate::{Irc, view};
 const SHIP: &str = "#aurora-lark";
 
 /// One initiative whose fleet, `aurora`, has the captain of the ship Lark
-/// (`aurora-lark`) and rear admiral `admiral-vance` (`aurora-admiral`), by
+/// (`aurora-lark`) and rear admiral `admiral-titan` (`aurora-admiral`), by
 /// the nicks the API records.
 /// The test hub reads any fleet's server as its loopback network.
 pub(crate) fn aurora() -> Vec<MemberInitiative> {
@@ -26,10 +26,10 @@ pub(crate) fn aurora() -> Vec<MemberInitiative> {
         "id": "initiative-aurora", "name": "Fallow Reach", "channels": "#aurora-starbase #aurora-lark",
         "fleetId": "aurora",
         "fleet": {"id": "aurora", "slug": "aurora", "name": "Aurora", "ircHost": "irc.example.test",
-                  "ircPort": 6697, "ircTls": true, "rearAdmiralName": "admiral-vance",
+                  "ircPort": 6697, "ircTls": true, "rearAdmiralName": "admiral-titan",
                   "captainNames": ["aurora-lark"],
                   "agents": [
-                      {"userId": "u-vance", "name": "admiral-vance", "rank": "rearAdmiral",
+                      {"userId": "u-titan", "name": "admiral-titan", "rank": "rearAdmiral",
                        "ircNick": "aurora-admiral", "available": true},
                       {"userId": "u-lark", "name": "aurora-lark", "rank": "captain", "shipId": "s-lark",
                        "ship": "Lark", "ircNick": "aurora-lark", "available": true}
@@ -67,7 +67,7 @@ pub(super) fn ship(cx: &mut TestAppContext) -> (Entity<Irc>, Entity<Hub>, &mut V
                     member("mira", "@"),
                     signed_member("aurora-lark"),
                     signed_member("aurora-admiral"),
-                    member("aurora-vance", ""),
+                    member("aurora-titan", ""),
                 ],
             },
             Event::Line(message(&room, "mira", "Morning, Lark.", 1)),

@@ -190,7 +190,7 @@ function storeTests(open: () => Promise<Backend>) {
 
   test("two competing first sign-ins of one person leave one member and one registration", async () => {
     const tenant = randomUuid();
-    const identity = entra(tenant, randomUuid(), { name: "Ola Vance" });
+    const identity = entra(tenant, randomUuid(), { name: "Ola Hart" });
     const [first, second] = await Promise.all(
       (await backend.runners(2)).map((run) => run((store) => signIn(store, identity, policy()))),
     );

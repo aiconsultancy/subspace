@@ -334,6 +334,33 @@ async function seedTodos(author: Actor, issue: SeedIssue, texts: readonly string
     await author.api.write("PATCH", `${path}/${first.id}`, { version: first.version, done: true });
 }
 
+type IssueEvidence = Versioned & {
+  title: string;
+  media: readonly { fileName: string }[];
+};
+
+/**
+ * An evidence entry from the issue's fixture: what its screenshot shows, the report and the command
+ * that reproduces it, then the screenshot itself. An API without issue evidence is left as it was.
+ */
+async function seedIssueEvidence(author: Actor, issue: SeedIssue, spec: (typeof projects)[number]) {
+  const fixture = evidence[spec.key];
+  const path = `/issues/${issue.id}/evidence`;
+  const page = await author.api.find<{ items: IssueEvidence[] }>(`${path}?limit=100`);
+  if (!page) return;
+  const entry =
+    page.items.find((item) => item.title === fixture.alt) ??
+    (await author.api.write<IssueEvidence>("POST", path, {
+      title: fixture.alt,
+      note: `${fixture.report}\n\n\`\`\`sh\n${fixture.code}\n\`\`\``,
+      pullRequestUrl: `https://example.com/fallow-reach/${spec.key.toLowerCase()}/pull/7`,
+    }));
+  if (entry.media.some((screenshot) => screenshot.fileName === fixture.file)) return;
+  const body = new FormData();
+  body.set("file", image(fixture.file), fixture.file);
+  await author.api.write("POST", `${path}/${entry.id}/images`, body);
+}
+
 async function seedCollaboration(
   spec: (typeof projects)[number],
   index: number,
@@ -366,6 +393,7 @@ async function seedCollaboration(
     thread,
   );
   await seedTodos(captain, issue, fixture.todos);
+  await seedIssueEvidence(captain, issue, spec);
 
   const secondary = rows[1]!;
   const followUp = [

@@ -418,6 +418,7 @@ mod tests {
             })
         });
         assert!(board.read_with(cx, |b, _| b.project_move.as_ref().unwrap().confirming));
+        assert!(board.read_with(cx, |b, _| !b.palette_commands().is_empty()));
         render(cx);
         assert!(crate::tests::has(cx, "issue-move-identifiers"));
         assert!(!crate::tests::has(cx, "issue-move-archived"));

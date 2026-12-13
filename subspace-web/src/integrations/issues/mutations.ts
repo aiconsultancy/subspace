@@ -5,26 +5,145 @@
 import { useMutation } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import { invalidateProjectEvidence } from "@/integrations/project-evidence/invalidation.ts";
+import { isApiError } from "@/lib/api/errors.ts";
 
 import {
+  addIssueEvidence,
+  archiveIssue,
   createIssue,
   editComment,
   editIssue,
+  editIssueEvidence,
+  moveIssueToProject,
   postComment,
+  removeAttachment,
+  removeIssueEvidence,
+  removeIssueEvidenceImage,
   resolveThread,
+  restoreAttachment,
   setFollowing,
   setTodoDone,
 } from "./api.ts";
+import {
+  addCachedEvidenceEntry,
+  applyEvidenceEdit,
+  applyEvidenceMedia,
+  refreshIssueEvidence,
+  refreshIssueEvidenceAfterWrite,
+  removeCachedEvidenceEntry,
+} from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
+import { useSessionMutation } from "./session-mutation.ts";
+import { issueUploadsFor } from "./uploads.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type {
+  AddIssueEvidence,
   Comment,
   CreateIssueBody,
   EditIssueBody,
+  EditIssueEvidence,
+  EvidenceIssue,
   IssueDetail,
+  IssueSummary,
   IssueTodo,
+  MoveIssueBody,
+  StateSummary,
 } from "./types.ts";
+
+type EvidenceChange =
+  | {
+      readonly fields: Readonly<AddIssueEvidence>;
+      readonly evidenceId?: never;
+    }
+  | { readonly fields: EditIssueEvidence; readonly evidenceId: string };
+
+export function useSaveIssueEvidence({ id: key, identifier }: EvidenceIssue) {
+  const services = useServices();
+  const { api, queryClient, sessionResets } = services;
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async (change: EvidenceChange) => {
+      if (change.evidenceId !== undefined)
+        return editIssueEvidence(api, key, change.evidenceId, change.fields);
+
+      return addIssueEvidence(api, key, change.fields);
+    },
+    onSuccess: async (entry, change) => {
+      if (change.evidenceId === undefined)
+        addCachedEvidenceEntry(services, key, entry);
+      else applyEvidenceEdit(services, key, entry);
+
+      await refreshIssueEvidenceAfterWrite(queryClient, key, identifier);
+    },
+    onError: async (error) => {
+      if (evidenceMissing(error)) await refreshIssueEvidence(queryClient, key);
+    },
+  });
+}
+
+function evidenceMissing(error: unknown) {
+  return (
+    isApiError(error) &&
+    (error.kind === "issueNotFound" ||
+      error.kind === "evidenceNotFound" ||
+      error.kind === "evidenceImageNotFound" ||
+      error.kind === "evidenceRemoved")
+  );
+}
+
+export function useRemoveIssueEvidence({ id: key, identifier }: EvidenceIssue) {
+  const services = useServices();
+  const { api, queryClient, sessionResets } = services;
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async ({
+      evidenceId,
+      version,
+    }: {
+      evidenceId: string;
+      version: number;
+    }) => removeIssueEvidence(api, key, evidenceId, version),
+    onSuccess: (_removed, { evidenceId }) => {
+      removeCachedEvidenceEntry(services, key, evidenceId);
+      issueUploadsFor(services).clearTarget({
+        kind: "evidence",
+        key,
+        evidenceId,
+      });
+      void refreshIssueEvidenceAfterWrite(queryClient, key, identifier);
+    },
+    onError: (error) => {
+      if (isApiError(error, "versionConflict") || evidenceMissing(error))
+        void refreshIssueEvidence(queryClient, key);
+    },
+  });
+}
+
+export function useRemoveIssueEvidenceImage(
+  { id: key, identifier }: EvidenceIssue,
+  evidenceId: string,
+) {
+  const services = useServices();
+  const { api, queryClient, sessionResets } = services;
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async ({ mediaId }: { mediaId: string }) =>
+      removeIssueEvidenceImage(api, key, evidenceId, mediaId),
+    onSuccess: (saved) => {
+      applyEvidenceMedia(services, key, evidenceId, {
+        media: saved.media,
+        mediaRevision: saved.mediaRevision,
+      });
+      void refreshIssueEvidenceAfterWrite(queryClient, key, identifier);
+    },
+    onError: (error) => {
+      if (isApiError(error, "versionConflict") || evidenceMissing(error))
+        void refreshIssueEvidence(queryClient, key);
+    },
+  });
+}
 
 /** Lists, counts and tracker lists may show the issue: read them again. */
 async function refreshLists(queryClient: QueryClient) {
@@ -36,9 +155,9 @@ async function refreshLists(queryClient: QueryClient) {
 }
 
 export function useCreateIssue() {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
-  return useMutation({
+  return useSessionMutation(sessionResets, {
     mutationFn: async (body: CreateIssueBody) => createIssue(api, body),
     onSuccess: async (issue) => {
       queryClient.setQueryData(issueKeys.detail(issue.identifier), issue);
@@ -59,10 +178,49 @@ export function useEditIssue(key: string) {
     mutationFn: async (body: EditIssueBody) => editIssue(api, key, body),
     onSuccess: async (issue: IssueDetail) => {
       queryClient.setQueryData(issueKeys.detail(key), issue);
+      invalidateProjectEvidence(queryClient, issue.projectKey);
+
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: issueKeys.activity(key) }),
         queryClient.invalidateQueries({ queryKey: issueKeys.threads(key) }),
         queryClient.invalidateQueries({ queryKey: issueKeys.relations(key) }),
+        refreshLists(queryClient),
+      ]);
+    },
+  });
+}
+
+/** Archives an issue using the version the caller read. */
+export function useArchiveIssue(key: string) {
+  const { api, queryClient, sessionResets } = useServices();
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async (version: number) => archiveIssue(api, key, version),
+    onSuccess: async (issue) => {
+      queryClient.setQueryData(issueKeys.detail(key), issue);
+      invalidateProjectEvidence(queryClient, issue.projectKey);
+      await refreshLists(queryClient);
+    },
+  });
+}
+
+/** Moves an issue using the server's preview token. */
+export function useMoveIssueToProject(
+  source: Pick<IssueDetail, "identifier" | "projectKey">,
+) {
+  const { api, queryClient, sessionResets } = useServices();
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async (body: MoveIssueBody) =>
+      moveIssueToProject(api, source.identifier, body),
+    onSuccess: async ({ issue }) => {
+      queryClient.setQueryData(issueKeys.detail(issue.identifier), issue);
+      invalidateProjectEvidence(queryClient, source.projectKey);
+      invalidateProjectEvidence(queryClient, issue.projectKey);
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: issueKeys.detail(source.identifier),
+        }),
         refreshLists(queryClient),
       ]);
     },
@@ -163,5 +321,94 @@ export function useResolveThread(key: string) {
     mutationFn: async ({ comment, resolved }: ThreadResolution) =>
       resolveThread(api, key, comment, resolved),
     onSuccess: async () => refreshConversation(queryClient, key),
+  });
+}
+
+/** Removes a file (it can be restored); the files and removed files are read again. */
+export function useRemoveAttachment(key: string) {
+  const { api, queryClient, sessionResets } = useServices();
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async (id: string) => removeAttachment(api, id),
+    onSuccess: async () =>
+      queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
+  });
+}
+
+/** Puts a removed file back; the files and removed files are read again. */
+export function useRestoreAttachment(key: string) {
+  const { api, queryClient, sessionResets } = useServices();
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async (id: string) => restoreAttachment(api, key, id),
+    onSuccess: async () =>
+      queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
+  });
+}
+
+export interface StateMove {
+  readonly issue: Pick<IssueSummary, "id" | "identifier" | "state" | "version">;
+  readonly state: StateSummary;
+}
+
+/** Changes one issue in every cached list that shows it. */
+function patchListed(
+  queryClient: QueryClient,
+  id: string,
+  patch: (issue: IssueSummary) => IssueSummary,
+) {
+  queryClient.setQueriesData<readonly IssueSummary[]>(
+    { queryKey: issueKeys.lists },
+    (rows) => rows?.map((row) => (row.id === id ? patch(row) : row)),
+  );
+}
+
+/**
+ * Moves an issue to another state, sending the version it started from.
+ * Every cached list shows the new state at once; a failure puts the old
+ * one back (unless a newer version arrived meanwhile) and reads the issue
+ * again. 409s and refusals are left to the caller.
+ */
+export function useMoveIssue() {
+  const { api, queryClient } = useServices();
+
+  return useMutation({
+    mutationFn: async ({ issue, state }: StateMove) =>
+      editIssue(api, issue.identifier, {
+        stateId: state.id,
+        version: issue.version,
+      }),
+    onMutate: async ({ issue, state }) => {
+      await queryClient.cancelQueries({ queryKey: issueKeys.lists });
+      patchListed(queryClient, issue.id, (row) =>
+        row.version === issue.version ? { ...row, state } : row,
+      );
+    },
+    onSuccess: (saved: IssueDetail) => {
+      queryClient.setQueryData(issueKeys.detail(saved.identifier), saved);
+      invalidateProjectEvidence(queryClient, saved.projectKey);
+      patchListed(queryClient, saved.id, (row) =>
+        row.version < saved.version
+          ? {
+              ...row,
+              state: saved.state,
+              version: saved.version,
+              updatedAt: saved.updatedAt,
+            }
+          : row,
+      );
+    },
+    onError: (_error, { issue }) => {
+      patchListed(queryClient, issue.id, (row) =>
+        row.version === issue.version ? { ...row, state: issue.state } : row,
+      );
+    },
+    onSettled: async (_saved, _error, { issue }) =>
+      Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: issueKeys.detail(issue.identifier),
+        }),
+        refreshLists(queryClient),
+      ]),
   });
 }

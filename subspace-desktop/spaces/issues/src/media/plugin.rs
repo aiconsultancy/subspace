@@ -94,9 +94,13 @@ impl MarkdownPlugin for MediaPlugin {
             .update(cx, |issues, cx| {
                 let descriptor = super::view::descriptor(issues, &media.id);
                 match descriptor {
-                    Some(descriptor) => {
-                        super::view::tile(issues, descriptor, &media.label, true, cx)
-                    }
+                    Some(descriptor) => super::view::tile(
+                        issues,
+                        descriptor,
+                        &media.label,
+                        super::view::TilePlacement::Inline,
+                        cx,
+                    ),
                     None => gpui_kit::div()
                         .child("Image unavailable")
                         .into_any_element(),

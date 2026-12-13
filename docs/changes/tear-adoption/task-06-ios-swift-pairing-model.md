@@ -1,6 +1,6 @@
 ---
 from: delivery.md
-status: draft
+status: deferred
 created: "2026-12-10"
 approval:
   by: null

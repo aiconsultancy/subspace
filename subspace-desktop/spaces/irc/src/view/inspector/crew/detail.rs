@@ -80,6 +80,7 @@ pub(super) fn view(
 fn member_summary(member: &CrewMember, cx: &App) -> impl IntoElement {
     let tokens = Tokens::current(cx);
     let title = SharedString::from(visible(nonempty(&member.name).unwrap_or(&member.id)));
+    let role = super::list::role_icon("irc-crew-role", title.clone(), cx);
     let title = div()
         .id("irc-crew-name")
         .role(Role::Heading)
@@ -104,6 +105,7 @@ fn member_summary(member: &CrewMember, cx: &App) -> impl IntoElement {
                 .flex_wrap()
                 .gap_2()
                 .mb_1()
+                .children(role)
                 .child(title)
                 .child(pill),
         )

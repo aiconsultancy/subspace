@@ -2,7 +2,8 @@ import { Effect, Schema } from "effect";
 import { documentRevision, readDocument } from "./documents";
 import { type Member } from "./identity";
 import { Version } from "./initiative-contract";
-import { mediaTextRange } from "./media";
+import { mediaTextRange, textRange } from "./media";
+import type { uploads } from "./schema";
 import { problem } from "./problems";
 import { isUuid, Ref } from "./validation";
 
@@ -32,6 +33,19 @@ export function textPage(bytes: Uint8Array, size: number, offset: number, revisi
   });
 }
 
+type TextRange = Effect.Success<ReturnType<typeof textRange>>;
+
+/** A page of a file's text, saying when the extracted text was cut short. */
+function filePage({ bytes, size, truncated }: TextRange, offset: number) {
+  return Effect.map(textPage(bytes, size, offset, null), (page) =>
+    truncated === undefined ? page : { ...page, truncated },
+  );
+}
+
+/** A page of a stored file's text from a UTF-8 byte offset, as `subspace_read_text_page` reads it. */
+export const storedFilePage = (row: typeof uploads.$inferSelect, offset: number) =>
+  Effect.flatMap(textRange(row, offset, pageBytes + 1), (range) => filePage(range, offset));
+
 export function readTextPage(member: Member, input: typeof TextPageInput.Type) {
   return Effect.gen(function* () {
     const { kind, reference, revision, offset = 0 } = input;
@@ -59,14 +73,7 @@ export function readTextPage(member: Member, input: typeof TextPageInput.Type) {
       return yield* Effect.fail(problem(400, "Only documents take a revision."));
     if (kind === "attachment" && !isUuid(reference))
       return yield* Effect.fail(problem(400, "Use an attachment media UUID."));
-    const { bytes, size, truncated } = yield* mediaTextRange(
-      member,
-      reference,
-      kind,
-      offset,
-      pageBytes + 1,
-    );
-    const page = yield* textPage(bytes, size, offset, null);
-    return truncated === undefined ? page : { ...page, truncated };
+    const range = yield* mediaTextRange(member, reference, kind, offset, pageBytes + 1);
+    return yield* filePage(range, offset);
   });
 }

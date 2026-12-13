@@ -52,7 +52,7 @@ impl Connection {
             return if key.is_empty() {
                 Ok(None)
             } else {
-                Err("Enter the fleet’s AgentsView address.")
+                Err("Enter the AgentsView address.")
             };
         }
         let address = parse_address(address)?;

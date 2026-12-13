@@ -88,7 +88,7 @@ fn a_ship_channel_of_an_agent_follows_the_roster_s_rule() {
             agent("Lark", "captain", Some("aurora-lark"), Some("Lark")),
             agent("Wren", "crew", Some("aurora-wren"), Some("Lark")),
             agent("Ouzel", "captain", Some("aurora-ouzel"), Some("Ouzel")),
-            agent("admiral-vance", "rearAdmiral", Some("aurora-admiral"), None),
+            agent("admiral-titan", "rearAdmiral", Some("aurora-admiral"), None),
             retired,
         ],
         json!({"ships": [{"id": "ship-Ouzel", "name": "Ouzel", "channel": "#ouzel-deck"}]}),
@@ -97,7 +97,7 @@ fn a_ship_channel_of_an_agent_follows_the_roster_s_rule() {
     assert_eq!(channel("user-Lark").as_deref(), Some("#aurora-lark"));
     assert_eq!(channel("user-Wren").as_deref(), Some("#aurora-lark"));
     assert_eq!(channel("user-Ouzel").as_deref(), Some("#ouzel-deck"));
-    assert_eq!(channel("user-admiral-vance"), None, "no ship");
+    assert_eq!(channel("user-admiral-titan"), None, "no ship");
     assert_eq!(channel("user-Old"), None, "retired");
     assert_eq!(channel("user-unknown"), None);
 }

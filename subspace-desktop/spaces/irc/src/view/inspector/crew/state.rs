@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use subspace_client_fleet::model::CrewMember;
 use subspace_client_fleet::{CrewDetail, Error, crew_detail_json_limit};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 mod overlay;
 mod preview;
@@ -18,7 +19,7 @@ use roster::current_in;
 
 type Shown<'a> = (
     Option<Cow<'a, CrewMember>>,
-    Option<&'static str>,
+    Option<String>,
     TaskPreviews<'a>,
 );
 
@@ -260,7 +261,9 @@ impl DetailState {
         );
     }
 
-    pub fn shown(&self, ship_available: bool) -> Shown<'_> {
+    /// The member to show, any note about it in `universe`'s words, and
+    /// its task previews.
+    pub fn shown(&self, ship_available: bool, universe: FleetUniverse) -> Shown<'_> {
         let roster = if ship_available {
             &self.roster
         } else {
@@ -277,23 +280,33 @@ impl DetailState {
                     },
                     |detail| detail.shown(member, roster.is_partial()),
                 );
-                (Some(shown), self.note(), previews)
+                (Some(shown), self.note(universe), previews)
             }
             Roster::Gone => (
                 None,
-                Some("This member is no longer on the ship's roster."),
+                Some(format!(
+                    "This member is no longer on the {}'s roster.",
+                    universe.ship().one_lower
+                )),
                 TaskPreviews::default(),
             ),
             Roster::Omitted => (
                 self.detail
                     .as_ref()
                     .map(|detail| Cow::Borrowed(&detail.fetched.member)),
-                Some("The ship's partial roster does not list this crew member."),
+                Some(format!(
+                    "The {}'s partial roster does not list this {}.",
+                    universe.ship().one_lower,
+                    universe.crew().one_lower
+                )),
                 TaskPreviews::default(),
             ),
             Roster::Unavailable => (
                 None,
-                Some("The ship's current crew roster is unavailable."),
+                Some(format!(
+                    "The {}'s current roster is unavailable.",
+                    universe.ship().one_lower
+                )),
                 TaskPreviews::default(),
             ),
         }
@@ -309,20 +322,27 @@ impl DetailState {
             .is_some_and(|detail| !detail.fetched.full_task_text)
     }
 
-    fn note(&self) -> Option<&'static str> {
-        match (self.error, self.detail.is_some()) {
-            (None, _) => None,
-            (Some(Error::NotFound), false) => Some(
-                "Crew detail is unavailable. Showing the ship's roster data. Older Stargate gateways don't serve crew detail.",
+    fn note(&self, universe: FleetUniverse) -> Option<String> {
+        let (member, ship) = (universe.crew(), universe.ship().one_lower);
+        let note = match (self.error?, self.detail.is_some()) {
+            (Error::NotFound, false) => format!(
+                "{} detail is unavailable. Showing the {ship}'s roster data. Older Stargate gateways don't serve it.",
+                member.one
             ),
-            (Some(Error::CrewDetailTooLarge), _) => Some(
-                "Stargate's crew detail reply was larger than any valid reply. Showing the ship's roster data.",
+            (Error::CrewDetailTooLarge, _) => format!(
+                "Stargate's {} detail reply was larger than any valid reply. Showing the {ship}'s roster data.",
+                member.one_lower
             ),
-            (Some(_), false) => Some("Could not load crew detail. Showing the ship's roster data."),
-            (Some(_), true) => Some(
-                "Could not refresh crew detail. Showing the last available detail and current roster tasks.",
+            (_, false) => format!(
+                "Could not load {} detail. Showing the {ship}'s roster data.",
+                member.one_lower
             ),
-        }
+            (_, true) => format!(
+                "Could not refresh {} detail. Showing the last available detail and current roster tasks.",
+                member.one_lower
+            ),
+        };
+        Some(note)
     }
 }
 

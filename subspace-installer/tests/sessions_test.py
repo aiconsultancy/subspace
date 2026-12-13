@@ -384,10 +384,11 @@ class InstalledFleet(unittest.TestCase):
         self.events = []
         real_durable = sessions.write_durable
 
-        def write(path, content, mode=0o600, group="root"):
+        def write(path, content, mode=0o600, group="root", **_):
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists() or path.read_text() != content:
                 path.write_text(content)
+                path.chmod(mode)
                 self.events.append(("write", path.name))
 
         def durable(path, text):
@@ -410,12 +411,13 @@ class InstalledFleet(unittest.TestCase):
         # The migration needs the web server's group, which this host lacks: web_test.py covers it.
         self.start(patch.object(runtime.web, "migrate", return_value=[]))
         self.start(patch.object(runtime.web, "adapt", side_effect=lambda caddy, text: {"adapted": len(text)}))
+        self.render_proxy = runtime.render_proxy
         self.start(patch.object(runtime, "render_proxy", return_value="subspace-fleet-proxy.service"))
         self.start(patch.object(runtime, "render_view", return_value=["subspace-fleet-view.service"]))
         self.start(patch.object(runtime, "render_firewall", return_value=runtime.FIREWALL))
         self.start(patch.object(runtime, "maintenance_units", return_value=[]))
         self.start(patch.object(runtime, "reconcile_workspaces",
-                                       side_effect=lambda cfg, homes: self.state / "references" / "atlas"))
+                                       side_effect=lambda cfg, homes, **_: self.state / "references" / "atlas"))
         self.start(patch.object(runtime, "allocate_ports",
                                        side_effect=lambda cfg: {person["id"]: 4096 + index
                                                                 for index, person in enumerate(cfg["members"])}))
@@ -466,6 +468,9 @@ class InstalledFleet(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as printed:
             runtime.main(["preview-publisher"])
         self.assertTrue((self.systemd / printed.getvalue().strip()).is_file())
+        # share-previews reads the installed fleet.json to leave Cloudflare-hosted previews alone.
+        (self.etc / "fleet.json").write_text(json.dumps(config))
+        (self.etc / "fleet.json").chmod(0o600)
         with patch.object(runtime.web, "share_previews") as share:
             runtime.main(["share-previews"])
         stop, start = share.call_args.args[2:]
@@ -915,13 +920,15 @@ class InstalledFleet(unittest.TestCase):
         self.assertTrue(self.store.confirmed.exists())
         self.assertFalse(sessions.SessionRecord(self.etc / "sessions", "vireo").confirmed.exists())
 
-    def test_a_failed_re_render_asks_for_no_restart(self):
+    def test_a_failed_re_render_keeps_install_pending_and_asks_for_no_restart(self):
         self.commission_setup("ouzel")
         pending = self.state / "pending"
-        with patch.object(runtime, "render", side_effect=lambda *_args: pending.touch() or 1 / 0), \
+        restart = self.state / "restart-after-commission"
+        with patch.object(runtime, "render", side_effect=lambda *_args, **_kwargs: pending.touch() or 1 / 0), \
                 self.assertRaises(ZeroDivisionError):
-            runtime.commission(False)
-        self.assertFalse(pending.exists())
+            runtime.commission(False, restart_marker=restart)
+        self.assertTrue(pending.exists())
+        self.assertFalse(restart.exists())
         self.assertTrue(self.store.confirmed.exists())
         self.assertFalse((self.etc / "sessions/ouzel.ready").exists())
 
@@ -1398,6 +1405,215 @@ class InstalledFleet(unittest.TestCase):
                       runtime.role_documents(cfg, cfg["members"][0], None, self.state)["instructions"])
         self.assertNotIn("usageGuardFile",
                          runtime.crew_options(cfg, cfg["members"][1], self.state, 4097, "ses_fixture"))
+
+    def use_snapshot_checkout(self, config):
+        self.start(patch.object(runtime, "APP", Path(self.root.name) / "app"))
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
+        runtime.render_proxy.side_effect = self.render_proxy
+        config["stargate"] = {**config.get("stargate", {}), "ref": "b" * 40}
+        source = runtime.stargate_checkout(config["stargate"]["ref"]) / "src/backends/quota"
+        source.mkdir(parents=True)
+        for name in ("collector-snapshot.ts", "usage-guard.ts"):
+            (source / name).touch()
+
+    def test_snapshot_install_rotates_only_the_proxy_and_collector_key(self):
+        config, private = crew_fleet("ouzel")
+        self.use_snapshot_checkout(config)
+        self.start(patch.object(runtime, "require_officer_tool_sources"))
+        fleet, secrets, cache = (self.etc / name for name in ("fleet.json", "secrets.json", "extra-secrets.json"))
+        for path, data in ((fleet, config), (secrets, private), (cache, {"tokens": MANAGEMENT_KEY, "cloud": {}})):
+            runtime.write(path, runtime.json_text(data))
+        old_key = MANAGEMENT_KEY["proxy-management-key"]
+        for home in ("gateway", "agents/atlas"):
+            runtime.write(self.state / home / "quota-management-key", old_key)
+        proxy = self.etc / "proxy.json"
+        collector = self.etc / "usage-collector.json"
+        key_file = self.etc / runtime.QUOTA_MANAGEMENT_KEY
+        live = (proxy, collector, key_file)
+        stage = self.etc / "staged-proxy"
+        stopped = self.start(patch.object(runtime, "stop_units", return_value=True))
+        service, timer = runtime.USAGE_COLLECTOR_UNITS
+        previous_key = old_key
+
+        for _ in range(2):
+            before = [path.read_bytes() if path.exists() else None for path in live]
+            runtime.subprocess.run.reset_mock()
+            runtime.main(["render", str(fleet), str(secrets), "false"])
+
+            self.assertEqual([path.read_bytes() if path.exists() else None for path in live], before)
+            settings = runtime.read_json(stage / collector.name)["usageCollector"]
+            key = (stage / key_file.name).read_text()
+            self.assertEqual(runtime.read_json(stage / proxy.name)["management"]["secret-key"], key)
+            self.assertEqual(Path(settings["proxy"]["managementKeyFile"]), key_file)
+            stopped.reset_mock()
+            stopped.return_value = False
+            with self.assertRaisesRegex(runtime.Invalid, "Could not stop the usage collector"):
+                runtime.main(["activate-proxy"])
+            self.assertEqual([path.read_bytes() if path.exists() else None for path in live], before)
+            stopped.reset_mock()
+            stopped.return_value = True
+            runtime.main(["activate-proxy"])
+            self.assertEqual([call.args for call in stopped.call_args_list], [([timer],), ([service],)])
+            self.assertFalse(stage.exists())
+
+            guard = runtime.read_json(self.etc / "stargate.json")["usageGuard"]
+            self.assertEqual(runtime.read_json(collector)["usageCollector"], settings)
+            self.assertEqual(key_file.read_text(), key)
+            self.assertRegex(key, r"^ss\.[a-f0-9]{64}$")
+            self.assertNotEqual(key, previous_key)
+            self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], key)
+            self.assertEqual(settings["snapshotFile"], guard["snapshotFile"])
+            self.assertEqual(guard["snapshotOwnerUid"], os.getuid())
+            self.assertNotIn("proxy", guard)
+            for path in (collector, key_file):
+                info = path.lstat()
+                self.assertTrue(stat.S_ISREG(info.st_mode))
+                self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
+                self.assertEqual((info.st_uid, info.st_gid), (os.getuid(), os.getgid()))
+            self.assertFalse(any(call.args[0][-1] == "gateway-key" or key in str(call.kwargs.get("input"))
+                                 for call in runtime.subprocess.run.call_args_list))
+            for path in Path(self.root.name).rglob("*"):
+                if path.is_file() and path not in (proxy, key_file):
+                    self.assertNotIn(key, path.read_text(), str(path))
+            self.assertTrue((self.state / "pending").exists())
+            (self.state / "pending").unlink()
+            previous_key = key
+
+        collector_unit = (self.systemd / service).read_text().splitlines()
+        proxy_unit = "subspace-fleet-proxy.service"
+        for directive in ("After", "Requisite", "PartOf"):
+            self.assertIn(f"{directive}={proxy_unit}", collector_unit)
+        self.assertFalse(any(proxy_unit in line for line in collector_unit
+                             if line.startswith(("Wants=", "Requires="))))
+        self.assertTrue({service, timer, "subspace-fleet-proxy.service"} <=
+                        set((self.etc / "units").read_text().splitlines()))
+        for home in ("gateway", "agents/atlas"):
+            self.assertEqual((self.state / home / "quota-management-key").read_text(), old_key)
+
+        with patch.object(runtime, "collects_usage", return_value=False):
+            runtime.main(["render", str(fleet), str(secrets), "false"])
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
+        self.assertEqual(key_file.read_text(), previous_key)
+        self.assertTrue(collector.exists())
+        runtime.main(["activate-proxy"])
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], old_key)
+        self.assertFalse(key_file.exists())
+        self.assertFalse(collector.exists())
+
+    def test_direct_polling_uses_the_supplied_management_key(self):
+        config, private = crew_fleet("ouzel")
+        self.use_snapshot_checkout(config)
+        # A paired management panel also needs the operator's key.
+        with patch.object(runtime.web, "management", return_value=True):
+            self.assertFalse(runtime.collects_usage(runtime.validate(config, private)))
+        config["stakeholders"] = {"slack": {"appId": "AFIXTURE1", "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}}
+        config["usage"] = {"reportChannel": "CFIXTURE1"}
+        cfg = runtime.validate(config, private)
+        for key in ("fixture-proxy-management-key", "fixture-next-management-key", "fixture-proxy-management-key"):
+            extra = {"cloud": {}, "tokens": {"proxy-management-key": key}, "slack": {"atlas": {
+                "appId": "AFIXTURE1", "slack-app-token": "xapp-1-fixture", "slack-bot-token": "xoxb-1-fixture",
+            }}}
+            runtime.subprocess.run.reset_mock()
+            runtime.render(cfg, extra)
+
+            settings = runtime.read_json(self.etc / "stargate.json")
+            proxy = {"baseURL": "http://127.0.0.1:8317",
+                     "managementKeyFile": str(self.state / "gateway/quota-management-key")}
+            self.assertEqual(settings["usageGuard"]["proxy"], proxy)
+            self.assertEqual(settings["quotaWatch"]["proxy"], proxy)
+            self.assertEqual(settings["quotaWatch"]["report"]["channel"], "CFIXTURE1")
+            self.assertEqual(runtime.read_json(self.etc / "proxy.json")["management"]["secret-key"], key)
+            runtime.subprocess.run.assert_any_call(
+                ["runuser", "-u", runtime.GATEWAY, "--", str(runtime.APP / "lib/runtime.py"), "gateway-key"],
+                input=key, text=True, check=True,
+            )
+            self.assertFalse((self.etc / "usage-collector.json").exists())
+            self.assertTrue(set(runtime.USAGE_COLLECTOR_UNITS).isdisjoint((self.etc / "units").read_text().splitlines()))
+
+    def test_checkout_recovery_keeps_the_installed_proxy_and_collector(self):
+        config, private, extra, _, _, _ = self.hosted()
+        config["captains"][1].pop("harness")
+        config["fleetCheckout"] = {"defaultRepository": "project", "calendar": "daily"}
+        config["stargate"]["api"] = {"port": 8484}
+        self.use_snapshot_checkout(config)
+        cfg = runtime.validate(config, private)
+        staged = [{"id": "library", "url": "https://github.com/example/library", "private": False}]
+        receipt = self.state / "pending-fleet-checkouts"
+        runtime.write(receipt, runtime.json_text({
+            "previous": [], "staged": staged, "phase": "activating", "ircKeys": [],
+            "signature": {"stargateRef": cfg["stargate"]["ref"], "repositories": ["example/library"]},
+        }))
+        self.start(patch.object(runtime, "stargate_has_pull_request_repositories", return_value=True))
+        workspace = self.state / "agents/ouzel/workspace"
+        self.store.save({"sessionID": "ses_fixture", "directory": str(workspace), "project": str(workspace / "project"),
+                         "crew": list(fixture.CREW), "confirmed": True})
+        runtime.render(runtime.validate(config, private, checkout_rows=staged), extra)
+        with patch.object(runtime, "stop_units", return_value=True):
+            runtime.activate_proxy()
+        (self.state / "pending").unlink()
+        protected = [self.etc / name for name in ("proxy.json", "usage-collector.json", "quota-management-key")]
+        protected.extend(self.systemd / unit for unit in ("subspace-fleet-proxy.service", *runtime.USAGE_COLLECTOR_UNITS))
+        before = [(path.read_bytes(), path.stat().st_ino) for path in protected]
+        gateway = self.etc / "stargate.json"
+        settings = runtime.read_json(gateway)
+        self.assertIn("example/library", settings["api"]["pullRequestRepositories"].values())
+        self.start(patch.object(runtime.fleet_checkout, "active_irc_keys", return_value=set()))
+        self.start(patch.object(runtime.fleet_checkout, "drain_source"))
+        self.start(patch.object(runtime.fleet_checkout, "hold_admission", return_value=contextlib.nullcontext()))
+        self.start(patch.object(runtime.fleet_checkout, "local_work_idle", return_value=True))
+        self.start(patch.object(runtime.fleet_checkout, "wait_for", return_value=True))
+        runtime.render_proxy.reset_mock()
+        runtime.subprocess.run.reset_mock()
+
+        homes = {person["id"]: self.state / "agents" / person["id"] for person in cfg["members"]}
+        runtime.provision_fleet_checkouts(config, private, cfg, homes)
+
+        self.assertFalse(receipt.exists())
+        self.assertFalse((self.state / "pending").exists())
+        self.assertEqual([(path.read_bytes(), path.stat().st_ino) for path in protected], before)
+        runtime.render_proxy.assert_not_called()
+        self.assertFalse(any(call.args[0][-1] == "gateway-key" for call in runtime.subprocess.run.call_args_list))
+        options = runtime.read_json(self.etc / "opencode-ouzel.json")["plugins"][0]["options"]
+        self.assertNotIn("projects", options)
+        after = runtime.read_json(gateway)
+        self.assertEqual(after["usageGuard"], settings["usageGuard"])
+        self.assertNotIn("example/library", after["api"]["pullRequestRepositories"].values())
+
+    def test_checkout_recovery_defers_an_interrupted_upgrade_to_snapshots(self):
+        config, private, extra, _, _, _ = self.hosted()
+        config["captains"][1].pop("harness")
+        config["fleetCheckout"] = {"defaultRepository": "project", "calendar": "daily"}
+        config["stargate"]["api"] = {"port": 8484}
+        runtime.render_proxy.side_effect = self.render_proxy
+        runtime.render(runtime.validate(config, private), extra)
+        gateway = self.etc / "stargate.json"
+        proxy = self.etc / "proxy.json"
+        self.assertIn("proxy", runtime.read_json(gateway)["usageGuard"])
+        direct_proxy = proxy.read_bytes()
+
+        receipt = self.state / "pending-fleet-checkouts"
+        runtime.write(receipt, runtime.json_text({
+            "previous": [], "staged": [], "phase": "activating", "ircKeys": [],
+            "signature": {"stargateRef": config["stargate"]["ref"], "repositories": []},
+        }))
+        self.use_snapshot_checkout(config)
+        cfg = runtime.validate(config, private)
+        runtime.render(cfg, extra)
+        self.assertIn("snapshotFile", runtime.read_json(gateway)["usageGuard"])
+        self.assertEqual(proxy.read_bytes(), direct_proxy)
+        self.assertFalse((self.etc / "usage-collector.json").exists())
+        pending = self.state / "pending"
+        self.assertTrue(pending.exists())
+
+        before = self.snapshot()
+        runtime.subprocess.run.reset_mock()
+        runtime.run.reset_mock()
+        with patch.object(runtime, "render") as render:
+            runtime.provision_fleet_checkouts(config, private, cfg, {})
+        render.assert_not_called()
+        runtime.run.assert_not_called()
+        runtime.subprocess.run.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
 
     def test_usage_guard_keeps_the_management_key_away_from_a_native_rear_admirals_tools(self):
         config, private = crew_fleet("ouzel")

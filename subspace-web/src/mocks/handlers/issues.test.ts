@@ -4,8 +4,14 @@ import { call, request } from "@/test/mock-requests.ts";
 
 import { relateToWholeProject } from "@/test/issues.ts";
 
-import { issueLabels } from "@/mocks/fixtures/issues.ts";
+import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
 import { setPersona } from "@/mocks/state.ts";
+
+import type {
+  IssueDetail,
+  IssuePullRequest,
+} from "@/integrations/issues/types.ts";
+import type { Page as ApiPage } from "@/lib/api/pages.ts";
 
 interface Row {
   readonly identifier: string;
@@ -26,6 +32,15 @@ function at<T>(items: readonly T[], index: number): T {
   if (item === undefined) throw new Error(`Nothing at ${String(index)}`);
 
   return item;
+}
+
+/** A workflow state's id by its name. */
+function stateId(name: string, project = "PLAT") {
+  const state = workflows[project]?.find((item) => item.name === name);
+
+  if (state === undefined) throw new Error(`No state ${name}`);
+
+  return state.id;
 }
 
 describe("the issue mock", () => {
@@ -63,6 +78,17 @@ describe("the issue mock", () => {
     const found = await call<Page>("/issues?q=offline");
 
     expect(found.body.items.length).toBeGreaterThan(0);
+  });
+
+  it("filters by owner: a person, me or nobody", async () => {
+    setPersona("contributor");
+
+    const rui = await call<Page>("/issues?owner=me&project=PLAT&limit=200");
+    const none = await call<Page>("/issues?owner=none&project=PLAT");
+
+    expect(keys(rui.body)).toContain("PLAT-4");
+    expect(keys(rui.body)).not.toContain("PLAT-1");
+    expect(keys(none.body)).toStrictEqual(["PLAT-14"]);
   });
 
   it("counts by state type for the tabs", async () => {
@@ -115,6 +141,118 @@ describe("the issue mock", () => {
     });
 
     expect(refused.status).toBe(403);
+  });
+
+  it("moves an issue between states as the API does", async () => {
+    const moved = await call<Row & { lastActivity: unknown }>(
+      "/issues/PLAT-31",
+      { method: "PATCH", body: { version: 1, stateId: stateId("In review") } },
+    );
+
+    expect(moved).toMatchObject({
+      status: 200,
+      body: {
+        version: 2,
+        state: { name: "In review" },
+        lastActivity: {
+          kind: "issue.changed",
+          actor: { type: "human", person: { displayName: "Ada Kim" } },
+        },
+      },
+    });
+
+    const stale = await call<{ detail: string; currentVersion: number }>(
+      "/issues/PLAT-31",
+      { method: "PATCH", body: { version: 1, stateId: stateId("Done") } },
+    );
+
+    expect(stale).toMatchObject({
+      status: 409,
+      body: { detail: "The issue version is stale.", currentVersion: 2 },
+    });
+
+    const duplicate = await call<{ detail: string }>("/issues/PLAT-31", {
+      method: "PATCH",
+      body: { version: 2, stateId: stateId("Duplicate") },
+    });
+
+    expect(duplicate).toMatchObject({
+      status: 400,
+      body: { detail: "Select a writable state from this project." },
+    });
+
+    const elsewhere = await call<{ detail: string }>("/issues/PLAT-31", {
+      method: "PATCH",
+      body: { version: 2, stateId: stateId("Todo", "MOB") },
+    });
+
+    expect(elsewhere.status).toBe(400);
+
+    const tracker = await call<{ detail: string }>("/issues/PLAT-1", {
+      method: "PATCH",
+      body: { version: 1, stateId: stateId("Done") },
+    });
+
+    expect(tracker).toMatchObject({
+      status: 400,
+      body: {
+        detail: "Tracker state is derived. Confirm moving its open children.",
+      },
+    });
+  });
+
+  it("summarises the linked pull requests returned across pages", async () => {
+    const path = "/issues/PLAT-4/pull-requests";
+    const first = await call<ApiPage<IssuePullRequest>>(`${path}?limit=1`);
+
+    expect(first).toMatchObject({
+      status: 200,
+      body: {
+        items: [{ number: 46, state: "open" }],
+        nextCursor: expect.any(String),
+      },
+    });
+
+    const cursor = encodeURIComponent(String(first.body.nextCursor));
+
+    await expect(
+      call<ApiPage<IssuePullRequest>>(`${path}?limit=2&cursor=${cursor}`),
+    ).resolves.toMatchObject({
+      status: 200,
+      body: {
+        items: [
+          { number: 45, state: "merged" },
+          { number: 44, state: "closed" },
+        ],
+        nextCursor: null,
+      },
+    });
+
+    const { body } =
+      await call<Pick<IssueDetail, "pullRequestSummary">>("/issues/PLAT-4");
+
+    expect(body.pullRequestSummary).toMatchObject({
+      total: 3,
+      open: 1,
+      merged: 1,
+      closed: 1,
+      closingPending: 1,
+    });
+  });
+
+  it("checks pull request scope and page limits and returns an empty page for unlinked issues", async () => {
+    const path = "/issues/PLAT-4/pull-requests";
+
+    expect((await request(path, { token: null })).status).toBe(401);
+    expect((await request(`${path}?limit=0`)).status).toBe(400);
+    await expect(call("/issues/PLAT-1/pull-requests")).resolves.toMatchObject({
+      status: 200,
+      body: { items: [], nextCursor: null },
+    });
+
+    setPersona("viewer");
+
+    expect((await request("/issues/MOB-2/pull-requests")).status).toBe(404);
   });
 
   it("keeps an estimate off a tracker, as the API does", async () => {

@@ -20,6 +20,7 @@ pub mod initiative_admin;
 #[cfg(feature = "gpui")]
 pub mod initiatives;
 mod irc_credential;
+pub mod issue_evidence;
 pub mod issue_moves;
 pub mod issue_writes;
 mod list;
@@ -32,6 +33,7 @@ pub mod mentions;
 pub mod model;
 mod native;
 pub mod nett;
+pub mod notifications;
 mod opencode_pairing;
 mod pacing;
 pub mod pairing;
@@ -295,6 +297,29 @@ impl Client {
         }
         let url = transport::endpoint(&self.base, path, query)?;
         transport::get(&self.agent, &url, self.access_jwt.as_ref())
+    }
+
+    fn get_pages<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+        extra: &[(String, String)],
+    ) -> Result<Vec<T>, Error> {
+        self.get_pages_using(extra, |query| self.get(path, query))
+    }
+
+    fn get_pages_using<T, E: From<Error>>(
+        &self,
+        extra: &[(String, String)],
+        read: impl Fn(&[(String, String)]) -> Result<model::Page<T>, E>,
+    ) -> Result<Vec<T>, E> {
+        transport::collect_pages(|request| {
+            self.current()?;
+            let mut query = request.parameters(transport::PAGE_SIZE)?;
+            query.extend_from_slice(extra);
+            let result = read(&query);
+            self.current()?;
+            result
+        })
     }
 
     /// A tracker route's URL: as given for Subspace API, inside the selected

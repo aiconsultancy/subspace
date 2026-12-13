@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::SharedString;
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{Glyph, Group, Row, Tone};
 
 use super::sections::{Entry, Sections};
@@ -234,24 +235,31 @@ fn entry_row(entry: &Entry<'_>, layout: &mut Layout) -> Row {
 fn fleet_row(entry: &Entry<'_>, fleet: &Fleet<'_>, layout: &mut Layout) -> Row {
     let mut row = entry_row(entry, layout);
     let name = title(entry.key());
-    row.title = match fleet.roster.navigator_kind(fleet.place, name) {
-        Some(ChannelKind::Starbase) => "starbase".into(),
-        Some(ChannelKind::Command) => "command".into(),
-        Some(ChannelKind::Audit) => {
-            if matches!(entry, Entry::Buffer(..)) {
-                row.trailing.clear();
-            }
-            "fleet-audit".into()
-        }
-        _ => short_name(fleet.place.slug.as_deref(), name)
-            .to_owned()
-            .into(),
-    };
+    let kind = fleet.roster.navigator_kind(fleet.place, name);
+    if matches!(kind, Some(ChannelKind::Audit)) && matches!(entry, Entry::Buffer(..)) {
+        row.trailing.clear();
+    }
+    row.title = place_title(kind, layout.universe)
+        .unwrap_or_else(|| short_name(fleet.place.slug.as_deref(), name).to_owned())
+        .into();
     if let Entry::Buffer(_, buffer) = entry {
         let ship = ship_activity(name, buffer, fleet).map(|ship| (row.key.clone(), ship));
         layout.ships.extend(ship);
     }
     row
+}
+
+/// The row title of a fleet's own channel in `universe`'s words, such as
+/// `starbase` or `production-audit`; `None` for a ship's channel, which
+/// keeps its name.
+pub(super) fn place_title(kind: Option<&ChannelKind>, universe: FleetUniverse) -> Option<String> {
+    let title = match kind? {
+        ChannelKind::Ship { .. } => return None,
+        ChannelKind::Starbase => universe.starbase().to_lowercase(),
+        ChannelKind::Command => "command".to_owned(),
+        ChannelKind::Audit => format!("{}-audit", universe.fleet().one_lower.replace(' ', "-")),
+    };
+    Some(title)
 }
 
 /// Gives every row of `rows` whose title another row also has, ignoring

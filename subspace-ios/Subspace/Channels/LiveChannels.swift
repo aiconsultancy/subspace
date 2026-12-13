@@ -33,8 +33,9 @@ enum IrcConnectionID {
     }
 }
 
-/// Runs Channels for the confirmed identity: one `ChannelsClient`, signed in
-/// to each IRC server the member's fleets use with managed logins.
+/// Runs Channels for one confirmed identity: one `ChannelsClient`, signed in
+/// to each IRC server the member's fleets use with managed logins. Its
+/// `PairedSession` makes it and shuts it down; it never outlives that identity.
 ///
 /// The connection is kept only while the app is active; returning to the
 /// foreground reconnects, and the core catches up with `draft/chathistory`.
@@ -69,24 +70,26 @@ final class LiveChannels {
 
     private let dependencies: Dependencies
     private(set) var service: CoreChannelsService?
-    private var identity: ConfirmedPairingIdentity?
     private var client: (any ChannelsClientProtocol)?
     private var networks: [String] = []
     private var setup: Task<Void, Never>?
-    private var active = true
+    private var active: Bool
 
-    init(dependencies: Dependencies = .live) {
+    /// Starts Channels for `identity`. A revocation its signed calls see goes to `reportRevoked`,
+    /// which only asks for the identity check.
+    init(
+        identity: ConfirmedPairingIdentity,
+        active: Bool,
+        dependencies: Dependencies = .live,
+        reportRevoked: @escaping @MainActor () -> Void
+    ) {
         self.dependencies = dependencies
-    }
-
-    /// Starts Channels for `identity`, or stops it when the identity is gone or replaced.
-    func update(identity: ConfirmedPairingIdentity?) {
-        guard identity != self.identity else { return }
-        stop()
-        self.identity = identity
-        guard let identity else { return }
+        self.active = active
         do {
-            let account = try dependencies.makeAccount(identity)
+            let account = RevocationReportingAccount(
+                base: try dependencies.makeAccount(identity),
+                onDeviceRevoked: reportRevoked
+            )
             let client = try dependencies.makeClient()
             let provider = ManagedIrcCredentialProvider(source: account, connectionID: try dependencies.connectionID())
             client.setCredentialProvider(provider: provider)
@@ -98,7 +101,7 @@ final class LiveChannels {
         } catch {
             // Without a key or a runtime there is nothing to show; the
             // Channels tab keeps its placeholder.
-            stop()
+            shutdown()
         }
     }
 
@@ -115,6 +118,7 @@ final class LiveChannels {
     private func setActive(_ active: Bool) {
         guard active != self.active else { return }
         self.active = active
+        // A wiped identity has no client, so a return after the wipe dials nothing.
         guard let client else { return }
         for network in networks {
             if active {
@@ -138,6 +142,8 @@ final class LiveChannels {
             do {
                 var configs: [IrcNetworkConfig] = []
                 for server in try await account.servers(memberID: identity.member.userID) where server.tls {
+                    // An ended session sends no further request.
+                    try Task.checkCancellation()
                     let login = try await account.login(endpoint: server.endpoint)
                     provider.register(networkID: server.networkId, endpoint: server.endpoint)
                     configs.append(IrcNetworkConfig(
@@ -161,7 +167,8 @@ final class LiveChannels {
         }
     }
 
-    private func stop() {
+    /// Stops for good: the identity is gone or replaced.
+    func shutdown() {
         setup?.cancel()
         setup = nil
         service?.shutdown()

@@ -96,7 +96,7 @@ fn no_reaction_goes_to_a_fleet_agent_in_private(cx: &mut TestAppContext) {
     );
     conversation.read_with(cx, |view, _| {
         let notice = view.reacting.notice.clone().unwrap_or_default();
-        assert!(notice.contains("fleet agent"), "{notice}");
+        assert!(notice.contains("is an agent"), "{notice}");
     });
 }
 

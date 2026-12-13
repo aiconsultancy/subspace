@@ -186,6 +186,18 @@ describe("FileBlobCache", () => {
     expect(cache.get("a")?.fileName).toBe("fresh");
   });
 
+  it("does not keep a file whose request was forgotten before it finished", async () => {
+    const cache = new FileBlobCache({ urls: fakeUrls().urls });
+    const answer = Promise.withResolvers<FileBytes>();
+    const pending = cache.load("removed", async () => answer.promise);
+
+    cache.forget("removed");
+    answer.resolve(file(1, "removed"));
+
+    await expect(pending).resolves.toMatchObject({ fileName: "removed" });
+    expect(cache.get("removed")).toBeUndefined();
+  });
+
   it("shares object URLs between leases and revokes after the last release", () => {
     const { urls, live, revoked } = fakeUrls();
     const cache = new FileBlobCache({ urls });

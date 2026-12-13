@@ -1,5 +1,8 @@
 //! Preview admission and fetch/decode lifecycle for the current issue.
-use super::{MediaView, Preview, key};
+#[cfg(test)]
+mod tests;
+
+use super::{MediaView, Preview, PreviewKey, key};
 use crate::Issues;
 use gpui_kit::{AppContext as _, Context};
 use subspace_api_client::uploads::{
@@ -17,18 +20,18 @@ const BYTES_PER_PIXEL: usize = 4;
 
 struct Request {
     issue: String,
-    id: String,
+    id: PreviewKey,
     scope: ScopeGeneration,
     revision: u64,
 }
 
 impl MediaView {
-    fn viewer_key(&self) -> Option<String> {
+    fn viewer_key(&self) -> Option<PreviewKey> {
         self.viewer.as_ref().map(|viewer| key(&viewer.media))
     }
 
-    fn can_request(&self, id: &str) -> bool {
-        let viewer = self.viewer_key().as_deref() == Some(id);
+    fn can_request(&self, id: &PreviewKey) -> bool {
+        let viewer = self.viewer_key().as_ref() == Some(id);
         let capacity = if viewer {
             VIEWER_REQUESTS
         } else {
@@ -42,7 +45,7 @@ impl MediaView {
             }
     }
 
-    fn request(&self, id: String) -> Option<Request> {
+    fn request(&self, id: PreviewKey) -> Option<Request> {
         if !self.can_request(&id) {
             return None;
         }
@@ -57,18 +60,17 @@ impl MediaView {
     fn record(&mut self, request: &Request, preview: Preview) {
         let keep = self.viewer_key();
         let bytes = preview_bytes(&preview);
-        self.cache.insert(
-            &request.id,
-            &request.issue,
-            (preview, bytes),
-            keep.as_deref(),
-        );
+        self.cache
+            .insert(&request.id, &request.issue, (preview, bytes), keep.as_ref());
     }
 }
 
 // qual:allow(coupling, oi) reason: "Image tasks coordinate board state and the async hub admission boundary."
 impl Issues {
     pub(super) fn ensure_image(&mut self, media: IssueMedia, cx: &mut Context<Self>) {
+        if !self.current_image(&media) {
+            return;
+        }
         let Some(request) = self.media.request(key(&media)) else {
             return;
         };
@@ -108,19 +110,37 @@ impl Issues {
                 }
                 Err(_) => Preview::Failed,
             };
-            let _ = this.update(cx, |this, cx| this.finish_image(&request, preview, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.finish_image(&request, &media, preview, cx)
+            });
         });
         self.media.tasks.insert(id, task);
     }
 
-    fn finish_image(&mut self, request: &Request, preview: Preview, cx: &mut Context<Self>) {
-        if self.media_current(request) {
+    fn finish_image(
+        &mut self,
+        request: &Request,
+        media: &IssueMedia,
+        preview: Preview,
+        cx: &mut Context<Self>,
+    ) {
+        if self.media_current(request) && self.current_image(media) {
             self.media.record(request, preview);
             self.media.tasks.remove(&request.id);
             self.ensure_viewer_image(cx);
             // Let visible tiles ask again now that a slot is free.
             cx.notify();
         }
+    }
+
+    fn current_image(&self, media: &IssueMedia) -> bool {
+        media.evidence_entry().is_none_or(|entry| {
+            self.issue_evidence_images(entry).is_some_and(|images| {
+                images.iter().any(|image| {
+                    image.media.media_id == media.media_id && image.media.sha256 == media.sha256
+                })
+            })
+        })
     }
 
     fn media_current(&self, request: &Request) -> bool {

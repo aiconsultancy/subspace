@@ -30,6 +30,12 @@ export interface Services {
   readonly auth: AuthSession;
   /** Forget data held under old access; see `access-resets.ts`. */
   readonly accessResets: AccessResets;
+  /**
+   * Forget what belongs to the person's session, such as files still being
+   * sent: these run when a session ends or a different account signs in,
+   * but not on an access change.
+   */
+  readonly sessionResets: AccessResets;
   readonly api: ApiClient;
   readonly live: LiveUpdates;
   readonly queryClient: QueryClient;
@@ -48,6 +54,7 @@ export interface ServicesOptions {
 export function createServices(options: ServicesOptions = {}): Services {
   const queryClient = options.queryClient ?? createQueryClient();
   const accessResets = createAccessResets();
+  const sessionResets = createAccessResets();
 
   const auth = new AuthSession({
     loadConfig: options.loadConfig ?? (async () => loadRuntimeConfig()),
@@ -88,6 +95,7 @@ export function createServices(options: ServicesOptions = {}): Services {
     live.stop();
     queryClient.clear();
     accessResets.run();
+    sessionResets.run();
   };
 
   auth.onEnded(forgetSession);
@@ -120,5 +128,5 @@ export function createServices(options: ServicesOptions = {}): Services {
     live.refresh();
   });
 
-  return { auth, accessResets, api, live, queryClient };
+  return { auth, accessResets, sessionResets, api, live, queryClient };
 }

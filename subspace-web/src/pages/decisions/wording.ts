@@ -1,7 +1,7 @@
 /** Small pieces of wording the decisions pages share. */
 import type { Decision } from "@/integrations/decisions/types.ts";
 
-/** "Proposed by Ada Kim", "Proposed by Orion (agent)" or "Proposed by Unknown". */
+/** "Proposed by Ada Kim", "Proposed by Perseus (agent)" or "Proposed by Unknown". */
 export function proposerOf(decision: Decision) {
   if (decision.madeByType === "agent") {
     const name = decision.madeByAgentName ?? decision.madeBy?.displayName;

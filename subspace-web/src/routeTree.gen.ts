@@ -29,6 +29,7 @@ import { Route as ShellDocumentsReferenceRouteImport } from "./routes/_shell/doc
 import { Route as ShellIssuesIndexRouteImport } from "./routes/_shell/issues/index.tsx"
 import { Route as ShellIssuesIssueKeyRouteImport } from "./routes/_shell/issues/$issueKey.tsx"
 import { Route as ShellIssuesMineRouteImport } from "./routes/_shell/issues/mine.tsx"
+import { Route as ShellProjectEvidenceIndexRouteImport } from "./routes/_shell/project-evidence/index.tsx"
 import { Route as ShellProjectsIndexRouteImport } from "./routes/_shell/projects/index.tsx"
 import { Route as ShellProjectsProjectKeyIndexRouteImport } from "./routes/_shell/projects/$projectKey/index.tsx"
 import { Route as ShellProjectsProjectKeyDocumentsDocumentIdRouteImport } from "./routes/_shell/projects/$projectKey/documents/$documentId.tsx"
@@ -133,6 +134,12 @@ const ShellIssuesMineRoute = ShellIssuesMineRouteImport.update({
   path: "/issues/mine",
   getParentRoute: () => ShellRoute,
 } as any)
+const ShellProjectEvidenceIndexRoute =
+  ShellProjectEvidenceIndexRouteImport.update({
+    id: "/project-evidence/",
+    path: "/project-evidence/",
+    getParentRoute: () => ShellRoute,
+  } as any)
 const ShellProjectsIndexRoute = ShellProjectsIndexRouteImport.update({
   id: "/projects/",
   path: "/projects/",
@@ -171,6 +178,7 @@ export interface FileRoutesByFullPath {
   "/admin/": typeof ShellAdminIndexRoute
   "/decisions/": typeof ShellDecisionsIndexRoute
   "/issues/": typeof ShellIssuesIndexRoute
+  "/project-evidence/": typeof ShellProjectEvidenceIndexRoute
   "/projects/": typeof ShellProjectsIndexRoute
   "/projects/$projectKey/": typeof ShellProjectsProjectKeyIndexRoute
   "/projects/$projectKey/documents/$documentId": typeof ShellProjectsProjectKeyDocumentsDocumentIdRoute
@@ -194,6 +202,7 @@ export interface FileRoutesByTo {
   "/admin": typeof ShellAdminIndexRoute
   "/decisions": typeof ShellDecisionsIndexRoute
   "/issues": typeof ShellIssuesIndexRoute
+  "/project-evidence": typeof ShellProjectEvidenceIndexRoute
   "/projects": typeof ShellProjectsIndexRoute
   "/projects/$projectKey": typeof ShellProjectsProjectKeyIndexRoute
   "/projects/$projectKey/documents/$documentId": typeof ShellProjectsProjectKeyDocumentsDocumentIdRoute
@@ -220,6 +229,7 @@ export interface FileRoutesById {
   "/_shell/admin/": typeof ShellAdminIndexRoute
   "/_shell/decisions/": typeof ShellDecisionsIndexRoute
   "/_shell/issues/": typeof ShellIssuesIndexRoute
+  "/_shell/project-evidence/": typeof ShellProjectEvidenceIndexRoute
   "/_shell/projects/": typeof ShellProjectsIndexRoute
   "/_shell/projects/$projectKey/": typeof ShellProjectsProjectKeyIndexRoute
   "/_shell/projects/$projectKey/documents/$documentId": typeof ShellProjectsProjectKeyDocumentsDocumentIdRoute
@@ -246,6 +256,7 @@ export interface FileRouteTypes {
     | "/admin/"
     | "/decisions/"
     | "/issues/"
+    | "/project-evidence/"
     | "/projects/"
     | "/projects/$projectKey/"
     | "/projects/$projectKey/documents/$documentId"
@@ -269,6 +280,7 @@ export interface FileRouteTypes {
     | "/admin"
     | "/decisions"
     | "/issues"
+    | "/project-evidence"
     | "/projects"
     | "/projects/$projectKey"
     | "/projects/$projectKey/documents/$documentId"
@@ -294,6 +306,7 @@ export interface FileRouteTypes {
     | "/_shell/admin/"
     | "/_shell/decisions/"
     | "/_shell/issues/"
+    | "/_shell/project-evidence/"
     | "/_shell/projects/"
     | "/_shell/projects/$projectKey/"
     | "/_shell/projects/$projectKey/documents/$documentId"
@@ -450,6 +463,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof ShellIssuesMineRouteImport
       parentRoute: typeof ShellRoute
     }
+    "/_shell/project-evidence/": {
+      id: "/_shell/project-evidence/"
+      path: "/project-evidence"
+      fullPath: "/project-evidence/"
+      preLoaderRoute: typeof ShellProjectEvidenceIndexRouteImport
+      parentRoute: typeof ShellRoute
+    }
     "/_shell/projects/": {
       id: "/_shell/projects/"
       path: "/projects"
@@ -504,6 +524,7 @@ interface ShellRouteChildren {
   ShellIssuesMineRoute: typeof ShellIssuesMineRoute
   ShellDecisionsIndexRoute: typeof ShellDecisionsIndexRoute
   ShellIssuesIndexRoute: typeof ShellIssuesIndexRoute
+  ShellProjectEvidenceIndexRoute: typeof ShellProjectEvidenceIndexRoute
   ShellProjectsIndexRoute: typeof ShellProjectsIndexRoute
   ShellProjectsProjectKeyIndexRoute: typeof ShellProjectsProjectKeyIndexRoute
   ShellProjectsProjectKeyDocumentsDocumentIdRoute: typeof ShellProjectsProjectKeyDocumentsDocumentIdRoute
@@ -519,6 +540,7 @@ const ShellRouteChildren: ShellRouteChildren = {
   ShellIssuesMineRoute: ShellIssuesMineRoute,
   ShellDecisionsIndexRoute: ShellDecisionsIndexRoute,
   ShellIssuesIndexRoute: ShellIssuesIndexRoute,
+  ShellProjectEvidenceIndexRoute: ShellProjectEvidenceIndexRoute,
   ShellProjectsIndexRoute: ShellProjectsIndexRoute,
   ShellProjectsProjectKeyIndexRoute: ShellProjectsProjectKeyIndexRoute,
   ShellProjectsProjectKeyDocumentsDocumentIdRoute:

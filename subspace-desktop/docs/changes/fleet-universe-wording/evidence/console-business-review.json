@@ -1,0 +1,19 @@
+{
+  "title": "Fleet Console in the Business universe",
+  "description": "Header, heading and roster use the universe's words; the heading has no accent stripe.",
+  "background": "#212730",
+  "crop": [
+    0,
+    60,
+    1440,
+    470
+  ],
+  "panels": [
+    {
+      "image": "console-business-before.png"
+    },
+    {
+      "image": "console-business-after.png"
+    }
+  ]
+}

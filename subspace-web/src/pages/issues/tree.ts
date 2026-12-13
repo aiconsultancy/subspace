@@ -3,7 +3,7 @@
  * Subspace Desktop draws them:
  *
  * - groups by workflow state (one project) or by state type (several), open
- *   work first and the done, cancelled and duplicate groups last and folded;
+ *   work first and the closed groups last, usually folded;
  * - while sub-issues are shown, a sub-issue whose parent is in the list sits
  *   under it (any depth, the indent capped), keeping its own state; one whose
  *   parent is not in the list stays in its own group and names its parent;
@@ -14,7 +14,7 @@
  */
 import { stateTypeLabel } from "@/lib/format/statuses.ts";
 
-import { isClosedType, isDoneType, listOrder } from "./workflow.ts";
+import { isClosedType, isDoneType, listOrder, stateRank } from "./workflow.ts";
 
 import type {
   IssueSummary,
@@ -58,7 +58,7 @@ export interface IssueGroupModel {
   readonly key: string;
   readonly name: string;
   readonly stateType: StateType;
-  /** Done, cancelled and duplicate groups start folded. */
+  /** Whether the group starts folded. */
   readonly folded: boolean;
   /** Top-level rows only. */
   readonly count: number;
@@ -75,6 +75,8 @@ export interface TreeOptions {
   readonly showSubIssues: boolean;
   /** "state" for one project's workflow states, "stateType" across projects. */
   readonly groupBy: "state" | "stateType";
+  /** Overrides the default of folding closed groups. */
+  readonly isInitiallyFolded?: ((type: StateType) => boolean) | undefined;
   /** The project's workflow, to order state groups by position. */
   readonly states?: readonly WorkflowState[] | undefined;
   /** Parents that may not be in the list (the trackers read for the list). */
@@ -106,12 +108,6 @@ interface Placement {
   readonly under: IssueSummary | null;
 }
 
-function typeRank(type: StateType) {
-  const index = listOrder.indexOf(type);
-
-  return index === -1 ? listOrder.length : index;
-}
-
 function groupRows(items: readonly IssueSummary[], options: TreeOptions) {
   const positions = new Map(
     (options.states ?? []).map((state) => [state.id, state.position]),
@@ -129,7 +125,7 @@ function groupRows(items: readonly IssueSummary[], options: TreeOptions) {
         key,
         name: byState ? issue.state.name : stateTypeLabel(issue.state.type),
         stateType: issue.state.type,
-        rank: typeRank(issue.state.type),
+        rank: stateRank(listOrder, issue.state.type),
         position: byState
           ? (positions.get(issue.state.id) ?? Number.MAX_SAFE_INTEGER)
           : 0,
@@ -276,6 +272,37 @@ function refOf(issue: IssueSummary): ParentRef {
   return { id: issue.id, identifier: issue.identifier, title: issue.title };
 }
 
+/**
+ * The rows a list or board shows: every row while sub-issues are shown,
+ * else the top-level ones, with how many were left out.
+ */
+export function visibleRows(
+  items: readonly IssueSummary[],
+  showSubIssues: boolean,
+) {
+  const visible = showSubIssues
+    ? items
+    : items.filter((issue) => issue.parentId === null);
+
+  return { visible, hiddenCount: items.length - visible.length };
+}
+
+/**
+ * A sub-issue's parent as a row or card names it: from the list, else
+ * from the trackers read for it; null for a top-level issue.
+ */
+export function parentRefOf(
+  issue: IssueSummary,
+  byId: ReadonlyMap<string, IssueSummary>,
+  parents: ReadonlyMap<string, ParentRef> | undefined,
+): ParentRef | null {
+  if (issue.parentId === null) return null;
+
+  const listed = byId.get(issue.parentId);
+
+  return listed ? refOf(listed) : (parents?.get(issue.parentId) ?? null);
+}
+
 function rowOf(
   placement: Placement,
   stem: boolean,
@@ -283,15 +310,11 @@ function rowOf(
   byId: ReadonlyMap<string, IssueSummary>,
 ): IssueRowModel {
   const { issue, depth, guides, under } = placement;
-  let parent: ParentRef | null = null;
 
-  if (options.showSubIssues && depth === 0 && issue.parentId !== null) {
-    const listed = byId.get(issue.parentId);
-
-    parent = listed
-      ? refOf(listed)
-      : (options.parents?.get(issue.parentId) ?? null);
-  }
+  const parent =
+    options.showSubIssues && depth === 0
+      ? parentRefOf(issue, byId, options.parents)
+      : null;
 
   return {
     issue,
@@ -309,12 +332,11 @@ export function buildIssueList(
   items: readonly IssueSummary[],
   options: TreeOptions,
 ): IssueListModel {
-  const visible = options.showSubIssues
-    ? items
-    : items.filter((issue) => issue.parentId === null);
-
+  const { visible, hiddenCount } = visibleRows(items, options.showSubIssues);
   const groups = groupRows(visible, options);
-  const folded = groups.map((group) => isClosedType(group.stateType));
+
+  const { isInitiallyFolded = isClosedType } = options;
+  const folded = groups.map(({ stateType }) => isInitiallyFolded(stateType));
 
   const entries: Entry[] = groups.flatMap((group, groupIndex) =>
     group.items.map((issue) => ({ index: 0, group: groupIndex, issue })),
@@ -354,7 +376,7 @@ export function buildIssueList(
         rows: rows[index] ?? [],
       }))
       .filter((group) => group.count > 0),
-    hiddenCount: items.length - visible.length,
+    hiddenCount,
   };
 }
 

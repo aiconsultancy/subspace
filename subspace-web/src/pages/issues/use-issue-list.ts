@@ -4,17 +4,10 @@ import { useIssueList, useTrackers } from "@/integrations/issues/queries.ts";
 import { buildIssueList } from "./tree.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import type { ParentRef } from "./tree.ts";
-import type {
-  IssueQuery,
-  IssueSummary,
-  WorkflowState,
-} from "@/integrations/issues/types.ts";
+import type { ParentRef, TreeOptions } from "./tree.ts";
+import type { IssueQuery, IssueSummary } from "@/integrations/issues/types.ts";
 
-export interface IssueListOptions {
-  readonly showSubIssues: boolean;
-  readonly groupBy: "state" | "stateType";
-  readonly states?: readonly WorkflowState[] | undefined;
+export interface IssueListOptions extends Omit<TreeOptions, "parents"> {
   /** Where to look for parents missing from the list; null for every project. */
   readonly trackerProject: string | null;
 }
@@ -63,18 +56,28 @@ export function useIssueListView(
     [trackers.data],
   );
 
-  const { showSubIssues, groupBy, states } = options;
+  const { showSubIssues, groupBy, states, isInitiallyFolded } = options;
 
   const model = useMemo(
     () =>
       items === undefined
         ? undefined
-        : buildIssueList(items, { showSubIssues, groupBy, states, parents }),
-    [items, showSubIssues, groupBy, states, parents],
+        : buildIssueList(items, {
+            showSubIssues,
+            groupBy,
+            states,
+            isInitiallyFolded,
+            parents,
+          }),
+    [items, showSubIssues, groupBy, states, isInitiallyFolded, parents],
   );
 
   return {
     model,
+    /** The rows as read, in the list's order (the board groups them itself). */
+    items,
+    /** Parents named from the trackers, for sub-issues whose parent is not listed. */
+    parents,
     error: rows.error === null ? null : toApiError(rows.error),
     refreshFailed: rows.isRefetchError && !failed,
     refetch: rows.refetch,

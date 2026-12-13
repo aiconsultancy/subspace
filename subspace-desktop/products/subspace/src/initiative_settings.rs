@@ -2,6 +2,7 @@
 
 mod edits;
 mod view;
+mod words;
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
@@ -13,6 +14,7 @@ use subspace_api_client::{
     initiatives::{Catalog, repositories},
     model::Me,
 };
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::{lucide::IconName, shell::SettingsExtension};
 
 const ID: &str = "initiatives";
@@ -48,13 +50,13 @@ impl Catalogue {
         self.me.kind == "human" && self.me.is_admin
     }
 
-    fn fleet_names(&self, ids: &[String]) -> String {
+    fn fleet_names(&self, ids: &[String], universe: FleetUniverse) -> String {
         ids.iter()
             .map(|id| {
                 self.fleets
                     .iter()
                     .find(|fleet| &fleet.id == id)
-                    .map_or("Unavailable fleet", |fleet| fleet.name.as_str())
+                    .map_or_else(|| words::unavailable(universe), |fleet| fleet.name.clone())
             })
             .collect::<Vec<_>>()
             .join(", ")

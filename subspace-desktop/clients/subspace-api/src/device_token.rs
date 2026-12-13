@@ -208,7 +208,7 @@ fn token_at(
     )))
 }
 
-/// Deterministic token generation for downstream test fixtures only.
+/// Deterministic token generation for other crates' test fixtures only.
 // qual:test_helper
 #[cfg(feature = "test-support")]
 pub fn test_token_at(

@@ -182,6 +182,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Read issue evidence](changes/issue-evidence/README.md) records the issue
+  section, inspector count and entry-scoped screenshot viewer.
+
 - [Subspace and Initiatives settings](changes/subspace-initiative-settings/README.md)
   records the Settings groups and initiative management.
 
@@ -197,6 +200,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 - [Fleet universe](changes/fleet-universe/README.md) records the Space,
   Movies and Business presentations and the installer choice.
+
+- [Fleet universe wording](changes/fleet-universe-wording/README.md) carries
+  each universe's words for fleets, ships and crew across the desktop.
 
 - [Account-managed connection settings](changes/managed-connection-settings/README.md)
   records the build option for account-assigned IRC networks and fleets.
@@ -232,7 +238,7 @@ shared quick-start fragments live in `subspace/includes/`.
   and [fleet selection and connection specification](changes/officer-code-connections/spec.md).
 - [Subspace API, accounts and fleets](changes/subspace-api-accounts/README.md):
   the Issues client, provider-neutral sign-in, initiative and fleet switching
-  in Channels, and what came across from a downstream fork.
+  in Channels, and what came across from a fork of this repository.
 - [NETT backend design](changes/nett-backend/design.md): a second desktop
   build with NETT as its tracker, device-flow sign-in, its own organisation
   scope, NETT's update stream and features gated on what NETT serves.
@@ -329,6 +335,9 @@ record. [Change records](changes/README.md) explains the convention.
 - [Channels tiles once](changes/channels-tiles-once/README.md): an issue or
   pull request tile only under the first message that names it, and fuller
   two-line tiles of a fixed size for both.
+- [Reference card edge](changes/hover-card-edge/README.md): every issue,
+  pull request, decision and document card, inline or hovering, on a surface
+  set apart from the page with a 2 px edge.
 - [Bundled Inter and JetBrains Mono](changes/bundled-fonts/README.md): the
   fonts the Subspace App embeds for Twilight Two, and why themes that name no
   font keep the platform's fonts.

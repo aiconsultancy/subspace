@@ -7,6 +7,7 @@ import { Todo } from "./todo-model";
 import { Label, Person, StateType } from "./projects";
 import {
   DateOnly,
+  IdempotencyKey,
   Line,
   NullableString,
   OptionalString,
@@ -176,11 +177,7 @@ export const NewIssue = Schema.Struct({
 });
 export const IdempotentIssue = Schema.Struct({
   ...NewIssue.fields,
-  idempotencyKey: Schema.String.check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(128),
-    Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/u),
-  ),
+  idempotencyKey: IdempotencyKey,
 }).annotate({ identifier: "IdempotentIssue" });
 
 export type FleetOfferTurn = {
@@ -245,6 +242,9 @@ export const IssueFilter = {
   milestone: Schema.optional(Schema.Array(Ref)),
   cycle: Schema.optional(Schema.Array(Ref)),
   subscribed: Schema.optional(Schema.Boolean),
+  hasEvidence: Schema.optional(
+    Schema.Boolean.annotate({ description: "Whether the issue has any live evidence entries." }),
+  ),
   readyForAgents: Schema.optional(Schema.Boolean),
   updatedSince: Schema.optional(Schema.DateTimeUtcFromString),
   completedSince: Schema.optional(Schema.DateTimeUtcFromString),
@@ -292,6 +292,7 @@ export const Comment = Schema.Struct({
   resolved: Schema.Boolean,
   resolvedBy: Schema.NullOr(Person),
   resolvedAt: Schema.NullOr(Timestamp),
+  archivedAt: Schema.optional(Schema.NullOr(Timestamp)),
   replyCount: Schema.Int,
   hasReplies: Schema.Boolean,
   provenance: Schema.Null,
@@ -316,6 +317,10 @@ export const RemoveComment = Schema.Struct({
 export const ResolveComment = Schema.Struct({
   relayedCrew: OptionalRelay,
   resolved: Schema.Boolean,
+  version: Schema.optional(Version),
+});
+export const ArchiveComment = Schema.Struct({
+  archived: Schema.Boolean,
   version: Schema.optional(Version),
 });
 export const CommentLocation = Schema.Struct({

@@ -317,12 +317,17 @@ const KIB = 1024;
 const MIB = KIB * KIB;
 
 /** A size for people: "312 bytes", "80 KB", "2.4 MB". */
-export function formatFileSize(bytes: number): string {
+export function formatFileSize(
+  bytes: number,
+  { compact = false }: { readonly compact?: boolean } = {},
+): string {
   if (bytes < KIB) return `${bytes} bytes`;
 
   if (bytes < MIB) return `${Math.round(bytes / KIB)} KB`;
 
-  return `${(bytes / MIB).toFixed(1)} MB`;
+  const mebibytes = bytes / MIB;
+
+  return `${mebibytes.toFixed(compact && Number.isInteger(mebibytes) ? 0 : 1)} MB`;
 }
 
 /**

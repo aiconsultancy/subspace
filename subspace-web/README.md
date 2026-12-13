@@ -7,6 +7,37 @@ same origin, so a deployment needs no separate web server.
 Built with React 19, TanStack Router and Query, Tailwind CSS 4 and
 shadcn/ui, bundled by Vite.
 
+## Issue evidence
+
+On an issue, use **Add evidence** between To-dos and Attachments to record
+a note or screenshots. You can include a linked pull request or paste an
+HTTPS URL and enter a commit. Choose, drop or paste PNG, JPEG, GIF or WebP
+screenshots. Each entry holds up to 12 screenshots of up to 10 MiB each.
+
+If saving or uploading times out, returns a server error or loses its reply,
+choose **Retry**. The browser sends the same attempt, and the API returns the
+existing result if it already saved the entry or screenshot.
+
+Open a screenshot tile and use the viewer to move through that entry’s
+screenshots. An editor can confirm permanent removal of one screenshot
+or an entry and all of its screenshots. See the
+[issue evidence change record](docs/changes/issue-evidence/README.md).
+
+## Project evidence
+
+In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,
+**Projects** and **Project evidence**. You can also open **Project evidence**
+from the project overview beside **View issues**.
+
+The Issues and Project evidence pickers remember the same project in this
+browser. Filter evidence by state, author or search, and group by tracker
+or milestone. Choose **Newest first** to see a single list. Open a row to
+go to its issue or a tile to view that issue’s evidence screenshots.
+
+When completed issues still need evidence, follow the summary link to
+**Done** in Issues. The **No evidence** chip narrows the list to those
+issues. See the [Project evidence change record](docs/changes/project-evidence/README.md).
+
 ## Requirements
 
 [mise](https://mise.jdx.dev). It installs the pinned Node (26.5.0) and pnpm
@@ -128,6 +159,35 @@ device was removed, or its person can no longer sign in) is the key
 forgotten, and the sign-in page says so. If the API has stopped pairing or
 now expects another token audience, the key is kept and the sign-in page
 says that pairing has changed; with no answer, the key is kept too.
+
+## Project issues: list or board
+
+A project's issues show as a list grouped by state or as a board with a
+column per state; **List | Board** in the toolbar switches. The choice is
+saved in this browser under `localStorage` `subspace.issues.layout`
+(`list` or `board`; the list until one is chosen). A link can carry
+`layout=list` or `layout=board` to open one for that visit without
+changing the saved choice. On the board, people who may edit the project
+move a card to another state by dragging it or with its **Move to…** menu.
+Resting the pointer on a card or row, or focusing it from the keyboard,
+shows a preview of the issue. My issues is always a list. Details:
+[the change record](docs/changes/issue-board/README.md).
+
+The project picker on **Issues** and **My issues** remembers the last choice in
+this browser. A project in the address takes precedence. Choose **All projects**
+to group the list by state type across workflows. The board and manually
+ordered backlog are available for one project at a time.
+
+## Issue comments: newest or oldest first
+
+An issue's comments open newest first: the thread started most recently is
+at the top, and the comment box sits under the Comments header, so a new
+comment appears directly under it. **Newest first | Oldest first**, at the
+right edge of the header (the whose-comments filter follows the heading),
+switches; oldest first puts the box under the threads. Replies in a thread stay oldest first either way. The choice is
+saved in this browser under `localStorage` `subspace.comments.order`
+(`newest` or `oldest`; newest until one is chosen). Details:
+[the change record](docs/changes/comment-order/README.md).
 
 ## Checks
 

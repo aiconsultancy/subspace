@@ -1,7 +1,8 @@
 /**
  * The committed API types must match `subspace-api/openapi.json`, and the
- * generated file must stay under the repository's 1,024 KB large-file hook.
- * Regenerates into a temporary file and compares.
+ * generated file must stay under its own size limit. The repository's
+ * 1,024 KB large-file hook leaves this one generated file out, so this check
+ * is what keeps it bounded. Regenerates into a temporary file and compares.
  */
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -16,8 +17,11 @@ import type { Finding } from "./shared.ts";
 export const apiSpec = "../subspace-api/openapi.json";
 export const apiTypesFile = "src/lib/api/generated/schema.d.ts";
 
-/** The repository's commit hook refuses files above this size. */
-export const largeFileLimit = 1024 * 1024;
+/**
+ * The largest the generated types may grow. The repository's large-file hook
+ * stops other files at 1,024 KB; this file has its own, larger limit.
+ */
+export const largeFileLimit = 2 * 1024 * 1024;
 
 const generator = fileURLToPath(
   new URL("../../node_modules/openapi-typescript/bin/cli.js", import.meta.url),

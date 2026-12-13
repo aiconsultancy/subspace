@@ -9,6 +9,8 @@ export interface ProgressBarProps {
   readonly size?: "sm" | "md" | "fill";
   /** The caption beside the bar. */
   readonly caption?: "short" | "long" | "percent" | "none";
+  /** What assistive technology reads; "3 of 5 done" by default. */
+  readonly valueText?: string;
 }
 
 const widths = { sm: "w-16", md: "w-30", fill: "w-full" } as const;
@@ -20,6 +22,7 @@ export function ProgressBar({
   label,
   size = "sm",
   caption = "short",
+  valueText,
 }: ProgressBarProps) {
   const max = Math.max(0, total);
   const now = Math.min(Math.max(0, done), max);
@@ -41,7 +44,7 @@ export function ProgressBar({
     >
       <progress
         aria-label={label}
-        aria-valuetext={`${now} of ${max} done`}
+        aria-valuetext={valueText ?? `${now} of ${max} done`}
         max={max === 0 ? 1 : max}
         value={now}
         className={cn(

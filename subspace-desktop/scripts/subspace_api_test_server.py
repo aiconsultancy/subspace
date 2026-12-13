@@ -21,7 +21,10 @@ from subspace_api_fixture_attachments import (
     AttachmentHandler, AttachmentStore, FIXTURE_PLAN, MediaBytes, descriptor, fixture_png,
 )
 from subspace_api_fixture_decision_comments import decision_comments, seed_conversation
+from subspace_api_fixture_evidence import IssueEvidenceStore, evidence_route
+from subspace_api_fixture_project_evidence import route as project_evidence_route
 from subspace_api_fixture_http import Problem, instant, number, page
+from subspace_api_fixture_notifications import NotificationStore, notification_route
 from subspace_api_fixture_parents import parent_candidates
 
 STATE_TYPES = ('triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled', 'duplicate')
@@ -254,7 +257,7 @@ def seed_issues(now):
     rows[0].update(pullRequestSummary=dict(total=5, open=1, closed=0, merged=4,
                                          closingPending=0, checksState='success', lastObservedAt=now),
                    dueDate=(datetime.now(timezone.utc) + timedelta(days=4)).date().isoformat())
-    tile_agent = dict(AGENT, displayName='protostar',
+    tile_agent = dict(AGENT, displayName='andromeda',
                       agent=dict(rank='captain', fleet='fixture', ship='fixture'))
     rows[1].update(assignee=tile_agent, owner=GRACE,
                    dueDate=datetime.now(timezone.utc).date().isoformat(),
@@ -285,7 +288,7 @@ FLEET_CAPTAINS = {'lark': ('aurora-lark', 'aurora'), 'ouzel': ('aurora-ouzel', '
 # --fleet: the aurora fleet's initiative, so Channels knows its roles: on the
 # fleet's connection (any loopback one in a capture) the API's agents give
 # each rank by IRC nick: aurora-admiral is the rear admiral (named
-# admiral-vance, so no name rule could guess it), aurora-lark, aurora-ouzel,
+# admiral-titan, so no name rule could guess it), aurora-lark, aurora-ouzel,
 # aurora-castor and aurora-vireo are the captains of the ships Lark, Ouzel,
 # Castor and Vireo (a captain is named by its ship), and Wren is Lark's crew.
 # The fleet records #aurora-starbase and #aurora-command; each captain's ship
@@ -293,7 +296,7 @@ FLEET_CAPTAINS = {'lark': ('aurora-lark', 'aurora'), 'ouzel': ('aurora-ouzel', '
 # Fleet API address is the Fleet API fixture's default port unless
 # --fleet-api-url names the one a capture started.
 FLEET_API_URL = 'http://127.0.0.1:18484'
-FLEET_AGENTS = [dict(userId='fixture-agent-admiral', name='admiral-vance', rank='rearAdmiral', shipId=None,
+FLEET_AGENTS = [dict(userId='fixture-agent-admiral', name='admiral-titan', rank='rearAdmiral', shipId=None,
                      ship=None, ircNick='aurora-admiral', shipChannel=None, available=True)] + [
     dict(userId=f'fixture-agent-{code}', name=f'aurora-{code}', rank='captain', shipId=f'fixture-ship-{code}',
          ship=code.title(), ircNick=f'aurora-{code}', shipChannel=None, available=True)
@@ -303,7 +306,7 @@ FLEET_AGENTS = [dict(userId='fixture-agent-admiral', name='admiral-vance', rank=
 FLEET_INITIATIVE = dict(
     id='5d1f0c2e-5b7a-4f0e-9a51-2a8f3c6d7e10', name='Fallow Reach', channels='#aurora-starbase, #aurora-lark',
     fleetId='aurora', fleet=dict(id='aurora', slug='aurora', name='Aurora', ircHost='irc.example.test', ircPort=6697,
-                                 ircTls=True, ircWebsocketUrl=None, rearAdmiralName='admiral-vance',
+                                 ircTls=True, ircWebsocketUrl=None, rearAdmiralName='admiral-titan',
                                  captainNames=['aurora-castor', 'aurora-lark', 'aurora-ouzel', 'aurora-vireo'],
                                  vmHost=None, fleetApiUrl=FLEET_API_URL,
                                  starbaseChannel='#aurora-starbase', commandChannel='#aurora-command',
@@ -1059,6 +1062,7 @@ class Fixture(IssueWrites, AttachmentStore):
         self.comments = [root, comment(root['issueId'], 'The connection check passed.', root['id'], now, GRACE)]
         self.issues[0]['commentCount'] = 2
         self.events = {r['id']: [activity(r, created)] for r in self.issues}
+        self.issue_evidence = IssueEvidenceStore({row['identifier']: row for row in self.issues}, ADA, now)
         self.decisions = seed_decisions(self.projects[0], self.issues[0], self.issues[3], now)
         shared = self.decisions[uid('decision-shared-queue')]
         self.decision_conversations = {
@@ -1437,6 +1441,11 @@ def write_hint(fixture, method, path, status, value):
                 for item in value['moved']]
     if method == 'POST' and suffix == '/comments':
         return [(row, 'comment.created', None)]
+    if suffix == '/evidence':
+        return [(row, 'evidence.added', None)]
+    if suffix.startswith('/evidence/'):
+        removed = re.fullmatch(r'/evidence/[^/]+/remove', suffix)
+        return [(row, 'evidence.removed' if removed else 'evidence.edited', None)]
     if method == 'POST' and suffix in ('/images', '/attachments'):
         return [(row, 'attachment.added', None)]
     return []
@@ -1535,6 +1544,9 @@ class FixtureServer(ThreadingHTTPServer):
             self.approval_document = self.seed_document_approval()
         if decision_scenario == 'named-approval-group':
             self.seed_named_approval_group()
+        self.notifications = NotificationStore(
+            dict(grace=GRACE, orbit=AGENT), self.fixture.issues,
+            [row for row, _ in self.fixture.decisions.values()][:3])
         self.fixture.decision_revisions = {}
         self.fixture.decision_conflicts = set()
         for row, detail in self.fixture.decisions.values():
@@ -1720,16 +1732,39 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
                 raise Problem(401, 'A valid bearer token is required.')
             if method == 'GET' and urlsplit(self.path).path == UPDATES_PATH:
                 return self.stream_updates()
+            url = urlsplit(self.path)
+            evidence = evidence_route(method, unquote(url.path))
+            if evidence:
+                match, served = evidence
+                if not served:
+                    self.respond(404, None)
+                    return
+                status, value = self.route_evidence(
+                    method, *match.groups(), parse_qs(url.query, keep_blank_values=True))
+                with self.server.lock:
+                    self.publish_write_hints(method, status, value)
+                self.respond(status, value)
+                return
             with self.server.lock:
                 status, value = self.route(method)
                 self.respond(status, value)
-                for hint in write_hint(self.server.fixture, method, urlsplit(self.path).path, status, value):
-                    self.server.updates.changed(self.server.fixture, *hint)
+                self.publish_write_hints(method, status, value)
         except Problem as error:
             self.respond(error.status, dict(type=f'https://httpstatuses.com/{error.status}',
                                            title=self.responses[error.status][0], status=error.status,
                                            detail=str(error), instance=urlsplit(self.path).path,
-                                           errors={}, correlationId='fixture', **error.extensions))
+                                           errors={}, correlationId='fixture') | error.extensions)
+
+    def publish_write_hints(self, method, status, value):
+        for hint in write_hint(self.server.fixture, method, urlsplit(self.path).path, status, value):
+            self.server.updates.changed(self.server.fixture, *hint)
+
+    def route_evidence(self, method, reference, suffix, query):
+        fixture = self.server.fixture
+        store = fixture.issue_evidence
+        if not store.available:
+            return 404, None
+        return store.route(method, reference, suffix, query, self)
 
     def stream_updates(self):
         feed = self.server.updates
@@ -1818,6 +1853,8 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         path = unquote(url.path)
         query = parse_qs(url.query, keep_blank_values=True)
         fixture = self.server.fixture
+        if method == 'GET' and (evidence := project_evidence_route(fixture, path, query, planning_rows)):
+            return evidence
         if method == 'GET' and self.server.member_management:
             membership = re.fullmatch(r'/api/v1/(initiatives|projects)/([^/]+)/members', path)
             if membership:
@@ -1827,6 +1864,9 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         write_route = issue_write_route(self, method, path, query)
         if write_route is not None:
             return write_route
+        notifications = notification_route(self, method, path, query)
+        if notifications is not None:
+            return notifications
         chat = self.chat_route(method, path)
         if chat is not None:
             return chat
@@ -2070,7 +2110,7 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             if row['identifier'] == 'SUB-1' and self.server.change_after is not None:
                 seconds, self.server.change_after = self.server.change_after, None
                 self.server.change_later(seconds)
-            return 200, fixture.detail(row)
+            return 200, dict(fixture.detail(row), subscription=self.server.notifications.subscription(row['id']))
         if method == 'GET' and suffix == '/pull-requests':
             if not fixture.pull_requests_available:
                 raise Problem(404, 'Route not found.')
@@ -2217,6 +2257,11 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             raise Problem(400, 'Invalid JSON body.') from error
 
     def respond(self, status, value):
+        if status == 404 and value is None:
+            self.send_response(status)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         if isinstance(value, MediaBytes):
             self.send_response(status)
             self.send_header('Content-Type', value.mime)
@@ -2253,6 +2298,8 @@ def main():
                         help='Refuse chat uploads whose file name starts with PREFIX (default status 413; 409 and 503 leave the upload unclear, so the app offers Check upload).')
     parser.add_argument('--no-updates-stream', action='store_true',
                         help='Answer the updates stream with 404, as an API without it does.')
+    parser.add_argument('--no-evidence', action='store_true',
+                        help='Answer issue evidence routes with 404, as an API without them does.')
     parser.add_argument('--change-after', type=float, metavar='SECONDS',
                         help='Retitle SUB-1 SECONDS after its first detail read.')
     parser.add_argument('--decision-scenario', choices=DECISION_SCENARIOS, default='normal',
@@ -2295,6 +2342,7 @@ def main():
                        initiatives_delay=args.initiatives_delay, fleet_irc_port=args.fleet_irc_port,
                        headscale_settings=args.headscale_settings, fleet_checkout=args.fleet_checkout,
                        phone_pairing=args.phone_pairing) as server:
+        server.fixture.issue_evidence.available = not args.no_evidence
         if args.direct_project_role:
             server.direct_project_role = args.direct_project_role
             server.memberships = False

@@ -8,7 +8,7 @@ import { loadedState, NOW } from "./fixtures.js";
 
 async function context(overrides = {}) {
   const state = await loadedState();
-  return { W: 1000, H: 640, now: NOW, clock: NOW, anim: 1000, reduced: false, dark: true, fleet: state.fleet, ships: state.ships, packets: [], unavailableSince: state.unavailableSince, hover: null, issueBadge: () => null, ...overrides };
+  return { W: 1000, H: 640, now: NOW, clock: NOW, anim: 1000, reduced: false, dark: true, fleet: state.fleet, ships: state.ships, packets: [], unavailableSince: state.unavailableSince, hover: null, issues: null, ...overrides };
 }
 
 function landed(selection) {
@@ -42,7 +42,7 @@ test("reduced motion draws no sweep and no orbit trails", async () => {
 });
 
 test("the ship tier has one hit region per crew member plus the captain, and issue badges", async () => {
-  const ctx = await context({ issueBadge: (ship, member) => (member === "starbuck" ? { identifier: "FLT-212", tone: "yellow" } : null) });
+  const ctx = await context({ issues: { badge: (ship, member) => (member === "starbuck" ? { identifier: "FLT-212", tone: "yellow" } : null) } });
   const frame = composeFrame(landed({ level: 1, ship: "galactica" }).state, ctx, 99_000, 0.016);
   assert.deepEqual(frame.hits.filter((hit) => hit.kind === "crew").map((hit) => hit.crew), ["starbuck", "gaeta", "bosun", "apollo", "helo"]);
   assert.ok(frame.hits.some((hit) => hit.kind === "captain"));

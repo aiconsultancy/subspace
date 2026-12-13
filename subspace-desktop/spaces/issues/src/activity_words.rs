@@ -1,10 +1,7 @@
 use subspace_api_client::model::{ActivityActor, ActivityActorType, ActivityKind, LastActivity};
 
 pub(crate) fn summary(activity: Option<&LastActivity>, age: &str) -> String {
-    let mut summary = activity.map_or_else(
-        || "Created".into(),
-        |entry| change(entry.kind(), entry.completed_item_count()),
-    );
+    let mut summary = activity.map_or_else(|| "Created".into(), change);
     if let Some(actor) = activity.and_then(|entry| actor_name(entry.actor())) {
         summary.push_str(" · ");
         summary.push_str(&actor);
@@ -34,8 +31,8 @@ pub(crate) fn actor_name(actor: &ActivityActor) -> Option<String> {
     }
 }
 
-pub(crate) fn change(kind: ActivityKind, completed_item_count: Option<u32>) -> String {
-    let phrase = match kind {
+pub(crate) fn change(activity: &LastActivity) -> String {
+    let phrase = match activity.kind() {
         ActivityKind::IssueCreated => "Created",
         ActivityKind::IssueMoved => "Moved to another project",
         ActivityKind::IssueStateDerived => "Tracker status changed",
@@ -54,6 +51,15 @@ pub(crate) fn change(kind: ActivityKind, completed_item_count: Option<u32>) -> S
         ActivityKind::GithubMergeCompleted => "Pull request merged",
         ActivityKind::DecisionLogged => "Decision logged",
         ActivityKind::ReviewSubmitted => "Review submitted",
+        ActivityKind::EvidenceAdded => "Evidence added",
+        ActivityKind::EvidenceEdited if activity.added_media_id().is_some() => {
+            "Evidence screenshot added"
+        }
+        ActivityKind::EvidenceEdited if activity.removed_media_id().is_some() => {
+            "Evidence screenshot removed"
+        }
+        ActivityKind::EvidenceEdited => "Evidence edited",
+        ActivityKind::EvidenceRemoved => "Evidence removed",
         ActivityKind::ItemCreated => "Checklist item added",
         ActivityKind::ItemEdited => "Checklist item edited",
         ActivityKind::ItemCompleted => "Checklist item completed",
@@ -65,7 +71,7 @@ pub(crate) fn change(kind: ActivityKind, completed_item_count: Option<u32>) -> S
         ActivityKind::ListRemoved => "Checklist removed",
         ActivityKind::ListMoved => "Checklist moved",
         ActivityKind::ListItemsCompleted => {
-            return completed_item_count.map_or_else(
+            return activity.completed_item_count().map_or_else(
                 || "Checklist items completed".into(),
                 |count| format!("{count} checklist items completed"),
             );

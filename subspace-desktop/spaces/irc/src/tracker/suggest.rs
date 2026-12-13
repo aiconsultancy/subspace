@@ -7,7 +7,7 @@
 use subspace_framework::dashboard::chat_input::completion::CompletionItem;
 
 use super::parse::{Name, arguments_before, typed};
-use super::plan::{Answer, Facts, clip, plan};
+use super::plan::{Answer, Facts, captain_note, clip, plan};
 use crate::compose::suggest::Suggestion;
 
 /// The most issues one list offers; typing narrows the rest.
@@ -116,19 +116,19 @@ fn issues(word: &str, facts: &Facts) -> Vec<Suggestion> {
 /// or the name alone after `to`. The ship's captain comes first.
 fn whom(word: &str, facts: &Facts, with_to: bool) -> Vec<Suggestion> {
     let query = word.to_ascii_lowercase();
-    let mut names: Vec<(String, &str)> = Vec::new();
+    let mut names: Vec<(String, String)> = Vec::new();
     if let Some(captain) = &facts.captain {
-        names.push((captain.nick.clone(), "This ship's captain"));
+        names.push((captain.nick.clone(), captain_note(facts.universe)));
     }
     for agent in &facts.agents {
         if !names
             .iter()
             .any(|(nick, _)| nick.eq_ignore_ascii_case(&agent.nick))
         {
-            names.push((agent.nick.clone(), "A fleet agent"));
+            names.push((agent.nick.clone(), "An agent".to_owned()));
         }
     }
-    names.push(("me".to_owned(), "You"));
+    names.push(("me".to_owned(), "You".to_owned()));
     names
         .into_iter()
         .map(|(nick, note)| {
@@ -138,7 +138,8 @@ fn whom(word: &str, facts: &Facts, with_to: bool) -> Vec<Suggestion> {
         .filter(|(shown, _)| shown.to_ascii_lowercase().starts_with(&query))
         .map(|(shown, note)| {
             Suggestion::insert(
-                CompletionItem::command(shown.clone(), "", note).spoken(format!("{shown}, {note}")),
+                CompletionItem::command(shown.clone(), "", note.clone())
+                    .spoken(format!("{shown}, {note}")),
                 format!("{shown} "),
             )
         })

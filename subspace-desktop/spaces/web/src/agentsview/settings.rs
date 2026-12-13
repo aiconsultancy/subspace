@@ -149,7 +149,7 @@ impl Render for Draft {
             .children(
                 self.fleet
                     .is_some()
-                    .then(|| fields::note(&tokens, "Address provided by the fleet.")),
+                    .then(|| fields::note(&tokens, "Address provided by the initiative.")),
             )
     }
 }

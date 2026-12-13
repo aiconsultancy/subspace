@@ -46,6 +46,10 @@ impl ImageDeclaration {
                 .collect(),
         })
     }
+    pub fn file_name(&self) -> &str {
+        &self.file_name
+    }
+
     pub fn is_image(&self) -> bool {
         crate::media::supported_image(&self.content_type)
     }

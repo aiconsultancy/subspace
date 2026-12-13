@@ -10,14 +10,14 @@ fn resolved() -> subspace_framework::contracts::issues::IssueSummary {
         let mut detail = row("1", "Fixture tile");
         detail["type"] = json!("tracker");
         detail["todos"] = json!([]);
-        detail["assignee"] = json!({"userId":"agent", "displayName":"protostar", "kind":"agent", "isFormerMember":false, "agent":{"rank":"captain", "fleet":"fixture-fleet", "ship":"fixture-ship"}});
+        detail["assignee"] = json!({"userId":"agent", "displayName":"andromeda", "kind":"agent", "isFormerMember":false, "agent":{"rank":"captain", "fleet":"fixture-fleet", "ship":"fixture-ship"}});
         detail["owner"] = json!({"userId":"owner", "displayName":"Rosa Fixture", "kind":"human", "isFormerMember":false});
         detail["progress"] =
             json!({"done":3,"total":7,"canceled":0,"duplicate":0,"sample":[],"hasMore":false});
         detail["pullRequestSummary"] = json!({"total":5,"open":1,"closed":0,"merged":4,"closingPending":0,"checksState":"success"});
         detail["dueDate"] = json!("2026-11-20");
         detail["readyForAgents"] = json!(true);
-        detail["lastActivity"] = json!({"kind":"comment.created", "occurredAt":"2026-11-16T12:00:00Z", "actor":{"type":"agent","userId":"agent","label":"protostar"}});
+        detail["lastActivity"] = json!({"kind":"comment.created", "occurredAt":"2026-11-16T12:00:00Z", "actor":{"type":"agent","userId":"agent","label":"andromeda"}});
         Some((200, detail.to_string()))
     });
     let (hub, _) = fixture_hub(&fixture);
@@ -34,7 +34,7 @@ fn api_card_preserves_optional_tile_facts_through_the_responder() {
     let issue = resolved();
     assert!(issue.tracker);
     assert_eq!(issue.priority(), Some(2));
-    assert_eq!(issue.assignee.as_deref(), Some("protostar"));
+    assert_eq!(issue.assignee.as_deref(), Some("andromeda"));
     assert_eq!(issue.assignee_id(), Some("agent"));
     assert_eq!(issue.assignee_kind(), Some("agent"));
     assert_eq!(issue.assignee_rank(), Some("captain"));
@@ -57,7 +57,7 @@ fn api_card_preserves_optional_tile_facts_through_the_responder() {
             activity.occurred_at.as_str(),
             activity.actor.as_deref()
         ),
-        ("comment.created", "2026-11-16T12:00:00Z", Some("protostar"))
+        ("comment.created", "2026-11-16T12:00:00Z", Some("andromeda"))
     );
 }
 #[test]

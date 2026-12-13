@@ -3,6 +3,7 @@
 
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, WeakEntity, Window};
 use subspace_client_irc::{BufferKey, Target};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::list::GroupIndicator;
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::row_menu::{MenuCommand, MenuGroup};
@@ -40,10 +41,18 @@ pub(crate) const HISTORY_PAGE: u16 = 100;
 
 pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
     let focus = cx.focus_handle();
-    let subscriptions = vec![cx.observe_window_activation(window, |board, window, cx| {
-        board.window_active = window.is_window_active();
-        publish_visible(board, cx);
-    })];
+    let subscriptions = vec![
+        cx.observe_window_activation(window, |board, window, cx| {
+            board.window_active = window.is_window_active();
+            publish_visible(board, cx);
+        }),
+        // A fleet's own channels' rows take the universe's words on Save.
+        cx.observe_global::<FleetUniverse>(|board, cx| {
+            if let Some(hub) = board.hub.clone() {
+                navigator::apply(board, &hub, cx);
+            }
+        }),
+    ];
     let mut board = Irc {
         me: cx.entity().downgrade(),
         focus,
@@ -304,7 +313,7 @@ impl ListDashboard for Irc {
             Some(buffer) => rows::accessible_label(&row.title, &buffer),
             None => row.title.clone(),
         };
-        let mark = navigator::spoken_mark(self, &row.key);
+        let mark = navigator::spoken_mark(self, &row.key, cx);
         rows::activity::spoken(&base, mark.as_deref()).into()
     }
 

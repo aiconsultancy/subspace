@@ -53,6 +53,12 @@ to Subspace chat and the app's HTTP MCP endpoint. The Subspace API's tracker MCP
 serves automation and write operations, with its own identity and permissions.
 Actions reads from the configured GitHub repositories using the work identity.
 
+The Issues Inbox adds no desktop tool. The Subspace API's MCP server already
+serves notifications to agents with their own identity:
+`subspace_list_notifications`, `subspace_mark_notification_read`,
+`subspace_mark_notification_unread`, `subspace_mark_all_notifications_read`
+and `subspace_set_issue_subscription`.
+
 The IRC tools act on the board's live connections, so only the running app
 serves them: Subspace chat and **Serve MCP over HTTP**. `subspace mcp` and the
 generated commands run without the app and list no IRC tools; they never open

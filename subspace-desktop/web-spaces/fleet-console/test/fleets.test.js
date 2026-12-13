@@ -578,8 +578,26 @@ test("chat context names the fleet when there are several; the landscape has a s
   assert.equal(describeLandscape([{ name: "Lab", answering: true, bad: false }, { name: "Dark", answering: false, bad: true }]), "Fleets: 2 fleets, 1 answering; Dark cannot be read. Use the inspector to move between tiers.");
 });
 
+test("the fleet panels and form speak in the fleet universe's words", async () => {
+  const { storeError } = await import("../src/fleet-form.js");
+  const fleet = { ...sampleFleet().fleet, ships: [{}] };
+  assert.equal(describeTestSuccess(fleet).replace(/“.*”/, "X"), "Connected to X: 1 ship, Stargate 0.18.2.");
+  assert.match(describeTestSuccess(fleet, "movies"), /: 1 set, /);
+  assert.match(describeTestSuccess(sampleFleet().fleet, "business"), /: 5 teams, /);
+  assert.equal(sampleNote(null, "movies"), "These are sample productions. Add one, or set the Stargate API address in Settings, to see your own.");
+  assert.match(addBlocker({ present: false, capabilities: {}, allowed: {}, universe: "business" }), /^Adding engineering groups needs Subspace/);
+  assert.equal(validateFleetForm({ name: "", endpoint: "", token: "" }, { universe: "movies" }).errors.name, "Give the production a name.");
+  assert.match(validateFleetForm({ name: "L", endpoint: "https://a.example.com", token: "t" }, { existing: ["https://a.example.com"], universe: "business" }).errors.endpoint, /one of your engineering groups/);
+  assert.match(landscapePanel({ fleets: [], sample: false, blocker: null, universe: "business" }), /Each engineering group is one VM running Stargate/);
+  assert.match(fleetForm({ mode: "add", universe: "movies" }), /What you call this production, such as Main or Lab\./);
+  assert.match(fleetForm({ mode: "add" }), /stargate api token on the Stargate VM/);
+  assert.equal(storeError("full", "movies"), `Fleet Console keeps up to ${MAX_LOCAL_FLEETS} productions added here. Remove one to add another.`);
+  assert.equal(storeError("invalid"), "Fleet Console could not keep this fleet in its list.");
+  assert.equal(storeError("unknown", "business"), "This web view would not keep the engineering group list. Check that site data is allowed.");
+});
+
 test("sample fleets say how to see real ones, inside Subspace or not", () => {
-  assert.match(sampleNote(null), /Add a fleet, or set the Stargate API address in Settings/);
+  assert.match(sampleNote(null), /Add one, or set the Stargate API address in Settings/);
   assert.equal(sampleNote("Fleets can be added only inside Subspace."), "These are sample fleets. Fleets can be added only inside Subspace.");
   const html = landscapePanel({ fleets: [], sample: true, blocker: null });
   assert.doesNotMatch(html, /once Fleet Console runs inside Subspace/);

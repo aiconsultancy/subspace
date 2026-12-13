@@ -12,6 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
 use subspace_client_fleet::model::{Task, TaskStatus};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, filter_button, icon_button},
@@ -215,8 +216,9 @@ fn field_value(field: Field, text: String, inputs: &TaskRows<'_>, cx: &Context<I
             &Tokens::current(cx),
             format!("irc-crew-preview:{}:{}", inputs.key, field.key()),
             format!(
-                "Showing the {edge} {} characters from the ship's roster; this may be incomplete.",
-                field.limit()
+                "Showing the {edge} {} characters from the {}'s roster; this may be incomplete.",
+                field.limit(),
+                FleetUniverse::current(cx).ship().one_lower
             ),
         ))
         .into_any_element()

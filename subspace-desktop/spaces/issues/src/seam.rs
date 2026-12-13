@@ -36,6 +36,7 @@ impl Issues {
             }
         }
         self.pull_snapshot(cx);
+        self.watch_inbox(cx);
     }
 
     fn attach(&mut self, link: Option<Link>, cx: &mut Context<Self>) {
@@ -44,12 +45,15 @@ impl Issues {
         self.document = None;
         self.editor = None;
         self.issue_view = Default::default();
+        self.reset_issue_evidence(cx);
+        self.media.clear();
         // The page goes, and with it where its Back went: after an account
         // change that may be a view, such as a decision, of the old account.
         // The arrival stays, as a link opening now polls the hub first and
         // the shell has just named the view it came from.
         self.back.closed();
         self.activity.clear();
+        self.attach_inbox(link.clone(), cx);
         self.hub_id = link.as_ref().map(|link| link.id);
         self.hub = link.map(|link| link.hub);
         self.seen = None;
@@ -132,7 +136,7 @@ impl Issues {
             self.request(Request::ReloadProjects, cx);
             return;
         }
-        if self.activity.visible {
+        if matches!(self.pane, crate::navigator::Pane::Activity) {
             return self.read_activity(true, cx);
         }
         if self.is_ready() {
@@ -204,6 +208,7 @@ impl Issues {
         // Document reads belong to the Space and can outlast the hub snapshot.
         self.document = None;
         self.issue_view.documents = Default::default();
+        self.reset_issue_evidence(cx);
         self.initiatives
             .update(cx, |catalog, cx| catalog.refresh(cx));
         cx.notify();
@@ -280,6 +285,7 @@ impl Issues {
             self.menu = None;
             self.close_detail(cx);
             self.media.clear();
+            self.reset_issue_evidence(cx);
             self.activity.drop_content();
         }
         self.access = access;

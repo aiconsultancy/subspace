@@ -42,7 +42,7 @@ describe("issue cards", () => {
   it("says who works on it for whom, and when it last moved", () => {
     const card = refCardContent(issue, null, now);
 
-    expect(card.footer?.byline).toBe("Orion · agent · for Ada Kim");
+    expect(card.footer?.byline).toBe("Perseus · agent · for Ada Kim");
     expect(card.footer?.time.text).toBe("2h ago");
   });
 
@@ -82,7 +82,7 @@ describe("decision cards", () => {
 
     expect(card.badge).toBe("Accepted");
     expect(card.line).toBeNull();
-    expect(card.footer?.byline).toBe("Proposed by Orion");
+    expect(card.footer?.byline).toBe("Proposed by Perseus");
     expect(card.footer?.time.text).toBe("5d ago");
   });
 

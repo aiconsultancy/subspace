@@ -16,16 +16,12 @@ use gpui_kit::{
 use subspace_framework::core::Secret;
 use subspace_framework::dashboard::Tokens;
 use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::fields::{self, InputRole};
 use subspace_framework::lucide::IconName;
 
 use crate::model::FleetOverview;
 use crate::{FleetApi, FleetFollow, FleetInfo, FleetState, Link, TokenError};
-
-/// The page's introduction.
-const PRIVATE_INTRO: &str = "Fleets come from your initiatives. Your enrolled device connects to fleet services over Headscale.";
-pub const INTRODUCTION: &str = "Fleets come from your initiatives in the Subspace API, which records each fleet's Fleet API address. Paste each fleet's token once: Subspace keeps it on this computer, in the system keychain, and sends it only to the address it was saved for. Every Space that shows a fleet, including Fleet Console, uses it. Saving or clearing a token applies at once; Settings' Save and Cancel do not undo it.";
-const NO_FLEETS: &str = "None of your initiatives is assigned to a fleet yet.";
 
 /// Creates the retained page for the product's Settings extension.
 // qual:api - the product constructs this view through SettingsExtension.
@@ -163,8 +159,9 @@ impl FleetSettings {
             .update(cx, |service, cx| service.test_connection(fleet, token, cx));
         self.set_outcome(fleet, Outcome::Working("Testing the connection…"), cx);
         let id = fleet.to_owned();
+        let universe = FleetUniverse::current(cx);
         cx.spawn(async move |this, cx| {
-            let outcome = tested(task.await);
+            let outcome = tested(task.await, universe);
             _ = this.update(cx, |this, cx| this.set_outcome(&id, outcome, cx));
         })
         .detach();
@@ -207,18 +204,18 @@ impl FleetSettings {
 }
 
 /// The Fleet Console's words for a test connection.
-fn tested(result: Result<FleetOverview, TokenError>) -> Outcome {
+fn tested(result: Result<FleetOverview, TokenError>, universe: FleetUniverse) -> Outcome {
     match result {
         Ok(fleet) => {
-            let ships = fleet.ships.len();
             let version = fleet
                 .gateway
                 .as_ref()
                 .map_or("unknown", |gateway| gateway.version.as_str());
-            Outcome::Done(format!(
-                "Connected to “{}”: {ships} ship{}, Stargate {version}.",
-                fleet.name,
-                if ships == 1 { "" } else { "s" }
+            Outcome::Done(words::connected(
+                universe,
+                &fleet.name,
+                fleet.ships.len(),
+                version,
             ))
         }
         Err(error) => Outcome::Failed(error.to_string()),
@@ -242,6 +239,7 @@ impl Render for FleetSettings {
         let tokens = Tokens::current(cx);
         let fleets = self.service.read(cx).fleets();
         let account_only = subspace_api_client::account_connections_only();
+        let universe = FleetUniverse::current(cx);
         v_flex()
             .id("fleet-settings")
             .min_w_0()
@@ -249,23 +247,14 @@ impl Render for FleetSettings {
             .children((!account_only).then(|| {
                 fields::note(
                     &tokens,
-                    if crate::headscale_service_auth_configured() {
-                        PRIVATE_INTRO
-                    } else {
-                        INTRODUCTION
-                    },
+                    words::introduction(universe, crate::headscale_service_auth_configured()),
                 )
             }))
-            .children(fleets.is_empty().then(|| {
-                fields::note(
-                    &tokens,
-                    if account_only {
-                        "Fleets appear here when your account has access to a fleet."
-                    } else {
-                        NO_FLEETS
-                    },
-                )
-            }))
+            .children(
+                fleets
+                    .is_empty()
+                    .then(|| fields::note(&tokens, words::none_listed(universe, account_only))),
+            )
             .children(fleets.iter().map(|fleet| self.fleet(fleet, &tokens, cx)))
     }
 }
@@ -297,14 +286,14 @@ impl FleetSettings {
                 "Fleet API address",
                 fields::note(tokens, address),
             ))
-            .child(status(&fleet.state, tokens, !manual))
+            .child(status(&fleet.state, tokens, !manual, cx))
             .children((recover && !row.recovering).then(|| {
                 let id = fleet.record.id.clone();
                 action_button(
                     format!("fleet-recover-{id}"),
                     Intent::Neutral,
                     Some(IconName::KeyRound),
-                    "Manage Fleet token",
+                    "Manage Fleet API token",
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(row) = this.rows.get_mut(&id) {
@@ -399,9 +388,12 @@ fn needs_token_recovery(state: &FleetState) -> bool {
     )
 }
 
-fn status(state: &FleetState, tokens: &Tokens, account_only: bool) -> Div {
+fn status(state: &FleetState, tokens: &Tokens, account_only: bool, cx: &App) -> Div {
     if account_only && needs_token_recovery(state) {
-        return fields::note(tokens, "Account access is unavailable for this fleet.");
+        return fields::note(
+            tokens,
+            words::account_unavailable(FleetUniverse::current(cx)),
+        );
     }
     let label = if account_only && *state == FleetState::Ready {
         "Ready"
@@ -442,6 +434,8 @@ fn outcome_line(fleet: &str, outcome: &Outcome, tokens: &Tokens) -> Div {
         Outcome::Failed(text) => fields::field_error(tokens, format!("fleet-error-{fleet}"), text),
     }
 }
+
+mod words;
 
 #[cfg(test)]
 mod tests;

@@ -38,7 +38,14 @@ pub(super) fn apply(board: &mut Irc, hub: &Entity<Hub>, cx: &mut Context<Irc>) {
         .iter()
         .map(|network| (network.id.clone(), held.roster(&network.id, cx)))
         .collect();
-    let mut layout = rows::layout(state, &rosters, &held.fleets, held.running_networks());
+    let universe = avatar::FleetUniverse::current(cx);
+    let mut layout = rows::layout_in(
+        state,
+        &rosters,
+        &held.fleets,
+        held.running_networks(),
+        universe,
+    );
     if subspace_api_client::capabilities().initiative_channels
         && let Some(initiative) = held.initiatives.selected()
     {
@@ -101,7 +108,7 @@ pub(super) fn captions(board: &Irc, group: &Group, cx: &App) -> Vec<GroupCaption
         .flatten()
         .map(|(row, words)| {
             let label = match *words {
-                "Ships" => universe.word("Ships", "Sets", "Teams"),
+                rows::SHIPS => universe.ship().many,
                 _ => words,
             };
             GroupCaption::new(row.clone(), label)
@@ -148,10 +155,11 @@ pub(super) fn leading(board: &Irc, row: &Row, cx: &App) -> Option<AnyElement> {
 /// one dot at the trailing edge.
 pub(super) fn trailing(board: &Irc, row: &Row, cx: &App) -> AnyElement {
     let tokens = Tokens::current(cx);
+    let universe = avatar::FleetUniverse::current(cx);
     let dot = board
         .ships
         .get(&row.key)
-        .map(|ship| ship_dot(&row.key, ship, &tokens));
+        .map(|ship| ship_dot(&row.key, ship, universe, &tokens));
     h_flex()
         .flex_shrink_0()
         .gap_1()
@@ -226,13 +234,18 @@ fn presence_mark(presence: Presence, tokens: &Tokens) -> AnyElement {
 /// A ship's one dot at its row's trailing edge: filled green while it is
 /// working, a muted ring while not, named for its captain and showing what
 /// is at work in the shared tooltip on hover.
-pub(super) fn ship_dot(key: &str, ship: &Activity, tokens: &Tokens) -> AnyElement {
-    let tooltip = SharedString::from(ship.tooltip());
+pub(super) fn ship_dot(
+    key: &str,
+    ship: &Activity,
+    universe: avatar::FleetUniverse,
+    tokens: &Tokens,
+) -> AnyElement {
+    let tooltip = SharedString::from(ship.tooltip(universe));
     div()
         .id(SharedString::from(format!("irc-row-dot:{key}")))
         .test_support()
         .role(Role::Image)
-        .aria_label(ship.label())
+        .aria_label(ship.label(universe))
         .size_3()
         .flex()
         .flex_shrink_0()
@@ -245,8 +258,9 @@ pub(super) fn ship_dot(key: &str, ship: &Activity, tokens: &Tokens) -> AnyElemen
 
 /// What row `key`'s mark says, for its spoken name: a ship's dot or a
 /// person's presence.
-pub(super) fn spoken_mark(board: &Irc, key: &str) -> Option<String> {
-    let ship = board.ships.get(key).map(Activity::label);
+pub(super) fn spoken_mark(board: &Irc, key: &str, cx: &App) -> Option<String> {
+    let universe = avatar::FleetUniverse::current(cx);
+    let ship = board.ships.get(key).map(|ship| ship.label(universe));
     ship.or_else(|| {
         board
             .people
@@ -380,7 +394,7 @@ mod tests {
                 row_mark(&marks(None, Some(Presence::Away)), cx),
                 row_mark(&marks(None, None), cx),
                 presence_mark(Presence::Here, &tokens),
-                ship_dot("row", &ship, &tokens),
+                ship_dot("row", &ship, Default::default(), &tokens),
                 people_mark(cx),
                 other_mark(cx),
             ]

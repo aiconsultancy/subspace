@@ -235,6 +235,7 @@ pub(crate) fn failure(error: Error) -> Failure {
         Error::OrganisationNeeded => Failure::Organisation,
         Error::Network | Error::ProxyRefused => Failure::Network,
         Error::NotFound
+        | Error::Unsupported
         | Error::UnexpectedStatus(_)
         | Error::InvalidResponse
         | Error::InvalidRequest

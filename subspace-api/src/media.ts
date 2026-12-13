@@ -5,8 +5,8 @@ import { DocumentTextUnavailable, documentText } from "./document-text";
 import {
   chatTypes,
   excel,
-  fileTypes,
   imageTypes,
+  issueFileTypes,
   pdf,
   validContent,
   word,
@@ -14,7 +14,7 @@ import {
 import { type Member } from "./identity";
 import { issueMediaReference, mediaDescriptor, mediaUrl } from "./issue-media";
 import { type ChatUploadInput } from "./media-contract";
-import { byKey, page } from "./paging";
+import { ascendingTimeKey, byKey, page } from "./paging";
 import { problem } from "./problems";
 import { person } from "./projects";
 import type { uploads } from "./schema";
@@ -30,11 +30,20 @@ import type {
 } from "./stores/media-reads/contract";
 import { mediaReadStorePostgres } from "./stores/media-reads/postgres";
 import { mediaReadStoreSqlite } from "./stores/media-reads/sqlite";
-import type { MediaWriteStore } from "./stores/media-writes/contract";
+import type {
+  MediaWriteStore,
+  ReservedFile,
+  UploadReservation,
+} from "./stores/media-writes/contract";
 import { mediaWriteStorePostgres } from "./stores/media-writes/postgres";
 import { mediaWriteStoreSqlite } from "./stores/media-writes/sqlite";
 import { purgeUploadsPostgres } from "./stores/upload-cleanup/postgres";
 import { purgeUploadsSqlite } from "./stores/upload-cleanup/sqlite";
+import {
+  chatUploadReferencePrefix,
+  shortReference,
+  uuidFromShortReference,
+} from "./short-reference";
 import { dateTime, isUuid } from "./validation";
 
 type Row = typeof uploads.$inferSelect;
@@ -46,7 +55,7 @@ type Stores = {
 };
 
 /** Runs one operation on the selected engine's stores. The API must provide SelectedDatabase. */
-const withStores = <A, E, R>(use: (stores: Stores) => Effect.Effect<A, E, R>) =>
+export const withStores = <A, E, R>(use: (stores: Stores) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) =>
       use({
@@ -63,23 +72,17 @@ const withStores = <A, E, R>(use: (stores: Stores) => Effect.Effect<A, E, R>) =>
   });
 
 const maxChatBytes = 25_000_000;
-const maxIssueBytes = 10_000_000;
-const issueFileTypes: readonly string[] = [...fileTypes, ...imageTypes];
+/** The largest file an issue or a project takes. */
+export const maxIssueBytes = 10_000_000;
 const chatExpiration = 30 * 86_400_000;
 const chatUploadChunkBytes = 32_768;
 
 export const digest = (data: Uint8Array) =>
   new Bun.CryptoHasher("sha256").update(data).digest("hex");
 
-function reference(id: string) {
-  return `UPL-${Buffer.from(id.replaceAll("-", ""), "hex").toString("base64url")}`;
-}
-function uuidFromReference(value: string) {
-  if (!/^UPL-[A-Za-z0-9_-]{22}$/u.test(value)) return null;
-  const hex = Buffer.from(value.slice(4), "base64url").toString("hex");
-  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  return isUuid(id) && reference(id) === value ? id : null;
-}
+const reference = (id: string) => shortReference(chatUploadReferencePrefix, id);
+const uuidFromReference = (value: string) =>
+  uuidFromShortReference(chatUploadReferencePrefix, value);
 const url = (row: Row) =>
   row.kind === "chat" ? `/api/v1/chat/uploads/${reference(row.clientId!)}/content` : mediaUrl(row);
 
@@ -163,11 +166,11 @@ function releaseDeletedBlob(
  * transaction. A failure that leaves the row unpublished releases the blob only if the row is
  * verified deleted; pending and ready rows keep their bytes.
  */
-function commitBlob<E>(
-  finalise: (row: Row) => Effect.Effect<Row | undefined, E>,
+function commitBlob<A, E, R, Pending extends Row>(
+  finalise: (row: Pending) => Effect.Effect<A | undefined, E, R>,
   stateOf: ChatUploadStore["stateOf"],
   store: (typeof Storage)["Service"],
-  row: Row,
+  row: Pending,
   bytes: Uint8Array,
 ) {
   const release = releaseDeletedBlob(stateOf, store, row);
@@ -184,18 +187,23 @@ function commitBlob<E>(
   });
 }
 
+/** The bytes of a file an MCP client sent as base64, refusing any but the canonical encoding. */
+export function canonicalBase64(base64: string) {
+  const bytes = Buffer.from(base64, "base64");
+  return bytes.toString("base64") === base64
+    ? Effect.succeed(bytes)
+    : Effect.fail(problem(400, "Supply canonical base64 file bytes."));
+}
+
 export const createChatUploadWith = (
   media: MediaReadStore,
   chats: ChatUploadStore,
   member: Member,
   input: typeof ChatUploadInput.Type,
 ) =>
-  Effect.gen(function* () {
-    const bytes = Buffer.from(input.base64, "base64");
-    if (bytes.toString("base64") !== input.base64)
-      return yield* Effect.fail(problem(400, "Supply canonical base64 file bytes."));
-    return yield* storeChatUpload(media, chats, member, input, bytes);
-  });
+  Effect.flatMap(canonicalBase64(input.base64), (bytes) =>
+    storeChatUpload(media, chats, member, input, bytes),
+  );
 
 export const createChatUpload = (member: Member, input: typeof ChatUploadInput.Type) =>
   withStores(({ chats, reads }) => createChatUploadWith(reads, chats, member, input));
@@ -285,7 +293,8 @@ function verifiedBytes(row: Row) {
   });
 }
 
-function readBytes(row: Row) {
+/** Serves a verified file with the headers every managed file uses. */
+export function readBytes(row: Row) {
   return Effect.map(verifiedBytes(row), (bytes) =>
     HttpServerResponse.uint8Array(bytes, {
       contentType: row.contentType,
@@ -407,7 +416,7 @@ function issueMediaPage(
   return Effect.gen(function* () {
     const { issue } = mediaScope;
     if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
-    const key = ({ upload }: MediaRow) => `${dateTime(upload.createdAt)}:${upload.id}`;
+    const key = ({ upload }: MediaRow) => ascendingTimeKey(upload.createdAt, upload.id);
     const result = yield* page(
       [...mediaScope.rows].sort(byKey(key)),
       {
@@ -501,7 +510,21 @@ export const listRemovedFilesWith = (
 export const listRemovedFiles = (member: Member, issue: string, query: MediaQuery) =>
   withStores(({ reads }) => listRemovedFilesWith(reads, member, issue, query));
 
-type UploadedFile = { path: string; name: string; contentType: string };
+export type UploadedFile = { path: string; name: string; contentType: string };
+
+/** The largest image an issue or an evidence entry takes. */
+export const maxImageBytes = 10 * 1024 * 1024;
+
+/** Reads an uploaded file's bytes once its declared type and size are allowed. */
+export function uploadedBytes(file: UploadedFile, allowed: readonly string[], maxBytes: number) {
+  return Effect.gen(function* () {
+    const local = Bun.file(file.path);
+    if (local.size > maxBytes || !allowed.includes(file.contentType)) {
+      return yield* Effect.fail(problem(400, "This file type or size is not supported."));
+    }
+    return Buffer.from(yield* storageOperation(() => local.arrayBuffer()));
+  });
+}
 
 const addIssueMedia = (
   writes: MediaWriteStore,
@@ -511,18 +534,55 @@ const addIssueMedia = (
   file: UploadedFile,
 ) =>
   Effect.gen(function* () {
-    const local = Bun.file(file.path);
     const image = kind === "image";
-    const allowed: readonly string[] = image ? imageTypes : issueFileTypes;
-    if (
-      local.size > (image ? 10 * 1024 * 1024 : maxIssueBytes) ||
-      !allowed.includes(file.contentType)
-    ) {
-      return yield* Effect.fail(problem(400, "This file type or size is not supported."));
-    }
-    const bytes = Buffer.from(yield* storageOperation(() => local.arrayBuffer()));
+    const bytes = yield* uploadedBytes(
+      file,
+      image ? imageTypes : issueFileTypes,
+      image ? maxImageBytes : maxIssueBytes,
+    );
     return yield* storeIssueMedia(writes, member, ref, kind, file, bytes);
   });
+
+/** The steps of one stored file: its owner's reservation and publication, and the upload state. */
+type FileReservation<E, R, Pending extends Row, Published> = {
+  readonly reserve: (
+    file: ReservedFile,
+  ) => Effect.Effect<UploadReservation<Pending, Published>, E, R>;
+  readonly publish: (row: Pending) => Effect.Effect<Published | undefined, E, R>;
+  readonly stateOf: ChatUploadStore["stateOf"];
+  readonly discardPending: (row: Row) => Effect.Effect<void, unknown>;
+};
+
+/**
+ * Checks the bytes against the file's name and type, reserves its row, writes the bytes and
+ * publishes it. With `settle`, the save runs uninterrupted and a failure discards the pending row,
+ * so no reservation outlives the request.
+ */
+export function storeReservedFile<E, R, Pending extends Row, Published>(
+  steps: FileReservation<E, R, Pending, Published>,
+  file: { name: string; contentType: string },
+  bytes: Buffer,
+  { settle }: { readonly settle: boolean },
+) {
+  const save = Effect.gen(function* () {
+    const store = yield* Storage;
+    if (!validContent(file.name, file.contentType, bytes)) {
+      return yield* Effect.fail(problem(400, "The file does not match its name and media type."));
+    }
+    const reservation = yield* steps.reserve({
+      name: file.name,
+      contentType: file.contentType,
+      sizeBytes: bytes.length,
+      sha256: digest(bytes),
+    });
+    if (reservation.kind === "replay") return reservation.published;
+    const { row } = reservation;
+    const commit = commitBlob(steps.publish, steps.stateOf, store, row, bytes);
+    if (!settle) return yield* commit;
+    return yield* commit.pipe(Effect.tapError(() => Effect.ignore(steps.discardPending(row))));
+  });
+  return settle ? Effect.uninterruptible(save) : save;
+}
 
 function storeIssueMedia(
   writes: MediaWriteStore,
@@ -533,36 +593,18 @@ function storeIssueMedia(
   bytes: Buffer,
   reuseOriginal = false,
 ) {
-  const save = Effect.gen(function* () {
-    const store = yield* Storage;
-    if (!validContent(file.name, file.contentType, bytes)) {
-      return yield* Effect.fail(problem(400, "The file does not match its name and media type."));
-    }
-    const row = yield* writes.reserve(
-      member,
-      ref,
-      kind,
-      {
-        name: file.name,
-        contentType: file.contentType,
-        sizeBytes: bytes.length,
-        sha256: digest(bytes),
-      },
-      reuseOriginal,
-    );
-    if (row.state === "ready") return row;
-    const commit = commitBlob(
-      (row) => writes.publish(member, row),
-      writes.stateOf,
-      store,
-      row,
-      bytes,
-    );
-    if (!reuseOriginal) return yield* commit;
-    return yield* commit.pipe(Effect.tapError(() => Effect.ignore(writes.discardPending(row))));
-  });
-  // Finish or release the reservation if the MCP caller disconnects during the blob write.
-  return reuseOriginal ? Effect.uninterruptible(save) : save;
+  return storeReservedFile(
+    {
+      reserve: (reserved) => writes.reserve(member, ref, kind, reserved, reuseOriginal),
+      publish: (row) => writes.publish(member, row),
+      stateOf: writes.stateOf,
+      discardPending: writes.discardPending,
+    },
+    file,
+    bytes,
+    // Finish or release the reservation if the MCP caller disconnects during the blob write.
+    { settle: reuseOriginal },
+  );
 }
 
 export const addImageWith = (
@@ -621,6 +663,12 @@ export const viewImageWith = (
       kind === "attachment"
         ? yield* readIssueMedia(media, member, ref)
         : yield* readChat(media, chats, member, isUuid(ref) ? reference(ref) : ref);
+    return yield* viewableImage(row);
+  });
+
+/** A stored image as MCP image content, once its type and size suit a vision model. */
+export function viewableImage(row: Row) {
+  return Effect.gen(function* () {
     if (!imageTypes.some((type) => type === row.contentType))
       return yield* Effect.fail(problem(400, "Choose a PNG, JPEG, GIF or WebP image."));
     if (row.sizeBytes > 3_750_000)
@@ -629,6 +677,7 @@ export const viewImageWith = (
       );
     return yield* modelImage(row.contentType, yield* verifiedBytes(row));
   });
+}
 
 export const viewImage = (member: Member, kind: "attachment" | "chatUpload", ref: string) =>
   withStores(({ reads, chats }) => viewImageWith(reads, chats, member, kind, ref));
@@ -680,7 +729,7 @@ export const attachChatUpload = (member: Member, issue: string, ref: string) =>
   withStores(({ reads, chats, writes }) =>
     Effect.gen(function* () {
       const row = yield* readChat(reads, chats, member, isUuid(ref) ? reference(ref) : ref);
-      if (row.sizeBytes > maxIssueBytes || !issueFileTypes.includes(row.contentType))
+      if (row.sizeBytes > maxIssueBytes || !issueFileTypes.some((type) => type === row.contentType))
         return yield* Effect.fail(
           problem(400, "This file type or size cannot be attached to an issue."),
         );
@@ -706,6 +755,15 @@ export const mediaTextRangeWith = (
       kind === "attachment"
         ? yield* readIssueMedia(media, member, ref, "file")
         : yield* readChat(media, chats, member, isUuid(ref) ? reference(ref) : ref);
+    return yield* textRange(row, offset, limit);
+  });
+
+/**
+ * Up to `limit` bytes of a stored file's text from a UTF-8 byte offset: the file itself for plain
+ * text and Markdown, or the text extracted from a DOCX, XLSX or PDF.
+ */
+export function textRange(row: Row, offset: number, limit: number) {
+  return Effect.gen(function* () {
     if (row.contentType === word || row.contentType === excel || row.contentType === pdf) {
       const key = `${row.contentType}:${row.sha256}`;
       const store = yield* Storage;
@@ -748,6 +806,7 @@ export const mediaTextRangeWith = (
     const length = Math.min(limit, size - offset);
     return { bytes: yield* readRange(row, offset, length), size };
   });
+}
 
 export const mediaTextRange = (
   member: Member,

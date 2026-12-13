@@ -12,7 +12,7 @@ use gpui_kit::{
     AnyElement, App, Div, IntoElement as _, ParentElement as _, SharedString, Styled as _, div,
 };
 use subspace_framework::contracts::issues::IssueSummary;
-use subspace_framework::dashboard::avatar::{self, AgentIcons, AgentRank};
+use subspace_framework::dashboard::avatar::{self, AgentIcons, AgentRank, FleetUniverse};
 use subspace_framework::dashboard::density::REFERENCE_REM;
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::{Tokens, Tone};
@@ -80,17 +80,18 @@ fn person(summary: &IssueSummary) -> Option<Part> {
     }
 }
 
-/// An agent assignee's rank as the agent icon draws it: captains and the
-/// rear admiral. Crew and people have none.
+/// An agent assignee's rank for its icon. People have none.
 fn rank(summary: &IssueSummary) -> Option<AgentRank> {
-    if !facts::is_agent(summary) {
-        return None;
-    }
-    match summary.assignee_rank() {
-        Some("captain") => Some(AgentRank::Captain),
-        Some("rearAdmiral" | "rear_admiral" | "rear-admiral") => Some(AgentRank::RearAdmiral),
-        _ => None,
-    }
+    facts::is_agent(summary)
+        .then(|| facts::agent_rank(summary))
+        .flatten()
+}
+
+/// The rank an assignee's icon shows in `universe`: Space draws crew as
+/// people, without one; the other universes give them their role's glyph,
+/// as the member list does.
+fn icon_rank(rank: AgentRank, universe: FleetUniverse) -> Option<AgentRank> {
+    (rank != AgentRank::Crew || universe != FleetUniverse::Space).then_some(rank)
 }
 
 /// `done of total` and its spoken form, for a tracker with sub-items; none
@@ -126,7 +127,12 @@ pub(in crate::issues) fn tile(
             key: summary.identifier.clone(),
         },
         title: summary.title.clone().into(),
-        meta: meta(&summary.identifier, &parts, icons, tokens),
+        meta: meta(
+            &summary.identifier,
+            &parts,
+            (icons, FleetUniverse::current(cx)),
+            tokens,
+        ),
         trailing: meter(summary, tokens),
     };
     tiles::tile(slot, tokens, cx)
@@ -141,7 +147,12 @@ fn meter(summary: &IssueSummary, tokens: &Tokens) -> Option<AnyElement> {
 }
 
 /// The second line: each part, separated by a middle dot.
-fn meta(identifier: &str, parts: &[Part], icons: AgentIcons, tokens: &Tokens) -> AnyElement {
+fn meta(
+    identifier: &str,
+    parts: &[Part],
+    icons: (AgentIcons, FleetUniverse),
+    tokens: &Tokens,
+) -> AnyElement {
     h_flex()
         .min_w_0()
         .children(parts.iter().enumerate().map(|(index, part)| {
@@ -158,7 +169,12 @@ fn meta(identifier: &str, parts: &[Part], icons: AgentIcons, tokens: &Tokens) ->
         .into_any_element()
 }
 
-fn part_element(identifier: &str, part: &Part, icons: AgentIcons, tokens: &Tokens) -> AnyElement {
+fn part_element(
+    identifier: &str,
+    part: &Part,
+    (icons, universe): (AgentIcons, FleetUniverse),
+    tokens: &Tokens,
+) -> AnyElement {
     match part {
         Part::Ready => div()
             .text_color(tokens.accent)
@@ -169,7 +185,10 @@ fn part_element(identifier: &str, part: &Part, icons: AgentIcons, tokens: &Token
             .min_w(rems(ASSIGNEE_MIN_REM))
             .overflow_hidden()
             .gap_1()
-            .children(rank.and_then(|rank| agent_icon(identifier, name, rank, icons)))
+            .children(
+                rank.and_then(|rank| icon_rank(rank, universe))
+                    .and_then(|rank| agent_icon(identifier, name, rank, icons)),
+            )
             .child(div().min_w_0().text_ellipsis().child(name.clone()))
             .into_any_element(),
     }
@@ -271,7 +290,26 @@ mod tests {
     }
 
     #[test]
-    fn only_captains_and_the_rear_admiral_have_an_icon() {
+    fn crew_have_an_icon_outside_the_space_universe() {
+        use super::icon_rank;
+        use subspace_framework::dashboard::avatar::FleetUniverse;
+        assert_eq!(icon_rank(AgentRank::Crew, FleetUniverse::Space), None);
+        assert_eq!(
+            icon_rank(AgentRank::Crew, FleetUniverse::Movies),
+            Some(AgentRank::Crew)
+        );
+        assert_eq!(
+            icon_rank(AgentRank::Crew, FleetUniverse::Business),
+            Some(AgentRank::Crew)
+        );
+        assert_eq!(
+            icon_rank(AgentRank::Captain, FleetUniverse::Space),
+            Some(AgentRank::Captain)
+        );
+    }
+
+    #[test]
+    fn only_agents_have_an_icon_rank() {
         let assigned = |kind: &str, rank: Option<&str>| {
             let issue = issue()
                 .with_assignee(Some("nav"))
@@ -286,7 +324,7 @@ mod tests {
             assigned("agent", Some("rearAdmiral")),
             Some(AgentRank::RearAdmiral)
         );
-        assert_eq!(assigned("agent", Some("crew")), None);
+        assert_eq!(assigned("agent", Some("crew")), Some(AgentRank::Crew));
         assert_eq!(
             assigned("human", Some("captain")),
             None,

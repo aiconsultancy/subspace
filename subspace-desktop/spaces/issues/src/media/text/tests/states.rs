@@ -14,7 +14,7 @@ fn media(size: usize) -> IssueMedia {
 #[gpui_kit::test]
 fn an_empty_file_says_so_without_a_read_or_retry(cx: &mut TestAppContext) {
     let (fixture, board, cx) = opened(Arc::default(), cx);
-    cx.update(|window, cx| window.click("attachment-open:empty", cx));
+    crate::tests::click_detail_control(&board, cx, "attachment-open:empty");
     shows(&board, cx, |content| matches!(content, Content::Empty));
     assert!(has(cx, "attachment-viewer"));
     assert_eq!(

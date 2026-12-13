@@ -24,8 +24,7 @@ fn status(board: &Entity<Issues>, cx: &mut VisualTestContext) -> String {
 fn my_issues_count(board: &Entity<Issues>, cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|_, cx| {
         let board = board.read(cx);
-        let current = crate::navigator::View::current(board.tab, board.activity.visible);
-        crate::navigator::views(current, board.listing.my_issues_count())
+        crate::navigator::views(board.view(), board.listing.my_issues_count(), false)
             .into_iter()
             .next()
             .and_then(|entry| entry.count)

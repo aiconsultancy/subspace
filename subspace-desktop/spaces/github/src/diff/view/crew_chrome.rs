@@ -29,12 +29,9 @@ impl DiffView {
             })
         }));
         let view = view.downgrade();
-        commands.push(PaletteCommand::callback(
-            "Refresh crew diff",
-            move |_, cx| {
-                _ = view.update(cx, DiffView::load);
-            },
-        ));
+        commands.push(PaletteCommand::callback("Refresh diff", move |_, cx| {
+            _ = view.update(cx, DiffView::load);
+        }));
         commands
     }
 

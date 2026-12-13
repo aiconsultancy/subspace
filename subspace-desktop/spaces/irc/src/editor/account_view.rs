@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 use subspace_framework::dashboard::Tokens;
 use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::fields;
 use subspace_framework::lucide::IconName;
 
@@ -121,7 +122,9 @@ fn lost(now: &AccountNetworks, switched: &Switched) -> Option<&'static str> {
         Some(person) if Some(person) != switched.person.as_ref() => {
             Some("another account is signed in")
         }
-        Some(_) if !now.confirmed => Some("your fleets could not be confirmed just now"),
+        Some(_) if !now.confirmed => {
+            Some("your account's networks could not be confirmed just now")
+        }
         Some(_) if !served => Some("your account no longer has a network for that server"),
         Some(_) => None,
     }
@@ -140,7 +143,10 @@ pub(super) fn section(
             .test_support()
             .gap_3()
             .child(fields::heading("From your account", cx))
-            .children((!editor.account_settings).then(|| fields::note(tokens, intro(username))))
+            .children(
+                (!editor.account_settings)
+                    .then(|| fields::note(tokens, intro(username, FleetUniverse::current(cx)))),
+            )
             .children(
                 editor
                     .account
@@ -155,11 +161,12 @@ pub(super) fn section(
 }
 
 /// What the section says first: who the networks sign in as, and why
-/// they cannot be edited.
-pub(super) fn intro(account: &str) -> String {
+/// they cannot be edited, with the fleets named in `universe`'s words.
+pub(super) fn intro(account: &str, universe: FleetUniverse) -> String {
     let service = subspace_api_client::service_name();
+    let fleets = universe.fleet().many_lower;
     format!(
-        "Channels connects to your fleets’ IRC servers as {account}, signed in with your {service} account. These networks follow your account: they can’t be edited here, and they go when you sign out."
+        "Channels connects to your {fleets}’ IRC servers as {account}, signed in with your {service} account. These networks follow your account: they can’t be edited here, and they go when you sign out."
     )
 }
 

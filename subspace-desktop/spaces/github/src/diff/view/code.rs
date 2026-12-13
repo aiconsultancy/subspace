@@ -180,7 +180,7 @@ impl DiffView {
             None if self.fleet.unavailable => (
                 "crew-diff-unavailable",
                 "Diff not available",
-                "The checkout may not exist yet, or this fleet may not support crew diffs.",
+                "The checkout may not exist yet, or its Stargate gateway may not serve diffs.",
             ),
             None => (
                 "crew-diff-empty",

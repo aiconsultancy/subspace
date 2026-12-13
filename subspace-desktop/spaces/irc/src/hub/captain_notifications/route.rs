@@ -153,7 +153,7 @@ mod slug_tests {
             "id": "APL-7", "identifier": "APL-7", "projectId": "project-1", "projectKey": "APL",
             "type": "issue", "title": "Fixture", "state": {"id": "s", "name": "Done", "type": "completed"},
             "assignee": {"userId": "agent", "displayName": "Agent", "isFormerMember": false,
-                         "kind": "agent", "agent": {"rank": "captain", "ship": "phoenix"}},
+                         "kind": "agent", "agent": {"rank": "captain", "ship": "pelican"}},
             "labels": [], "priority": 2, "blocked": false, "createdAt": "2026-11-01T12:00:00Z",
             "updatedAt": "2026-11-01T12:00:00Z", "version": 1, "commentCount": 0,
             "todoCounts": {"total": 0, "done": 0}, "lastActivityAt": "2026-11-01T12:00:00Z"
@@ -166,13 +166,13 @@ mod slug_tests {
         .unwrap();
         // The fleet's slug differs from the channels' initiative prefix.
         let initiatives: Vec<MemberInitiative> = serde_json::from_value(serde_json::json!([
-            {"id": "initiative-1", "name": "Apollo", "channels": "#apollo-general #apollo-phoenix",
+            {"id": "initiative-1", "name": "Apollo", "channels": "#apollo-general #apollo-pelican",
              "fleetId": "fleet-1", "fleet": {"id": "fleet-1", "slug": "aurora",
              "ircHost": "irc.example.test", "ircPort": 6697, "ircTls": true}}
         ]))
         .unwrap();
         let route = find(&issue, &projects, &initiatives).expect("the default build still routes");
-        assert_eq!(route.channel, "#apollo-phoenix");
+        assert_eq!(route.channel, "#apollo-pelican");
     }
 
     #[test]
@@ -181,7 +181,7 @@ mod slug_tests {
             "id": "APL-7", "identifier": "APL-7", "projectId": "project-1", "projectKey": "APL",
             "type": "issue", "title": "Fixture", "state": {"id": "s", "name": "Done", "type": "completed"},
             "assignee": {"userId": "agent", "displayName": "Agent", "isFormerMember": false,
-                         "kind": "agent", "agent": {"rank": "captain", "ship": "phoenix"}},
+                         "kind": "agent", "agent": {"rank": "captain", "ship": "pelican"}},
             "labels": [], "priority": 2, "blocked": false, "createdAt": "2026-11-01T12:00:00Z",
             "updatedAt": "2026-11-01T12:00:00Z", "version": 1, "commentCount": 0,
             "todoCounts": {"total": 0, "done": 0}, "lastActivityAt": "2026-11-01T12:00:00Z"
@@ -194,26 +194,26 @@ mod slug_tests {
         .unwrap();
         let initiatives = |channel: serde_json::Value| -> Vec<MemberInitiative> {
             serde_json::from_value(serde_json::json!([
-                {"id": "initiative-1", "name": "Apollo", "channels": "#apollo-general #apollo-phoenix",
+                {"id": "initiative-1", "name": "Apollo", "channels": "#apollo-general #apollo-pelican",
                  "fleetId": "fleet-1", "fleet": {"id": "fleet-1", "slug": "aurora",
                  "ircHost": "irc.example.test", "ircPort": 6697, "ircTls": true,
-                 "agents": [{"userId": "agent", "name": "Phoenix", "rank": "captain",
-                             "shipId": "s1", "ship": "phoenix", "ircNick": "aurora-phoenix",
+                 "agents": [{"userId": "agent", "name": "Pelican", "rank": "captain",
+                             "shipId": "s1", "ship": "pelican", "ircNick": "aurora-pelican",
                              "available": true}],
-                 "ships": [{"id": "s1", "name": "phoenix", "channel": channel}]}}
+                 "ships": [{"id": "s1", "name": "pelican", "channel": channel}]}}
             ]))
             .unwrap()
         };
         let channel =
             |recorded| find(&issue, &projects, &initiatives(recorded)).map(|route| route.channel);
         assert_eq!(
-            channel(serde_json::json!("#phoenix-deck")).as_deref(),
-            Some("#phoenix-deck"),
+            channel(serde_json::json!("#pelican-deck")).as_deref(),
+            Some("#pelican-deck"),
             "the ship's recorded channel, as its conversation uses"
         );
         assert_eq!(
             channel(serde_json::Value::Null).as_deref(),
-            Some("#aurora-phoenix"),
+            Some("#aurora-pelican"),
             "the roster's own fallback, never the initiative's derived name"
         );
     }

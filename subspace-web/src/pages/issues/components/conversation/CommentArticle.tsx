@@ -72,7 +72,8 @@ export function CommentArticle({
       {!deleted && editing ? (
         <CommentForm
           label="Edit comment"
-          initial={comment.body}
+          value={conversation.draft}
+          onChange={conversation.handleDraftChange}
           submitLabel="Save"
           busy={conversation.busy}
           onCancel={() => {
@@ -92,7 +93,11 @@ export function CommentArticle({
         </div>
       ) : null}
       {deleted || editing || comment.media.length === 0 ? null : (
-        <FileTiles compact label="Files" files={issueFiles(comment.media)} />
+        <FileTiles
+          compact
+          label="Files"
+          tiles={issueFiles(comment.media).map((file) => ({ file }))}
+        />
       )}
       {canDiscuss && !deleted && !editing ? (
         <CommentActions

@@ -28,6 +28,9 @@ def changed_paths():
 
 def project_checks(paths):
     files = [PurePosixPath(path) for path in paths]
+    if any(file.parts[0] == "agent-skills" and file.suffix.lower() != ".md" for file in files):
+        yield "agent-skills", ("mise", "exec", "node@22", "--", "node", "--test", "tests/*.test.mjs")
+
     if any(
         file.parts[0] == "subspace-ios"
         and file != PurePosixPath("subspace-ios", "prek.toml")
@@ -39,9 +42,14 @@ def project_checks(paths):
 
     for project in RUST_PROJECTS:
         changed = [file for file in files if file.parts[0] == project]
+        # Markdown and everything under docs/ (evidence screenshots, review
+        # specs) get the documentation checks only. iOS pull requests keep
+        # their screenshots in subspace-desktop/docs/, and counting those as
+        # code ran the whole Desktop check on changes with no Rust in them.
+        docs = [file for file in changed if file.suffix.lower() == ".md" or file.parts[1:2] == ("docs",)]
         code = [
             file for file in changed
-            if file.suffix.lower() != ".md" and file != PurePosixPath(project, "prek.toml")
+            if file not in docs and file != PurePosixPath(project, "prek.toml")
         ]
         if code:
             yield project, ("mise", "run", "check")
@@ -56,7 +64,7 @@ def project_checks(paths):
                 # The Tear models drive the hub's paging and the IRC login
                 # cache, which this project's checks do not exercise.
                 yield project, ("mise", "run", "tear")
-        elif any(file.suffix.lower() == ".md" for file in changed):
+        elif docs:
             yield project, ("mise", "run", "--skip-tools", "board-docs", ":::", "docs-index")
 
     if any(file.parts[0] == "subspace-api" and file.suffix.lower() != ".md" for file in files):

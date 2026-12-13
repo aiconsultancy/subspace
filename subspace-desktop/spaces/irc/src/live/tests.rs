@@ -211,8 +211,8 @@ fn a_ship_whose_crew_cannot_be_read_says_so_and_counts_nothing() {
     let ouzel = ship::of(&snapshot, "aurora-ouzel").unwrap();
     assert_eq!((ouzel.crew, ouzel.queued), (None, None));
     assert_eq!(
-        ouzel.unavailable.as_deref(),
-        Some("Crew status unavailable.")
+        ouzel.unavailable,
+        Some(Some("Crew status unavailable.".to_owned()))
     );
     assert_eq!(ship::state_word(Activity::Running), Some("Working"));
     assert_eq!(ship::state_word(Activity::Unknown), None);

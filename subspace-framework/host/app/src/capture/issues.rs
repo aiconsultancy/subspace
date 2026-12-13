@@ -88,7 +88,7 @@ fn answer(identifier: &str) -> ResolutionState {
                 IssueState::new("In Progress", StateType::Started),
             )
             .with_summary(Some("Keep issue context beside the conversation so people can understand the work without leaving Channels."))
-            .with_assignee(Some("protostar"))
+            .with_assignee(Some("andromeda"))
             .with_assignee_kind(Some("agent"))
             .with_assignee_rank(Some("captain"))
             .with_owner(Some(IssuePerson::new("rosa", "Rosa Fixture", "human")))

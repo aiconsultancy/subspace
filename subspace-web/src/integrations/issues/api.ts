@@ -1,20 +1,28 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
 import { collectPages } from "@/lib/api/pages.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
+import { progressFetch } from "@/lib/api/progress-fetch.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
+import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
+import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
 import type {
   ActivityPage,
+  AddIssueEvidence,
   Attachment,
   Comment,
   CreateIssueBody,
   EditIssueBody,
+  EditIssueEvidence,
+  EvidenceMediaSnapshot,
   IssueDetail,
+  IssueEvidence,
   IssueGroupsQuery,
   IssueQuery,
   IssueSummary,
   IssueTodo,
   Label,
+  MoveIssueBody,
   WorkflowState,
 } from "./types.ts";
 
@@ -111,6 +119,187 @@ export async function fetchAttachments(
   );
 
   return items;
+}
+
+/** The files removed from an issue, which may be restored. */
+export async function fetchRemovedAttachments(
+  api: ApiClient,
+  reference: string,
+): Promise<readonly Attachment[]> {
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/attachments/removed", {
+        params: { path: { reference }, query: page },
+      }),
+    ),
+  );
+
+  return items;
+}
+
+/** Multipart upload options with the media type the API expects for the name. */
+export function fileUploadOptions(
+  upload: CheckedFile,
+  onProgress?: UploadProgress,
+  idempotencyKey?: string,
+) {
+  const form = new FormData();
+
+  form.append(
+    "file",
+    new File([upload.file], upload.file.name, { type: upload.type }),
+  );
+
+  if (idempotencyKey !== undefined)
+    form.append("idempotencyKey", idempotencyKey);
+
+  // The schema types the file part as a string; the form carries the file.
+  return {
+    body: { file: upload.file.name },
+    bodySerializer: () => form,
+    fetch: progressFetch(onProgress),
+  };
+}
+
+export async function uploadAttachment(
+  api: ApiClient,
+  reference: string,
+  upload: CheckedFile,
+  onProgress?: UploadProgress,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/attachments", {
+      ...fileUploadOptions(upload, onProgress),
+      params: { path: { reference } },
+    }),
+  );
+}
+
+export async function uploadIssueEvidenceImage(
+  api: ApiClient,
+  reference: string,
+  evidenceId: string,
+  upload: CheckedFile,
+  onProgress: UploadProgress,
+  idempotencyKey: string,
+): Promise<EvidenceMediaSnapshot> {
+  const { media, mediaRevision } = await api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/evidence/{evidenceId}/images", {
+      ...fileUploadOptions(upload, onProgress, idempotencyKey),
+      params: { path: { reference, evidenceId } },
+    }),
+  );
+
+  return { media, mediaRevision };
+}
+
+export async function fetchIssueEvidence(
+  api: ApiClient,
+  reference: string,
+): Promise<{ items: readonly IssueEvidence[]; more: boolean }> {
+  const { items, more } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/evidence", {
+        params: { path: { reference }, query: page },
+      }),
+    ),
+  );
+
+  return { items, more };
+}
+
+export async function fetchIssuePullRequests(
+  api: ApiClient,
+  reference: string,
+) {
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/pull-requests", {
+        params: { path: { reference }, query: page },
+      }),
+    ),
+  );
+
+  return items;
+}
+
+export async function addIssueEvidence(
+  api: ApiClient,
+  reference: string,
+  body: AddIssueEvidence,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/evidence", {
+      params: { path: { reference } },
+      body,
+    }),
+  );
+}
+
+export async function editIssueEvidence(
+  api: ApiClient,
+  reference: string,
+  evidenceId: string,
+  body: EditIssueEvidence,
+) {
+  return api.unwrap(
+    api.client.PATCH("/api/v1/issues/{reference}/evidence/{evidenceId}", {
+      params: { path: { reference, evidenceId } },
+      body,
+    }),
+  );
+}
+
+export async function removeIssueEvidence(
+  api: ApiClient,
+  reference: string,
+  evidenceId: string,
+  version: number,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/evidence/{evidenceId}/remove", {
+      params: { path: { reference, evidenceId } },
+      body: { version },
+    }),
+  );
+}
+
+export async function removeIssueEvidenceImage(
+  api: ApiClient,
+  reference: string,
+  evidenceId: string,
+  mediaId: string,
+) {
+  return api.unwrap(
+    api.client.POST(
+      "/api/v1/issues/{reference}/evidence/{evidenceId}/images/{mediaId}/remove",
+      {
+        params: { path: { reference, evidenceId, mediaId } },
+      },
+    ),
+  );
+}
+
+/** Removes a file from its issue; it can be restored. */
+export async function removeAttachment(api: ApiClient, id: string) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/attachments/{id}/remove", {
+      params: { path: { id } },
+    }),
+  );
+}
+
+/** Puts a removed file back on its issue. */
+export async function restoreAttachment(
+  api: ApiClient,
+  reference: string,
+  id: string,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/attachments/{id}/restore", {
+      params: { path: { reference, id } },
+    }),
+  );
 }
 
 /** The latest page of activity, and whether older entries exist. */
@@ -235,6 +424,32 @@ export async function editIssue(
 ): Promise<IssueDetail> {
   return api.unwrap(
     api.client.PATCH("/api/v1/issues/{reference}", {
+      params: { path: { reference } },
+      body,
+    }),
+  );
+}
+
+export async function archiveIssue(
+  api: ApiClient,
+  reference: string,
+  version: number,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/archive", {
+      params: { path: { reference } },
+      body: { version },
+    }),
+  );
+}
+
+export async function moveIssueToProject(
+  api: ApiClient,
+  reference: string,
+  body: MoveIssueBody,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/move", {
       params: { path: { reference } },
       body,
     }),

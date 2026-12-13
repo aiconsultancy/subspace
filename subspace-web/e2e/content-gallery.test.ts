@@ -158,7 +158,7 @@ test.describe("reference tiles", () => {
     await expect(card).toContainText(
       "Keep sessions in the API, not the browser",
     );
-    await expect(card).toContainText("Proposed by Orion");
+    await expect(card).toContainText("Proposed by Perseus");
     await expect(link).toHaveAttribute("aria-describedby", "ui-ref-card");
 
     await page.keyboard.press("Escape");
@@ -175,6 +175,34 @@ test.describe("reference tiles", () => {
     await expect(card).toContainText("Tracker: 3 of 5 sub-issues done");
     await page.mouse.move(5, 5);
     await expect(card).toHaveCount(0);
+  });
+
+  test("the hover card stays when the pointer moves onto it", async ({
+    page,
+  }) => {
+    await openGallery(page);
+    await page.getByRole("link", { name: "PLAT-2" }).first().hover();
+
+    const card = page.getByRole("tooltip");
+
+    await expect(card).toContainText("Tracker: 3 of 5 sub-issues done");
+
+    // One step, straight across the gap between the tile and the card.
+    const box = await card.boundingBox();
+
+    expect(box).not.toBeNull();
+    await page.mouse.move(
+      (box?.x ?? 0) + (box?.width ?? 0) / 2,
+      (box?.y ?? 0) + (box?.height ?? 0) / 2,
+    );
+    await page.waitForTimeout(500);
+
+    // Checked once, not retried: a card that closed and opened again for
+    // whatever is under the pointer would pass a waiting check.
+    expect(await card.isVisible()).toBe(true);
+    expect(await card.textContent()).toContain(
+      "Tracker: 3 of 5 sub-issues done",
+    );
   });
 
   test("following a tile navigates and closes the card", async ({ page }) => {
@@ -598,5 +626,62 @@ test.describe("the file viewer", () => {
     await expect(
       dialog.getByRole("article", { name: "Platform API architecture" }),
     ).toContainText("The API keeps its state in one database");
+  });
+
+  test("on a phone, a wide table and code scroll inside the text, which the keyboard reaches", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openGallery(page);
+
+    const table = page.getByRole("group", { name: "Table", exact: true });
+    const code = page.locator(".markdown pre");
+
+    for (const block of [table, code]) {
+      const overflow = await block.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      );
+
+      expect(overflow).toBeGreaterThan(0);
+      await block.focus();
+      await expect(block).toBeFocused();
+    }
+
+    const pageOverflow = await page
+      .locator("html")
+      .evaluate((root) => root.scrollWidth - root.clientWidth);
+
+    expect(pageOverflow).toBe(0);
+    await expectNoViolations(page);
+  });
+
+  test("a document fills the viewer's stage on a wide screen", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await openGallery(page);
+    await page
+      .getByRole("list", { name: "Documents" })
+      .getByRole("button", { name: /^Platform API architecture,/u })
+      .click();
+
+    const dialog = viewer(page);
+
+    const article = dialog.getByRole("article", {
+      name: "Platform API architecture",
+    });
+
+    await expect(article).toContainText(
+      "The API keeps its state in one database",
+    );
+
+    const [text, frame] = await Promise.all([
+      article.boundingBox(),
+      dialog.boundingBox(),
+    ]);
+
+    // Only the stage's padding, the Previous and Next lanes and the sheet's own
+    // padding lie between the dialog's edges and the text.
+    expect((text?.width ?? 0) + 300).toBeGreaterThan(frame?.width ?? Infinity);
   });
 });

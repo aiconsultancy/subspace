@@ -29,10 +29,9 @@ pub(super) fn body(front: &Front, cx: &App) -> AnyElement {
     }
 
     let state = super::state_of(front.fleet.as_ref());
-    let (title, sentence) = reason::reason(&state).unwrap_or_else(|| {
-        let (title, sentence) = reason::unshown(front.fleet.as_ref());
-        (title, sentence.to_owned())
-    });
+    let universe = FleetUniverse::current(cx);
+    let (title, sentence) = reason::reason(&state, universe)
+        .unwrap_or_else(|| reason::unshown(front.fleet.as_ref(), universe));
     reason::view(title, sentence, cx)
 }
 

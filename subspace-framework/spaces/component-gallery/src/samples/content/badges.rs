@@ -1,4 +1,4 @@
-//! Status pills and count badges.
+//! Status pills, count badges and the attention mark.
 
 use gpui_kit::{Context, Window};
 use subspace_dashboard::badge::{self, Pill, PillTone};
@@ -60,5 +60,18 @@ pub(in crate::samples) fn badges(
             badge::badge("New", tokens.accent.opacity(BADGE_TINT), tokens.accent),
         ),
         sample("Key hint", badge::badge("3", tokens.select, tokens.muted)),
+    ]
+}
+
+pub(in crate::samples) fn attention(
+    _: &ComponentGallery,
+    tokens: &Tokens,
+    _: &mut Window,
+    _: &mut Context<ComponentGallery>,
+) -> Vec<Sample> {
+    vec![
+        sample("Unread", badge::attention(4, false, tokens)),
+        sample("A mention waits", badge::attention(12, true, tokens)),
+        sample("Past the limit", badge::attention(140, true, tokens)),
     ]
 }

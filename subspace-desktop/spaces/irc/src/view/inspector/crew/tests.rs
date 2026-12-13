@@ -22,8 +22,13 @@ fn roster(id: &str, progress: &str, checked: u64) -> Roster {
     Roster::Present(Box::new(member(id, progress, checked)))
 }
 
+/// The note `state` shows in the default Space universe, with the roster available or not.
+fn note(state: &DetailState, available: bool) -> Option<String> {
+    state.shown(available, Default::default()).1
+}
+
 fn assert_progress(state: &DetailState, progress: &str) {
-    let shown = state.shown(true).0.unwrap();
+    let shown = state.shown(true, Default::default()).0.unwrap();
     assert_eq!(shown.current_task().unwrap().progress, progress);
     assert_eq!(
         shown.contexts[0].current.as_ref().unwrap().progress,
@@ -194,7 +199,7 @@ fn a_routine_git_change_uses_the_latest_git_record_without_a_new_read() {
     git.checked_at = 3;
     assert!(state.update(Roster::Present(Box::new(bounded)), 0));
     state.finish(read, Ok(full));
-    let shown = state.shown(true).0.unwrap();
+    let shown = state.shown(true, Default::default()).0.unwrap();
     let git = shown.contexts[0].git.as_ref().unwrap();
     assert_eq!(git.base.as_deref(), Some("main"));
     assert_eq!(git.ahead, Some(2));
@@ -234,13 +239,13 @@ fn removal_and_unavailable_roster_win_after_a_change_even_if_a_read_succeeds() {
     state.rearm();
     assert_progress(&state, "Full chart progress");
     let pending = state.begin().unwrap();
-    assert!(state.shown(false).0.is_none());
+    assert!(state.shown(false, Default::default()).0.is_none());
     assert!(state.update(Roster::Unavailable, 0));
-    assert!(state.shown(true).1.unwrap().contains("unavailable"));
+    assert!(note(&state, true).unwrap().contains("unavailable"));
     assert!(state.update(Roster::Gone, 0));
     state.finish(pending, Ok(member("first", "Late chart progress", 2)));
-    assert!(state.shown(true).0.is_none());
-    assert!(state.shown(true).1.unwrap().contains("no longer"));
+    assert!(state.shown(true, Default::default()).0.is_none());
+    assert!(note(&state, true).unwrap().contains("no longer"));
     assert_eq!(state.begin(), None);
 }
 
@@ -250,7 +255,7 @@ fn a_transient_failure_can_be_retried_without_roster_changes() {
     let first = state.begin().unwrap();
     state.finish(first, Err(Error::Busy(Some(6))));
     assert!(state.can_retry());
-    assert!(state.shown(true).1.unwrap().contains("Could not load"));
+    assert!(note(&state, true).unwrap().contains("Could not load"));
     assert_eq!(state.begin(), None);
     assert_eq!(state.retry_delay(), Some(std::time::Duration::from_secs(6)));
     state.retry_elapsed();
@@ -259,7 +264,7 @@ fn a_transient_failure_can_be_retried_without_roster_changes() {
     assert_eq!(state.begin(), None);
     state.finish(retry, Ok(member("first", "Full detail after retry", 1)));
     assert_progress(&state, "Full detail after retry");
-    assert!(state.shown(true).1.is_none());
+    assert!(note(&state, true).is_none());
 }
 
 #[test]
@@ -304,9 +309,9 @@ fn refresh_not_found_switches_from_full_detail_to_the_roster() {
         "a missing route keeps only the older-gateway note"
     );
     assert_eq!(
-        state.shown(true).1,
+        note(&state, true).as_deref(),
         Some(
-            "Crew detail is unavailable. Showing the ship's roster data. Older Stargate gateways don't serve crew detail."
+            "Crew member detail is unavailable. Showing the ship's roster data. Older Stargate gateways don't serve it."
         )
     );
 }

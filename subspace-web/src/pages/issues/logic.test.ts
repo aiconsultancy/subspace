@@ -14,6 +14,10 @@ import { assigneeChoices, ownerChoices, parentChoices } from "./choices.ts";
 import { changeFor, editableFields } from "./properties.ts";
 import {
   activeFilterCount,
+  allFilterFields,
+  applicableFilters,
+  isFiltered,
+  myIssuesFilterFields,
   myIssuesQuery,
   noFilters,
   projectIssuesQuery,
@@ -42,15 +46,53 @@ describe("issue queries", () => {
     expect(readView("backlog")).toBe("backlog");
   });
 
-  it("asks for the tab's people and never the assignee filter", () => {
-    const filters = { ...noFilters, q: "  stream  ", assignee: "me" as const };
+  it("asks for the tab's issues, trimming the search", () => {
+    const filters = { ...noFilters, q: "  stream  " };
 
     expect(myIssuesQuery("following", filters)).toStrictEqual({
       q: "stream",
       order: "priority",
       subscribed: "true",
     });
-    expect(activeFilterCount(filters)).toBe(1);
+  });
+
+  it("asks for the owner on project issues and on every tab of My issues but I own", () => {
+    const filters = { ...noFilters, owner: "user-2" };
+
+    expect(projectIssuesQuery("PLAT", "all", filters).owner).toStrictEqual([
+      "user-2",
+    ]);
+    expect(myIssuesQuery("assigned", filters)).toStrictEqual({
+      order: "priority",
+      assignee: ["me"],
+      owner: ["user-2"],
+    });
+    expect(
+      myIssuesQuery(
+        "owned",
+        applicableFilters(filters, myIssuesFilterFields("owned")),
+      ),
+    ).toStrictEqual({
+      order: "priority",
+      owner: ["me"],
+    });
+  });
+
+  it("blanks the filters a list does not offer, so they neither count nor narrow", () => {
+    const filters = { ...noFilters, owner: "none", assignee: "me" as const };
+
+    const following = applicableFilters(
+      filters,
+      myIssuesFilterFields("following"),
+    );
+
+    const owned = applicableFilters(filters, myIssuesFilterFields("owned"));
+
+    expect(applicableFilters(filters, allFilterFields)).toStrictEqual(filters);
+    expect(activeFilterCount(filters)).toBe(2);
+    expect(following).toStrictEqual({ ...filters, assignee: undefined });
+    expect(activeFilterCount(following)).toBe(1);
+    expect(isFiltered(owned)).toBe(false);
   });
 
   it("keeps the backlog's manual order and the active state types", () => {
@@ -62,6 +104,11 @@ describe("issue queries", () => {
     expect(
       projectIssuesQuery("PLAT", "active", noFilters).stateType,
     ).toStrictEqual(["unstarted", "started"]);
+    expect(projectIssuesQuery("PLAT", "done", noFilters)).toStrictEqual({
+      project: "PLAT",
+      order: "priority",
+      stateType: ["completed"],
+    });
     expect(projectIssuesQuery("PLAT", "all", noFilters)).not.toHaveProperty(
       "stateType",
     );

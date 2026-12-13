@@ -17,9 +17,20 @@ describe("compareApiTypes", () => {
     ]);
   });
 
-  it("reports output over the large-file limit", () => {
+  it("accepts output at the size limit", () => {
+    const limit = "x".repeat(largeFileLimit);
+
+    expect(compareApiTypes(limit, limit)).toStrictEqual([]);
+  });
+
+  it("reports output over the size limit", () => {
     const big = "x".repeat(largeFileLimit + 1);
 
-    expect(compareApiTypes(big, big)).toHaveLength(1);
+    expect(compareApiTypes(big, big)).toStrictEqual([
+      {
+        file: apiTypesFile,
+        message: `${largeFileLimit + 1} bytes is over the ${largeFileLimit}-byte large-file limit`,
+      },
+    ]);
   });
 });

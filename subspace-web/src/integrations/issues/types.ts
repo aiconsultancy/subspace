@@ -58,6 +58,44 @@ export type IssueTodo = IssueDetail["todos"][number];
 export type Attachment =
   Get<"/api/v1/issues/{reference}/attachments">["items"][number];
 
+export type IssueEvidence = components["schemas"]["IssueEvidence"];
+
+export type IssueEvidenceImage = components["schemas"]["IssueEvidenceImage"];
+
+export type EvidenceMediaSnapshot = Pick<
+  IssueEvidence,
+  "media" | "mediaRevision"
+>;
+
+export type EvidenceIssue = Pick<IssueDetail, "id" | "identifier">;
+
+export type IssuePullRequest = components["schemas"]["IssuePullRequest"];
+
+type AddEvidenceBody =
+  operations["issueEvidence.addIssueEvidence"]["requestBody"]["content"]["application/json"];
+
+export type AddIssueEvidence = AddEvidenceBody & {
+  idempotencyKey: NonNullable<AddEvidenceBody["idempotencyKey"]>;
+};
+
+export type EditIssueEvidence =
+  operations["issueEvidence.editIssueEvidence"]["requestBody"]["content"]["application/json"];
+
+/**
+ * Where a file is sent: an issue's attachments, an evidence entry, or a
+ * project's own attachments (`key` is then the project key).
+ */
+export type IssueUploadTarget =
+  | { readonly key: string; readonly kind: "attachment" }
+  | { readonly key: string; readonly kind: "project" }
+  | {
+      readonly key: string;
+      readonly kind: "evidence";
+      readonly evidenceId: string;
+      /** Lets a queued write using the stable issue ID refresh its project's evidence. */
+      readonly issueIdentifier?: string;
+    };
+
 /** The query of `GET /issues`, writable for building. */
 export type IssueQuery = NonNullable<
   operations["issues.issues"]["parameters"]["query"]
@@ -75,6 +113,9 @@ export type CreateIssueBody = NonNullable<
 export type EditIssueBody = NonNullable<
   operations["issues.editIssue"]["requestBody"]
 >["content"]["application/json"];
+
+export type MoveIssueBody =
+  operations["issues.moveIssue"]["requestBody"]["content"]["application/json"];
 
 /** The fields of an edit, without the version. */
 export type IssueChange = Omit<EditIssueBody, "version">;

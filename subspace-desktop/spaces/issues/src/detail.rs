@@ -12,6 +12,7 @@ use subspace_api_client::hub::{HubSnapshot, IrcSnapshot, IssueSnapshot, IssueSta
 use subspace_framework::contracts::issues::IssueScope;
 
 use crate::Issues;
+use crate::navigator::Pane;
 use crate::requests::Request;
 use subspace_issues_core::listing::updated;
 
@@ -29,6 +30,7 @@ fn issue_link(url: &str, snapshot: &IrcSnapshot) -> Option<String> {
 pub(crate) struct IssueView {
     pub(crate) snapshot: Option<IssueSnapshot>,
     pub(crate) documents: crate::documents::IssueDocuments,
+    pub(crate) issue_evidence: crate::issue_evidence::Read,
     created_subissues: subissues::CreatedSubissues,
     pub(crate) description: Option<SharedString>,
     pub(crate) scroll: ScrollHandle,
@@ -84,8 +86,11 @@ impl Issues {
         if let Some(issue) = &self.issue_view.snapshot {
             return status_line(issue, &context, now);
         }
-        if self.activity.visible && self.is_ready() {
+        if matches!(self.pane, Pane::Activity) && self.is_ready() {
             return self.activity.status(&context, now);
+        }
+        if matches!(self.pane, Pane::Inbox) && self.is_ready() {
+            return self.inbox_status(&context, now);
         }
         let line = subspace_issues_core::scope::status_line(
             self.profile_name(),
@@ -127,6 +132,7 @@ impl Issues {
             self.back.opened_from_list();
         }
         self.decision = None;
+        self.retire_issue_evidence_visit(cx);
         self.issue_view = IssueView::default();
         self.request(Request::OpenIssue { identifier }, cx);
     }
@@ -161,6 +167,7 @@ impl Issues {
         self.media.close_issue();
         self.decision = None;
         let was_open = self.issue_view.snapshot.is_some();
+        self.retire_issue_evidence_visit(cx);
         self.issue_view = IssueView::default();
         if let Some(hub) = &self.hub {
             hub.close_issue();
@@ -184,9 +191,11 @@ impl Issues {
         if self.inline_navigation_blocked(cx) {
             return;
         }
-        if self.activity.visible {
-            self.step_activity(forward, cx);
-            return;
+        match self.pane {
+            Pane::Activity => return self.step_activity(forward, cx),
+            // The Inbox mixes issues and decisions; its keys step its own rows.
+            Pane::Inbox => return,
+            Pane::List => {}
         }
         let keys = self.list.visible_keys();
         let Some(key) = adjacent(&keys, self.list.selected(), forward) else {
@@ -201,10 +210,11 @@ impl Issues {
     }
 
     pub(crate) fn follow_issue(&mut self, snapshot: &HubSnapshot, cx: &mut Context<Self>) {
-        let Some(issue) = snapshot
+        let issue = snapshot
             .issue()
-            .filter(|issue| issue.profile_id() == self.profile)
-        else {
+            .filter(|issue| issue.profile_id() == self.profile);
+        self.follow_issue_evidence(snapshot, issue.is_some(), cx);
+        let Some(issue) = issue else {
             self.decision = None;
             self.issue_view = IssueView::default();
             self.follow_comments(snapshot, cx);

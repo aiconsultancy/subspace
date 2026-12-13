@@ -84,6 +84,8 @@ pub struct HubSnapshot {
     pub(super) live: super::LiveStatus,
     /// Changes when the update stream signals that the Spaces should reread access.
     pub(super) scope_epoch: u64,
+    /// How many update-stream hints have arrived in this scope.
+    pub(super) hints: u64,
 }
 
 impl HubSnapshot {
@@ -237,6 +239,7 @@ impl State {
                 activity: None,
                 live: super::LiveStatus::Connecting,
                 scope_epoch: 0,
+                hints: 0,
             },
             initial_access_retry: true,
             initial_access_ready: false,

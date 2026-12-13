@@ -50,6 +50,7 @@ type Dto = {
   readonly actualAuthor: { readonly userId: string };
   readonly editedAt: string | null;
   readonly deletedAt: string | null;
+  readonly archivedAt?: string | null;
   readonly resolved: boolean;
   readonly resolvedBy: { readonly userId: string } | null;
   readonly resolvedAt: string | null;
@@ -1281,6 +1282,70 @@ for (const engine of engines)
             version: 2,
           }),
         ).toMatchObject({ version: 3, resolved: false, resolvedBy: null, resolvedAt: null });
+      }),
+    );
+
+    scenario("archives and restores a discussion without losing its replies", (h) =>
+      Effect.gen(function* () {
+        const root = yield* h.create("admin", "subject", comment("Repeated notifications"));
+        const reply = yield* h.create(
+          "guest",
+          "subject",
+          comment("One receipt", { parentCommentId: root.id }),
+        );
+        const visible = yield* h.create("admin", "subject", comment("Delivery update"));
+        const archive = { action: "archive", archived: true, version: 1 } as const;
+
+        refusal(
+          yield* Effect.flip(h.change("captain", "subject", root.id, archive)),
+          403,
+          "Only a person may archive or restore a thread.",
+        );
+        refusal(
+          yield* Effect.flip(h.change("admin", "subject", reply.id, archive)),
+          400,
+          "Archiving applies to root threads.",
+        );
+
+        const saved = yield* h.change("admin", "subject", root.id, archive);
+        expect(saved.archivedAt).not.toBeNull();
+        expect(saved).toMatchObject({ version: 2, replyCount: 1, body: root.body });
+        expect((yield* h.list("admin", "subject", {})).items.map(({ id }) => id)).toEqual([
+          visible.id,
+        ]);
+        expect(
+          (yield* h.list("admin", "subject", { archived: true })).items.map(({ id }) => id),
+        ).toEqual([root.id]);
+        expect((yield* h.list("admin", "subject", {}, root.id)).items).toMatchObject([
+          { id: reply.id, body: reply.body, archivedAt: saved.archivedAt },
+        ]);
+        expect((yield* h.locate("admin", reply.id)).root.archivedAt).toBe(saved.archivedAt);
+        const activity = yield* h.timeline("admin", "subject", {});
+        expect(activity.items.some(({ kind }) => kind === "comment.archived")).toBe(true);
+        expect(
+          activity.items.some(
+            ({ data, kind }) => kind === "comment.created" && data.commentId === reply.id,
+          ),
+        ).toBe(false);
+
+        refusal(
+          yield* Effect.flip(
+            h.create("guest", "subject", comment("Another receipt", { parentCommentId: root.id })),
+          ),
+          409,
+          "Restore this thread before replying.",
+        );
+        refusal(
+          yield* Effect.flip(h.change("guest", "subject", reply.id, edit(1, "Changed"))),
+          409,
+          "Restore this thread before changing it.",
+        );
+        expect(
+          yield* h.change("admin", "subject", root.id, { ...archive, archived: false, version: 2 }),
+        ).toMatchObject({ id: root.id, archivedAt: null, version: 3 });
+        expect((yield* h.list("admin", "subject", {}, root.id)).items).toEqual([
+          expect.objectContaining({ id: reply.id, body: reply.body, archivedAt: null }),
+        ]);
       }),
     );
 

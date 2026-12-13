@@ -21,8 +21,8 @@ pub(crate) async fn serve(url: &str, token: &str) -> Result<(), String> {
     relay(url, token, rmcp::transport::stdio()).await
 }
 
-/// Relays `downstream` until it closes.
-async fn relay<T, E, A>(url: &str, token: &str, downstream: T) -> Result<(), String>
+/// Relays the agent's transport until it closes.
+async fn relay<T, E, A>(url: &str, token: &str, agent: T) -> Result<(), String>
 where
     T: rmcp::transport::IntoTransport<RoleServer, E, A> + Send + 'static,
     E: std::error::Error + Send + Sync + 'static,
@@ -39,7 +39,7 @@ where
         upstream: upstream.peer().clone(),
     };
     let running = relayed
-        .serve(downstream)
+        .serve(agent)
         .await
         .map_err(|error| format!("MCP over stdio failed: {error}"))?;
     let _ = running.waiting().await;

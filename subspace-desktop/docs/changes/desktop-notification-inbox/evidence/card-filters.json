@@ -1,0 +1,55 @@
+{
+  "title": "Filters applied: People and Important only",
+  "panels": [
+    {
+      "image": "inbox-filters.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            492,
+            60
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "From: People, below"
+        },
+        {
+          "kind": "number",
+          "at": [
+            694,
+            60
+          ],
+          "number": 2,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Important only, latched, below"
+        },
+        {
+          "kind": "number",
+          "at": [
+            770,
+            134
+          ],
+          "number": 3,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Chip counts follow the other filters"
+        },
+        {
+          "kind": "number",
+          "at": [
+            1158,
+            134
+          ],
+          "number": 4,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Mark 5 read, above: exactly these rows"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}

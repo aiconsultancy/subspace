@@ -14,4 +14,6 @@ export const projectKeys = {
     [...projectKeys.project(projectKey), "detail"] as const,
   progress: (projectKey: string) =>
     [...projectKeys.project(projectKey), "progress"] as const,
+  attachments: (projectKey: string) =>
+    [...projectKeys.project(projectKey), "attachments"] as const,
 };

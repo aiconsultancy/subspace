@@ -18,7 +18,8 @@ SCRIPT = Path(__file__).resolve().parent / "agent-kit.py"
 spec = importlib.util.spec_from_file_location("agent_kit", SCRIPT)
 kit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kit)
-SETTINGS = {"identity_provider": "workos", "api_url": "https://api.example.com", "workos_client_id": "client_EXAMPLE"}
+SETTINGS = {"api_url": "https://api.example.com"}
+HELPERS = ("subspace_token.mjs", "subspace_irc.mjs", "subspace_workos.mjs")
 
 
 def git(*args, cwd):
@@ -32,7 +33,7 @@ class AgentKitTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         base = Path(temporary.name)
         self.upstream, self.root, self.home = base / "upstream", base / "repo", base / "home"
-        for source in kit.FILES.values():
+        for source in (*kit.FILES.values(), *(f"agent-skills/bin/{name}" for name in HELPERS)):
             path = self.upstream / source
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"upstream {source}\n")
@@ -74,7 +75,9 @@ class AgentKitTest(unittest.TestCase):
         self.assertEqual(self.run_kit("sync", "--source", str(self.upstream))[0], 0)
         for destination, source in kit.FILES.items():
             self.assertEqual((self.root / destination).read_text(), f"upstream {source}\n")
-        helper = self.root / "agent-kit/bin/subspace_irc.py"
+        for name in HELPERS:
+            self.assertEqual((self.root / "agent-kit/bin" / name).read_text(), f"upstream agent-skills/bin/{name}\n")
+        helper = self.root / "agent-kit/bin/subspace_irc.mjs"
         if os.name != "nt":
             self.assertTrue(helper.stat().st_mode & stat.S_IXUSR)
         self.assertEqual(self.run_kit("check")[0], 0)  # a fresh fetch of the pin, not the given clone
@@ -99,14 +102,20 @@ class AgentKitTest(unittest.TestCase):
         self.assertFalse((self.home / "agent.json").exists())
         self.assertEqual(self.run_kit("setup", "--name", "George")[0], 0)
         self.assertEqual(json.loads((self.home / "agent.json").read_text()), SETTINGS)
-        self.assertEqual((self.home / "bin/subspace_token.py").read_text(), "upstream agent-skills/bin/subspace_token.py\n")
+        for name in HELPERS:
+            self.assertEqual((self.home / "bin" / name).read_text(), f"upstream agent-skills/bin/{name}\n")
         self.assertEqual((self.home / "agents.env").read_text(), "SUBSPACE_TARGET=example-fleet\nSUBSPACE_HUMAN_NAME=George\n")
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE((self.home / "agent.json").stat().st_mode), 0o600)
-            self.assertEqual(stat.S_IMODE((self.home / "bin/subspace_irc.py").stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE((self.home / "bin/subspace_irc.mjs").stat().st_mode), 0o755)
         code, output, _ = self.run_kit("setup")
         self.assertIn("already set up", output)
-        self.assertIn("--config agent-kit/agent.json --login", output)
+        self.assertIn("node agent-kit/bin/subspace_token.mjs --config agent-kit/agent.json --login", output)
+        # The sign-in the token helper's --setup chose for the same API is kept.
+        chosen = {**SETTINGS, "identity_provider": "pairing", "paired_profile": "/example/profile"}
+        (self.home / "agent.json").write_text(json.dumps(chosen))
+        self.assertIn("already set up", self.run_kit("setup")[1])
+        self.assertEqual(json.loads((self.home / "agent.json").read_text()), chosen)
         self.assertIn("pass --name", str(self.run_kit("setup", "--name", " ")[0]))
 
     def test_setup_keeps_another_apis_settings_and_differing_helpers_unless_forced(self):
@@ -114,7 +123,7 @@ class AgentKitTest(unittest.TestCase):
         self.run_kit("setup", "--name", "George")
         other = {**SETTINGS, "api_url": "https://other.example.com"}
         (self.home / "agent.json").write_text(json.dumps(other))
-        newer = self.home / "bin/subspace_irc.py"
+        newer = self.home / "bin/subspace_irc.mjs"
         newer.write_text("a newer helper\nfrom another deployment\n")
         code, output, _ = self.run_kit("setup", "--dry-run")
         self.assertEqual(code, 0)
@@ -137,9 +146,9 @@ class AgentKitTest(unittest.TestCase):
         self.assertIn("would replace helper", self.run_kit("setup", "--force", "--dry-run")[1])
         self.assertEqual(self.run_kit("setup", "--force")[0], 0)
         self.assertEqual(json.loads((self.home / "agent.json").read_text()), SETTINGS)
-        self.assertEqual(newer.read_text(), "upstream agent-skills/bin/subspace_irc.py\n")
+        self.assertEqual(newer.read_text(), "upstream agent-skills/bin/subspace_irc.mjs\n")
         self.assertEqual(len(list(self.home.glob("agent.json.bak-*"))), 1)
-        self.assertEqual([path.read_text() for path in (self.home / "bin").glob("subspace_irc.py.bak-*")],
+        self.assertEqual([path.read_text() for path in (self.home / "bin").glob("subspace_irc.mjs.bak-*")],
                          ["a newer helper\nfrom another deployment\n"])
 
 if __name__ == "__main__":

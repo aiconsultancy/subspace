@@ -345,3 +345,25 @@ button.tile:hover { border-color: var(--accent); }
 [data-universe]:not([data-universe="space"]) .tier .pl { display: none; }
 [data-universe]:not([data-universe="space"]) .tier { min-height: 28px; }
 [data-universe]:not([data-universe="space"]) .ihead .eyebrow:empty { display: none; }
+/* Movies and Business boards keep the tier stack and hints in a footer band along the stage's foot, and scroll
+   in the stage above it: nothing on a board sits under them. main.js measures the band into --board-foot. */
+.board-foot { display: none; }
+[data-universe]:not([data-universe="space"]) .board-foot { display: block; position: absolute; left: 0; right: 0; bottom: 0; height: var(--board-foot, 0px); background: var(--pane); border-top: 1px solid var(--hair); }
+[data-universe]:not([data-universe="space"]) .depth { left: 14px; bottom: 6px; max-width: calc(55% - 14px); flex-direction: row; flex-wrap: wrap; gap: 0 14px; }
+[data-universe]:not([data-universe="space"]) .depth .tier { padding-right: 0; }
+[data-universe]:not([data-universe="space"]) .tier span:last-child { display: block; }
+[data-universe]:not([data-universe="space"]) .hint { top: auto; bottom: 8px; right: 14px; max-width: calc(45% - 28px); }
+[data-universe]:not([data-universe="space"]) .hint span { background: var(--pane); }
+/* A ship row's crew on a board, one mark per member: film frames in Movies, segments in Business.
+   inspector.js sets the bar's budget (--bar) and its board's mark size on the element; a bigger
+   crew shows as one bar the budget wide, split by state. It never pushes the name out. */
+.crewbar { display: inline-flex; gap: var(--mark-gap); flex: 0 1 auto; max-width: var(--bar); min-width: 0; overflow: hidden; }
+.crewbar i { width: var(--mark-w); height: var(--mark-h); border-radius: var(--mark-r); box-sizing: border-box; border: 1px solid var(--tone, var(--hair)); flex: none; }
+.crewbar i.s-running { background: var(--tone); }
+.crewbar i.s-idle { background: var(--line); border-color: var(--line); }
+.crewbar.sum { width: var(--bar); }
+.crewbar.sum i { width: auto; min-width: 3px; flex-basis: 0; flex-shrink: 1; background: var(--tone, var(--line)); }
+.crewbar.sum i.s-idle { background: var(--line); }
+/* Business: who needs a look, with an even orange border. */
+.sec.look { border: 1px solid var(--orange); border-radius: 8px; padding: 10px 12px; }
+.sec.look h3 { color: var(--orange); }

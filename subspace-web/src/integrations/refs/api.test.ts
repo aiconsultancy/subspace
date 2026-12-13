@@ -16,7 +16,7 @@ const issue = {
   parent: null,
   type: "tracker",
   progress: { done: 1, total: 4 },
-  assignee: { displayName: "Lyra", kind: "agent" },
+  assignee: { displayName: "Lynx", kind: "agent" },
   owner: { displayName: "Ada Kim", kind: "human" },
   lastActivityAt: "2026-12-01T10:00:00Z",
 };
@@ -44,7 +44,7 @@ describe("apiRefResolver", () => {
       key: "PLAT-7",
       stateName: "In progress",
       tracker: { done: 1, total: 4 },
-      assignee: { name: "Lyra", agent: true },
+      assignee: { name: "Lynx", agent: true },
       owner: { name: "Ada Kim", agent: false },
     });
   });
@@ -85,7 +85,7 @@ describe("apiRefResolver", () => {
           title: "Use one queue",
           status: "proposed",
           madeBy: null,
-          madeByAgentName: "Orion",
+          madeByAgentName: "Perseus",
           decidedOn: "2026-11-30",
         }),
       ),
@@ -103,7 +103,7 @@ describe("apiRefResolver", () => {
 
     await expect(
       resolve({ kind: "decision", key: "D-00042-PLAT" }),
-    ).resolves.toMatchObject({ proposer: { name: "Orion", agent: true } });
+    ).resolves.toMatchObject({ proposer: { name: "Perseus", agent: true } });
     await expect(
       resolve({ kind: "document", key: "PLAT-DOC-4" }),
     ).resolves.toStrictEqual({

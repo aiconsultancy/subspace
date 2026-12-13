@@ -42,6 +42,18 @@ class CheckPush(unittest.TestCase):
             ("subspace-desktop", ("mise", "run", "tear")),
         ])
 
+    def test_docs_evidence_runs_only_the_documentation_checks(self):
+        self.assertEqual(self.checks(
+            "subspace-desktop/docs/changes/subspace-ios/evidence/iphone-pair.png",
+            "subspace-desktop/docs/changes/subspace-ios/evidence/review.json",
+            "subspace-framework/docs/assets/diagram.svg",
+        ), [("subspace-framework", DOCS), ("subspace-desktop", DOCS)])
+
+    def test_docs_beside_code_still_run_the_project_check(self):
+        result = self.checks("subspace-desktop/docs/changes/x/evidence/a.png", "subspace-desktop/scripts/check.py")
+        self.assertEqual(result, [("subspace-desktop", ("mise", "run", "check")),
+                                  ("subspace-desktop", ("mise", "run", "tear"))])
+
     def test_desktop_docs_run_no_tear_models(self):
         self.assertNotIn(("subspace-desktop", ("mise", "run", "tear")),
                          self.checks("subspace-desktop/docs/guide.md"))
@@ -50,6 +62,12 @@ class CheckPush(unittest.TestCase):
         self.assertEqual(self.checks("subspace-framework/Cargo.toml"), [
             ("subspace-framework", ("mise", "run", "check")),
         ])
+
+    def test_agent_skills(self):
+        self.assertEqual(self.checks("agent-skills/bin/subspace_token.mjs", "agent-skills/README.md"), [
+            ("agent-skills", ("mise", "exec", "node@22", "--", "node", "--test", "tests/*.test.mjs")),
+        ])
+        self.assertEqual(self.checks("agent-skills/README.md", "agent-skills/skills/example/SKILL.MD"), [])
 
     def test_web_app(self):
         web = [("subspace-web", ("mise", "run", "deps")), ("subspace-web", ("mise", "run", "check"))]

@@ -4,11 +4,12 @@ use chrono::NaiveDate;
 use subspace_api_client::model::{AgentRank, DecisionStatus};
 
 use super::{
-    decided_short, decisions, empty, maker_full, maker_kind, maker_short, rank, row_label, status,
-    supersession, updated,
+    decided_short, decisions, empty, maker_full, maker_kind, maker_mark, maker_short, rank,
+    row_label, status, supersession, updated,
 };
 use crate::fixtures;
 use crate::model::{Choice, View};
+use subspace_framework::dashboard::avatar::{AgentRank as AvatarRank, FleetUniverse};
 
 fn day(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).unwrap()
@@ -40,6 +41,30 @@ fn a_maker_is_a_person_s_name_or_an_agent_s_name_and_rank() {
     assert_eq!(
         maker_short(&person, &Default::default(), Default::default()),
         "A person"
+    );
+}
+
+#[test]
+fn an_agent_maker_has_its_role_mark_and_crew_have_one_outside_space() {
+    let agent = fixtures::item("d4");
+    assert_eq!(
+        maker_mark(&agent, FleetUniverse::Space),
+        Some((AvatarRank::RearAdmiral, "aurora-admiral".to_owned()))
+    );
+    assert_eq!(
+        maker_mark(&fixtures::item("d3"), FleetUniverse::Movies),
+        None
+    );
+    let mut crew = agent.clone();
+    crew.made_by_agent_rank = Some(AgentRank::Crew);
+    assert_eq!(maker_mark(&crew, FleetUniverse::Space), None);
+    assert_eq!(
+        maker_mark(&crew, FleetUniverse::Movies).map(|(rank, _)| rank),
+        Some(AvatarRank::Crew)
+    );
+    assert_eq!(
+        maker_mark(&crew, FleetUniverse::Business).map(|(rank, _)| rank),
+        Some(AvatarRank::Crew)
     );
 }
 

@@ -6,8 +6,9 @@ use subspace_framework::dashboard::Tokens;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::fields::{self, InputRole};
 
-use super::super::{Catalogue, Detail, Page};
+use super::super::{Catalogue, Detail, Page, words};
 use super::{MIN_TOOLBAR_INPUT_WIDTH, fleet_summary};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 impl Page {
     pub(super) fn detail_page(
@@ -60,7 +61,8 @@ impl Page {
             .assigned
             .iter()
             .any(|id| !catalogue.fleets.iter().any(|fleet| &fleet.id == id));
-        let assignment = fleet_summary(&detail.initiative, catalogue);
+        let universe = FleetUniverse::current(cx);
+        let assignment = fleet_summary(&detail.initiative, catalogue, universe);
         let assignment = if detail.fleets_changed() {
             format!("Saved assignment: {assignment}")
         } else {
@@ -68,7 +70,7 @@ impl Page {
         };
         v_flex()
             .gap_2()
-            .child(fields::heading("Assigned fleets", cx))
+            .child(fields::heading(words::assigned(universe), cx))
             .children(
                 (!editable || detail.initiative.assigned_fleets().is_empty() || unavailable)
                     .then(|| fields::note(tokens, assignment)),
@@ -88,7 +90,7 @@ impl Page {
                                 "save-initiative-fleets",
                                 Intent::Primary,
                                 None,
-                                "Save fleets",
+                                words::save(universe),
                             )
                             .disabled(disabled || !detail.fleets_changed())
                             .on_click(cx.listener(|page, _, _, cx| page.save_fleets(cx))),

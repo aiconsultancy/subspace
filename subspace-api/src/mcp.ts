@@ -15,13 +15,13 @@ import {
   viewToolMeta,
 } from "./mcp-apps";
 import { isSession, newSession, sessionHeader } from "./mcp-sessions";
+import { maxMcpRequestBytes } from "./mcp-limits";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { BearerAuth } from "./middleware";
 import { endpointErrors, problem } from "./problems";
 import { Line } from "./validation";
 
 const protocols = ["2025-11-25", "2025-06-18", "2025-03-26"];
-const maxWireBytes = 256_000;
 
 const Message = Schema.Struct({
   jsonrpc: Schema.Literal("2.0"),
@@ -134,13 +134,13 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     ) {
       return rpcError(null, -32600, "Use application/json.", 415);
     }
-    if (Number(request.headers["content-length"]) > maxWireBytes) {
+    if (Number(request.headers["content-length"]) > maxMcpRequestBytes) {
       return rpcError(null, -32600, "Request exceeds the MCP size limit.", 413);
     }
     const raw = yield* request.arrayBuffer.pipe(
       Effect.mapError(() => problem(400, "The MCP request body could not be read.")),
     );
-    if (raw.byteLength > maxWireBytes)
+    if (raw.byteLength > maxMcpRequestBytes)
       return rpcError(null, -32600, "Request exceeds the MCP size limit.", 413);
     const parsed = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown))(
       new TextDecoder().decode(raw),

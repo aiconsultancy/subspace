@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, delay, http } from "msw";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { groupNames, loaded, rowKeys } from "@/test/issues.ts";
 import { server } from "@/test/msw-server.ts";
+import { directoryOfProjectOnlyMember } from "@/test/project-only-member.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { Persona } from "@/mocks/state.ts";
@@ -122,6 +123,112 @@ describe("project issues", () => {
       expect(rowKeys()).not.toContain("PLAT-4");
     });
     expect(rowKeys()).toContain("PLAT-14");
+  });
+
+  it("filters by owner: me, nobody or a person", async () => {
+    const user = userEvent.setup();
+
+    await projectIssues("/issues?project=PLAT");
+    await loaded("Live updates for the web app");
+    await user.click(screen.getByRole("button", { name: /^Filters/u }));
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+
+    await user.selectOptions(owner, "Owned by me");
+    await waitFor(() => {
+      expect(rowKeys()).not.toContain("PLAT-4");
+    });
+    expect(rowKeys()).toContain("PLAT-1");
+    expect(screen.getByRole("button", { name: /^Filters/u })).toHaveTextContent(
+      "1",
+    );
+
+    const people = within(owner).getByRole("group", { name: "People" });
+
+    expect(
+      within(people).queryByRole("option", { name: "Ada Kim" }),
+    ).not.toBeInTheDocument();
+    await user.selectOptions(owner, "Rui Barros");
+    await waitFor(() => {
+      expect(rowKeys()).not.toContain("PLAT-1");
+    });
+    expect(rowKeys()).toContain("PLAT-4");
+
+    await user.selectOptions(owner, "No owner");
+    await waitFor(() => {
+      expect(rowKeys()).toStrictEqual(["PLAT-14"]);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(owner).toHaveValue("");
+  });
+
+  it("keeps showing an owner who is not in the next project chosen", async () => {
+    const user = userEvent.setup();
+    const listReads: { project: string | null; owner: string[] }[] = [];
+
+    server.use(
+      http.get("*/api/v1/issues", ({ request }) => {
+        const url = new URL(request.url);
+
+        listReads.push({
+          project: url.searchParams.get("project"),
+          owner: url.searchParams.getAll("owner"),
+        });
+      }),
+    );
+
+    await projectIssues("/issues?project=PLAT");
+    await loaded("Live updates for the web app");
+    await user.click(screen.getByRole("button", { name: /^Filters/u }));
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+
+    await within(owner).findByRole("option", { name: "Noor Haddad" });
+    await user.selectOptions(owner, "Noor Haddad");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project" }),
+      "MOB · Mobile app",
+    );
+
+    // Noor reaches Platform API alone, yet the filter still applies.
+    await expect(
+      within(screen.getByRole("combobox", { name: "Owner" })).findByRole(
+        "option",
+        { name: "Rui Barros" },
+      ),
+    ).resolves.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("combobox", { name: "Owner" })).getByRole(
+        "option",
+        { name: "Noor Haddad", selected: true },
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Filters/u })).toHaveTextContent(
+      "1",
+    );
+    // The select, the badge and the request agree.
+    await waitFor(() => {
+      expect(listReads).toContainEqual({
+        project: "MOB",
+        owner: ["00000000-0000-4000-8000-000000000003"],
+      });
+    });
+  });
+
+  it("offers the project's people as owners to a member of the project alone", async () => {
+    const user = userEvent.setup();
+
+    directoryOfProjectOnlyMember();
+    await projectIssues("/issues?project=PLAT");
+    await loaded("Live updates for the web app");
+    await user.click(screen.getByRole("button", { name: /^Filters/u }));
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+
+    await expect(
+      within(owner).findByRole("option", { name: "Rui Barros" }),
+    ).resolves.toBeInTheDocument();
   });
 
   it("says when a project isn't available, archived ones included", async () => {

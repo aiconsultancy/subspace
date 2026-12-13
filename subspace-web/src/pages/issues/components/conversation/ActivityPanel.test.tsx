@@ -6,41 +6,9 @@ import { issueKeys } from "@/integrations/issues/keys.ts";
 import { commentId } from "@/mocks/fixtures/issues-conversation.ts";
 import { failNext } from "@/mocks/state.ts";
 import { send } from "@/test/mock-requests.ts";
-import { loaded } from "@/test/issues.ts";
+import { activity, article, formOf } from "@/test/conversation.ts";
+import { holdNextPost } from "@/test/hold-request.ts";
 import { renderApp } from "@/test/render.tsx";
-
-import type { Persona } from "@/mocks/state.ts";
-
-async function activity(persona: Persona = "admin") {
-  const user = userEvent.setup();
-  const rendered = await renderApp("/issues/PLAT-31", { persona });
-
-  await loaded("Comments");
-
-  const panel = screen.getByRole("region", { name: "Activity" });
-
-  return { user, panel, ...rendered };
-}
-
-/** The comment article whose text includes `text`. */
-function article(panel: HTMLElement, text: string) {
-  const found = within(panel)
-    .getAllByRole("article")
-    .find((item) => item.textContent.includes(text));
-
-  if (!found) throw new Error(`No comment with “${text}”`);
-
-  return found;
-}
-
-/** The form a field belongs to. */
-function formOf(field: HTMLElement) {
-  const form = field.closest("form");
-
-  if (!form) throw new Error("The field is not in a form");
-
-  return form;
-}
 
 /** The comment a field belongs to. */
 function articleOf(field: HTMLElement) {
@@ -65,9 +33,151 @@ describe("the conversation", () => {
     expect(
       within(panel).getByText("This comment was deleted."),
     ).toBeInTheDocument();
+  });
+
+  it("shows people's comments first, counting each kind's threads", async () => {
+    const { panel } = await activity();
+    const whose = within(panel).getByRole("group", { name: "Whose comments" });
+
+    expect(
+      within(whose).getByRole("button", { name: /^People/u }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(whose).toHaveTextContent("All3People2Agents1");
+    expect(within(panel).getByText(/Should the stream share/u)).toBeVisible();
+    expect(
+      within(panel).queryByText(/sends a keepalive/u),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows agents' threads or everyone's on request", async () => {
+    const { user, panel } = await activity();
+    const whose = within(panel).getByRole("group", { name: "Whose comments" });
+
+    await user.click(within(whose).getByRole("button", { name: /^Agents/u }));
+    expect(within(panel).getByText(/sends a keepalive/u)).toBeVisible();
     expect(
       within(panel).getByText("Resolved by Rui Barros"),
     ).toBeInTheDocument();
+    expect(
+      within(panel).queryByText(/Should the stream share/u),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(whose).getByRole("button", { name: /^All/u }));
+    expect(within(panel).getAllByRole("article")).toHaveLength(5);
+  });
+
+  it("says when nobody of the chosen kind has commented", async () => {
+    await renderApp("/issues/PLAT-4");
+
+    const panel = await screen.findByRole(
+      "region",
+      { name: "Activity" },
+      { timeout: 4000 },
+    );
+
+    await expect(
+      within(panel).findByText("No comments from people yet."),
+    ).resolves.toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: /^All/u }));
+    expect(
+      within(panel).getByText(/Lists refresh after a change/u),
+    ).toBeVisible();
+  });
+
+  it("keeps a reply's draft while other comments are shown", async () => {
+    const { user, panel } = await activity();
+    const whose = within(panel).getByRole("group", { name: "Whose comments" });
+
+    await user.click(
+      within(article(panel, "Should the stream share")).getByRole("button", {
+        name: "Reply",
+      }),
+    );
+    await user.type(
+      within(panel).getByRole("textbox", { name: "Reply" }),
+      "Half a thought",
+    );
+    await user.click(within(whose).getByRole("button", { name: /^Agents/u }));
+    expect(
+      within(panel).queryByRole("textbox", { name: "Reply" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(whose).getByRole("button", { name: /^People/u }));
+    expect(within(panel).getByRole("textbox", { name: "Reply" })).toHaveValue(
+      "Half a thought",
+    );
+  });
+
+  it("keeps an edit's draft while other comments are shown", async () => {
+    const { user, panel } = await activity();
+    const whose = within(panel).getByRole("group", { name: "Whose comments" });
+
+    await user.click(
+      within(article(panel, "Proxies buffer responses")).getByRole("button", {
+        name: "Edit",
+      }),
+    );
+    await user.type(
+      within(panel).getByRole("textbox", { name: "Edit comment" }),
+      " Thanks.",
+    );
+    await user.click(within(whose).getByRole("button", { name: /^Agents/u }));
+    await user.click(within(whose).getByRole("button", { name: /^People/u }));
+
+    expect(
+      within(panel).getByRole("textbox", { name: "Edit comment" }),
+    ).toHaveDisplayValue(/ Thanks\.$/u);
+  });
+
+  it("keeps an edit's draft when a reply sent before it lands", async () => {
+    const { user, panel } = await activity();
+    const held = holdNextPost("*/api/v1/issues/PLAT-31/comments");
+
+    await user.click(
+      within(article(panel, "Should the stream share")).getByRole("button", {
+        name: "Reply",
+      }),
+    );
+    const reply = within(panel).getByRole("textbox", { name: "Reply" });
+
+    await user.type(reply, "Agreed.");
+    await user.click(
+      within(formOf(reply)).getByRole("button", { name: "Reply" }),
+    );
+    await user.click(
+      within(article(panel, "Proxies buffer responses")).getByRole("button", {
+        name: "Edit",
+      }),
+    );
+    await user.type(
+      within(panel).getByRole("textbox", { name: "Edit comment" }),
+      " Thanks.",
+    );
+    held.release();
+    await within(panel).findByText("Agreed.");
+
+    expect(
+      within(panel).getByRole("textbox", { name: "Edit comment" }),
+    ).toHaveDisplayValue(/ Thanks\.$/u);
+  });
+
+  it("shows people's comments after posting one while agents' are shown", async () => {
+    const { user, panel } = await activity();
+    const whose = within(panel).getByRole("group", { name: "Whose comments" });
+
+    await user.click(within(whose).getByRole("button", { name: /^Agents/u }));
+    await user.type(
+      within(panel).getByRole("textbox", { name: "Add a comment" }),
+      "Shipping on Friday.",
+    );
+    await user.click(within(panel).getByRole("button", { name: "Comment" }));
+
+    await expect(
+      within(panel).findByText("Shipping on Friday."),
+    ).resolves.toBeVisible();
+    expect(
+      within(whose).getByRole("button", { name: /^People/u }),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 
   it("posts a comment, and asks for text first", async () => {
@@ -90,6 +200,33 @@ describe("the conversation", () => {
     expect(
       within(panel).getByRole("textbox", { name: "Add a comment" }),
     ).toHaveValue("");
+  });
+
+  it("keeps the new comment's text when the post is refused", async () => {
+    const { user, panel } = await activity();
+    const box = within(panel).getByRole("textbox", { name: "Add a comment" });
+
+    await user.type(box, "Looks good.");
+    failNext({ status: 403, path: "/comments", method: "POST" });
+    await user.click(within(panel).getByRole("button", { name: "Comment" }));
+
+    await expect(within(panel).findByRole("alert")).resolves.toBeVisible();
+    expect(box).toHaveValue("Looks good.");
+  });
+
+  it("keeps a follow-up written while the last comment was being posted", async () => {
+    const { user, panel } = await activity();
+    const box = within(panel).getByRole("textbox", { name: "Add a comment" });
+    const held = holdNextPost("*/api/v1/issues/PLAT-31/comments");
+
+    await user.type(box, "First.");
+    await user.click(within(panel).getByRole("button", { name: "Comment" }));
+    await user.clear(box);
+    await user.type(box, "Second.");
+    held.release();
+
+    await expect(within(panel).findByText("First.")).resolves.toBeVisible();
+    expect(box).toHaveValue("Second.");
   });
 
   it("replies to a thread and resolves it", async () => {
@@ -184,7 +321,7 @@ describe("the conversation", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("says when there are no comments, without the Comments heading", async () => {
+  it("says when there are no comments, with every choice at none", async () => {
     await renderApp("/issues/PLAT-1");
 
     const panel = await screen.findByRole(
@@ -197,8 +334,8 @@ describe("the conversation", () => {
       within(panel).findByText("No comments yet."),
     ).resolves.toBeInTheDocument();
     expect(
-      within(panel).queryByRole("heading", { name: "Comments" }),
-    ).not.toBeInTheDocument();
+      within(panel).getByRole("group", { name: "Whose comments" }),
+    ).toHaveTextContent("All0People0Agents0");
   });
 
   it("hides a comment's actions while it is edited", async () => {

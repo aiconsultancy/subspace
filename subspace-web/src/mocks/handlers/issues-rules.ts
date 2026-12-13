@@ -81,7 +81,36 @@ export function labelProblem(labelIds: unknown) {
     : problem(400, "Labels must be active and belong to the organisation.");
 }
 
-/** Why the persona may not make this edit, or null when it may. */
+/**
+ * A state change's refusal, or null: like the API, a tracker's state is
+ * derived from its sub-issues, and a state must be one of the project's
+ * own and not a duplicate state (a duplicate is marked by linking it).
+ */
+function stateProblem(
+  issue: IssueRecord,
+  change: Readonly<Record<string, unknown>>,
+) {
+  const stateId = change["stateId"];
+
+  if (stateId === undefined || stateId === null) return null;
+
+  if ((change["type"] ?? issue.type) === "tracker")
+    return problem(
+      400,
+      "Tracker state is derived. Confirm moving its open children.",
+    );
+
+  const state = (workflows[issue.projectKey] ?? []).find(
+    (item) => item.id === stateId,
+  );
+
+  if (state === undefined || state.type === "duplicate")
+    return problem(400, "Select a writable state from this project.");
+
+  return null;
+}
+
+/** Why the persona may not make this edit, or null when it may, in the API's order. */
 export function editProblem(
   issue: IssueRecord,
   change: Readonly<Record<string, unknown>>,
@@ -89,13 +118,13 @@ export function editProblem(
   if (!canEdit(issue.projectKey))
     return problem(403, "You do not have permission to do that.");
 
+  if (issue.archivedAt !== null)
+    return problem(409, "Unarchive the issue and project before editing.");
+
   if (change["version"] !== issue.version)
-    return problem(409, "Someone else changed this issue.", {
+    return problem(409, "The issue version is stale.", {
       currentVersion: issue.version,
     });
-
-  if (issue.archivedAt !== null)
-    return problem(409, "Unarchive this issue before changing it.");
 
   // Like the API: a tracker has no estimate, so a change to one drops it.
   const tracker = (change["type"] ?? issue.type) === "tracker";
@@ -106,15 +135,9 @@ export function editProblem(
   if (tracker && estimate !== null)
     return problem(400, "Trackers cannot have an estimate.");
 
-  const stateId = change["stateId"];
+  const refused = stateProblem(issue, change);
 
-  if (
-    typeof stateId === "string" &&
-    !(workflows[issue.projectKey] ?? []).some((state) => state.id === stateId)
-  )
-    return problem(422, "Check the highlighted fields.", {
-      errors: { stateId: ["Choose a status from this project."] },
-    });
+  if (refused) return refused;
 
   const parentId = change["parentId"];
 

@@ -92,7 +92,7 @@ export function taskTooltip(value) {
   const body = excerpt.length > HOVER_LENGTH
     ? excerpt.slice(0, HOVER_LENGTH).replace(/[\uD800-\uDBFF]$/, "").trimEnd()
     : excerpt;
-  return `<div class="task-prose">${formatted(body)}</div>${shortened ? '<small class="tip-more">Full task in crew details</small>' : ""}`;
+  return `<div class="task-prose">${formatted(body)}</div>${shortened ? `<small class="tip-more">Full task in the agent's details</small>` : ""}`;
 }
 
 export function taskText(value, key) {

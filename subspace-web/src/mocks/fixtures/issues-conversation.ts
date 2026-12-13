@@ -43,7 +43,7 @@ export const commentSeeds: readonly CommentSeed[] = [
   {
     id: commentId(3),
     issue: "PLAT-31",
-    author: "orion",
+    author: "perseus",
     body: "The stream now sends a keepalive every 15 seconds. Ready for review.",
     at: "2026-11-29T15:42:00Z",
     resolvedBy: "rui",
@@ -71,7 +71,7 @@ export const commentSeeds: readonly CommentSeed[] = [
   {
     id: commentId(6),
     issue: "PLAT-4",
-    author: "lyra",
+    author: "lynx",
     body: "Lists refresh after a change in under a second on the test project.",
     at: "2026-12-02T14:00:00Z",
   },
@@ -96,7 +96,7 @@ export const activitySeeds: readonly ActivitySeed[] = [
   {
     issue: "PLAT-31",
     kind: "issue.changed",
-    actor: "orion",
+    actor: "perseus",
     at: "2026-11-25T08:15:00Z",
     data: {
       fields: ["stateId"],
@@ -115,7 +115,7 @@ export const activitySeeds: readonly ActivitySeed[] = [
   {
     issue: "PLAT-31",
     kind: "item.completed",
-    actor: "orion",
+    actor: "perseus",
     at: "2026-11-29T15:40:00Z",
     data: { todoId: "00000000-0000-4000-8000-000000000901" },
   },
@@ -129,7 +129,7 @@ export const activitySeeds: readonly ActivitySeed[] = [
   {
     issue: "PLAT-1",
     kind: "issue.state-derived",
-    actor: "orion",
+    actor: "perseus",
     at: "2026-11-25T08:15:00Z",
     data: { stateId: "00000000-0000-4000-8000-000000000514" },
   },
@@ -153,21 +153,21 @@ export const todoSeeds: readonly TodoSeed[] = [
     issue: "PLAT-31",
     text: "Add the events endpoint",
     done: true,
-    by: "orion",
+    by: "perseus",
   },
   {
     id: todoId(2),
     issue: "PLAT-31",
     text: "Send a keepalive every 15 seconds",
     done: false,
-    by: "orion",
+    by: "perseus",
   },
   {
     id: todoId(3),
     issue: "PLAT-31",
     text: "Close the stream after three minutes",
     done: false,
-    by: "orion",
+    by: "perseus",
   },
   {
     id: todoId(4),

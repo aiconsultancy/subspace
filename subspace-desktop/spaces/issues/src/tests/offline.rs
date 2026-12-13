@@ -1,6 +1,6 @@
 //! Synthetic numeric-loopback Subspace API for board interaction tests.
 use crate::{Issues, fixture, link};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -41,7 +41,7 @@ fn hold(held: &AtomicBool) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
-fn refusal(path: &str, switches: &Switches) -> Option<(u16, String)> {
+pub(crate) fn refusal(path: &str, switches: &Switches) -> Option<(u16, String)> {
     list_refusal(path, switches)
         .or_else(|| scalar_refusal(path, switches))
         .or_else(|| page_refusal(path, switches))
@@ -102,6 +102,7 @@ pub(crate) fn api(path: &str, switches: &Switches) -> Value {
         "/images",
         "/attachments",
         "/documents",
+        "/evidence",
         "/pull-requests",
     ]
     .iter()
@@ -145,7 +146,7 @@ fn metadata(path: &str) -> Option<Value> {
     }
     None
 }
-fn detail(identifier: &str) -> Value {
+pub(crate) fn detail(identifier: &str) -> Value {
     let mut issue = row(
         identifier,
         if identifier == "1" {
@@ -172,17 +173,30 @@ pub(crate) fn offline() -> Offline {
 pub(crate) fn offline_with(
     custom: impl Fn(&Request) -> Option<(u16, String)> + Send + Sync + 'static,
 ) -> Offline {
+    offline_with_headers(move |request| {
+        custom(request).map(|(status, body)| (status, Vec::new(), body))
+    })
+}
+
+pub(crate) fn offline_with_headers(
+    custom: impl Fn(&Request) -> Option<(u16, Vec<(String, String)>, String)> + Send + Sync + 'static,
+) -> Offline {
     let switches = Arc::new(Switches::default());
     let answers = switches.clone();
     let mock = Mock::with_bytes(move |request| {
-        let (status, body) = custom(request)
-            .or_else(|| refusal(&request.path, &answers))
-            .unwrap_or_else(|| (200, api(&request.path, &answers).to_string()));
-        let headers = if status == 403 && request.path.starts_with("/api/v1/decisions") {
-            vec![("content-type".into(), "application/problem+json".into())]
-        } else {
-            Vec::new()
-        };
+        let (status, mut headers, body) = custom(request).unwrap_or_else(|| {
+            let (status, body) = refusal(&request.path, &answers)
+                .unwrap_or_else(|| (200, api(&request.path, &answers).to_string()));
+            (status, Vec::new(), body)
+        });
+        if status == 403
+            && request.path.starts_with("/api/v1/decisions")
+            && !headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            headers.push(("content-type".into(), "application/problem+json".into()));
+        }
         (status, headers, body.into_bytes())
     });
     Offline { mock, switches }
@@ -215,10 +229,21 @@ pub(crate) fn settle_board(
     cx: &mut VisualTestContext,
     done: impl Fn(&Issues) -> bool,
 ) {
+    settle_with(board, cx, Issues::poll_hub, done);
+}
+
+/// Runs `step` on the board every few milliseconds, as a timer would,
+/// until `done`.
+pub(crate) fn settle_with(
+    board: &Entity<Issues>,
+    cx: &mut VisualTestContext,
+    step: impl Fn(&mut Issues, &mut Context<Issues>),
+    done: impl Fn(&Issues) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
-        board.update(cx, |board, cx| board.poll_hub(cx));
+        board.update(cx, |board, cx| step(board, cx));
         if cx.update(|_, cx| done(board.read(cx))) {
             return;
         }

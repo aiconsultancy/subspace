@@ -92,13 +92,8 @@ pub(super) fn refresh_scope(weak: &Weak<Shared>, client: &crate::Client) {
 /// Tells the Spaces what the organisation serves may have changed, so they
 /// read their initiatives again.
 pub(super) fn announce(weak: &Weak<Shared>) {
-    let Some(shared) = weak.upgrade() else {
-        return;
-    };
-    let mut state = lock(&shared.state);
-    if state.is_running() {
-        state.snapshot.scope_epoch = state.snapshot.scope_epoch.wrapping_add(1);
-        state.changed();
+    if let Some(shared) = weak.upgrade() {
+        lock(&shared.state).announce_scope();
     }
 }
 

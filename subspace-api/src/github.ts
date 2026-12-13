@@ -1,10 +1,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Context, Effect, Option, Redacted, Schema } from "effect";
 import { marked, type Token } from "marked";
-import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import type { Database } from "./db";
 import { onBackend } from "./db/selected";
 import { listFleetCheckouts } from "./fleet-checkouts";
+import { fleetRepositories } from "./fleet-repositories";
+import { FleetRef } from "./fleets";
 import { type createGitHubClient } from "./github-app";
 import { repositoryProjects } from "./github-projects";
 import { githubStatus } from "./github-poll";
@@ -13,7 +15,7 @@ import { Version } from "./initiative-contract";
 import { lockIssues } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem, Unauthorised } from "./problems";
-import { Project } from "./projects";
+import { Project, ProjectKey } from "./projects";
 import { pullRequestLinks } from "./schema";
 import { observePullWith, recordDeploymentWith } from "./stores/github-event-writes/policy";
 import {
@@ -31,7 +33,7 @@ import {
   setRepositoriesWith,
 } from "./stores/github-read-settings/policy";
 import { githubReadSettingsSqlite } from "./stores/github-read-settings/sqlite";
-import { Line, NullableString, PageQuery, Ref, Timestamp, Uuid, pageOf } from "./validation";
+import { Line, Name, NullableString, PageQuery, Ref, Timestamp, Uuid, pageOf } from "./validation";
 
 export class GithubIntegration extends Context.Service<
   GithubIntegration,
@@ -60,6 +62,14 @@ const RepoList = Schema.Struct({
     }),
   ),
 });
+const FleetRepository = Schema.Struct({
+  repository: Repo,
+  url: Schema.String,
+  initiatives: Schema.Array(Schema.Struct({ id: Uuid, name: Name })),
+  projects: Schema.Array(
+    Schema.Struct({ id: Uuid, key: ProjectKey, name: Name, initiativeId: Uuid }),
+  ),
+}).annotate({ identifier: "FleetRepository" });
 export const SetRepos = Schema.Struct({
   version: Version,
   repositories: Schema.Array(Repo).check(Schema.isMaxLength(50)),
@@ -342,6 +352,15 @@ export const githubGroup = HttpApiGroup.make("github")
       success: Schema.Struct({ repositories: Schema.Array(Repo) }),
       error: endpointErrors,
     }),
+    HttpApiEndpoint.get("fleetRepositories", "/fleets/:reference/repositories", {
+      params: { reference: FleetRef },
+      query: PageQuery,
+      success: pageOf(FleetRepository),
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "The repositories a fleet works on, by fleet ID or slug, in name order. An initiative is the fleet's when the fleet is in its nearest nonempty set of fleet assignments, its own or an ancestor's. A repository counts when one of the fleet's unarchived initiatives lists it or one of their unarchived projects links it, and comes with those initiatives and projects. Archived initiatives and everything below them are left out. Available to the fleet's agents and organisation administrators.",
+    ),
     HttpApiEndpoint.put("setFleetCheckout", "/projects/:reference/repositories/fleet-checkout", {
       params,
       payload: SetRepos,
@@ -410,6 +429,13 @@ export const githubHandlers = (
       handleDb(Effect.flatMap(CurrentMember, (member) => repoList(member, params.reference))),
     )
     .handle("fleetCheckouts", () => handleDb(Effect.flatMap(CurrentMember, listFleetCheckouts)))
+    .handle("fleetRepositories", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          fleetRepositories(member, params.reference, query),
+        ),
+      ),
+    )
     .handle("setFleetCheckout", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>

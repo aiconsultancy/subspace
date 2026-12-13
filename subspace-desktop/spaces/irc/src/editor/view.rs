@@ -7,6 +7,7 @@ use gpui_kit::{
     ParentElement as _, Render, Styled as _, TestSupportExt as _, Window, div,
 };
 use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::avatar::{AgentRank, FleetUniverse};
 use subspace_framework::dashboard::fields::{self, InputRole};
 use subspace_framework::dashboard::toggle::{switch, toggle_row};
 use subspace_framework::dashboard::{Tokens, reveal};
@@ -107,15 +108,29 @@ fn manual_networks(cx: &mut Context<IrcSettings>) -> Div {
     )
 }
 
+/// The captain notifications switch's label and note in `universe`'s
+/// words: *Notify ship captains*, *Notify set actors*.
+pub(super) fn captain_notification_words(universe: FleetUniverse) -> (String, String) {
+    let ship = universe.ship().one_lower;
+    let captain = AgentRank::Captain.title_in(universe);
+    (
+        format!("Notify {ship} {captain}s"),
+        format!(
+            "Post to the {ship}’s initiative channel when its PR merges or its deployment starts, fails or succeeds."
+        ),
+    )
+}
+
 fn captain_notifications(
     editor: &IrcSettings,
     tokens: &Tokens,
     cx: &mut Context<IrcSettings>,
 ) -> Div {
+    let (label, note) = captain_notification_words(FleetUniverse::current(cx));
     v_flex()
         .gap_2()
         .child(toggle_row(
-            "Notify ship captains",
+            label,
             switch("irc-captain-notifications", cx)
                 .checked(editor.captain_notifications)
                 .disabled(!editor.enabled)
@@ -124,10 +139,7 @@ fn captain_notifications(
                     cx.notify();
                 })),
         ))
-        .child(fields::note(
-            tokens,
-            "Post to the ship’s initiative channel when its PR merges or its deployment starts, fails or succeeds.",
-        ))
+        .child(fields::note(tokens, note))
 }
 
 fn network_list(editor: &IrcSettings, tokens: &Tokens, cx: &mut Context<IrcSettings>) -> Div {

@@ -129,7 +129,7 @@ export function ancestors(row: InitiativeRow, rows: InitiativeRows) {
 }
 
 /** Each branch inherits the nearest nonempty set of fleet assignments. */
-function effectiveFleets(row: InitiativeRow, rows: InitiativeRows) {
+export function effectiveFleets(row: InitiativeRow, rows: InitiativeRows) {
   return (
     [row, ...ancestors(row, rows).reverse()].map(directFleetIds).find((ids) => ids.length > 0) ?? []
   );
@@ -152,6 +152,7 @@ export function fleetAgentOf(
   );
 }
 
+/** Whether an initiative is archived itself or lies below an archived one. */
 export function inArchivedBranch(row: InitiativeRow, rows: InitiativeRows) {
   return row.archived || ancestors(row, rows).some((parent) => parent.archived);
 }

@@ -251,7 +251,7 @@ fn author(comment: &Comment) -> String {
 fn event(entry: &IssueActivity, timestamp: String, tokens: &Tokens) -> AnyElement {
     let change = match entry.activity.kind() {
         ActivityKind::Other => "Issue activity recorded".into(),
-        kind => activity_words::change(kind, entry.activity.completed_item_count()),
+        _ => activity_words::change(&entry.activity),
     };
     let actor = activity_words::actor_name(entry.activity.actor());
     let summary = actor.map_or_else(|| change.clone(), |actor| format!("{actor} · {change}"));

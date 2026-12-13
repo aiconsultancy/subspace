@@ -1,0 +1,109 @@
+import { useRef, useState } from "react";
+import { toast } from "sonner";
+
+import { useServices } from "@/app/services-context.ts";
+import { toApiError } from "@/lib/api/errors.ts";
+import { writeProblem } from "@/lib/api/messages.ts";
+
+import { evidenceNeighbours } from "./use-evidence-item-focus.ts";
+
+interface RemovalFocus {
+  readonly opener: HTMLButtonElement;
+  readonly neighbours: readonly string[];
+}
+
+interface RemovalOptions<T> {
+  readonly successMessage: string;
+  readonly canRemove: (selection: T) => boolean;
+  readonly focusFallback: (neighbours: readonly string[]) => void;
+}
+
+/** Owns the selection until the dialog closes and tracks any pending removal. */
+export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
+  successMessage,
+  canRemove,
+  focusFallback,
+}: RemovalOptions<T>) {
+  const { sessionResets } = useServices();
+  const [selection, setSelection] = useState<T | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const focus = useRef<RemovalFocus>(null);
+  const pending = useRef<{ dismissed: boolean }>(null);
+
+  // Retire the selection before children render if a read or access change closes it.
+  if (selection !== null && !canRemove(selection)) setSelection(null);
+
+  function open(target: T, opener: HTMLButtonElement, ids: readonly string[]) {
+    focus.current = { opener, neighbours: evidenceNeighbours(ids, target.id) };
+    setSelection(target);
+  }
+
+  async function remove(write: (target: T) => Promise<unknown>) {
+    if (selection === null) return;
+
+    const scope = sessionResets.scope();
+    const attempt = { dismissed: false };
+
+    pending.current = attempt;
+    setProblem(null);
+    setBusy(true);
+
+    let message: string | null = null;
+
+    try {
+      await write(selection);
+    } catch (error) {
+      const failure = toApiError(error);
+
+      message =
+        failure.kind === "versionConflict"
+          ? "This evidence changed. Review it before removing it."
+          : writeProblem(failure, "evidence");
+    }
+
+    if (!scope.current) return;
+
+    pending.current = null;
+    setBusy(false);
+    setProblem(message);
+
+    if (message === null && attempt.dismissed) toast.success(successMessage);
+  }
+
+  return {
+    selection,
+    open,
+    busy,
+    problem,
+    remove,
+    handleDismiss: () => {
+      if (pending.current !== null) pending.current.dismissed = true;
+
+      setSelection(null);
+    },
+    handleRestoreFocus: (event: Event) => {
+      event.preventDefault();
+
+      const target = focus.current;
+
+      focus.current = null;
+
+      if (target === null) return;
+
+      const active = document.activeElement;
+      const dialog = event.target;
+
+      if (
+        active !== document.body &&
+        active?.isConnected &&
+        !(dialog instanceof Node && dialog.contains(active))
+      )
+        return;
+
+      if (target.opener.isConnected && !target.opener.disabled)
+        target.opener.focus();
+      else focusFallback(target.neighbours);
+    },
+  };
+}

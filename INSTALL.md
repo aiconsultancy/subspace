@@ -1,8 +1,25 @@
 # Install Subspace
 
 This page gets a Subspace fleet running and connects the desktop app to it.
-Clone the repository, open your coding agent (Claude Code, Codex or another)
-in it, and ask it to set Subspace up. The agent reads this page, asks you a few
+Your coding agent can do it with you. The quickest way is the `subspace`
+plugin, which needs Node.js 22 or later. Add it to Claude Code:
+
+```sh
+claude plugin marketplace add aiconsultancy/subspace --sparse .claude-plugin agent-skills
+claude plugin install subspace@subspace
+```
+
+Or to Codex:
+
+```sh
+codex plugin marketplace add aiconsultancy/subspace --sparse .agents/plugins --sparse agent-skills
+codex plugin add subspace@subspace
+```
+
+Then start a new session and ask it to install Subspace. It clones this
+repository and follows this page. Without the plugin, clone the repository,
+open your coding agent (Claude Code, Codex or another) in it, and ask it to
+set Subspace up. Either way the agent reads this page, asks you a few
 questions and runs the installer for you. You can also follow it yourself.
 
 We recommend a fleet VM in your cloud, reached over a private network
@@ -380,12 +397,18 @@ answer it now.
 13. **Local agent skills.** Should their own coding agents (Claude Code,
     Codex, OpenCode) get Subspace skills in their user profile, so they can
     use the tracker and talk to the fleet? Should Claude Desktop use the
-    tracker too (hosted API with device pairing or WorkOS only)? Which
-    agents, and what name should those agents use for them? You install them
-    at the end. See
+    tracker too? Which agents, and what name should those agents use for
+    them? Their helpers need Node.js 22 or later on that computer. You
+    install them at the end. See
     [Use your local agents with the fleet](#use-your-local-agents-with-the-fleet).
     A deployment repository (question 20) carries the skills for its own
-    folder; these are for working from any folder. **Default: no.**
+    folder; these are for working from any folder. An agent with the
+    `subspace` plugin, such as one installing Subspace from it, is one of
+    these agents: the installer leaves its skills, and in Claude Code its
+    MCP server, to the plugin. Local agents cannot reach the local demo
+    (`--local-demo`), whose services are only on Subspace Desktop's own
+    network: for them, a VM on this computer uses `--local` (with `--demo`
+    for the demo data) and the tunnel. **Default: no.**
 14. **Slack or Teams** (optional). Should stakeholders reach the rear admiral
     in Slack or Microsoft Teams? Slack works with a private VM as is
     ([Slack](docs/slack.md)). Teams needs an Azure VM and one public callback
@@ -486,9 +509,9 @@ answer it now.
     skills and the MCP registration so that people and their local agents
     can work with the fleet from their own machines. Offer to create it with
     the [scaffold](#keep-your-deployment-in-a-repository-of-your-own): ask
-    for its folder and name, and with a hosted API its address and WorkOS
-    client ID. Creating the private repository on GitHub and pushing to it
-    is outward-facing: ask for that separately. **Default: yes for a cloud
+    for its folder and name, and with a hosted API its address. Creating
+    the private repository on GitHub and pushing to it is outward-facing:
+    ask for that separately. **Default: yes for a cloud
     or hosted deployment, no for a trial on a local VM.**
 21. **Which toolchains do the repositories need?** The VM has Git, Bun, a
     C/C++ build toolchain, Python, Node 24 and the screenshot tools (Xvfb,
@@ -1435,24 +1458,33 @@ Your own coding agents can work with the fleet too: read and update issues,
 log decisions, write documents, and talk to the rear admiral and captains on
 IRC. The [Subspace skills](agent-skills/README.md) add this to Claude Code,
 Codex and OpenCode, each in its own form, and register the Subspace API's MCP
-server with them. With a hosted API, `--agents claude-desktop` also registers
-it in Claude Desktop, which shows issues and decisions as cards; quit and
-reopen Claude Desktop afterwards. For a hosted WorkOS API, first create
-`~/.subspace/agent.json` with the API URL and AuthKit client ID. See the
-[hosted API setup](agent-skills/README.md#hosted-api-with-workos) for the
-settings and WorkOS callback registration.
+server with them. `--agents claude-desktop` also registers it in Claude
+Desktop, which shows issues and decisions as cards; quit and reopen Claude
+Desktop afterwards. The skills' helpers need Node.js 22 or later.
+
+Without settings, agents use the fleet's API through its tunnel with
+development sign-in: keep the tunnel running with
+`./install.sh tunnel --background`. For any other API, such as a hosted one,
+connect this computer to it first:
 
 ```sh
+node agent-skills/bin/subspace_token.mjs --setup --api-url https://subspace.example.com
 ./install.sh skills --agents claude,codex,opencode --name "Your Name"
 ```
 
-For WorkOS, run `python3 ~/.subspace/bin/subspace_token.py --login` once and
-complete sign-in in the browser. The agents then share the session and
-refresh it as needed. For development sign-in, keep the fleet's tunnel
-running with `./install.sh tunnel --background`.
+`--setup` reads the API's sign-in settings from its `/config.json`, signs
+you in the way the API offers (this computer's pairing in Subspace Desktop,
+WorkOS in your browser, Microsoft Entra through the Azure CLI, or
+development sign-in), checks who you are and saves the address in
+`~/.subspace/agent.json`. The agents then share the sign-in and refresh it
+as needed. Check it with `node ~/.subspace/bin/subspace_token.mjs --me`;
+`--login` signs in to WorkOS again, or says what to do for the other
+methods. Claude Code and Codex can use the `subspace` plugin instead (see
+[agent-skills/](agent-skills/README.md)): the installer finds it and leaves
+the skills, and in Claude Code the MCP server, to the plugin.
 
 On Windows, use `.\install.ps1 skills ...` and
-`py "$HOME/.subspace/bin/subspace_token.py" --login` for WorkOS.
+`node "$HOME/.subspace/bin/subspace_token.mjs" --me`.
 The installer changes your agents' user profiles, so agents run it only
 when the user agreed to it in the plan. Local agents sign in with
 **your** login. They must always say they are an agent acting for you, with
@@ -1472,7 +1504,7 @@ Create its skeleton from this checkout:
 
 ```sh
 python3 deployment-repo/scaffold.py --dir ../example-deployment --name "Example Org" \
-  --api-url https://api.example.com --workos-client-id client_EXAMPLE --dry-run
+  --api-url https://api.example.com --dry-run
 ```
 
 Without `--dry-run` it writes the pins (the latest releases unless you pass
@@ -1605,10 +1637,11 @@ reported firewall or sign-in problem before rerunning setup.
 
 Setup limits officers and their crew to public network destinations and local
 fleet services. Private IPv4 and IPv6 destinations are blocked, with access to
-the VM's configured DNS resolvers. If officers need a private TCP service,
-set it explicitly with `--agent-egress HOST:PORT`, for example
-`--agent-egress git.example.com:443`. Repeat the option to set several
-destinations. The list is saved, and `--agent-egress ''` clears it.
+the VM's configured DNS resolvers. To allow private TCP services, pass
+`--agent-egress` with a host or CIDR and a port. See
+[Officer egress](subspace-installer/README.md#officer-egress) for syntax and
+examples. Repeat the option to set several destinations. The list is saved,
+and `--agent-egress ''` clears it.
 
 - Local Lima VM: `limactl shell <target>` uses SSH too; if that fails, wait
   for the rollback, or stop and start the VM (`./install.sh stop`, then

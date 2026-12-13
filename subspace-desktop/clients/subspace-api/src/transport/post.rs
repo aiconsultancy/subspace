@@ -33,7 +33,7 @@ pub(crate) fn put_json(
     )
 }
 
-fn send_json(
+pub(crate) fn send_json(
     client: &Client,
     url: &url::Url,
     request: ureq::RequestBuilder<ureq::typestate::WithBody>,
@@ -43,8 +43,10 @@ fn send_json(
     prepare(url);
     let mut request = request
         .header("User-Agent", USER_AGENT)
-        .header("Accept", "application/json")
-        .header("Content-Type", "application/json");
+        .header("Accept", "application/json");
+    if !body.is_empty() {
+        request = request.header("Content-Type", "application/json");
+    }
     if let Some(jwt) = &client.access_jwt {
         request = request.header("Authorization", super::bearer_value(jwt));
     }

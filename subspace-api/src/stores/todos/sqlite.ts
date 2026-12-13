@@ -1,4 +1,3 @@
-import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -7,11 +6,8 @@ import {
   type SqliteIssueTransaction,
   type AppendSqliteIssueActivity,
   type SqliteIssueActivity,
-  touchIssueSqlite,
 } from "../issue-activity/sqlite";
-import { lookupIssueSqlite } from "../issue-lookup/sqlite";
-import { projectAccessSqlite } from "../project-access/sqlite";
-import { lookupProjectSqlite } from "../project-lookup/sqlite";
+import { issueScopeReadsSqlite, issueScopeWritesSqlite } from "../issue-scope/sqlite";
 import type { TodoReadStore, TodoStore } from "./contract";
 import { addTodos, editTodo, listTodos, reorderTodos, type TodoAdd, type TodoEdit } from "./policy";
 import {
@@ -25,45 +21,24 @@ import {
 /** The reads a todo list and every write's preconditions make, inside the caller's transaction. */
 export function sqliteTodoReadStore(tx: SqliteIssueTransaction): TodoReadStore {
   return {
-    ...projectAccessSqlite(tx),
-    projectLookup: (organisationId, reference, policy) =>
-      lookupProjectSqlite(tx, organisationId, reference, policy),
-    issueByReference: (organisationId, reference) =>
-      lookupIssueSqlite(tx, organisationId, reference),
+    ...issueScopeReadsSqlite(tx),
     rows: (organisationId, issueId) =>
       tx
         .select()
         .from(sqlite.todos)
         .where(todoIssueScope(sqlite.todos, organisationId, issueId))
         .orderBy(sqlite.todos.position),
-    profiles: (organisationId, userIds) =>
-      tx
-        .select()
-        .from(sqlite.users)
-        .where(
-          and(
-            eq(sqlite.users.organisationId, organisationId),
-            inArray(sqlite.users.id, [...userIds]),
-          ),
-        ),
   };
 }
 
-/**
- * The todo writes and their activity, inside one SQLite write transaction. Activity goes through
- * `append`, which records the audit, inbox and live rows in that transaction and publishes after
- * it commits.
- */
+/** The todo writes and their activity, inside one SQLite write transaction. */
 export function sqliteTodoStore(
   tx: SqliteIssueTransaction,
   append: AppendSqliteIssueActivity,
 ): TodoStore {
   return {
     ...sqliteTodoReadStore(tx),
-    // BEGIN IMMEDIATE holds the write lock for the whole transaction, so the issue needs no row lock.
-    lockIssues: () => Effect.void,
-    // Resolution used this transaction and tenant; BEGIN IMMEDIATE keeps that row unchanged.
-    lockIssue: (_organisationId, resolved) => Effect.succeed(resolved),
+    ...issueScopeWritesSqlite(tx, append),
     row: (organisationId, issueId, todoId) =>
       tx
         .select()
@@ -112,8 +87,6 @@ export function sqliteTodoStore(
         .set(todoPlacementValues(sqlite.todos, placement, sqlite.epochMilliseconds))
         .where(todoRowScope(sqlite.todos, organisationId, issueId, placement.todoId))
         .pipe(Effect.asVoid),
-    touchIssue: (organisationId, issueId) => touchIssueSqlite(tx, organisationId, issueId),
-    recordActivity: (activity) => append(activity).pipe(Effect.asVoid),
   };
 }
 

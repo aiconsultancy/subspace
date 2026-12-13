@@ -10,6 +10,7 @@ import { REF_KIND_ATTRIBUTE } from "@/lib/refs/ref-dom.ts";
 
 import { MarkdownFileImage } from "./MarkdownFileImage.tsx";
 import { RefMark } from "./RefMark.tsx";
+import { SCROLLS_ATTRIBUTE } from "./viewer-keys.ts";
 
 import type { ReactNode } from "react";
 import type { RefKind } from "@/lib/refs/ref-pattern.ts";
@@ -152,6 +153,31 @@ function convertElement(
   }
 
   const props = elementProps(element, key);
+
+  // Keep the table native inside the focusable scroll area.
+  if (tag === "table") {
+    return (
+      <div
+        key={key}
+        className="markdown-table-scroll"
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The wrapper names the native table's scroll area.
+        role="group"
+        aria-label="Table"
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- The focused wrapper scrolls with the arrow keys.
+        tabIndex={0}
+        data-scrolls=""
+      >
+        {createElement(tag, props, ...convertChildren(element, actions, key))}
+      </div>
+    );
+  }
+
+  if (tag === "pre") {
+    props["tabIndex"] = "0";
+    props[SCROLLS_ATTRIBUTE] = "";
+    props["aria-label"] = "Code block";
+    props["role"] = "group";
+  }
 
   if (tag === "a" && fileIndex !== null) {
     return (

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use subspace_client_fleet::{Error, model::ShipDetail};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 use super::{DetailState, Roster, assert_progress, member, roster};
 
@@ -76,13 +77,23 @@ fn missing_route_uses_the_current_roster() {
     let mut state = DetailState::new(Roster::find(Some(ship), "wren"), 0);
     let first = state.begin().unwrap();
     state.finish(first, Err(Error::NotFound));
-    let (shown, note, _) = state.shown(true);
+    let (shown, note, _) = state.shown(true, Default::default());
     assert_eq!(shown.unwrap().name, "Wren");
     assert_eq!(
-        note,
+        note.as_deref(),
         Some(
-            "Crew detail is unavailable. Showing the ship's roster data. Older Stargate gateways don't serve crew detail."
+            "Crew member detail is unavailable. Showing the ship's roster data. Older Stargate gateways don't serve it."
         )
+    );
+    assert_eq!(
+        state.shown(true, FleetUniverse::Movies).1.as_deref(),
+        Some(
+            "Runner detail is unavailable. Showing the set's roster data. Older Stargate gateways don't serve it."
+        )
+    );
+    assert_eq!(
+        state.shown(false, FleetUniverse::Business).1.as_deref(),
+        Some("The team's current roster is unavailable.")
     );
     assert!(!state.can_retry());
     assert_eq!(state.retry_delay(), None);
@@ -257,7 +268,10 @@ fn a_stale_assignment_read_still_holds_the_same_route_for_retry_after() {
     state.finish(flight, Err(Error::Busy(Some(31))));
     assert_eq!(state.begin(), None, "the new assignment must wait");
     assert_eq!(state.retry_delay(), Some(Duration::from_secs(31)));
-    assert!(state.shown(true).1.is_none(), "the old error is not shown");
+    assert!(
+        state.shown(true, Default::default()).1.is_none(),
+        "the old error is not shown"
+    );
     assert_progress(&state, "Reviewing…");
 
     state.retry_elapsed();

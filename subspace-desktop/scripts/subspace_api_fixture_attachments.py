@@ -143,8 +143,9 @@ class AttachmentHandler:
             raise Problem(404, 'Media not found.')
         return 200, MediaBytes(record['bytes'], record['contentType'], record['fileName'], match[1] == 'media')
 
-    def read_multipart(self, image):
-        limit = 10 * 1024 * 1024 if image else 10_000_000
+    def read_multipart(self, image, *, limit=None, with_request_key=False):
+        if limit is None:
+            limit = 10 * 1024 * 1024 if image else 10_000_000
         try:
             size = int(self.headers.get('Content-Length', '0'))
         except ValueError as error:
@@ -154,9 +155,11 @@ class AttachmentHandler:
         mime = self.headers.get('Content-Type', '')
         message = BytesParser(policy=email_policy).parsebytes(f'Content-Type: {mime}\r\n\r\n'.encode() + self.rfile.read(size))
         parts = list(message.iter_parts())
-        if len(parts) != 1 or parts[0].get_param('name', header='Content-Disposition') != 'file':
+        names = [part.get_param('name', header='Content-Disposition') for part in parts]
+        keyed = with_request_key and sorted(names, key=str) == ['file', 'idempotencyKey']
+        if names != ['file'] and not keyed:
             raise Problem(400, 'Send one file field.')
-        part = parts[0]
+        part = parts[names.index('file')]
         data, name, mime = part.get_payload(decode=True), part.get_filename(), part.get_content_type()
         if not name or len(name) > 255 or any(c in name for c in '/\\\r\n\x00') or not data or len(data) > limit:
             raise Problem(400, 'Invalid file.')
@@ -180,4 +183,7 @@ class AttachmentHandler:
             width, height = struct.unpack('!II', data[16:24])
             if width > 4096 or height > 4096 or width * height > 16_777_216:
                 raise Problem(400, 'Image dimensions are too large.')
+        if with_request_key:
+            key = parts[names.index('idempotencyKey')].get_content() if keyed else None
+            return name, mime, data, key
         return name, mime, data

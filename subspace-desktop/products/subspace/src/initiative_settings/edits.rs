@@ -5,6 +5,7 @@ use subspace_api_client::initiative_admin::{Initiative, Repositories, SettingsEr
 use subspace_api_client::{Client, initiatives::repositories};
 
 use super::{Page, Screen, refresh_assignments};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 const MAX_INITIATIVE_NAME: usize = 120;
 const MAX_DIRECT_FLEETS: usize = 100;
@@ -61,8 +62,8 @@ impl Page {
         if let Some(detail) = self.detail_mut() {
             if checked {
                 if detail.assigned.len() >= MAX_DIRECT_FLEETS {
-                    self.error =
-                        Some("An initiative can have up to 100 directly assigned fleets.".into());
+                    let universe = FleetUniverse::current(cx);
+                    self.error = Some(super::words::too_many(universe, MAX_DIRECT_FLEETS));
                     cx.notify();
                     return;
                 }
@@ -91,7 +92,7 @@ impl Page {
         let version = detail.initiative.version;
         let assigned = detail.assigned.clone();
         self.write(
-            "Saving fleets…",
+            "Saving the assignment…",
             move |client| client.save_initiative_fleets(&id, &assigned, version),
             |_, cx| refresh_assignments(cx),
             Self::apply_fleets,
@@ -108,7 +109,7 @@ impl Page {
         };
         detail.assigned = initiative.assigned_fleets().to_vec();
         detail.initiative = initiative;
-        self.confirmation = Some("Fleets saved.");
+        self.confirmation = Some("Assignment saved.");
     }
 
     pub(super) fn add_repository(&mut self, cx: &mut Context<Self>) {

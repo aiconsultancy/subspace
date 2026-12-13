@@ -67,10 +67,16 @@ export const cursorAfter = (filter: object, key: string) =>
 
 export type InboxCursorAnchor = { createdAt: Date; id: string };
 
+/** A sort key that puts earlier times first, with the ID as the tie-breaker. */
+export const ascendingTimeKey = (createdAt: Date, id: string) => `${createdAt.toISOString()}:${id}`;
+
+/** A sort key that puts later times first: the milliseconds left to the latest safe integer, then the ID. */
+export const descendingTimeKey = (createdAt: Date, id: string) =>
+  `${String(Number.MAX_SAFE_INTEGER - createdAt.valueOf()).padStart(16, "0")}:${id}`;
+
 // Keep the millisecond sort key and UUID tie-breaker used by existing inbox cursors.
 export function encodeInboxCursor(filter: object, { createdAt, id }: InboxCursorAnchor) {
-  const time = String(Number.MAX_SAFE_INTEGER - createdAt.valueOf()).padStart(16, "0");
-  return cursorAfter(filter, `${time}:${id}`);
+  return cursorAfter(filter, descendingTimeKey(createdAt, id));
 }
 
 export function readInboxCursor(filter: object, cursor?: string) {
@@ -91,6 +97,9 @@ export function cursorTime(column: SQLWrapper) {
 
 export const cursorTimeFromDate = (date: Date) => `${date.toISOString().slice(0, 23)}0000+00:00`;
 
+/** The ISO time, to the millisecond, of a cursor time. */
+export const isoFromCursorTime = (time: string) => `${time.slice(0, 23)}Z`;
+
 export function encodeCursor(time: string, id: string) {
   return Buffer.from(`${time}|${id}`, "utf8").toString("base64");
 }
@@ -109,7 +118,7 @@ export function readCursor(cursor?: string) {
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}\+00:00$/u.test(time) &&
       !time.startsWith("0000")
     ) {
-      const milliseconds = `${time.slice(0, 23)}Z`;
+      const milliseconds = isoFromCursorTime(time);
       const date = new Date(milliseconds);
       if (!Number.isNaN(date.valueOf()) && date.toISOString() === milliseconds)
         return Effect.succeed({ time, id, timeMs: date.getTime() } satisfies CursorPosition);

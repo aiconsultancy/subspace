@@ -4,13 +4,14 @@ import type { SqlError } from "effect/sql/SqlError";
 import type { Member } from "../../identity";
 import type { IssueForMediaRemoval } from "../../issue-media";
 import type { problem } from "../../problems";
-import type { issues, uploads, users } from "../../schema";
+import type { issues, projects, uploads, users } from "../../schema";
 
 export type MediaFilter = {
   readonly kind: "image" | "file" | "all";
   readonly state: "ready" | "removed";
 };
 export type IssueRow = typeof issues.$inferSelect;
+export type ProjectRow = typeof projects.$inferSelect;
 export type UploadRow = typeof uploads.$inferSelect;
 export type UploaderRow = typeof users.$inferSelect;
 export type MediaRow = { readonly upload: UploadRow; readonly uploader: UploaderRow };
@@ -26,6 +27,16 @@ export type IssueMediaScope = {
   readonly removal: RemovalCheck;
 };
 
+/** A project's ready files, optionally only those one person uploaded. */
+export type ProjectMediaFilter = { readonly uploadedById?: string };
+
+export type ProjectFile = MediaRow & { readonly project: ProjectRow };
+
+export type ProjectMediaScope = {
+  readonly project: ProjectRow | undefined;
+  readonly rows: readonly MediaRow[];
+};
+
 type StoreError = EffectDrizzleQueryError | SqlError | ReturnType<typeof problem<404>>;
 
 export type MediaReadStore = {
@@ -36,6 +47,21 @@ export type MediaReadStore = {
     filter: MediaFilter,
     read: (scope: IssueMediaScope) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | StoreError>;
+  /** The ready files of a project the member can read. An unreadable project gives no project and no rows. */
+  readonly projectMedia: <A, E>(
+    member: Member,
+    reference: string,
+    filter: ProjectMediaFilter,
+    read: (scope: ProjectMediaScope) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | StoreError>;
+  /**
+   * A ready project file by its ID, with its uploader and its project. A file whose project the
+   * member cannot read under their initiative scope is not found.
+   */
+  readonly projectFile: (
+    member: Member,
+    id: string,
+  ) => Effect.Effect<ProjectFile | undefined, StoreError>;
   readonly readyMedia: (
     organisationId: string,
     id: string,

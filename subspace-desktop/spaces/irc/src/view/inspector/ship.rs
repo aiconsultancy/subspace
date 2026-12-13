@@ -38,7 +38,9 @@ pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &mut Context<I
         return detail;
     }
     if content.loading {
-        return reason::view("Loading ship details…", reason::WAITING.to_owned(), cx);
+        let universe = FleetUniverse::current(cx);
+        let loading = format!("Loading {} details…", universe.ship().one_lower);
+        return reason::view(loading, reason::waiting(universe), cx);
     }
     let hub = board.hub.as_ref().map(|hub| hub.read(cx));
     let now = hub.map_or_else(Utc::now, |hub| hub.now);
@@ -60,7 +62,10 @@ pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &mut Context<I
             feedback::empty_line(
                 &Tokens::current(cx),
                 "irc-inspector-last-known-text",
-                "Showing the last known ship status.",
+                format!(
+                    "Showing the last known {} status.",
+                    FleetUniverse::current(cx).ship().one_lower
+                ),
             )
             .id("irc-inspector-last-known")
             .role(Role::Status)
@@ -92,7 +97,8 @@ fn fleet_part(
     cx: &mut Context<Irc>,
 ) -> AnyElement {
     let state = super::state_of(front.fleet.as_ref());
-    match (ship, reason::reason(&state)) {
+    let universe = FleetUniverse::current(cx);
+    match (ship, reason::reason(&state, universe)) {
         (Some(ship), _) => v_flex()
             .w_full()
             .min_w_0()
@@ -102,8 +108,8 @@ fn fleet_part(
             .into_any_element(),
         (None, Some((title, sentence))) => reason::view(title, sentence, cx),
         (None, None) => {
-            let (title, sentence) = reason::unshown(front.fleet.as_ref());
-            reason::view(title, sentence.to_owned(), cx)
+            let (title, sentence) = reason::unshown(front.fleet.as_ref(), universe);
+            reason::view(title, sentence, cx)
         }
     }
 }
@@ -153,10 +159,10 @@ fn card(ship: &ShipLive, captain: &str, activity: Option<AnyElement>, cx: &App) 
     let facts = figures(ship, universe)
         .into_iter()
         .map(|(label, value)| workspace::fact(label, value, cx));
-    let unavailable = ship
-        .unavailable
-        .clone()
-        .map(|reason| feedback::empty_line(&tokens, "irc-inspector-unavailable", reason));
+    let unavailable = ship.unavailable.clone().map(|reason| {
+        let reason = reason.unwrap_or_else(|| crew_unavailable(universe).to_owned());
+        feedback::empty_line(&tokens, "irc-inspector-unavailable", reason)
+    });
     v_flex()
         .w_full()
         .min_w_0()
@@ -221,14 +227,11 @@ fn crew_section(
 ) -> AnyElement {
     let tokens = Tokens::current(cx);
     let universe = FleetUniverse::current(cx);
+    let crew = universe.crew().many;
     let title = if ship.crew_partial {
-        universe.word(
-            "Crew · partial roster",
-            "Runners · partial roster",
-            "Engineers · partial roster",
-        )
+        format!("{crew} · partial roster")
     } else {
-        universe.word("Crew", "Runners", "Engineers")
+        crew.to_owned()
     };
     let section = workspace::section(title, cx);
     if ship.members.is_empty() {
@@ -270,11 +273,7 @@ fn crew_section(
 /// current; it has not arrived; or the ship has no crew.
 pub(super) fn crew_note(ship: &ShipLive, universe: FleetUniverse) -> &'static str {
     match ship.crew {
-        _ if ship.unavailable.is_some() => universe.word(
-            "Crew status unavailable.",
-            "Runner status unavailable.",
-            "Engineer status unavailable.",
-        ),
+        _ if ship.unavailable.is_some() => crew_unavailable(universe),
         Some((_, people)) if people > 0 && ship.crew_kept => universe.word(
             "The crew's detail is kept from an earlier read and not current, so it is not shown.",
             "The runner details are out of date.",
@@ -291,6 +290,15 @@ pub(super) fn crew_note(ship: &ShipLive, universe: FleetUniverse) -> &'static st
             "This team has no engineers.",
         ),
     }
+}
+
+/// That a ship's crew cannot be read, when the API gives no reason.
+pub(super) fn crew_unavailable(universe: FleetUniverse) -> &'static str {
+    universe.word(
+        "Crew status unavailable.",
+        "Runner status unavailable.",
+        "Engineer status unavailable.",
+    )
 }
 
 /// What a crew member is on: the task's phase and summary while working,

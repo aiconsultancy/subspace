@@ -12,6 +12,7 @@ use subspace_issues_core::test_support::row;
 use super::offline::{Offline, board_with_hub, offline_with, settle_board};
 use super::{has, press, render};
 use crate::Issues;
+use crate::navigator::Pane;
 
 const TRACKER: &str = "activity:trackers:1";
 const RECENT: &str = "activity:recent:2";
@@ -57,13 +58,13 @@ fn activity_uses_the_same_issue_view_and_keeps_both_list_selections(cx: &mut Tes
     press(cx, "escape");
     cx.update(|_, cx| {
         let board = board.read(cx);
-        assert!(board.activity.visible);
+        assert_eq!(board.pane, Pane::Activity);
         assert_eq!(board.list().selected().map(AsRef::as_ref), Some(TRACKER));
     });
     press(cx, "2");
     cx.update(|_, cx| {
         let board = board.read(cx);
-        assert!(!board.activity.visible);
+        assert_eq!(board.pane, Pane::List);
         assert_eq!(board.list().selected().map(AsRef::as_ref), Some("issue:1"));
     });
 }

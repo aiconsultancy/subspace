@@ -184,7 +184,7 @@ impl Client {
             is_active: bool,
         }
 
-        let rows: Vec<Type> = self.planning_pages(
+        let rows: Vec<Type> = self.get_pages(
             &["issue-document-types"],
             &[("includeRetired".into(), "true".into())],
         )?;

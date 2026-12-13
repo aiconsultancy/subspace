@@ -20,6 +20,7 @@ export interface PropertiesPanelProps {
   readonly project: Project | undefined;
   readonly states: readonly WorkflowState[] | undefined;
   readonly canEdit: boolean;
+  readonly evidenceCount?: number | undefined;
   /** Whether a property's draft differs from where it started, for the leave guard. */
   readonly onDirtyChange: (dirty: boolean) => void;
   /** A failed follow or unfollow, for the page's notice; null clears it. */
@@ -32,6 +33,7 @@ export function PropertiesPanel({
   project,
   states,
   canEdit,
+  evidenceCount,
   onDirtyChange,
   onNotice,
 }: PropertiesPanelProps) {
@@ -68,9 +70,9 @@ export function PropertiesPanel({
         </output>
       )}
       <dl className="flex flex-col text-[13px]">
-        {rowsFor(issue, editable).map((row) => (
+        {rowsFor(issue, editable, evidenceCount, canEdit).map((row) => (
           <PropertyRow
-            key={row}
+            key={row.id}
             row={row}
             issue={issue}
             project={project}

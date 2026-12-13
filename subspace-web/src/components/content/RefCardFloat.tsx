@@ -8,12 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import {
-  REF_CARD_ID,
-  cancelRefCardClose,
-  closeRefCard,
-  scheduleRefCardClose,
-} from "./ref-card-store.ts";
+import { REF_CARD_ID, refCards } from "./ref-card-store.ts";
 import { RefCardHostContext } from "./ref-card-host.ts";
 import { isInViewport, placeRefCard } from "./ref-card-position.ts";
 import { RefCardBody } from "./RefCardBody.tsx";
@@ -63,7 +58,7 @@ export function RefCardFloat({
       if (tileBox === undefined || element === null) return;
 
       if (!isInViewport(tileBox, viewport())) {
-        closeRefCard(tile);
+        refCards.close(tile);
 
         return;
       }
@@ -83,7 +78,7 @@ export function RefCardFloat({
       if (event.target instanceof Node && card.current?.contains(event.target))
         return;
 
-      if (mode === "hover") closeRefCard(tile);
+      if (mode === "hover") refCards.close(tile);
       else reposition();
     }
 
@@ -96,16 +91,23 @@ export function RefCardFloat({
     };
   }, [anchor, mode, tile]);
 
-  useEffect(() => cancelRefCardClose, []);
+  useEffect(
+    () => () => {
+      refCards.keep(tile);
+    },
+    [tile],
+  );
 
   return createPortal(
     <div
       ref={card}
       id={REF_CARD_ID}
       role="tooltip"
-      onPointerEnter={cancelRefCardClose}
+      onPointerEnter={() => {
+        refCards.keep(tile);
+      }}
       onPointerLeave={() => {
-        scheduleRefCardClose(tile);
+        refCards.leave(tile);
       }}
       style={
         place === null

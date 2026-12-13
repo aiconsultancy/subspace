@@ -1,10 +1,10 @@
 ---
 from: intent.md
-status: draft
+status: approved
 created: "2026-12-10"
 approval:
-  by: null
-  date: null
+  by: Jack
+  date: "2026-12-10"
 work-items: []
 ---
 
@@ -176,25 +176,27 @@ while deep concurrency exploration still runs every night.
 
 | Target | Command | Where it runs | Expected time |
 | --- | --- | --- | --- |
-| Exported pins & PBT (`stargate`, `subspace-api`, Rust `tear-pbt`) | Existing `bun test` / `cargo test --locked` | Every PR and pre-push | 1 to 3 s |
-| Stargate models (2 files) | `tear test tests/tear --fixed --seed 1 --runs 50 --max-steps 20` | `.github/workflows/check.yml` (`Quality checks`, `ubuntu-24.04`, 15 min cap) | 10 to 20 s |
-| `subspace-api` models (2 files, SQLite) | `tear test tests/tear --fixed --seed 1 --runs 50 --max-steps 20` | `scripts/check-push.py` (pre-push) and optional `.github/workflows/api.yml` (`ubuntu-24.04`) | 10 to 25 s |
-| `subspace-ios/core` models (2 hosts) | `make core-tear` (`--fixed --seed 1 --runs 50 --max-steps 20`) | `.github/workflows/ios.yml` (`macos-26`, 30 min cap) | 15 to 30 s warm (plus 30 to 45 s cold compile of example binaries) |
-| `subspace-desktop` models (2 hosts) | `mise run tear` (`--fixed --seed 1 --runs 50 --max-steps 20`) | Pre-push (when touched) and optional Linux PR job for UI-free crates | 15 to 30 s warm (plus 30 to 60 s cold compile without GPUI) |
+| Pinned replays (`stargate`, Rust) | `tear test … --replay <token> --twice` | `mise run test-tear` and pre-push | 1 to 3 s |
+| Stargate models (2 files) | `tear test tests/tear --fixed --seed 1 --runs 50 --max-steps 20` | Pre-push via `mise run check`; not in hosted `Quality checks` | 10 to 20 s |
+| `subspace-api` model (1 file, SQLite) | `tear test tests/tear --fixed --seed 1 --runs 50 --max-steps 20` | `scripts/check-push.py` (pre-push); no PR workflow | 10 to 25 s |
+| `subspace-ios/core` models (2 hosts) | `make core-tear` (`--fixed --seed 1 --runs 50 --max-steps 20`) | Pre-push for `subspace-ios/core`; nightly in `ios-tear-nightly.yml` | 15 to 30 s warm (plus 30 to 45 s cold compile of example binaries) |
+| `subspace-desktop` models (2 hosts) | `mise run tear` (`--fixed --seed 1 --runs 50 --max-steps 20`) | Pre-push when touched; nightly `desktop` job | 15 to 30 s warm (plus 30 to 60 s cold compile without GPUI) |
 
-Because PR runs fix `--seed 1` and `--runs 50`, they never flake on random seed
-draws. Any real bug found locally or in nightly runs is exported or pinned into
-the deterministic suite.
+Because the pre-push runs fix `--seed 1` and `--runs 50`, they never flake on
+random seed draws. Any real bug found locally or in nightly runs is kept as a
+replay token in the deterministic suite (Stargate `scripts/tear-pins.ts`;
+desktop `docs/changes/tear-desktop-models/README.md`).
 
 ### Scheduled nightly tier (deep exploration, rotating seeds)
 
 - **Schedule:** Nightly at `03:00 UTC` plus `workflow_dispatch`, in a dedicated
-  `tear-nightly.yml` workflow in each repository (`ubuntu-24.04`).
+  `tear-nightly.yml` workflow in each repository (`ubuntu-24.04`), with a
+  separate `ios-tear-nightly.yml` for the mobile core.
 - **Budget:** `--fixed --time 3m --schedule pct --concurrency 3 --max-steps 40`
-  per model target. Total wall time: about 8 to 10 minutes in Stargate, about
-  12 to 15 minutes in Subspace (covering `subspace-api` on both SQLite and a
-  PostgreSQL service container, `subspace-ios/core`, and `subspace-desktop`'s
-  UI-free crates in parallel matrix jobs).
+  per model target. The Subspace `tear-nightly.yml` runs `subspace-api` on
+  SQLite and `subspace-desktop`'s UI-free crates in parallel jobs; the
+  `api-postgres` job and an in-workflow `ios-core` job are deferred. The iOS
+  models run in `ios-tear-nightly.yml`.
 - **Failure output:** On exit code `1` (counterexample), re-run the failing
   token with `--record ./rec --twice`, upload `./rec` as a workflow artifact,
   and print the exact `tpbt1_` replay command in `GITHUB_STEP_SUMMARY`. Exit
@@ -215,21 +217,33 @@ introduces one isolated increment:
    keep `tear-host` strictly in `[dev-dependencies]` via `[[example]]` hosts,
    and verify `cargo deny`, `rustqual` and `sync-lockfiles.py`.
 3. **Add nightly deep exploration (`task-05`).** Enable `--schedule pct` and
-   PostgreSQL parity runs on a schedule without slowing PRs.
+   the SQLite and desktop nightly jobs without slowing PRs. The PostgreSQL
+   parity job and an in-workflow `ios-core` job are deferred; the iOS models run
+   in `ios-tear-nightly.yml`.
 4. **Defer Swift (`task-06`).** Execute only after `subspace-ios` task 09
    (`PairingModel`) merges and Tear publishes a tagged release.
 
 ## Acceptance criteria
 
-- [ ] Maintainer approves project recommendations, pinning strategy, CI cadence
+- [x] Maintainer approves project recommendations, pinning strategy, CI cadence
       and open decisions in `intent.md`.
 - [ ] Tasks 01 to 04 each land with working `make`/`mise` targets, installed
       agent skills, CI wiring, and model tests proven against planted bugs with
       reproducible `--replay <token> --twice` output.
+      **Partly met:** task 04 is complete; task 01 has no `check.yml` wiring
+      and replays pins without `tear export`; task 02 has only Model 1; task 03
+      has no `ios.yml` job and its login model does not drive `IssuesClient`.
 - [ ] Task 05 runs nightly in both repositories without breaking PR latency.
-- [ ] Zero shipping artifacts (Stargate runtime bundle, Subspace Desktop app,
+      **Partly met:** Stargate and the Subspace `api-sqlite`/`desktop` jobs run
+      nightly; the Subspace `api-postgres` job and an in-workflow `ios-core`
+      job are deferred (iOS runs in `ios-tear-nightly.yml`).
+- [x] Zero shipping artifacts (Stargate runtime bundle, Subspace Desktop app,
       Subspace Framework crates, `SubspaceCore.xcframework`) include Tear code
       or dependencies.
+
+## Approval
+
+Approved by Jack on 2026-12-10 with all defaults.
 
 ## Risks and mitigations
 
@@ -250,7 +264,7 @@ introduces one isolated increment:
   into small, focused operations under 60 lines and cognitive complexity under
   15, and verify `mise run quality` passes without changing the baseline.
 - **CI runner cost on macOS:** Running deep fuzzing on `macos-26` is expensive.
-  *Mitigation:* Keep `ios.yml` to a fast 50-run seeded smoke pass on
+  *Mitigation:* Keep the fast 50-run seeded pass in pre-push on
   `subspace-ios/core`, and run nightly `subspace-ios/core` exploration on
   `ubuntu-24.04` (its Rust core compiles and runs natively on Linux).
 
@@ -258,9 +272,15 @@ introduces one isolated increment:
 
 | Task | Repository / Project | Depends on | Status |
 | --- | --- | --- | --- |
-| [01 Adopt Tear in Stargate](task-01-stargate-tear-adoption.md) | `stargate` | | draft |
-| [02 Adopt Tear in Subspace API](task-02-subspace-api-tear-adoption.md) | `subspace` (`subspace-api`) | 01 | draft |
-| [03 Adopt Tear in iOS Rust core](task-03-ios-core-channels-and-login-models.md) | `subspace` (`subspace-ios/core`) | 01 | draft |
-| [04 Adopt Tear in Subspace Desktop](task-04-desktop-hub-paging-and-irc-login-models.md) | `subspace` (`subspace-desktop`) | 03 | draft |
-| [05 Scheduled nightly Tear exploration](task-05-nightly-scheduled-exploration.md) | `subspace` and `stargate` | 01, 02, 03, 04 | draft |
-| [06 Adopt Tear in iOS Swift (deferred)](task-06-ios-swift-pairing-model.md) | `subspace` (`subspace-ios`) | 03, iOS task 09, Tear `v0.3.1+` tag | draft |
+| [01 Adopt Tear in Stargate](task-01-stargate-tear-adoption.md) | `stargate` | | partial |
+| [02 Adopt Tear in Subspace API](task-02-subspace-api-tear-adoption.md) | `subspace` (`subspace-api`) | 01 | partial |
+| [03 Adopt Tear in iOS Rust core](task-03-ios-core-channels-and-login-models.md) | `subspace` (`subspace-ios/core`) | 01 | partial |
+| [04 Adopt Tear in Subspace Desktop](task-04-desktop-hub-paging-and-irc-login-models.md) | `subspace` (`subspace-desktop`) | 03 | done |
+| [05 Scheduled nightly Tear exploration](task-05-nightly-scheduled-exploration.md) | `subspace` and `stargate` | 01, 02, 03, 04 | partial |
+| [06 Adopt Tear in iOS Swift (deferred)](task-06-ios-swift-pairing-model.md) | `subspace` (`subspace-ios`) | 03, iOS task 09, Tear `v0.3.1+` tag | deferred |
+
+Partial tasks carry their remaining scope in the task file: task 01 lacks the
+`check.yml` wiring and an exported regression; task 02 lacks Model 2
+(`issue-stores`); task 03 lacks the `ios.yml` job and does not drive
+`IssuesClient`; task 05 lacks the `api-postgres` and in-workflow `ios-core`
+jobs and the triage documentation.

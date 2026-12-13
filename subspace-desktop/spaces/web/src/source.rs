@@ -6,6 +6,7 @@ use std::path::Path;
 use subspace_framework::core::config::web_boards::{
     WebBoard, WebBoardSource, web_board_url_allowed,
 };
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::settings::{BoardFields, PermissionSpec};
 
 use crate::app::app_origin;
@@ -32,20 +33,30 @@ pub fn settings_fields(board: &WebBoard) -> Option<BoardFields> {
 }
 
 /// The built-in Fleet Console has its own Settings page. A managed
-/// connection takes its details from the selected initiative's fleet.
-pub fn fleet_console_settings_fields(board: &WebBoard, managed: bool) -> Option<BoardFields> {
-    app_fields(board, Some(managed))
+/// connection takes its details from the selected initiative's fleet, which
+/// the page's note names in `universe`'s words.
+pub fn fleet_console_settings_fields(
+    board: &WebBoard,
+    managed: bool,
+    universe: FleetUniverse,
+) -> Option<BoardFields> {
+    app_fields(board, Some((managed, universe)))
 }
 
-fn app_fields(board: &WebBoard, fleet_console_managed: Option<bool>) -> Option<BoardFields> {
+fn app_fields(
+    board: &WebBoard,
+    fleet_console: Option<(bool, FleetUniverse)>,
+) -> Option<BoardFields> {
     let WebBoardSource::Folder(root) = &board.source else {
         return None;
     };
     let section = vec!["webBoards".to_owned(), board.id.clone()];
     Some(match manifest::read(root) {
         Ok(None) => return None,
-        Ok(Some(manifest)) => match fleet_console_managed {
-            Some(managed) => fleet_console_fields(section, &manifest, managed),
+        Ok(Some(manifest)) => match fleet_console {
+            Some((managed, universe)) => {
+                fleet_console_fields(section, &manifest, managed, universe)
+            }
             None => manifest_fields(section, &manifest, root),
         },
         Err(error) => BoardFields::new(
@@ -57,7 +68,12 @@ fn app_fields(board: &WebBoard, fleet_console_managed: Option<bool>) -> Option<B
     })
 }
 
-fn fleet_console_fields(section: Vec<String>, manifest: &Manifest, managed: bool) -> BoardFields {
+fn fleet_console_fields(
+    section: Vec<String>,
+    manifest: &Manifest,
+    managed: bool,
+    universe: FleetUniverse,
+) -> BoardFields {
     let fields = manifest
         .settings
         .iter()
@@ -69,7 +85,7 @@ fn fleet_console_fields(section: Vec<String>, manifest: &Manifest, managed: bool
         .cloned()
         .collect();
     let notes = if managed {
-        vec!["The selected initiative provides the fleet connection. See Settings › Fleets.".into()]
+        vec![crate::fleet_words::managed_connection(universe)]
     } else {
         Vec::new()
     };
@@ -208,6 +224,7 @@ mod tests {
     use crate::builtin::FLEET_CONSOLE_ID;
 
     use super::{description, fleet_console_settings_fields, problem, settings_fields, start};
+    use subspace_framework::dashboard::avatar::FleetUniverse;
 
     fn board(source: WebBoardSource) -> WebBoard {
         WebBoard {
@@ -329,7 +346,8 @@ mod tests {
             (true, &["motion"][..]),
             (false, &["endpoint", "token", "motion"][..]),
         ] {
-            let fields = fleet_console_settings_fields(&app, managed).unwrap();
+            let fields =
+                fleet_console_settings_fields(&app, managed, FleetUniverse::Movies).unwrap();
             let keys: Vec<_> = fields
                 .fields
                 .iter()
@@ -337,6 +355,9 @@ mod tests {
                 .collect();
             assert_eq!(keys, expected_keys);
             assert_eq!(fields.notes.len(), usize::from(managed));
+            if managed {
+                assert!(fields.notes[0].ends_with("See Settings › Productions."));
+            }
             assert!(fields.permissions.is_empty());
             assert!(!fields.app_secrets);
         }

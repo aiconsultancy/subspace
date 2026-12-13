@@ -54,11 +54,17 @@ retry or manage the lifecycle budget; `PairingModel` does.
   60 seconds behind (the token lives 120 seconds). Without a strict IMF-fixdate
   header, or when the device clock stepped back during the call, it stays a
   plain 401.
-- On launch the model checks a confirmed identity with a signed
-  `GET /api/v1/me`. Only its `device-revoked` answer removes the identity, its
-  keys and any pending attempt and returns to pairing; every other answer keeps
-  them. A service that hears of a revocation calls `checkConfirmedIdentity()`
-  rather than wiping by itself. The core has no call yet that revokes the
+- The model checks a confirmed identity with a signed `GET /api/v1/me` on
+  launch, on a return to the foreground and after a storage retry succeeds.
+  Only its `device-revoked` answer removes the identity, its keys and any
+  pending attempt and returns to pairing; every other answer keeps them.
+  Channels and Issues call `checkConfirmedIdentity()` when they see a
+  revocation rather than wiping by itself; Channels reports through the
+  [app session](architecture.md#app-session). Requests that arrive during a
+  check share it, with one follow-up check. The app session follows every state
+  change at once, not when SwiftUI next reports one, so a wipe in the
+  background stops Channels, and a return to the foreground never reconnects a
+  cleared identity. The core has no call yet that revokes the
   current device, so **Unpair** removes local data and asks the member to
   revoke the device from Desktop.
 - The fake service, the in-memory store and vault, the scripted core client and
@@ -71,11 +77,13 @@ retry or manage the lifecycle budget; `PairingModel` does.
   (`core-used-invite`, `core-missing-root`, `core-lost-response`,
   `core-early-me-401`, `core-resume-pending` and `core-revoked`) run
   `CorePairingService` over a scripted `PairingApi` and software keys.
-- The unsigned simulator builds (`CODE_SIGNING_ALLOWED=NO`) have no Keychain
-  entitlement: unit tests use the in-memory vault, and the live app on such a
-  build cannot read its store, so it fails closed with the storage error.
-  Secure Enclave keys, their deletion, the Keychain store across a restart and
-  live pairing against a deployment need a signed build on a device (task 14).
+- The build and test targets sign simulator builds ad hoc
+  (`CODE_SIGN_IDENTITY=-`), which gives the app a Keychain identity: the live
+  app reads its device-only store and reaches pairing instead of failing closed
+  with the storage error. Unit tests still use the in-memory vault. Secure
+  Enclave keys, their deletion and live pairing
+  against a deployment need a signed build on a device (task 14); simulator
+  keys are software keys in the Keychain, not Secure Enclave keys.
 - `PairingIdentityStore` (`Subspace/Pairing/PairingIdentityStore.swift`) wraps
   device-only Keychain storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`)
   for the confirmed identity, the pending record (the pending identity and its

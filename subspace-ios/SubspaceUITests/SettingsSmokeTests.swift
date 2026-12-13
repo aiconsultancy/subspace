@@ -4,6 +4,9 @@ import XCTest
 final class SettingsSmokeTests: XCTestCase {
     func testSettingsShowsUnjoinedEmbeddedDisabled() {
         let app = XCUIApplication()
+        // The fixture shows the pairing screen until the device is paired.
+        app.launchArguments = ["--uitesting-fixture"]
+        app.launchEnvironment["SUBSPACE_PAIRING_FIXTURE"] = "paired"
         app.launch()
 
         let settingsTab = app.tabBars.buttons["Settings"].firstMatch
@@ -15,9 +18,16 @@ final class SettingsSmokeTests: XCTestCase {
             settingsRow.tap()
         }
 
-        XCTAssertTrue(app.buttons["network-mode-automatic"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["network-mode-embedded"].isEnabled)
+        let automatic = app.buttons["network-mode-automatic"]
+        reveal(automatic, in: app)
+        XCTAssertTrue(automatic.waitForExistence(timeout: 5))
+        let embedded = app.buttons["network-mode-embedded"]
+        // The form is lazy: the row below the fold is absent from the
+        // accessibility hierarchy until it is scrolled into view.
+        reveal(embedded, in: app)
+        XCTAssertFalse(embedded.isEnabled)
         let status = app.staticTexts["embedded-node-status"]
+        reveal(status, in: app)
         XCTAssertTrue(status.waitForExistence(timeout: 5))
         XCTAssertTrue(status.label.contains("Not joined"), "Unexpected status label: \(status.label)")
         XCTAssertFalse(app.buttons["leave-tailnet-button"].exists)

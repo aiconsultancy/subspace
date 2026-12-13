@@ -4,6 +4,7 @@
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::settings::BoardSettingsEditor as _;
 
 use super::super::{IrcSettings, account_view};
@@ -57,7 +58,12 @@ fn the_account_s_networks_show_read_only_with_where_they_come_from(cx: &mut Test
             "Save writes only the saved networks"
         );
     });
-    let intro = account_view::intro("ada");
+    let intro = account_view::intro("ada", Default::default());
+    assert!(intro.contains("your fleets’ IRC servers"));
+    let movies = account_view::intro("ada", FleetUniverse::Movies);
+    assert!(movies.contains("your productions’ IRC servers"), "{movies}");
+    let business = account_view::intro("ada", FleetUniverse::Business);
+    assert!(business.contains("your engineering groups’ IRC servers"));
     assert!(intro.contains("as ada") && intro.contains("your Subspace API account"));
     assert!(intro.contains("can’t be edited") && intro.contains("sign out"));
     let server = &account("irc.example.com").servers[0];

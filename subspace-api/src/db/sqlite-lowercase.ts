@@ -13,3 +13,24 @@ export function sqliteComparisonKey(text: string): string {
   for (const letter of text) key += lowercase.get(letter.codePointAt(0)!) ?? letter;
   return key;
 }
+
+const uppercaseVariants = Map.groupBy(lowercase.keys(), (point) => lowercase.get(point)!);
+
+/** Match a lower-case literal substring in text that has no stored comparison key. */
+export function sqliteComparisonGlob(needle: string): string | null {
+  let pattern = "*";
+  for (const letter of needle) {
+    // A character that itself lower-cases cannot occur in a comparison key.
+    const point = letter.codePointAt(0)!;
+    const variants = uppercaseVariants.get(letter);
+    const characters =
+      (lowercase.has(point) ? "" : letter) + String.fromCodePoint(...(variants ?? []));
+    if (!characters) return null;
+    if (variants || letter === "[" || letter === "*" || letter === "?") {
+      pattern += `[${characters}]`;
+    } else {
+      pattern += characters;
+    }
+  }
+  return pattern + "*";
+}

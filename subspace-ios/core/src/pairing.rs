@@ -185,7 +185,8 @@ fn failure(error: Error) -> PairingFailure {
         | Error::NotFound
         | Error::InvalidResponse
         | Error::InvalidRequest
-        | Error::OrganisationNeeded => PairingFailure::InvalidResponse,
+        | Error::OrganisationNeeded
+        | Error::Unsupported => PairingFailure::InvalidResponse,
     }
 }
 
@@ -315,6 +316,7 @@ mod tests {
             Error::InvalidResponse,
             Error::InvalidRequest,
             Error::OrganisationNeeded,
+            Error::Unsupported,
         ] {
             assert!(matches!(failure(error), PairingFailure::InvalidResponse));
         }

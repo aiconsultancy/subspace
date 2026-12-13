@@ -20,7 +20,7 @@ pub struct RemovedAttachments {
     read: Read,
     cursor: Option<String>,
     scan: u64,
-    undo: Option<String>,
+    undo: Option<IssueMedia>,
     restoring: Option<String>,
 }
 
@@ -31,7 +31,7 @@ impl RemovedAttachments {
 
     pub fn undo(&self) -> Option<&str> {
         if self.endpoint == Endpoint::Listed {
-            self.undo.as_deref()
+            self.undo.as_ref().map(|media| media.media_id.as_str())
         } else {
             None
         }
@@ -63,7 +63,7 @@ impl RemovedAttachments {
 
     pub(super) fn removed(&mut self, media: &IssueMedia) {
         if media.is_subspace_file() && self.endpoint != Endpoint::Missing {
-            self.undo = Some(media.media_id.clone());
+            self.undo = Some(media.clone());
             if self.endpoint == Endpoint::Listed {
                 self.items.retain(|item| item.media_id != media.media_id);
                 self.items.insert(0, media.clone());
@@ -78,15 +78,17 @@ impl RemovedAttachments {
         self.cursor = None;
     }
 
-    fn begin_restore(&mut self, id: &str) -> bool {
-        if self.endpoint != Endpoint::Listed
-            || self.restoring()
-            || (self.undo() != Some(id) && !self.items.iter().any(|item| item.media_id == id))
-        {
-            return false;
+    fn begin_restore(&mut self, id: &str) -> Option<IssueMedia> {
+        if self.endpoint != Endpoint::Listed || self.restoring() {
+            return None;
         }
+        let media = self
+            .items
+            .iter()
+            .chain(&self.undo)
+            .find(|item| item.media_id == id)?;
         self.restoring = Some(id.to_owned());
-        true
+        Some(media.clone())
     }
 
     fn finish_restore(&mut self, id: &str, restored: bool) {
@@ -138,16 +140,18 @@ impl Hub {
         let Some(issue) = state.snapshot.issue.as_mut() else {
             return;
         };
-        if !issue.files.recovery.begin_restore(id) {
+        let Some(media) = issue.files.recovery.begin_restore(id) else {
             return;
-        }
+        };
         issue.files.notice = None;
-        let id = id.to_owned();
         let identifier = issue.identifier.clone();
         state.changed();
         let shared = Arc::clone(&self.0);
         std::thread::spawn(move || {
-            let restored = shared.client.restore_attachment(&identifier, &id).is_ok();
+            let restored = shared
+                .client
+                .restore_attachment(&identifier, &media)
+                .is_ok();
             let mut state = lock(&shared.state);
             if !state.issue_current(generation, revision) {
                 return;
@@ -155,7 +159,10 @@ impl Hub {
             let Some(issue) = state.snapshot.issue.as_mut() else {
                 return;
             };
-            issue.files.recovery.finish_restore(&id, restored);
+            issue
+                .files
+                .recovery
+                .finish_restore(&media.media_id, restored);
             issue.files.notice = Some(if restored {
                 "Attachment restored."
             } else {
@@ -210,8 +217,8 @@ pub(in crate::hub) fn load(
                 .next_cursor
                 .filter(|next| Some(next.as_str()) != cursor);
             if recovery.cursor.is_none()
-                && let Some(id) = &recovery.undo
-                && !recovery.items.iter().any(|item| &item.media_id == id)
+                && let Some(id) = recovery.undo()
+                && !recovery.items.iter().any(|item| item.media_id == id)
             {
                 recovery.undo = None;
             }

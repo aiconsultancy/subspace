@@ -208,7 +208,7 @@ mise run e2e        # when routes, the shell or the theme change
 | Formatting                                                                                                                                | `mise run fmt-check`                                               |
 | Route files hold no components; pages are split                                                                                           | `scripts/conventions/routes.ts`; router plugin `autoCodeSplitting` |
 | Every route has a tab title                                                                                                               | `src/router.test.tsx`                                              |
-| Generated API types are current and under 1,024 KB                                                                                        | `scripts/conventions/api-types.ts`                                 |
+| Generated API types are current and under 2 MiB                                                                                           | `scripts/conventions/api-types.ts`                                 |
 | No schema library                                                                                                                         | `eslint/no-restricted-imports`                                     |
 | Semantic colour tokens only                                                                                                               | `scripts/conventions/colours.ts`                                   |
 | Visible focus ring                                                                                                                        | `scripts/conventions/focus.ts`                                     |

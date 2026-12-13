@@ -1,10 +1,10 @@
-import { Callout } from "@/components/patterns/Callout.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 
 import { ActivityList } from "./ActivityList.tsx";
 import { CommentThreads } from "./CommentThreads.tsx";
-import { Composer } from "./Composer.tsx";
+import { useCommentFilter } from "./comment-filter.ts";
+import { useThreadOrder } from "./thread-order.ts";
 import { useConversation } from "./use-conversation.ts";
 
 import type {
@@ -20,14 +20,20 @@ export interface ActivityPanelProps {
   readonly userId: string;
 }
 
-/** What happened to the issue, its comment threads and the composer. */
+/**
+ * What happened to the issue, its comment threads and the comment box:
+ * above the threads when the newest come first, under them when the
+ * oldest do.
+ */
 export function ActivityPanel({
   issue,
   states,
   canDiscuss,
   userId,
 }: ActivityPanelProps) {
-  const conversation = useConversation(issue, states);
+  const comments = useCommentFilter();
+  const { order, handleOrderChange } = useThreadOrder();
+  const conversation = useConversation(issue, states, comments.handlePosted);
   const { lines, threads, problem } = conversation;
 
   if (problem)
@@ -56,20 +62,14 @@ export function ActivityPanel({
       <ActivityList lines={lines} more={conversation.moreActivity} />
       <CommentThreads
         threads={threads}
+        filter={comments.filter}
+        onFilterChange={comments.handleFilterChange}
+        order={order}
+        onOrderChange={handleOrderChange}
         conversation={conversation}
         canDiscuss={canDiscuss}
         userId={userId}
       />
-      {conversation.notice === null ? null : (
-        <Callout tone="warning">{conversation.notice}</Callout>
-      )}
-      {canDiscuss ? (
-        <Composer conversation={conversation} />
-      ) : (
-        <p className="text-[13px] text-muted-foreground">
-          Viewers can read comments but not add them.
-        </p>
-      )}
     </Panel>
   );
 }

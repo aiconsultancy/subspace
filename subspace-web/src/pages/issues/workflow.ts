@@ -40,7 +40,8 @@ export function isDoneType(type: StateType) {
   return type === "completed" || type === "canceled";
 }
 
-function rank(order: readonly StateType[], type: StateType) {
+/** Where a state type comes in an order; types the order does not list come last. */
+export function stateRank(order: readonly StateType[], type: StateType) {
   const index = order.indexOf(type);
 
   return index === -1 ? order.length : index;
@@ -50,7 +51,7 @@ function rank(order: readonly StateType[], type: StateType) {
 export function inWorkOrder(states: readonly WorkflowState[]) {
   return states.toSorted(
     (a, b) =>
-      rank(workOrder, a.type) - rank(workOrder, b.type) ||
+      stateRank(workOrder, a.type) - stateRank(workOrder, b.type) ||
       a.position - b.position,
   );
 }

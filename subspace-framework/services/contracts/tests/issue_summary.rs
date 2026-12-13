@@ -33,7 +33,7 @@ fn all_additive_builders_preserve_their_facts() {
     let issue = summary()
         .with_priority(Some(2))
         .with_owner(Some(IssuePerson::new("human", "Rosa Fixture", "human")))
-        .with_assignee(Some("protostar"))
+        .with_assignee(Some("andromeda"))
         .with_assignee_id(Some("agent"))
         .with_assignee_kind(Some("agent"))
         .with_assignee_rank(Some("captain"))

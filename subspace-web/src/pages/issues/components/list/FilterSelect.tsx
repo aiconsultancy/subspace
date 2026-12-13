@@ -6,11 +6,26 @@ export interface Option {
   readonly label: string;
 }
 
+/** Options under a heading of their own, after the plain options. */
+export interface OptionGroup {
+  readonly label: string;
+  readonly options: readonly Option[];
+}
+
 export interface FilterSelectProps {
   readonly label: string;
   readonly value: string;
   readonly options: readonly Option[];
+  readonly group?: OptionGroup;
   readonly onChange: (value: string) => void;
+}
+
+function optionList(options: readonly Option[]) {
+  return options.map((option) => (
+    <option key={option.value} value={option.value}>
+      {option.label}
+    </option>
+  ));
 }
 
 /** One filter: a visible label above a select. */
@@ -18,6 +33,7 @@ export function FilterSelect({
   label,
   value,
   options,
+  group,
   onChange,
 }: FilterSelectProps) {
   const id = useId();
@@ -37,11 +53,10 @@ export function FilterSelect({
           onChange(event.target.value);
         }}
       >
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
+        {optionList(options)}
+        {group === undefined || group.options.length === 0 ? null : (
+          <optgroup label={group.label}>{optionList(group.options)}</optgroup>
+        )}
       </NativeSelect>
     </div>
   );

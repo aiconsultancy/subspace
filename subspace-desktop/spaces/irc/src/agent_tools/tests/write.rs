@@ -150,12 +150,12 @@ fn no_message_goes_to_a_fleet_agent_s_nick_but_its_channel_is_fine() {
     let state = state();
     let agents = |network: &subspace_client_irc::NetworkId, nick: &str| {
         (*network == network_id() && nick.eq_ignore_ascii_case("bob"))
-            .then(|| "bob is a fleet agent. Agents talk in channels, where everyone can see: ask in #subspace.".to_owned())
+            .then(|| "bob is an agent. Agents talk in channels, where everyone can see: ask in #subspace.".to_owned())
     };
     let error = write::check(&state, &message_to("Bob", "hi"), &agents)
         .err()
         .unwrap();
-    assert!(error.contains("bob is a fleet agent"), "{error}");
+    assert!(error.contains("bob is an agent"), "{error}");
     let (result, commands) = write::apply(&state, &message_to("bob", "hi"), &agents);
     assert!(result.is_err() && commands.is_empty(), "nothing is sent");
     let me = operation(

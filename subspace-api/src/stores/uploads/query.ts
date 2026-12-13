@@ -5,8 +5,12 @@ import type { UploadIdentity } from "../chat-uploads/contract";
 import type { NewUpload } from "../media-writes/contract";
 
 type UploadTable = typeof postgres.uploads | typeof sqlite.uploads;
+type UploadKind = (typeof postgres.uploads.$inferSelect)["kind"];
+
+/** The upload kinds an issue's attachment routes see: its images and files, never evidence. */
+export const attachmentKinds = ["image", "file"] as const satisfies readonly UploadKind[];
 type Scope = UploadIdentity & {
-  readonly kind?: (typeof postgres.uploads.$inferSelect)["kind"];
+  readonly kind?: UploadKind;
   readonly issueId?: string | null;
 };
 
@@ -17,6 +21,8 @@ export const uploadRowFilter = (table: UploadTable, { organisationId, id, kind, 
     kind === undefined ? undefined : eq(table.kind, kind),
     issueId ? eq(table.issueId, issueId) : undefined,
   );
+
+export const pendingUploadCutoff = (now: Date) => new Date(now.valueOf() - 3_600_000);
 
 export const uploadPurgeEligible = (table: UploadTable, expiration: Date, pendingCutoff: Date) =>
   and(
@@ -32,7 +38,8 @@ export const uploadPurgeEligible = (table: UploadTable, expiration: Date, pendin
 export const originalAttachment = (table: UploadTable, upload: NewUpload) => ({
   where: and(
     eq(table.organisationId, upload.organisationId),
-    eq(table.issueId, upload.issueId),
+    upload.issueId === null ? isNull(table.issueId) : eq(table.issueId, upload.issueId),
+    upload.projectId === null ? isNull(table.projectId) : eq(table.projectId, upload.projectId),
     eq(table.kind, upload.kind),
     eq(table.uploadedById, upload.uploadedById),
     eq(table.fileName, upload.fileName),
@@ -57,7 +64,9 @@ export const setUploadState = (
 `;
 
 export const discardPendingUpload = (table: UploadTable, row: UploadIdentity) => sql`
-  ${setUploadState(table, row, "deleted")} and ${eq(table.state, "pending")}
+  update ${table} set ${sql.identifier(table.state.name)} = 'deleted',
+    ${sql.identifier(table.idempotencyKey.name)} = null
+  where ${and(uploadRowFilter(table, row), eq(table.state, "pending"))}
 `;
 
 export const eligibleUploads = (table: UploadTable, expiration: Date, pendingCutoff: Date) => sql`
@@ -78,7 +87,9 @@ export const claimUploadStatement = (
   expiration: Date,
   pendingCutoff: Date,
 ) => sql`
-  update ${table} set ${sql.identifier(table.state.name)} = ${sql.param("deleted", table.state)}
+  update ${table} set ${sql.identifier(table.state.name)} = 'deleted',
+    ${sql.identifier(table.idempotencyKey.name)} =
+      case when ${table.state} = 'pending' then null else ${table.idempotencyKey} end
   where ${and(uploadRowFilter(table, row), uploadPurgeEligible(table, expiration, pendingCutoff))}
   returning 1
 `;

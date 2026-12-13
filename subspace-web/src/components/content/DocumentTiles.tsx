@@ -16,10 +16,10 @@ export interface DocumentTilesProps {
  * Markdown and "Open page", and the other documents a key away.
  */
 export function DocumentTiles({ documents, label }: DocumentTilesProps) {
-  const items = useMemo(
-    () => documents.map((document) => documentEntry(document)),
+  const tiles = useMemo(
+    () => documents.map((document) => ({ item: documentEntry(document) })),
     [documents],
   );
 
-  return <EntryTiles items={items} label={label} compact={false} />;
+  return <EntryTiles tiles={tiles} label={label} compact={false} />;
 }

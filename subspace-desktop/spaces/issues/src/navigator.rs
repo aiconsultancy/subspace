@@ -10,18 +10,43 @@ use subspace_framework::lucide::{IconName, SvgIcon};
 use crate::Issues;
 use crate::model::{ProjectScope, Tab};
 
-/// Activity's key, beside the tabs' stored keys.
+/// Activity's and the Inbox's keys, beside the tabs' stored keys.
 const ACTIVITY_KEY: &str = "activity";
+const INBOX_KEY: &str = "inbox";
 
-/// What the pane lists: one of the four issue lists, or the activity feed.
+/// What the pane lists: the Inbox, one of the four issue lists, or the
+/// activity feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum View {
+    Inbox,
     Tab(Tab),
     Activity,
 }
 
+/// What fills the pane: the chosen tab's issue list, the activity feed or
+/// the Inbox. The chosen tab stays while another fills the pane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Pane {
+    #[default]
+    List,
+    Activity,
+    Inbox,
+}
+
+impl Pane {
+    /// The view the pane shows with `tab` chosen.
+    pub(crate) fn view(self, tab: Tab) -> View {
+        match self {
+            Pane::List => View::Tab(tab),
+            Pane::Activity => View::Activity,
+            Pane::Inbox => View::Inbox,
+        }
+    }
+}
+
 impl View {
-    /// The views in the navigator's order, which is also the keys `1`–`5`.
+    /// The views the keys `1`–`5` choose, in the navigator's order after
+    /// the Inbox.
     pub(crate) const ALL: [View; 5] = [
         View::Tab(Tab::MyIssues),
         View::Tab(Tab::Active),
@@ -30,28 +55,27 @@ impl View {
         View::Activity,
     ];
 
-    /// The view that shows: the activity feed covers the chosen tab.
-    pub(crate) fn current(tab: Tab, activity: bool) -> View {
-        if activity {
-            View::Activity
-        } else {
-            View::Tab(tab)
-        }
+    /// The views offered, in the navigator's order: the Inbox first where
+    /// the service has one.
+    pub(crate) fn offered(inbox: bool) -> impl Iterator<Item = View> {
+        inbox.then_some(View::Inbox).into_iter().chain(View::ALL)
     }
 
     pub(crate) fn key(self) -> &'static str {
         match self {
+            View::Inbox => INBOX_KEY,
             View::Tab(tab) => tab.key(),
             View::Activity => ACTIVITY_KEY,
         }
     }
 
     pub(crate) fn from_key(key: &str) -> Option<View> {
-        View::ALL.into_iter().find(|view| view.key() == key)
+        View::offered(true).find(|view| view.key() == key)
     }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            View::Inbox => "Inbox",
             View::Tab(tab) => tab.spec().label,
             View::Activity => "Activity",
         }
@@ -59,6 +83,7 @@ impl View {
 
     pub(crate) fn icon(self) -> SvgIcon {
         match self {
+            View::Inbox => IconName::Inbox,
             View::Tab(tab) => crate::model::tab_icon(tab),
             View::Activity => IconName::Activity,
         }
@@ -73,10 +98,10 @@ pub(crate) struct ViewEntry {
     pub(crate) selected: bool,
 }
 
-/// The Views section's rows, with `current` selected.
-pub(crate) fn views(current: View, my_issues: Option<u32>) -> Vec<ViewEntry> {
-    View::ALL
-        .into_iter()
+/// The Views section's rows, with `current` selected; the Inbox first
+/// where the service has one.
+pub(crate) fn views(current: View, my_issues: Option<u32>, inbox: bool) -> Vec<ViewEntry> {
+    View::offered(inbox)
         .map(|view| ViewEntry {
             view,
             count: my_issues
@@ -132,6 +157,11 @@ pub(crate) fn initiatives(options: &[MenuOption]) -> Vec<Entry> {
 
 // qual:allow(coupling, oi) reason: "A navigator choice joins leaving the issue page to the board's existing view, project and initiative changes, which keep their own modules."
 impl Issues {
+    /// The view that shows in the pane, or under the issue page.
+    pub(crate) fn view(&self) -> View {
+        self.pane.view(self.tab)
+    }
+
     /// A choice made beside the issue page shows the list first. False while
     /// an unsaved field keeps the page open.
     fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -151,6 +181,7 @@ impl Issues {
             return;
         }
         match view {
+            View::Inbox => self.open_inbox(window, cx),
             View::Tab(tab) => self.set_tab(tab, cx),
             View::Activity => self.open_activity(window, cx),
         }

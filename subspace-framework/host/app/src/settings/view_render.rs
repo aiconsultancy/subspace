@@ -68,7 +68,7 @@ impl Settings {
         super::navigation::page_trail(
             &self.page,
             &self.boards,
-            crate::settings::extensions::registrations(cx),
+            &crate::settings::extensions::presented(cx),
         )
     }
 

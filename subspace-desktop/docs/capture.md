@@ -345,6 +345,14 @@ are invented: the first sub-issue was moved again since and the others
 could not be read back. Only a debug capture build against the loopback
 fixture reads the setting.
 
+## Issue evidence fixture
+
+**SUB-2** has two evidence entries, one with a pull request, a commit and two
+screenshots. **SUB-3** has one entry with a screenshot. Set
+`CAPTURE_NO_EVIDENCE=1` to make the loopback fixture answer 404 on evidence
+routes, as an older Subspace API does. The corresponding fixture server flag
+is `--no-evidence`.
+
 ## Upload fixture
 
 Subspace API keeps no upload transfers, and adding a file needs the system

@@ -10,7 +10,7 @@ import { server } from "@/test/msw-server.ts";
 import { renderContent, sampleTileFiles } from "./content-test-render.tsx";
 import { FileTiles } from "./FileTiles.tsx";
 
-const files = sampleTileFiles();
+const tiles = sampleTileFiles().map((file) => ({ file }));
 
 function tile(name: string) {
   return within(screen.getByRole("list", { name: "Attachments" })).getByRole(
@@ -21,7 +21,7 @@ function tile(name: string) {
 
 describe("FileTiles", () => {
   it("lists each file with its type and size", async () => {
-    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await renderContent(<FileTiles tiles={tiles} label="Attachments" />);
 
     // Browsers space the name and summary; jsdom has no layout to do so.
     expect(tile("deployment-notes.txt")).toHaveAccessibleName(
@@ -33,7 +33,7 @@ describe("FileTiles", () => {
   it("opens the viewer with focus on Close, moves, and returns focus on closing", async () => {
     const user = userEvent.setup();
 
-    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await renderContent(<FileTiles tiles={tiles} label="Attachments" />);
 
     const opener = tile("deployment-notes.txt");
 
@@ -61,7 +61,7 @@ describe("FileTiles", () => {
   it("tabs from Close into the file, then to Previous and Next", async () => {
     const user = userEvent.setup();
 
-    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await renderContent(<FileTiles tiles={tiles} label="Attachments" />);
     await user.click(tile("deployment-notes.txt"));
 
     const dialog = screen.getByRole("dialog", { name: "deployment-notes.txt" });
@@ -83,7 +83,7 @@ describe("FileTiles", () => {
   it("formats Markdown and shows its source on request", async () => {
     const user = userEvent.setup();
 
-    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await renderContent(<FileTiles tiles={tiles} label="Attachments" />);
     await user.click(tile("release-plan.md"));
 
     const dialog = screen.getByRole("dialog", { name: "release-plan.md" });
@@ -105,7 +105,7 @@ describe("FileTiles", () => {
   it("shows the too-big and unsupported cards without fetching", async () => {
     const user = userEvent.setup();
 
-    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await renderContent(<FileTiles tiles={tiles} label="Attachments" />);
     await user.click(tile("full-export.xlsx"));
 
     expect(screen.getByRole("dialog")).toHaveTextContent(
@@ -130,7 +130,7 @@ describe("FileTiles", () => {
       ),
     );
 
-    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await renderContent(<FileTiles tiles={tiles} label="Attachments" />);
     await user.click(tile("deployment-notes.txt"));
 
     const alert = await screen.findByRole("alert");
@@ -161,7 +161,7 @@ describe("FileTiles", () => {
       ),
     );
 
-    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await renderContent(<FileTiles tiles={tiles} label="Attachments" />);
     await user.click(tile("deployment-notes.txt"));
 
     expect(
@@ -191,7 +191,7 @@ describe("FileTiles", () => {
       ),
     );
 
-    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await renderContent(<FileTiles tiles={tiles} label="Attachments" />);
     await user.click(tile("kick-off.pptx"));
 
     const dialog = screen.getByRole("dialog", { name: "kick-off.pptx" });
@@ -228,7 +228,7 @@ describe("FileTiles", () => {
     const user = userEvent.setup();
 
     const { container } = await renderContent(
-      <FileTiles files={files} label="Attachments" />,
+      <FileTiles tiles={tiles} label="Attachments" />,
     );
 
     await expect(axe(container)).resolves.toHaveNoViolations();

@@ -6,6 +6,7 @@ import type { EditorField, EditorValues } from "./editor-model.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
+import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
 
 /** What the drawer reports after a failed save, or after loading their changes. */
 export interface EditorProblem {
@@ -24,6 +25,8 @@ export type EditorMode =
       /** The projects the person can create issues in. */
       readonly projects: readonly Project[];
       readonly projectKey: string | null;
+      /** The state to start in (a board column's), else the default. */
+      readonly stateId?: string | undefined;
     }
   | { readonly kind: "edit"; readonly issue: IssueDetail };
 
@@ -40,15 +43,26 @@ export interface Effective {
   readonly assigneeId: string;
 }
 
+/** Sends the drawer's values; resolves when saved. */
+export type SaveValues = (
+  values: EditorValues,
+  effective: Effective,
+  start: EditorStart,
+) => Promise<void>;
+
 export interface IssueEditorDrawerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly mode: EditorMode;
-  /** Sends the values; resolves when saved, or rejects with the API's error. */
+  /**
+   * Sends the values; resolves when saved, or rejects with the API's error.
+   * A new issue also gets the files chosen for it (none on edit).
+   */
   readonly onSubmit: (
     values: EditorValues,
     effective: Effective,
     start: EditorStart,
+    files: readonly CheckedFile[],
   ) => Promise<void>;
   /** Edit: reads the issue again after a conflict; resolves with it. */
   readonly onReload?: (() => Promise<IssueDetail>) | undefined;
@@ -62,7 +76,10 @@ export function initialStart(mode: EditorMode): EditorStart {
     mode.projects.find((item) => item.key === mode.projectKey) ??
     mode.projects[0];
 
-  return { values: newValues(project?.id ?? ""), version: null };
+  return {
+    values: newValues(project?.id ?? "", mode.stateId),
+    version: null,
+  };
 }
 
 export function problemFor(error: ApiError, edit: boolean): EditorProblem {

@@ -154,7 +154,10 @@ pub(super) fn render(
             }
             row::property_row(issues, fact, detail, tokens, cx)
         });
-    grid(rows)
+    let evidence = issues
+        .issue_evidence_property()
+        .map(|value| panel::fact(Fact::new("Evidence", value), "property", tokens));
+    grid(rows.chain(evidence))
 }
 
 fn grid<E: IntoElement>(rows: impl IntoIterator<Item = E>) -> AnyElement {

@@ -117,6 +117,8 @@ const fixedWords: Readonly<Record<string, string>> = {
   "review.recorded": "recorded a review",
   "item.completed": "ticked a to-do",
   "item.reopened": "unticked a to-do",
+  "evidence.added": "added evidence",
+  "evidence.removed": "removed evidence",
   "pull-request.linked": "GitHub: linked a pull request",
   "pull-request.updated": "GitHub: updated a pull request",
   "pull-request.unlinked": "GitHub: unlinked a pull request",
@@ -178,6 +180,14 @@ export function describeEntry(
   if (fixed !== undefined) return fixed;
 
   switch (kind) {
+    case "evidence.edited": {
+      if ("addedMediaId" in data) return "added an evidence screenshot";
+
+      if ("removedMediaId" in data) return "removed an evidence screenshot";
+
+      return "edited evidence";
+    }
+
     case "issue.created": {
       return context.issueType === "tracker"
         ? "created this tracker"

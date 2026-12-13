@@ -4,11 +4,11 @@ Back to the [change records](../README.md).
 
 ## Intent
 
-Bring the generic features a downstream fork built on this repository back
-upstream, without anything specific to that organisation, so that the
-desktop runs against the open-source stack in this repository (Subspace API,
-Ergo IRC and fleets) and a downstream app can be composed from the published
-Framework plus its own private crates.
+Bring the generic features that a fork of this repository built back into
+it, without anything specific to that organisation, so that the desktop runs
+against the open-source stack in this repository (Subspace API, Ergo IRC and
+fleets) and another app can be composed from the published Framework plus
+its own private crates.
 
 ## What changed
 
@@ -39,10 +39,10 @@ Framework plus its own private crates.
 
 ## Deliberately left out
 
-- The downstream organisation's identity registration, API host, branding,
+- That organisation's identity registration, API host, branding,
   logo, release repository, release and packaging workflows, and its
   website Space with an embedded browser session.
-- The downstream fork's patched copy of GPUI Kit's `gpui-base`. The Framework
+- The fork's patched copy of GPUI Kit's `gpui-base`. The Framework
   is published to crates.io and must build with the published crate, so find
   in page shows plain-text matches as styled text, the text menu cannot
   offer **Copy link** for a link under a secondary click, and a link click

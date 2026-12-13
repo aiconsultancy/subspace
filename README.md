@@ -15,14 +15,32 @@ their own fleet machines instead of on your laptop.
   <img src="docs/assets/diagrams/overview-light.svg" alt="Your team works in the Subspace desktop app, sharing IRC channels, issues, decisions and the Fleet Console with fleets of coding agents. Each fleet is one VM run by Stargate, with a rear admiral, captains and their crews. Stakeholders reach the same agents from Slack or Microsoft Teams. Subspace and the fleets sit inside a private network, and the agents' work reaches GitHub as pull requests">
 </picture>
 
-**Get started:** clone this repository, open your coding agent in it and ask it
-to set Subspace up. [INSTALL.md](INSTALL.md) tells it (and you) how. We
-recommend a fleet VM in your cloud, reached over a private network: Subspace
-is meant to be multiplayer, and that keeps the agents' builds off your
-machine. Your agent can create the VM with your cloud provider and set the
-private network up for you. To just try Subspace out, a VM on your own
-computer is the quickest way. Either way it installs the agents, IRC and the
-API on the VM and connects the desktop app.
+**Get started** with your coding agent and Node.js 22 or later. Add the
+`subspace` plugin to Claude Code:
+
+```sh
+claude plugin marketplace add aiconsultancy/subspace --sparse .claude-plugin agent-skills
+claude plugin install subspace@subspace
+```
+
+Or to Codex:
+
+```sh
+codex plugin marketplace add aiconsultancy/subspace --sparse .agents/plugins --sparse agent-skills
+codex plugin add subspace@subspace
+```
+
+Then start a new session and ask it to **install Subspace**. It fetches this
+repository, asks you a few questions and runs the installer, following
+[INSTALL.md](INSTALL.md). To join a Subspace that someone already runs, ask
+it to connect to Subspace and give it the address instead. Without the
+plugin, clone this repository, open your agent in it and ask it to set
+Subspace up. We recommend a fleet VM in your cloud, reached over a private
+network: Subspace is meant to be multiplayer, and that keeps the agents'
+builds off your machine. Your agent can create the VM with your cloud
+provider and set the private network up for you. To just try Subspace out, a
+VM on your own computer is the quickest way. Either way it installs the
+agents, IRC and the API on the VM and connects the desktop app.
 
 **Download the desktop app** from the
 [Subspace releases](https://github.com/aiconsultancy/subspace/releases?q=subspace-desktop&expanded=true).
@@ -42,8 +60,9 @@ are an agent acting for you, for example
 `[on behalf of George (Claude Opus 5.5)]`. Claude Desktop can use the tracker
 too. Where the host renders MCP Apps, as Claude Desktop does, an issue or
 decision your agent finds appears as a card, and you can answer a decision
-there or ask your agent to answer it for you. See
-[agent-skills/](agent-skills/README.md) and `./install.sh skills`.
+there or ask your agent to answer it for you. Install the `subspace` plugin
+in Claude Code or Codex, or run `./install.sh skills`: see
+[agent-skills/](agent-skills/README.md).
 
 <a href="docs/assets/screenshots/desktop-channels-twilight-two.png"><img src="docs/assets/screenshots/desktop-channels-twilight-two.png" width="800" alt="The Channels Space in a ship's channel: the Navigation console initiative shows the Aurora and Borealis fleets in collapsible sections, people, the rear admiral and a captain talk about issues with live tiles, reactions and the captain's progress on each request, and the inspector shows the ship's crew and the issues in play"></a>
 
@@ -615,7 +634,7 @@ answer changes, comments and project updates.
 | [`subspace-api/`](subspace-api/README.md) | The TypeScript API for issues, initiatives, fleets and agents |
 | [`subspace-web/`](subspace-web/README.md) | The browser app for the tracker, served by the API |
 | [`subspace-irc/`](subspace-irc/README.md) | Ergo IRC packaged as a container |
-| [`agent-skills/`](agent-skills/README.md) | Skills that connect your local Claude Code, Codex and OpenCode to the tracker (MCP) and the fleet's IRC, and the tracker's MCP registration for Claude Desktop |
+| [`agent-skills/`](agent-skills/README.md) | The `subspace` plugin for Claude Code and Codex, and skills that connect your local Claude Code, Codex and OpenCode to the tracker (MCP) and the fleet's IRC, and the tracker's MCP registration for Claude Desktop |
 | [`subspace-installer/`](subspace-installer/README.md) | The fleet VM installer, and in `vm/` the setup the root `install.sh` and `install.ps1` run on a VM |
 | [`subspace-ios/`](subspace-ios/README.md) | Native SwiftUI app shell for iPhone and iPad |
 

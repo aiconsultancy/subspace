@@ -28,6 +28,14 @@ const source = [
   "",
   ...sampleImages(),
   "",
+  "| Service | Owner | Region | Tier | Status | Next step |",
+  "| --- | --- | --- | --- | --- | --- |",
+  "| Sessions | Platform | Europe | Critical | Migrating | Agree the session store before the release |",
+  "",
+  "```",
+  "curl --fail --silent https://api.example.test/v1/sessions?include=owner,region,tier&limit=200",
+  "```",
+  "",
   markdownFile === undefined
     ? ""
     : `See the [release plan](${sampleFileUrl(markdownFile)}).`,
@@ -72,7 +80,10 @@ export function ContentGallery() {
           <h2 id="gallery-files" className="text-lg font-semibold">
             Attachments
           </h2>
-          <FileTiles files={files} label="Attachments" />
+          <FileTiles
+            tiles={files.map((file) => ({ file }))}
+            label="Attachments"
+          />
         </section>
         <section
           aria-labelledby="gallery-documents"

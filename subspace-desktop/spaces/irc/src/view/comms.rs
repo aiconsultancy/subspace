@@ -3,13 +3,13 @@
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::{
     App, Context, FontWeight, IntoElement as _, ParentElement as _, Styled as _,
-    UniformListScrollHandle, Window, div,
+    UniformListScrollHandle, Window,
 };
 use subspace_client_irc::Target;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::segmented::{self, Segment};
-use subspace_framework::dashboard::{Tokens, feedback, workspace};
+use subspace_framework::dashboard::{Tokens, badge, feedback, workspace};
 
 use crate::comms::{Key, Summary};
 use crate::hub::audit;
@@ -18,7 +18,6 @@ use crate::{Irc, dock, reveal};
 mod preview;
 mod rows;
 
-const BADGE_LIMIT: usize = 99;
 const NAME: &str = "Comms";
 
 #[derive(Default)]
@@ -64,28 +63,9 @@ pub(super) fn nav(board: &Irc, cx: &App) -> workspace::NavRow {
             });
         });
     if count != 0 {
-        row = row.trailing(badge(count, mentions, &Tokens::current(cx)));
+        row = row.trailing(badge::attention(count, mentions, &Tokens::current(cx)));
     }
     row
-}
-
-fn badge(count: usize, mention: bool, tokens: &Tokens) -> impl gpui_kit::IntoElement {
-    let count = if count > BADGE_LIMIT {
-        "99+".to_owned()
-    } else {
-        count.to_string()
-    };
-    h_flex()
-        .gap_1()
-        .text_size(tokens.caption_size())
-        .text_color(tokens.accent)
-        .children(mention.then(|| {
-            div()
-                .font_weight(FontWeight::BOLD)
-                .text_color(tokens.red)
-                .child("@")
-        }))
-        .child(count)
 }
 
 pub(super) fn pane(board: &Irc, cx: &mut Context<Irc>) -> workspace::Pane {

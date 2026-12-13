@@ -3,7 +3,10 @@
  * file viewer's checkerboard and notes. Colours come from the theme tokens.
  */
 @layer components {
+  /* min-width: 0 lets a host that is a grid or flex item shrink to its track, so its tables and
+     code scroll inside it instead of widening the column. */
   .markdown {
+    min-width: 0;
     overflow-wrap: anywhere;
     line-height: 1.6;
   }
@@ -16,7 +19,7 @@
     margin-bottom: 0;
   }
 
-  .markdown :is(p, ul, ol, pre, blockquote, table, hr) {
+  .markdown :is(p, ul, ol, pre, blockquote, .markdown-table-scroll, hr) {
     margin-block: 0 0.75em;
   }
 
@@ -98,16 +101,28 @@
     border-top: 1px solid var(--line);
   }
 
-  .markdown table {
-    display: block;
+  .markdown-table-scroll {
+    width: max-content;
     max-width: 100%;
     overflow-x: auto;
+  }
+
+  .markdown table {
     border-collapse: collapse;
   }
 
+  /* Tables and code blocks take focus so the arrow keys can scroll them. */
+  .markdown :is(.markdown-table-scroll, pre):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+
+  /* Cells keep words whole when sizing their columns (`anywhere` above would not), so a wide
+     table scrolls inside itself instead of squeezing its columns to a letter or two. */
   .markdown :is(th, td) {
     border: 1px solid var(--line);
     padding: 4px 10px;
+    overflow-wrap: break-word;
   }
 
   .markdown th {

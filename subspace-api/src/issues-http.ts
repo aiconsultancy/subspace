@@ -36,8 +36,10 @@ import {
   setIssueArchived,
 } from "./issues";
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
-import { endpointErrors } from "./problems";
+import { endpointErrors, problemTypes } from "./problems";
 import { listPeople, PeopleQuery } from "./initiative-people";
+import { projectEvidence } from "./project-evidence";
+import { ProjectEvidence, ProjectEvidenceQuery } from "./project-evidence-model";
 import { editProject } from "./project-updates";
 import {
   assignProject,
@@ -85,6 +87,21 @@ export const projectGroup = HttpApiGroup.make("projects")
       success: Project,
       error: endpointErrors,
     }),
+    HttpApiEndpoint.get("projectEvidence", "/projects/:reference/evidence", {
+      params,
+      query: ProjectEvidenceQuery,
+      success: ProjectEvidence,
+      error: endpointErrors,
+    }).annotate(OpenApi.Transform, (operation) => ({
+      ...operation,
+      responses: {
+        ...operation.responses,
+        409: {
+          ...operation.responses[409],
+          description: `The ordered results changed after the cursor was issued (${problemTypes.staleCursor}). Load the results again from the first page.`,
+        },
+      },
+    })),
     HttpApiEndpoint.get("approvalCandidates", "/projects/:reference/human-approval-candidates", {
       params,
       success: ApprovalCandidates,
@@ -248,7 +265,10 @@ export const issueGroup = HttpApiGroup.make("issues")
     }),
     HttpApiEndpoint.get("comments", "/issues/:reference/comments", {
       params,
-      query: PageQuery,
+      query: Schema.Struct({
+        ...PageQuery,
+        archived: Schema.optional(Schema.Literals(["true", "false"])),
+      }),
       success: pageOf(Comment),
       error: endpointErrors,
     }),
@@ -305,6 +325,11 @@ export const projectsHandlers = (
     )
     .handle("project", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => getProject(member, params.reference))),
+    )
+    .handle("projectEvidence", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => projectEvidence(member, params.reference, query)),
+      ),
     )
     .handle("approvalCandidates", ({ params }) =>
       handleDb(
@@ -436,7 +461,12 @@ export const issuesHandlers = (
     )
     .handle("comments", ({ params, query }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => issueComments(member, params.reference, query)),
+        Effect.flatMap(CurrentMember, (member) =>
+          issueComments(member, params.reference, {
+            ...query,
+            archived: query.archived === "true",
+          }),
+        ),
       ),
     )
     .handle("createComment", ({ params, payload }) =>

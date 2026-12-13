@@ -21,7 +21,7 @@ fn audit_mirrors_remain_readable_without_attention_for_both_names(cx: &mut TestA
         .iter()
         .enumerate()
         .flat_map(|(index, room)| {
-            let mut line = message(room, "admiral-vance", "@subspace A status update", 1);
+            let mut line = message(room, "admiral-titan", "@subspace A status update", 1);
             line.id = Some(format!("update-{index}"));
             line.highlight = true;
             [

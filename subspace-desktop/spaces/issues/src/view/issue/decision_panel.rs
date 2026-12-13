@@ -1,4 +1,5 @@
 //! Shared decision detail: structure stays the same for either opener.
+mod maker;
 mod sections;
 
 use crate::Issues;
@@ -206,7 +207,10 @@ fn content(
             detail,
             &panel.scroll,
             tokens,
-            subspace_framework::dashboard::avatar::FleetUniverse::current(cx),
+            (
+                subspace_framework::dashboard::avatar::FleetUniverse::current(cx),
+                subspace_framework::dashboard::avatar::AgentIcons::current(cx),
+            ),
         ))
         .children(sections::related(detail, &panel.scroll, tokens, cx))
 }

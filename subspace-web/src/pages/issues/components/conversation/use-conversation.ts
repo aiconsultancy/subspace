@@ -36,6 +36,15 @@ interface Editing {
   readonly newer: string | null;
 }
 
+/** The text being written for one form: a reply to a thread, or an edit. */
+interface Draft {
+  readonly target: string;
+  readonly text: string;
+}
+
+const replyTarget = (rootId: string) => `reply:${rootId}`;
+const editTarget = (commentId: string) => `edit:${commentId}`;
+
 function findComment(
   threads: readonly Thread[] | undefined,
   id: string,
@@ -53,22 +62,30 @@ function findComment(
 
 /**
  * The Activity panel's data and state: activity lines, comment threads,
- * which comment is being replied to or edited, and the notice after a
- * failed write. Conflicts and refusals of rights read everything again.
+ * the new comment's text, which comment is being replied to or edited and
+ * its draft, and the notice after a failed write. The drafts live here so
+ * they outlast their forms, which the comment filter can hide and the
+ * comment order can move; a reply's or edit's draft belongs to that reply
+ * or edit, so a write that completes clears only its own. `onPosted` hears of each new
+ * top-level comment. Conflicts and refusals of rights read everything
+ * again.
  */
 export function useConversation(
   issue: IssueDetail,
   states: readonly WorkflowState[] | undefined,
+  onPosted: (comment: Comment) => void,
 ) {
   const key = issue.identifier;
   const { queryClient } = useServices();
   const threads = useThreads(key, true);
-  const activity = useActivity(key, true);
+  const activity = useActivity(issue, true);
   const entries = activity.data?.items ?? [];
   const decisionKeys = useDecisionKeys(loggedDecisionIds(entries));
   const writes = useCommentWrites(key);
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [newComment, setNewComment] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
   const fail = (error: unknown) => {
@@ -93,6 +110,14 @@ export function useConversation(
 
       return false;
     }
+  };
+
+  const replying = replyTo === null ? null : replyTarget(replyTo);
+  const target = editing === null ? replying : editTarget(editing.id);
+
+  /** Forgets one form's draft, if it is still the one being written. */
+  const clearDraft = (done: string) => {
+    setDraft((current) => (current?.target === done ? null : current));
   };
 
   const failed = threads.data === undefined ? threads.error : activity.error;
@@ -137,41 +162,75 @@ export function useConversation(
     },
     busy: writes.busy,
     notice,
+    /** The text in the new comment box. */
+    newComment,
+    handleNewCommentChange: setNewComment,
+    /** The text of the reply or edit being written. */
+    draft: draft?.target === target ? draft.text : "",
+    handleDraftChange: (text: string) => {
+      if (target !== null) setDraft({ target, text });
+    },
     replyTo,
     editingId: editing?.id ?? null,
     /** The newer comment, after a conflict while editing. */
     newerText: editing?.newer ?? null,
     startReply: (id: string | null) => {
       setEditing(null);
+      setDraft(null);
       setReplyTo(id);
     },
     startEdit: (comment: Comment | null) => {
       setReplyTo(null);
+      setDraft(
+        comment === null
+          ? null
+          : { target: editTarget(comment.id), text: comment.body },
+      );
       setEditing(
         comment === null
           ? null
           : { id: comment.id, version: comment.version, newer: null },
       );
     },
-    comment: async (body: string) => {
-      if (body.trim() === "") {
+    /**
+     * Posts the new comment's text. Once posted it clears the box, unless
+     * the person has since written something else there; a refused post
+     * keeps the text.
+     */
+    comment: async () => {
+      const sent = newComment;
+      const body = sent.trim();
+
+      if (body === "") {
         setNotice("Write a comment first.");
 
-        return false;
+        return;
       }
 
-      return attempt(async () => writes.post(body.trim(), null));
+      const posted = await attempt(async () => {
+        onPosted(await writes.post(body, null));
+      });
+
+      if (posted) setNewComment((current) => (current === sent ? "" : current));
     },
+    // A reply joins a thread the comment filter shows, which stays shown.
     reply: async (root: Comment, body: string) => {
-      if (await attempt(async () => writes.post(body.trim(), root.id)))
-        setReplyTo(null);
+      if (await attempt(async () => writes.post(body.trim(), root.id))) {
+        setReplyTo((current) => (current === root.id ? null : current));
+        clearDraft(replyTarget(root.id));
+      }
     },
     edit: async (comment: Comment, body: string) => {
       const version =
         editing?.id === comment.id ? editing.version : comment.version;
 
+      const done = () => {
+        setEditing((current) => (current?.id === comment.id ? null : current));
+        clearDraft(editTarget(comment.id));
+      };
+
       if (body.trim() === comment.body.trim()) {
-        setEditing(null);
+        done();
 
         return;
       }
@@ -179,7 +238,7 @@ export function useConversation(
       try {
         await writes.edit({ id: comment.id, version }, body.trim());
         setNotice(null);
-        setEditing(null);
+        done();
       } catch (error) {
         fail(error);
 

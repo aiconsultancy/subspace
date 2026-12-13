@@ -1,6 +1,7 @@
 use gpui_kit::component::{Disableable as _, v_flex};
 use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, div};
 use subspace_api_client::projects::ProjectRepositories;
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, action_button},
@@ -99,6 +100,7 @@ impl ProjectsSettings {
             .iter()
             .zip(draft)
             .any(|(row, checked)| row.fleet_checkout_enabled != *checked);
+        let words = super::CheckoutWords::new(FleetUniverse::current(cx));
         let mut switches = v_flex().gap_3();
         for (index, (row, checked)) in result.items.iter().zip(draft).enumerate() {
             let switch = toggle::switch(format!("fleet-checkout:{project}:{}", row.repository), cx)
@@ -110,17 +112,17 @@ impl ProjectsSettings {
                         cx.notify();
                     }
                 }));
-            switches = switches.child(toggle::toggle_row(
-                format!("Enable fleet checkout for {}", row.repository),
-                switch,
-            ));
+            switches = switches.child(toggle::toggle_row(words.enable(&row.repository), switch));
         }
-        switches
-            .child(div().child("Repositories go to the project's initiative fleet. Turning off checkout leaves existing workspaces in place."))
-            .child(action_button(
-                "save-fleet-checkouts", Intent::Primary, Some(IconName::Check), "Save fleet checkout",
+        switches.child(div().child(words.note)).child(
+            action_button(
+                "save-fleet-checkouts",
+                Intent::Primary,
+                Some(IconName::Check),
+                words.save,
             )
             .disabled(disabled || !dirty)
-            .on_click(cx.listener(|this, _, window, cx| this.save_checkouts(window, cx))))
+            .on_click(cx.listener(|this, _, window, cx| this.save_checkouts(window, cx))),
+        )
     }
 }

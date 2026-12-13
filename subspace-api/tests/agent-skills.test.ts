@@ -6,7 +6,10 @@ import { mcpInstructions, mcpTools, onBehalfMarker } from "../src/mcp-tools";
 
 // The agent skills in the repository root's agent-skills/ teach agents this API's MCP tools.
 const root = join(import.meta.dir, "../../agent-skills");
-const harnesses = ["claude", "codex", "opencode"];
+// The tracker skill for each harness's skills installer, and the plugin's own variant.
+const trackerSkills = ["claude", "codex", "opencode", "skills"].map((folder) =>
+  join(root, folder, "subspace-tracker/SKILL.md"),
+);
 
 function skillFiles(directory: string): string[] {
   return readdirSync(directory).flatMap((name) => {
@@ -19,8 +22,10 @@ function skillFiles(directory: string): string[] {
 test("every MCP tool an agent skill names is in the API's tool catalogue", () => {
   const named = new Map<string, string[]>();
   for (const path of skillFiles(root)) {
-    // Helper scripts such as subspace_token.py are files, not tools.
-    for (const [name] of readFileSync(path, "utf8").matchAll(/\bsubspace_[a-z_]+\b(?!\.py)/gu))
+    // Helper scripts such as subspace_token.mjs are files, not tools.
+    for (const [name] of readFileSync(path, "utf8").matchAll(
+      /\bsubspace_[a-z_]+\b(?!\.(?:mjs|py)\b)/gu,
+    ))
       named.set(name, [...(named.get(name) ?? []), path]);
   }
   const unknown = [...named.keys()].filter((name) => !Object.hasOwn(mcpTools, name));
@@ -52,9 +57,9 @@ test("MCP tool schemas have no top-level schema combinators", () => {
   });
 });
 
-test("each harness's tracker skill shares the same rules", () => {
-  const shared = harnesses.map((harness) => {
-    const text = readFileSync(join(root, harness, "subspace-tracker/SKILL.md"), "utf8");
+test("every tracker skill shares the same rules", () => {
+  const shared = trackerSkills.map((path) => {
+    const text = readFileSync(path, "utf8");
     const match = /<!-- shared:start -->[\s\S]*<!-- shared:end -->/u.exec(text);
     expect(match).not.toBeNull();
     return match![0];

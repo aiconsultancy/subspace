@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 
-const hasControl = (value: string) =>
+/** Whether the text holds a control character. */
+export const hasControl = (value: string) =>
   Array.from(value).some(
     (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
   );
@@ -71,4 +72,9 @@ export const Line = (max: number) =>
     }),
   );
 export const Ref = Line(120);
+export const IdempotencyKey = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+  Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/u),
+);
 export const Priority = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 }));

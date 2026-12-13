@@ -1,0 +1,6 @@
+interface:
+  display_name: "Subspace IRC"
+  short_description: "Talk to your fleet's officers on IRC"
+  default_prompt: "What is the fleet working on right now?"
+policy:
+  allow_implicit_invocation: true

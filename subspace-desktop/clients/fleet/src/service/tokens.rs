@@ -22,7 +22,7 @@ pub enum TokenError {
     #[error("Paste the token to test the connection.")]
     NoToken,
     #[error(
-        "The fleet's address changed since its token was saved. Paste the token for the new address."
+        "The Fleet API address changed since its token was saved. Paste the token for the new address."
     )]
     AddressChanged,
     #[error("{0}")]

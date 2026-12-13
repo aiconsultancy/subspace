@@ -1,6 +1,7 @@
 import { and, eq, inArray, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
+import { attachmentKinds } from "../uploads/query";
 
 type MediaTables = Pick<
   typeof postgres | typeof sqlite,
@@ -58,7 +59,12 @@ export function issueMediaQueries(
               and ${references(documentRevisions.content)})
         )`,
       ),
+    /** Ready images and files a body may reference. Evidence screenshots cannot be embedded. */
     readyUploads: (organisationId: string, issueId: string, ids: readonly string[]) =>
-      and(issueUploads(organisationId, issueId, ids), eq(uploads.state, "ready")),
+      and(
+        issueUploads(organisationId, issueId, ids),
+        inArray(uploads.kind, attachmentKinds),
+        eq(uploads.state, "ready"),
+      ),
   };
 }

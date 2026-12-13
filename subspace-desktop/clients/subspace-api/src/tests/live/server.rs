@@ -204,6 +204,11 @@ impl Peer {
         let data = payload(identifier, version, action);
         self.chunk(format!("event: issueChanged\ndata: {data}\n\n").as_bytes());
     }
+
+    /// A `decisionChanged` hint carrying `data`.
+    pub(crate) fn decision_hint(&mut self, data: &str) {
+        self.chunk(format!("event: decisionChanged\ndata: {data}\n\n").as_bytes());
+    }
 }
 
 pub(crate) fn payload(identifier: &str, version: i64, action: &str) -> String {

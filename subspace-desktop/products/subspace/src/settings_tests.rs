@@ -99,3 +99,19 @@ fn the_github_spaces_and_web_spaces_take_github_from_account() {
         .collect();
     assert_eq!(pages, ["web-boards"]);
 }
+
+#[gpui_kit::test]
+fn the_fleets_page_takes_the_universe_s_name_and_glyph(cx: &mut gpui_kit::TestAppContext) {
+    use subspace_framework::dashboard::avatar::FleetUniverse;
+    use subspace_framework::lucide::IconName;
+    cx.update(|cx| {
+        assert_eq!(super::fleets_page_name(cx), ("Fleets", IconName::Ship));
+        FleetUniverse::Movies.apply(cx);
+        assert_eq!(super::fleets_page_name(cx), ("Productions", IconName::Film));
+        FleetUniverse::Business.apply(cx);
+        assert_eq!(
+            super::fleets_page_name(cx),
+            ("Engineering groups", IconName::Briefcase)
+        );
+    });
+}

@@ -142,7 +142,8 @@ fn a_fleet_that_is_not_live_says_why_and_shows_no_figure(cx: &mut TestAppContext
         FleetState::Followed(Link::Forbidden),
     ] {
         set_fleet(&hub, state.clone(), cx);
-        let (title, sentence) = view::inspector_reason(&state).expect("not live");
+        let (title, sentence) =
+            view::inspector_reason(&state, Default::default()).expect("not live");
         let said = cx.update(|window, _| {
             assert!(
                 window.try_find("irc-inspector-ship").is_none(),

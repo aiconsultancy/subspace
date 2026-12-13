@@ -1,0 +1,20 @@
+{
+  "name": "subspace",
+  "interface": {
+    "displayName": "Subspace"
+  },
+  "plugins": [
+    {
+      "name": "subspace",
+      "source": {
+        "source": "local",
+        "path": "./agent-skills"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "subspace",
+  "description": "The Subspace plugin for Claude Code: the tracker's MCP server and the tracker, IRC and setup skills.",
+  "owner": {
+    "name": "The Subspace Authors",
+    "url": "https://github.com/aiconsultancy/subspace"
+  },
+  "plugins": [
+    {
+      "name": "subspace",
+      "description": "The Subspace issue tracker and your fleet's IRC for your local agent.",
+      "source": "./agent-skills",
+      "category": "productivity",
+      "homepage": "https://github.com/aiconsultancy/subspace/tree/main/agent-skills"
+    }
+  ]
+}

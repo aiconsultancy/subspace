@@ -263,7 +263,7 @@ function buildShips(now) {
     member("vos", "Vos", "Auth", [context("subspace-api", { queued: [waiting("Development sign-in fallback", 3)] })]),
   ]);
 
-  const resolute = ship("resolute", "Resolute", captain("resolute", "Vance", "irc", "opencode", "idle", ago(4), queue(0, 0, 0)), galacticaRepo, [], {
+  const resolute = ship("resolute", "Resolute", captain("resolute", "Titan", "irc", "opencode", "idle", ago(4), queue(0, 0, 0)), galacticaRepo, [], {
     available: false,
     error: "The gateway socket stopped answering.",
   });

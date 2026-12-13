@@ -30,7 +30,7 @@ pub(crate) fn fleet_with(slug: &str, agents: Vec<Value>, extra: Value) -> Fleet 
     serde_json::from_value(value).unwrap()
 }
 
-/// The aurora fleet: rear admiral `admiral-vance` (nick `aurora-admiral`),
+/// The aurora fleet: rear admiral `admiral-titan` (nick `aurora-admiral`),
 /// the captains of the ships Lark and Ouzel (a captain is named by its
 /// ship), crew member Wren on Lark, and the captain of the ship Castor,
 /// whose nick the API does not record.
@@ -38,7 +38,7 @@ pub(crate) fn aurora() -> Fleet {
     fleet(
         "aurora",
         vec![
-            agent("admiral-vance", "rearAdmiral", Some("aurora-admiral"), None),
+            agent("admiral-titan", "rearAdmiral", Some("aurora-admiral"), None),
             agent("aurora-lark", "captain", Some("aurora-lark"), Some("Lark")),
             agent(
                 "aurora-ouzel",
@@ -67,8 +67,8 @@ fn ranks_come_from_the_api_s_nicks_and_never_from_names() {
     assert_eq!(roster.rank("aurora-ouzel"), Some(Rank::Captain));
     assert_eq!(roster.rank("aurora-wren"), Some(Rank::Crew));
     for name in [
-        "admiral-vance",
-        "aurora-admiral-vance",
+        "admiral-titan",
+        "aurora-admiral-titan",
         "lark",
         "castor",
         "aurora-castor",

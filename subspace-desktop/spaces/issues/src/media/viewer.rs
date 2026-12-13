@@ -1,16 +1,11 @@
+mod focus;
+mod gallery;
 mod view;
 use crate::Issues;
-use gpui_kit::{Context, FocusHandle, Window};
+pub(crate) use gallery::ImageSet;
+use gpui_kit::{AnyWindowHandle, Context, FocusHandle, Window};
 use subspace_api_client::{hub::IssueSnapshot, media::IssueImage, model::IssueMedia};
 pub(crate) use view::render;
-
-#[derive(Clone, Copy)]
-pub(super) struct Position {
-    index: usize,
-    count: usize,
-    more: bool,
-    partial: bool,
-}
 
 pub(super) struct Viewer {
     pub media: IssueMedia,
@@ -22,35 +17,10 @@ pub(super) struct Viewer {
     pub show: FocusHandle,
     pub return_to: Option<FocusHandle>,
     pub waiting_next: bool,
-    pub alone: bool,
+    source: ImageSet,
+    window: AnyWindowHandle,
     pub pending_anchor: Option<String>,
     pub requested_anchor: bool,
-}
-
-impl Viewer {
-    fn position(&self, issue: &IssueSnapshot) -> Option<Position> {
-        let images = issue.images();
-        let (index, count, more, partial) = if self.alone {
-            (0, 1, false, false)
-        } else {
-            let index = images
-                .items()
-                .iter()
-                .position(|image| image.media.media_id == self.media.media_id)?;
-            (
-                index,
-                images.items().len(),
-                images.has_more(),
-                images.is_partial(),
-            )
-        };
-        Some(Position {
-            index,
-            count,
-            more,
-            partial,
-        })
-    }
 }
 
 // qual:allow(coupling, oi) reason: "Viewer commands coordinate the board's navigation, focus and image task owner."
@@ -62,41 +32,36 @@ impl Issues {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let attachment = media.kind == "file" || media.is_standalone();
-        let occurrence = self
-            .issue_view
-            .snapshot
-            .as_ref()
-            .and_then(|issue| {
-                issue
-                    .images()
-                    .items()
-                    .iter()
-                    .find(|image| image.media.media_id == media.media_id)
-            })
-            .cloned();
+        let source = ImageSet::for_media(&media);
+        self.open_image_in((media, alt), source, window, cx);
+    }
+
+    pub(crate) fn open_image_in(
+        &mut self,
+        (media, alt): (IssueMedia, String),
+        source: ImageSet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !source.is_issue_backed() && source.position(self, &media.media_id).is_none() {
+            return;
+        }
+        let (comment, anchor) = self.viewer_origin(&media.media_id, &source);
         let close = cx.focus_handle();
         let viewer = Viewer {
             media: media.clone(),
             alt,
-            comment: occurrence
-                .as_ref()
-                .and_then(|image| image.comment_id.clone())
-                .or_else(|| {
-                    self.issue_view
-                        .snapshot
-                        .as_ref()
-                        .and_then(|issue| comment_source(issue, &media.media_id))
-                }),
+            comment,
             close: close.clone(),
             previous: cx.focus_handle(),
             next: cx.focus_handle(),
             show: cx.focus_handle(),
             return_to: window.focused(cx),
             waiting_next: false,
-            alone: attachment,
-            pending_anchor: (!attachment && occurrence.is_none()).then(|| media.media_id.clone()),
-            requested_anchor: !attachment && occurrence.is_none(),
+            source,
+            window: window.window_handle(),
+            pending_anchor: anchor.then(|| media.media_id.clone()),
+            requested_anchor: anchor,
         };
         self.media.viewer = Some(viewer);
         close.focus(window, cx);
@@ -110,33 +75,40 @@ impl Issues {
         cx.notify();
     }
 
+    fn viewer_origin(&self, media: &str, source: &ImageSet) -> (Option<String>, bool) {
+        let Some(issue) = self.issue_view.snapshot.as_ref() else {
+            return (None, false);
+        };
+        if !source.is_issue_backed() {
+            return (None, false);
+        }
+        let occurrence = issue
+            .images()
+            .items()
+            .iter()
+            .find(|image| image.media.media_id == media);
+        let comment = occurrence
+            .and_then(|image| image.comment_id.clone())
+            .or_else(|| comment_source(issue, media));
+        (comment, *source == ImageSet::Issue && occurrence.is_none())
+    }
+
     pub(crate) fn close_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(viewer) = self.media.viewer.take() {
-            viewer
-                .return_to
-                .unwrap_or_else(|| self.focus.clone())
-                .focus(window, cx);
+            focus::return_target(self, viewer).focus(window, cx);
             cx.notify();
         }
     }
 
     pub(crate) fn step_image(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(viewer) = self.media.viewer.as_mut() else {
+        let Some(viewer) = self.media.viewer.as_ref() else {
             return;
         };
-        if viewer.alone {
-            return;
-        }
-        let Some(images) = self
-            .issue_view
-            .snapshot
-            .as_ref()
-            .map(|issue| issue.images())
-        else {
+        let Some(gallery) = viewer.source.gallery(self) else {
             return;
         };
-        let Some(ix) = images
-            .items()
+        let Some(ix) = gallery
+            .images
             .iter()
             .position(|image| image.media.media_id == viewer.media.media_id)
         else {
@@ -147,13 +119,14 @@ impl Issues {
         } else {
             ix.checked_sub(1)
         };
-        if let Some(image) = target.and_then(|ix| images.items().get(ix)).cloned() {
+        if let Some(image) = target.and_then(|ix| gallery.images.get(ix)).cloned() {
             self.select_image(image, cx);
-        } else if forward && images.has_more() {
+        } else if forward
+            && gallery.more
+            && let (Some(viewer), Some(hub)) = (self.media.viewer.as_mut(), self.hub.as_ref())
+        {
             viewer.waiting_next = true;
-            if let Some(hub) = &self.hub {
-                let _ = hub.load_images(None);
-            }
+            let _ = hub.load_images(None);
         }
         cx.notify();
     }
@@ -163,6 +136,9 @@ impl Issues {
             viewer.media = image.media.clone();
             viewer.alt = image.alt_text;
             viewer.comment = image.comment_id.or_else(|| {
+                if !viewer.source.is_issue_backed() {
+                    return None;
+                }
                 self.issue_view
                     .snapshot
                     .as_ref()
@@ -177,9 +153,15 @@ impl Issues {
         let Some(viewer) = self.media.viewer.as_mut() else {
             return;
         };
-        viewer.alone |= viewer.requested_anchor
+        if !viewer.source.is_issue_backed() {
+            return;
+        }
+        if viewer.requested_anchor
             && issue.images().is_anchor_gone()
-            && issue.images().anchor_id() == Some(viewer.media.media_id.as_str());
+            && issue.images().anchor_id() == Some(viewer.media.media_id.as_str())
+        {
+            viewer.source = ImageSet::Single;
+        }
         if let Some(image) = issue
             .images()
             .items()
@@ -210,6 +192,29 @@ impl Issues {
                     .or_else(|| comment_source(issue, &image.media.media_id));
             }
             viewer.waiting_next = false;
+        }
+    }
+
+    pub(crate) fn follow_evidence_viewer(&mut self, cx: &mut Context<Self>) {
+        self.evidence_tile_focus(cx);
+        let Some(viewer) = self
+            .media
+            .viewer
+            .as_ref()
+            .filter(|viewer| !viewer.source.is_issue_backed())
+        else {
+            return;
+        };
+        let image = viewer.source.gallery(self).and_then(|gallery| {
+            gallery
+                .images
+                .iter()
+                .find(|image| image.media.media_id == viewer.media.media_id)
+        });
+        if let Some(image) = image.cloned() {
+            self.select_image(image, cx);
+        } else if let Some(viewer) = self.media.viewer.take() {
+            focus::restore_after_refresh(self, viewer, cx);
         }
     }
 

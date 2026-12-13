@@ -61,6 +61,21 @@ describe("Markdown", () => {
     errors.mockRestore();
   });
 
+  it("lets the keyboard reach tables and code blocks, which scroll sideways", async () => {
+    await renderMarkdown(
+      "| Ring | Share |\n| --- | --- |\n| Canary | 5% |\n\n```\nmake check\n```",
+    );
+
+    expect(screen.getByRole("group", { name: "Table" })).toHaveAttribute(
+      "tabindex",
+      "0",
+    );
+    expect(screen.getByRole("group", { name: "Code block" })).toHaveAttribute(
+      "tabindex",
+      "0",
+    );
+  });
+
   it.each([sampleFileUrl(samplePlan()), `subspace-media:${samplePlan().id}`])(
     "opens the issue file %s in the viewer",
     async (destination) => {

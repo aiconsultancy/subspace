@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use subspace_client_irc::{Member, NetworkId, Target};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 use crate::fleet::ChannelKind;
 use crate::live::ship::bounded;
@@ -40,16 +41,16 @@ impl Activity {
     }
 
     /// The dot's accessible name, such as `aurora-lark: working` or, with
-    /// live data, `aurora-lark: 3 crew working`.
-    pub(crate) fn label(&self) -> String {
-        format!("{}: {}", self.captain, self.state())
+    /// live data, `aurora-lark: 3 crew working` in `universe`'s words.
+    pub(crate) fn label(&self, universe: FleetUniverse) -> String {
+        format!("{}: {}", self.captain, self.state(universe))
     }
 
     /// The dot's state in words.
-    fn state(&self) -> String {
+    fn state(&self, universe: FleetUniverse) -> String {
         match self.crew {
-            Some(0) => "no crew working".to_owned(),
-            Some(busy) => format!("{busy} crew working"),
+            Some(0) => format!("no {} working", universe.crew().many_lower),
+            Some(busy) => crew_working(busy, universe),
             None if self.working.is_empty() => IDLE.to_owned(),
             None => WORKING.to_owned(),
         }
@@ -58,10 +59,10 @@ impl Activity {
     /// The dot's tooltip: with live data, how many crew are working, then
     /// each and what on, a line each; else what is at work, or that
     /// nothing is.
-    pub(crate) fn tooltip(&self) -> String {
+    pub(crate) fn tooltip(&self, universe: FleetUniverse) -> String {
         match (self.crew, self.working.is_empty()) {
-            (Some(0), _) => "No crew working".to_owned(),
-            (Some(busy), _) => std::iter::once(format!("{busy} crew working"))
+            (Some(0), _) => format!("No {} working", universe.crew().many_lower),
+            (Some(busy), _) => std::iter::once(crew_working(busy, universe))
                 .chain(self.working.iter().cloned())
                 .collect::<Vec<_>>()
                 .join("\n"),
@@ -69,6 +70,11 @@ impl Activity {
             (None, false) => self.working.join("\n"),
         }
     }
+}
+
+/// `3 crew working`, `1 runner working`: how many of a crew are at work.
+fn crew_working(busy: usize, universe: FleetUniverse) -> String {
+    format!("{busy} {} working", universe.crew().counted(busy))
 }
 
 /// Whether a ship is working: the one source of its dot. With live fleet

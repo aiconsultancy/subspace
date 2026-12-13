@@ -23,7 +23,6 @@ use subspace_framework::lucide::IconName;
 use crate::docks::Docks;
 use crate::filter_menu::{self, FilterMenu};
 use crate::model::SubIssues;
-use crate::navigator::View;
 use crate::{Issues, initiative, keys, pickers, view_menu};
 
 pub(crate) use navigation::navigator;
@@ -38,6 +37,8 @@ pub(super) enum Head {
     List,
     /// The tab strip, and the activity feed's actions.
     Activity,
+    /// The tab strip, and the Inbox's filters and actions.
+    Inbox,
     /// Nothing: a screen stands in for the whole board, as while signing in.
     Bare,
 }
@@ -63,14 +64,18 @@ pub(super) fn list(
         })
         .pane(pane)
         .when(shown.inspector, |workspace| {
-            workspace.inspector(super::peek::inspector(issues, cx))
+            workspace.inspector(if head == Head::Inbox {
+                super::inbox::inspector(issues, cx)
+            } else {
+                super::peek::inspector(issues, cx)
+            })
         })
         .into_any_element()
 }
 
 /// The tab strip names what is open: the list, as its view.
 fn view_tabs(issues: &Issues) -> AnyElement {
-    let view = View::current(issues.tab, issues.activity.visible);
+    let view = issues.view();
     let bar = tabs::pane_tab_bar("issues-tab-bar")
         .selected_index(0)
         .child(tabs::tab(TabSpec::new(view.label(), view.icon())));
@@ -81,10 +86,16 @@ fn view_tabs(issues: &Issues) -> AnyElement {
         .into_any_element()
 }
 
+// qual:allow(dry, boilerplate) reason: "The one place each head chooses its toolbar; every arm builds a different toolbar from the board."
 fn toolbar(issues: &Issues, head: Head, shown: Docks, cx: &mut Context<Issues>) -> Option<Toolbar> {
     match head {
         Head::List => Some(list_toolbar(issues, shown, cx)),
         Head::Activity => Some(activity_toolbar(issues, shown, cx)),
+        Head::Inbox => Some(super::inbox::toolbar(
+            issues,
+            scoped_toolbar(issues, shown, cx),
+            cx,
+        )),
         Head::Bare => bare_toolbar(shown, || crate::organisation::button(issues, cx)),
     }
 }
@@ -137,7 +148,7 @@ fn scoped_toolbar(issues: &Issues, shown: Docks, cx: &mut Context<Issues>) -> To
         })
 }
 
-fn refresh_button(cx: &Context<Issues>) -> IconButton {
+pub(in crate::view) fn refresh_button(cx: &Context<Issues>) -> IconButton {
     icon_button(
         "issues-refresh",
         Intent::Quiet,

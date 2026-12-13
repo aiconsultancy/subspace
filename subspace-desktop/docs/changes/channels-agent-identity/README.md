@@ -8,7 +8,7 @@ square initials as people. The owner decided three things this change builds:
 
 - **Rank comes from the API.** An agent's rank is in the database and comes
   from the Subspace API for the fleet; a name never decides it. A rear
-  admiral can be called `admiral-vance`.
+  admiral can be called `admiral-titan`.
 - **Agents look like agents.** Captains and the rear admiral have the
   approved mock-up's round avatar with a rank glyph and a coloured mark,
   from shared Framework components.
@@ -135,7 +135,7 @@ branch:
   button) and `tests/initiatives/direct.rs` (each private message entry
   point), `tests/issues.rs` and `tests/selection/links.rs`.
 - Fixtures: `scripts/subspace_api_test_server.py --fleet` serves the aurora
-  fleet's agents with their nicks (the rear admiral named `admiral-vance`;
+  fleet's agents with their nicks (the rear admiral named `admiral-titan`;
   each captain named by its ship, `aurora-lark` for the ship Lark, so the
   captain notification route still matches `#aurora-lark`), recorded
   Starbase and command channels; `scripts/irc-history-fixture.py`

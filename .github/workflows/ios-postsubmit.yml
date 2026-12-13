@@ -1,0 +1,295 @@
+# Postsubmit for the iOS app: the full suite on main after each merge that
+# touches the app or the Rust it shares, and nightly. Pull requests run only
+# the `iOS gate` presubmit (ios.yml), so this is where Smoke and Acceptance
+# catch a break, including one that two separately green pull requests make
+# together. A failure opens or updates a `red-main` issue for the build
+# cop, one for the suite and one for the nightly captures; the next run in
+# which those jobs pass closes it.
+#
+# Runs never cancel each other. GitHub keeps one running and one pending, and
+# a newer merge replaces the pending run, so each run tests the newest main.
+# The `paths` below must cover the mobile core's inputs; test_checks.py checks
+# them against the Cargo manifests.
+name: iOS postsubmit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "subspace-ios/**"
+      - "subspace-desktop/Cargo.toml"
+      - "subspace-desktop/clients/irc/**"
+      - "subspace-desktop/clients/proxy-fixture/**"
+      - "subspace-desktop/clients/route/**"
+      - "subspace-desktop/clients/subspace-api/**"
+      - "subspace-desktop/spaces/irc/crates/core/**"
+      - "subspace-desktop/spaces/issues/crates/core/**"
+      - "subspace-framework/**"
+      - ".github/workflows/ios.yml"
+      - ".github/workflows/ios-postsubmit.yml"
+      - ".github/actions/ios-setup/**"
+      - "!**/*.md"
+      - "!**/docs/**"
+
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# Nightly runs take their own group, so their 40 minutes of captures never
+# hold up the runs for merges.
+concurrency:
+  group: ios-postsubmit-${{ github.event_name == 'push' && 'main' || 'nightly' }}
+  cancel-in-progress: false
+
+jobs:
+  core:
+    name: Mobile core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      MISE_EXEC_AUTO_INSTALL: "0"
+    defaults:
+      run:
+        working-directory: subspace-ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          working_directory: subspace-ios
+          install_args: rust
+      # Only main saves, so pull requests cannot evict it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: subspace-ios/core -> target
+          shared-key: ios-core-host
+          cache-bin: false
+      - name: Check layout, links and the checkers
+        timeout-minutes: 3
+        run: make lint-checks
+      - name: Test, lint and format-check the core
+        timeout-minutes: 15
+        run: make core-test
+      - name: Run the core's Tear models
+        timeout-minutes: 10
+        run: make core-tear
+
+  xcframework:
+    name: XCFramework
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Saved from main, every pull request and the jobs below restore it.
+      - name: Restore or build the XCFramework
+        uses: ./.github/actions/ios-setup
+        timeout-minutes: 25
+        with:
+          save-cache: "true"
+          save-rust-cache: "true"
+
+  app:
+    name: Unit tests and device build
+    needs: xcframework
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: subspace-ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the XCFramework
+        uses: ./.github/actions/ios-setup
+        timeout-minutes: 15
+        with:
+          simulator-family: iPhone
+      - name: Build the app and test bundles once
+        timeout-minutes: 10
+        run: make build-tests SKIP_CORE=1
+      - name: Wait for the simulator
+        timeout-minutes: 6
+        run: xcrun simctl bootstatus "$SIMULATOR_ID" -b
+      - name: Run the Unit test plan
+        timeout-minutes: 8
+        run: make test-built PLAN=Unit
+      - name: Build for a device
+        timeout-minutes: 10
+        run: make build-device SKIP_CORE=1
+
+  ui:
+    name: ${{ matrix.name }}
+    needs: xcframework
+    runs-on: macos-26
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Channels smoke
+            plan: Smoke
+            tests: SubspaceUITests/ChannelsSmokeTests
+            skip: ""
+          - name: Other smoke
+            plan: Smoke
+            tests: ""
+            skip: SubspaceUITests/ChannelsSmokeTests
+          - name: Acceptance
+            plan: Acceptance
+            tests: ""
+            skip: ""
+    defaults:
+      run:
+        working-directory: subspace-ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the XCFramework
+        uses: ./.github/actions/ios-setup
+        timeout-minutes: 15
+        with:
+          simulator-family: iPhone
+      - name: Build the app and test bundles once
+        timeout-minutes: 10
+        run: make build-tests SKIP_CORE=1
+      - name: Wait for the simulator
+        timeout-minutes: 6
+        run: xcrun simctl bootstatus "$SIMULATOR_ID" -b
+      - name: Run the tests, retrying a failure up to twice
+        timeout-minutes: 25
+        env:
+          PLAN: ${{ matrix.plan }}
+          TESTS: ${{ matrix.tests }}
+          SKIP_TESTS: ${{ matrix.skip }}
+        run: make test-built RETRY=1
+
+  # Acceptance does not run on an iPad yet: its shell test expects the tab
+  # bar, which the regular-width layout replaces with a sidebar.
+  nightly:
+    name: Screenshot captures
+    if: github.event_name != 'push'
+    needs: xcframework
+    runs-on: macos-26
+    timeout-minutes: 70
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: subspace-ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the XCFramework
+        uses: ./.github/actions/ios-setup
+        timeout-minutes: 15
+      # About 17 minutes per device.
+      - name: Capture iPhone and iPad screenshots
+        timeout-minutes: 50
+        run: make capture SKIP_CORE=1 OUT="$RUNNER_TEMP/captures"
+      - name: Upload the captures
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ios-captures-${{ github.run_id }}
+          path: ${{ runner.temp }}/captures
+          if-no-files-found: error
+          retention-days: 14
+
+  # Decides what to do with the two red-main issues, the suite's and the
+  # nightly captures', in subspace-ios/scripts/ci-red-main.py. The report job
+  # itself can only write issues.
+  summarise:
+    name: Summarise the run
+    needs: [core, xcframework, app, ui, nightly]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      suite: ${{ steps.summary.outputs.suite }}
+      suite_body: ${{ steps.summary.outputs.suite_body }}
+      captures: ${{ steps.summary.outputs.captures }}
+      captures_body: ${{ steps.summary.outputs.captures_body }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: subspace-ios/scripts/ci-red-main.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Decide on the red-main issues
+        id: summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CORE: ${{ needs.core.result }}
+          XCFRAMEWORK: ${{ needs.xcframework.result }}
+          APP: ${{ needs.app.result }}
+          UI: ${{ needs.ui.result }}
+          NIGHTLY: ${{ needs.nightly.result }}
+        run: python3 subspace-ios/scripts/ci-red-main.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+  report:
+    name: Report red main
+    needs: summarise
+    if: ${{ !cancelled() && needs.summarise.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the red-main issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITE: ${{ needs.summarise.outputs.suite }}
+          SUITE_BODY: ${{ needs.summarise.outputs.suite_body }}
+          CAPTURES: ${{ needs.summarise.outputs.captures }}
+          CAPTURES_BODY: ${{ needs.summarise.outputs.captures_body }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh label create red-main -R "$GITHUB_REPOSITORY" --color b60205 \
+            --description "main is failing a postsubmit check; fix forward" --force >/dev/null 2>&1 || true
+          update() {
+            local prefix="$1" action="$2" body="$3" open number
+            open=$(gh issue list -R "$GITHUB_REPOSITORY" --label red-main --state open --limit 100 \
+              --json number,title | jq -r --arg prefix "$prefix" '.[] | select(.title | startswith($prefix)) | .number')
+            case "$action" in
+              close)
+                for number in $open; do
+                  gh issue close "$number" -R "$GITHUB_REPOSITORY" \
+                    --comment "Green again on \`${HEAD_SHA:0:9}\`: [run]($RUN_URL)."
+                done ;;
+              open)
+                printf '%s\n' "$body" > "$RUNNER_TEMP/red-main.md"
+                number=$(printf '%s\n' "$open" | head -n 1)
+                if [ -n "$number" ]; then
+                  gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/red-main.md"
+                else
+                  gh issue create -R "$GITHUB_REPOSITORY" --label red-main \
+                    --title "$prefix failed at ${HEAD_SHA:0:9}" --body-file "$RUNNER_TEMP/red-main.md"
+                fi ;;
+            esac
+          }
+          update "Red main: iOS postsubmit" "$SUITE" "$SUITE_BODY"
+          update "Red main: iOS nightly captures" "$CAPTURES" "$CAPTURES_BODY"

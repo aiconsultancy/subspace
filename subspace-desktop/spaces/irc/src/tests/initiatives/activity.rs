@@ -230,7 +230,7 @@ fn a_gateway_without_the_route_and_an_uncollected_backend_say_so(cx: &mut TestAp
     assert_eq!(drawn("irc-activity-error", cx), "");
     assert_eq!(
         drawn("irc-activity-uncollected", cx),
-        "This officer's backend isn't collected yet."
+        "This agent's backend isn't collected yet."
     );
 }
 

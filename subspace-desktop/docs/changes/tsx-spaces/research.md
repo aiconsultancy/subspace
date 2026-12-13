@@ -245,8 +245,8 @@ smoke test is needed. If it fails, move `subspace-charts` to
 - **Keys.** Ed25519. An offline **root** certifies **release** keys for app
   ID patterns and a time window (365 days by default). Host apps trust
   roots only; several roots allow rotation. A platform can sign other
-  packages again with its own key, so a downstream app can trust only its
-  own root.
+  packages again with its own key, so an app built on that platform can
+  trust only its own root.
 - **Package.** One `.nshpkg`: a JSON header (app ID, name, version, build,
   declared capabilities, bytecode version, minimum runtime, signing time,
   certificate, file table with SHA-256), the JS source, optional bytecode,

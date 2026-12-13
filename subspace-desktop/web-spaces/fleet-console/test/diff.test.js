@@ -419,6 +419,18 @@ test("diff header: the working tree is compared with HEAD, even with a merge bas
   assert.doesNotMatch(panel.root.textContent, /origin\/main/);
 });
 
+test("diff panel: the eyebrow follows a universe change", () => {
+  const panel = createDiffPanel({ doc: fakeDoc, watcher: { openPatch: () => {} } });
+  const view = { status: "ready", mode: "branch", target: TARGET, files: [], patch: () => null };
+  const eyebrow = () => panel.root.findAll((node) => node.attributes.class === "eyebrow")[0].textContent;
+  panel.update(view, { name: "Starbuck", universe: "space" });
+  assert.equal(eyebrow(), "Crew member · Diff");
+  panel.update(view, { name: "Starbuck", universe: "movies" });
+  assert.equal(eyebrow(), "Runner · Diff");
+  panel.update(view, { name: "Starbuck", universe: "business" });
+  assert.equal(eyebrow(), "Engineer · Diff");
+});
+
 test("diff panel: refresh keeps the selected file if it is in the new snapshot", () => {
   const opened = [];
   const panel = createDiffPanel({ doc: fakeDoc, watcher: { openPatch: (index) => opened.push(index) } });

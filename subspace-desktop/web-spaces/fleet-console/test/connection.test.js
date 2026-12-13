@@ -128,3 +128,17 @@ test("a fleet from the Subspace API says to set its token in Subspace Settings",
   assert.match(tokenProblem("token-checking", "api").title, /reading/);
   assert.match(tokenProblem("token-address").body, /Edit the fleet/);
 });
+
+test("token and sample words follow the fleet universe", async () => {
+  const { tokenProblem } = await import("../src/connection.js");
+  assert.match(tokenProblem("no-token", "api", "movies").body, /^Paste the production's token in Subspace Settings › Productions\.$/);
+  assert.match(tokenProblem("token-address", "local", "business").body, /Edit the engineering group/);
+  assert.match(tokenProblem("token-address").body, /Edit the fleet/);
+  const movies = describeConnection(run([{ type: "sample", reason: "api-no-token" }]), { universe: "movies" });
+  assert.equal(movies.banner.title, "Sample production: your production's token is not saved");
+  const business = describeConnection(run([{ type: "sample", reason: "no-bridge" }]), { universe: "business" });
+  assert.equal(business.banner.title, "Sample engineering groups");
+  assert.match(business.banner.body, /simulated engineering groups/);
+  const failed = describeConnection(run([{ type: "connecting" }, { type: "failed", status: 502 }], () => 0), { universe: "movies" });
+  assert.doesNotMatch(failed.banner.body, /fleet VM/);
+});

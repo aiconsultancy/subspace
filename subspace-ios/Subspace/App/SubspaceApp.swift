@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct SubspaceApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @State private var foregroundReturn = ForegroundReturnDetector()
     @State private var environment: AppEnvironment = {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
@@ -19,27 +20,24 @@ struct SubspaceApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(
+                session: environment.session,
                 channelsService: environment.channelsService,
-                liveChannels: environment.liveChannels,
-                pairingModel: environment.pairingModel,
                 networkService: environment.networkService,
-                initialSection: environment.initialSection
+                initialSection: environment.initialSection,
+                fixtureIssues: environment.fixtureIssues?.issues
             )
-                .task {
-                    await environment.pairingModel.restoreOnLaunch()
-                    environment.liveChannels?.update(identity: environment.pairingModel.confirmedIdentity)
+            .task {
+                await environment.session.launch()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                environment.session.scenePhaseChanged(phase, returnedToForeground: foregroundReturn.record(phase))
+                environment.fixtureIssues?.scenePhaseChanged(phase)
+            }
+            .onOpenURL { url in
+                Task {
+                    await environment.session.pairingModel.openLink(url.absoluteString, source: .external)
                 }
-                .onChange(of: environment.pairingModel.confirmedIdentity) { _, identity in
-                    environment.liveChannels?.update(identity: identity)
-                }
-                .onChange(of: scenePhase) { _, phase in
-                    environment.liveChannels?.scenePhaseChanged(phase)
-                }
-                .onOpenURL { url in
-                    Task {
-                        await environment.pairingModel.openLink(url.absoluteString, source: .external)
-                    }
-                }
+            }
                 #if DEBUG
                 .overlay(alignment: .topLeading) {
                     if environment.isFixture {
@@ -59,20 +57,18 @@ struct SubspaceApp: App {
 struct AppEnvironment {
     var isFixture = false
     var channelsService: (any ChannelsService)?
-    /// Channels over the Rust core for the confirmed identity; never in fixture mode.
-    var liveChannels: LiveChannels?
-    var pairingModel: PairingModel
+    /// A paired session over in-memory Issues data, shown without pairing; fixture mode only.
+    var fixtureIssues: PairedSession?
+    var session: AppSession
     var networkService: NetworkServiceProtocol = NetworkController()
     var initialSection: AppSection = .defaultSelection
 
     static func live() -> AppEnvironment {
-        AppEnvironment(
-            liveChannels: LiveChannels(),
-            pairingModel: PairingModel(
-                service: CorePairingService(),
-                store: KeychainPairingIdentityStore()
-            )
-        )
+        AppEnvironment(session: AppSession(
+            pairingModel: PairingModel(service: CorePairingService(), store: KeychainPairingIdentityStore()),
+            // Channels over the Rust core for the confirmed identity; never in fixture mode.
+            channels: .live
+        ))
     }
 }
 
@@ -89,10 +85,27 @@ enum FixtureEnvironment {
                 ? FakeChannelsService.scrollExample : FakeChannelsService.example)
             if arguments.contains("-channels-send-uncertain") { channels?.sendOutcome = .uncertain }
         }
+        var issues: PairedSession?
+        if arguments.contains("--fixture-issues") {
+            let service = FakeIssuesService.sample()
+            if arguments.contains("--fixture-issues-offline") {
+                service.setNextListFailure(.offline)
+            }
+            if arguments.contains("--fixture-issues-conflict") {
+                service.simulateConflictOnNextWrite(title: "Title changed elsewhere")
+            }
+            issues = PairedSession(
+                id: UUID(), identity: fixtureIdentity, active: true, channels: nil, issues: service, reportRevoked: {}
+            )
+        }
         return AppEnvironment(
             isFixture: true,
             channelsService: channels,
-            pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment),
+            fixtureIssues: issues,
+            session: AppSession(
+                pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment),
+                channels: nil
+            ),
             networkService: NetworkController(
                 store: FixtureNetworkModeStore(),
                 embeddedNode: FakeEmbeddedNode(initialJoined: joined),
@@ -102,6 +115,15 @@ enum FixtureEnvironment {
         )
     }
 }
+
+private let fixtureIdentity = ConfirmedPairingIdentity(
+    api: "https://api.example.test",
+    caFingerprint: nil,
+    deviceKey: DeviceKeyMaterial(keyReference: "fixture-key", certificate: "fixture-certificate", storedInSecureEnclave: false),
+    tokenProfile: DeviceTokenProfile(audience: "https://api.example.test"),
+    member: PairedMember(userID: "member-1", displayName: "Corin Tarrowmere"),
+    pairedAt: Date(timeIntervalSince1970: 0)
+)
 
 private struct FixtureNetworkPathMonitor: NetworkPathMonitoring {
     func start(onChange: @escaping @Sendable () -> Void) {}

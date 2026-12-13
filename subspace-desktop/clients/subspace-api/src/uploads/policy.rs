@@ -37,8 +37,7 @@ impl AttachmentProtocol {
     }
 
     pub(crate) fn hidden_endpoint(self, error: Error) -> bool {
-        matches!(self, Self::SubspaceFiles)
-            && matches!(error, Error::NotFound | Error::UnexpectedStatus(405 | 501))
+        matches!(self, Self::SubspaceFiles) && crate::transport::hidden_endpoint(error)
     }
 
     pub(crate) fn accepts_files(self, listed: bool) -> bool {
