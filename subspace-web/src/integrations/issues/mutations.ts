@@ -265,20 +265,17 @@ export function useUpdateTodo(key: string, pageKey: string) {
   const { api, queryClient, accessResets } = useServices();
   const detail = issueKeys.detail(pageKey);
 
-  const refresh = async () => {
-    await Promise.all(
-      Array.from(new Set([key, pageKey]), async (reference) =>
-        queryClient.invalidateQueries({
-          queryKey: issueKeys.detail(reference),
-        }),
-      ),
-    );
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: detail });
+
+    if (key !== pageKey)
+      void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
   };
 
   return useSessionMutation(accessResets, {
     mutationFn: async ({ todo, change }: TodoEdit) =>
       updateTodo(api, key, todo, change),
-    onSuccess: async (saved) => {
+    onSuccess: (saved) => {
       queryClient.setQueryData<IssueDetail>(detail, (issue) => {
         if (issue === undefined) return issue;
 
@@ -295,7 +292,7 @@ export function useUpdateTodo(key: string, pageKey: string) {
           },
         };
       });
-      await refresh();
+      refresh();
     },
     onError: refresh,
   });

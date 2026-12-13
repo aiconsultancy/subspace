@@ -33,7 +33,8 @@ export function TodoEditor({
   const field = useRef<HTMLTextAreaElement>(null);
   const id = useId();
 
-  const dirty = draft.trim() !== original.text;
+  const text = draft.trim();
+  const dirty = text !== original.text;
   const guard = useDiscardGuard({ dirty, onClose });
 
   const edit = useTodoEdit(
@@ -48,7 +49,11 @@ export function TodoEditor({
     current === undefined ? null : (edit.fieldProblem ?? todoTextError(draft));
 
   const canSubmit =
-    dirty && error === null && !edit.awaitingRefresh && !edit.saving;
+    current !== undefined &&
+    text !== current.text &&
+    error === null &&
+    !edit.awaitingRefresh &&
+    !edit.saving;
 
   useEffect(() => {
     field.current?.focus();
@@ -57,7 +62,7 @@ export function TodoEditor({
   const submit = async () => {
     if (!canSubmit) return;
 
-    if (!(await edit.submit(draft.trim()))) field.current?.focus();
+    if (!(await edit.submit(text))) field.current?.focus();
   };
 
   const unavailable = current === undefined;

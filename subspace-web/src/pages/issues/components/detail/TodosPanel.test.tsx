@@ -1,9 +1,11 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
+import { http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { call } from "@/test/mock-requests.ts";
+import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
@@ -75,7 +77,21 @@ describe("inline checklist editing", () => {
     });
 
     expect(remote.status).toBe(200);
-    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    const latestResponse = Promise.withResolvers<void>();
+
+    server.use(
+      http.get(`*/api/v1/issues/${body.id.toUpperCase()}`, async () => {
+        await latestResponse.promise;
+      }),
+    );
+
+    try {
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByRole("button", { name: "Refresh to-do" });
+    } finally {
+      latestResponse.resolve();
+    }
 
     const apply = await screen.findByRole("button", { name: "Apply draft" });
 
@@ -89,9 +105,10 @@ describe("inline checklist editing", () => {
     await user.keyboard("{Enter}");
     expect(field).toBeInTheDocument();
 
+    fireEvent.change(field, { target: { value: original } });
     await user.click(apply);
 
-    const item = await screen.findByRole("checkbox", { name: draft });
+    const item = await screen.findByRole("checkbox", { name: original });
 
     expect(item).toBeChecked();
   });
