@@ -3857,3 +3857,14 @@ The default is off. Each pinned OpenCode captain with crew can use `stargate_dm`
 another pinned crew-hosting captain by ID with `via: "ship"` or `via: "command"`.
 Omit `via` for local crew mail. Agent dispatch has its own switch. Setup saves the choice
 for upgrades. Use `--no-captain-peer-messages` to turn it off.
+
+### Crew hand-backs and timed check-ins
+
+The installer enables Stargate completion wakes for pinned OpenCode captains
+with crew. With agent dispatch enabled and an installed Stargate checkout
+that supports IRC timers, it also configures the command channel, pinned
+rear admiral and captain timer permissions. Older gateway pins keep their
+existing fleet tools. A captain sets one earliest deadline in an IRC turn.
+Setting another deadline or cancelling acknowledges the reminder. After ten
+minutes without acknowledgement Stargate queues one rear admiral escalation.
+No timer runs until a captain sets it.

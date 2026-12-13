@@ -83,7 +83,7 @@ JWT = r"[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+"
 # owns under STATE/fleet-control/<captain-id>/.
 DISPATCH_GRANT = {"action": "fleet_answer_offer", "resource": "*", "effect": "allow"}
 FLEET_ACTIONS = ("fleet_verify_instruction", "fleet_dispatch", "fleet_status", "fleet_review", "fleet_answer_offer",
-                 "fleet_peer_message")
+                 "fleet_peer_message", "fleet_timer")
 FIREWALL = f"{PREFIX}firewall.service"
 # The shared toolchain store and the fleet's mise configuration (lib/toolchains.py). Fleet services that run no
 # officer's tools keep this environment; officers and crew run theirs with toolchains.officer_environment.
@@ -2670,12 +2670,22 @@ def harness_permissions(cfg, person, starter_grants=(), *, flint=False):
     return granted
 
 
+def irc_checkins(cfg):
+    """Use the installed gateway capability. An older pin keeps its existing tool set."""
+    return issue_dispatch_enabled(cfg) and (
+        stargate_checkout(cfg["stargate"]["ref"]) / "src/gateway/irc-timers.ts").is_file()
+
+
 def captain_permissions(cfg, person, *, flint=False):
     """The captain root's stored grants: its harness policy plus the crew tools when it hosts crew, and the
     dispatch answer tool when agent dispatch is on."""
     if not person["crew"]:
         return harness_permissions(cfg, person, flint=flint)
-    permissions = harness_permissions(cfg, person, CREW_EFFORT_GRANTS, flint=flint)
+    grants = list(CREW_EFFORT_GRANTS)
+    if irc_checkins(cfg):
+        grants.extend({"action": action, "resource": "irc", "effect": "allow"}
+                      for action in ("stargate_timer", "fleet_timer"))
+    permissions = harness_permissions(cfg, person, grants, flint=flint)
     return [*permissions, *CREW_GRANTS, *([DISPATCH_GRANT] if issue_dispatch_enabled(cfg) else [])]
 
 
@@ -3056,6 +3066,8 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
             }]
             if fleet_tools:
                 options = {"socketPath": str(fleet_socket(agent_id))}
+                if irc_checkins(cfg):
+                    options["ircTimers"] = True
                 if cfg.get("captainPeerMessages"):
                     options["peerMessages"] = True
                 engine["plugins"].append({
@@ -4975,6 +4987,8 @@ def render(cfg, extra, prune=False, *, install=True):
             directory(gateway_home / "fleet-control", 0o2770, GATEWAY)
             entry.update(fleetControl=control, fleetChannels={"home": person["channel"],
                                                               "command": cfg["irc"]["commandChannel"]})
+            if rear_session and irc_checkins(cfg):
+                entry["checkInRear"] = rear["account"]
             opts["writable"].append(fleet_socket(agent_id).parent)
         opts["irc"].append(entry)
         opts["environment"].update(environments[agent_id])
