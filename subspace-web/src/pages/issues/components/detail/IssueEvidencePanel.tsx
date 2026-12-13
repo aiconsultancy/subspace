@@ -13,6 +13,7 @@ import { IssueEvidenceForm } from "./IssueEvidenceForm.tsx";
 import {
   useEvidenceItemFocus,
   useIssueEvidenceRemoval,
+  useSettleMissingEvidence,
 } from "./use-issue-evidence-state.ts";
 import type {
   EvidenceIssue,
@@ -92,6 +93,18 @@ export function IssueEvidencePanel({
     focusFallback: focusAfterRemoval,
   });
 
+  const edited = editor?.kind === "edit" ? editor : undefined;
+  const editedId = edited?.entry.id;
+
+  // An entry the list no longer shows, and no complete read has confirmed removed.
+  const unsettled =
+    editedId !== undefined &&
+    evidence.status === "ready" &&
+    !evidence.entries.some(({ id }) => id === editedId) &&
+    !evidence.removedEntries.has(editedId);
+
+  useSettleMissingEvidence(issue, editedId, unsettled);
+
   switch (evidence.status) {
     case "loading": {
       return (
@@ -131,7 +144,6 @@ export function IssueEvidencePanel({
   }
 
   const { entries, refreshFailed, removedEntries } = evidence;
-  const edited = editor?.kind === "edit" ? editor : undefined;
 
   // Keep the keyed form in place if a refresh no longer lists its entry.
   const missing =
