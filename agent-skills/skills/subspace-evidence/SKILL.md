@@ -165,10 +165,14 @@ evidence list --issue NAV-12
   non-zero (status 3 when the API's answer was lost). It undoes nothing:
   another run with the same keys, or another writer, may share what it
   made. A new entry keeps the screenshots that went up; on an update the
-  old screenshots and text stay until every new screenshot is in. Run the
-  same command again: it sends the same retry keys and finishes without a
-  second copy. Never fall back to attaching the files or pasting them
-  anywhere.
+  old screenshots and text stay until every new screenshot is in. When it
+  says so, run the same command again: it sends the same retry keys and
+  finishes without a second copy. When an update was overtaken by another
+  writer, or its edit had no answer, it says not to: read the entry with
+  `list` and check the pull request's current head first, because running
+  it again would update from the other writer's version and could remove
+  their screenshots. Never fall back to attaching the files or pasting
+  them anywhere.
 - If it reports more than one entry for the same pull request, ask the
   person which to keep rather than adding another.
 
