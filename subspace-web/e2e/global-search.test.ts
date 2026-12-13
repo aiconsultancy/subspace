@@ -33,8 +33,16 @@ test("searches visible records, opens an exact key and remembers it", async ({
   await expect(dialog.getByRole("group", { name: "Recent" })).toContainText(
     "PLAT-2",
   );
+  await dialog
+    .getByRole("combobox", { name: "Search project" })
+    .selectOption("MOB");
+  await expect(dialog.getByRole("group", { name: "Recent" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await trigger.click();
+  await expect(dialog.getByRole("group", { name: "Recent" })).toHaveCount(0);
 });
 
 test("supports slash and filters without showing old results", async ({

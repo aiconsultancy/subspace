@@ -22,14 +22,14 @@ export function useSearchModal(supported: boolean) {
     setOpen(true);
   }, []);
 
-  useEffect(() => {
-    if (!supported) return;
-
-    return accessResets.register(() => {
-      clearRecentSearches();
-      setOpen(false);
-    });
-  }, [accessResets, supported]);
+  useEffect(
+    () =>
+      accessResets.register(() => {
+        clearRecentSearches();
+        setOpen(false);
+      }),
+    [accessResets],
+  );
 
   useEffect(() => {
     if (!supported) return;

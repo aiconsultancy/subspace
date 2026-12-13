@@ -193,8 +193,9 @@ open an issue or decision. Use the arrow keys to select a result, Enter to
 open it, and Escape to return to the page.
 
 With no search text, the palette offers page shortcuts and up to five recent
-records from the signed-in account. Access changes and sign-out clear recent
-records. The palette appears when the signed-in API supports global search.
+records from the current signed-in page session. Access changes, sign-out and
+reloading the app clear recent records. The palette appears when the signed-in
+API supports global search.
 
 ## Checks
 

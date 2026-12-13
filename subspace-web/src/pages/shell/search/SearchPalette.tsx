@@ -85,7 +85,9 @@ export function SearchPalette({
     input,
     filter,
     results,
-    recent,
+    project === ""
+      ? recent
+      : recent.filter((record) => record.projectKey === project),
     projectEvidence,
     project !== "",
   );
