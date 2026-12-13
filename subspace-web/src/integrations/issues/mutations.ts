@@ -5,17 +5,14 @@
 import { useMutation } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { invalidateProjectEvidence } from "@/integrations/project-evidence/invalidation.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import {
   addIssueEvidence,
-  archiveIssue,
   createIssue,
   editComment,
   editIssue,
   editIssueEvidence,
-  moveIssueToProject,
   postComment,
   removeAttachment,
   removeIssueEvidence,
@@ -34,6 +31,7 @@ import {
   removeCachedEvidenceEntry,
 } from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
+import { refreshAfterIssueWrite, refreshIssueLists } from "./post-write.ts";
 import { useSessionMutation } from "./session-mutation.ts";
 import { issueUploadsFor } from "./uploads.ts";
 
@@ -48,7 +46,6 @@ import type {
   IssueDetail,
   IssueSummary,
   IssueTodo,
-  MoveIssueBody,
   StateSummary,
 } from "./types.ts";
 
@@ -145,15 +142,6 @@ export function useRemoveIssueEvidenceImage(
   });
 }
 
-/** Lists, counts and tracker lists may show the issue: read them again. */
-async function refreshLists(queryClient: QueryClient) {
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: issueKeys.lists }),
-    queryClient.invalidateQueries({ queryKey: issueKeys.counts }),
-    queryClient.invalidateQueries({ queryKey: issueKeys.allTrackers }),
-  ]);
-}
-
 export function useCreateIssue() {
   const { api, queryClient, sessionResets } = useServices();
 
@@ -161,7 +149,7 @@ export function useCreateIssue() {
     mutationFn: async (body: CreateIssueBody) => createIssue(api, body),
     onSuccess: async (issue) => {
       queryClient.setQueryData(issueKeys.detail(issue.identifier), issue);
-      await refreshLists(queryClient);
+      await refreshAfterIssueWrite(queryClient, issue.projectKey);
     },
   });
 }
@@ -178,50 +166,11 @@ export function useEditIssue(key: string) {
     mutationFn: async (body: EditIssueBody) => editIssue(api, key, body),
     onSuccess: async (issue: IssueDetail) => {
       queryClient.setQueryData(issueKeys.detail(key), issue);
-      invalidateProjectEvidence(queryClient, issue.projectKey);
-
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: issueKeys.activity(key) }),
         queryClient.invalidateQueries({ queryKey: issueKeys.threads(key) }),
         queryClient.invalidateQueries({ queryKey: issueKeys.relations(key) }),
-        refreshLists(queryClient),
-      ]);
-    },
-  });
-}
-
-/** Archives an issue using the version the caller read. */
-export function useArchiveIssue(key: string) {
-  const { api, queryClient, sessionResets } = useServices();
-
-  return useSessionMutation(sessionResets, {
-    mutationFn: async (version: number) => archiveIssue(api, key, version),
-    onSuccess: async (issue) => {
-      queryClient.setQueryData(issueKeys.detail(key), issue);
-      invalidateProjectEvidence(queryClient, issue.projectKey);
-      await refreshLists(queryClient);
-    },
-  });
-}
-
-/** Moves an issue using the server's preview token. */
-export function useMoveIssueToProject(
-  source: Pick<IssueDetail, "identifier" | "projectKey">,
-) {
-  const { api, queryClient, sessionResets } = useServices();
-
-  return useSessionMutation(sessionResets, {
-    mutationFn: async (body: MoveIssueBody) =>
-      moveIssueToProject(api, source.identifier, body),
-    onSuccess: async ({ issue }) => {
-      queryClient.setQueryData(issueKeys.detail(issue.identifier), issue);
-      invalidateProjectEvidence(queryClient, source.projectKey);
-      invalidateProjectEvidence(queryClient, issue.projectKey);
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: issueKeys.detail(source.identifier),
-        }),
-        refreshLists(queryClient),
+        refreshAfterIssueWrite(queryClient, issue.projectKey),
       ]);
     },
   });
@@ -248,7 +197,7 @@ export function useSetFollowing(key: string) {
           queryKey: issueKeys.detail(key),
           exact: true,
         }),
-        refreshLists(queryClient),
+        refreshIssueLists(queryClient),
       ]);
     },
   });
@@ -386,7 +335,6 @@ export function useMoveIssue() {
     },
     onSuccess: (saved: IssueDetail) => {
       queryClient.setQueryData(issueKeys.detail(saved.identifier), saved);
-      invalidateProjectEvidence(queryClient, saved.projectKey);
       patchListed(queryClient, saved.id, (row) =>
         row.version < saved.version
           ? {
@@ -403,12 +351,14 @@ export function useMoveIssue() {
         row.version === issue.version ? { ...row, state: issue.state } : row,
       );
     },
-    onSettled: async (_saved, _error, { issue }) =>
+    onSettled: async (saved, _error, { issue }) =>
       Promise.all([
         queryClient.invalidateQueries({
           queryKey: issueKeys.detail(issue.identifier),
         }),
-        refreshLists(queryClient),
+        saved === undefined
+          ? refreshIssueLists(queryClient)
+          : refreshAfterIssueWrite(queryClient, saved.projectKey),
       ]),
   });
 }

@@ -22,7 +22,6 @@ import type {
   IssueSummary,
   IssueTodo,
   Label,
-  MoveIssueBody,
   WorkflowState,
 } from "./types.ts";
 
@@ -424,32 +423,6 @@ export async function editIssue(
 ): Promise<IssueDetail> {
   return api.unwrap(
     api.client.PATCH("/api/v1/issues/{reference}", {
-      params: { path: { reference } },
-      body,
-    }),
-  );
-}
-
-export async function archiveIssue(
-  api: ApiClient,
-  reference: string,
-  version: number,
-) {
-  return api.unwrap(
-    api.client.POST("/api/v1/issues/{reference}/archive", {
-      params: { path: { reference } },
-      body: { version },
-    }),
-  );
-}
-
-export async function moveIssueToProject(
-  api: ApiClient,
-  reference: string,
-  body: MoveIssueBody,
-) {
-  return api.unwrap(
-    api.client.POST("/api/v1/issues/{reference}/move", {
       params: { path: { reference } },
       body,
     }),
