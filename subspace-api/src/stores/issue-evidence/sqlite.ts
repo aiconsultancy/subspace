@@ -21,6 +21,7 @@ import {
   evidenceUploadKind,
   liveEvidenceFilter,
   newestEvidenceFirst,
+  pendingEvidenceImage,
   pendingEvidenceImagesFilter,
   servedEvidenceImageFilter,
   uploadOrder,
@@ -58,22 +59,15 @@ export function sqliteIssueEvidenceReadStore(tx: SqliteIssueTransaction): IssueE
             after,
           ),
         )
-        .pipe(
-          Effect.flatMap((rows) =>
-            assembleProjectEvidencePage(rows, filters.groupBy, limit, (ids) =>
-              tx
-                .select()
-                .from(issueEvidence)
-                .where(
-                  and(
-                    eq(issueEvidence.organisationId, organisationId),
-                    inArray(issueEvidence.id, ids),
-                  ),
-                )
-                .orderBy(...newestEvidenceFirst(issueEvidence)),
-            ),
-          ),
-        ),
+        .pipe(Effect.map((rows) => assembleProjectEvidencePage(rows, filters.groupBy, limit))),
+    projectPreviews: (organisationId, ids) =>
+      tx
+        .select()
+        .from(issueEvidence)
+        .where(
+          and(eq(issueEvidence.organisationId, organisationId), inArray(issueEvidence.id, ids)),
+        )
+        .orderBy(...newestEvidenceFirst(issueEvidence)),
     servedImage: (organisationId, mediaId) =>
       tx
         .select()
@@ -161,6 +155,13 @@ export function sqliteIssueEvidenceStore(
           })),
         )
         .returning(),
+    renewImageLease: (row, writeLeaseUntil) =>
+      tx
+        .update(uploads)
+        .set({ writeLeaseUntil })
+        .where(pendingEvidenceImage(uploads, row))
+        .returning({ id: uploads.id })
+        .pipe(Effect.map((rows) => rows.length === 1)),
     publishImages: (organisationId, issueId, reservedFor, evidenceId, mediaIds) =>
       tx
         .update(uploads)

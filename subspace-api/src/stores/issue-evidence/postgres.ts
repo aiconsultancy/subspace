@@ -18,6 +18,7 @@ import {
   evidenceUploadKind,
   liveEvidenceFilter,
   newestEvidenceFirst,
+  pendingEvidenceImage,
   pendingEvidenceImagesFilter,
   servedEvidenceImageFilter,
   uploadOrder,
@@ -48,22 +49,15 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
           projectEvidencePage("postgres", organisationId, projectId, policy, filters, limit, after),
           "objects",
         )
-        .pipe(
-          Effect.flatMap((rows) =>
-            assembleProjectEvidencePage(rows, filters.groupBy, limit, (ids) =>
-              db
-                .select()
-                .from(issueEvidence)
-                .where(
-                  and(
-                    eq(issueEvidence.organisationId, organisationId),
-                    inArray(issueEvidence.id, ids),
-                  ),
-                )
-                .orderBy(...newestEvidenceFirst(issueEvidence)),
-            ),
-          ),
-        ),
+        .pipe(Effect.map((rows) => assembleProjectEvidencePage(rows, filters.groupBy, limit))),
+    projectPreviews: (organisationId, ids) =>
+      db
+        .select()
+        .from(issueEvidence)
+        .where(
+          and(eq(issueEvidence.organisationId, organisationId), inArray(issueEvidence.id, ids)),
+        )
+        .orderBy(...newestEvidenceFirst(issueEvidence)),
     servedImage: (organisationId, mediaId) =>
       db
         .select()
@@ -149,6 +143,13 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
           })),
         )
         .returning(),
+    renewImageLease: (row, writeLeaseUntil) =>
+      db
+        .update(uploads)
+        .set({ writeLeaseUntil })
+        .where(pendingEvidenceImage(uploads, row))
+        .returning({ id: uploads.id })
+        .pipe(Effect.map((rows) => rows.length === 1)),
     publishImages: (organisationId, issueId, reservedFor, evidenceId, mediaIds) =>
       db
         .update(uploads)

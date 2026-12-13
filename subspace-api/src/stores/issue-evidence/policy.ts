@@ -759,7 +759,12 @@ export function readIssueEvidenceImage(
       (owner && (image.issueId !== owner.issueId || image.evidenceId !== owner.id))
     )
       return yield* Effect.fail(missingImage());
-    if (!owner) yield* evidenceReadIssue(store, member, image.issueId);
+    if (!owner)
+      yield* readableIssue(store, member, image.issueId).pipe(
+        Effect.mapError((error) =>
+          "status" in error && error.status === 404 ? missingImage() : error,
+        ),
+      );
     return image;
   });
 }

@@ -16,7 +16,7 @@ export type IssueEvidenceImageRow = typeof uploads.$inferSelect;
 type ProjectEvidenceResult = typeof ProjectEvidence.Type;
 export type ProjectEvidencePage = Pick<ProjectEvidenceResult, "summary" | "groups"> & {
   items: readonly Omit<ProjectEvidenceResult["items"][number], "evidence">[];
-  previewEntries: readonly IssueEvidenceRow[];
+  previewIds: readonly string[];
   nextAnchor: { group: ProjectEvidencePosition["group"]; time: string; id: string } | null;
   revision: string;
 };
@@ -74,7 +74,7 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
     organisationId: string,
     evidenceIds: readonly string[],
   ) => Query<readonly IssueEvidenceImageRow[]>;
-  /** The project page, totals, revision and selected previews from the same read snapshot. */
+  /** The project page, totals, revision and selected preview IDs. */
   readonly projectPage: (
     organisationId: string,
     projectId: string,
@@ -83,6 +83,11 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
     limit: number,
     after?: ProjectEvidencePosition,
   ) => Query<ProjectEvidencePage>;
+  /** Live entries selected as previews, read within the caller's page snapshot. */
+  readonly projectPreviews: (
+    organisationId: string,
+    ids: readonly string[],
+  ) => Query<readonly IssueEvidenceRow[]>;
   /** A ready screenshot and its owning entry and issue. */
   readonly servedImage: (
     organisationId: string,
@@ -146,6 +151,10 @@ export type IssueEvidenceStore = IssueEvidenceReadStore &
       evidenceId: string | null,
       images: readonly NewIssueEvidenceImage[],
     ) => Query<readonly IssueEvidenceImageRow[]>;
+    readonly renewImageLease: (
+      row: Pick<IssueEvidenceImageRow, "id" | "organisationId">,
+      lease: Date,
+    ) => Query<boolean>;
     /** Publishes pending reservations for this issue and attaches them to their entry. */
     readonly publishImages: (
       organisationId: string,
