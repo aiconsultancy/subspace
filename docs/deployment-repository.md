@@ -40,7 +40,7 @@ pushes or creates a remote repository: you do that, for example with
 | `desktop/` | How your people get the desktop app, or the build settings for your own build |
 | `runbooks/` | How to operate, update and recover the deployment |
 | `.claude/skills/`, `.agents/skills/` | The Subspace skills for Claude Code and Codex, copied from the Subspace pin |
-| `agent-kit/bin/` | The token and IRC helpers (Node.js), copied from the Subspace pin |
+| `agent-kit/bin/` | The token, IRC and evidence helpers (Node.js), copied from the Subspace pin |
 | `.mcp.json`, `.codex/config.toml`, `opencode.json` | The Subspace API's MCP server for Claude Code, Codex (trusted projects) and OpenCode in this repository |
 | `agent-kit/agent.json` | The API address; the helpers read its sign-in settings from the API |
 | `scripts/` | `update-pins.py`, `agent-kit.py` (sync, check, setup) and the kit's tests |

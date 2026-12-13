@@ -12,11 +12,13 @@ server, without the skills ([Install with the skills installer](#install-with-th
 | --- | --- |
 | [`skills/subspace-tracker/`](skills/subspace-tracker/SKILL.md) | The tracker through MCP, for the plugin in any client. |
 | [`skills/subspace-irc/`](skills/subspace-irc/SKILL.md) | Read and post in Starbase, fleet command and the ship channels, in threads, and wait for an officer's reply. The same skill works in every agent. |
+| [`skills/subspace-evidence/`](skills/subspace-evidence/SKILL.md) | Records a change's evidence: checks the capture tools first, takes fixture-only captures, makes Capn cards, embeds them in the pull request and puts the same cards on the issue as its one evidence entry for that pull request. |
 | [`skills/subspace-setup/`](skills/subspace-setup/SKILL.md) | Installs a new Subspace with you, or connects the plugin to one: checks Node.js, fetches the repository and follows [INSTALL.md](../INSTALL.md), or asks for your Subspace address, then signs you in and connects the MCP server. |
 | [`claude/subspace-tracker/`](claude/subspace-tracker/SKILL.md) | The tracker through MCP, for Claude Code with the skills installer (`mcp__subspace__*` tools). |
 | [`codex/subspace-tracker/`](codex/subspace-tracker/SKILL.md) | The tracker through MCP, for Codex with the skills installer (`codex mcp`). |
 | [`opencode/subspace-tracker/`](opencode/subspace-tracker/SKILL.md) | The tracker through MCP, for OpenCode (`opencode.json`). |
 | [`bin/subspace_token.mjs`](bin/subspace_token.mjs) | Signs in with a paired Desktop device, WorkOS, Microsoft Entra or development sign-in, finds the method from the API's `/config.json`, and bridges stdio MCP to the API. |
+| [`bin/subspace_evidence.mjs`](bin/subspace_evidence.mjs) | Puts local screenshots and Capn cards on an issue as evidence, updating the entry for the same pull request in place (`add`, `list`), and checks the tools capturing evidence needs (`doctor`). It uses only the entry's own routes, never the issue's attachments. |
 | [`bin/subspace_irc.mjs`](bin/subspace_irc.mjs) | A small IRC client that signs in as you and marks every message as from your agent. With a hosted API it signs in with a short-lived IRC password the API issues to your account. |
 | [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json), [`plugin.json`](plugin.json), [`mcp.json`](mcp.json) | The plugin's manifests for Claude Code and for Codex. |
 
@@ -113,11 +115,29 @@ is then shared with the team, with the reasons and who made the choice. Small
 questions, such as a missing detail or how to make a minor change, still come
 as the host's usual question.
 
+## Evidence
+
+The tracker skills tell your agent to add evidence before it completes an
+issue: one entry for each pull request, holding the same Capn cards or
+screenshots the pull request embeds, updated in place when the head moves
+and never copied into the issue's attachments. The `subspace-evidence`
+skill takes it there: `node subspace_evidence.mjs doctor` checks the
+capture tools first and prints the install commands for anything missing,
+which the agent runs only with your agreement; then it takes fixture-only
+captures, makes the Capn cards and posts them with
+`subspace_evidence.mjs add --pr`. A repository can require it with one line
+in its `AGENTS.md`:
+
+```text
+Before raising a PR with visual changes, run the subspace-evidence skill's preflight and follow the skill.
+```
+
 ## Install as a plugin
 
 The repository is a plugin marketplace for Claude Code and Codex. The
 `subspace` plugin brings the tracker's MCP server, with its cards, and the
-`subspace-tracker`, `subspace-irc` and `subspace-setup` skills. Install
+`subspace-tracker`, `subspace-irc`, `subspace-evidence` and `subspace-setup`
+skills. Install
 Node.js 22 or later first.
 
 In Claude Code:
@@ -198,8 +218,8 @@ or later, and Node.js 22 or later for the helpers, and does the following.
   existing Python helpers so older registrations and skills still work;
 - copies the skills into each agent's user profile: `~/.claude/skills/`,
   `~/.codex/skills/` (or `$CODEX_HOME/skills/`) and
-  `~/.config/opencode/skills/`, replacing only `subspace-irc` and
-  `subspace-tracker`;
+  `~/.config/opencode/skills/`, replacing only `subspace-irc`,
+  `subspace-evidence` and `subspace-tracker`;
 - registers the MCP server `subspace` in Claude Code, Codex and OpenCode,
   and in Claude Desktop when it is chosen or its settings folder exists, as
   a local stdio server: the helper forwards each request to the API's `/mcp`
@@ -409,7 +429,7 @@ identity (default `developer@example.com` in `local`). The helper caches a
 separate token for each API, email address and organisation. IRC uses
 credentials from that API.
 
-To remove the skills, delete those two folders from each agent's skills
+To remove the skills, delete those three folders from each agent's skills
 folder and run `claude mcp remove --scope user subspace`, `codex mcp remove
 subspace`, or delete `mcp.subspace` from `opencode.json`. For Claude Desktop,
 delete `mcpServers.subspace` from `claude_desktop_config.json`. To remove the

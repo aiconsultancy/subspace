@@ -1437,10 +1437,11 @@ console.log(settings.mcp_url, settings.sign_in, settings.hosted);' "$describe" 2
         plugin=false
         case $agent in claude|codex) if has_plugin "$agent" "$node"; then plugin=true; fi ;; esac
         if [ -n "$dest" ]; then
-            rm -rf "$dest/subspace-irc" "$dest/subspace-tracker"
+            rm -rf "$dest/subspace-irc" "$dest/subspace-evidence" "$dest/subspace-tracker"
             if [ "$plugin" = false ]; then
                 mkdir -p "$dest"
-                cp -R "$root/agent-skills/skills/subspace-irc" "$root/agent-skills/$agent/subspace-tracker" "$dest/"
+                cp -R "$root/agent-skills/skills/subspace-irc" "$root/agent-skills/skills/subspace-evidence" \
+                    "$root/agent-skills/$agent/subspace-tracker" "$dest/"
             fi
         fi
         case $agent in
