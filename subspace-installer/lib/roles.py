@@ -310,6 +310,45 @@ ISSUE_EVIDENCE = {
 }
 
 
+BUILD_CAPACITY = {
+    "coordinated": {
+        "build_captain": "Coordinate with the rear\nadmiral before dispatch and release the slot when the job ends.",
+        "build_missing_start": "and release any unused shared slot.",
+        "build_admission": "The captain requests a slot in fleet command with the ship, job, head\n"
+                           "   and expected duration. Wait for the rear admiral's grant. Never occupy\n"
+                           "   a slot while waiting for a worker, quota, review or dependency.",
+        "build_lock": "On Linux where permitted, guard the foreground command with a shared\n"
+                      "   advisory lock on the installed fleet directory. For example, for an",
+        "build_busy": "If busy, report back and requeue.",
+        "build_handoff": "Release the slot in the same thread on completion, failure, interruption\n"
+                         "   or inability to start.",
+        "build_rear": """For ships sharing a VM, sequence heavy builds, full suites, database runs
+and expensive hooked pushes in one fleet command thread. Ask each ship
+for active jobs first. Let them finish and keep light work moving. Grant
+one ready ship at a time unless the operator provides independent capacity.
+Name the holder, job, pinned head and next check-in. Use request order
+among ready ships. Requeue a ship waiting for a worker, quota or headroom.
+Confirm release and that the job has stopped before granting the next slot.
+If a holder goes quiet, check actual activity before reassigning. Arrange
+an approved runner for recurring pressure and report the failed step.""",
+    },
+    "flock": {
+        "build_captain": "Use the shared host lock for routine heavy jobs.",
+        "build_missing_start": "and check for a surviving job before retrying.",
+        "build_admission": "For routine heavy work, acquiring the shared lock authorises the run\n"
+                           "   without a chat grant. Attempt the lock only when ready to start.",
+        "build_lock": "Run each heavy foreground command under the shared Linux advisory lock. For an",
+        "build_busy": "If busy, continue light work and retry at your next check-in.",
+        "build_handoff": "Let the foreground command release the lock when it exits. Report the\n"
+                         "   outcome in the task hand-back or regular check-in.",
+        "build_rear": """Captains and crew use the shared host lock for routine heavy work. Handle
+priority conflicts, recurring contention and suspected abandoned jobs. Check
+actual activity before intervening. Arrange an approved runner if the host
+cannot support the required checks.""",
+    },
+}
+
+
 def role_documents(cfg, person, references, home, *, flint=False):
     """Instructions and skills for an officer, plus a system prompt per crew member it hosts."""
     role = person["role"].replace("_", "-")
@@ -324,6 +363,7 @@ def role_documents(cfg, person, references, home, *, flint=False):
         "first": repositories[0] if repositories else "",
         "worktrees": f"{home}/worktrees",
     }
+    values.update(BUILD_CAPACITY[cfg.get("sharedBuildCapacity", "coordinated")])
     values["dispatch"] = dispatch_guidance(cfg, person)
     guard_status = "on" if (cfg.get("usageGuard") or {}).get("enabled") else "off"
     values["guardStatus"] = f"The automated usage guard is {guard_status} for this fleet."
@@ -451,7 +491,7 @@ def role_documents(cfg, person, references, home, *, flint=False):
         # Stargate's pinned Slack turns carry a source line that the officer's definition explains once.
         instructions += SLACK_GUIDANCE
     if role == "captain":
-        values["tooling"] = (ROLES / "captain" / "TOOLS.md").read_text().rstrip()
+        values["tooling"] = render("captain", "TOOLS.md", {**values, "HOME": "$HOME"}).rstrip()
     skills = {f"fleet-{role}": render(role, "SKILL.md", values)}
     if (view := cfg.get("agentsview", {})).get("enabled") and view.get("readerUrl"):
         skills[agentsview.SKILL] = (ROLES / "captain" / "SESSION-HISTORY.md").read_text()
