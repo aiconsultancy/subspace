@@ -1620,7 +1620,7 @@ def require_reply_dispatch(dispatch, audit_channel):
 
 
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
-    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
+    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
     slug = pattern(cfg["slug"], r"[a-z0-9][a-z0-9-]{0,34}", "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
     naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
@@ -1660,6 +1660,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
              for role, key in ROLE_HARNESS.items()}
     crew = crew_config(cfg.get("crew", {}), {family: {"count": 2, "model": model} for family, model in FAMILIES.items()})
     captain_tools = pattern(cfg.get("captainTools", "standard"), r"standard|delegate", "captain tool policy")
+    build_capacity = pattern(cfg.get("sharedBuildCapacity", "coordinated"), r"coordinated|flock",
+                             "shared build capacity policy")
     local_repositories = repository_config(cfg.get("repositories", []))
     if checkout_rows is None:
         registry = ETC / "fleet-checkouts.json"
@@ -1980,6 +1982,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "passwords": passwords, "operatorPassword": operator_password, "token": token, "listeners": listeners,
         "historyPassword": history_password(irc, private),
         "captainTools": captain_tools,
+        "sharedBuildCapacity": build_capacity,
         "captainPeerMessages": peer_messages,
         "memory": memory_options,
     }

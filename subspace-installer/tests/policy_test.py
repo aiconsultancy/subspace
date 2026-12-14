@@ -1724,6 +1724,28 @@ class CaptainPolicyTests(unittest.TestCase):
             self.assertIn("Confirm release", prompt)
             self.assertNotIn("pg_ctl", prompt)
 
+    def test_shared_build_capacity_selects_one_consistent_policy_for_all_roles(self):
+        for mode in ("coordinated", "flock"):
+            with self.subTest(mode=mode):
+                cfg = captain_fleet(sharedBuildCapacity=mode)
+                rear, captain, _ = cfg["members"]
+                docs = roles.role_documents(cfg, captain, None, Path("/h"))
+                rear_docs = roles.role_documents(cfg, rear, None, Path("/h"))
+                for name in ("fleet-captain", "fleet-crew"):
+                    guide = docs["skills"][name]
+                    self.assertIn("flock -n -E 75 --close /opt/subspace-fleet", guide)
+                    self.assertIn("memory.pressure", guide)
+                    self.assertIn("$HOME/.local/state/subspace/handoffs", guide)
+                    self.assertEqual("Wait for the rear admiral's grant" in guide, mode == "coordinated")
+                    self.assertEqual("without a chat grant" in guide, mode == "flock")
+                    self.assertEqual("Release the slot in the same thread" in guide, mode == "coordinated")
+                rear_skill = rear_docs["skills"]["fleet-rear-admiral"]
+                self.assertEqual("Confirm release" in rear_skill, mode == "coordinated")
+                self.assertEqual("priority conflicts, recurring contention" in rear_skill, mode == "flock")
+        self.assertEqual(captain_fleet()["sharedBuildCapacity"], "coordinated")
+        with self.assertRaisesRegex(Invalid, "shared build capacity policy"):
+            captain_fleet(sharedBuildCapacity="automatic")
+
     def test_crew_readiness_guidance_reaches_standard_and_delegate_captains(self):
         for tools in ("standard", "delegate"):
             with self.subTest(tools=tools):
