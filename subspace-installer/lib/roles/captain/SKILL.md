@@ -22,7 +22,7 @@ description: Plan a change, delegate bounded parts to your crew through Stargate
    Retain the task ID. A dispatch receipt proves submission only. Check
    history or a worker's report for the actual command, head and start time.
    Until verified, say queued or dispatched. Investigate a missing start
-   within five minutes. Follow **Shared build capacity** below.
+   within five minutes $build_missing_start
    For an isolated review follow **Fresh independent reviews** below.
    Launch it yourself where permitted or ask authorised crew or another
    captain to launch it and return the evidence.

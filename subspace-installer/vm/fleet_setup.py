@@ -1488,7 +1488,7 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     # Keep anything the operator added by hand, such as private repositories, GitHub Apps or stakeholders.
     for key in ("harness", "stakeholders", "usage", "medical", "maintenance",
                 "githubPolicy", "dashboard", "proxy", "agentsview", "screenshots", "memory", "officerCode",
-                "sites", "fleetCheckout"):
+                "sites", "fleetCheckout", "sharedBuildCapacity"):
         if key in previous:
             config[key] = previous[key]
     if answers.get("localDemo"):

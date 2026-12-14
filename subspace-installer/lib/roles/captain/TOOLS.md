@@ -79,7 +79,7 @@ builds, full suites and database test runs. Continue light work in parallel.
    The ship shares memory with its crew and reviewers. File cache counts
    too. Spare VM memory does not rule out ship throttling. Respect local
    stop limits. Defer extra reviews and cap build workers at the source.
-3. $build_lock For an
+3. $build_lock
    authorised Rust push from a branch with the correct upstream, use
    `flock -n -E 75 --close /opt/subspace-fleet env CARGO_BUILD_JOBS=2 git push`.
    Substitute the actual approved command and explicit destination when
