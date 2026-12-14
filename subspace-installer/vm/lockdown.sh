@@ -44,6 +44,9 @@
 # on every interface and the cloud firewall must restrict it. SSH ports default
 # to those sshd and ssh.socket listen on; --ssh-port replaces them. --allow-port
 # accepts TCP from private source addresses only, also for ports Docker publishes.
+# --keep-ssh-user-policy is for an existing key-only SSH policy, including
+# its Match blocks. It retains that policy's user authorisation and requires
+# an explicit SSH source.
 set -euo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

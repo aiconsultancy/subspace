@@ -1626,13 +1626,14 @@ firewall and SSH hardening entirely, for example when a confirmed `--ssh-from`
 no longer matches your address; run the installer again afterwards to restore
 them. Agent isolation stays, because it never blocks your login.
 
-On a host with an existing managed SSH sign-in policy, the direct
-`subspace-installer/vm/lockdown.sh apply` command also accepts
-`--keep-ssh-user-policy` with an explicit `--ssh-from` range. It leaves SSH
-user authorisation to the host's existing policy and still requires public-key
-authentication. In this mode, `--operator` also accepts an existing
-domain-qualified login such as `operator@example.com` for local isolation.
-Confirm the change from a fresh SSH session over that managed route.
+On a host whose existing managed SSH policy already requires keys for every
+permitted user and source, the direct `subspace-installer/vm/lockdown.sh apply`
+command accepts `--keep-ssh-user-policy` with an explicit `--ssh-from` range.
+The host's policy remains responsible for authorisation and for connection-specific
+`Match` rules. Check the effective authentication settings with `sshd -T -C`
+for the permitted users and sources. In this mode, `--operator` also accepts
+an existing domain-qualified login such as `operator@example.com` for local
+isolation. Confirm the change from a fresh SSH session over that managed route.
 
 Lockdown rollback, or applying lockdown without the private ingress rules,
 stops the private TLS proxy. Rollback also disables the proxy at boot if
