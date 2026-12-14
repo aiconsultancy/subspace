@@ -547,22 +547,6 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
   const agent = agentListener(env, providers, hostname, port);
   const adminRole = entraAdminRole(env, providers);
   const managementSecret = secretSetting(env, "FLEET_MANAGEMENT_SESSION_SECRET", 32);
-  const managementFleets = (env.FLEET_MANAGEMENT_FLEETS ?? "")
-    .split(",")
-    .map((id) => id.trim().toLowerCase())
-    .filter(Boolean);
-  const officerCodeFleets = (env.FLEET_OFFICER_CODE_FLEETS ?? "")
-    .split(",")
-    .map((id) => id.trim().toLowerCase())
-    .filter(Boolean);
-  const operatorFleets = [...managementFleets, ...officerCodeFleets];
-  if (
-    operatorFleets.some((id) => !isUuid(id)) ||
-    Boolean(managementSecret) !== operatorFleets.length > 0 ||
-    (managementSecret && !providers.has("pairing"))
-  ) {
-    throw new Error("Fleet management needs pairing, a session secret and a list of fleet UUIDs.");
-  }
   const ircPort = Number(env.DEV_IRC_PORT ?? "6667");
   if (!Number.isInteger(ircPort) || ircPort < 1 || ircPort > 65535) {
     throw new Error("DEV_IRC_PORT must be a valid TCP port");
@@ -603,16 +587,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     irc: ircSignIn(env, providers),
     headscale: managedHeadscale(env, providers.has("pairing")),
     fleetManagement: managementSecret
-      ? {
-          secret: Redacted.make(managementSecret),
-          fleets: new Set(managementFleets),
-          officerCodeFleets: new Set(officerCodeFleets),
-          openCodeRosters: openCodePairingRosters(
-            env.FLEET_OPENCODE_PAIRING_ROSTERS,
-            officerCodeFleets,
-          ),
-          entraAdminRole: adminRole,
-        }
+      ? { secret: Redacted.make(managementSecret), pairing: providers.has("pairing") }
       : null,
     dev: providers.has("dev")
       ? {
@@ -646,4 +621,3 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
 }
 
 export type Config = ReturnType<typeof config>;
-import { openCodePairingRosters } from "./opencode-pairing-roster";

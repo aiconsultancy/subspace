@@ -2,12 +2,12 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { Effect, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
-import { onManagementReads } from "./fleet-management";
-import { CurrentMember, isAdministrator } from "./identity";
+import { hasAdmiralAccess } from "./fleet-access-schema";
+import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { openCodeOfficer, type OpenCodeOfficer } from "./opencode-pairing-roster";
+import { openCodeOfficer } from "./opencode-pairing-roster";
 import { endpointErrors, problem } from "./problems";
-import { canManageFleet } from "./stores/fleet-management/reads";
+import { fleetAuthority, withFleetAccessLock } from "./stores/fleet-access";
 import {
   activeOpenCodePairing,
   consumeOpenCodeInvite,
@@ -15,12 +15,7 @@ import {
   revokeOpenCodePairing,
   saveOpenCodeInvite,
 } from "./stores/opencode-pairings";
-import { Uuid } from "./validation";
-
-type Options = {
-  readonly openCodeRosters: ReadonlyMap<string, readonly OpenCodeOfficer[]>;
-  readonly entraAdminRole: string | null;
-};
+import { isUuid, Uuid } from "./validation";
 
 const route = "/fleets/:fleetId/opencode-pairings";
 const params = { fleetId: Uuid };
@@ -75,26 +70,32 @@ export const openCodeRedemptionGroup = HttpApiGroup.make("openCodeRedemption")
   )
   .prefix(versionedApi);
 
-function authorised(options: Options | null, fleet: string) {
+function pairingAuthority(fleet: string, user: string, device: string) {
+  return fleetAuthority(fleet, { user, device }).pipe(
+    Effect.map((authority) =>
+      authority && hasAdmiralAccess(authority) && authority.pairing && authority.services.pairing
+        ? authority
+        : undefined,
+    ),
+  );
+}
+
+function authorised(enabled: boolean, fleet: string) {
   return Effect.gen(function* () {
-    const roster = options?.openCodeRosters.get(fleet);
-    if (!options || !roster) return yield* Effect.fail(unavailable());
+    if (!enabled) return yield* Effect.fail(unavailable());
     const member = yield* CurrentMember;
     const device = member.keyCredential;
-    if (!device || !isAdministrator(member))
-      return yield* Effect.fail(
-        problem(403, "Fleet pairing requires a paired administrator device."),
-      );
-    const allowed = yield* onManagementReads((reads) =>
-      canManageFleet(reads, options, fleet, device.id),
-    );
-    if (!allowed) return yield* Effect.fail(unavailable());
-    return { roster, userId: member.id, deviceId: device.id };
+    if (!device || member.agentRank)
+      return yield* Effect.fail(problem(403, "Fleet pairing requires an active paired device."));
+    const authority = yield* pairingAuthority(fleet, member.id, device.id);
+    if (!authority || authority.organisationId !== member.organisationId)
+      return yield* Effect.fail(unavailable());
+    return { roster: authority.roster, userId: member.id, deviceId: device.id };
   });
 }
 
 export const openCodePairingHandlers =
-  (options: Options | null) =>
+  (enabled: boolean) =>
   (
     handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<
       typeof openCodePairingGroup
@@ -103,35 +104,44 @@ export const openCodePairingHandlers =
     handlers
       .handle("openCodePairingOffer", ({ params: { fleetId } }) =>
         handleDb(
-          authorised(options, fleetId).pipe(Effect.map(({ roster }) => json({ officers: roster }))),
+          authorised(enabled, fleetId).pipe(Effect.map(({ roster }) => json({ officers: roster }))),
         ),
       )
       .handle("openCodePairingInvite", ({ params: { fleetId } }) =>
         handleDb(
-          Effect.gen(function* () {
-            const { userId, deviceId } = yield* authorised(options, fleetId);
-            const code = secret();
-            yield* saveOpenCodeInvite({
-              id: randomUUID(),
-              fleetId,
-              userId,
-              deviceId,
-              codeDigest: digest(code),
-              expiresAt: time() + inviteLifetime,
-            });
-            return json({ code, expiresIn: inviteLifetime });
-          }),
+          withFleetAccessLock(
+            fleetId.toLowerCase(),
+            Effect.gen(function* () {
+              const { userId, deviceId } = yield* authorised(enabled, fleetId);
+              const code = secret();
+              yield* saveOpenCodeInvite({
+                id: randomUUID(),
+                fleetId: fleetId.toLowerCase(),
+                userId,
+                deviceId,
+                codeDigest: digest(code),
+                expiresAt: time() + inviteLifetime,
+              });
+              return json({ code, expiresIn: inviteLifetime });
+            }),
+          ),
         ),
       )
       .handle("revokeOpenCodePairing", ({ params: { fleetId, pairingId } }) =>
         handleDb(
           Effect.gen(function* () {
             const member = yield* CurrentMember;
-            if (!member.keyCredential || !isAdministrator(member))
+            if (!member.keyCredential || member.agentRank)
               return yield* Effect.fail(
-                problem(403, "Fleet pairing requires a paired administrator device."),
+                problem(403, "Fleet pairing requires an active paired device."),
               );
-            if (!(yield* revokeOpenCodePairing(fleetId, pairingId, member.id)))
+            if (
+              !(yield* revokeOpenCodePairing(
+                fleetId.toLowerCase(),
+                pairingId.toLowerCase(),
+                member.id,
+              ))
+            )
               return yield* Effect.fail(unavailable());
             return HttpServerResponse.empty({ status: 204, headers });
           }),
@@ -139,59 +149,57 @@ export const openCodePairingHandlers =
       );
 
 export const openCodeRedemptionHandlers =
-  (options: Options | null) =>
+  (enabled: boolean) =>
   (
     handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<
       typeof openCodeRedemptionGroup
     >,
   ) =>
-    handlers.handle("redeemOpenCodePairing", ({ params: { fleetId }, payload: { code } }) =>
-      handleDb(
-        Effect.gen(function* () {
-          const roster = options?.openCodeRosters.get(fleetId);
-          const invalid = () => problem(404, "This pairing link is no longer available.");
-          if (!options || !roster || !/^[\w-]{43}$/u.test(code))
-            return yield* Effect.fail(invalid());
-          const codeDigest = digest(code);
-          const invite = yield* pendingOpenCodeInvite(fleetId, codeDigest, time());
-          if (
-            !invite ||
-            !(yield* onManagementReads((reads) =>
-              canManageFleet(reads, options, fleetId, invite.device_id),
-            ))
-          )
-            return yield* Effect.fail(invalid());
+    handlers.handle("redeemOpenCodePairing", ({ params, payload: { code } }) => {
+      const fleetId = params.fleetId.toLowerCase();
+      return handleDb(
+        withFleetAccessLock(
+          fleetId,
+          Effect.gen(function* () {
+            const invalid = () => problem(404, "This pairing link is no longer available.");
+            if (!enabled || !/^[\w-]{43}$/u.test(code)) return yield* Effect.fail(invalid());
+            const codeDigest = digest(code);
+            const invite = yield* pendingOpenCodeInvite(fleetId, codeDigest, time());
+            if (!invite) return yield* Effect.fail(invalid());
+            const authority = yield* pairingAuthority(fleetId, invite.user_id, invite.device_id);
+            if (!authority) return yield* Effect.fail(invalid());
 
-          const expiry = time() + deviceLifetime;
-          const compactId = invite.id.replaceAll("-", "");
-          const servers = roster.map((officer) => ({
-            ...officer,
-            password: `sp1.${compactId}.${secret()}`,
-          }));
-          const grants = servers.map(({ id, origin, password }) => ({
-            id,
-            origin,
-            digest: digest(password),
-          }));
-          if (
-            !(yield* consumeOpenCodeInvite(
-              fleetId,
-              codeDigest,
-              time(),
-              expiry,
-              JSON.stringify(grants),
-            ))
-          )
-            return yield* Effect.fail(invalid());
+            const expiry = time() + deviceLifetime;
+            const compactId = invite.id.replaceAll("-", "");
+            const servers = authority.roster.map((officer) => ({
+              ...officer,
+              password: `sp1.${compactId}.${secret()}`,
+            }));
+            const grants = servers.map(({ id, origin, password }) => ({
+              id,
+              origin,
+              digest: digest(password),
+            }));
+            if (
+              !(yield* consumeOpenCodeInvite(
+                fleetId,
+                codeDigest,
+                time(),
+                expiry,
+                JSON.stringify(grants),
+              ))
+            )
+              return yield* Effect.fail(invalid());
 
-          return json({
-            pairingId: invite.id,
-            expiresAt: new Date(expiry * 1000).toISOString(),
-            servers,
-          });
-        }),
-      ),
-    );
+            return json({
+              pairingId: invite.id,
+              expiresAt: new Date(expiry * 1000).toISOString(),
+              servers,
+            });
+          }),
+        ),
+      );
+    });
 
 const grants = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -220,23 +228,23 @@ function gatewayCredentials(authorization: string | undefined) {
     : undefined;
 }
 
-export function openCodeGatewayCheck(options: Options | null) {
+export function openCodeGatewayCheck(enabled: boolean) {
   const reply = (status: number) => HttpServerResponse.empty({ status, headers });
   return HttpRouter.add("GET", `${versionedApi}${route}/check/:service`, (request) =>
     Effect.gen(function* () {
       const { fleetId, service } = yield* HttpRouter.params;
-      const origin =
-        fleetId &&
-        options?.openCodeRosters.get(fleetId)?.find((item) => item.id === service)?.origin;
       const credential = gatewayCredentials(request.headers.authorization);
-      if (!options || !fleetId || !origin || !credential) return reply(401);
-      const pairing = yield* activeOpenCodePairing(fleetId, credential.id, time());
-      const stored = grants(pairing?.server_grants);
+      if (!enabled || !fleetId || !isUuid(fleetId) || !credential) return reply(401);
+      const pairing = yield* activeOpenCodePairing(fleetId.toLowerCase(), credential.id, time());
+      if (!pairing) return reply(401);
+      const authority = yield* pairingAuthority(fleetId, pairing.user_id, pairing.device_id);
+      const origin = authority?.roster.find((item) => item.id === service)?.origin;
+      if (!origin) return reply(401);
+      const stored = grants(pairing.server_grants);
       const grant =
         stored._tag === "Some" &&
         stored.value.find((item) => item.id === service && item.origin === origin);
       if (
-        !pairing ||
         !grant ||
         !timingSafeEqual(
           Buffer.from(grant.digest, "hex"),
@@ -244,10 +252,7 @@ export function openCodeGatewayCheck(options: Options | null) {
         )
       )
         return reply(401);
-      const allowed = yield* onManagementReads((reads) =>
-        canManageFleet(reads, options, fleetId, pairing.device_id),
-      );
-      return reply(allowed ? 204 : 401);
+      return reply(204);
     }).pipe(Effect.catchCause(() => Effect.succeed(reply(503)))),
   );
 }

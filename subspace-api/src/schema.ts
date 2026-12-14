@@ -99,6 +99,56 @@ export const fleets = pgTable(
   ],
 );
 
+export const fleetAccess = pgTable("fleet_access", {
+  fleetId: uuid("fleet_id")
+    .primaryKey()
+    .notNull()
+    .references(() => fleets.id, { onDelete: "cascade" }),
+  version: integer().notNull().default(0),
+  grantsInitialised: boolean("grants_initialised").notNull().default(false),
+  allMembersObserver: boolean("all_members_observer").notNull().default(false),
+});
+
+export const fleetAccessGrants = pgTable(
+  "fleet_access_grants",
+  {
+    organisationId: uuid("organisation_id").notNull(),
+    fleetId: uuid("fleet_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    role: text().notNull(),
+    pairing: boolean("pairing").notNull().default(false),
+    providers: boolean("providers").notNull().default(false),
+  },
+  (t) => [
+    primaryKey({ columns: [t.fleetId, t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    check("fleet_access_grants_role", sql`${t.role} in ('observer', 'admiral', 'fleetAdmin')`),
+    check(
+      "fleet_access_grants_opt_ins",
+      sql`${t.role} <> 'observer' or (not ${t.pairing} and not ${t.providers})`,
+    ),
+  ],
+);
+
+export const fleetServiceCatalogue = pgTable("fleet_service_catalogue", {
+  fleetId: uuid("fleet_id")
+    .primaryKey()
+    .notNull()
+    .references(() => fleets.id, { onDelete: "cascade" }),
+  stargateOrigin: text("stargate_origin"),
+  agentsviewOrigin: text("agentsview_origin"),
+  officerCode: boolean("officer_code").notNull().default(false),
+  providers: boolean("providers").notNull().default(false),
+  openCodeRoster: text("opencode_roster").notNull().default("[]"),
+});
+
 export const fleetActivity = pgTable(
   "fleet_activity",
   {

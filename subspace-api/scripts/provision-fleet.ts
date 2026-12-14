@@ -2,11 +2,20 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { Schema } from "effect";
 import { runCommand } from "../src/db/command";
+import { databaseSelection } from "../src/db/settings";
+import {
+  FleetServicesSpec,
+  InitialFleetGrants,
+  validateFleetServices,
+} from "../src/fleet-access-schema";
+import { bootstrapFleetAccess, replaceFleetServices } from "../src/stores/fleet-access";
+import { isUuid } from "../src/validation";
 import { BootstrapRefused } from "../src/pairing-owner";
 import { isProblem } from "../src/problems";
 import { FleetProvisionSpec, provisionFleet, provisioningConfiguration } from "../src/provisioning";
 
-const usage = "Usage: bun run --silent auth:provision-fleet [--file PATH]";
+const usage =
+  "Usage: bun run --silent auth:provision-fleet [--services-for FLEET_UUID | --bootstrap-access-for FLEET_UUID] [--file PATH]";
 const maxInput = 64 * 1024;
 
 function fail(message: string): never {
@@ -42,33 +51,66 @@ async function readInput(path?: string) {
 
 if (process.getuid?.() !== 0) fail("Run this command as root on the API host.");
 
-const [flag, path, ...extra] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const mode = args[0];
+let fleetId: string | undefined;
+if (mode === "--services-for" || mode === "--bootstrap-access-for") {
+  [, fleetId] = args.splice(0, 2);
+  if (!fleetId || !isUuid(fleetId)) fail(usage);
+}
+const [flag, path, ...extra] = args;
 if (flag !== undefined && (flag !== "--file" || !path || extra.length > 0)) fail(usage);
 
-const spec = await readInput(path)
-  .then((input) =>
-    Schema.decodeUnknownSync(FleetProvisionSpec, { onExcessProperty: "error" })(input),
-  )
-  .catch(() =>
-    fail(
-      "Supply a valid fleet specification (UTF-8 JSON, at most 64 KiB). Use standard input or a private, root-owned regular file.",
-    ),
-  );
+const input = await readInput(path).catch(() =>
+  fail(
+    "Supply valid UTF-8 JSON, at most 64 KiB, from standard input or a private, root-owned regular file.",
+  ),
+);
 
-// Checked before the database is opened. The messages name settings, never their values.
-const configuration = (() => {
+function configure<A>(parse: () => A) {
   try {
-    return provisioningConfiguration(process.env);
+    return parse();
   } catch (error) {
     return fail(error instanceof Error ? error.message : "The API configuration is not usable.");
   }
-})();
+}
+
+function fleetSpec() {
+  try {
+    return Schema.decodeUnknownSync(FleetProvisionSpec, { onExcessProperty: "error" })(input);
+  } catch {
+    return fail("Supply a valid fleet specification.");
+  }
+}
+
+function fleetServices() {
+  let services;
+  try {
+    services = Schema.decodeUnknownSync(FleetServicesSpec, { onExcessProperty: "error" })(input);
+  } catch {
+    return fail("Supply a valid fleet service catalogue.");
+  }
+  validateFleetServices(services);
+  return services;
+}
+
+function fleetGrants() {
+  try {
+    return Schema.decodeUnknownSync(InitialFleetGrants, { onExcessProperty: "error" })(input);
+  } catch {
+    return fail("Supply valid initial fleet grants.");
+  }
+}
 
 try {
-  const result = await runCommand(
-    provisionFleet(spec, configuration.reserved),
-    configuration.database,
-  );
+  const result = fleetId
+    ? await runCommand(
+        mode === "--services-for"
+          ? replaceFleetServices(fleetId, configure(fleetServices))
+          : bootstrapFleetAccess(fleetId, fleetGrants()),
+        configure(() => databaseSelection(process.env)),
+      )
+    : await provisionInitialFleet();
   // This is the only place the plaintext grant leaves the process.
   process.stdout.write(`${JSON.stringify(result)}\n`);
 } catch (error) {
@@ -83,4 +125,10 @@ try {
   fail(
     "The fleet could not be provisioned. Check the fleet specification, the database and its migrations.",
   );
+}
+
+function provisionInitialFleet() {
+  const spec = fleetSpec();
+  const configuration = configure(() => provisioningConfiguration(process.env));
+  return runCommand(provisionFleet(spec, configuration.reserved), configuration.database);
 }

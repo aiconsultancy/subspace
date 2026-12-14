@@ -5,6 +5,8 @@ import { Database } from "./db";
 import { onBackend } from "./db/selected";
 import { databaseSelection } from "./db/settings";
 import { insertEnrolmentToken, maxEnrolmentChecks } from "./enrolment";
+import { FleetAccessSpec } from "./fleet-access-schema";
+import { provisionFleetAccessPostgres } from "./stores/fleet-access";
 import { CreateFleet, IrcChannel, ShipName } from "./fleets";
 import { SetRepos } from "./github";
 import { ensureOrganisation, ensureOwner, PairingOrganisationId } from "./pairing-owner";
@@ -32,6 +34,7 @@ export const FleetProvisionSpec = Schema.Struct({
   captains: Schema.Array(Schema.Struct({ ...officer, ship: ShipName, channel: IrcChannel })).check(
     Schema.isMaxLength(maxEnrolmentChecks - 1),
   ),
+  fleetAccess: Schema.optional(FleetAccessSpec),
   initiative: Schema.optional(Schema.Struct({ id: Uuid, adopt: Schema.optional(Schema.Boolean) })),
   repositories: Schema.optional(SetRepos.fields.repositories),
 });
@@ -68,6 +71,8 @@ function fleetProvisioningEditsPostgres(tx: Db): FleetProvisioningEdits {
     owner: (organisationId, request) => ensureOwner(tx, organisationId, request),
     findFleet: (organisationId, slug) => fleets.findFleet(organisationId, slug, true),
     fleetWrites: runFleetWritesPostgres(tx),
+    access: (owner, fleetId, created, spec) =>
+      provisionFleetAccessPostgres(tx, owner, fleetId, created, spec),
     ships: (organisationId, fleetId) => readFleetShips(postgresRows(tx), organisationId, fleetId),
     agents: agentEditsPostgres(tx),
     initiative: (owner, fleet, spec) => reconcileInitiativeWith(placement, owner, fleet, spec),

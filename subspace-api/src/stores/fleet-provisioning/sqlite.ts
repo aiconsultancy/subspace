@@ -3,6 +3,7 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import { agentEditsSqlite } from "../agent-catalogue/sqlite";
 import { insertEnrolmentTokenSqlite } from "../enrolment-tokens/sqlite";
 import { readFleetShips, sqliteRows } from "../fleet-reads/queries";
+import { provisionFleetAccessSqlite } from "../fleet-access";
 import { fleetWritesSqlite } from "../fleet-writes/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { ensureOrganisationSqlite, ensureOwnerSqlite } from "../owner-bootstrap/sqlite";
@@ -32,6 +33,8 @@ export function fleetProvisioningEditsSqlite(
     owner: (organisationId, request) => ensureOwnerSqlite(tx, organisationId, request),
     findFleet: (organisationId, slug) => fleets.findFleet(organisationId, slug, true),
     fleetWrites: (work) => work(fleets),
+    access: (owner, fleetId, created, spec) =>
+      provisionFleetAccessSqlite(tx, accessChanged, owner, fleetId, created, spec),
     ships: (organisationId, fleetId) =>
       readFleetShips(sqliteRows(tx), canonical(organisationId), fleetId),
     agents: agentEditsSqlite(tx),
