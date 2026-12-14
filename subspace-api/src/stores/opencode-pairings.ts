@@ -2,7 +2,7 @@ import { type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { onBackend } from "../db/selected";
 
-type PairingRow = { id: string; device_id: string; server_grants: string | null };
+type PairingRow = { id: string; device_id: string; user_id: string; server_grants: string | null };
 
 function execute<Row extends Record<string, unknown>>(statement: SQL) {
   return onBackend({
@@ -33,7 +33,7 @@ const pending = (fleet: string, digest: string, now: number) => sql`
 
 export function pendingOpenCodeInvite(fleet: string, digest: string, now: number) {
   return execute<PairingRow>(sql`
-    SELECT id, device_id, server_grants FROM opencode_fleet_pairings WHERE ${pending(fleet, digest, now)}
+    SELECT id, device_id, user_id, server_grants FROM opencode_fleet_pairings WHERE ${pending(fleet, digest, now)}
   `).pipe(Effect.map(([row]) => row));
 }
 
@@ -52,7 +52,7 @@ export function consumeOpenCodeInvite(
 
 export function activeOpenCodePairing(fleet: string, id: string, now: number) {
   return execute<PairingRow>(sql`
-    SELECT id, device_id, server_grants FROM opencode_fleet_pairings
+    SELECT id, device_id, user_id, server_grants FROM opencode_fleet_pairings
     WHERE id = ${id} AND fleet_id = ${fleet} AND access_expires_at > ${now}
   `).pipe(Effect.map(([row]) => row));
 }

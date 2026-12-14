@@ -202,14 +202,18 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
         DEVICE_TOKEN_AUDIENCE: deviceAudience,
         IRC_CREDENTIAL_SECRET: "an example credential secret of at least 32 bytes",
         IRC_AUTH_SERVERS: "irc.example.com:6697",
-        FLEET_MANAGEMENT_FLEETS: managedFleet,
-        FLEET_OFFICER_CODE_FLEETS: managedFleet,
-        FLEET_OPENCODE_PAIRING_ROSTERS: JSON.stringify({ [managedFleet]: pairingRoster }),
         FLEET_MANAGEMENT_SESSION_SECRET: "an example fleet session secret of at least 32 bytes",
       },
       tenant.fetchRemote,
     );
-    unpairing = await startApi(database.url, env, tenant.fetchRemote);
+    unpairing = await startApi(
+      database.url,
+      {
+        ...env,
+        FLEET_MANAGEMENT_SESSION_SECRET: "an example fleet session secret of at least 32 bytes",
+      },
+      tenant.fetchRemote,
+    );
   });
   afterAll(async () => {
     await api?.close();
@@ -1100,15 +1104,36 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     }
   });
 
-  test("fleet management sessions require a paired administrator and end on device revocation", async () => {
-    const { key, owner } = await pairDevice();
+  const seedManagedFleet = async (ownerId: string) => {
     await database.client.query(
       `INSERT INTO fleets (id, organisation_id, slug, name)
-       SELECT $1, organisation_id, 'managed', 'Managed Fleet' FROM users WHERE id = $2`,
-      [managedFleet, owner.id],
+       SELECT $1, organisation_id, 'managed', 'Managed Fleet' FROM users WHERE id = $2
+       ON CONFLICT (id) DO NOTHING`,
+      [managedFleet, ownerId],
     );
+    await database.client.query(
+      `INSERT INTO fleet_service_catalogue
+         (fleet_id, officer_code, providers, opencode_roster, stargate_origin, agentsview_origin)
+       VALUES ($1, true, true, $2, 'https://stargate.example.com', 'https://agentsview.example.com')
+       ON CONFLICT (fleet_id) DO NOTHING`,
+      [managedFleet, JSON.stringify(pairingRoster)],
+    );
+  };
+  const grantFleetOperator = (ownerId: string) =>
+    database.client.query(
+      `INSERT INTO fleet_access_grants (fleet_id, organisation_id, user_id, role, pairing, providers)
+     SELECT $1, organisation_id, id, 'admiral', true, true FROM users WHERE id = $2
+     ON CONFLICT (fleet_id, user_id) DO UPDATE SET role = 'admiral', pairing = true, providers = true`,
+      [managedFleet, ownerId],
+    );
+
+  test("fleet sessions use current fleet grants independently of the organisation role", async () => {
+    const { key, owner } = await pairDevice();
+    await seedManagedFleet(owner.id);
     const path = `/api/v1/fleets/${managedFleet}/management-session`;
     expect((await api.call(path, undefined, "POST")).status).toBe(401);
+    expect((await api.call(path, await deviceToken(key, deviceAudience), "POST")).status).toBe(403);
+    await grantFleetOperator(owner.id);
     const issued = await api.call(path, await deviceToken(key, deviceAudience), "POST");
     expect(issued.status).toBe(200);
     const { session, expiresIn } = (await issued.json()) as { session: string; expiresIn: number };
@@ -1134,30 +1159,74 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
 
     await database.client.query("UPDATE users SET role = 'member' WHERE id = $1", [owner.id]);
     try {
-      expect((await api.call(`${path}/check`, session)).status).toBe(403);
-      expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(403);
-      expect((await api.call(path, await deviceToken(key, deviceAudience), "POST")).status).toBe(
-        403,
-      );
+      expect((await api.call(`${path}/check`, session)).status).toBe(204);
+      expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(204);
     } finally {
       await database.client.query("UPDATE users SET role = 'admin' WHERE id = $1", [owner.id]);
     }
+
+    const readPath = `/api/v1/fleets/${managedFleet}/service-read-session`;
+    const readIssued = await api.call(readPath, await deviceToken(key, deviceAudience), "POST", {
+      service: "stargate",
+    });
+    expect(readIssued.status).toBe(200);
+    const { session: readSession } = (await readIssued.json()) as { session: string };
+    const readCheck = (service: string, origin: string) =>
+      api.call(`${readPath}/check/${service}`, readSession, "GET", undefined, {
+        "X-Subspace-Service-Origin": origin,
+      });
+    expect((await readCheck("stargate", "https://stargate.example.com")).status).toBe(204);
+    expect((await readCheck("stargate", "https://other.example.com")).status).toBe(403);
+    expect((await readCheck("agentsview", "https://agentsview.example.com")).status).toBe(401);
+
     await database.client.query(
       "UPDATE agent_credentials SET revoked_at = now() WHERE fingerprint = $1",
       [key.fingerprint],
     );
     expect((await api.call(`${path}/check`, session)).status).toBe(403);
     expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(403);
+    expect((await readCheck("stargate", "https://stargate.example.com")).status).toBe(403);
+  });
+
+  test("a human observer can issue a browser read session without a paired device", async () => {
+    const browser = await tenant.sign(crypto.randomUUID(), { given_name: "Fern" });
+    const profile = await me(browser);
+    expect(profile.status).toBe(200);
+    const fleetId = crypto.randomUUID();
+    await database.client.query(
+      `INSERT INTO fleets (id, organisation_id, slug, name)
+       SELECT $1, organisation_id, 'browser-read', 'Browser read fleet' FROM users WHERE id = $2`,
+      [fleetId, profile.body.userId],
+    );
+    await database.client.query(
+      "INSERT INTO fleet_service_catalogue (fleet_id, stargate_origin) VALUES ($1, 'https://stargate.example.com')",
+      [fleetId],
+    );
+    const path = `/api/v1/fleets/${fleetId}/service-read-session`;
+    const issue = () => unpairing.call(path, browser, "POST", { service: "stargate" });
+    expect((await issue()).status).toBe(403);
+    await database.client.query(
+      "INSERT INTO fleet_access (fleet_id, all_members_observer) VALUES ($1, true)",
+      [fleetId],
+    );
+    const issued = await issue();
+    expect(issued.status).toBe(200);
+    const { session } = await issued.json();
+    const check = () =>
+      unpairing.call(`${path}/check/stargate`, session, "GET", undefined, {
+        "X-Subspace-Service-Origin": "https://stargate.example.com",
+      });
+    expect((await check()).status).toBe(204);
+    await database.client.query("UPDATE users SET active = false WHERE id = $1", [
+      profile.body.userId,
+    ]);
+    expect((await check()).status).toBe(403);
   });
 
   test("one OpenCode link enrols all officers, spends once and revokes each credential", async () => {
     const { key, owner } = await pairDevice();
-    await database.client.query(
-      `INSERT INTO fleets (id, organisation_id, slug, name)
-       SELECT $1, organisation_id, 'managed', 'Managed Fleet' FROM users WHERE id = $2
-       ON CONFLICT (id) DO NOTHING`,
-      [managedFleet, owner.id],
-    );
+    await seedManagedFleet(owner.id);
+    await grantFleetOperator(owner.id);
     const route = `/api/v1/fleets/${managedFleet}/opencode-pairings`;
     const signed = () => deviceToken(key, deviceAudience);
     const offer = await api.call(route, await signed());
@@ -1194,5 +1263,21 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       204,
     );
     expect((await check(first!.id, first!.password)).status).toBe(401);
+
+    const next = await api.call(route, await signed(), "POST", {});
+    const nextInvite = await next.json();
+    const access = `/api/v1/fleets/${managedFleet}/access`;
+    const { version } = await (await api.call(access, await signed())).json();
+    expect(
+      (
+        await api.call(`${access}/${owner.id}`, await signed(), "PUT", {
+          version,
+          role: "admiral",
+          pairing: false,
+          providers: true,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await api.call(`${route}/redeem`, undefined, "POST", nextInvite)).status).toBe(404);
   });
 });

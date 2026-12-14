@@ -267,6 +267,75 @@ export const fleets = sqliteTable(
   ],
 );
 
+export const fleetAccess = sqliteTable(
+  "fleet_access",
+  {
+    fleetId: uuid("fleet_id")
+      .primaryKey()
+      .notNull()
+      .references(() => fleets.id, { onDelete: "cascade" }),
+    version: integer().notNull().default(0),
+    grantsInitialised: bool("grants_initialised").notNull().default(false),
+    allMembersObserver: bool("all_members_observer").notNull().default(false),
+  },
+  (t) => [
+    ...canonicalUuids("fleet_access", t.fleetId),
+    boolCheck("fleet_access", t.allMembersObserver),
+    boolCheck("fleet_access", t.grantsInitialised),
+  ],
+);
+
+export const fleetAccessGrants = sqliteTable(
+  "fleet_access_grants",
+  {
+    organisationId: uuid("organisation_id").notNull(),
+    fleetId: uuid("fleet_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    role: text().notNull(),
+    pairing: bool("pairing").notNull().default(false),
+    providers: bool("providers").notNull().default(false),
+  },
+  (t) => [
+    primaryKey({ columns: [t.fleetId, t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    check("fleet_access_grants_role", sql`${t.role} in ('observer', 'admiral', 'fleetAdmin')`),
+    check(
+      "fleet_access_grants_opt_ins",
+      sql`${t.role} <> 'observer' or (not ${t.pairing} and not ${t.providers})`,
+    ),
+    ...canonicalUuids("fleet_access_grants", t.organisationId, t.fleetId, t.userId),
+    boolCheck("fleet_access_grants", t.pairing),
+    boolCheck("fleet_access_grants", t.providers),
+  ],
+);
+
+export const fleetServiceCatalogue = sqliteTable(
+  "fleet_service_catalogue",
+  {
+    fleetId: uuid("fleet_id")
+      .primaryKey()
+      .notNull()
+      .references(() => fleets.id, { onDelete: "cascade" }),
+    stargateOrigin: text("stargate_origin"),
+    agentsviewOrigin: text("agentsview_origin"),
+    officerCode: bool("officer_code").notNull().default(false),
+    providers: bool("providers").notNull().default(false),
+    openCodeRoster: text("opencode_roster").notNull().default("[]"),
+  },
+  (t) => [
+    ...canonicalUuids("fleet_service_catalogue", t.fleetId),
+    boolCheck("fleet_service_catalogue", t.officerCode),
+    boolCheck("fleet_service_catalogue", t.providers),
+  ],
+);
+
 export const fleetActivity = sqliteTable(
   "fleet_activity",
   {

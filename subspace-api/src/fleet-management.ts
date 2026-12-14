@@ -2,29 +2,38 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { Effect, Layer, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { onBackend } from "./db/selected";
-import { CurrentMember, isAdministrator } from "./identity";
+import { FleetReadService, hasAdmiralAccess } from "./fleet-access-schema";
+import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
-import { managementReadsPostgres } from "./stores/fleet-management/postgres";
-import { canManageFleet, type ManagementReads } from "./stores/fleet-management/reads";
-import { managementReadsSqlite } from "./stores/fleet-management/sqlite";
+import { fleetAuthority } from "./stores/fleet-access";
 import { isUuid, Uuid } from "./validation";
 
 const lifetimeSeconds = 300;
 const paths = {
   issue: "/fleets/:fleetId/management-session",
   check: "/fleets/:fleetId/management-session/check",
+  read: "/fleets/:fleetId/service-read-session",
+  readCheck: "/fleets/:fleetId/service-read-session/check/:service",
   officerCode: "/fleets/:fleetId/officer-code-session",
   officerCodeCheck: "/fleets/:fleetId/officer-code-session/check",
 } as const;
-type Purpose = "management" | "officerCode";
+type ElevatedPurpose = "management" | "officerCode";
+type Purpose = ElevatedPurpose | FleetReadService;
 const secretType = {
-  management: "subspace-cli-proxy-management:v1:",
-  officerCode: "subspace-officer-code:v1:",
+  management: "subspace-cli-proxy-management:v2:",
+  officerCode: "subspace-officer-code:v2:",
+  stargate: "subspace-stargate-read:v1:",
+  agentsview: "subspace-agentsview-read:v1:",
 } as const;
 type Secret = Redacted.Redacted<string>;
-type Grant = { fleet: string; device: string; expires: number };
+type SessionAccess = {
+  user: string;
+  device?: string;
+  revision: number;
+  origin?: string;
+};
+type Grant = SessionAccess & { fleet: string; expires: number };
 
 function mac(secret: Secret, purpose: Purpose, payload: string) {
   return createHmac("sha256", Redacted.value(secret))
@@ -33,14 +42,14 @@ function mac(secret: Secret, purpose: Purpose, payload: string) {
     .digest();
 }
 
-export function issueManagementSession(
+function issueManagementSession(
   secret: Secret,
   fleet: string,
-  device: string,
   now: number,
-  purpose: Purpose = "management",
+  purpose: Purpose,
+  access: SessionAccess,
 ) {
-  const grant: Grant = { fleet, device, expires: now + lifetimeSeconds };
+  const grant: Grant = { fleet, expires: now + lifetimeSeconds, ...access };
   const payload = Buffer.from(JSON.stringify(grant)).toString("base64url");
   return {
     session: payload + "." + mac(secret, purpose, payload).toString("base64url"),
@@ -48,139 +57,182 @@ export function issueManagementSession(
   };
 }
 
-export function sessionDevice(
+function sessionGrant(
   secret: Secret,
   session: string,
   fleet: string,
   now: number,
-  purpose: Purpose = "management",
-): string | undefined {
-  const match = /^([\w-]{1,512})\.([\w-]{43})$/u.exec(session);
+  purpose: Purpose,
+): Grant | undefined {
+  const match = /^([\w-]{1,1024})\.([\w-]{43})$/u.exec(session);
   const payload = match?.[1];
   const signature = match?.[2];
   if (!payload || !signature) return undefined;
   const digest = Buffer.from(signature, "base64url");
-  if (!timingSafeEqual(mac(secret, purpose, payload), digest)) return undefined;
+  if (digest.length !== 32 || !timingSafeEqual(mac(secret, purpose, payload), digest))
+    return undefined;
   try {
     const grant: Partial<Grant> = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
     if (
       grant.fleet === fleet &&
-      typeof grant.device === "string" &&
-      isUuid(grant.device) &&
+      typeof grant.user === "string" &&
+      isUuid(grant.user) &&
+      (grant.device === undefined || (typeof grant.device === "string" && isUuid(grant.device))) &&
+      typeof grant.revision === "number" &&
       typeof grant.expires === "number" &&
       grant.expires > now
     )
-      return grant.device;
+      return {
+        fleet,
+        user: grant.user,
+        device: grant.device,
+        expires: grant.expires,
+        revision: grant.revision,
+        origin: grant.origin,
+      };
   } catch {
     return undefined;
   }
   return undefined;
 }
 
+const session = Schema.Struct({ session: Schema.String, expiresIn: Schema.Int });
+
 export const managementGroup = HttpApiGroup.make("fleetManagement")
   .add(
     HttpApiEndpoint.post("managementSession", paths.issue, {
       params: { fleetId: Uuid },
-      success: Schema.Struct({ session: Schema.String, expiresIn: Schema.Int }),
+      success: session,
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "Issues a short-lived CLIProxyAPI session for an administrator with an active paired device. The fleet gateway checks the session against this API before supplying its own management credential.",
+      "Issues a short-lived CLIProxyAPI session for a permitted operator with an active paired device. The fleet gateway checks the session against this API before supplying its own management credential.",
     ),
   )
   .add(
     HttpApiEndpoint.post("officerCodeSession", paths.officerCode, {
       params: { fleetId: Uuid },
-      success: Schema.Struct({ session: Schema.String, expiresIn: Schema.Int }),
+      success: session,
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "Issues a short-lived OfficerCode session to a paired fleet administrator.",
+      "Issues a short-lived OfficerCode session to a fleet admiral or fleet administrator on a paired device.",
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("fleetReadSession", paths.read, {
+      params: { fleetId: Uuid },
+      payload: Schema.Struct({ service: FleetReadService }),
+      success: session,
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "Issues a short-lived session for an observer or higher to read one fleet service.",
     ),
   )
   .prefix(versionedApi)
   .middleware(BearerAuth)
   .middleware(ValidationErrors);
 
-type ManagementConfig = {
-  readonly secret: Secret;
-  readonly fleets: ReadonlySet<string>;
-  readonly officerCodeFleets?: ReadonlySet<string>;
-  readonly entraAdminRole: string | null;
-};
+type ManagementConfig = { readonly secret: Secret };
+type Authority = NonNullable<Effect.Success<ReturnType<typeof fleetAuthority>>>;
 
-const enabled = (
-  config: ManagementConfig | null,
-  fleet: string,
-  purpose: Purpose,
-): config is ManagementConfig =>
-  (purpose === "management" ? config?.fleets : config?.officerCodeFleets)?.has(fleet) === true;
+function permitted(authority: Authority, purpose: Purpose) {
+  if (purpose === "stargate" || purpose === "agentsview")
+    return Boolean(authority.role && authority.services[purpose]);
+  if (!hasAdmiralAccess(authority)) return false;
+  return purpose === "officerCode"
+    ? authority.services.officerCode
+    : authority.providers && authority.services.providers;
+}
 
 const time = () => Math.floor(Date.now() / 1000);
-
-/** Runs one management read against the selected backend's database. */
-export const onManagementReads = <A, E, R>(
-  read: (reads: ManagementReads) => Effect.Effect<A, E, R>,
-) =>
-  onBackend({
-    postgres: (db) => read(managementReadsPostgres(db)),
-    sqlite: ({ db }) => read(managementReadsSqlite(db)),
-  });
 
 export const managementHandlers =
   (config: ManagementConfig | null) =>
   (
     handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof managementGroup>,
   ) => {
-    const issue = (fleetId: string, purpose: Purpose) =>
+    const issue = (rawFleetId: string, purpose: Purpose) =>
       handleDb(
         Effect.gen(function* () {
-          if (!enabled(config, fleetId, purpose))
-            return yield* Effect.fail(problem(404, "Fleet management is unavailable."));
+          if (!config) return yield* Effect.fail(problem(404, "Fleet sessions are unavailable."));
+          const fleetId = rawFleetId.toLowerCase();
           const member = yield* CurrentMember;
-          if (!isAdministrator(member) || !member.keyCredential)
+          const read = purpose === "stargate" || purpose === "agentsview";
+          const device = member.keyCredential;
+          if (!read && !device)
             return yield* Effect.fail(
-              problem(403, "Fleet management requires a paired administrator device."),
+              problem(403, "Fleet management requires an active paired device."),
             );
-          const visible = yield* onManagementReads((reads) =>
-            reads.fleetExists(member.organisationId, fleetId),
-          );
-          if (!visible) return yield* Effect.fail(problem(404, "Fleet not found."));
-          return issueManagementSession(
-            config.secret,
+          const authority = yield* fleetAuthority(
             fleetId,
-            member.keyCredential.id,
-            time(),
-            purpose,
+            device ? { user: member.id, device: device.id } : { user: member.id },
+          );
+          if (
+            !authority ||
+            authority.organisationId !== member.organisationId ||
+            !permitted(authority, purpose)
+          )
+            return yield* Effect.fail(
+              problem(403, "This account cannot access the fleet service."),
+            );
+          const origin = read ? (authority.services[purpose] ?? undefined) : undefined;
+          return HttpServerResponse.jsonUnsafe(
+            issueManagementSession(config.secret, fleetId, time(), purpose, {
+              user: member.id,
+              device: device?.id,
+              revision: authority.version,
+              origin,
+            }),
+            { headers: { "Cache-Control": "private, no-store" } },
           );
         }),
       );
     return handlers
       .handle("managementSession", ({ params: { fleetId } }) => issue(fleetId, "management"))
-      .handle("officerCodeSession", ({ params: { fleetId } }) => issue(fleetId, "officerCode"));
+      .handle("officerCodeSession", ({ params: { fleetId } }) => issue(fleetId, "officerCode"))
+      .handle("fleetReadSession", ({ params: { fleetId }, payload: { service } }) =>
+        issue(fleetId, service),
+      );
   };
 
-/** The gateway sends only its session cookie to this route. Its upstream key stays on the fleet. */
+/** The gateway sends only its session to this route. Its upstream key stays on the fleet. */
 export function managementCheck(config: ManagementConfig | null) {
   if (!config) return Layer.empty;
   const reply = (status: number) =>
     HttpServerResponse.empty({ status, headers: { "Cache-Control": "private, no-store" } });
-  const check = (path: typeof paths.check | typeof paths.officerCodeCheck, purpose: Purpose) =>
+  const check = (
+    path: typeof paths.check | typeof paths.officerCodeCheck | typeof paths.readCheck,
+    elevated?: ElevatedPurpose,
+  ) =>
     HttpRouter.add("GET", `${versionedApi}${path}` as const, (request) =>
       Effect.gen(function* () {
-        const { fleetId } = yield* HttpRouter.params;
-        if (!fleetId || !enabled(config, fleetId, purpose)) return reply(403);
+        const { fleetId, service } = yield* HttpRouter.params;
+        const read = service === "stargate" || service === "agentsview" ? service : undefined;
+        const purpose = elevated ?? read;
+        if (!fleetId || !isUuid(fleetId) || !purpose) return reply(403);
+        const id = fleetId.toLowerCase();
         const token = /^Bearer ([^\s]+)$/u.exec(request.headers.authorization ?? "")?.[1];
-        const device = token && sessionDevice(config.secret, token, fleetId, time(), purpose);
-        if (!device) return reply(401);
-        const allowed = yield* onManagementReads((reads) =>
-          canManageFleet(reads, config, fleetId, device),
+        const grant = token && sessionGrant(config.secret, token, id, time(), purpose);
+        if (!grant || (!read && !grant.device)) return reply(401);
+        const authority = yield* fleetAuthority(
+          id,
+          grant.device ? { user: grant.user, device: grant.device } : { user: grant.user },
         );
+        const allowed =
+          authority &&
+          authority.version === grant.revision &&
+          permitted(authority, purpose) &&
+          (!read ||
+            (authority.services[read] === grant.origin &&
+              grant.origin === request.headers["x-subspace-service-origin"]));
         return reply(allowed ? 204 : 403);
       }).pipe(Effect.catchCause(() => Effect.succeed(reply(503)))),
     );
-  return Layer.merge(
+  return Layer.mergeAll(
     check(paths.check, "management"),
     check(paths.officerCodeCheck, "officerCode"),
+    check(paths.readCheck),
   );
 }
