@@ -735,7 +735,8 @@ def agent_dispatch_config(value, api, agents):
     Timings default to Stargate's own and use its ranges, so the generated block always passes its check.
     """
     value = fields(value, "agentDispatch", "enabled decisionOutcomeDms pollIntervalSeconds answerTimeoutSeconds retryLadderSeconds "
-                   "assignmentRequests assignmentReminderSeconds readyOffers commentReplyWake morningSummary")
+                   "assignmentRequests assignmentReminderSeconds readyOffers readyOfferParentId fleet "
+                   "commentReplyWake morningSummary")
     settings = {
         "enabled": boolean(value.get("enabled", False)),
         "decisionOutcomeDms": boolean(value.get("decisionOutcomeDms", False)),
@@ -750,6 +751,11 @@ def agent_dispatch_config(value, api, agents):
     settings["assignmentRequests"] = boolean(value.get("assignmentRequests", True))
     settings["commentReplyWake"] = boolean(value.get("commentReplyWake", False)) and settings["enabled"]
     settings["readyOffers"] = boolean(value.get("readyOffers", True))
+    if "readyOfferParentId" in value:
+        settings["readyOfferParentId"] = pattern(value["readyOfferParentId"], UUID, "Ready offer tracker UUID").lower()
+    if "fleet" in value:
+        require(api and api.get("enrolment"), "Dispatch fleet overrides require signed officer access (api.enrolment).")
+        settings["fleet"] = pattern(value["fleet"], r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", "Dispatch fleet slug or UUID")
     settings["assignmentReminderSeconds"] = dispatch_seconds(value.get("assignmentReminderSeconds", 86400),
                                                              "agentDispatch.assignmentReminderSeconds", 3600, 604800)
     settings["retryLadderSeconds"] = [dispatch_seconds(wait, "Each agentDispatch.retryLadderSeconds entry", 60, 604800)
@@ -1889,6 +1895,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     dispatch_token = private.get("rearAdmiralApiToken") or None
     if (dispatch or {}).get("decisionOutcomeDms"):
         require(dispatch_token is None, "Decision outcome DMs use signed officer access. Remove rearAdmiralApiToken.")
+    if (dispatch or {}).get("fleet"):
+        require(dispatch_token is None, "Dispatch fleet overrides use signed officer access. Remove rearAdmiralApiToken.")
     if dispatch and (dispatch_token is not None or not api.get("enrolment")):
         require(dispatch_token is not None, "Agent dispatch is on: supply rearAdmiralApiToken in the secrets file, a "
                 "bearer token for the rear admiral's own Subspace API agent identity (rank rearAdmiral, in this fleet).")
@@ -2577,6 +2585,15 @@ def require_assignment_requests_source(ref, repo):
                           "Agent dispatch needs a Stargate revision with assignment requests. "
                           "Select a compatible --stargate-ref or use --no-agent-dispatch.",
                           False, marker=ASSIGNMENT_REQUESTS_MARKER)
+
+
+def require_ready_offer_parent_source(cfg, *, installed_only):
+    if not issue_dispatch_enabled(cfg) or not cfg["agentDispatch"].get("readyOfferParentId"):
+        return
+    ref = cfg["stargate"]["ref"]
+    check_stargate_source(stargate_checkout(ref), cfg["stargate"]["repo"], ref, ASSIGNMENT_REQUESTS_SOURCE,
+                          "Tracker-scoped Ready offers need a compatible Stargate revision.",
+                          installed_only, marker="readyOfferParentId: Schema.optional", pinned=True)
 
 
 def require_subspace_agents(cfg):
@@ -4701,14 +4718,15 @@ def agent_dispatch_settings(cfg):
                 accounts[name] = person["account"]
     supports_assignment_requests = stargate_has_assignment_requests(cfg)
     signed = dispatch["token"] is None
-    if signed or dispatch["commentReplyWake"] or not dispatch["readyOffers"] or not dispatch["assignmentRequests"]:
+    if (signed or dispatch["commentReplyWake"] or not dispatch["readyOffers"]
+            or not dispatch["assignmentRequests"] or dispatch.get("readyOfferParentId")):
         require(supports_assignment_requests, "This agent dispatch configuration needs a Stargate that supports "
                 "assignment requests. Set stargate.ref to a compatible merged revision.")
     api = {"socketPath": str(agent_socket(rear["id"]))} if signed else {
         "baseUrl": cfg["api"]["url"], "tokenEnv": DISPATCH_TOKEN_ENV,
     }
     block = {
-        "enabled": dispatch["enabled"], "fleet": cfg["slug"],
+        "enabled": dispatch["enabled"], "fleet": dispatch.get("fleet", cfg["slug"]),
         "api": api,
         "messaging": {"type": "irc", "registration": rear["id"], "channel": cfg["irc"]["commandChannel"]},
         "captainAccounts": accounts,
@@ -4724,6 +4742,9 @@ def agent_dispatch_settings(cfg):
         block["morningSummary"] = False
     if supports_assignment_requests and dispatch["enabled"]:
         block["readyOffers"] = dispatch["readyOffers"]
+        if parent := dispatch.get("readyOfferParentId"):
+            require_ready_offer_parent_source(cfg, installed_only=True)
+            block["readyOfferParentId"] = parent
         block["assignmentRequests"] = {
             "reminderSeconds": dispatch["assignmentReminderSeconds"],
             # Replies need a ship route even without crew. Assignment requests still require a capacity reply.
@@ -5415,6 +5436,8 @@ def main(args):
         require_peer_message_source(cfg, installed_only=verb == "render")
         require_slack_participant_source(cfg, installed_only=verb == "render")
         require_officer_tool_sources(cfg, installed_only=verb == "render")
+        if verb != "render":
+            require_ready_offer_parent_source(cfg, installed_only=False)
         if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
             require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"],
                                        installed_only=verb == "render")

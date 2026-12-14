@@ -2473,6 +2473,13 @@ channel and the timings. Captains are found in the API's fleet roster by
 agent name; an agent named after the captain's member ID or name is mapped to
 its IRC account, and any other name must be the IRC account itself.
 
+For a compatible Stargate revision, set `agentDispatch.readyOfferParentId` to
+a tracker UUID to offer only its direct children. Set `assignmentRequests` to
+`false` to run Ready offers without also waking captains for direct assignments.
+For a separately managed fleet registration using signed officer access,
+set `agentDispatch.fleet` to the registered slug or UUID if it differs from
+the installer slug.
+
 With a Stargate version that supports assignment requests, agent dispatch
 asks captains in their ship channels to take Backlog or Todo issues assigned
 to them when they have eligible idle crew. Requests repeat after 24 hours

@@ -2160,6 +2160,34 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertTrue(block["assignmentRequests"]["shipChannels"])
         self.assertEqual(environment, {})
 
+    def test_scoped_offers_keep_the_existing_fleet_identity_and_fail_closed_on_old_stargate(self):
+        tracker = "00000000-0000-4000-8000-000000000033"
+        self.enable(fleet="registered-fleet", readyOfferParentId=tracker, assignmentRequests=False)
+        with self.assertRaisesRegex(Invalid, "fleet overrides require signed"):
+            validate(self.config, self.secrets)
+        self.config["api"]["enrolment"] = True
+        del self.secrets["apiToken"]
+        with self.assertRaisesRegex(Invalid, "fleet overrides use signed officer access"):
+            validate(self.config, self.secrets)
+        del self.secrets["rearAdmiralApiToken"]
+        cfg = validate(self.config, self.secrets)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(runtime, "stargate_checkout", return_value=Path(directory)):
+            schema = Path(directory) / runtime.ASSIGNMENT_REQUESTS_SOURCE
+            schema.parent.mkdir(parents=True)
+            schema.write_text(runtime.ASSIGNMENT_REQUESTS_MARKER)
+            with self.assertRaisesRegex(Invalid, "Tracker-scoped"):
+                runtime.agent_dispatch_settings(cfg)
+            schema.write_text(runtime.ASSIGNMENT_REQUESTS_MARKER + "\nreadyOfferParentId: Schema.optional")
+            block, _ = runtime.agent_dispatch_settings(cfg)
+        self.assertEqual(block["fleet"], "registered-fleet")
+        self.assertEqual(block["readyOfferParentId"], tracker)
+        self.assertIsNone(block["assignmentRequests"])
+        with patch.object(runtime, "check_stargate_source") as support_check:
+            runtime.require_ready_offer_parent_source(cfg, installed_only=False)
+        self.assertFalse(support_check.call_args.args[5])
+        self.assertTrue(support_check.call_args.kwargs["pinned"])
+
     def test_initiative_morning_summary_uses_the_rear_admiral_signing_socket(self):
         summary = {"scope": "initiative", "timezone": "Europe/London"}
         self.config["agentDispatch"] = {"morningSummary": summary}
