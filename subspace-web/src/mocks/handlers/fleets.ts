@@ -1,12 +1,87 @@
-import { http } from "msw";
+import { HttpResponse, http } from "msw";
+
+import { isRecord } from "@/lib/is-record.ts";
+import { exampleFleet, fleets } from "@/mocks/fixtures/fleets.ts";
+import { everyone } from "@/mocks/fixtures/people.ts";
 
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
-import { mockState } from "@/mocks/state.ts";
+import { signedInPerson } from "@/mocks/scope.ts";
+import { emitLive, mockState, onMockReset } from "@/mocks/state.ts";
 
-const fleet = {
-  id: "00000000-0000-4000-8000-000000000040",
-  name: "Example fleet",
-};
+import type {
+  FleetAccess,
+  FleetAccessUpdate,
+  FleetGrant,
+} from "@/integrations/fleets/types.ts";
+
+type Fleet = (typeof fleets)[number];
+
+const people = everyone
+  .filter((person) => person.kind === "human")
+  .map(({ id, displayName }) => ({ id, name: displayName }));
+
+const stores = new Map<
+  string,
+  { version: number; grants: readonly FleetGrant[] }
+>();
+
+function reset() {
+  for (const fleet of fleets)
+    stores.set(fleet.id, {
+      version: fleet.grants.length === 0 ? 0 : 1,
+      grants: fleet.grants,
+    });
+}
+
+reset();
+
+onMockReset(reset);
+
+function accessFor(
+  fleet: Fleet,
+  state: { version: number; grants: readonly FleetGrant[] },
+): FleetAccess {
+  const member = signedInPerson();
+  const grant = state.grants.find(({ subject }) => subject === member.id);
+  const inherited = state.grants.find(({ subject }) => subject === "all");
+
+  const role = grant?.role ?? inherited?.role ?? null;
+  const canManage = role === "fleetAdmin" || member.isAdmin;
+
+  return {
+    version: state.version,
+    role,
+    pairing: grant?.pairing ?? false,
+    providers: grant?.providers ?? false,
+    canManage,
+    services: fleet.services,
+    grants: canManage ? [...state.grants] : [],
+    people: canManage ? people : [],
+  };
+}
+
+function readsFleet(id: unknown) {
+  const fleet = fleets.find(({ id: fleetId }) => id === fleetId);
+  const state = fleet === undefined ? undefined : stores.get(fleet.id);
+
+  return fleet === undefined || state === undefined
+    ? undefined
+    : { fleet, state };
+}
+
+function validUpdate(value: unknown): value is FleetAccessUpdate {
+  return (
+    isRecord(value) &&
+    typeof value["version"] === "number" &&
+    Number.isInteger(value["version"]) &&
+    (value["role"] === null ||
+      value["role"] === "observer" ||
+      value["role"] === "admiral" ||
+      value["role"] === "fleetAdmin") &&
+    typeof value["pairing"] === "boolean" &&
+    typeof value["providers"] === "boolean"
+  );
+}
 
 const repository = "example/project";
 
@@ -24,7 +99,102 @@ const entry = {
 export const handlers = [
   http.get(
     "*/api/v1/fleets",
-    mockRoute(({ request }) => pageResponse([fleet], new URL(request.url))),
+    mockRoute(({ request }) =>
+      pageResponse(
+        fleets.map(({ id, name }) => ({ id, name })),
+        new URL(request.url),
+      ),
+    ),
+  ),
+  http.get(
+    "*/api/v1/fleets/:fleetId/access",
+    mockRoute(({ params }) => {
+      const record = readsFleet(params["fleetId"]);
+
+      return record === undefined
+        ? problem(404, "Fleet not found.")
+        : HttpResponse.json(accessFor(record.fleet, record.state));
+    }),
+  ),
+  http.put(
+    "*/api/v1/fleets/:fleetId/access/:subject",
+    mockRoute(async ({ params, request }) => {
+      const body: unknown = await request.json();
+      const record = readsFleet(params["fleetId"]);
+
+      if (record === undefined) return problem(404, "Fleet not found.");
+
+      const { fleet, state } = record;
+
+      const access = accessFor(fleet, state);
+
+      if (!access.canManage)
+        return problem(
+          403,
+          "Fleet access management requires a fleet or organisation administrator.",
+        );
+
+      const subject = String(params["subject"]);
+
+      if (!validUpdate(body)) return problem(400, "Invalid fleet grant.");
+
+      if (body.version !== state.version)
+        return problem(409, "Fleet access changed.", {
+          currentVersion: state.version,
+        });
+      const { role, pairing, providers } = body;
+
+      if (
+        (subject === "all" && role !== null && role !== "observer") ||
+        ((role === null || role === "observer") && (pairing || providers))
+      )
+        return problem(
+          400,
+          "Only admirals and fleet administrators can receive additional permissions. All members can receive observer access.",
+        );
+
+      const self = signedInPerson();
+      const current = state.grants.find((grant) => grant.subject === self.id);
+      const order = { observer: 1, admiral: 2, fleetAdmin: 3 };
+
+      if (
+        (subject === "all" && role !== null && access.role === null) ||
+        (subject === self.id &&
+          ((role !== null &&
+            order[role] > (current === undefined ? 0 : order[current.role])) ||
+            (pairing && !current?.pairing) ||
+            (providers && !current?.providers)))
+      )
+        return problem(403, "You cannot increase your own fleet access.");
+
+      if (
+        subject !== "all" &&
+        role !== null &&
+        !people.some(({ id }) => id === subject)
+      )
+        return problem(
+          404,
+          "An active person in this organisation was not found.",
+        );
+
+      const previous = state.grants.find((grant) => grant.subject === subject);
+
+      if (
+        (previous?.role ?? null) === role &&
+        (previous?.pairing ?? false) === pairing &&
+        (previous?.providers ?? false) === providers
+      )
+        return HttpResponse.json(access);
+
+      const grants = state.grants.filter((grant) => grant.subject !== subject);
+
+      if (role !== null) grants.push({ subject, role, pairing, providers });
+      const updated = { version: state.version + 1, grants };
+      stores.set(fleet.id, updated);
+      emitLive({ event: "accessChanged", data: {} });
+
+      return HttpResponse.json(accessFor(fleet, updated));
+    }),
   ),
   http.get(
     "*/api/v1/fleets/:fleetId/activity",
@@ -35,7 +205,7 @@ export const handlers = [
           "Fleet activity is available to its agents and organisation administrators.",
         );
 
-      if (params["fleetId"] !== fleet.id)
+      if (readsFleet(params["fleetId"]) === undefined)
         return problem(404, "Fleet not found.");
       const url = new URL(request.url);
 
@@ -50,7 +220,10 @@ export const handlers = [
         );
       });
 
-      return pageResponse(matches ? [entry] : [], url);
+      return pageResponse(
+        matches && params["fleetId"] === exampleFleet.id ? [entry] : [],
+        url,
+      );
     }),
   ),
 ];

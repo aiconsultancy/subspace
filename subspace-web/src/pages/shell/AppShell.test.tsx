@@ -63,12 +63,17 @@ describe("the shell", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("leaves admin out for everyone else", async () => {
+  it("offers only Fleet access to a non-organisation administrator", async () => {
     await renderApp("/issues/mine", { persona: "contributor" });
 
     const rail = await screen.findByRole("navigation", { name: "Main menu" });
 
-    expect(within(rail).queryByText("Admin")).not.toBeInTheDocument();
+    const admin = within(rail).getByRole("list", { name: "Admin" });
+    expect(
+      within(admin)
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toStrictEqual(["Fleet access"]);
     expect(
       within(rail).getByRole("link", { name: "My issues" }),
     ).toHaveAttribute("aria-current", "page");

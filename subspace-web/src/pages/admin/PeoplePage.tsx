@@ -1,11 +1,11 @@
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { Button } from "@/components/ui/button.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { AdminTop } from "./AdminTop.tsx";
 import { AwaitingAccess } from "./AwaitingAccess.tsx";
+import { PeopleActions } from "./PeopleActions.tsx";
 import { PeopleDrawers } from "./PeopleDrawers.tsx";
 import { PeoplePanel } from "./PeoplePanel.tsx";
 import { usePeoplePage } from "./use-people-page.ts";
@@ -25,15 +25,7 @@ export function PeoplePage() {
         description="Everyone who has signed in, and what they can reach."
         width="narrow"
         actions={
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!page.loaded}
-            onClick={page.handleExport}
-          >
-            Export
-          </Button>
+          <PeopleActions canExport={page.loaded} onExport={page.handleExport} />
         }
       />
 
