@@ -170,7 +170,7 @@ def services(sites):
 def egress(cfg, engines):
     """What the web server connects to, which the fleet firewall lets it reach on this host and nothing else: the
     loopback ports of its sites' targets and the officer code view's OpenCode engines (engines maps officers to
-    ports), and the API origins' host names, on HTTPS, that the management session and officer code checks ask."""
+    ports), and the HTTPS API hosts that check fleet sessions."""
     ports = {site["target"] for site in cfg["sites"] if site["target"] is not None}
     origins = {urlsplit(site[key]["apiOrigin"]).hostname
                for site in cfg["sites"] for key in ("management", "fleetRead") if key in site}
@@ -397,7 +397,7 @@ def plan_lines(sites):
         target = f"loopback port {upstream}" if type(upstream) is int else upstream
         lines.append(f"Site {site['name']}: {', '.join('https://' + host for host in site['hosts'])} on "
                      f"{endpoint(site)} to {target}, from {', '.join(site['allow'])}."
-                     + (" Read gateway for " + ", ".join(site["readGateway"]["sources"]) + "."
+                     + (" Network-only read gateway for " + ", ".join(site["readGateway"]["sources"]) + "."
                         if "readGateway" in site else "")
                      + (" Uses Subspace fleet grants for each read request." if "fleetRead" in site else "")
                      + (" Paired CLIProxyAPI panel." if "management" in site else ""))

@@ -333,7 +333,8 @@ class RenderTests(unittest.TestCase):
                                allow=["10.20.1.5/32", "10.20.0.6/32"]),
                           site(name="previews", hosts=["previews.fleet.example.com"], upstream="previews"),
                           site(name="cpa", hosts=["cpa.fleet.example.com"], upstream="cliproxy",
-                               management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"})):
+                               management={"fleetId": FLEET, "apiOrigin": "https://api.example.com",
+                                           "pairedOnly": True})):
                 [checked] = web.config([entry], UPSTREAMS, RESERVED)
                 blocks.append(web.site_block(checked, web.Context(crt, key, folder, folder / "key", mockups.files(folder),
                                                                   folder, "/subspace-management/panel-fixture")))
@@ -564,11 +565,13 @@ class PlanTests(unittest.TestCase):
         # No HTTPS origin without a management site or the officer code view.
         self.assertEqual(web.egress(cfg, {"ouzel": 4096}), ({8080, 9000}, set()))
         sites.append({"target": 8317, "management": {"apiOrigin": "https://api.example.com"}})
+        sites.append({"target": 8484, "fleetRead": {"apiOrigin": "https://grants.example.com"}})
         cfg.update(officerCode={"domain": "code.fleet.example.com", "apiOrigin": "https://subspace.example.com"},
                    members=[{"id": "ouzel", "name": "Ouzel", "harness": {"type": "opencode"}},
                             {"id": "atlas", "name": "Atlas", "harness": {"type": "claude-sdk"}}])
         self.assertEqual(web.egress(cfg, {"ouzel": 4096, "vireo": 4097}),
-                         ({4096, 8080, 8317, 9000}, {"api.example.com", "subspace.example.com"}))
+                         ({4096, 8080, 8317, 8484, 9000},
+                          {"api.example.com", "grants.example.com", "subspace.example.com"}))
 
 
     def test_render_plans_every_file_and_listener_and_serves_nothing_else(self):
@@ -609,7 +612,7 @@ class PlanTests(unittest.TestCase):
 
 @contextmanager
 def fixture_server(reply):
-    """A loopback HTTP server: reply(method, path, headers, body) -> (status, headers, body)."""
+    """A loopback HTTP server. A reply with no status closes the connection without a response."""
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -618,6 +621,9 @@ def fixture_server(reply):
             body = self.rfile.read(length) if length else b""
             seen.append((self.command, self.path, dict(self.headers)))
             status, headers, payload = reply(self.command, self.path, self.headers, body)
+            if status is None:
+                self.close_connection = True
+                return
             self.send_response(status)
             for name, value in headers.items():
                 self.send_header(name, value)
@@ -697,7 +703,7 @@ class LiveSiteTests(unittest.TestCase):
                 if method != "GET" or headers.get("X-Subspace-Service-Origin") != managed_origin or body:
                     return 403, {}, b""
                 status = {"Bearer fixture-read-session": 204, "Bearer revoked": 403, "Bearer old-api": 200,
-                          "Bearer unavailable": 503}.get(headers.get("Authorization"), 401)
+                          "Bearer unavailable": 503, "Bearer disconnected": None}.get(headers.get("Authorization"), 401)
                 return status, {}, b""
             good = (path == f"/api/v1/fleets/{FLEET}/management-session/check"
                     and headers.get("Authorization") == "Bearer fixture-session" and not body)
@@ -873,7 +879,7 @@ class LiveSiteTests(unittest.TestCase):
                     self.assertEqual(len(api_seen), checks)
                     for authorization, denied in (("", 401), ("Bearer fixture-service-token-0001", 401),
                                                   ("Bearer revoked", 403), ("Bearer old-api", 503),
-                                                  ("Bearer unavailable", 503)):
+                                                  ("Bearer unavailable", 503), ("Bearer disconnected", 502)):
                         self.assertEqual(request(managed_host, path, headers={"Authorization": authorization})[0], denied)
                     self.assertEqual(len(seen), count)
                     status, headers, body = request(managed_host, path, headers={

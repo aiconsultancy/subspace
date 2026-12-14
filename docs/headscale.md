@@ -378,6 +378,9 @@ overlay node's Linux account in
 reach the loopback port. Configure a TLS certificate that covers the names the
 Desktop profile uses, even when those names only route through Headscale, and
 put it with the service tokens in the secrets directory's `sites/` folder.
+Set `apiOrigin` to an HTTPS name that resolves from the fleet VM and uses a
+certificate the VM trusts. Set `origin` to the HTTPS origin the client uses
+through the overlay.
 
 ```json
 "sites": [
