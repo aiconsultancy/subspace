@@ -134,7 +134,7 @@ export const managementGroup = HttpApiGroup.make("fleetManagement")
   .middleware(BearerAuth)
   .middleware(ValidationErrors);
 
-type ManagementConfig = { readonly secret: Secret };
+type ManagementConfig = { readonly secret: Secret; readonly pairing: boolean };
 type Authority = NonNullable<Effect.Success<ReturnType<typeof fleetAuthority>>>;
 
 function permitted(authority: Authority, purpose: Purpose) {
@@ -161,6 +161,10 @@ export const managementHandlers =
           const member = yield* CurrentMember;
           const read = purpose === "stargate" || purpose === "agentsview";
           const device = member.keyCredential;
+          if (!config.pairing && (!read || device))
+            return yield* Effect.fail(
+              problem(403, "Fleet sessions from paired devices are disabled."),
+            );
           if (!read && !device)
             return yield* Effect.fail(
               problem(403, "Fleet management requires an active paired device."),
@@ -216,6 +220,7 @@ export function managementCheck(config: ManagementConfig | null) {
         const token = /^Bearer ([^\s]+)$/u.exec(request.headers.authorization ?? "")?.[1];
         const grant = token && sessionGrant(config.secret, token, id, time(), purpose);
         if (!grant || (!read && !grant.device)) return reply(401);
+        if (!config.pairing && (!read || grant.device)) return reply(403);
         const authority = yield* fleetAuthority(
           id,
           grant.device ? { user: grant.user, device: grant.device } : { user: grant.user },

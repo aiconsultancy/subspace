@@ -586,7 +586,9 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     reservedUsernames: reservedUsernames(env),
     irc: ircSignIn(env, providers),
     headscale: managedHeadscale(env, providers.has("pairing")),
-    fleetManagement: managementSecret ? { secret: Redacted.make(managementSecret) } : null,
+    fleetManagement: managementSecret
+      ? { secret: Redacted.make(managementSecret), pairing: providers.has("pairing") }
+      : null,
     dev: providers.has("dev")
       ? {
           keyPath: env.DEV_KEY_PATH ?? ".data/dev-signing-key",

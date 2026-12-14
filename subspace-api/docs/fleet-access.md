@@ -106,15 +106,73 @@ does not consume the import.
 
 ### Rollback
 
-Coordinate the API, web and fleet gateway versions. Back up the upgraded
-database and record its current grants before restoring the previous release.
-Older releases use the legacy allowlists and may grant access differently. Keep
-the service gateways closed until the previous configuration has been checked
-against the intended access. Restore the pre-upgrade database backup if the
-previous API cannot open the migrated database. For SQLite the previous API
-rejects unknown migrations. Restoring a backup drops later writes, so plan for
-those writes before restoring. Clients obtain fresh sessions and pairing links
-against the restored release.
+Coordinate the API, web and fleet gateway versions. Stop traffic and all
+database writers, then back up the upgraded database. Older releases use the
+legacy allowlists. Check those allowlists against the intended access before
+reopening the gateways. Keep the legacy native OpenCode pairing roster
+disabled during rollback so existing workstation credentials cannot become
+usable under the older policy. Clients obtain fresh sessions and pairing links
+when access is restored.
+
+#### SQLite rollback without reverting data
+
+Use this procedure only to return to the exact previous API release, with
+`20261214183248_fleet_operator_access` as the most recent migration in the
+database. The previous API checks the migration ledger and can use the database
+with the three new, unused tables present. Keeping those tables preserves fleet
+grants and the service catalogue, as well as work written after the upgrade.
+
+With the API and every other writer stopped, use the configured absolute
+`SQLITE_DATABASE_PATH`. Take a SQLite backup first, then run this transaction
+against the stopped database. The guard fails without committing if the
+migration is absent, a later migration exists, or the receipt was already saved.
+
+```sh
+sqlite3 -bail "$SQLITE_DATABASE_PATH" <<'SQL'
+BEGIN IMMEDIATE;
+CREATE TABLE __fleet_access_rollback_receipt AS
+SELECT id, hash, created_at, name, applied_at
+FROM __drizzle_migrations
+WHERE name = '20261214183248_fleet_operator_access'
+  AND id = (SELECT max(id) FROM __drizzle_migrations);
+CREATE TEMP TABLE fleet_access_rollback_guard (rows_found INTEGER CHECK (rows_found = 1));
+INSERT INTO fleet_access_rollback_guard
+SELECT count(*) FROM __fleet_access_rollback_receipt;
+DELETE FROM __drizzle_migrations
+WHERE id IN (SELECT id FROM __fleet_access_rollback_receipt);
+COMMIT;
+SQL
+```
+
+With the previous API release, run `bun scripts/migrate.ts --check` against
+this database before serving traffic. Check that it reports no missing or
+unrecognised migrations. Use the same previous release throughout
+the rollback. Keep the saved receipt and leave the new tables in place.
+
+Before re-upgrading, stop the writers and back up the database again. Restore
+the exact receipt before starting this or a later release. The guard checks
+that the saved receipt is the right migration and that no newer receipt is
+already present. The transaction inserts the receipt with all its original
+metadata and removes the temporary backup table.
+
+```sh
+sqlite3 -bail "$SQLITE_DATABASE_PATH" <<'SQL'
+BEGIN IMMEDIATE;
+CREATE TEMP TABLE fleet_access_rollback_guard (rows_found INTEGER CHECK (rows_found = 1));
+INSERT INTO fleet_access_rollback_guard
+SELECT count(*) FROM __fleet_access_rollback_receipt AS saved
+WHERE saved.name = '20261214183248_fleet_operator_access'
+  AND saved.id > (SELECT max(id) FROM __drizzle_migrations);
+INSERT INTO __drizzle_migrations (id, hash, created_at, name, applied_at)
+SELECT id, hash, created_at, name, applied_at FROM __fleet_access_rollback_receipt;
+DROP TABLE __fleet_access_rollback_receipt;
+COMMIT;
+SQL
+```
+
+Run `bun scripts/migrate.ts --check` with this release and confirm the ledger
+has no unrecognised migrations before reopening the gateways. On a later release, apply any pending migrations after restoring
+the receipt. Review the saved grants against the current member list.
 
 ## API behaviour
 
