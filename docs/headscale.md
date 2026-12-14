@@ -441,26 +441,32 @@ Desktop profiles that rely on `headscale_service_auth` cannot do this by
 changing the profile alone. Keep those sites on the existing configuration
 until the clients support the exchange.
 
-1. Upgrade the Subspace API and apply its migrations. Enable `pairing` and
-   configure `FLEET_MANAGEMENT_SESSION_SECRET_FILE` for signed sessions. On
+1. Upgrade the Subspace API and apply its migrations. Configure
+   `FLEET_MANAGEMENT_SESSION_SECRET_FILE` for signed sessions. Enable
+   `pairing` for workstation access. On
    first provisioning of a new fleet, a root operator can include
    `"fleetAccess": { "bootstrapOwner": { "role": "fleetAdmin" } }` in the
    [`auth:provision-fleet` specification](../subspace-api/README.md#provisioning-a-fleet-for-setup).
    This gives the pairing organisation's owner the initial fleet grant.
-   For an existing fleet, use the API's grant administration to establish
-   access before cutover. Provisioning reruns do not restore changed or
-   revoked human grants.
-2. Replace the legacy `readGateway` blocks for the services you want to
-   manage with `fleetRead`. Remove any second operator site for each of those
+   For an existing fleet, establish grants before cutover. A sole owner can
+   use the [one-time host import](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
+   before the first grant. Provisioning reruns cannot restore revoked grants.
+2. Prepare a configuration that replaces each migrating `readGateway`
+   with `fleetRead`. Remove any second operator site for each of those
    upstreams. Confirm that there is no separate proxy or tunnel reachable by
    the managed users that serves the same data with a shared key. Keep the
    Headscale ACL, loopback isolation and the service tokens in place.
-3. Review the installer dry run and apply it. Export the service snapshot
-   from the fleet VM and copy it to the API host over a private connection.
-   Use the same fleet UUID for both commands.
+3. Review the installer dry run. Leave the current sites serving traffic.
+   Prepare the [complete service catalogue](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
+   on the API host. Use the planned `fleetRead.origin` values for `stargate`
+   and `agentsview`. Preserve the other services, including the OpenCode
+   roster. For example, a fleet with only the two read services uses this file.
 
-   ```sh
-   sudo subspace-fleetctl service-metadata "$fleet_uuid" > services.json
+   ```json
+   {
+     "stargate": "https://fleet.example.com",
+     "agentsview": "https://sessions.example.com"
+   }
    ```
 
    On an API host managed by the installer, run this command as root.
@@ -472,9 +478,18 @@ until the clients support the exchange.
    On an independently hosted API, run
    `bun run --silent auth:provision-fleet --services-for "$fleet_uuid" < services.json`
    as root with the API's database settings. The command replaces the fleet's
-   service registration and preserves its grants. To withdraw a route, remove
-   it from the fleet configuration, reapply, then publish the updated object.
-4. Remove the migrated origins from `headscale_service_auth` in Desktop
+   service registration and preserves its grants. A changed catalogue
+   invalidates existing OpenCode pairings. Plan for users to pair again.
+4. As an observer, request a session for each planned origin and verify
+   the [gateway check](../subspace-api/docs/fleet-access.md#api-behaviour)
+   returns 204 with that origin. Verify refusal for a user without a grant.
+   If either check fails, leave the current sites in place.
+5. Apply the reviewed installer configuration. Export the installed catalogue
+   with `sudo subspace-fleetctl service-metadata "$fleet_uuid"` and compare
+   it with the file registered in step 3. Use the export to reconcile future
+   configuration changes. To withdraw a route, remove it from the fleet
+   configuration, reapply, then publish the updated object.
+6. Remove the migrated origins from `headscale_service_auth` in Desktop
    profiles. That setting selects legacy network-only access. Open the fleet
    with a client that supports fleet grants. Check both services with an
    observer, with an enrolled member who has no grant, and again after
