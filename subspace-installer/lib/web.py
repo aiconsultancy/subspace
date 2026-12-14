@@ -52,8 +52,8 @@ NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 FILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 PATH = re.compile(r"/[A-Za-z0-9._~/-]{0,200}")
 TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{16,4096}")
-FIELDS = {"name", "hosts", "address", "port", "upstream", "certificate", "key", "allow", "paths", "methods",
-          "readGateway", "management", "overlayUser"}
+FIELDS = {"name", "hosts", "address", "port", "upstream", "upstreamHost", "certificate", "key", "allow",
+          "paths", "methods", "readGateway", "management", "overlayUser"}
 REQUIRED = {"name", "hosts", "address", "upstream", "certificate", "key", "allow"}
 # The paired CLIProxyAPI panel: the marker the bootstrap script signs in with, and the template delimiters that
 # keep the panel's own text inert while the page inserts the script.
@@ -205,6 +205,11 @@ def config(value, ports, reserved, officer_hosts=(), protected={}):
         site.update(listener(entry, label, reserved, overlays))
         site["hosts"] = hostnames(entry["hosts"], site, label, hosts)
         site.update(upstream(entry["upstream"], label, ports, refused))
+        if "upstreamHost" in entry:
+            name = entry["upstreamHost"]
+            require(type(site["upstream"]) is int and name in site["hosts"],
+                    f"{label} upstreamHost requires a numbered upstream and a host listed by the site.")
+            site["upstreamHost"] = name
         for key in ("certificate", "key"):
             site[key] = secret_name(entry[key], f"{label} {key}")
         site["allow"] = networks(entry["allow"], f"{label} allow")
@@ -708,8 +713,9 @@ def site_block(site, context):
         handlers.append("respond @offMethod 403")
     upstream = site["upstream"]
     target = f"127.0.0.1:{site['target']}"
-    # The API sees the name its clients used, as its own origin; other upstreams their own loopback name.
-    host = "" if upstream == "api" else "\n            header_up Host {upstream_hostport}"
+    # The API sees the client's origin name. A numbered upstream may need a fixed virtual host.
+    upstream_host = site.get("upstreamHost", "{upstream_hostport}")
+    host = "" if upstream == "api" else f"\n            header_up Host {upstream_host}"
     if upstream == "api":
         matchers.append(f"@devSignIn path {DEV_SIGN_IN}*")
         handlers.append("respond @devSignIn 404")

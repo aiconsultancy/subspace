@@ -3247,6 +3247,7 @@ taken out of `sites` stops being served.
 | `address`, `port` | Where the site listens: one private address the VM has (10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7, never `0.0.0.0` or `::`), or a loopback address for a site with `overlayUser`, and a port, 443 by default, that no fleet service uses. Sites and OfficerCode on the same address and port share one listener; each hostname may appear once on it. |
 | `overlayUser` | Only for a site that an overlay node publishes with its TCP forwarding, such as a [Headscale router](../docs/headscale.md#fleet-service-access): the node's Linux account. The site then listens on loopback, and only that account, root and the operators can reach its port. |
 | `upstream` | `stargate` (Stargate's Fleet API; needs `stargate.api`), `dashboard` (Stargate's read-only dashboard), `agentsview`, `cliproxy`, `previews` (the published preview files, served directly), `api` (the Subspace API on this VM; its development sign-in, `/api/v1/auth/dev`, always gets 404, and it sees the name its clients used as `Host`) or the number of another loopback port. A fleet service is named, not given by port. |
+| `upstreamHost` | For a numbered loopback upstream, set its `Host` header to one of this site's declared hostnames. Use it when the application selects a virtual host. |
 | `certificate`, `key` | File names in the secrets directory's `sites/` folder. Certificates come from the operator, for example through DNS-01 elsewhere; the VM runs no ACME. |
 | `allow` | Client CIDRs, at least one. Any other source gets 403 and nothing reaches the service. |
 | `paths` | Optional path prefixes, such as `/p/`. Other paths get 404. |
@@ -3256,8 +3257,9 @@ taken out of `sites` stops being served.
 
 Sites accept TLS 1.2 and 1.3 over HTTP/1.1 or HTTP/2; HTTP/3 is not offered.
 A TLS handshake for a name no site declares is refused, even when a loaded
-certificate covers it. A proxied service other than `api` sees its own
-loopback address as `Host`.
+certificate covers it. A proxied service sees its loopback address as `Host`
+by default. The `api` upstream keeps the client's hostname. A numbered
+upstream can use `upstreamHost` to supply a fixed hostname.
 
 On a [local demo VM](../INSTALL.md#install-on-a-local-vm), `subspace-setup` adds a `local-demo-api`
 site: `api.subspace.test` on `127.0.0.1:18444` for the demo's overlay node.

@@ -83,6 +83,9 @@ class ConfigTests(unittest.TestCase):
             ({"upstream": 3000}, "fleet service's port"),
             ({"upstream": "apache"}, "unknown upstream 'apache'"),
             ({"upstream": 8070}, "fleet service's port"),
+            ({"upstream": 18445, "upstreamHost": "other.example.com"},
+             "requires a numbered upstream and a host listed"),
+            ({"upstreamHost": "stargate.fleet.example.com"}, "requires a numbered upstream and a host listed"),
             ({"port": 8317}, "port 8317 is a fleet service's port"),
             ({"allow": []}, "allow needs one or more CIDRs"),
             ({"allow": ["10.20.1.5/24"]}, "allow: 10.20.1.5/24 has host bits set"),
@@ -243,6 +246,11 @@ class RenderTests(unittest.TestCase):
         return web.site_block(checked, web.Context(Path("/tls/site.crt"), Path("/tls/site.key"), Path("/tokens"),
                                                    Path("/keys/management-key"), mockups.files(Path("/previews")),
                                                    Path("/static"), "/subspace-management/panel-fixture"))
+
+    def test_a_numbered_upstream_can_receive_a_fixed_host(self):
+        host = "gateway.example.com"
+        block = self.render(site(hosts=[host], upstream=18445, upstreamHost=host))
+        self.assertIn(f"reverse_proxy 127.0.0.1:18445 {{\n            header_up Host {host}", block)
 
     def test_a_site_block_restricts_sources_paths_and_methods(self):
         block = self.render(site(paths=["/api/"], methods=["GET"]))
