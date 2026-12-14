@@ -2655,6 +2655,48 @@ uses the app identity without custom author, committer or signature data.
 See [GitHub's bot signature verification rules](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification).
 Rotate or revoke a retired member's App key from the App settings.
 
+### Signed crew publication
+
+For delegate captains with a Contents write GitHub App, opt in per
+repository in `fleet.json`:
+
+```json
+{
+  "githubPolicy": {
+    "crewSignedPublicationRepositories": ["example/project"]
+  }
+}
+```
+
+Select a Stargate revision with `stargate_crew_publish` support. The
+installer checks that revision before applying the setting. The list is
+empty by default. In selected repositories, the installed Git credential
+helper supplies Contents read. Other repositories keep their existing Git
+credentials. The captain still opens pull requests through the configured
+GitHub tool.
+
+The captain sets `publicationBranch` to the exact feature branch in the
+crew assignment and tells the worker to use `stargate_crew_publish`. In its
+assigned worktree, the worker checks out that branch, runs the repository
+checks and stages the intended files. It calls the tool with a `headline`
+and optional `body`. For an initial publication, it can set
+`createBranch: true` to create the branch at its current HEAD. For an existing branch, the remote head must match the
+local HEAD. The tool publishes one GitHub-signed commit from the staged
+changes. It supports ordinary files up to 8 MiB total, including binary
+contents. Executable files, file mode changes, links and submodules need
+another authorised publication route.
+
+The tool returns the branch, previous HEAD and new signed commit SHA. Fetch
+the branch and verify the returned SHA and changes before using
+`git reset --soft SHA` to advance local HEAD. The index and working files
+remain available for inspection. If the operation is unconfirmed, inspect
+the remote branch before retrying. A new remote branch may already exist
+without the commit.
+
+The tool uses the OpenCode session identity and saved task grant. Crew and
+captain still share a Linux user and App key. Enforce protected branches and
+commit signatures with GitHub rulesets that give the App no bypass.
+
 ### Captain pull request merges
 
 Ask the operator before enabling merges. Pass

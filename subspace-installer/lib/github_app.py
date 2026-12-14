@@ -130,6 +130,8 @@ def credential(directory, operation, read_only=False):
     if fields.get("protocol") == "https" and fields.get("host") == "github.com" and fields.get("path"):
         policy = active_policy(directory)
         repo = repository_name(fields["path"])
+        read_only = read_only or fields["path"].lower().removesuffix(".git") in {
+            name.lower() for name in policy.get("signedPublicationRepositories", [])}
         permissions = {"contents": "read" if read_only else policy["contents"]}
         if not read_only and workflow_permission(fields["path"], policy):
             # Without it GitHub refuses a push that creates or changes .github/workflows.
