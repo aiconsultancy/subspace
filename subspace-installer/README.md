@@ -2664,6 +2664,13 @@ Ask the operator before enabling merges. Pass
 is an empty list. Pass `--captain-merge-repositories none` to turn it off.
 Use the GitHub owner and repository names from the fleet's repository URLs.
 
+For one named target branch, put the repository and branch in
+`githubPolicy.captainMergeTargets`, for example `{"example/project": "integration"}`.
+Use a literal branch name. A repository can appear in only one of the two
+settings. A named target needs a Stargate adapter that supports `mergeTarget`.
+Older adapters leave this merge unavailable. The legacy `subspace-github gh pr
+merge` command is unavailable for named targets.
+
 From the root of their own checkout of an enabled repository, a captain with
 a Contents write GitHub App can run:
 
@@ -2673,7 +2680,8 @@ subspace-github-officer merge --repo REPOSITORY_KEY --pr NUMBER --expected-head 
 
 Claude captains use the same operation through `github_officer.operate`.
 Existing OpenCode sessions can also use the original `subspace-github gh pr merge`
-wrapper. It enforces the checkout, squash method and full reviewed head SHA.
+wrapper for `captainMergeRepositories`. It enforces the checkout, squash method
+and full reviewed head SHA.
 
 Use the full SHA the captain reviewed and check the repository's approval
 and CI requirements first. The helper scopes the installation token to that

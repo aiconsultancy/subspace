@@ -1815,12 +1815,15 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     if check_files:
         slack_model_proxy_uids(agents, operators)
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",
-                           "protectedBranches captainMergeRepositories workflowRepositories")
+                           "protectedBranches captainMergeRepositories captainMergeTargets workflowRepositories")
     protected = github_policy.get("protectedBranches", ["main", "master", "release/*"])
     require(isinstance(protected, list) and all(isinstance(branch, str) for branch in protected),
             "githubPolicy.protectedBranches must be an array of branch patterns.")
     protected = [pattern(branch, r"[a-zA-Z0-9*?._/-]{1,120}", "GitHub protected branch pattern") for branch in protected]
     merge_checkouts = policy_repositories(github_policy, "captainMergeRepositories", repositories)
+    merge_targets = captain_merge_targets(github_policy, repositories)
+    require(not merge_targets.keys() & merge_checkouts.keys(),
+            "Use only one captain merge policy per repository.")
     workflow_repos = sorted(set(policy_repositories(github_policy, "workflowRepositories", repositories).values()))
 
     private = fields(credentials, "secrets", "proxyKey ircPasswords ircOperatorPassword ircHistoryPassword apiToken rearAdmiralApiToken incidentMonitoringEnv agentsviewDatabaseUrl agentsviewReaderUrl", ["proxyKey"])
@@ -1911,9 +1914,12 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(not any(repo["private"] for repo in repositories.values()) or len(applications) == len(agents),
             "Private repositories require a distinct GitHub App for the rear admiral and every captain.")
     for person in agents:
-        if (person["role"] == "captain" and merge_checkouts and (app := person.get("githubApp"))
+        if (person["role"] == "captain" and (app := person.get("githubApp"))
                 and app.get("contents", "write") == "write"):
-            person["mergeCheckouts"] = merge_checkouts
+            if merge_checkouts:
+                person["mergeCheckouts"] = merge_checkouts
+            if merge_targets:
+                person["mergeTargets"] = merge_targets
         # With captainTools delegate, a captain with crew leaves coding to them, whatever its harness.permissions;
         # a captain without crew has no one to delegate to, so it keeps the standard policy.
         delegate = person["role"] == "captain" and captain_tools == "delegate" and bool(person["crew"])
@@ -1954,6 +1960,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "repositoryChecks": repository_checks(cfg.get("repositories", [])),
         "integrations": integrations, "operators": operators, "protectedBranches": protected,
         "captainMergeRepositories": sorted(set(merge_checkouts.values())),
+        "captainMergeTargets": {github_repository(repositories[key]["url"]): target
+                                for key, target in merge_targets.items()},
         "workflowRepositories": workflow_repos,
         "toolchains": tools,
         "systemPackages": toolchains.package_config(cfg.get("systemPackages", [])),
@@ -2298,6 +2306,20 @@ def policy_repositories(github_policy, key, repositories):
     return found
 
 
+def captain_merge_targets(github_policy, repositories):
+    label = "githubPolicy.captainMergeTargets"
+    targets = github_policy.get("captainMergeTargets", {})
+    require(isinstance(targets, dict), f"{label} must map GitHub repositories to branch names.")
+    names = policy_repositories({"captainMergeTargets": list(targets)}, "captainMergeTargets", repositories)
+    branches = {name.lower(): string(branch, f"{label} branch", maximum=255) for name, branch in targets.items()}
+    require(len(branches) == len(targets), f"{label} must name each repository once.")
+    for branch in branches.values():
+        result = subprocess.run(["/usr/bin/git", "check-ref-format", f"refs/heads/{branch}"], check=False,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        require(result.returncode == 0, f"{label} must name exact Git branches.")
+    return {key: branches[repository.lower()] for key, repository in names.items()}
+
+
 def configure_git(person, user, home, prune, protected, workflow_repos=()):
     settings = {"user.name": person["name"]}
     git = person.get("git", {})
@@ -2361,7 +2383,9 @@ def configure_github_officer_tools(cfg, homes):
         for key, repository in repositories.items():
             owner, name = repository.split("/")
             row = {"owner": owner, "name": name}
-            if person.get("mergeCheckouts", {}).get(key) == f"{owner}/{name}":
+            if branch := person.get("mergeTargets", {}).get(key):
+                row["mergeTarget"] = {"checkout": str(home / "workspace" / key), "base": branch}
+            elif person.get("mergeCheckouts", {}).get(key) == f"{owner}/{name}":
                 row["mergeCheckout"] = str(home / "workspace" / key)
             repos[key] = row
         registry["ss-" + person["id"]] = {
@@ -5580,6 +5604,9 @@ def main(args):
                 print(line)
             if repos := cfg["captainMergeRepositories"]:
                 print(f"Captain squash merges enabled for {', '.join(repos)}. "
+                      "Each captain needs a GitHub App with Contents write.")
+            for repo, branch in cfg["captainMergeTargets"].items():
+                print(f"Captain squash merges enabled for {repo} into {branch}. "
                       "Each captain needs a GitHub App with Contents write.")
             if repos := cfg["workflowRepositories"]:
                 print(f"Workflow file pushes enabled for {', '.join(repos)}. Each GitHub App installation that "

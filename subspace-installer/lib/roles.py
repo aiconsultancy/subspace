@@ -281,7 +281,7 @@ def github_officer_operations(cfg, person):
         operations.extend(("pr-create", "pr-edit", "ready"))
         if not person.get("delegatesCoding"):
             operations.extend(("push", "publish", "branch-create"))
-        if person.get("mergeCheckouts"):
+        if person.get("mergeCheckouts") or person.get("mergeTargets"):
             operations.append("merge")
     return operations
 
