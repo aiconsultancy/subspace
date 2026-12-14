@@ -10,6 +10,7 @@
 #   lockdown.sh revoke-metadata SNAPSHOT --operator USER --protect-metadata [--metadata-user USER]...
 #   lockdown.sh restore-metadata SNAPSHOT
 #   lockdown.sh apply   --operator USER [--operator USER2] [--ssh-from CIDR]...
+#                       [--keep-ssh-user-policy]
 #                       [--tailscale | --cloudflare] [--ssh-port PORT]... [--allow-port PORT]...
 #                       [--private-ingress INTERFACE,ADDRESS,CLIENT-CIDR[,PORT,PORT]]
 #                       [isolate options | --inbound-only] [--timeout SECONDS] [--confirm-now]
@@ -101,12 +102,13 @@ parse() {
     # parse OPTIONS...: set the option globals shared by isolate and apply.
     operators=() v4=() v6=() allow=() protected=() ssh_ports=() metadata_users=() port_users=()
     operator_uids=() metadata_uids=() port_uids=()
-    tailscale=false cloudflare=false protect_metadata=false
+    tailscale=false cloudflare=false protect_metadata=false keep_ssh_user_policy=false
     private_ip=''
-    local user source uid
+    local user source uid operator_pattern='^[a-z_][a-z0-9_.-]{0,31}$'
     while (( $# )); do
         case $1 in
             --operator) operators+=("${2:?}"); shift 2 ;;
+            --keep-ssh-user-policy) keep_ssh_user_policy=true; shift ;;
             --ssh-from)
                 source=${2:?}
                 [[ $source =~ ^[0-9a-fA-F:./]+$ ]] || die "Invalid --ssh-from $source."
@@ -128,9 +130,13 @@ parse() {
             *) die "Unknown option $1." ;;
         esac
     done
+    if "$keep_ssh_user_policy"; then
+        (( ${#v4[@]} + ${#v6[@]} )) || die '--keep-ssh-user-policy requires --ssh-from.'
+        operator_pattern='^[a-zA-Z_][a-zA-Z0-9_.-]*(@[a-zA-Z0-9][a-zA-Z0-9.-]*)?$'
+    fi
     (( ${#operators[@]} )) || die 'Name at least one --operator (the Linux login you SSH in with).'
     for user in "${operators[@]}"; do
-        [[ $user =~ ^[a-z_][a-z0-9_.-]{0,31}$ && $user != root ]] || die "Invalid operator $user."
+        [[ $user =~ $operator_pattern && $user != root ]] || die "Invalid operator $user."
         uid=$(id -u -- "$user" 2>/dev/null) || die "No Linux user $user."
         operator_uids+=("$uid")
     done
@@ -296,7 +302,7 @@ render_lockdown() {
         printf 'PermitRootLogin no\n'
         printf 'PubkeyAuthentication yes\n'
         printf 'AuthenticationMethods publickey\n'
-        printf 'AllowUsers %s\n' "${operators[*]}"
+        if ! "$keep_ssh_user_policy"; then printf 'AllowUsers %s\n' "${operators[*]}"; fi
         printf 'AllowAgentForwarding no\n'
         printf 'AllowTcpForwarding local\n'
         printf 'AllowStreamLocalForwarding no\n'

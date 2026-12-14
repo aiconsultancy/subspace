@@ -893,6 +893,35 @@ else:
                         self.assertIn("Could not start private ingress", result.stderr)
                     self.assertEqual(result.stdout.splitlines(), expected)
 
+    def test_lockdown_can_keep_a_managed_ssh_user_policy(self):
+        source = (VM / "lockdown.sh").read_text()
+        helper = re.search(r"^unique_list\(\).*?$", source, re.M).group()
+        assignments = re.findall(r"^input_(?:hook|policy)=.*$", source, re.M)
+        functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group()
+                     for name in ("parse", "input_prefix", "render_lockdown")]
+        for args, error in ((["--keep-ssh-user-policy", "--ssh-from", "192.0.2.0/24"], None),
+                            (["--keep-ssh-user-policy"], "requires --ssh-from"),
+                            (["--ssh-from", "192.0.2.0/24"], "Invalid operator")):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "rules.nft"
+                ssh = path.with_suffix(".ssh")
+                result = subprocess.run(["bash", "-ec", "\n".join([
+                    'die() { echo "$*" >&2; exit 1; }',
+                    'id() { [[ $* == "-u -- operator@example.com" ]] && echo 1001; }',
+                    helper, *assignments, *functions,
+                    'parse --operator operator@example.com --ssh-port 22 "${@:3}"',
+                    '[[ ${operator_uids[*]} == 1001 ]] && render_lockdown "$1" "$2"',
+                ]), "bash", str(path), str(ssh), *args], capture_output=True, text=True)
+                if error:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertFalse(ssh.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("AllowUsers", ssh.read_text())
+                    self.assertIn("AuthenticationMethods publickey", ssh.read_text())
+                    self.assertIn("192.0.2.0/24", path.read_text())
+
     def test_lockdown_route_is_exact_and_checked_before_the_old_allows(self):
         source = (VM / "lockdown.sh").read_text()
         helper = re.search(r"^unique_list\(\).*?$", source, re.M).group()
@@ -908,7 +937,8 @@ else:
                 target = network.firewall_target if network else ""
                 subprocess.run(["bash", "-ec", "\n".join([
                     helper, *assignments, *functions, "ssh_ports=(22) allow=() v4=() v6=() operators=(operator)",
-                    "tailscale=false cloudflare=false", f"parse_private_ingress '{target}'" if network else "private_ip=''",
+                    "tailscale=false cloudflare=false keep_ssh_user_policy=false",
+                    f"parse_private_ingress '{target}'" if network else "private_ip=''",
                     'render_lockdown "$1" "$2"',
                 ]), "bash", str(path), str(path.with_suffix(".ssh"))], check=True)
                 rules = path.read_text()
