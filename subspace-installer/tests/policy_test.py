@@ -648,6 +648,7 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(credential("other/project.git"), ({"contents": "write"}, ["project"]))
         signed = {**policy, "signedPublicationRepositories": ["example/project"]}
         self.assertEqual(credential("EXAMPLE/project.git", signed), ({"contents": "read"}, ["project"]))
+        self.assertEqual(credential("other/project.git", signed), ({"contents": "read"}, ["project"]))
         self.assertEqual(credential("example/library.git", signed), ({"contents": "write"}, ["library"]))
         self.assertEqual(credential("example/project.git", read_only=True), ({"contents": "read"}, ["project"]))
         self.assertEqual(credential("example/project.git", {**policy, "contents": "read"}), ({"contents": "read"}, ["project"]))
