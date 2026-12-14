@@ -1179,6 +1179,29 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     expect((await readCheck("stargate", "https://other.example.com")).status).toBe(403);
     expect((await readCheck("agentsview", "https://agentsview.example.com")).status).toBe(401);
 
+    expect((await unpairing.call(`${path}/check`, session)).status).toBe(403);
+    expect((await unpairing.call(`${officerPath}/check`, officerSession)).status).toBe(403);
+    expect(
+      (
+        await unpairing.call(`${readPath}/check/stargate`, readSession, "GET", undefined, {
+          "X-Subspace-Service-Origin": "https://stargate.example.com",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await unpairing.call(path, await deviceToken(key, deviceAudience), "POST")).status,
+    ).toBe(401);
+    expect(
+      (await unpairing.call(officerPath, await deviceToken(key, deviceAudience), "POST")).status,
+    ).toBe(401);
+    expect(
+      (
+        await unpairing.call(readPath, await deviceToken(key, deviceAudience), "POST", {
+          service: "stargate",
+        })
+      ).status,
+    ).toBe(401);
+
     await database.client.query(
       "UPDATE agent_credentials SET revoked_at = now() WHERE fingerprint = $1",
       [key.fingerprint],
