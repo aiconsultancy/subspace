@@ -1693,8 +1693,10 @@ records none, and `api.fleetApiUrl` is refused. The address must be `https`,
 or `http` only on `localhost`, `127.0.0.1` or `[::1]`, with no credentials,
 query or fragment, and is sent in the form the API stores it, so a re-run
 writes nothing. Registration never sends the Fleet API's token to the
-Subspace API or prints it: the desktop app asks for the fleet's token once and
-keeps it on the user's own machine.
+Subspace API or prints it. On a direct connection the desktop saves the
+operator's token on the user's device. With a [managed read route](../docs/headscale.md#fleet-service-access)
+the desktop uses a short-lived personal session and the upstream token stays
+on the fleet VM.
 
 **Pull requests in the Fleet API.** With `stargate.api` on, the installer
 lists each crew worktree of a GitHub repository, by its path, with that
@@ -1720,6 +1722,11 @@ first fleet, and `register-fleet` refuses a loopback address for a further
 fleet. Without one, the API keeps the address it has. Setup gives the fleet's
 initiative no channels of its own: the standard channels belong to the fleet
 and its ships.
+
+For individually managed services, export the fleet's service metadata with
+`subspace-fleetctl service-metadata` and apply it on the API host with
+`subspace-setup register-fleet-services`. See the
+[fleet service migration procedure](../docs/headscale.md#register-services-and-migrate-a-fleet).
 
 **Who owns the fleet's work.** A tracker project belongs to its initiative's
 fleet, or to the fleet of that initiative's nearest ancestor with one, and the
@@ -3251,8 +3258,9 @@ taken out of `sites` stops being served.
 | `allow` | Client CIDRs, at least one. Any other source gets 403 and nothing reaches the service. |
 | `paths` | Optional path prefixes, such as `/p/`. Other paths get 404. |
 | `methods` | Optional methods. Others get 403. `GET` allows `HEAD` too. |
-| `readGateway` | Optional `sources` (each also in `allow`) and `credential`, a bearer token file in `sites/`. A request from those sources may only read (GET, HEAD, OPTIONS; anything else gets 403) and reaches the service with `Authorization: Bearer <token>`, its own cookies and `X-API-Key` removed. Other allowed sources keep their own credentials. Use it for a private-network router that forwards several people's requests, such as the VM's own Headscale router. Not for `previews` or `management`. |
-| `management` | `cliproxy` only: `fleetId` and `apiOrigin` turn on the [paired CLIProxyAPI panel](../docs/headscale.md#cliproxyapi-management). |
+| `readGateway` | Legacy network-only access. Set `sources` (each also in `allow`) and `credential`, a bearer token file in `sites/`. Requests from those sources may use GET, HEAD and OPTIONS. The gateway replaces `Authorization` with the stored bearer token and strips cookies and `X-API-Key`. Other allowed sources use their own credentials. The router supplies a source address shared by its clients, so a person's fleet grant does not control this route. Available for proxied upstreams without `management` or `fleetRead`. |
+| `fleetRead` | To require a person's fleet grant for `stargate` or `agentsview`, set `fleetId`, `apiOrigin`, `origin` and `credential`. Use one site and one HTTPS name per managed service. Set `origin` to the HTTPS origin clients use, including any port the overlay publishes other than 443. Keep the upstream bearer token in `sites/`. Register these origins on the API using the [fleet service migration procedure](../docs/headscale.md#register-services-and-migrate-a-fleet). The private network and an API-approved bearer session are both required. |
+| `management` | `cliproxy` only. Set `fleetId` and `apiOrigin` to turn on the [paired CLIProxyAPI panel](../docs/headscale.md#cliproxyapi-management). Set `pairedOnly` to `true` to serve only the paired panel and its management requests on this site. |
 
 Sites accept TLS 1.2 and 1.3 over HTTP/1.1 or HTTP/2; HTTP/3 is not offered.
 A TLS handshake for a name no site declares is refused, even when a loaded
@@ -3346,7 +3354,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `agentsview` | Loopback only. `enabled` defaults to `true` and `port` to 8080. See [AgentsView session history](#agentsview-session-history) for PostgreSQL, officer access and the embedding option. With `enabled: false`, the installer skips the download and removes the services from an existing install. Existing session history is kept. Use `subspace-setup --agentsview` or `--no-agentsview` to set the same option in guided setup. |
 | `operatorUsers` | Existing Linux usernames that may access the local operator interfaces and model proxy. Root always has access. Defaults to an empty array. |
 | `agentEgress` | Extra TCP destinations for officers and their crew. Accepts `HOST:PORT`, `[IPv6]:PORT`, `CIDR:PORT` and `[IPv6-CIDR]:PORT`. Defaults to an empty array. See [Officer egress](#officer-egress). |
-| `officerCode` | Optional [private OpenCode Web routes](../docs/headscale.md#officercode) for paired fleet administrators. When configured, the fleet's web server serves one route per OpenCode officer on the given address and port 443. |
+| `officerCode` | Optional [private OpenCode Web routes](../docs/headscale.md#officercode) for paired admirals and fleet admins. When configured, the fleet's web server serves one route per OpenCode officer on the given address and port 443. |
 | `sites` | Optional [operator sites](#operator-sites): private HTTPS names that the fleet's web server serves in front of fleet services. |
 | `toolchains` | mise tool specifications (`node`, `dotnet`, `cargo:cargo-nextest`, `github:example/tool`, ...), each with a version, a list of versions, `false`, or `{"version", "install", "options"}`. `install` is `shared` (root, into `/opt/subspace-fleet/toolchains`; the default) or `user` (each officer's own mise data directory; the default for `rust`, `dotnet` and `yarn` and for the `cargo:`, `npm:`, `gem:`, `pipx:`, `asdf:`, `vfox:` and `conda:` backends, which run third-party code while installing). Node 24 unless `node` is `false`. See [Toolchains](#toolchains). |
 | `systemPackages` | Debian package names that apt installs system-wide, such as `["zsh", "libssl-dev"]`. Default none; one taken off the list stays installed. |

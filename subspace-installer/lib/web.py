@@ -53,7 +53,7 @@ FILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 PATH = re.compile(r"/[A-Za-z0-9._~/-]{0,200}")
 TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{16,4096}")
 FIELDS = {"name", "hosts", "address", "port", "upstream", "certificate", "key", "allow", "paths", "methods",
-          "readGateway", "management", "overlayUser"}
+          "readGateway", "fleetRead", "management", "overlayUser"}
 REQUIRED = {"name", "hosts", "address", "upstream", "certificate", "key", "allow"}
 # The paired CLIProxyAPI panel: the marker the bootstrap script signs in with, and the template delimiters that
 # keep the panel's own text inert while the page inserts the script.
@@ -172,7 +172,8 @@ def egress(cfg, engines):
     loopback ports of its sites' targets and the officer code view's OpenCode engines (engines maps officers to
     ports), and the API origins' host names, on HTTPS, that the management session and officer code checks ask."""
     ports = {site["target"] for site in cfg["sites"] if site["target"] is not None}
-    origins = {urlsplit(site["management"]["apiOrigin"]).hostname for site in cfg["sites"] if "management" in site}
+    origins = {urlsplit(site[key]["apiOrigin"]).hostname
+               for site in cfg["sites"] for key in ("management", "fleetRead") if key in site}
     if options := cfg["officerCode"]:
         ports.update(engines[officer] for officer in officer_code.roster(options, cfg["members"]))
         origins.add(urlsplit(options["apiOrigin"]).hostname)
@@ -214,7 +215,13 @@ def config(value, ports, reserved, officer_hosts=(), protected={}):
             site["management"] = management_options(entry["management"], label)
         if "readGateway" in entry:
             site["readGateway"] = read_gateway(entry["readGateway"], site, label)
+        if "fleetRead" in entry:
+            site["fleetRead"] = fleet_read(entry["fleetRead"], site, label)
         sites.append(site)
+    for site in sites:
+        if "fleetRead" in site or site.get("management", {}).get("pairedOnly"):
+            require(not any(other is not site and other["upstream"] == site["upstream"] for other in sites),
+                    f"Site {site['name']} must be the only site for {site['upstream']} with fleet grant enforcement.")
     return sites
 
 
@@ -296,6 +303,29 @@ def read_gateway(value, site, label):
     return {"sources": sources, "credential": secret_name(value["credential"], f"{label} readGateway credential")}
 
 
+def fleet_read(value, site, label):
+    require(site["upstream"] in ("stargate", "agentsview") and "readGateway" not in site,
+            f"{label} fleetRead needs the stargate or agentsview upstream and cannot combine with readGateway.")
+    require(isinstance(value, dict) and value.keys() == {"fleetId", "apiOrigin", "origin", "credential"},
+            f"{label} fleetRead needs fleetId, apiOrigin, origin and credential.")
+    origin = value["origin"]
+    require(len(site["hosts"]) == 1, f"{label} fleetRead needs a single host.")
+    [expected] = origins(site)
+    valid = origin == expected
+    if site.get("overlayUser") and isinstance(origin, str):
+        # TCP forwarding can publish a different port from the Caddy listener's.
+        base = f"https://{site['hosts'][0]}"
+        port = re.fullmatch(rf"{re.escape(base)}:([1-9][0-9]{{0,4}})", origin)
+        valid = origin == base or (port and int(port[1]) != 443 and int(port[1]) <= 65535)
+    require(valid, f"{label} fleetRead origin must be the canonical HTTPS origin of its single host.")
+    if site["upstream"] == "stargate":
+        paths = site.setdefault("paths", ["/api/v1/"])
+        require(all(path.startswith("/api/v1/") for path in paths),
+                f"{label} fleetRead serves Stargate paths under /api/v1/ only.")
+    return {**session_options(value, f"{label} fleetRead"), "origin": origin,
+            "credential": secret_name(value["credential"], f"{label} fleetRead credential")}
+
+
 def address(value, label, overlay=False):
     """A private address, or, for a site an overlay node's TCP forwarding publishes, a loopback one."""
     try:
@@ -325,19 +355,28 @@ def networks(values, label):
 
 
 def management_options(value, label):
-    require(isinstance(value, dict) and value.keys() == {"fleetId", "apiOrigin"},
+    required = {"fleetId", "apiOrigin"}
+    require(isinstance(value, dict) and required <= value.keys() <= required | {"pairedOnly"},
             f"{label} management needs fleetId and apiOrigin.")
+    options = session_options(value, f"{label} management")
+    if "pairedOnly" in value:
+        require(type(value["pairedOnly"]) is bool, f"{label} management pairedOnly needs a boolean.")
+        options["pairedOnly"] = value["pairedOnly"]
+    return options
+
+
+def session_options(value, label):
     try:
         fleet = str(UUID(value["fleetId"]))
     except (TypeError, ValueError, AttributeError):
-        raise Invalid(f"{label} management fleetId needs a fleet UUID.") from None
+        raise Invalid(f"{label} fleetId needs a fleet UUID.") from None
     try:
         api = urlsplit(value["apiOrigin"])
         valid = (api.scheme == "https" and officer_code.DNS_NAME.fullmatch(api.netloc or "")
                  and api.path in ("", "/") and not api.query and not api.fragment)
     except (TypeError, ValueError, AttributeError):
         valid = False
-    require(valid, f"{label} management apiOrigin needs an HTTPS DNS origin on port 443.")
+    require(valid, f"{label} apiOrigin needs an HTTPS DNS origin on port 443.")
     return {"fleetId": fleet, "apiOrigin": f"https://{api.netloc}"}
 
 
@@ -360,6 +399,7 @@ def plan_lines(sites):
                      f"{endpoint(site)} to {target}, from {', '.join(site['allow'])}."
                      + (" Read gateway for " + ", ".join(site["readGateway"]["sources"]) + "."
                         if "readGateway" in site else "")
+                     + (" Uses Subspace fleet grants for each read request." if "fleetRead" in site else "")
                      + (" Paired CLIProxyAPI panel." if "management" in site else ""))
     return lines
 
@@ -371,7 +411,7 @@ def files_named(sites):
     for site in sites:
         for kind in ("certificate", "key"):
             named.setdefault(site[kind], (site["name"], kind))
-        if gateway := site.get("readGateway"):
+        if gateway := site.get("fleetRead") or site.get("readGateway"):
             named.setdefault(gateway["credential"], (site["name"], "credential"))
     return named
 
@@ -452,16 +492,17 @@ def check_files(sites, files, now=None):
 
 
 def tokens(sites, files):
-    """Each read-gateway credential's bearer token, by file name."""
+    """The sites' upstream bearer tokens, by file name."""
     found = {}
     for site in sites:
-        if gateway := site.get("readGateway"):
+        if gateway := site.get("fleetRead") or site.get("readGateway"):
             name = gateway["credential"]
             try:
                 value = files[name].decode("ascii").strip()
             except UnicodeError:
                 value = ""
-            require(TOKEN.fullmatch(value), f"Site {site['name']} readGateway credential {name} must hold one bearer "
+            kind = "fleetRead" if "fleetRead" in site else "readGateway"
+            require(TOKEN.fullmatch(value), f"Site {site['name']} {kind} credential {name} must hold one bearer "
                     "token (16 to 4096 URL-safe characters).")
             found[name] = value
     return found
@@ -603,7 +644,7 @@ def session_check(api, path, indent, denied):
 {pad}    header_up -Referer
 {pad}    header_up -Upgrade
 {pad}    header_up Authorization "Bearer {{http.request.cookie.subspace_management_session}}"
-{pad}    @allowed status 2xx
+{pad}    @allowed status 204
 {pad}    handle_response @allowed {{
 {pad}        vars management_session yes
 {pad}    }}
@@ -633,6 +674,13 @@ def panel_routes(site, context):
             handle_response @forbidden {
                 respond 403
             }"""
+    direct = "respond @management 403" if options.get("pairedOnly") else f"""reverse_proxy @management {upstream} {{
+            header_up -Cookie
+            flush_interval -1
+            transport http {{
+                read_timeout 65s
+            }}
+        }}"""
     page = (f'{left}- $page := httpInclude "{context.panel}" -{right}'
             f'{left}- $parts := splitn "<head>" 2 $page -{right}'
             f'{left}- if eq (len $parts) 2 -{right}{left} $parts._0 {right}'
@@ -683,13 +731,52 @@ def panel_routes(site, context):
                 }}
             }}
         }}
-        reverse_proxy @management {upstream} {{
+        {direct}"""
+
+
+def fleet_read_route(site, context, target, host):
+    options = site["fleetRead"]
+    check = f"/api/v1/fleets/{options['fleetId']}/service-read-session/check/{site['upstream']}"
+    return f"""header >Cache-Control "private, no-store"
+        respond @fleetWrite 403
+        respond @fleetUpgrade 403
+        vars fleet_read_allowed no
+        reverse_proxy {options['apiOrigin']} {{
+            method GET
+            rewrite {check}?
+            header_up Host {{upstream_hostport}}
             header_up -Cookie
-            flush_interval -1
+            header_up -Origin
+            header_up -Referer
+            header_up -X-API-Key
+            header_up X-Subspace-Service-Origin {options['origin']}
             transport http {{
-                read_timeout 65s
+                response_header_timeout 5s
             }}
-        }}"""
+            @allowed status 204
+            handle_response @allowed {{
+                vars fleet_read_allowed yes
+            }}
+            @missing status 401
+            handle_response @missing {{
+                respond 401
+            }}
+            @denied status 403
+            handle_response @denied {{
+                respond 403
+            }}
+            handle_response {{
+                respond 503
+            }}
+        }}
+        reverse_proxy @fleetAllowed {target} {{{host}
+            header_up Authorization "Bearer {{file.{context.tokens / options['credential']}}}"
+            header_up -Cookie
+            header_up -X-API-Key
+            header_up -X-Subspace-Service-Origin
+            header_down -Set-Cookie
+        }}
+        respond 403"""
 
 
 def site_block(site, context):
@@ -747,7 +834,13 @@ def site_block(site, context):
         }}
 """
         handlers.append(panel_routes(site, context).strip())
-    if upstream == FILE_SERVED:
+    if site.get("management", {}).get("pairedOnly"):
+        handlers.append("respond 404")
+    elif "fleetRead" in site:
+        matchers.extend((f"@fleetWrite not method {READ_METHODS}", "@fleetUpgrade header Upgrade *",
+                         "@fleetAllowed vars fleet_read_allowed yes"))
+        handlers.append(fleet_read_route(site, context, target, host))
+    elif upstream == FILE_SERVED:
         handlers.append(context.previews.strip())
     elif upstream == "api":
         handlers.append(f"reverse_proxy {target}")

@@ -46,6 +46,11 @@ def site(**changes):
             "allow": ["10.20.1.5/32", "10.20.1.6/32"], **changes}
 
 
+def fleet_read(**changes):
+    return {"fleetId": FLEET, "apiOrigin": "https://api.example.com", "origin": "https://stargate.fleet.example.com",
+            "credential": "token", **changes}
+
+
 def certificate(folder, hosts, name="fleet", days=2):
     key, crt = folder / f"{name}.key", folder / f"{name}.crt"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt,
@@ -60,6 +65,27 @@ def certificate(folder, hosts, name="fleet", days=2):
 class ConfigTests(unittest.TestCase):
     def check(self, *sites, officer=()):
         return web.config(list(sites), UPSTREAMS, RESERVED, officer)
+
+    def test_managed_service_needs_a_single_matching_origin_without_a_second_route(self):
+        [checked] = self.check(site(fleetRead=fleet_read()))
+        self.assertEqual(checked["paths"], ["/api/v1/"])
+        for changes, message in (
+            ({"fleetRead": fleet_read(origin="https://other.example.com")}, "single host"),
+            ({"fleetRead": fleet_read(apiOrigin="http://api.example.com")}, "needs an HTTPS DNS origin"),
+            ({"upstream": "dashboard"}, "needs the stargate or agentsview upstream"),
+            ({"paths": ["/api/"]}, "serves Stargate paths under /api/v1/ only"),
+            ({"readGateway": {"sources": ["10.20.1.5/32"], "credential": "token"}}, "combine with readGateway"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(Invalid, message):
+                self.check(site(**{"fleetRead": fleet_read(), **changes}))
+        with self.assertRaisesRegex(Invalid, "only site for stargate"):
+            self.check(site(fleetRead=fleet_read()), site(name="legacy", hosts=["legacy.example.com"]))
+        overlay = {"address": "127.0.0.1", "overlayUser": "fixture-router", "port": 18444}
+        [checked] = self.check(site(fleetRead=fleet_read(origin="https://stargate.fleet.example.com:8443"), **overlay))
+        self.assertEqual(checked["fleetRead"]["origin"], "https://stargate.fleet.example.com:8443")
+        for origin in (":8443", "https://stargate.fleet.example.com:443", "https://stargate.fleet.example.com:65536"):
+            with self.subTest(origin=origin), self.assertRaisesRegex(Invalid, "canonical HTTPS origin"):
+                self.check(site(fleetRead=fleet_read(origin=origin), **overlay))
 
     def test_a_site_is_normalised_and_get_allows_head(self):
         [checked] = self.check(site(methods=["GET"], paths=["/api/"],
@@ -263,6 +289,12 @@ class RenderTests(unittest.TestCase):
         self.assertIn("not method GET HEAD OPTIONS", block)
         self.assertIn("@gatewayUpgrade {\n        remote_ip 10.20.0.6/32\n        header Upgrade *\n    }", block)
         self.assertIn("respond @gatewayUpgrade 403", block)
+
+    def test_paired_only_management_has_no_direct_management_or_catch_all_proxy(self):
+        block = self.render(site(upstream="cliproxy", management={"fleetId": FLEET,
+                            "apiOrigin": "https://api.example.com", "pairedOnly": True}))
+        self.assertIn("respond @management 403\n        respond 404", block)
+        self.assertNotIn("reverse_proxy @management", block)
 
     def test_port_80_and_any_fleet_service_port_are_refused(self):
         with self.assertRaisesRegex(Invalid, "port 80 is Caddy's HTTP port"):
@@ -503,6 +535,29 @@ echo activated
 
 
 class PlanTests(unittest.TestCase):
+    def test_provisioned_services_include_only_trusted_routes_and_explicit_service_opt_ins(self):
+        import fleetctl
+
+        sites = web.config([site(fleetRead=fleet_read()),
+                            site(name="sessions", hosts=["sessions.fleet.example.com"], upstream="agentsview",
+                                 readGateway={"sources": ["10.20.1.5/32"], "credential": "token"})],
+                           UPSTREAMS, RESERVED)
+        code = {"fleetId": FLEET, "domain": "code.fleet.example.com", "openCodePairing": True}
+        cfg = {"sites": sites, "officerCode": code, "members": [
+            {"id": "ouzel", "name": "Ouzel", "harness": {"type": "opencode"}, "crew": [{"name": "Pilot"}]},
+            {"id": "atlas", "name": "Atlas", "harness": {"type": "claude-sdk"}, "crew": []},
+        ]}
+        self.assertEqual(fleetctl.service_metadata(cfg, FLEET), {
+            "stargate": "https://stargate.fleet.example.com", "officerCode": True, "providers": False,
+            "openCodeRoster": [{"id": "officer-code-ouzel", "name": "Ouzel",
+                                "origin": "https://ouzel.code.fleet.example.com", "crew": ["Pilot"]}],
+        })
+        with self.assertRaisesRegex(Invalid, "different fleet UUID"):
+            fleetctl.service_metadata(cfg, "00000000-0000-4000-8000-000000000002")
+        self.assertEqual(fleetctl.service_metadata({"sites": [], "officerCode": None}, FLEET), {
+            "officerCode": False, "providers": False, "openCodeRoster": [],
+        })
+
     def test_the_web_server_reaches_its_targets_engines_and_api_origins_only(self):
         sites = [{"target": 8080}, {"target": None}, {"target": 9000}]
         cfg = {"sites": sites, "officerCode": None, "members": []}
@@ -634,8 +689,16 @@ class LiveSiteTests(unittest.TestCase):
 
     def test_sites_answer_as_declared(self):
         session = "subspace_management_session=fixture-session"
+        managed_host = "managed.fleet.example.com"
+        managed_origin = f"https://{managed_host}"
 
         def api(method, path, headers, body):
+            if path == f"/api/v1/fleets/{FLEET}/service-read-session/check/stargate":
+                if method != "GET" or headers.get("X-Subspace-Service-Origin") != managed_origin or body:
+                    return 403, {}, b""
+                status = {"Bearer fixture-read-session": 204, "Bearer revoked": 403, "Bearer old-api": 200,
+                          "Bearer unavailable": 503}.get(headers.get("Authorization"), 401)
+                return status, {}, b""
             good = (path == f"/api/v1/fleets/{FLEET}/management-session/check"
                     and headers.get("Authorization") == "Bearer fixture-session" and not body)
             return (204 if good else 401), {}, b""
@@ -662,6 +725,8 @@ class LiveSiteTests(unittest.TestCase):
                 site(name="gateway", hosts=["sessions.fleet.example.com"], port=port, address="127.0.0.1",
                      allow=["127.0.0.1/32"], upstream="agentsview",
                      readGateway={"sources": ["127.0.0.1/32"], "credential": "token"}),
+                site(name="managed", hosts=[managed_host], allow=["127.0.0.1/32"],
+                     fleetRead=fleet_read(origin=managed_origin)),
                 site(name="previews", hosts=["previews.fleet.example.com"], port=port, address="127.0.0.1",
                      allow=["127.0.0.1/32"], upstream="previews", paths=["/p/"], methods=["GET"]),
                 site(name="api", hosts=["api.fleet.example.com"], port=port, address="127.0.0.1",
@@ -679,6 +744,8 @@ class LiveSiteTests(unittest.TestCase):
             # The session check goes to a local fixture rather than an HTTPS API.
             [panel] = [checked for checked in sites if "management" in checked]
             panel["management"]["apiOrigin"] = f"http://127.0.0.1:{api_port}"
+            [managed] = [checked for checked in sites if "fleetRead" in checked]
+            managed["fleetRead"]["apiOrigin"] = f"http://127.0.0.1:{api_port}"
             files = {"fleet.crt": crt.read_bytes(), "fleet.key": key.read_bytes(),
                      "token": b"fixture-service-token-0001\n"}
             cfg = {"mockupPreviews": {"enabled": False}, "officerCode": None, "sites": sites}
@@ -797,6 +864,31 @@ class LiveSiteTests(unittest.TestCase):
                     self.assertNotIn("X-API-Key", headers)
                     self.assertEqual(request("sessions.fleet.example.com", "/api/v1/sessions", "POST", body=b"")[0], 403)
                     self.assertEqual(len(seen), count + 1)
+                    # The managed route needs a fresh API approval even from a permitted network source.
+                    path = "/api/v1/ships?limit=1"
+                    count, checks = len(seen), len(api_seen)
+                    self.assertEqual(request(managed_host, "/other")[0], 404)
+                    self.assertEqual(request(managed_host, path, "POST", body=b"")[0], 403)
+                    self.assertEqual(request(managed_host, path, headers={"Upgrade": "websocket"})[0], 403)
+                    self.assertEqual(len(api_seen), checks)
+                    for authorization, denied in (("", 401), ("Bearer fixture-service-token-0001", 401),
+                                                  ("Bearer revoked", 403), ("Bearer old-api", 503),
+                                                  ("Bearer unavailable", 503)):
+                        self.assertEqual(request(managed_host, path, headers={"Authorization": authorization})[0], denied)
+                    self.assertEqual(len(seen), count)
+                    status, headers, body = request(managed_host, path, headers={
+                        "Authorization": "Bearer fixture-read-session", "Cookie": "client=a", "X-API-Key": "client-key",
+                        "X-Subspace-Service-Origin": "https://other.example.com"})
+                    self.assertEqual((status, body), (200, f"GET {path}".encode()))
+                    self.assertEqual(headers["Cache-Control"], "private, no-store")
+                    self.assertNotIn("Set-Cookie", headers)
+                    self.assertEqual(api_seen[-1][1], f"/api/v1/fleets/{FLEET}/service-read-session/check/stargate")
+                    self.assertEqual(api_seen[-1][2]["X-Subspace-Service-Origin"], managed_origin)
+                    self.assertEqual(seen[-1][2]["Authorization"], "Bearer fixture-service-token-0001")
+                    secrets = {"cookie", "x-api-key"}
+                    self.assertTrue(secrets.isdisjoint(name.lower() for name in api_seen[-1][2]))
+                    self.assertTrue((secrets | {"x-subspace-service-origin"}).isdisjoint(
+                        name.lower() for name in seen[-1][2]))
                     # A15: the paired CLIProxyAPI panel.
                     status, headers, _ = request("cpa.fleet.example.com", "/paired-management.html")
                     self.assertEqual((status, headers["Location"]), (302, "/subspace-management/sign-in-required"))

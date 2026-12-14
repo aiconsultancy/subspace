@@ -3855,6 +3855,22 @@ def register_fleet(registration):
     say(f"registered fleet {name} ({slug}), its ships and officers" + (f", with initiative {initiative}" if initiative else ""))
 
 
+def register_fleet_services(argv, source):
+    """Apply a fleet VM's service snapshot through the API on this host."""
+    require(len(argv) == 2 and UUID.fullmatch(argv[0]) and argv[1] == "-",
+            "Usage: subspace-setup register-fleet-services FLEET_UUID - < services.json")
+    require((INPUTS / "api.env").is_file(), "The Subspace API is not set up on this VM.")
+    limit = 64 * 1024
+    contents = source.read(limit + 1)
+    require(len(contents) <= limit, "The fleet service snapshot exceeds 64 KiB.")
+    try:
+        request = contents.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SetupError("The fleet service snapshot must be UTF-8 JSON.") from None
+    compose("exec", "-u", "0", "-T", "api", "bun", "run", "--silent", "auth:provision-fleet",
+            "--services-for", argv[0].lower(), input_text=request)
+
+
 # Summary ---------------------------------------------------------------------
 
 def fleet_channels(answers, members):
@@ -5123,6 +5139,8 @@ def main(argv):
         except ValueError:
             raise SetupError("The fleet registration is not valid JSON.") from None
         register_fleet(registration)
+    elif argv and argv[0] == "register-fleet-services":
+        register_fleet_services(argv[1:], sys.stdin.buffer)
     elif argv and argv[0] == "rename-officers":
         rename_officers(argv[1:])
     elif argv and argv[0] == "toolchains":
