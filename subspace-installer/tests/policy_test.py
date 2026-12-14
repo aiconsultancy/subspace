@@ -730,6 +730,33 @@ class FleetPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "must name configured GitHub repositories"):
             validate(config, officer_secrets(), check_files=False)
 
+    def test_named_captain_merge_target_keeps_legacy_merge_off(self):
+        config = example_config()
+        config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
+        policy = {"captainMergeTargets": {"EXAMPLE/PROJECT": "integration"}}
+        config["githubPolicy"] = policy
+        config["captains"][0]["githubApp"] = {
+            "appId": 1, "installationId": 2, "clientId": "fixture-client", "botLogin": "fixture[bot]", "botId": 3,
+        }
+        cfg = validate(config, officer_secrets(), check_files=False)
+        rear, captain = cfg["members"]
+        self.assertNotIn("mergeTargets", rear)
+        self.assertNotIn("mergeCheckouts", captain)
+        self.assertEqual(captain["mergeTargets"], {"project": "integration"})
+        instructions = roles.role_documents(cfg, captain, None, Path("/home"))["instructions"]
+        self.assertIn("squash-merge pull requests from the root of your own checkout of `project`", instructions)
+        rules = runtime.harness_permissions(cfg, captain)
+        self.assertEqual(fixture.opencode_decision(rules, "shell", [
+            "subspace-github-officer merge --repo project --pr 4 --expected-head " + "a" * 40]), "allow")
+        self.assertNotIn({"action": "shell", "resource": "subspace-github gh pr merge *", "effect": "allow"}, rules)
+        policy["captainMergeRepositories"] = ["example/project"]
+        with self.assertRaisesRegex(Invalid, "only one captain merge policy"):
+            validate(config, officer_secrets(), check_files=False)
+        del policy["captainMergeRepositories"]
+        policy["captainMergeTargets"] = {"example/project": "release/*"}
+        with self.assertRaisesRegex(Invalid, "exact Git branches"):
+            validate(config, officer_secrets(), check_files=False)
+
     def test_only_fast_forward_updates_pass_for_protected_branches(self):
         url = "https://github.com/example/project.git"
         old, new = "a" * 40, "b" * 40
@@ -3267,6 +3294,18 @@ class RepositoryAccessTests(unittest.TestCase):
         self.assertIn("scripts/github-officer.ts", command[1])
         self.assertIn("scripts/github-local-app.ts", command[1])
         self.assertEqual(command[2], 0o755)
+
+        captain, = cfg["members"]
+        del captain["mergeCheckouts"]
+        captain["mergeTargets"] = {"project": "integration"}
+        with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime, "ETC", self.work / "etc"), \
+                patch.object(runtime, "write") as write:
+            runtime.configure_github_officer_tools(cfg, {"ouzel": home})
+        registry = json.loads(write.call_args_list[0].args[1])
+        self.assertEqual(registry["ss-ouzel"]["repos"]["project"], {
+            "owner": "example", "name": "actual-repo",
+            "mergeTarget": {"checkout": str(home / "workspace/project"), "base": "integration"},
+        })
 
     def test_github_app_without_a_github_repository_has_no_officer_tool(self):
         config = example_config()
