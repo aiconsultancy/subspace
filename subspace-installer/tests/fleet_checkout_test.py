@@ -58,6 +58,17 @@ class FleetCheckoutTests(unittest.TestCase):
         crew["crew"] = {"partial": True}
         self.assertFalse(fleet_checkout.idle(overview, lambda _: crew, ["test-ship"]))
 
+    def test_checkout_waits_for_stakeholder_work_without_requesting_crew_for_it(self):
+        stakeholder = {"id": "fleet-stakeholder-teams", "captain": {"activity": "idle"}}
+        overview = {"admiral": {"activity": "idle"}, "ships": [
+            {"id": "test-ship", "captain": {"activity": "idle"}}, stakeholder,
+        ]}
+        crew = {"test-ship": {"available": True, "crewMembers": []}}
+        self.assertFalse(fleet_checkout.idle(overview, crew.__getitem__, ["test-ship"]))
+        self.assertTrue(fleet_checkout.idle(overview, crew.__getitem__, ["test-ship"], [stakeholder["id"]]))
+        stakeholder["captain"]["activity"] = "responding"
+        self.assertFalse(fleet_checkout.idle(overview, crew.__getitem__, ["test-ship"], [stakeholder["id"]]))
+
     def test_running_deliveries_block_a_restart_even_when_gateway_reports_idle(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "stargate.sqlite"
@@ -138,6 +149,7 @@ class FleetCheckoutTests(unittest.TestCase):
         extra = {"id": "site", "url": "https://github.com/example/site.git", "private": False}
         admiral = {"id": "example-admiral"}
         fleet = {"fleetCheckout": {"defaultRepository": "default"}, "members": [admiral],
+                 "integrations": {"slack": None, "teams": None},
                  "stargate": {"ref": "example-ref", "api": {"port": 8484}}}
         staged = {"previous": [], "phase": "staging", "staged": [extra]}
 
