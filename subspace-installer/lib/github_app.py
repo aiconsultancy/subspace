@@ -130,6 +130,9 @@ def credential(directory, operation, read_only=False):
     if fields.get("protocol") == "https" and fields.get("host") == "github.com" and fields.get("path"):
         policy = active_policy(directory)
         repo = repository_name(fields["path"])
+        # GitHub scopes installation tokens by repository name within the fixed installation.
+        signed_repos = {name.rsplit("/", 1)[-1].lower() for name in policy.get("signedPublicationRepositories", [])}
+        read_only = read_only or repo.lower() in signed_repos
         permissions = {"contents": "read" if read_only else policy["contents"]}
         if not read_only and workflow_permission(fields["path"], policy):
             # Without it GitHub refuses a push that creates or changes .github/workflows.

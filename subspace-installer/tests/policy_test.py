@@ -646,6 +646,10 @@ class FleetPolicyTests(unittest.TestCase):
         # Unlisted, read-only, a Contents read App or no list at all: exactly the Contents request as before.
         self.assertEqual(credential("example/library.git"), ({"contents": "write"}, ["library"]))
         self.assertEqual(credential("other/project.git"), ({"contents": "write"}, ["project"]))
+        signed = {**policy, "signedPublicationRepositories": ["example/project"]}
+        self.assertEqual(credential("EXAMPLE/project.git", signed), ({"contents": "read"}, ["project"]))
+        self.assertEqual(credential("other/project.git", signed), ({"contents": "read"}, ["project"]))
+        self.assertEqual(credential("example/library.git", signed), ({"contents": "write"}, ["library"]))
         self.assertEqual(credential("example/project.git", read_only=True), ({"contents": "read"}, ["project"]))
         self.assertEqual(credential("example/project.git", {**policy, "contents": "read"}), ({"contents": "read"}, ["project"]))
         without = {key: value for key, value in policy.items() if key != "workflowRepositories"}
@@ -756,6 +760,33 @@ class FleetPolicyTests(unittest.TestCase):
         policy["captainMergeTargets"] = {"example/project": "release/*"}
         with self.assertRaisesRegex(Invalid, "exact Git branches"):
             validate(config, officer_secrets(), check_files=False)
+
+    def test_signed_crew_publication_is_opt_in_for_delegate_captains_and_named_repositories(self):
+        config = example_config()
+        config["captainTools"] = "delegate"
+        config["repositories"] = [
+            {"id": "project", "url": "https://github.com/example/project.git"},
+            {"id": "library", "url": "https://github.com/example/library.git"},
+        ]
+        config["githubPolicy"] = {"crewSignedPublicationRepositories": ["example/project"]}
+        config["captains"][0]["githubApp"] = {
+            "appId": 1, "installationId": 2, "clientId": "fixture-client", "botLogin": "fixture[bot]", "botId": 3,
+        }
+        cfg = validate(config, officer_secrets(), check_files=False)
+        rear, captain = cfg["members"]
+        self.assertNotIn("signedPublicationRepos", rear)
+        self.assertEqual(captain["signedPublicationRepos"], {"project": "example/project"})
+        home = Path("/fixture/officer")
+        with patch.object(runtime, "write") as write:
+            runtime.configure_github_officer_tools(cfg, {captain["id"]: home})
+        policy = json.loads(write.call_args_list[0].args[1])[f"ss-{captain['id']}"]
+        self.assertFalse(policy["directPublication"])
+        self.assertEqual(policy["repos"]["project"]["crewCheckout"], str(home / "workspace/project"))
+        self.assertNotIn("crewCheckout", policy["repos"]["library"])
+
+        config["captainTools"] = "standard"
+        _, captain = validate(config, officer_secrets(), check_files=False)["members"]
+        self.assertNotIn("signedPublicationRepos", captain)
 
     def test_only_fast_forward_updates_pass_for_protected_branches(self):
         url = "https://github.com/example/project.git"
@@ -3408,6 +3439,23 @@ class RepositoryAccessTests(unittest.TestCase):
             cfg["repositories"]["project"]["url"] = "https://github.com/example/project.git"
             with self.assertRaisesRegex(Invalid, "lacks scripts/github-officer.ts"):
                 runtime.require_officer_tool_sources(cfg, installed_only=True)
+
+    def test_signed_crew_publication_requires_a_complete_installed_plugin(self):
+        cfg = {
+            "members": [{"signedPublicationRepos": {"project": "example/project"}}],
+            "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40},
+        }
+        with patch.object(runtime, "APP", self.work / "app"):
+            source = runtime.stargate_checkout(cfg["stargate"]["ref"]) / "plugins/opencode/github"
+            source.mkdir(parents=True)
+            (source / "plugin.ts").write_text("publishCrewCommit")
+            (source / "local-app.ts").write_text("createCrewAdapter")
+
+            with self.assertRaisesRegex(Invalid, "Signed crew publication requires a compatible Stargate"):
+                runtime.require_officer_tool_sources(cfg, installed_only=True)
+
+            (source / "package.json").write_text('{"name":"stargate-signed-github-publication"}')
+            runtime.require_officer_tool_sources(cfg, installed_only=True)
 
     def test_no_officer_tools_needs_no_stargate_source(self):
         with patch.object(runtime.subprocess, "run") as git:

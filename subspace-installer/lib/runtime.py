@@ -1365,6 +1365,15 @@ def require_officer_tool_sources(cfg, installed_only=False):
             "The morning summary setting needs a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
             installed_only, marker=marker, pinned=True,
         )
+    if any(person.get("signedPublicationRepos") for person in cfg.get("members", [])):
+        ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
+        check_stargate_source(
+            stargate_checkout(ref), repo, ref, "plugins/opencode/github/plugin.ts",
+            "Signed crew publication requires a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
+            installed_only, marker="publishCrewCommit", pinned=True,
+            also=(("plugins/opencode/github/package.json", "stargate-signed-github-publication"),
+                  ("plugins/opencode/github/local-app.ts", "createCrewAdapter")),
+        )
     paths = []
     capabilities = {}
     manifest = "scripts/officer-tools-contract.json"
@@ -1817,7 +1826,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     if check_files:
         slack_model_proxy_uids(agents, operators)
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",
-                           "protectedBranches captainMergeRepositories captainMergeTargets workflowRepositories")
+                           "protectedBranches captainMergeRepositories captainMergeTargets workflowRepositories crewSignedPublicationRepositories")
     protected = github_policy.get("protectedBranches", ["main", "master", "release/*"])
     require(isinstance(protected, list) and all(isinstance(branch, str) for branch in protected),
             "githubPolicy.protectedBranches must be an array of branch patterns.")
@@ -1827,6 +1836,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(not merge_targets.keys() & merge_checkouts.keys(),
             "Use only one captain merge policy per repository.")
     workflow_repos = sorted(set(policy_repositories(github_policy, "workflowRepositories", repositories).values()))
+    signed_repos = policy_repositories(github_policy, "crewSignedPublicationRepositories", repositories)
 
     private = fields(credentials, "secrets", "proxyKey ircPasswords ircOperatorPassword ircHistoryPassword apiToken rearAdmiralApiToken incidentMonitoringEnv agentsviewDatabaseUrl agentsviewReaderUrl", ["proxyKey"])
     if {"agentsviewDatabaseUrl", "agentsviewReaderUrl"} & private.keys():
@@ -1916,17 +1926,19 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(not any(repo["private"] for repo in repositories.values()) or len(applications) == len(agents),
             "Private repositories require a distinct GitHub App for the rear admiral and every captain.")
     for person in agents:
+        # A captain with crew delegates coding regardless of harness permissions. A captain without crew keeps
+        # the standard policy.
+        delegate = person["role"] == "captain" and captain_tools == "delegate" and bool(person["crew"])
+        if delegate:
+            person["delegatesCoding"] = True
         if (person["role"] == "captain" and (app := person.get("githubApp"))
                 and app.get("contents", "write") == "write"):
             if merge_checkouts:
                 person["mergeCheckouts"] = merge_checkouts
             if merge_targets:
                 person["mergeTargets"] = merge_targets
-        # With captainTools delegate, a captain with crew leaves coding to them, whatever its harness.permissions;
-        # a captain without crew has no one to delegate to, so it keeps the standard policy.
-        delegate = person["role"] == "captain" and captain_tools == "delegate" and bool(person["crew"])
-        if delegate:
-            person["delegatesCoding"] = True
+            if delegate and signed_repos:
+                person["signedPublicationRepos"] = signed_repos
         starter = person["harness"]["permissions"] is None
         if starter:
             references = STATE / "references" / person["id"] if cfg.get("repositories") else None
@@ -2348,6 +2360,8 @@ def configure_git(person, user, home, prune, protected, workflow_repos=()):
         if workflow_repos:
             # The credential helper adds Workflows write to push tokens for these repositories only.
             policy["workflowRepositories"] = list(workflow_repos)
+        if signed_repos := person.get("signedPublicationRepos"):
+            policy["signedPublicationRepositories"] = sorted(set(signed_repos.values()))
         if checkouts := person.get("mergeCheckouts"):
             policy["captainMergeCheckouts"] = {str(home / "workspace" / name): repo for name, repo in checkouts.items()}
         packet = {
@@ -2377,6 +2391,7 @@ def configure_github_officer_tools(cfg, homes):
     wrapper_path = APP / "bin/subspace-github-officer"
     registry = {}
     repositories = officer_github_repositories(cfg)
+    workflow_repos = {repository.lower() for repository in cfg.get("workflowRepositories", [])}
     for person in cfg["members"]:
         app = person.get("githubApp")
         if not app or not repositories:
@@ -2386,6 +2401,10 @@ def configure_github_officer_tools(cfg, homes):
         for key, repository in repositories.items():
             owner, name = repository.split("/")
             row = {"owner": owner, "name": name}
+            if key in person.get("signedPublicationRepos", {}):
+                row["crewCheckout"] = str(home / "workspace" / key)
+                if repository.lower() in workflow_repos:
+                    row["publishWorkflows"] = True
             if branch := person.get("mergeTargets", {}).get(key):
                 row["mergeTarget"] = {"checkout": str(home / "workspace" / key), "base": branch}
             elif person.get("mergeCheckouts", {}).get(key) == f"{owner}/{name}":
@@ -3120,6 +3139,11 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
                 "package": str(stargate_checkout(cfg["stargate"]["ref"])),
                 "options": crew_options(cfg, person, home, engine_port, session_id, workspace),
             }]
+            if person.get("signedPublicationRepos"):
+                environment["STARGATE_GITHUB_APP_CONFIG"] = str(ETC / "officer-github.json")
+                engine["plugins"].append({
+                    "package": str(stargate_checkout(cfg["stargate"]["ref"]) / "plugins/opencode/github"),
+                })
             if fleet_tools:
                 options = {"socketPath": str(fleet_socket(agent_id))}
                 if irc_checkins(cfg):
@@ -5611,6 +5635,10 @@ def main(args):
             for repo, branch in cfg["captainMergeTargets"].items():
                 print(f"Captain squash merges enabled for {repo} into {branch}. "
                       "Each captain needs a GitHub App with Contents write.")
+            for person in cfg["members"]:
+                if repos := person.get("signedPublicationRepos"):
+                    print(f"Signed crew publication for {person['id']} in {', '.join(repos.values())}. "
+                          "The App credential helper uses read-only Git access in those repositories.")
             if repos := cfg["workflowRepositories"]:
                 print(f"Workflow file pushes enabled for {', '.join(repos)}. Each GitHub App installation that "
                       "pushes there needs the Workflows permission approved.")
