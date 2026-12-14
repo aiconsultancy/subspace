@@ -80,6 +80,8 @@ const membershipActions = [
   "initiative.memberRoleChanged",
   "initiative.memberRemoved",
   "initiative.ownerChanged",
+  "fleetAccessChanged",
+  "fleetServicesChanged",
 ];
 
 /** The backend-neutral audit read policy: validation, visibility, cursor scope and DTO enrichment. */

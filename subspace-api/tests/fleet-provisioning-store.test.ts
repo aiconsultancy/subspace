@@ -2,9 +2,16 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
+import { SelectedDatabase } from "../src/db/selected";
 import type { SqliteDatabase } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
 import { BootstrapRefused } from "../src/pairing-owner";
+import {
+  bootstrapFleetAccess,
+  getFleetAccess,
+  replaceFleetServices,
+  updateFleetAccess,
+} from "../src/stores/fleet-access";
 import { provisionFleet } from "../src/provisioning";
 import * as postgres from "../src/schema";
 import type { FleetProvisionInput } from "../src/stores/fleet-provisioning/contract";
@@ -48,6 +55,12 @@ type Adapter = {
   readonly provision: (spec: FleetProvisionInput) => Effect.Effect<Provisioned, unknown>;
   readonly deactivateOwner: (externalId: string) => Effect.Effect<void, unknown>;
   readonly snapshot: (externalId: string) => Effect.Effect<Snapshot, unknown>;
+  readonly access: (
+    result: Provisioned,
+    revoke?: boolean,
+  ) => Effect.Effect<Effect.Success<ReturnType<typeof getFleetAccess>>, unknown>;
+  readonly services: (result: Provisioned) => Effect.Effect<unknown, unknown>;
+  readonly bootstrap: (result: Provisioned) => Effect.Effect<unknown, unknown>;
 };
 
 const byId = <T extends { readonly id: string }>(rows: readonly T[]) =>
@@ -91,6 +104,10 @@ function specFor(organisation: string, slug = "example"): FleetProvisionInput {
 }
 
 const uniqueOrganisation = () => `org-${crypto.randomUUID().slice(0, 8)}`;
+
+const initialGrants = (result: Provisioned) => ({
+  grants: [{ subject: result.ownerId, role: "fleetAdmin" as const }],
+});
 
 function sqliteAdapter(db: SqliteDatabase): Adapter {
   const snapshot = (externalId: string) =>
@@ -158,14 +175,34 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
         auditRows: byId(audits),
       } satisfies Snapshot;
     });
+  const activity = sqliteIssueActivity(db, () => Effect.void);
+  const provide = <A, E>(work: Effect.Effect<A, E, SelectedDatabase>) =>
+    work.pipe(Effect.provideService(SelectedDatabase, { backend: "sqlite", ...activity }));
   return {
     organisation: uniqueOrganisation,
-    provision: (spec) =>
-      provisionFleetSqlite(
-        sqliteIssueActivity(db, () => Effect.void),
-        spec,
-        reserved,
+    provision: (spec) => provisionFleetSqlite(activity, spec, reserved),
+    access: (result, revoke) =>
+      provide(
+        Effect.gen(function* () {
+          const [owner] = yield* db
+            .select()
+            .from(sqlite.users)
+            .where(eq(sqlite.users.id, result.ownerId));
+          const access = yield* getFleetAccess(owner!, result.fleetId);
+          return revoke
+            ? yield* updateFleetAccess(owner!, result.fleetId, {
+                subject: result.ownerId,
+                version: access.version,
+                role: null,
+                pairing: false,
+                providers: false,
+              })
+            : access;
+        }),
       ),
+    services: (result) => provide(replaceFleetServices(result.fleetId, {})),
+    bootstrap: (result) => provide(bootstrapFleetAccess(result.fleetId, initialGrants(result))),
+
     deactivateOwner: (externalId) =>
       Effect.gen(function* () {
         const [organisation] = yield* db
@@ -262,6 +299,31 @@ function postgresAdapter(url: string): Adapter {
   return {
     organisation: uniqueOrganisation,
     provision: (spec) => provisionFleet(spec, reserved).pipe(Effect.provide(databaseLayer(url))),
+    access: (result, revoke) =>
+      Effect.gen(function* () {
+        const db = yield* Database;
+        const [owner] = yield* db
+          .select()
+          .from(postgres.users)
+          .where(eq(postgres.users.id, result.ownerId));
+        const access = yield* getFleetAccess(owner!, result.fleetId);
+        return revoke
+          ? yield* updateFleetAccess(owner!, result.fleetId, {
+              subject: result.ownerId,
+              version: access.version,
+              role: null,
+              pairing: false,
+              providers: false,
+            })
+          : access;
+      }).pipe(Effect.provide(databaseLayer(url))),
+    services: (result) =>
+      replaceFleetServices(result.fleetId, {}).pipe(Effect.provide(databaseLayer(url))),
+    bootstrap: (result) =>
+      bootstrapFleetAccess(result.fleetId, initialGrants(result)).pipe(
+        Effect.provide(databaseLayer(url)),
+      ),
+
     deactivateOwner: (externalId) =>
       withDb((db) =>
         Effect.gen(function* () {
@@ -361,6 +423,82 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         });
         expect(afterRerun.audits).toEqual(
           [...afterFirst.audits, "enrolmentTokenCreated"].toSorted(),
+        );
+      }),
+  ],
+  [
+    "bootstraps explicit owner access once and reconciles trusted services independently",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = {
+          ...specFor(externalId),
+          fleetAccess: {
+            bootstrapOwner: { role: "fleetAdmin" as const, pairing: true, providers: false },
+            services: { stargate: "https://stargate.example.com", officerCode: true },
+          },
+        };
+        const first = yield* a.provision(spec);
+        expect(yield* a.access(first)).toMatchObject({
+          role: "fleetAdmin",
+          pairing: true,
+          providers: false,
+          services: { stargate: "https://stargate.example.com", officerCode: true },
+        });
+        const revoked = yield* a.access(first, true);
+        expect(revoked).toMatchObject({ role: null, pairing: false, canManage: true, grants: [] });
+        yield* a.provision(spec);
+        expect(yield* a.access(first)).toEqual(revoked);
+        yield* a.services(first);
+        expect(yield* a.access(first)).toMatchObject({
+          version: revoked.version + 1,
+          role: null,
+          grants: [],
+          services: { stargate: null, officerCode: false },
+        });
+        const snapshot = yield* a.snapshot(externalId);
+        expect(
+          snapshot.auditRows.filter((row) => row.action === "fleetServicesChanged"),
+        ).toHaveLength(2);
+        expect(snapshot.auditRows).toContainEqual(
+          expect.objectContaining({
+            action: "fleetServicesChanged",
+            source: "cli",
+            actorType: "integration",
+            actorId: null,
+          }),
+        );
+      }),
+  ],
+  [
+    "allows one explicit host import for an existing single-owner fleet, even if services are registered",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const existing = yield* a.provision(specFor(externalId));
+        yield* a.services(existing);
+        expect(yield* a.access(existing)).toMatchObject({
+          role: null,
+          canManage: true,
+          grants: [],
+        });
+        yield* a.bootstrap(existing);
+        expect(yield* a.access(existing)).toMatchObject({
+          role: "fleetAdmin",
+          pairing: false,
+          providers: false,
+        });
+        expect(yield* a.access(existing, true)).toMatchObject({ role: null, grants: [] });
+        expect(yield* a.bootstrap(existing).pipe(Effect.flip)).toMatchObject({ status: 409 });
+        expect(yield* a.access(existing)).toMatchObject({ role: null, grants: [] });
+        const snapshot = yield* a.snapshot(externalId);
+        expect(snapshot.auditRows).toContainEqual(
+          expect.objectContaining({
+            action: "fleetAccessChanged",
+            source: "cli",
+            actorType: "integration",
+            actorId: null,
+          }),
         );
       }),
   ],

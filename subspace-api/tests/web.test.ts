@@ -336,7 +336,6 @@ describe("/config.json", () => {
       GITHUB_WEBHOOK_SECRET: "an-example-webhook-secret-value",
       GITHUB_ORGANISATION_ID: "00000000-0000-4000-8000-0000000000b1",
       FLEET_MANAGEMENT_SESSION_SECRET: "an example management secret of 32 bytes or more",
-      FLEET_MANAGEMENT_FLEETS: "00000000-0000-4000-8000-0000000000a1",
       DEVICE_TOKEN_AUDIENCE: "https://subspace.example.com",
       DEV_KEY_PATH: "/run/secrets/dev-signing-key",
     };
