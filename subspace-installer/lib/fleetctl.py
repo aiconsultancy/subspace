@@ -11,6 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import fleet_records
 import memory
+import officer_code
 from runtime import APP, ETC, UUID, Invalid, memory_plan, officer_unit, pattern, read_json, require, validate
 
 
@@ -124,10 +125,36 @@ def show_memory(cfg):
         print(line)
 
 
+def service_metadata(cfg, fleet_id):
+    """The complete service snapshot for auth:provision-fleet. Human grants live on the API."""
+    options = cfg["officerCode"]
+    services = {"officerCode": options is not None, "providers": False, "openCodeRoster": []}
+    if options:
+        require(options["fleetId"] == fleet_id, "OfficerCode is configured for a different fleet UUID.")
+        if options.get("openCodePairing"):
+            routes = officer_code.roster(options, cfg["members"])
+            services["openCodeRoster"] = [
+                {"id": f"officer-code-{person['id']}", "name": person["name"],
+                 "origin": routes[person["id"]]["url"], "crew": [worker["name"] for worker in person["crew"]]}
+                for person in cfg["members"] if person["id"] in routes
+            ]
+    for site in cfg["sites"]:
+        for key in ("fleetRead", "management"):
+            if settings := site.get(key):
+                require(settings["fleetId"] == fleet_id, f"Site {site['name']} is configured for a different fleet UUID.")
+        if "fleetRead" in site:
+            services[site["upstream"]] = site["fleetRead"]["origin"]
+        if "management" in site:
+            services["providers"] = True
+    return services
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("register", help="sync the configured fleet, its channels, ships, officers and initiatives")
+    service = sub.add_parser("service-metadata", help="print the trusted service snapshot for auth:provision-fleet")
+    service.add_argument("fleet_id", help="the API's fleet UUID")
     assign = sub.add_parser("assign", help="assign an initiative to a fleet")
     assign.add_argument("initiative")
     assign.add_argument("fleet", help="fleet slug, UUID, or 'none'")
@@ -148,6 +175,9 @@ def main():
     cfg = validate(read_json(ETC / "fleet.json"), read_json(private, private=True))
     if args.command == "register":
         register(cfg)
+    elif args.command == "service-metadata":
+        fleet_id = pattern(args.fleet_id, UUID, "API fleet UUID")
+        print(json.dumps(service_metadata(cfg, fleet_id)))
     elif args.command == "memory":
         show_memory(cfg)
     elif args.command == "assign":

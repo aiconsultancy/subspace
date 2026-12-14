@@ -1787,6 +1787,23 @@ class SetupInputsTests(unittest.TestCase):
         config, cfg = dry_run()
         self.assertNotIn("api", config)
 
+    def test_fleet_service_registration_runs_the_service_only_command_as_root(self):
+        fleet_id = "00000000-0000-4000-8000-000000000001"
+        request = b'{"stargate":"https://fleet.example.com"}\n'
+        with tempfile.TemporaryDirectory() as work, patch.object(fleet_setup, "INPUTS", Path(work)), \
+                patch.object(fleet_setup, "compose") as compose:
+            (Path(work) / "api.env").touch()
+            fleet_setup.register_fleet_services([fleet_id, "-"], io.BytesIO(request))
+            compose.assert_called_once_with("exec", "-u", "0", "-T", "api", "bun", "run", "--silent",
+                                            "auth:provision-fleet", "--services-for", fleet_id,
+                                            input_text=request.decode())
+            for arguments, payload, detail in ((["bad-id", "-"], request, "Usage:"),
+                                               ([fleet_id, "-"], b" " * (65536 + 1), "64 KiB"),
+                                               ([fleet_id, "-"], b"\xff", "UTF-8")):
+                with self.assertRaisesRegex(fleet_setup.SetupError, detail):
+                    fleet_setup.register_fleet_services(arguments, io.BytesIO(payload))
+            self.assertEqual(compose.call_count, 1)
+
     def test_further_fleet_registration_carries_its_records_and_is_checked(self):
         argv = ["--name", "Fleet Two", "--rear-admiral", "Nova", "--captains", "Lark, Vireo",
                 "--irc", "remote", "--irc-host", "irc.example.com", "--no-api"]

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Drawer } from "@/components/patterns/Drawer.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
+import { PeopleFleetLink } from "./PeopleFleetLink.tsx";
 import { PersonAccessLines } from "./PersonAccessLines.tsx";
 import { ProjectAccessEditor } from "./ProjectAccessEditor.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
@@ -46,15 +47,18 @@ export function PersonAccessDrawer({
       caption="Access"
       title={person.displayName}
       footer={
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => {
-            onOpenChange(false);
-          }}
-        >
-          Done
-        </Button>
+        <>
+          <PeopleFleetLink subject={person.id} />
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => {
+              onOpenChange(false);
+            }}
+          >
+            Done
+          </Button>
+        </>
       }
     >
       <div className="flex flex-col gap-4">

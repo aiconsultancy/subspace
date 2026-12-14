@@ -1,0 +1,5 @@
+{
+  "title": "Fleet access in the light theme",
+  "description": "An administrator can inspect effective access and edit the selected person's direct grant.",
+  "panels": [{ "image": "light.png" }]
+}

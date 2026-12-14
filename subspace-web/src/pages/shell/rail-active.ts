@@ -31,6 +31,8 @@ export function activeRailItem(
 
   if (under("/admin/access")) return "access";
 
+  if (under("/admin/fleet-access")) return "fleetAccess";
+
   if (under("/admin/fleet-activity")) return "fleetActivity";
 
   return null;
