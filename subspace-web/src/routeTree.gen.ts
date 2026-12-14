@@ -23,6 +23,7 @@ import { Route as ShellAdminSplatRouteImport } from "./routes/_shell/admin/$.tsx
 import { Route as ShellAdminAccessRouteImport } from "./routes/_shell/admin/access.tsx"
 import { Route as ShellAdminFleetActivityRouteImport } from "./routes/_shell/admin/fleet-activity.tsx"
 import { Route as ShellAdminPeopleRouteImport } from "./routes/_shell/admin/people.tsx"
+import { Route as ShellAdminFleetAccessRouteImport } from "./routes/_shell/admin_.fleet-access.tsx"
 import { Route as ShellDecisionsIndexRouteImport } from "./routes/_shell/decisions/index.tsx"
 import { Route as ShellDecisionsDecisionIdRouteImport } from "./routes/_shell/decisions/$decisionId.tsx"
 import { Route as ShellDocumentsReferenceRouteImport } from "./routes/_shell/documents/$reference.tsx"
@@ -103,6 +104,11 @@ const ShellAdminPeopleRoute = ShellAdminPeopleRouteImport.update({
   path: "/people",
   getParentRoute: () => ShellAdminRoute,
 } as any)
+const ShellAdminFleetAccessRoute = ShellAdminFleetAccessRouteImport.update({
+  id: "/admin_/fleet-access",
+  path: "/admin/fleet-access",
+  getParentRoute: () => ShellRoute,
+} as any)
 const ShellDecisionsIndexRoute = ShellDecisionsIndexRouteImport.update({
   id: "/decisions/",
   path: "/decisions/",
@@ -171,6 +177,7 @@ export interface FileRoutesByFullPath {
   "/admin/access": typeof ShellAdminAccessRoute
   "/admin/fleet-activity": typeof ShellAdminFleetActivityRoute
   "/admin/people": typeof ShellAdminPeopleRoute
+  "/admin/fleet-access": typeof ShellAdminFleetAccessRoute
   "/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
   "/documents/$reference": typeof ShellDocumentsReferenceRoute
   "/issues/$issueKey": typeof ShellIssuesIssueKeyRoute
@@ -195,6 +202,7 @@ export interface FileRoutesByTo {
   "/admin/access": typeof ShellAdminAccessRoute
   "/admin/fleet-activity": typeof ShellAdminFleetActivityRoute
   "/admin/people": typeof ShellAdminPeopleRoute
+  "/admin/fleet-access": typeof ShellAdminFleetAccessRoute
   "/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
   "/documents/$reference": typeof ShellDocumentsReferenceRoute
   "/issues/$issueKey": typeof ShellIssuesIssueKeyRoute
@@ -222,6 +230,7 @@ export interface FileRoutesById {
   "/_shell/admin/access": typeof ShellAdminAccessRoute
   "/_shell/admin/fleet-activity": typeof ShellAdminFleetActivityRoute
   "/_shell/admin/people": typeof ShellAdminPeopleRoute
+  "/_shell/admin_/fleet-access": typeof ShellAdminFleetAccessRoute
   "/_shell/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
   "/_shell/documents/$reference": typeof ShellDocumentsReferenceRoute
   "/_shell/issues/$issueKey": typeof ShellIssuesIssueKeyRoute
@@ -249,6 +258,7 @@ export interface FileRouteTypes {
     | "/admin/access"
     | "/admin/fleet-activity"
     | "/admin/people"
+    | "/admin/fleet-access"
     | "/decisions/$decisionId"
     | "/documents/$reference"
     | "/issues/$issueKey"
@@ -273,6 +283,7 @@ export interface FileRouteTypes {
     | "/admin/access"
     | "/admin/fleet-activity"
     | "/admin/people"
+    | "/admin/fleet-access"
     | "/decisions/$decisionId"
     | "/documents/$reference"
     | "/issues/$issueKey"
@@ -299,6 +310,7 @@ export interface FileRouteTypes {
     | "/_shell/admin/access"
     | "/_shell/admin/fleet-activity"
     | "/_shell/admin/people"
+    | "/_shell/admin_/fleet-access"
     | "/_shell/decisions/$decisionId"
     | "/_shell/documents/$reference"
     | "/_shell/issues/$issueKey"
@@ -421,6 +433,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof ShellAdminPeopleRouteImport
       parentRoute: typeof ShellAdminRoute
     }
+    "/_shell/admin_/fleet-access": {
+      id: "/_shell/admin_/fleet-access"
+      path: "/admin/fleet-access"
+      fullPath: "/admin/fleet-access"
+      preLoaderRoute: typeof ShellAdminFleetAccessRouteImport
+      parentRoute: typeof ShellRoute
+    }
     "/_shell/decisions/": {
       id: "/_shell/decisions/"
       path: "/decisions"
@@ -518,6 +537,7 @@ interface ShellRouteChildren {
   ShellSplatRoute: typeof ShellSplatRoute
   ShellAdminRoute: typeof ShellAdminRouteWithChildren
   ShellIndexRoute: typeof ShellIndexRoute
+  ShellAdminFleetAccessRoute: typeof ShellAdminFleetAccessRoute
   ShellDecisionsDecisionIdRoute: typeof ShellDecisionsDecisionIdRoute
   ShellDocumentsReferenceRoute: typeof ShellDocumentsReferenceRoute
   ShellIssuesIssueKeyRoute: typeof ShellIssuesIssueKeyRoute
@@ -534,6 +554,7 @@ const ShellRouteChildren: ShellRouteChildren = {
   ShellSplatRoute: ShellSplatRoute,
   ShellAdminRoute: ShellAdminRouteWithChildren,
   ShellIndexRoute: ShellIndexRoute,
+  ShellAdminFleetAccessRoute: ShellAdminFleetAccessRoute,
   ShellDecisionsDecisionIdRoute: ShellDecisionsDecisionIdRoute,
   ShellDocumentsReferenceRoute: ShellDocumentsReferenceRoute,
   ShellIssuesIssueKeyRoute: ShellIssuesIssueKeyRoute,

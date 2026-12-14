@@ -6,8 +6,10 @@ import { panelClass, panelHeadingClass } from "./classes.ts";
 import type { ReactNode, Ref } from "react";
 
 export interface PanelProps {
-  /** The panel's `h3` heading; it also names the panel. */
+  /** The panel's heading; it also names the panel. */
   readonly title?: string;
+  /** Use 2 for a top-level section immediately below the page title. */
+  readonly headingLevel?: 2 | 3;
   /** Makes the heading a programmatic focus target. */
   readonly headingRef?: Ref<HTMLHeadingElement>;
   /** Muted text after the title, such as "2 of 5 done". */
@@ -30,6 +32,7 @@ export interface PanelProps {
  */
 export function Panel({
   title,
+  headingLevel = 3,
   headingRef,
   count,
   label,
@@ -37,6 +40,7 @@ export function Panel({
   children,
 }: PanelProps) {
   const id = useId();
+  const Heading = headingLevel === 2 ? "h2" : "h3";
 
   return (
     <section
@@ -45,7 +49,7 @@ export function Panel({
       className={cn(panelClass, "flex min-w-0 flex-col gap-3", className)}
     >
       {title === undefined ? null : (
-        <h3
+        <Heading
           ref={headingRef}
           id={id}
           tabIndex={headingRef === undefined ? undefined : -1}
@@ -60,7 +64,7 @@ export function Panel({
               {count}
             </span>
           )}
-        </h3>
+        </Heading>
       )}
       {children}
     </section>

@@ -2,13 +2,13 @@ import { useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { usePendingAccess } from "@/integrations/people/queries.ts";
 import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
 
 import { RailBrand } from "./RailBrand.tsx";
 import { RailFoot } from "./RailFoot.tsx";
 import { RailItem } from "./RailItem.tsx";
 import { activeRailItem, homePath } from "./rail-active.ts";
+import { useRailAdministration } from "./use-rail-administration.ts";
 
 import type { Ref } from "react";
 
@@ -32,9 +32,9 @@ function headingClass(collapsed: boolean) {
 }
 
 /**
- * The left rail: brand, Work, Your initiatives, Admin (for administrators,
- * with the awaiting-access count), then live status, the dark mode switch
- * and sign out. On phones it is a drawer.
+ * The left rail: brand, Work, Your initiatives, available administration
+ * links, then live status, the dark mode switch and sign out. On phones
+ * it is a drawer.
  */
 export function Rail({
   collapsed: collapsedSetting,
@@ -46,17 +46,16 @@ export function Rail({
   closeRef,
 }: RailProps) {
   const identity = useIdentity();
-  const pending = usePendingAccess(identity);
+  const { admin, fleetAccess, pending } = useRailAdministration(identity);
   const projectEvidence = useProjectEvidenceSupport();
   const location = useLocation();
   const active = activeRailItem(location.pathname, location.search);
   const collapsed = collapsedSetting && !phone;
-  const admin = identity.me.isAdmin;
 
   const badge =
-    pending.data && pending.data.count > 0 ? (
+    pending && pending.count > 0 ? (
       <span className="ml-auto rounded-full bg-primary px-1.5 text-xs leading-5 font-semibold text-primary-foreground">
-        {pending.data.more ? `${pending.data.count}+` : pending.data.count}
+        {pending.more ? `${pending.count}+` : pending.count}
         <span className="sr-only"> awaiting access</span>
       </span>
     ) : undefined;
@@ -156,37 +155,51 @@ export function Rail({
         </>
       ) : null}
 
-      {admin ? (
+      {admin || fleetAccess ? (
         <>
           <p id="rail-admin" className={headingClass(collapsed)}>
             Admin
           </p>
           <ul aria-labelledby="rail-admin" className="flex flex-col gap-0.5">
-            <RailItem
-              collapsed={collapsed}
-              onNavigate={onNavigate}
-              to="/admin/people"
-              label="People"
-              icon="people"
-              active={active === "people"}
-              badge={badge}
-            />
-            <RailItem
-              collapsed={collapsed}
-              onNavigate={onNavigate}
-              to="/admin/access"
-              label="Initiatives and access"
-              icon="access"
-              active={active === "access"}
-            />
-            <RailItem
-              collapsed={collapsed}
-              onNavigate={onNavigate}
-              to="/admin/fleet-activity"
-              label="Fleet activity"
-              icon="live"
-              active={active === "fleetActivity"}
-            />
+            {admin ? (
+              <>
+                <RailItem
+                  collapsed={collapsed}
+                  onNavigate={onNavigate}
+                  to="/admin/people"
+                  label="People"
+                  icon="people"
+                  active={active === "people"}
+                  badge={badge}
+                />
+                <RailItem
+                  collapsed={collapsed}
+                  onNavigate={onNavigate}
+                  to="/admin/access"
+                  label="Initiatives and access"
+                  icon="access"
+                  active={active === "access"}
+                />
+                <RailItem
+                  collapsed={collapsed}
+                  onNavigate={onNavigate}
+                  to="/admin/fleet-activity"
+                  label="Fleet activity"
+                  icon="live"
+                  active={active === "fleetActivity"}
+                />
+              </>
+            ) : null}
+            {fleetAccess ? (
+              <RailItem
+                collapsed={collapsed}
+                onNavigate={onNavigate}
+                to="/admin/fleet-access"
+                label="Fleet access"
+                icon="access"
+                active={active === "fleetAccess"}
+              />
+            ) : null}
           </ul>
         </>
       ) : null}

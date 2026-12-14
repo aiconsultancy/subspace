@@ -17,8 +17,9 @@ async function expectClosed(page: Page) {
     ),
   ).toBeVisible();
   await expect(page).toHaveTitle("Administration · Subspace");
-  // The rail offers no administration to someone who is not an administrator.
-  await expect(page.getByRole("list", { name: "Admin" })).toHaveCount(0);
+  // Fleet access is separate from organisation administration.
+  const admin = page.getByRole("list", { name: "Admin" });
+  await expect(admin.getByRole("link")).toHaveText(["Fleet access"]);
 }
 
 for (const theme of ["dark", "light"] as const) {
