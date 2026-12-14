@@ -4215,6 +4215,9 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     rear, *captains = cfg["members"]
     user = f"ss-{rear['id']}"
     ships = [person["id"] for person in captains]
+    auxiliary = {f"fleet-stakeholder-{transport}" for transport in ("slack", "teams")
+                 if cfg["integrations"][transport]}
+    auxiliary.update(slack_bot_id(person["id"]) for person in cfg["members"] if person.get("slack"))
     registry = ETC / "fleet-checkouts.json"
     active = read_json(registry, private=True) if registry.exists() else []
     progress = (read_json(receipt, private=True) if receipt.exists() else
@@ -4308,7 +4311,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     def idle():
         try:
             overview, details = observe()
-            return fleet_checkout.idle(overview, details.__getitem__, ships) and services_idle()
+            return fleet_checkout.idle(overview, details.__getitem__, ships, auxiliary) and services_idle()
         except (OSError, HTTPException, ValueError, KeyError, TypeError):
             return False
 
@@ -4343,7 +4346,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
                 overview, details = observe()
                 expected = {None, *list(candidate["repositories"])[1:]}
                 return (bool(overview.get("admiral")) and not overview.get("overviewStale")
-                        and {ship["id"] for ship in overview["ships"]} == set(ships)
+                        and fleet_checkout.matches_ships((ship["id"] for ship in overview["ships"]),
+                                                         ships, auxiliary)
                         and all(details[person["id"]].get("available")
                                 and not details[person["id"]].get("detailStale")
                                 and not (details[person["id"]].get("crew") or {}).get("partial")
@@ -5145,7 +5149,11 @@ def render(cfg, extra, prune=False, *, install=True):
     elif web_unit in previous_units:
         # The paired management panel's credential is also install-only.
         units.append(web_unit)
-    units.insert(0, render_firewall(cfg, ports, collector_uid))
+    # Checkout changes keep the installed listeners and network policy.
+    if install:
+        units.insert(0, render_firewall(cfg, ports, collector_uid))
+    else:
+        units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
