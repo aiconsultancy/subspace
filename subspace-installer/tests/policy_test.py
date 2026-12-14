@@ -743,6 +743,8 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertNotIn("mergeTargets", rear)
         self.assertNotIn("mergeCheckouts", captain)
         self.assertEqual(captain["mergeTargets"], {"project": "integration"})
+        instructions = roles.role_documents(cfg, captain, None, Path("/home"))["instructions"]
+        self.assertIn("squash-merge pull requests from the root of your own checkout of `project`", instructions)
         rules = runtime.harness_permissions(cfg, captain)
         self.assertEqual(fixture.opencode_decision(rules, "shell", [
             "subspace-github-officer merge --repo project --pr 4 --expected-head " + "a" * 40]), "allow")

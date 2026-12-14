@@ -438,7 +438,8 @@ def role_documents(cfg, person, references, home, *, flint=False):
     if person.get("delegatesCoding"):
         instructions += DELEGATE_GUIDANCE
     if "merge" in github_ops:
-        repos = ", ".join(f"`{name}`" for name in person["mergeCheckouts"])
+        merge_repos = person.get("mergeCheckouts", {}) | person.get("mergeTargets", {})
+        repos = ", ".join(f"`{name}`" for name in merge_repos)
         expected_head = "the `expected-head` field" if claude else "`--expected-head`"
         instructions += (
             "\n## Merging pull requests\n\n"
@@ -461,7 +462,7 @@ def role_documents(cfg, person, references, home, *, flint=False):
         crew_prs = (
             f"Do not open or approve pull requests unless {person['name']} asks. Always hand\n"
             f"merges back to {person['name']} with the pull request number and reviewed head SHA."
-            if person.get("mergeCheckouts") else
+            if "merge" in github_ops else
             f"Do not open, approve or merge pull\nrequests unless {person['name']} asks."
         )
         for worker in person["crew"]:
