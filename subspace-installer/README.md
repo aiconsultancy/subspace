@@ -2668,12 +2668,13 @@ repository in `fleet.json`:
 }
 ```
 
-Select a Stargate revision with `stargate_crew_publish` support. The
-installer checks that revision before applying the setting. The list is
-empty by default. In selected repositories, the installed Git credential
-helper supplies Contents read. Other repositories keep their existing Git
-credentials. The captain still opens pull requests through the configured
-GitHub tool.
+Select a Stargate revision that supports `stargate_crew_publish` through the
+combined crew and GitHub publication plugin. The installer checks the
+revision before applying the setting and loads the combined plugin for
+enabled captains. The list is empty by default. In selected repositories,
+the installed Git credential helper supplies Contents read. Other
+repositories keep their existing Git credentials. The captain still opens
+pull requests through the configured GitHub tool.
 
 The captain sets `publicationBranch` to the exact feature branch in the
 crew assignment and tells the worker to use `stargate_crew_publish`. In its

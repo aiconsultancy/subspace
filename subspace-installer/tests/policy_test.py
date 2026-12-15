@@ -994,8 +994,36 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(engine["permissions"], captain["harness"]["permissions"])
         environment = saved["engine-ouzel"]["environment"]
         self.assertEqual(environment["OPENCODE_AUTHORIZATION"], next(iter(headers.values())))
+        self.assertNotIn("STARGATE_GITHUB_APP_CONFIG", environment)
         self.assertIn("fleet-crew", documents["skills"])
         self.assertIn("stargate_crew", documents["instructions"])
+
+    def test_signed_captain_engine_loads_one_crew_plugin_with_the_existing_options(self):
+        config = example_config()
+        config["captainTools"] = "delegate"
+        config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
+        config["githubPolicy"] = {"crewSignedPublicationRepositories": ["example/project"]}
+        config["captains"][0]["githubApp"] = {
+            "appId": 1, "installationId": 2, "clientId": "fixture-client", "botLogin": "fixture[bot]", "botId": 3,
+        }
+        cfg = validate(config, officer_secrets(), check_files=False)
+        _, captain = cfg["members"]
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
+        workspace = home / "workspace"
+        documents = roles.role_documents(cfg, captain, Path("/references/atlas"), home)
+        with patch.object(runtime, "directory"), patch.object(runtime, "save_settings") as save, \
+                patch.object(runtime, "serve_unit"):
+            runtime.render_engine(cfg, captain, home, workspace, 4097, b"seed", documents, "ses_fixture",
+                                  fleet_tools=True)
+        saved = {call.args[0]: call.args[1] for call in save.call_args_list}
+        source = runtime.stargate_checkout(cfg["stargate"]["ref"])
+        self.assertEqual(saved["opencode-ouzel"]["plugins"], [
+            {"package": str(source / "plugins/opencode/github"),
+             "options": runtime.crew_options(cfg, captain, home, 4097, "ses_fixture", workspace)},
+            {"package": str(source / "src/fleet"), "options": {"socketPath": str(runtime.fleet_socket("ouzel"))}},
+        ])
+        self.assertEqual(saved["engine-ouzel"]["environment"]["STARGATE_GITHUB_APP_CONFIG"],
+                         str(runtime.ETC / "officer-github.json"))
 
     def test_operator_rules_can_restrict_the_captain_effort_grant(self):
         config, secrets = example_config(), officer_secrets()
@@ -3448,14 +3476,17 @@ class RepositoryAccessTests(unittest.TestCase):
         with patch.object(runtime, "APP", self.work / "app"):
             source = runtime.stargate_checkout(cfg["stargate"]["ref"]) / "plugins/opencode/github"
             source.mkdir(parents=True)
-            (source / "plugin.ts").write_text("publishCrewCommit")
+            (source / "plugin.ts").write_text("createSignedCrewPlugin")
             (source / "local-app.ts").write_text("createCrewAdapter")
-
             with self.assertRaisesRegex(Invalid, "Signed crew publication requires a compatible Stargate"):
                 runtime.require_officer_tool_sources(cfg, installed_only=True)
 
             (source / "package.json").write_text('{"name":"stargate-signed-github-publication"}')
             runtime.require_officer_tool_sources(cfg, installed_only=True)
+
+            (source / "plugin.ts").write_text("publishCrewCommit")
+            with self.assertRaisesRegex(Invalid, "Signed crew publication requires a compatible Stargate"):
+                runtime.require_officer_tool_sources(cfg, installed_only=True)
 
     def test_no_officer_tools_needs_no_stargate_source(self):
         with patch.object(runtime.subprocess, "run") as git:
