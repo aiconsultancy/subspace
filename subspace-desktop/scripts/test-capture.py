@@ -6,6 +6,7 @@ against stub launchers. Run with `python3 -I`."""
 
 import ast
 import contextlib
+import ctypes
 import importlib.util
 import io
 import json
@@ -516,6 +517,49 @@ class Workloads(unittest.TestCase):
         workload.stop(grace=0.5)
         self.assertLess(time.monotonic() - started, 5)
         self.assertFalse(workload.group_alive())
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux reports a zombie's state in /proc")
+    def test_a_killed_unreaped_process_counts_as_stopped(self):
+        # As an orphan stays when a container's init does not reap it.
+        child = subprocess.Popen(["sleep", "300"])
+        try:
+            child.kill()
+            wait_for(lambda: Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z")
+            self.assertFalse(capture.process_exists(child.pid))
+            started = time.monotonic()
+            capture.stop_processes([child.pid], grace=5)
+            self.assertLess(time.monotonic() - started, 1)
+        finally:
+            child.wait()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux reports a zombie's state in /proc")
+    def test_a_session_whose_members_are_all_zombies_has_stopped(self):
+        # This test reaps orphans as a subreaper, and holds the session's killed
+        # orphan as a zombie, as a container's init that never reaps would.
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+        set_child_subreaper = 36
+        self.assertEqual(prctl(set_child_subreaper, 1, 0, 0, 0), 0)
+        try:
+            script = "import os, signal, time\npid = os.fork()\n" \
+                     "if pid == 0: time.sleep(300)\n" \
+                     "print(pid, flush=True); os.kill(pid, signal.SIGKILL); os._exit(0)"
+            directory = tempfile.TemporaryDirectory()
+            self.addCleanup(directory.cleanup)
+            log = Path(directory.name, "launch.log")
+            workload = capture.Workload([sys.executable, "-c", script], {}, log)
+            workload.wait()
+            orphan = int(log.read_text())
+            wait_for(lambda: gone(orphan))
+            self.assertTrue(Path(f"/proc/{orphan}").exists(), "the orphan is held as a zombie")
+            started = time.monotonic()
+            workload.stop(grace=5)
+            self.assertLess(time.monotonic() - started, 1)
+        finally:
+            prctl(set_child_subreaper, 0, 0, 0, 0)
+            try:
+                os.waitpid(orphan, 0)
+            except (ChildProcessError, NameError):
+                pass
 
     def test_stopping_a_finished_launch_does_nothing(self):
         workload = capture.Workload(["/bin/sh", "-c", "exit 3"], {"PATH": capture.SYSTEM_PATH}, None)

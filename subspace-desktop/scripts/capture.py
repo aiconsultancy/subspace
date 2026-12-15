@@ -534,7 +534,23 @@ def stop_processes(pids: Sequence[int], grace: float = STOP_GRACE) -> None:
     escalate(send, lambda: any(process_exists(pid) for pid in pids), grace)
 
 
+def linux_live_processes() -> list:
+    """(pid, process group) of each live Linux process. A zombie (Z) or dead (X)
+    one has stopped: a container's init may never reap an orphan."""
+    live = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = stat.read_bytes().rpartition(b") ")[2].split()
+        except OSError:
+            continue
+        if fields and fields[0] not in (b"Z", b"X"):
+            live.append((int(stat.parent.name), int(fields[2])))
+    return live
+
+
 def process_exists(pid: int) -> bool:
+    if sys.platform == "linux":
+        return any(live == pid for live, _ in linux_live_processes())
     try:
         os.kill(pid, 0)
         return True
@@ -556,6 +572,8 @@ class Workload:
 
     def group_alive(self) -> bool:
         self.process.poll()
+        if sys.platform == "linux":
+            return any(group == self.process.pid for _, group in linux_live_processes())
         try:
             os.killpg(self.process.pid, 0)
             return True
