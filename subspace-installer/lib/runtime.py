@@ -97,6 +97,7 @@ STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
 # against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
 STARGATE_RELEASE = "v0.57.0"
 STARGATE_REF = "9e99375e94ca858f136aaec3af888f2e39ede340"
+SIGNED_CREW_PLUGIN = "plugins/opencode/github"
 # The first merged Stargate change to coordinate automatic offers across shared initiatives.
 SHARED_FLEET_DISPATCH_REF = "84708e478cf5d079fa60f305b1511ee68d86678f"
 LAST_LEGACY_DISPATCH_RELEASE = (0, 54, 0)
@@ -1368,11 +1369,11 @@ def require_officer_tool_sources(cfg, installed_only=False):
     if any(person.get("signedPublicationRepos") for person in cfg.get("members", [])):
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
         check_stargate_source(
-            stargate_checkout(ref), repo, ref, "plugins/opencode/github/plugin.ts",
+            stargate_checkout(ref), repo, ref, f"{SIGNED_CREW_PLUGIN}/plugin.ts",
             "Signed crew publication requires a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
-            installed_only, marker="publishCrewCommit", pinned=True,
-            also=(("plugins/opencode/github/package.json", "stargate-signed-github-publication"),
-                  ("plugins/opencode/github/local-app.ts", "createCrewAdapter")),
+            installed_only, marker="createSignedCrewPlugin", pinned=True,
+            also=((f"{SIGNED_CREW_PLUGIN}/package.json", "stargate-signed-github-publication"),
+                  (f"{SIGNED_CREW_PLUGIN}/local-app.ts", "createCrewAdapter")),
         )
     paths = []
     capabilities = {}
@@ -3135,15 +3136,14 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
                 "system": documents["crew"][worker["id"]],
             }
         if session_id:
+            crew_package = stargate_checkout(cfg["stargate"]["ref"])
+            if person.get("signedPublicationRepos"):
+                crew_package /= SIGNED_CREW_PLUGIN
+                environment["STARGATE_GITHUB_APP_CONFIG"] = str(ETC / "officer-github.json")
             engine["plugins"] = [{
-                "package": str(stargate_checkout(cfg["stargate"]["ref"])),
+                "package": str(crew_package),
                 "options": crew_options(cfg, person, home, engine_port, session_id, workspace),
             }]
-            if person.get("signedPublicationRepos"):
-                environment["STARGATE_GITHUB_APP_CONFIG"] = str(ETC / "officer-github.json")
-                engine["plugins"].append({
-                    "package": str(stargate_checkout(cfg["stargate"]["ref"]) / "plugins/opencode/github"),
-                })
             if fleet_tools:
                 options = {"socketPath": str(fleet_socket(agent_id))}
                 if irc_checkins(cfg):
