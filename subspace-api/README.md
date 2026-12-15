@@ -4,6 +4,11 @@ Bun serves the v1 Subspace API. Effect HttpApi and Schema define the HTTP
 contract. Drizzle uses Effect's PostgreSQL and SQLite drivers for data access
 and migrations. PostgreSQL remains the default.
 
+Each organisation starts with **Delivery Plan** in its document type catalogue.
+Use its catalogue ID for general documents and project approval rules. Upgrades
+preserve an existing type with the same name, including retired types. The
+default adds no approval requirement and leaves document revisions unchanged.
+
 ## Start the local API
 
 From this directory, run:
