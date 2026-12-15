@@ -17,8 +17,11 @@ header and runs on Python 3.9 or later. A macOS and a Linux backend own each
 system's folders, prerequisites, launch and stop; `scripts/product.sh` still
 assembles the macOS bundle. Other systems are refused as before.
 
-One table of `CAPTURE_*` options drives validation, `--help` and the option
-reference in [Desktop capture](../../capture.md#option-reference).
+One table of `CAPTURE_*` options, in `scripts/capture_options.py`, drives
+validation, `--help` and the option reference in
+[Desktop capture](../../capture.md#option-reference). `capture.py` loads it
+by its path, so it works under `python3 -I`, `uv run --script` and
+`capture.sh` from any folder.
 
 `scripts/capture.sh` is a thin wrapper, so `make capture`, `mise run
 capture` and existing instructions keep working. Without uv it stops with

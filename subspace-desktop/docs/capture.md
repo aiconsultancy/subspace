@@ -16,6 +16,9 @@ library, and the fixture servers run with the same Python as the script,
 the one uv chose. The build and the fixture commands get the caller's own
 `PATH`, `TMPDIR` and any uv variables back. `scripts/capture.sh --help`
 lists every option, and [Option reference](#option-reference) describes them.
+The options are a table in
+[`scripts/capture_options.py`](../scripts/capture_options.py), which
+`capture.py` loads by its path.
 
 Stopping capture with Ctrl-C, `SIGTERM` or `SIGHUP` stops the app first,
 then the fixture servers, and removes the fixture last. On Linux the launch

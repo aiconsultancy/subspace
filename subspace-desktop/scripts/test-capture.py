@@ -114,6 +114,7 @@ class OptionRules(unittest.TestCase):
                 self.assertEqual(capture.OPTIONS_BY_NAME[name].choices, choices, name)
 
     def test_every_option_is_read(self):
+        # The table is in capture_options.py, so each name in capture.py is a use.
         source = (SCRIPTS / "capture.py").read_text()
         api = (SCRIPTS / "subspace_api_test_server.py").read_text()
         for option in capture.OPTIONS:
@@ -122,7 +123,14 @@ class OptionRules(unittest.TestCase):
             if option.name == "CAPTURE_RELATIONS_UNAVAILABLE":
                 self.assertIn(f"'{option.name}'", api)
             else:
-                self.assertGreater(uses, 1, f"{option.name} is in the table but capture never reads it")
+                self.assertGreater(uses, 0, f"{option.name} is in the table but capture never reads it")
+
+    def test_the_table_loads_by_path_from_any_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = subprocess.run([sys.executable, "-I", str(SCRIPTS / "capture.py"), "--help"], cwd=directory,
+                                    stdout=subprocess.PIPE, check=True).stdout.decode()
+        self.assertEqual(output, capture.help_text())
+        self.assertFalse(re.search(r"^OPTIONS = ", (SCRIPTS / "capture.py").read_text(), re.MULTILINE))
 
 
 class Docs(unittest.TestCase):
@@ -713,8 +721,10 @@ class EndToEnd(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         root = self.root = Path(self.directory.name)
         (root / "scripts").mkdir()
-        for name in ("capture.py", "capture.sh", "github_test_server.py", "subspace_api_test_server.py",
-                     "fleet_api_test_server.py", *[path.name for path in SCRIPTS.glob("subspace_api_fixture_*.py")]):
+        names = ("capture.py", "capture_options.py", "capture.sh", "github_test_server.py",
+                 "subspace_api_test_server.py", "fleet_api_test_server.py",
+                 *[path.name for path in SCRIPTS.glob("subspace_api_fixture_*.py")])
+        for name in names:
             shutil.copy(SCRIPTS / name, root / "scripts" / name)
         (root / "scripts/product.sh").write_text(STUB_PRODUCT)
         bin_dir = root / "bin"
