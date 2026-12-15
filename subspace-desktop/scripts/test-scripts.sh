@@ -10,7 +10,6 @@ python3 -I "$root/scripts/test-nett-api-test-server.py"
 python3 -I "$root/scripts/test-fleet-api-test-server.py"
 python3 "$root/scripts/test-github-test-server.py"
 python3 "$root/scripts/test-package-web-space.py"
-python3 -I "$root/scripts/test-capture.py"
 bash "$root/scripts/test-gallery-browser-session.sh"
 bash "$root/scripts/test-generate-icons.sh"
 bash "$root/scripts/test-product-icon-resources.sh"
@@ -29,6 +28,8 @@ MINGW* | MSYS* | CYGWIN* | Windows_NT)
 	echo "offline Ghostty cache fixtures skipped on $(uname -s)"
 	;;
 *)
+    # Desktop capture supports macOS and Linux; Windows comes in a later pull request.
+    python3 -I "$root/scripts/test-capture.py"
     bash "$root/scripts/test-prefetch-zig-deps.sh"
     bash "$root/scripts/test-ghostty-offline-env.sh"
     bash "$root/scripts/test-terminal-deps.sh"

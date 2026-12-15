@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path, PurePosixPath
 
@@ -453,6 +454,11 @@ class TsxPackages(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
+    def test_stop_signals_are_only_those_the_host_has(self):
+        windows = types.SimpleNamespace(SIGTERM=15, SIGINT=2)
+        self.assertEqual(capture.host_signals(("SIGTERM", "SIGINT", "SIGHUP"), windows), (15, 2))
+        self.assertIn(signal.SIGTERM, capture.STOP_SIGNALS)
+
     def test_help(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):

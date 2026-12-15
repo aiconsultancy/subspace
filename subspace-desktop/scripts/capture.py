@@ -966,8 +966,13 @@ def main(argv: Sequence[str], environ: Mapping[str, str]) -> int:
     return 0
 
 
+def host_signals(names: Sequence[str], module: object = signal) -> tuple:
+    """The named signals this host has: Windows, for one, has no SIGHUP."""
+    return tuple(getattr(module, name) for name in names if hasattr(module, name))
+
+
 # Each ends the capture with status 128 + its number, after the cleanup.
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+STOP_SIGNALS = host_signals(("SIGTERM", "SIGINT", "SIGHUP"))
 
 
 def stop(signum: int, _frame: object) -> None:
