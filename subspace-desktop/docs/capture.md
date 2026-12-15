@@ -9,6 +9,24 @@ for required states, themes and screenshot sizes.
 make capture OUT=dist/capture STEPS='wait:5000;shot:main'
 ```
 
+`make capture` and `mise run capture` run `scripts/capture.sh`, which runs
+[`scripts/capture.py`](../scripts/capture.py) with
+[uv](https://docs.astral.sh/uv/). The script uses only Python's standard
+library, and the fixture servers run with the same Python as the script,
+the one uv chose. The build and the fixture commands get the caller's own
+`PATH`, `TMPDIR` and any uv variables back. `scripts/capture.sh --help`
+lists every option, and [Option reference](#option-reference) describes them.
+The options are a table in
+[`scripts/capture_options.py`](../scripts/capture_options.py), which
+`capture.py` loads by its path.
+
+Stopping capture with Ctrl-C, `SIGTERM` or `SIGHUP` stops the app first,
+then the fixture servers, and removes the fixture last. On Linux the launch
+runs in a process session of its own, so Xvfb, D-Bus and the app stop
+together: each gets `SIGTERM`, then `SIGKILL` if it is still running 10
+seconds later. On macOS, Launch Services starts the app, not `open`, so
+capture stops the process that runs this capture's own bundle executable.
+
 macOS builds a temporary `.app` bundle and launches it with `open -g -n -W`,
 so capture does not take the foreground. Linux builds and launches the native
 executable in a private D-Bus session and a private authenticated Xvfb display.
@@ -67,12 +85,20 @@ The [`subspace-evidence` skill](../../agent-skills/skills/subspace-evidence/SKIL
 gives the plugin and deployment-kit forms. Windows desktop capture is not
 supported yet (SUB-155).
 
+Capture itself also runs with uv, which the desktop's mise configuration
+pins: run `mise install` in `subspace-desktop`. Without it,
+`scripts/capture.sh` stops and gives the install command for your system.
+
 On Linux, install the repository's pinned mise toolchain and the native build
 prerequisites. The runtime needs `dbus-run-session`,
 `dbus-daemon`, system fonts, `xvfb-run`, `Xvfb`, `xauth` and a Vulkan driver. Mesa lavapipe supplies software
 Vulkan when no GPU is available.
 On Ubuntu 24.04 these runtime packages are `dbus-daemon`, `fonts-dejavu-core`,
 `libvulkan1`, `mesa-vulkan-drivers`, `xvfb` and `xauth`.
+Capture stops when a tool is missing and gives the command that installs
+it, with `apt-get` on Debian and Ubuntu or `dnf` on Fedora. It warns when no
+Vulkan driver manifest is in `/usr/share/vulkan/icd.d`, `/etc/vulkan/icd.d`
+or `/usr/local/share/vulkan/icd.d`, and suggests `mesa-vulkan-drivers`.
 
 An X server alone does not provide the GPU API. If GPUI reports no suitable
 adapter or cannot initialise its renderer, check that the Vulkan loader and
@@ -197,6 +223,61 @@ For update evidence, use `update-fixture:available`, `update-fixture:download`
 or `update-fixture:finished`. These steps show a fictional release and do not
 install it.
 
+## Option reference
+
+Unset and empty options are the same. Capture itself refuses an unknown
+`CAPTURE_FLEET_TOKEN` or `CAPTURE_UPLOAD_SCENARIO`. The fixture servers
+refuse an unknown `CAPTURE_DECISION_SCENARIO`, `CAPTURE_PHONE_PAIRING`,
+`CAPTURE_MANAGED_IRC`, `CAPTURE_DIRECT_PROJECT_ROLE` or
+`CAPTURE_CREW_DETAIL_MODE`, and a delay or port that is not a number; capture
+then reports that a fixture server did not start. Nothing checks the other
+values: `CAPTURE_STARTUP_FAILURE` treats any value but `system` or
+`headscale-error` as `1`, and an option shown as `=1` is on for any value.
+
+- `CAPTURE_THEME=<name>`: Saved `appearance.theme` (default: none saved, which shows Cupertino Dark).
+- `CAPTURE_FIRST_RUN=1`: No `state.json` or `config.json`, as at a new install's first start; it refuses `CAPTURE_THEME`, `CAPTURE_STATE`, `CAPTURE_CONFIG`, `CAPTURE_IRC_CONFIG` and `CAPTURE_FLEET_API`.
+- `CAPTURE_STATE='{...}'`: Keys merged into `state.json`.
+- `CAPTURE_CONFIG='{...}'`: Keys merged into `config.json`, such as boards (Linux rejects a `webBoards.fleet-console` entry).
+- `CAPTURE_STARTUP_FAILURE=<1|system|headscale-error>`: Capture the missing Headscale profile for device pairing; `system` for a missing sign-in invite, `headscale-error` for unreadable embedded network settings.
+- `CAPTURE_RUNS_DELAY=<secs>`: Hold each Actions run list.
+- `CAPTURE_ITEM_DELAY=<secs>`: Hold each GitHub issue or pull request detail read.
+- `CAPTURE_IRC_CONFIG=<file>`: IRC board config; use `scripts/irc-test-server.sh`.
+- `CAPTURE_TSX_PACKAGE=<file>`: A TSX Spaces package, such as `mise run tsx-package`'s output, kept under its app ID as the Space keeps an install.
+- `CAPTURE_TSX_KEY=<key id>`: With `CAPTURE_TSX_PACKAGE`, its release key ID: the install is then recorded as `capture`, so `CAPTURE_CONFIG` can grant its capabilities.
+- `CAPTURE_NO_GH=1`: No gh accounts, as for a user without the GitHub CLI.
+- `CAPTURE_NO_API=1`: No Subspace API variables for the app, for a build with no API backend (`SUBSPACE_BUILD_CONFIG` naming `{"api_backend": "none"}`), which refuses to start with them.
+- `CAPTURE_NO_UPDATES_STREAM=1`: The Subspace API fixture has no live updates stream.
+- `CAPTURE_NO_EVIDENCE=1`: The Subspace API fixture has no issue evidence routes.
+- `CAPTURE_RELATIONS_UNAVAILABLE=1`: The Subspace API fixture omits embedded relations and refuses the separate read; the fixture reads this variable itself.
+- `CAPTURE_DECISION_SCENARIO=<scenario>`: The Decisions fixture. One of `normal`, `missing`, `forbidden`, `unavailable`, `conflict`, `paging`, `choices`, `choices-expired`, `answer-notes`, `design-approval`, `document-approval` or `named-approval-group`.
+- `CAPTURE_IRC_CREDENTIAL=1`: The Subspace API fixture issues fictional IRC sign-ins, so Channels keeps a network for each server the fixture's fleets use.
+- `CAPTURE_MANAGED_IRC=<1|credential-error>`: Start loopback Ergo with the real IRC auth hook and one initiative; `credential-error` shows the failed credential read.
+- `CAPTURE_INITIATIVE_SETTINGS=1`: Let the fictional administrator edit initiative settings.
+- `CAPTURE_HEADSCALE_SETTINGS=1`: Show the Headscale settings with paired fixture devices.
+- `CAPTURE_PHONE_PAIRING=<state>`: The Headscale settings, with Pair a phone or tablet in that state. One of `creating`, `showing`, `expired`, `unconfirmed`, `paired`, `failed` or `signin-only`.
+- `CAPTURE_FLEET_CHECKOUT=1`: Enable the repository checkout settings for the fixture admin.
+- `CAPTURE_NO_MEMBERSHIPS=1`: The Subspace API fixture's person belongs to no initiative.
+- `CAPTURE_DIRECT_PROJECT_ROLE=<role>`: The fixture person also holds this direct role on its project, for a project member's view. One of `viewer` or `contributor`.
+- `CAPTURE_API_UNREACHABLE=1`: The app's Subspace API address is a loopback port nothing listens on, so every read finds the API unreachable.
+- `CAPTURE_INITIATIVES_DELAY=<secs>`: The Subspace API fixture holds each memberships read.
+- `CAPTURE_CHANGE_AFTER=<secs>`: The fixture retitles SUB-1 after `<secs>` seconds, as a change elsewhere.
+- `CAPTURE_FLEET=1`: The fixture adds the neutral FLT project and the demo world's NAV, MAP, WARP and RELAY issues for web Space evidence.
+- `CAPTURE_FLEET_SITES=<file>`: Copy a fictional `fleet-sites.json` beside the fixture connection file.
+- `CAPTURE_SHARED_FLEETS=1`: Give the fleet fixture initiative a second assigned fleet.
+- `CAPTURE_SECONDARY_FLEET_IRC_PORT=<port>`: Put the fixture's second fleet on another loopback server.
+- `CAPTURE_MEMBER_MANAGEMENT=1`: Show Projects membership controls with fictional people.
+- `CAPTURE_FLEET_API=1`: A fictional Stargate Fleet API (the aurora fleet) on loopback; saves the Settings > Fleets token and configures the built-in Fleet Console on macOS. With `CAPTURE_FLEET=1` the API's aurora fleet records the address as its `fleetApiUrl`, so the app uses it.
+- `CAPTURE_FLEET_REFUSE_DIFF_PAGES=1`: Still fleet with busy file continuations (`Retry-After: 30`); requires `CAPTURE_FLEET_API=1`.
+- `CAPTURE_FLEET_TICK=<secs>`: Seconds between fictional crew changes (`0` holds the fixture still).
+- `CAPTURE_FLEET_STALE=1`: Serve a retained fleet overview to exercise Starbase refresh.
+- `CAPTURE_CREW_DETAIL_MODE=<mode>`: The Fleet crew fixture mode. One of `full`, `old-200`, `not-found`, `over-cap` or `checkout-update`.
+- `CAPTURE_FLEET_IRC_PORT=<port>`: With `CAPTURE_FLEET=1`, advertise the loopback Ergo fixture.
+- `CAPTURE_FLEET_TOKEN=<saved|none|moved>`: With `CAPTURE_FLEET_API=1`, the aurora fleet's Settings > Fleets token: `saved` for the fixture's address (the default), `none` saved, or `fixture-fleet-moved` saved for `https://aurora-old.example.test`, so the fleet shows Address changed; the fixture's log (`CAPTURE_KEEP_LOG=1`) fingerprints each request's token.
+- `CAPTURE_MOVE_UNCONFIRMED=1`: A committed move lists its sub-issues as not confirmed, as a NETT move can.
+- `CAPTURE_UPLOAD_SCENARIO=<unknown|absent>`: The first issue opened shows an upload NETT left unresolved.
+- `CAPTURE_AGENTSVIEW_CONFIG=<file>`: Copy synthetic AgentsView settings into the capture home.
+- `CAPTURE_KEEP_LOG=1`: Copy the app's logs into the output folder.
+- `CAPTURE_FEATURES=<list>`: Comma-separated Cargo features added to the build, such as `space-lab,component-gallery`; built in, they start off until `CAPTURE_CONFIG` turns them on.
 
 ## Fleet fixture
 

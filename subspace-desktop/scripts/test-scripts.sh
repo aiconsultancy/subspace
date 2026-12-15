@@ -28,6 +28,8 @@ MINGW* | MSYS* | CYGWIN* | Windows_NT)
 	echo "offline Ghostty cache fixtures skipped on $(uname -s)"
 	;;
 *)
+    # Desktop capture supports macOS and Linux; Windows comes in a later pull request.
+    python3 -I "$root/scripts/test-capture.py"
     bash "$root/scripts/test-prefetch-zig-deps.sh"
     bash "$root/scripts/test-ghostty-offline-env.sh"
     bash "$root/scripts/test-terminal-deps.sh"
