@@ -182,7 +182,7 @@ def egress(cfg, engines):
 
 # Configuration -------------------------------------------------------------------------------------------------
 
-def loopback_gateway(value, sites, services, members):
+def loopback_gateway(value, sites, services, members, *, officer_code_enabled=False):
     """The dedicated account and local fleet services of an operator-supplied gateway."""
     if value is None:
         return None
@@ -194,7 +194,8 @@ def loopback_gateway(value, sites, services, members):
     require(type(port) is int and 1 <= port < PRIVILEGED_PORTS
             and any(site["upstream"] == port and site.get("upstreamHost") for site in sites),
             "loopbackGateway port must be a privileged numbered site upstream with upstreamHost.")
-    require(all(site["port"] != port for site in sites), "loopbackGateway port cannot be a site listener.")
+    require((port != 443 or not officer_code_enabled) and all(site["port"] != port for site in sites),
+            "loopbackGateway port cannot be a site listener.")
     officer_ids = {member["id"] for member in members if member["harness"]["type"] == "opencode"}
     allowed = {"services": {name for name in ("stargate", "agentsview") if services.get(UPSTREAMS[name])},
                "officers": officer_ids}

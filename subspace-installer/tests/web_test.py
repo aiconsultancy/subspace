@@ -78,6 +78,10 @@ class ConfigTests(unittest.TestCase):
                                site(name="other", hosts=[HOSTS[1]], port=845))
         with self.assertRaisesRegex(Invalid, "cannot be a site listener"):
             web.loopback_gateway(gateway, collision, UPSTREAMS, members)
+        officer_collision = self.check(site(upstream=443, upstreamHost=HOSTS[0], port=8443))
+        with self.assertRaisesRegex(Invalid, "cannot be a site listener"):
+            web.loopback_gateway({**gateway, "port": 443}, officer_collision, UPSTREAMS, members,
+                                 officer_code_enabled=True)
 
     def test_managed_service_needs_a_single_matching_origin_without_a_second_route(self):
         [checked] = self.check(site(fleetRead=fleet_read()))

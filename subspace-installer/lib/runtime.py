@@ -1805,7 +1805,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     engines = {number: engine_owner(officer) for officer, number in engine_ports().items()}
     reserved = {**{number: owners.get(number, "a fleet listener's") for number in {*listeners, *occupied}}, **engines}
     sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners)
-    local_gateway = web.loopback_gateway(cfg.get("loopbackGateway"), sites, services, agents)
+    local_gateway = web.loopback_gateway(cfg.get("loopbackGateway"), sites, services, agents,
+                                         officer_code_enabled=bool(officer_web))
     # The web server's private listeners, and the other loopback services its sites name: no engine may take
     # their ports.
     web_ports = {site["port"] for site in sites} | {site["target"] for site in sites if type(site["upstream"]) is int}
