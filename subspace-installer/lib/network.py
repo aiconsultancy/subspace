@@ -221,20 +221,34 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
         output.append(f'        oifname "lo" {family} daddr {address} tcp dport {port} meta skuid != {{ {ids} }} '
                       "reject with tcp reset")
         inbound.append(f'        iifname != "lo" {family} daddr {address} tcp dport {port} reject with tcp reset')
+    gateway_nat = []
     if gateway:
-        uid, port, targets = gateway
-        allowed = ", ".join(str(target) for target in sorted(targets))
-        output[:0] = [
+        uid, port, targets, aliases = gateway
+        scoped = [
             f'        oifname "lo" tcp dport {port} meta skuid != {{ 0, {web_uid} }} reject with tcp reset',
             f"        meta skuid {uid} ct state established,related accept",
-            f"        meta skuid {uid} ip daddr 127.0.0.1 tcp dport {{ {allowed} }} accept",
-            f"        meta skuid {uid} reject",
         ]
+        if targets:
+            allowed = ", ".join(str(target) for target in sorted(targets))
+            scoped.append(f"        meta skuid {uid} ip daddr 127.0.0.1 tcp dport {{ {allowed} }} accept")
+        if aliases:
+            redirected = ", ".join(str(target) for target in sorted(aliases.values()))
+            scoped.append(f'        oifname "lo" meta skuid {uid} ip daddr 127.0.0.1 ct status dnat '
+                          f'tcp dport {{ {redirected} }} accept')
+            gateway_nat = [
+                "    chain gateway_redirects {",
+                "        type nat hook output priority dstnat; policy accept;",
+                *(f"        meta skuid {uid} ip daddr 127.0.0.1 tcp dport {alias} redirect to :{target}"
+                  for alias, target in sorted(aliases.items())),
+                "    }",
+            ]
+        output[:0] = [*scoped, f"        meta skuid {uid} reject"]
         inbound.append(f'        iifname != "lo" tcp dport {port} reject with tcp reset')
     return "\n".join([
         "add table inet subspace_fleet",
         "delete table inet subspace_fleet",
         "table inet subspace_fleet {",
+        *gateway_nat,
         "    chain output {",
         "        type filter hook output priority filter; policy accept;",
         *output,

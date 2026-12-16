@@ -182,11 +182,12 @@ def egress(cfg, engines):
 
 # Configuration -------------------------------------------------------------------------------------------------
 
-def loopback_gateway(value, sites, services, members, *, officer_code_enabled=False):
+def loopback_gateway(value, sites, services, members, *, reserved=(), officer_code_enabled=False):
     """The dedicated account and local fleet services of an operator-supplied gateway."""
     if value is None:
         return None
-    require(isinstance(value, dict) and value.keys() == {"user", "port", "services", "officers"},
+    require(isinstance(value, dict) and value.keys() in ({"user", "port", "services", "officers"},
+                                                          {"user", "port", "services", "officers", "enginePorts"}),
             "loopbackGateway needs user, port, services and officers.")
     user, port = value["user"], value["port"]
     require(isinstance(user, str) and ACCOUNT.fullmatch(user) and user != "root" and not user.startswith("ss-"),
@@ -204,7 +205,13 @@ def loopback_gateway(value, sites, services, members, *, officer_code_enabled=Fa
         require(isinstance(current, list) and all(isinstance(item, str) and item in names for item in current)
                 and len(set(current)) == len(current), f"loopbackGateway {key} must name enabled targets once each.")
     require(value["services"] or value["officers"], "loopbackGateway needs at least one target.")
-    return {**value, "services": [UPSTREAMS[name] for name in value["services"]]}
+    aliases = value.get("enginePorts", {})
+    occupied = {port, *(site["port"] for site in sites), *(site["target"] for site in sites), *reserved}
+    require(isinstance(aliases, dict) and aliases.keys() <= set(value["officers"])
+            and all(type(alias) is int and 1024 <= alias <= 65535 and alias not in occupied for alias in aliases.values())
+            and len(set(aliases.values())) == len(aliases),
+            "loopbackGateway enginePorts must map configured officers to distinct unused loopback ports.")
+    return {**value, "services": [UPSTREAMS[name] for name in value["services"]], "enginePorts": aliases}
 
 
 def gateway_uid(gateway, sites, protected):

@@ -1806,10 +1806,12 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     reserved = {**{number: owners.get(number, "a fleet listener's") for number in {*listeners, *occupied}}, **engines}
     sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners)
     local_gateway = web.loopback_gateway(cfg.get("loopbackGateway"), sites, services, agents,
-                                         officer_code_enabled=bool(officer_web))
+                                         reserved=reserved, officer_code_enabled=bool(officer_web))
     # The web server's private listeners, and the other loopback services its sites name: no engine may take
     # their ports.
     web_ports = {site["port"] for site in sites} | {site["target"] for site in sites if type(site["upstream"]) is int}
+    if local_gateway:
+        web_ports.update(local_gateway["enginePorts"].values())
     listeners.extend(sorted((web_ports | ({443} if officer_web else set())) - set(listeners)))
     require(not (api or {}).get("fleetApiUrl") or stargate_api,
             "api.fleetApiUrl is the address of Stargate's Fleet API, which is off: set stargate.api, or remove it.")
@@ -3885,11 +3887,15 @@ def render_firewall(cfg, engines, collector_uid=None):
         targets = {ports[service] for service in local_gateway["services"]}
         for service in local_gateway["services"]:
             service_clients.setdefault(service, set()).add(local_gateway_uid)
+        aliases = {}
         for officer in local_gateway["officers"]:
             port = engines[officer]
-            engine_clients[port].add(local_gateway_uid)
-            targets.add(port)
-        gateway_rules = (local_gateway_uid, local_gateway["port"], targets)
+            if alias := local_gateway["enginePorts"].get(officer):
+                aliases[alias] = port
+            else:
+                engine_clients[port].add(local_gateway_uid)
+                targets.add(port)
+        gateway_rules = (local_gateway_uid, local_gateway["port"], targets, aliases)
     # A loopback site's listener is for its overlay node's forwarding alone (web.check_host found the account).
     loopback_sites = {(site["address"], site["port"]): {pwd.getpwnam(site["overlayUser"]).pw_uid}
                       for site in cfg["sites"] if "overlayUser" in site}

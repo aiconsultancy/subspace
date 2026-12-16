@@ -71,6 +71,10 @@ class ConfigTests(unittest.TestCase):
         sites = self.check(site(upstream=845, upstreamHost=HOSTS[0]))
         gateway = {"port": 845, "user": "fleetgateway", "services": ["stargate"], "officers": ["captain"]}
         self.assertEqual(web.loopback_gateway(gateway, sites, UPSTREAMS, members)["services"], ["stargate-api"])
+        with_alias = {**gateway, "enginePorts": {"captain": 4101}}
+        self.assertEqual(web.loopback_gateway(with_alias, sites, UPSTREAMS, members)["enginePorts"], {"captain": 4101})
+        with self.assertRaisesRegex(Invalid, "distinct unused loopback ports"):
+            web.loopback_gateway(with_alias, sites, UPSTREAMS, members, reserved={4101})
         for change in ({"port": 846}, {"user": "root"}, {"services": ["proxy"]}, {"officers": ["other"]}):
             with self.subTest(change=change), self.assertRaises(Invalid):
                 web.loopback_gateway({**gateway, **change}, sites, UPSTREAMS, members)

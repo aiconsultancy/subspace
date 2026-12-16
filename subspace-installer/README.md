@@ -3345,6 +3345,10 @@ can open new connections only to the selected targets on IPv4 loopback.
 The operator provisions the gateway and its session checks separately.
 The host must require the bind capability for this port so local fleet
 accounts cannot replace the listener while the gateway is down.
+If the gateway requires stable engine addresses, set optional `enginePorts`
+to a map of officer IDs to distinct unused port numbers. Only the gateway's
+account can use those IPv4 loopback aliases. The firewall redirects each alias
+to that officer's current engine port.
 
 On a [local demo VM](../INSTALL.md#install-on-a-local-vm), `subspace-setup` adds a `local-demo-api`
 site: `api.subspace.test` on `127.0.0.1:18444` for the demo's overlay node.
