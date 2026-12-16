@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ import warnings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import mockups  # noqa: E402
+import network  # noqa: E402
 from toolchains import Invalid  # noqa: E402
 import web  # noqa: E402
 
@@ -86,6 +88,37 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "cannot be a site listener"):
             web.loopback_gateway({**gateway, "port": 443}, officer_collision, UPSTREAMS, members,
                                  officer_code_enabled=True)
+
+    def test_loopback_gateway_https_egress_accepts_only_distinct_private_addresses(self):
+        sites = self.check(site(upstream=845, upstreamHost=HOSTS[0]))
+        gateway = {"port": 845, "user": "fleetgateway", "services": ["stargate"], "officers": []}
+        self.assertEqual(web.loopback_gateway(gateway, sites, UPSTREAMS, [])["httpsEgress"], [])
+        addresses = ["10.20.1.5", "fd00::5"]
+        configured = web.loopback_gateway({**gateway, "httpsEgress": addresses}, sites, UPSTREAMS, [])
+        self.assertEqual(configured["httpsEgress"], list(map(ip_address, addresses)))
+        for invalid in ("10.20.1.5", ["10.20.1.0/24"], ["api.example.com"], ["8.8.8.8"],
+                        ["127.0.0.1"], ["169.254.169.254"], ["fd00::5%eth0"], ["fd00::5", "fd00:0::5"], [123]):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(Invalid, "distinct private IP addresses"):
+                web.loopback_gateway({**gateway, "httpsEgress": invalid}, sites, UPSTREAMS, [])
+
+    def test_loopback_gateway_firewall_scopes_https_and_resolver_access(self):
+        dns = list(map(ip_address, ("127.0.0.53", "::1", "10.20.0.53")))
+        addresses = list(map(ip_address, ("10.20.1.5", "fd00::5")))
+        deny = "meta skuid 900 reject"
+        rules = (
+            'oifname "lo" meta skuid 900 ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept',
+            'oifname "lo" meta skuid 900 ip6 daddr ::1 meta l4proto { tcp, udp } th dport 53 accept',
+            'oifname != "lo" meta skuid 900 ip daddr 10.20.1.5 tcp dport 443 accept',
+            'oifname != "lo" meta skuid 900 ip6 daddr fd00::5 tcp dport 443 accept',
+        )
+        def firewall(egress):
+            return network.rules({}, [], set(), 0, dns=dns, web_uid=991, gateway=(900, 845, set(), {}, egress))
+
+        configured, default = firewall(addresses), firewall([])
+        for rule in rules:
+            self.assertLess(configured.index(rule), configured.index(deny))
+            self.assertNotIn(rule, default)
+        self.assertNotIn("meta skuid 900 ip daddr 10.20.0.53", configured)
 
     def test_managed_service_needs_a_single_matching_origin_without_a_second_route(self):
         [checked] = self.check(site(fleetRead=fleet_read()))

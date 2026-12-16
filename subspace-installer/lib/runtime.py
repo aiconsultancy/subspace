@@ -3895,7 +3895,7 @@ def render_firewall(cfg, engines, collector_uid=None):
             else:
                 engine_clients[port].add(local_gateway_uid)
                 targets.add(port)
-        gateway_rules = (local_gateway_uid, local_gateway["port"], targets, aliases)
+        gateway_rules = (local_gateway_uid, local_gateway["port"], targets, aliases, local_gateway["httpsEgress"])
     # A loopback site's listener is for its overlay node's forwarding alone (web.check_host found the account).
     loopback_sites = {(site["address"], site["port"]): {pwd.getpwnam(site["overlayUser"]).pw_uid}
                       for site in cfg["sites"] if "overlayUser" in site}
