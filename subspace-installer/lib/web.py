@@ -191,8 +191,10 @@ def loopback_gateway(value, sites, services, members):
     user, port = value["user"], value["port"]
     require(isinstance(user, str) and ACCOUNT.fullmatch(user) and user != "root" and not user.startswith("ss-"),
             "loopbackGateway needs a dedicated local service account.")
-    require(type(port) is int and any(site["upstream"] == port and site.get("upstreamHost") for site in sites),
-            "loopbackGateway port must be a numbered site upstream with upstreamHost.")
+    require(type(port) is int and 1 <= port < PRIVILEGED_PORTS
+            and any(site["upstream"] == port and site.get("upstreamHost") for site in sites),
+            "loopbackGateway port must be a privileged numbered site upstream with upstreamHost.")
+    require(all(site["port"] != port for site in sites), "loopbackGateway port cannot be a site listener.")
     officer_ids = {member["id"] for member in members if member["harness"]["type"] == "opencode"}
     allowed = {"services": {name for name in ("stargate", "agentsview") if services.get(UPSTREAMS[name])},
                "officers": officer_ids}
@@ -205,6 +207,10 @@ def loopback_gateway(value, sites, services, members):
 
 
 def gateway_uid(gateway, sites, protected):
+    # A local user must never claim the listener while the authenticating gateway is stopped.
+    cutoff = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start").read_text().strip()
+    require(cutoff.isdecimal() and gateway["port"] < int(cutoff),
+            "loopbackGateway port must require a bind capability on this host.")
     overlays = {pwd.getpwnam(site["overlayUser"]).pw_uid for site in sites if "overlayUser" in site}
     try:
         user = pwd.getpwnam(gateway["user"])

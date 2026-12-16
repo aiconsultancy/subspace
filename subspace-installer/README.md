@@ -3338,11 +3338,13 @@ upstream can use `upstreamHost` to supply a fixed hostname.
 An operator-supplied loopback gateway may serve several sites after checking
 each request's fleet session. Configure `loopbackGateway` in `fleet.json`
 with `user` (an existing non-login Linux account), `port` (its numbered
-loopback site upstream), `services` (enabled `stargate` and/or `agentsview`)
+loopback site upstream below 1024), `services` (enabled `stargate` and/or `agentsview`)
 and `officers` (IDs of the OpenCode engines it serves). At least one target
 is required. Only root and Caddy can reach the gateway port. The account
 can open new connections only to the selected targets on IPv4 loopback.
 The operator provisions the gateway and its session checks separately.
+The host must require the bind capability for this port so local fleet
+accounts cannot replace the listener while the gateway is down.
 
 On a [local demo VM](../INSTALL.md#install-on-a-local-vm), `subspace-setup` adds a `local-demo-api`
 site: `api.subspace.test` on `127.0.0.1:18444` for the demo's overlay node.

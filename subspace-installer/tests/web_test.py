@@ -68,12 +68,16 @@ class ConfigTests(unittest.TestCase):
 
     def test_loopback_gateway_requires_a_fixed_site_host_and_known_targets(self):
         members = [{"id": "captain", "harness": {"type": "opencode"}}]
-        sites = self.check(site(upstream=18445, upstreamHost=HOSTS[0]))
-        gateway = {"port": 18445, "user": "fleetgateway", "services": ["stargate"], "officers": ["captain"]}
+        sites = self.check(site(upstream=845, upstreamHost=HOSTS[0]))
+        gateway = {"port": 845, "user": "fleetgateway", "services": ["stargate"], "officers": ["captain"]}
         self.assertEqual(web.loopback_gateway(gateway, sites, UPSTREAMS, members)["services"], ["stargate-api"])
-        for change in ({"port": 18446}, {"user": "root"}, {"services": ["proxy"]}, {"officers": ["other"]}):
+        for change in ({"port": 846}, {"user": "root"}, {"services": ["proxy"]}, {"officers": ["other"]}):
             with self.subTest(change=change), self.assertRaises(Invalid):
                 web.loopback_gateway({**gateway, **change}, sites, UPSTREAMS, members)
+        collision = self.check(site(upstream=845, upstreamHost=HOSTS[0]),
+                               site(name="other", hosts=[HOSTS[1]], port=845))
+        with self.assertRaisesRegex(Invalid, "cannot be a site listener"):
+            web.loopback_gateway(gateway, collision, UPSTREAMS, members)
 
     def test_managed_service_needs_a_single_matching_origin_without_a_second_route(self):
         [checked] = self.check(site(fleetRead=fleet_read()))
