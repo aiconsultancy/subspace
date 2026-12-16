@@ -223,7 +223,7 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
         inbound.append(f'        iifname != "lo" {family} daddr {address} tcp dport {port} reject with tcp reset')
     gateway_nat = []
     if gateway:
-        uid, port, targets, aliases = gateway
+        uid, port, targets, aliases, https_egress = gateway
         scoped = [
             f'        oifname "lo" tcp dport {port} meta skuid != {{ 0, {web_uid} }} reject with tcp reset',
             f"        meta skuid {uid} ct state established,related accept",
@@ -242,6 +242,15 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
                   for alias, target in sorted(aliases.items())),
                 "    }",
             ]
+        if https_egress:
+            for resolver in sorted(dns, key=get_mixed_type_key):
+                if resolver.is_loopback:
+                    family = "ip" if resolver.version == 4 else "ip6"
+                    scoped.append(f'        oifname "lo" meta skuid {uid} {family} daddr {resolver} '
+                                  "meta l4proto { tcp, udp } th dport 53 accept")
+            for address in sorted(https_egress, key=get_mixed_type_key):
+                family = "ip" if address.version == 4 else "ip6"
+                scoped.append(f"        meta skuid {uid} {family} daddr {address} tcp dport 443 accept")
         output[:0] = [*scoped, f"        meta skuid {uid} reject"]
         inbound.append(f'        iifname != "lo" tcp dport {port} reject with tcp reset')
     return "\n".join([

@@ -3341,7 +3341,7 @@ with `user` (an existing non-login Linux account), `port` (its numbered
 loopback site upstream below 1024), `services` (enabled `stargate` and/or `agentsview`)
 and `officers` (IDs of the OpenCode engines it serves). At least one target
 is required. Only root and Caddy can reach the gateway port. The account
-can open new connections only to the selected targets on IPv4 loopback.
+can open new connections to the selected targets on IPv4 loopback by default.
 The operator provisions the gateway and its session checks separately.
 The host must require the bind capability for this port so local fleet
 accounts cannot replace the listener while the gateway is down.
@@ -3349,6 +3349,14 @@ If the gateway requires stable engine addresses, set optional `enginePorts`
 to a map of officer IDs to distinct unused port numbers. Only the gateway's
 account can use those IPv4 loopback aliases. The firewall redirects each alias
 to that officer's current engine port.
+
+If the gateway validates credentials through a private HTTPS API, set
+`loopbackGateway.httpsEgress` to the API's private IP addresses, for example
+`["10.20.1.5"]`. This allows the gateway account to use TCP port 443 on those
+addresses and DNS through the host's configured loopback resolvers. Keep the
+gateway's service-level rules aligned with the same destinations and retain
+TLS validation against the API hostname. Update the addresses before a change
+to the API ingress and reapply the installer to regenerate the firewall.
 
 On a [local demo VM](../INSTALL.md#install-on-a-local-vm), `subspace-setup` adds a `local-demo-api`
 site: `api.subspace.test` on `127.0.0.1:18444` for the demo's overlay node.

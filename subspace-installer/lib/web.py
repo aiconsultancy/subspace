@@ -186,8 +186,8 @@ def loopback_gateway(value, sites, services, members, *, reserved=(), officer_co
     """The dedicated account and local fleet services of an operator-supplied gateway."""
     if value is None:
         return None
-    require(isinstance(value, dict) and value.keys() in ({"user", "port", "services", "officers"},
-                                                          {"user", "port", "services", "officers", "enginePorts"}),
+    required = {"user", "port", "services", "officers"}
+    require(isinstance(value, dict) and required <= value.keys() <= required | {"enginePorts", "httpsEgress"},
             "loopbackGateway needs user, port, services and officers.")
     user, port = value["user"], value["port"]
     require(isinstance(user, str) and ACCOUNT.fullmatch(user) and user != "root" and not user.startswith("ss-"),
@@ -211,7 +211,18 @@ def loopback_gateway(value, sites, services, members, *, reserved=(), officer_co
             and all(type(alias) is int and 1024 <= alias <= 65535 and alias not in occupied for alias in aliases.values())
             and len(set(aliases.values())) == len(aliases),
             "loopbackGateway enginePorts must map configured officers to distinct unused loopback ports.")
-    return {**value, "services": [UPSTREAMS[name] for name in value["services"]], "enginePorts": aliases}
+    egress = value.get("httpsEgress", [])
+    message = "loopbackGateway httpsEgress needs distinct private IP addresses."
+    require(isinstance(egress, list) and all(isinstance(address, str) for address in egress), message)
+    try:
+        addresses = [ip_address(address) for address in egress]
+    except ValueError:
+        raise Invalid(message) from None
+    require(len(addresses) == len(set(addresses)) and all(
+        not getattr(address, "scope_id", None) and any(address in network for network in PRIVATE)
+        for address in addresses), message)
+    return {**value, "services": [UPSTREAMS[name] for name in value["services"]],
+            "enginePorts": aliases, "httpsEgress": addresses}
 
 
 def gateway_uid(gateway, sites, protected):
