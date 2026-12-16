@@ -3868,7 +3868,8 @@ def render_firewall(cfg, engines, collector_uid=None):
         for uid in preview_clients:
             allowed.update(network.destinations(LOOPBACK, ports["previews"], uid))
     service_clients = {"previews": preview_clients} if preview_clients else {}
-    if participant_uids := slack_model_proxy_uids(cfg["members"], cfg["operators"]):
+    participant_uids = slack_model_proxy_uids(cfg["members"], cfg["operators"])
+    if participant_uids:
         service_clients["proxy"] = participant_uids
     if collector_uid is not None:
         service_clients.setdefault("proxy", set()).add(collector_uid)
@@ -3878,7 +3879,8 @@ def render_firewall(cfg, engines, collector_uid=None):
             service_clients.setdefault(service, set()).add(web_uid)
     gateway_rules = None
     if local_gateway := cfg.get("loopbackGateway"):
-        local_gateway_uid = web.gateway_uid(local_gateway, cfg["sites"], {0, *admins, *service_ids, *clients, web_uid})
+        protected = {0, *admins, *service_ids, *clients, *participant_uids, collector_uid, web_uid}
+        local_gateway_uid = web.gateway_uid(local_gateway, cfg["sites"], protected)
         targets = {ports[service] for service in local_gateway["services"]}
         for service in local_gateway["services"]:
             service_clients.setdefault(service, set()).add(local_gateway_uid)
