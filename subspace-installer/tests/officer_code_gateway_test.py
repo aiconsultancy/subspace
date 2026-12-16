@@ -63,19 +63,24 @@ def server(reply):
             worker.join()
 
 
+def request(context, port, host, method, path, headers):
+    connection = TLSConnection(port, host, context)
+    try:
+        connection.request(method, path, headers={"Host": host, **headers})
+        response = connection.getresponse()
+        return response.status, response.read(), response.headers
+    finally:
+        connection.close()
+
+
 def get(context, port, host, path="/api/session", cookie=None, authorization=None):
-    headers = {"Host": host}
+    headers = {}
     if cookie:
         headers["Cookie"] = cookie
     if authorization:
         headers["Authorization"] = authorization
-    connection = TLSConnection(port, host, context)
-    try:
-        connection.request("GET", path, headers=headers)
-        response = connection.getresponse()
-        return response.status, response.read()
-    finally:
-        connection.close()
+    status, body, _ = request(context, port, host, "GET", path, headers)
+    return status, body
 
 
 @unittest.skipUnless(CADDY, "This integration check needs Caddy on PATH.")
@@ -146,6 +151,27 @@ class OfficerCodeGatewayTests(unittest.TestCase):
                     self.assertEqual(get(context, port, "cygnus.code.example.com", authorization=paired)[0], 401)
                     self.assertEqual(get(context, port, "atlas.code.example.com", "/api/session/example/shell",
                                          authorization=paired)[0], 404)
+                    desktop = "oc://renderer"
+                    messages = "/api/session/example/message"
+                    preflight = {"Origin": desktop, "Access-Control-Request-Method": "GET",
+                                 "Access-Control-Request-Headers": "authorization,x-opencode-capabilities"}
+                    native = {"Origin": desktop, "Authorization": paired, "X-OpenCode-Capabilities": "fixture"}
+                    checked, forwarded = len(checks), len(hits)
+                    status, _, headers = request(context, port, "atlas.code.example.com", "OPTIONS", messages, preflight)
+                    self.assertEqual(status, 204)
+                    self.assertEqual(headers.get_all("Access-Control-Allow-Origin"), [desktop])
+                    self.assertIn("x-opencode-capabilities", headers["Access-Control-Allow-Headers"].lower().split(", "))
+                    self.assertEqual(request(context, port, "atlas.code.example.com", "OPTIONS", "/api/shell", preflight)[0], 404)
+                    self.assertEqual(request(context, port, "atlas.code.example.com", "GET", messages, {"Origin": desktop})[0], 401)
+                    self.assertEqual(request(context, port, "atlas.code.example.com", "GET", messages,
+                                             {**native, "Cookie": COOKIE})[0], 403)
+                    self.assertEqual(request(context, port, "atlas.code.example.com", "GET", messages,
+                                             {**native, "Origin": "https://unrelated.example.com"})[0], 403)
+                    self.assertEqual((len(checks), len(hits)), (checked, forwarded))
+                    status, body, headers = request(context, port, "atlas.code.example.com", "GET", messages, native)
+                    self.assertEqual((status, body), (200, f"atlas {messages}".encode()))
+                    self.assertEqual(headers.get_all("Access-Control-Allow-Origin"), [desktop])
+                    self.assertEqual(checks[-1], (pair_check, paired))
                     stream = TLSConnection(port, "atlas.code.example.com", context)
                     try:
                         start = time.monotonic()
@@ -176,7 +202,7 @@ class OfficerCodeGatewayTests(unittest.TestCase):
                     self.assertEqual(get(context, port, "atlas.code.example.com", authorization=paired)[0], 401)
                     grant_status = 200
                     self.assertEqual(get(context, port, "atlas.code.example.com", cookie=COOKIE)[0], 503)
-                    self.assertEqual(hits, ["atlas", "cygnus", "atlas", "atlas"])
+                    self.assertEqual(hits, ["atlas", "cygnus", "atlas", "atlas", "atlas"])
                 finally:
                     process.terminate()
                     process.wait(timeout=10)
