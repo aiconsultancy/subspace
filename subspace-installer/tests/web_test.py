@@ -108,8 +108,8 @@ class ConfigTests(unittest.TestCase):
         rules = (
             'oifname "lo" meta skuid 900 ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept',
             'oifname "lo" meta skuid 900 ip6 daddr ::1 meta l4proto { tcp, udp } th dport 53 accept',
-            "meta skuid 900 ip daddr 10.20.1.5 tcp dport 443 accept",
-            "meta skuid 900 ip6 daddr fd00::5 tcp dport 443 accept",
+            'oifname != "lo" meta skuid 900 ip daddr 10.20.1.5 tcp dport 443 accept',
+            'oifname != "lo" meta skuid 900 ip6 daddr fd00::5 tcp dport 443 accept',
         )
         def firewall(egress):
             return network.rules({}, [], set(), 0, dns=dns, web_uid=991, gateway=(900, 845, set(), {}, egress))

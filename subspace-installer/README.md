@@ -3353,8 +3353,8 @@ to that officer's current engine port.
 If the gateway validates credentials through a private HTTPS API, set
 `loopbackGateway.httpsEgress` to the API's private IP addresses, for example
 `["10.20.1.5"]`. This allows the gateway account to use TCP port 443 on those
-addresses and DNS through the host's configured loopback resolvers. Keep the
-gateway's service-level rules aligned with the same destinations and retain
+addresses outside the host and DNS through its configured loopback resolvers.
+Keep the gateway's service-level rules aligned with the same destinations and retain
 TLS validation against the API hostname. Update the addresses before a change
 to the API ingress and reapply the installer to regenerate the firewall.
 

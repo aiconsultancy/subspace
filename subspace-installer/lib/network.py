@@ -250,7 +250,7 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
                                   "meta l4proto { tcp, udp } th dport 53 accept")
             for address in sorted(https_egress, key=get_mixed_type_key):
                 family = "ip" if address.version == 4 else "ip6"
-                scoped.append(f"        meta skuid {uid} {family} daddr {address} tcp dport 443 accept")
+                scoped.append(f'        oifname != "lo" meta skuid {uid} {family} daddr {address} tcp dport 443 accept')
         output[:0] = [*scoped, f"        meta skuid {uid} reject"]
         inbound.append(f'        iifname != "lo" tcp dport {port} reject with tcp reset')
     return "\n".join([
