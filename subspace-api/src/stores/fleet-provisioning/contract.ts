@@ -67,6 +67,12 @@ export interface FleetProvisioningEdits {
   /** The organisation's fleet with this slug, row-locked for the rest of the transaction. */
   readonly findFleet: (organisationId: string, slug: string) => Operation<FleetRow | undefined>;
   readonly fleetWrites: FleetWriteTransaction;
+  readonly access: (
+    owner: Member,
+    fleetId: string,
+    created: boolean,
+    spec: NonNullable<FleetProvisionInput["fleetAccess"]>,
+  ) => Operation<void>;
   /** A fleet's ships, or null when the fleet is missing in the organisation. */
   readonly ships: (organisationId: string, fleetId: string) => Operation<readonly ShipRow[] | null>;
   readonly agents: AgentCatalogueEdits;

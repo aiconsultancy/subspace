@@ -65,6 +65,7 @@ import { databaseLayer } from "./db";
 import { onBackend, SelectedDatabase } from "./db/selected";
 import type { SqliteError } from "./db/sqlite";
 import { sqliteRuntimeLayer } from "./db/sqlite-runtime";
+import { fleetAccessGroup, fleetAccessHandlers } from "./fleet-access";
 import { managementCheck, managementGroup, managementHandlers } from "./fleet-management";
 import {
   openCodeGatewayCheck,
@@ -526,6 +527,7 @@ const api = HttpApi.make("subspace")
     deviceGroup,
     inviteGroup,
     linkedIdentityGroup,
+    fleetAccessGroup,
     managementGroup,
     openCodePairingGroup,
     openCodeRedemptionGroup,
@@ -958,12 +960,24 @@ function routes(
       }),
     ),
     HttpApiBuilder.group(api, "linkedIdentities", linkedIdentityHandlers(verify)),
+    HttpApiBuilder.group(
+      api,
+      "fleetAccess",
+      fleetAccessHandlers({
+        sessions: options.fleetManagement !== null,
+        pairing: options.providers.has("pairing"),
+      }),
+    ),
     HttpApiBuilder.group(api, "fleetManagement", managementHandlers(options.fleetManagement)),
-    HttpApiBuilder.group(api, "openCodePairing", openCodePairingHandlers(options.fleetManagement)),
+    HttpApiBuilder.group(
+      api,
+      "openCodePairing",
+      openCodePairingHandlers(options.providers.has("pairing")),
+    ),
     HttpApiBuilder.group(
       api,
       "openCodeRedemption",
-      openCodeRedemptionHandlers(options.fleetManagement),
+      openCodeRedemptionHandlers(options.providers.has("pairing")),
     ),
   );
   const services = Layer.mergeAll(
@@ -1013,7 +1027,9 @@ function routes(
     endpoints,
     ircHook,
     managementCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
-    openCodeGatewayCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
+    openCodeGatewayCheck(options.providers.has("pairing")).pipe(
+      HttpRouter.provideRequest(resources),
+    ),
     // Hosted MCP clients' OAuth discovery, unauthenticated, on this listener only.
     mcpMetadataRoutes(options.mcpAccess),
     mcpChallenge(options.mcpAccess),

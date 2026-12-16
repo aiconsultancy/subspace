@@ -1,0 +1,10 @@
+{
+  "title": "People access drawer in the dark theme",
+  "description": "The Fleet access shortcut opens the selected person’s fleet grants.",
+  "layout": "side-by-side",
+  "crop": [780, 0, 1200, 780],
+  "panels": [
+    { "image": "people-dark-before.png" },
+    { "image": "people-dark-after.png" }
+  ]
+}

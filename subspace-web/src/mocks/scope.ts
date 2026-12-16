@@ -34,6 +34,7 @@ export const features = [
   decisionLifecycleFeature,
   "projectEvidence",
   "globalSearch",
+  "fleetAccess",
 ];
 
 /** True when the persona belongs to no initiative and is not an admin. */

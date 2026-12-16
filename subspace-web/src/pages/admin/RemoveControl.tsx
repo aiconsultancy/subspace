@@ -33,6 +33,7 @@ export function RemoveControl({ name, busy, onRemove }: RemoveControlProps) {
         type="button"
         size="sm"
         variant="ghost"
+        disabled={busy}
         aria-label={`Remove ${name}`}
         onClick={() => {
           moveFocus.current = true;

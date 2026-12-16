@@ -1,0 +1,593 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "dca12c01-36e6-48a4-8cfb-3b36c7b39f21",
+  "prevIds": [
+    "8bb4978d-5800-4dd0-80b1-8f3ef3032ced"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "fleet_access"
+      ],
+      "writes": [
+        "s|tbl|public.fleet_access",
+        "n|tbl|public.fleet_access",
+        "e|tbl|public.fleet_access",
+        "n|rel|public.fleet_access",
+        "n|type|public.fleet_access",
+        "n|rel|public.fleet_access_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "fleet_access_grants"
+      ],
+      "writes": [
+        "s|tbl|public.fleet_access_grants",
+        "n|tbl|public.fleet_access_grants",
+        "e|tbl|public.fleet_access_grants",
+        "n|rel|public.fleet_access_grants",
+        "n|type|public.fleet_access_grants",
+        "n|rel|public.fleet_access_grants_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "fleet_service_catalogue"
+      ],
+      "writes": [
+        "s|tbl|public.fleet_service_catalogue",
+        "n|tbl|public.fleet_service_catalogue",
+        "e|tbl|public.fleet_service_catalogue",
+        "n|rel|public.fleet_service_catalogue",
+        "n|type|public.fleet_service_catalogue",
+        "n|rel|public.fleet_service_catalogue_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "fleet_access"
+      ],
+      "writes": [
+        "s|fk|public.fleet_access.fleet_access_fleet_id_fleets_id_fkey",
+        "n|fk|public.fleet_access.fleet_access_fleet_id_fleets_id_fkey",
+        "e|fk|public.fleet_access.fleet_access_fleet_id_fleets_id_fkey",
+        "n|con|public.fleet_access.fleet_access_fleet_id_fleets_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.fleet_access",
+        "n|sch|public",
+        "n|tbl|public.fleets",
+        "n|sch|public",
+        "n|col|public.fleet_access.fleet_id",
+        "n|col|public.fleets.id",
+        "e|uniqueness|public.fleets.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "fleet_access_grants"
+      ],
+      "writes": [
+        "s|fk|public.fleet_access_grants.fleet_access_grants_R2QZzVqluhGc_fkey",
+        "n|fk|public.fleet_access_grants.fleet_access_grants_R2QZzVqluhGc_fkey",
+        "e|fk|public.fleet_access_grants.fleet_access_grants_R2QZzVqluhGc_fkey",
+        "n|con|public.fleet_access_grants.fleet_access_grants_R2QZzVqluhGc_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.fleet_access_grants",
+        "n|sch|public",
+        "n|tbl|public.fleets",
+        "n|sch|public",
+        "n|col|public.fleet_access_grants.organisation_id",
+        "n|col|public.fleet_access_grants.fleet_id",
+        "n|col|public.fleets.organisation_id",
+        "n|col|public.fleets.id",
+        "e|uniqueness|public.fleets.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "fleet_access_grants"
+      ],
+      "writes": [
+        "s|fk|public.fleet_access_grants.fleet_access_grants_TdnmZbWTUn8i_fkey",
+        "n|fk|public.fleet_access_grants.fleet_access_grants_TdnmZbWTUn8i_fkey",
+        "e|fk|public.fleet_access_grants.fleet_access_grants_TdnmZbWTUn8i_fkey",
+        "n|con|public.fleet_access_grants.fleet_access_grants_TdnmZbWTUn8i_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.fleet_access_grants",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.fleet_access_grants.organisation_id",
+        "n|col|public.fleet_access_grants.user_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "fleet_service_catalogue"
+      ],
+      "writes": [
+        "s|fk|public.fleet_service_catalogue.fleet_service_catalogue_fleet_id_fleets_id_fkey",
+        "n|fk|public.fleet_service_catalogue.fleet_service_catalogue_fleet_id_fleets_id_fkey",
+        "e|fk|public.fleet_service_catalogue.fleet_service_catalogue_fleet_id_fleets_id_fkey",
+        "n|con|public.fleet_service_catalogue.fleet_service_catalogue_fleet_id_fleets_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.fleet_service_catalogue",
+        "n|sch|public",
+        "n|tbl|public.fleets",
+        "n|sch|public",
+        "n|col|public.fleet_service_catalogue.fleet_id",
+        "n|col|public.fleets.id",
+        "e|uniqueness|public.fleets.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "fleet_access",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "fleet_access_grants",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "fleet_service_catalogue",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access",
+        "name": "fleet_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access",
+        "name": "grants_initialised",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access",
+        "name": "all_members_observer",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "fleet_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "role",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "pairing",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "providers",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_service_catalogue",
+        "name": "fleet_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_service_catalogue",
+        "name": "stargate_origin",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_service_catalogue",
+        "name": "agentsview_origin",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_service_catalogue",
+        "name": "officer_code",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_service_catalogue",
+        "name": "providers",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_service_catalogue",
+        "name": "opencode_roster",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access",
+        "name": "fleet_access_fleet_id_fleets_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "fleet_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "fleets",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "fleet_access_grants_R2QZzVqluhGc_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "fleet_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "fleets",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "fleet_access_grants_TdnmZbWTUn8i_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_service_catalogue",
+        "name": "fleet_service_catalogue_fleet_id_fleets_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "fleet_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "fleets",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "fleet_access_grants_pkey",
+        "columns": [
+          "fleet_id",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access",
+        "name": "fleet_access_pkey",
+        "columns": [
+          "fleet_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_service_catalogue",
+        "name": "fleet_service_catalogue_pkey",
+        "columns": [
+          "fleet_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "fleet_access_grants_role",
+        "value": "\"role\" in ('observer', 'admiral', 'fleetAdmin')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "fleet_access_grants_opt_ins",
+        "value": "\"role\" <> 'observer' or (not \"pairing\" and not \"providers\")",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

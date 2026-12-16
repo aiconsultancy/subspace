@@ -97,6 +97,7 @@ STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
 # against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
 STARGATE_RELEASE = "v0.57.0"
 STARGATE_REF = "9e99375e94ca858f136aaec3af888f2e39ede340"
+SIGNED_CREW_PLUGIN = "plugins/opencode/github"
 # The first merged Stargate change to coordinate automatic offers across shared initiatives.
 SHARED_FLEET_DISPATCH_REF = "84708e478cf5d079fa60f305b1511ee68d86678f"
 LAST_LEGACY_DISPATCH_RELEASE = (0, 54, 0)
@@ -735,7 +736,8 @@ def agent_dispatch_config(value, api, agents):
     Timings default to Stargate's own and use its ranges, so the generated block always passes its check.
     """
     value = fields(value, "agentDispatch", "enabled decisionOutcomeDms pollIntervalSeconds answerTimeoutSeconds retryLadderSeconds "
-                   "assignmentRequests assignmentReminderSeconds readyOffers commentReplyWake morningSummary")
+                   "assignmentRequests assignmentReminderSeconds readyOffers readyOfferParentId fleet "
+                   "commentReplyWake morningSummary")
     settings = {
         "enabled": boolean(value.get("enabled", False)),
         "decisionOutcomeDms": boolean(value.get("decisionOutcomeDms", False)),
@@ -750,6 +752,11 @@ def agent_dispatch_config(value, api, agents):
     settings["assignmentRequests"] = boolean(value.get("assignmentRequests", True))
     settings["commentReplyWake"] = boolean(value.get("commentReplyWake", False)) and settings["enabled"]
     settings["readyOffers"] = boolean(value.get("readyOffers", True))
+    if "readyOfferParentId" in value:
+        settings["readyOfferParentId"] = pattern(value["readyOfferParentId"], UUID, "Ready offer tracker UUID").lower()
+    if "fleet" in value:
+        require(api and api.get("enrolment"), "Dispatch fleet overrides require signed officer access (api.enrolment).")
+        settings["fleet"] = pattern(value["fleet"], r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", "Dispatch fleet slug or UUID")
     settings["assignmentReminderSeconds"] = dispatch_seconds(value.get("assignmentReminderSeconds", 86400),
                                                              "agentDispatch.assignmentReminderSeconds", 3600, 604800)
     settings["retryLadderSeconds"] = [dispatch_seconds(wait, "Each agentDispatch.retryLadderSeconds entry", 60, 604800)
@@ -1359,6 +1366,15 @@ def require_officer_tool_sources(cfg, installed_only=False):
             "The morning summary setting needs a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
             installed_only, marker=marker, pinned=True,
         )
+    if any(person.get("signedPublicationRepos") for person in cfg.get("members", [])):
+        ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
+        check_stargate_source(
+            stargate_checkout(ref), repo, ref, f"{SIGNED_CREW_PLUGIN}/plugin.ts",
+            "Signed crew publication requires a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
+            installed_only, marker="createSignedCrewPlugin", pinned=True,
+            also=((f"{SIGNED_CREW_PLUGIN}/package.json", "stargate-signed-github-publication"),
+                  (f"{SIGNED_CREW_PLUGIN}/local-app.ts", "createCrewAdapter")),
+        )
     paths = []
     capabilities = {}
     manifest = "scripts/officer-tools-contract.json"
@@ -1614,7 +1630,7 @@ def require_reply_dispatch(dispatch, audit_channel):
 
 
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
-    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
+    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
     slug = pattern(cfg["slug"], r"[a-z0-9][a-z0-9-]{0,34}", "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
     naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
@@ -1654,6 +1670,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
              for role, key in ROLE_HARNESS.items()}
     crew = crew_config(cfg.get("crew", {}), {family: {"count": 2, "model": model} for family, model in FAMILIES.items()})
     captain_tools = pattern(cfg.get("captainTools", "standard"), r"standard|delegate", "captain tool policy")
+    build_capacity = pattern(cfg.get("sharedBuildCapacity", "coordinated"), r"coordinated|flock",
+                             "shared build capacity policy")
     local_repositories = repository_config(cfg.get("repositories", []))
     if checkout_rows is None:
         registry = ETC / "fleet-checkouts.json"
@@ -1809,13 +1827,17 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     if check_files:
         slack_model_proxy_uids(agents, operators)
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",
-                           "protectedBranches captainMergeRepositories workflowRepositories")
+                           "protectedBranches captainMergeRepositories captainMergeTargets workflowRepositories crewSignedPublicationRepositories")
     protected = github_policy.get("protectedBranches", ["main", "master", "release/*"])
     require(isinstance(protected, list) and all(isinstance(branch, str) for branch in protected),
             "githubPolicy.protectedBranches must be an array of branch patterns.")
     protected = [pattern(branch, r"[a-zA-Z0-9*?._/-]{1,120}", "GitHub protected branch pattern") for branch in protected]
     merge_checkouts = policy_repositories(github_policy, "captainMergeRepositories", repositories)
+    merge_targets = captain_merge_targets(github_policy, repositories)
+    require(not merge_targets.keys() & merge_checkouts.keys(),
+            "Use only one captain merge policy per repository.")
     workflow_repos = sorted(set(policy_repositories(github_policy, "workflowRepositories", repositories).values()))
+    signed_repos = policy_repositories(github_policy, "crewSignedPublicationRepositories", repositories)
 
     private = fields(credentials, "secrets", "proxyKey ircPasswords ircOperatorPassword ircHistoryPassword apiToken rearAdmiralApiToken incidentMonitoringEnv agentsviewDatabaseUrl agentsviewReaderUrl", ["proxyKey"])
     if {"agentsviewDatabaseUrl", "agentsviewReaderUrl"} & private.keys():
@@ -1889,6 +1911,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     dispatch_token = private.get("rearAdmiralApiToken") or None
     if (dispatch or {}).get("decisionOutcomeDms"):
         require(dispatch_token is None, "Decision outcome DMs use signed officer access. Remove rearAdmiralApiToken.")
+    if (dispatch or {}).get("fleet"):
+        require(dispatch_token is None, "Dispatch fleet overrides use signed officer access. Remove rearAdmiralApiToken.")
     if dispatch and (dispatch_token is not None or not api.get("enrolment")):
         require(dispatch_token is not None, "Agent dispatch is on: supply rearAdmiralApiToken in the secrets file, a "
                 "bearer token for the rear admiral's own Subspace API agent identity (rank rearAdmiral, in this fleet).")
@@ -1903,14 +1927,19 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(not any(repo["private"] for repo in repositories.values()) or len(applications) == len(agents),
             "Private repositories require a distinct GitHub App for the rear admiral and every captain.")
     for person in agents:
-        if (person["role"] == "captain" and merge_checkouts and (app := person.get("githubApp"))
-                and app.get("contents", "write") == "write"):
-            person["mergeCheckouts"] = merge_checkouts
-        # With captainTools delegate, a captain with crew leaves coding to them, whatever its harness.permissions;
-        # a captain without crew has no one to delegate to, so it keeps the standard policy.
+        # A captain with crew delegates coding regardless of harness permissions. A captain without crew keeps
+        # the standard policy.
         delegate = person["role"] == "captain" and captain_tools == "delegate" and bool(person["crew"])
         if delegate:
             person["delegatesCoding"] = True
+        if (person["role"] == "captain" and (app := person.get("githubApp"))
+                and app.get("contents", "write") == "write"):
+            if merge_checkouts:
+                person["mergeCheckouts"] = merge_checkouts
+            if merge_targets:
+                person["mergeTargets"] = merge_targets
+            if delegate and signed_repos:
+                person["signedPublicationRepos"] = signed_repos
         starter = person["harness"]["permissions"] is None
         if starter:
             references = STATE / "references" / person["id"] if cfg.get("repositories") else None
@@ -1946,6 +1975,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "repositoryChecks": repository_checks(cfg.get("repositories", [])),
         "integrations": integrations, "operators": operators, "protectedBranches": protected,
         "captainMergeRepositories": sorted(set(merge_checkouts.values())),
+        "captainMergeTargets": {github_repository(repositories[key]["url"]): target
+                                for key, target in merge_targets.items()},
         "workflowRepositories": workflow_repos,
         "toolchains": tools,
         "systemPackages": toolchains.package_config(cfg.get("systemPackages", [])),
@@ -1964,6 +1995,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "passwords": passwords, "operatorPassword": operator_password, "token": token, "listeners": listeners,
         "historyPassword": history_password(irc, private),
         "captainTools": captain_tools,
+        "sharedBuildCapacity": build_capacity,
         "captainPeerMessages": peer_messages,
         "memory": memory_options,
     }
@@ -2290,6 +2322,20 @@ def policy_repositories(github_policy, key, repositories):
     return found
 
 
+def captain_merge_targets(github_policy, repositories):
+    label = "githubPolicy.captainMergeTargets"
+    targets = github_policy.get("captainMergeTargets", {})
+    require(isinstance(targets, dict), f"{label} must map GitHub repositories to branch names.")
+    names = policy_repositories({"captainMergeTargets": list(targets)}, "captainMergeTargets", repositories)
+    branches = {name.lower(): string(branch, f"{label} branch", maximum=255) for name, branch in targets.items()}
+    require(len(branches) == len(targets), f"{label} must name each repository once.")
+    for branch in branches.values():
+        result = subprocess.run(["/usr/bin/git", "check-ref-format", f"refs/heads/{branch}"], check=False,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        require(result.returncode == 0, f"{label} must name exact Git branches.")
+    return {key: branches[repository.lower()] for key, repository in names.items()}
+
+
 def configure_git(person, user, home, prune, protected, workflow_repos=()):
     settings = {"user.name": person["name"]}
     git = person.get("git", {})
@@ -2315,6 +2361,8 @@ def configure_git(person, user, home, prune, protected, workflow_repos=()):
         if workflow_repos:
             # The credential helper adds Workflows write to push tokens for these repositories only.
             policy["workflowRepositories"] = list(workflow_repos)
+        if signed_repos := person.get("signedPublicationRepos"):
+            policy["signedPublicationRepositories"] = sorted(set(signed_repos.values()))
         if checkouts := person.get("mergeCheckouts"):
             policy["captainMergeCheckouts"] = {str(home / "workspace" / name): repo for name, repo in checkouts.items()}
         packet = {
@@ -2344,6 +2392,7 @@ def configure_github_officer_tools(cfg, homes):
     wrapper_path = APP / "bin/subspace-github-officer"
     registry = {}
     repositories = officer_github_repositories(cfg)
+    workflow_repos = {repository.lower() for repository in cfg.get("workflowRepositories", [])}
     for person in cfg["members"]:
         app = person.get("githubApp")
         if not app or not repositories:
@@ -2353,7 +2402,13 @@ def configure_github_officer_tools(cfg, homes):
         for key, repository in repositories.items():
             owner, name = repository.split("/")
             row = {"owner": owner, "name": name}
-            if person.get("mergeCheckouts", {}).get(key) == f"{owner}/{name}":
+            if key in person.get("signedPublicationRepos", {}):
+                row["crewCheckout"] = str(home / "workspace" / key)
+                if repository.lower() in workflow_repos:
+                    row["publishWorkflows"] = True
+            if branch := person.get("mergeTargets", {}).get(key):
+                row["mergeTarget"] = {"checkout": str(home / "workspace" / key), "base": branch}
+            elif person.get("mergeCheckouts", {}).get(key) == f"{owner}/{name}":
                 row["mergeCheckout"] = str(home / "workspace" / key)
             repos[key] = row
         registry["ss-" + person["id"]] = {
@@ -2577,6 +2632,15 @@ def require_assignment_requests_source(ref, repo):
                           "Agent dispatch needs a Stargate revision with assignment requests. "
                           "Select a compatible --stargate-ref or use --no-agent-dispatch.",
                           False, marker=ASSIGNMENT_REQUESTS_MARKER)
+
+
+def require_ready_offer_parent_source(cfg, *, installed_only):
+    if not issue_dispatch_enabled(cfg) or not cfg["agentDispatch"].get("readyOfferParentId"):
+        return
+    ref = cfg["stargate"]["ref"]
+    check_stargate_source(stargate_checkout(ref), cfg["stargate"]["repo"], ref, ASSIGNMENT_REQUESTS_SOURCE,
+                          "Tracker-scoped Ready offers need a compatible Stargate revision.",
+                          installed_only, marker="readyOfferParentId: Schema.optional", pinned=True)
 
 
 def require_subspace_agents(cfg):
@@ -3072,8 +3136,12 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
                 "system": documents["crew"][worker["id"]],
             }
         if session_id:
+            crew_package = stargate_checkout(cfg["stargate"]["ref"])
+            if person.get("signedPublicationRepos"):
+                crew_package /= SIGNED_CREW_PLUGIN
+                environment["STARGATE_GITHUB_APP_CONFIG"] = str(ETC / "officer-github.json")
             engine["plugins"] = [{
-                "package": str(stargate_checkout(cfg["stargate"]["ref"])),
+                "package": str(crew_package),
                 "options": crew_options(cfg, person, home, engine_port, session_id, workspace),
             }]
             if fleet_tools:
@@ -4215,6 +4283,9 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     rear, *captains = cfg["members"]
     user = f"ss-{rear['id']}"
     ships = [person["id"] for person in captains]
+    auxiliary = {f"fleet-stakeholder-{transport}" for transport in ("slack", "teams")
+                 if cfg["integrations"][transport]}
+    auxiliary.update(slack_bot_id(person["id"]) for person in cfg["members"] if person.get("slack"))
     registry = ETC / "fleet-checkouts.json"
     active = read_json(registry, private=True) if registry.exists() else []
     progress = (read_json(receipt, private=True) if receipt.exists() else
@@ -4308,7 +4379,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     def idle():
         try:
             overview, details = observe()
-            return fleet_checkout.idle(overview, details.__getitem__, ships) and services_idle()
+            return fleet_checkout.idle(overview, details.__getitem__, ships, auxiliary) and services_idle()
         except (OSError, HTTPException, ValueError, KeyError, TypeError):
             return False
 
@@ -4343,7 +4414,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
                 overview, details = observe()
                 expected = {None, *list(candidate["repositories"])[1:]}
                 return (bool(overview.get("admiral")) and not overview.get("overviewStale")
-                        and {ship["id"] for ship in overview["ships"]} == set(ships)
+                        and fleet_checkout.matches_ships((ship["id"] for ship in overview["ships"]),
+                                                         ships, auxiliary)
                         and all(details[person["id"]].get("available")
                                 and not details[person["id"]].get("detailStale")
                                 and not (details[person["id"]].get("crew") or {}).get("partial")
@@ -4697,14 +4769,15 @@ def agent_dispatch_settings(cfg):
                 accounts[name] = person["account"]
     supports_assignment_requests = stargate_has_assignment_requests(cfg)
     signed = dispatch["token"] is None
-    if signed or dispatch["commentReplyWake"] or not dispatch["readyOffers"] or not dispatch["assignmentRequests"]:
+    if (signed or dispatch["commentReplyWake"] or not dispatch["readyOffers"]
+            or not dispatch["assignmentRequests"] or dispatch.get("readyOfferParentId")):
         require(supports_assignment_requests, "This agent dispatch configuration needs a Stargate that supports "
                 "assignment requests. Set stargate.ref to a compatible merged revision.")
     api = {"socketPath": str(agent_socket(rear["id"]))} if signed else {
         "baseUrl": cfg["api"]["url"], "tokenEnv": DISPATCH_TOKEN_ENV,
     }
     block = {
-        "enabled": dispatch["enabled"], "fleet": cfg["slug"],
+        "enabled": dispatch["enabled"], "fleet": dispatch.get("fleet", cfg["slug"]),
         "api": api,
         "messaging": {"type": "irc", "registration": rear["id"], "channel": cfg["irc"]["commandChannel"]},
         "captainAccounts": accounts,
@@ -4720,6 +4793,9 @@ def agent_dispatch_settings(cfg):
         block["morningSummary"] = False
     if supports_assignment_requests and dispatch["enabled"]:
         block["readyOffers"] = dispatch["readyOffers"]
+        if parent := dispatch.get("readyOfferParentId"):
+            require_ready_offer_parent_source(cfg, installed_only=True)
+            block["readyOfferParentId"] = parent
         block["assignmentRequests"] = {
             "reminderSeconds": dispatch["assignmentReminderSeconds"],
             # Replies need a ship route even without crew. Assignment requests still require a capacity reply.
@@ -5145,7 +5221,11 @@ def render(cfg, extra, prune=False, *, install=True):
     elif web_unit in previous_units:
         # The paired management panel's credential is also install-only.
         units.append(web_unit)
-    units.insert(0, render_firewall(cfg, ports, collector_uid))
+    # Checkout changes keep the installed listeners and network policy.
+    if install:
+        units.insert(0, render_firewall(cfg, ports, collector_uid))
+    else:
+        units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
@@ -5407,6 +5487,8 @@ def main(args):
         require_peer_message_source(cfg, installed_only=verb == "render")
         require_slack_participant_source(cfg, installed_only=verb == "render")
         require_officer_tool_sources(cfg, installed_only=verb == "render")
+        if verb != "render":
+            require_ready_offer_parent_source(cfg, installed_only=False)
         if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
             require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"],
                                        installed_only=verb == "render")
@@ -5550,6 +5632,13 @@ def main(args):
             if repos := cfg["captainMergeRepositories"]:
                 print(f"Captain squash merges enabled for {', '.join(repos)}. "
                       "Each captain needs a GitHub App with Contents write.")
+            for repo, branch in cfg["captainMergeTargets"].items():
+                print(f"Captain squash merges enabled for {repo} into {branch}. "
+                      "Each captain needs a GitHub App with Contents write.")
+            for person in cfg["members"]:
+                if repos := person.get("signedPublicationRepos"):
+                    print(f"Signed crew publication for {person['id']} in {', '.join(repos.values())}. "
+                          "The App credential helper uses read-only Git access in those repositories.")
             if repos := cfg["workflowRepositories"]:
                 print(f"Workflow file pushes enabled for {', '.join(repos)}. Each GitHub App installation that "
                       "pushes there needs the Workflows permission approved.")

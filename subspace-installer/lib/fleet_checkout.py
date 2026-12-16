@@ -94,10 +94,15 @@ def additions(current, desired, reservations=None):
         yield short, f"https://github.com/{name}.git"
 
 
-def idle(overview, detail, ships):
+def matches_ships(reported, ships, auxiliary):
+    expected = set(ships)
+    return expected <= set(reported) <= expected | set(auxiliary)
+
+
+def idle(overview, detail, ships, auxiliary=()):
     """Refuse to apply while the Fleet API cannot attest that all officer and crew work is idle."""
     reported = {ship["id"]: ship for ship in overview["ships"]}
-    if overview.get("overviewStale") or set(reported) != set(ships):
+    if overview.get("overviewStale") or not matches_ships(reported, ships, auxiliary):
         return False
     officers = [overview.get("admiral"), *(ship["captain"] for ship in reported.values())]
     if any(not officer or officer.get("activity") not in {"idle", "queued"}

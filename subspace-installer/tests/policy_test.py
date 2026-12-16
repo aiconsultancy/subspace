@@ -646,6 +646,10 @@ class FleetPolicyTests(unittest.TestCase):
         # Unlisted, read-only, a Contents read App or no list at all: exactly the Contents request as before.
         self.assertEqual(credential("example/library.git"), ({"contents": "write"}, ["library"]))
         self.assertEqual(credential("other/project.git"), ({"contents": "write"}, ["project"]))
+        signed = {**policy, "signedPublicationRepositories": ["example/project"]}
+        self.assertEqual(credential("EXAMPLE/project.git", signed), ({"contents": "read"}, ["project"]))
+        self.assertEqual(credential("other/project.git", signed), ({"contents": "read"}, ["project"]))
+        self.assertEqual(credential("example/library.git", signed), ({"contents": "write"}, ["library"]))
         self.assertEqual(credential("example/project.git", read_only=True), ({"contents": "read"}, ["project"]))
         self.assertEqual(credential("example/project.git", {**policy, "contents": "read"}), ({"contents": "read"}, ["project"]))
         without = {key: value for key, value in policy.items() if key != "workflowRepositories"}
@@ -729,6 +733,60 @@ class FleetPolicyTests(unittest.TestCase):
         config["githubPolicy"]["captainMergeRepositories"] = ["example/library"]
         with self.assertRaisesRegex(Invalid, "must name configured GitHub repositories"):
             validate(config, officer_secrets(), check_files=False)
+
+    def test_named_captain_merge_target_keeps_legacy_merge_off(self):
+        config = example_config()
+        config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
+        policy = {"captainMergeTargets": {"EXAMPLE/PROJECT": "integration"}}
+        config["githubPolicy"] = policy
+        config["captains"][0]["githubApp"] = {
+            "appId": 1, "installationId": 2, "clientId": "fixture-client", "botLogin": "fixture[bot]", "botId": 3,
+        }
+        cfg = validate(config, officer_secrets(), check_files=False)
+        rear, captain = cfg["members"]
+        self.assertNotIn("mergeTargets", rear)
+        self.assertNotIn("mergeCheckouts", captain)
+        self.assertEqual(captain["mergeTargets"], {"project": "integration"})
+        instructions = roles.role_documents(cfg, captain, None, Path("/home"))["instructions"]
+        self.assertIn("squash-merge pull requests from the root of your own checkout of `project`", instructions)
+        rules = runtime.harness_permissions(cfg, captain)
+        self.assertEqual(fixture.opencode_decision(rules, "shell", [
+            "subspace-github-officer merge --repo project --pr 4 --expected-head " + "a" * 40]), "allow")
+        self.assertNotIn({"action": "shell", "resource": "subspace-github gh pr merge *", "effect": "allow"}, rules)
+        policy["captainMergeRepositories"] = ["example/project"]
+        with self.assertRaisesRegex(Invalid, "only one captain merge policy"):
+            validate(config, officer_secrets(), check_files=False)
+        del policy["captainMergeRepositories"]
+        policy["captainMergeTargets"] = {"example/project": "release/*"}
+        with self.assertRaisesRegex(Invalid, "exact Git branches"):
+            validate(config, officer_secrets(), check_files=False)
+
+    def test_signed_crew_publication_is_opt_in_for_delegate_captains_and_named_repositories(self):
+        config = example_config()
+        config["captainTools"] = "delegate"
+        config["repositories"] = [
+            {"id": "project", "url": "https://github.com/example/project.git"},
+            {"id": "library", "url": "https://github.com/example/library.git"},
+        ]
+        config["githubPolicy"] = {"crewSignedPublicationRepositories": ["example/project"]}
+        config["captains"][0]["githubApp"] = {
+            "appId": 1, "installationId": 2, "clientId": "fixture-client", "botLogin": "fixture[bot]", "botId": 3,
+        }
+        cfg = validate(config, officer_secrets(), check_files=False)
+        rear, captain = cfg["members"]
+        self.assertNotIn("signedPublicationRepos", rear)
+        self.assertEqual(captain["signedPublicationRepos"], {"project": "example/project"})
+        home = Path("/fixture/officer")
+        with patch.object(runtime, "write") as write:
+            runtime.configure_github_officer_tools(cfg, {captain["id"]: home})
+        policy = json.loads(write.call_args_list[0].args[1])[f"ss-{captain['id']}"]
+        self.assertFalse(policy["directPublication"])
+        self.assertEqual(policy["repos"]["project"]["crewCheckout"], str(home / "workspace/project"))
+        self.assertNotIn("crewCheckout", policy["repos"]["library"])
+
+        config["captainTools"] = "standard"
+        _, captain = validate(config, officer_secrets(), check_files=False)["members"]
+        self.assertNotIn("signedPublicationRepos", captain)
 
     def test_only_fast_forward_updates_pass_for_protected_branches(self):
         url = "https://github.com/example/project.git"
@@ -936,8 +994,36 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(engine["permissions"], captain["harness"]["permissions"])
         environment = saved["engine-ouzel"]["environment"]
         self.assertEqual(environment["OPENCODE_AUTHORIZATION"], next(iter(headers.values())))
+        self.assertNotIn("STARGATE_GITHUB_APP_CONFIG", environment)
         self.assertIn("fleet-crew", documents["skills"])
         self.assertIn("stargate_crew", documents["instructions"])
+
+    def test_signed_captain_engine_loads_one_crew_plugin_with_the_existing_options(self):
+        config = example_config()
+        config["captainTools"] = "delegate"
+        config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
+        config["githubPolicy"] = {"crewSignedPublicationRepositories": ["example/project"]}
+        config["captains"][0]["githubApp"] = {
+            "appId": 1, "installationId": 2, "clientId": "fixture-client", "botLogin": "fixture[bot]", "botId": 3,
+        }
+        cfg = validate(config, officer_secrets(), check_files=False)
+        _, captain = cfg["members"]
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
+        workspace = home / "workspace"
+        documents = roles.role_documents(cfg, captain, Path("/references/atlas"), home)
+        with patch.object(runtime, "directory"), patch.object(runtime, "save_settings") as save, \
+                patch.object(runtime, "serve_unit"):
+            runtime.render_engine(cfg, captain, home, workspace, 4097, b"seed", documents, "ses_fixture",
+                                  fleet_tools=True)
+        saved = {call.args[0]: call.args[1] for call in save.call_args_list}
+        source = runtime.stargate_checkout(cfg["stargate"]["ref"])
+        self.assertEqual(saved["opencode-ouzel"]["plugins"], [
+            {"package": str(source / "plugins/opencode/github"),
+             "options": runtime.crew_options(cfg, captain, home, 4097, "ses_fixture", workspace)},
+            {"package": str(source / "src/fleet"), "options": {"socketPath": str(runtime.fleet_socket("ouzel"))}},
+        ])
+        self.assertEqual(saved["engine-ouzel"]["environment"]["STARGATE_GITHUB_APP_CONFIG"],
+                         str(runtime.ETC / "officer-github.json"))
 
     def test_operator_rules_can_restrict_the_captain_effort_grant(self):
         config, secrets = example_config(), officer_secrets()
@@ -1697,6 +1783,28 @@ class CaptainPolicyTests(unittest.TestCase):
             self.assertIn("Confirm release", prompt)
             self.assertNotIn("pg_ctl", prompt)
 
+    def test_shared_build_capacity_selects_one_consistent_policy_for_all_roles(self):
+        for mode in ("coordinated", "flock"):
+            with self.subTest(mode=mode):
+                cfg = captain_fleet(sharedBuildCapacity=mode)
+                rear, captain, _ = cfg["members"]
+                docs = roles.role_documents(cfg, captain, None, Path("/h"))
+                rear_docs = roles.role_documents(cfg, rear, None, Path("/h"))
+                for name in ("fleet-captain", "fleet-crew"):
+                    guide = docs["skills"][name]
+                    self.assertIn("flock -n -E 75 --close /opt/subspace-fleet", guide)
+                    self.assertIn("memory.pressure", guide)
+                    self.assertIn("$HOME/.local/state/subspace/handoffs", guide)
+                    self.assertEqual("Wait for the rear admiral's grant" in guide, mode == "coordinated")
+                    self.assertEqual("without a chat grant" in guide, mode == "flock")
+                    self.assertEqual("Release the slot in the same thread" in guide, mode == "coordinated")
+                rear_skill = rear_docs["skills"]["fleet-rear-admiral"]
+                self.assertEqual("Confirm release" in rear_skill, mode == "coordinated")
+                self.assertEqual("priority conflicts, recurring contention" in rear_skill, mode == "flock")
+        self.assertEqual(captain_fleet()["sharedBuildCapacity"], "coordinated")
+        with self.assertRaisesRegex(Invalid, "shared build capacity policy"):
+            captain_fleet(sharedBuildCapacity="automatic")
+
     def test_crew_readiness_guidance_reaches_standard_and_delegate_captains(self):
         for tools in ("standard", "delegate"):
             with self.subTest(tools=tools):
@@ -2159,6 +2267,34 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertFalse(block["readyOffers"])
         self.assertTrue(block["assignmentRequests"]["shipChannels"])
         self.assertEqual(environment, {})
+
+    def test_scoped_offers_keep_the_existing_fleet_identity_and_fail_closed_on_old_stargate(self):
+        tracker = "00000000-0000-4000-8000-000000000033"
+        self.enable(fleet="registered-fleet", readyOfferParentId=tracker, assignmentRequests=False)
+        with self.assertRaisesRegex(Invalid, "fleet overrides require signed"):
+            validate(self.config, self.secrets)
+        self.config["api"]["enrolment"] = True
+        del self.secrets["apiToken"]
+        with self.assertRaisesRegex(Invalid, "fleet overrides use signed officer access"):
+            validate(self.config, self.secrets)
+        del self.secrets["rearAdmiralApiToken"]
+        cfg = validate(self.config, self.secrets)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(runtime, "stargate_checkout", return_value=Path(directory)):
+            schema = Path(directory) / runtime.ASSIGNMENT_REQUESTS_SOURCE
+            schema.parent.mkdir(parents=True)
+            schema.write_text(runtime.ASSIGNMENT_REQUESTS_MARKER)
+            with self.assertRaisesRegex(Invalid, "Tracker-scoped"):
+                runtime.agent_dispatch_settings(cfg)
+            schema.write_text(runtime.ASSIGNMENT_REQUESTS_MARKER + "\nreadyOfferParentId: Schema.optional")
+            block, _ = runtime.agent_dispatch_settings(cfg)
+        self.assertEqual(block["fleet"], "registered-fleet")
+        self.assertEqual(block["readyOfferParentId"], tracker)
+        self.assertIsNone(block["assignmentRequests"])
+        with patch.object(runtime, "check_stargate_source") as support_check:
+            runtime.require_ready_offer_parent_source(cfg, installed_only=False)
+        self.assertFalse(support_check.call_args.args[5])
+        self.assertTrue(support_check.call_args.kwargs["pinned"])
 
     def test_initiative_morning_summary_uses_the_rear_admiral_signing_socket(self):
         summary = {"scope": "initiative", "timezone": "Europe/London"}
@@ -3240,6 +3376,18 @@ class RepositoryAccessTests(unittest.TestCase):
         self.assertIn("scripts/github-local-app.ts", command[1])
         self.assertEqual(command[2], 0o755)
 
+        captain, = cfg["members"]
+        del captain["mergeCheckouts"]
+        captain["mergeTargets"] = {"project": "integration"}
+        with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime, "ETC", self.work / "etc"), \
+                patch.object(runtime, "write") as write:
+            runtime.configure_github_officer_tools(cfg, {"ouzel": home})
+        registry = json.loads(write.call_args_list[0].args[1])
+        self.assertEqual(registry["ss-ouzel"]["repos"]["project"], {
+            "owner": "example", "name": "actual-repo",
+            "mergeTarget": {"checkout": str(home / "workspace/project"), "base": "integration"},
+        })
+
     def test_github_app_without_a_github_repository_has_no_officer_tool(self):
         config = example_config()
         config["repositories"] = [{"id": "project", "url": "https://git.example.test/team/project.git"}]
@@ -3318,6 +3466,26 @@ class RepositoryAccessTests(unittest.TestCase):
             runtime.require_officer_tool_sources(cfg, installed_only=True)
             cfg["repositories"]["project"]["url"] = "https://github.com/example/project.git"
             with self.assertRaisesRegex(Invalid, "lacks scripts/github-officer.ts"):
+                runtime.require_officer_tool_sources(cfg, installed_only=True)
+
+    def test_signed_crew_publication_requires_a_complete_installed_plugin(self):
+        cfg = {
+            "members": [{"signedPublicationRepos": {"project": "example/project"}}],
+            "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40},
+        }
+        with patch.object(runtime, "APP", self.work / "app"):
+            source = runtime.stargate_checkout(cfg["stargate"]["ref"]) / "plugins/opencode/github"
+            source.mkdir(parents=True)
+            (source / "plugin.ts").write_text("createSignedCrewPlugin")
+            (source / "local-app.ts").write_text("createCrewAdapter")
+            with self.assertRaisesRegex(Invalid, "Signed crew publication requires a compatible Stargate"):
+                runtime.require_officer_tool_sources(cfg, installed_only=True)
+
+            (source / "package.json").write_text('{"name":"stargate-signed-github-publication"}')
+            runtime.require_officer_tool_sources(cfg, installed_only=True)
+
+            (source / "plugin.ts").write_text("publishCrewCommit")
+            with self.assertRaisesRegex(Invalid, "Signed crew publication requires a compatible Stargate"):
                 runtime.require_officer_tool_sources(cfg, installed_only=True)
 
     def test_no_officer_tools_needs_no_stargate_source(self):

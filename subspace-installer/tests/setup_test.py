@@ -1208,6 +1208,14 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(upgraded["captains"], ["Pavo"])
         self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40)["crew"], config["crew"])
 
+    def test_upgrade_preserves_shared_build_capacity(self):
+        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Pavo", "--no-demo"]
+        answers, members, config, _, _ = self.generate(argv)
+        self.assertNotIn("sharedBuildCapacity", config)
+        config["sharedBuildCapacity"] = "flock"
+        upgraded = self.rerun(answers, config)
+        self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40)["sharedBuildCapacity"], "flock")
+
     def test_captain_delegate_policy_grants_pull_requests_and_leaves_coding_to_crew(self):
         args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                 "--no-demo", "--repositories", "https://github.com/example/project.git", "--captain-tools", "delegate",
@@ -1786,6 +1794,23 @@ class SetupInputsTests(unittest.TestCase):
         api_env.write_text("AUTH_PROVIDERS=workos\nENABLE_DEV_AUTH=false\n")
         config, cfg = dry_run()
         self.assertNotIn("api", config)
+
+    def test_fleet_service_registration_runs_the_service_only_command_as_root(self):
+        fleet_id = "00000000-0000-4000-8000-000000000001"
+        request = b'{"stargate":"https://fleet.example.com"}\n'
+        with tempfile.TemporaryDirectory() as work, patch.object(fleet_setup, "INPUTS", Path(work)), \
+                patch.object(fleet_setup, "compose") as compose:
+            (Path(work) / "api.env").touch()
+            fleet_setup.register_fleet_services([fleet_id, "-"], io.BytesIO(request))
+            compose.assert_called_once_with("exec", "-u", "0", "-T", "api", "bun", "run", "--silent",
+                                            "auth:provision-fleet", "--services-for", fleet_id,
+                                            input_text=request.decode())
+            for arguments, payload, detail in ((["bad-id", "-"], request, "Usage:"),
+                                               ([fleet_id, "-"], b" " * (65536 + 1), "64 KiB"),
+                                               ([fleet_id, "-"], b"\xff", "UTF-8")):
+                with self.assertRaisesRegex(fleet_setup.SetupError, detail):
+                    fleet_setup.register_fleet_services(arguments, io.BytesIO(payload))
+            self.assertEqual(compose.call_count, 1)
 
     def test_further_fleet_registration_carries_its_records_and_is_checked(self):
         argv = ["--name", "Fleet Two", "--rear-admiral", "Nova", "--captains", "Lark, Vireo",

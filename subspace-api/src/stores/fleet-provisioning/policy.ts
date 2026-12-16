@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { validateFleetServices } from "../../fleet-access-schema";
 import { reconcileFleetOfficer } from "../agent-catalogue/policy";
 import type { Member } from "../../identity";
 import { problem } from "../../problems";
@@ -37,7 +38,14 @@ export function validateRoster(spec: FleetProvisionInput) {
     if (new Set(values.map(lower)).size !== values.length)
       return Effect.fail(new BootstrapRefused(`${label} must differ, ignoring case.`));
   }
-  return Effect.void;
+  const services = spec.fleetAccess?.services;
+  return services
+    ? Effect.try({
+        try: () => validateFleetServices(services),
+        catch: (error) =>
+          new BootstrapRefused(error instanceof Error ? error.message : "Invalid fleet services."),
+      })
+    : Effect.void;
 }
 
 function reconcileFleet(
@@ -60,7 +68,7 @@ function reconcileFleet(
         summary: "Reconciled the fleet on the API host.",
         changes: { slug: saved.slug, version: saved.version },
       });
-    return { id: saved.id, slug: saved.slug, organisationId };
+    return { id: saved.id, slug: saved.slug, organisationId, created: !old };
   });
 }
 
@@ -152,6 +160,7 @@ export const provisionFleetWith = (
     });
     if (registered) yield* edits.audit(organisation.id, registered);
     const fleet = yield* reconcileFleet(edits, owner, spec.fleet);
+    if (spec.fleetAccess) yield* edits.access(owner, fleet.id, fleet.created, spec.fleetAccess);
     const officers = yield* reconcileRoster(edits, owner, fleet, spec);
     const initiativeId = yield* edits.initiative(owner, fleet, spec);
     const projects = yield* edits.projects(organisation.id, spec.repositories ?? []);
