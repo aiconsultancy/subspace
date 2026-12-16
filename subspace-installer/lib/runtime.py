@@ -3878,7 +3878,7 @@ def render_firewall(cfg, engines, collector_uid=None):
             service_clients.setdefault(service, set()).add(web_uid)
     gateway_rules = None
     if local_gateway := cfg.get("loopbackGateway"):
-        local_gateway_uid = web.gateway_uid(local_gateway, {0, *admins, *service_ids, *clients, web_uid})
+        local_gateway_uid = web.gateway_uid(local_gateway, cfg["sites"], {0, *admins, *service_ids, *clients, web_uid})
         targets = {ports[service] for service in local_gateway["services"]}
         for service in local_gateway["services"]:
             service_clients.setdefault(service, set()).add(local_gateway_uid)
@@ -5534,7 +5534,7 @@ def main(args):
         if local_gateway := cfg["loopbackGateway"]:
             protected = {0, *(pwd.getpwnam(user).pw_uid for user in cfg["operators"])}
             protected.update(int(path.read_text()) for path in (STATE / "identity").glob("*"))
-            web.gateway_uid(local_gateway, protected)
+            web.gateway_uid(local_gateway, cfg["sites"], protected)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:

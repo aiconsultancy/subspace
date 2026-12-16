@@ -204,12 +204,13 @@ def loopback_gateway(value, sites, services, members):
     return {**value, "services": [UPSTREAMS[name] for name in value["services"]]}
 
 
-def gateway_uid(gateway, protected):
+def gateway_uid(gateway, sites, protected):
+    overlays = {pwd.getpwnam(site["overlayUser"]).pw_uid for site in sites if "overlayUser" in site}
     try:
         user = pwd.getpwnam(gateway["user"])
     except KeyError:
         raise Invalid("The loopbackGateway account does not exist.") from None
-    require(user.pw_uid not in protected and user.pw_uid != 0
+    require(user.pw_uid not in protected | overlays and user.pw_uid != 0
             and user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
             "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
     return user.pw_uid
