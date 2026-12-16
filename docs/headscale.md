@@ -217,7 +217,11 @@ on devices that already reach the fleet's private operator HTTPS network.
 2. Set `openCodePairing: true` in the installer's `officerCode` object and
    apply the private gateway configuration. Each route checks the paired
    credential against the API for its own officer before sending a request
-   to the loopback engine. This opt-in caps HTTP responses on that private
+   to the loopback engine. The installer configures the gateway to accept
+   the OpenCode Desktop renderer origin and the request headers used by
+   version 2.5.1 to load session messages. Desktop requests use the paired
+   credential. Embedded browser requests use their existing session cookie.
+   This opt-in caps HTTP responses on that private
    listener at five minutes and sets the same limit on paired WebSockets.
    Use a separate bind address for sites that need longer responses.
 3. Confirm that the gateway refuses an unpaired client, then publish the
@@ -225,8 +229,9 @@ on devices that already reach the fleet's private operator HTTPS network.
    `openCodeRoster` includes the officer IDs, names, HTTPS origins and crew names.
 4. In Subspace, open **OpenCode**, choose **Pair OpenCode Desktop…** and copy the fleet link.
    In OpenCode Desktop, choose **Pair a Subspace fleet…** from **Add server**
-   and paste it once. Choose a ship and open its officer and crew sessions. Repeat
-   for each ship.
+   and paste it once. Open an existing officer session on each server and
+   confirm that its messages load. Open an existing crew session on each server
+   that has crew.
 
 The link lasts up to five minutes. Its code stays in the URL fragment until
 the extension sends it in the redemption request body. Each officer receives

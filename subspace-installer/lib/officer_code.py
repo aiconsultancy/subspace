@@ -16,6 +16,9 @@ REQUIRED = {"address", "domain", "fleetId", "apiOrigin"}
 TLS = {"tlsCertificate", "tlsPrivateKey"}
 OPTIONAL = {"openCodePairing"}
 PAIRED_STREAM_LIMIT = "5m"
+DESKTOP_ORIGIN = "oc://renderer"
+DESKTOP_REQUEST_HEADERS = ("Authorization, Content-Type, Last-Event-ID, X-OpenCode-Capabilities, "
+                           "X-OpenCode-Directory, X-OpenCode-Workspace")
 
 
 def config(value, check_files):
@@ -68,12 +71,40 @@ def paired_route(options, officer, upstream, auth):
     if not options.get("openCodePairing"):
         return "", ""
     check = f"/api/v1/fleets/{options['fleetId']}/opencode-pairings/check/officer-code-{officer}"
-    matchers = """    @pairedClient header Authorization "Basic *"
+    matchers = f"""    @desktopOrigin header Origin "{DESKTOP_ORIGIN}"
+    @desktopCookie {{
+        header Origin "{DESKTOP_ORIGIN}"
+        header Cookie *
+    }}
+    @desktopPreflight {{
+        method OPTIONS
+        header Origin "{DESKTOP_ORIGIN}"
+        header Access-Control-Request-Method *
+    }}
+    @pairedClient header Authorization "Basic *"
     @pairedAllowed vars opencode_pair_authorised yes
     @pairedRestricted path /api/pair /auth/connect /auth/connect/* /api/shell /api/shell/* /api/pty /api/pty/* /api/credential /api/credential/* /api/debug /api/debug/* /api/rpc /api/rpc/* /api/experimental/config /api/experimental/config/* /api/experimental/integration /api/experimental/integration/* /api/experimental/mcp /api/experimental/mcp/*
     @pairedRestrictedSession path_regexp ^/api/(session/[^/]+/shell|integration/[^/]+/connect)(/|$)
 """
-    route = f"""        handle @pairedClient {{
+    route = f"""        respond @desktopCookie 403
+        header @desktopOrigin {{
+            >Access-Control-Allow-Origin "{DESKTOP_ORIGIN}"
+            +Vary Origin
+        }}
+        handle @desktopPreflight {{
+            route {{
+                respond @pairedRestricted 404
+                respond @pairedRestrictedSession 404
+                header {{
+                    Access-Control-Allow-Methods "GET, HEAD, POST, PUT, PATCH, DELETE"
+                    Access-Control-Allow-Headers "{DESKTOP_REQUEST_HEADERS}"
+                    +Vary Access-Control-Request-Method
+                    +Vary Access-Control-Request-Headers
+                }}
+                respond "" 204
+            }}
+        }}
+        handle @pairedClient {{
             route {{
                 respond @pairedRestricted 404
                 respond @pairedRestrictedSession 404
@@ -102,10 +133,13 @@ def paired_route(options, officer, upstream, auth):
                     header_up Authorization "Basic {auth}"
                     header_up X-Forwarded-Proto https
                     header_down -Set-Cookie
+                    header_down -Access-Control-Allow-Origin
+                    header_down -Access-Control-Allow-Credentials
                 }}
                 respond 401
             }}
         }}
+        respond @desktopOrigin 401
 """
     return matchers, route
 
@@ -118,13 +152,16 @@ def caddyfile(options, routes, ports, password, tls):
         origin = route["url"]
         auth = base64.b64encode(f"opencode:{password(officer)}".encode()).decode()
         matchers, paired = paired_route(options, officer, ports[officer], auth)
+        paired_origin = f'\n            header Origin "{DESKTOP_ORIGIN}"' if paired else ""
         chunks.append(f"""{origin} {{
     bind {options['address']}
     {tls}
 
     @foreignOrigin {{
         header Origin *
-        not header Origin {origin}
+        not {{
+            header Origin {origin}{paired_origin}
+        }}
     }}
     @unsafeRequest {{
         not method GET HEAD OPTIONS
