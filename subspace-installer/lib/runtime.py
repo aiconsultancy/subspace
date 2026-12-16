@@ -1630,7 +1630,7 @@ def require_reply_dispatch(dispatch, audit_channel):
 
 
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
-    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
+    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites loopbackGateway impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
     slug = pattern(cfg["slug"], r"[a-z0-9][a-z0-9-]{0,34}", "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
     naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
@@ -1805,9 +1805,13 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     engines = {number: engine_owner(officer) for officer, number in engine_ports().items()}
     reserved = {**{number: owners.get(number, "a fleet listener's") for number in {*listeners, *occupied}}, **engines}
     sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners)
+    local_gateway = web.loopback_gateway(cfg.get("loopbackGateway"), sites, services, agents,
+                                         reserved=reserved, officer_code_enabled=bool(officer_web))
     # The web server's private listeners, and the other loopback services its sites name: no engine may take
     # their ports.
     web_ports = {site["port"] for site in sites} | {site["target"] for site in sites if type(site["upstream"]) is int}
+    if local_gateway:
+        web_ports.update(local_gateway["enginePorts"].values())
     listeners.extend(sorted((web_ports | ({443} if officer_web else set())) - set(listeners)))
     require(not (api or {}).get("fleetApiUrl") or stargate_api,
             "api.fleetApiUrl is the address of Stargate's Fleet API, which is off: set stargate.api, or remove it.")
@@ -1983,7 +1987,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         # The base screenshot tools (lib/screenshots.py): on unless fleet.json says "screenshots": false.
         "screenshots": boolean(cfg.get("screenshots", True)),
         "mockupPreviews": previews, "impeccable": boolean(cfg.get("impeccable", True)),
-        "officerCode": officer_web, "sites": sites,
+        "officerCode": officer_web, "sites": sites, "loopbackGateway": local_gateway,
         "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
         "stargate": {**source({key: stargate[key] for key in ("repo", "ref") if key in stargate},
                               "Stargate source", STARGATE_REPO, compatible_ref), "api": stargate_api},
@@ -3867,7 +3871,8 @@ def render_firewall(cfg, engines, collector_uid=None):
         for uid in preview_clients:
             allowed.update(network.destinations(LOOPBACK, ports["previews"], uid))
     service_clients = {"previews": preview_clients} if preview_clients else {}
-    if participant_uids := slack_model_proxy_uids(cfg["members"], cfg["operators"]):
+    participant_uids = slack_model_proxy_uids(cfg["members"], cfg["operators"])
+    if participant_uids:
         service_clients["proxy"] = participant_uids
     if collector_uid is not None:
         service_clients.setdefault("proxy", set()).add(collector_uid)
@@ -3875,6 +3880,22 @@ def render_firewall(cfg, engines, collector_uid=None):
     for service in web.services(cfg["sites"]):
         if service in ports:
             service_clients.setdefault(service, set()).add(web_uid)
+    gateway_rules = None
+    if local_gateway := cfg.get("loopbackGateway"):
+        protected = {0, *admins, *service_ids, *clients, *participant_uids, collector_uid, web_uid}
+        local_gateway_uid = web.gateway_uid(local_gateway, cfg["sites"], protected)
+        targets = {ports[service] for service in local_gateway["services"]}
+        for service in local_gateway["services"]:
+            service_clients.setdefault(service, set()).add(local_gateway_uid)
+        aliases = {}
+        for officer in local_gateway["officers"]:
+            port = engines[officer]
+            if alias := local_gateway["enginePorts"].get(officer):
+                aliases[alias] = port
+            else:
+                engine_clients[port].add(local_gateway_uid)
+                targets.add(port)
+        gateway_rules = (local_gateway_uid, local_gateway["port"], targets, aliases)
     # A loopback site's listener is for its overlay node's forwarding alone (web.check_host found the account).
     loopback_sites = {(site["address"], site["port"]): {pwd.getpwnam(site["overlayUser"]).pw_uid}
                       for site in cfg["sites"] if "overlayUser" in site}
@@ -3882,7 +3903,8 @@ def render_firewall(cfg, engines, collector_uid=None):
     write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
                                 officers=officers.values(), dns=dns, allowed=allowed, clients=service_clients,
                                 loopback_sites=loopback_sites, history_reader=history_reader,
-                                web_uid=web_uid, web_allowed=web_allowed, engine_clients=engine_clients), 0o600)
+                                web_uid=web_uid, web_allowed=web_allowed, engine_clients=engine_clients,
+                                gateway=gateway_rules), 0o600)
     write(SYSTEMD / FIREWALL, "\n".join([
         "[Unit]", "Description=Subspace fleet local service firewall",
         "After=nftables.service",
@@ -5518,6 +5540,10 @@ def main(args):
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
         web.check_files(cfg["sites"], site_files)
         web.check_host(cfg["sites"])
+        if local_gateway := cfg["loopbackGateway"]:
+            protected = {0, *(pwd.getpwnam(user).pw_uid for user in cfg["operators"])}
+            protected.update(int(path.read_text()) for path in (STATE / "identity").glob("*"))
+            web.gateway_uid(local_gateway, cfg["sites"], protected)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:

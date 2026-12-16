@@ -52,8 +52,8 @@ NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 FILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 PATH = re.compile(r"/[A-Za-z0-9._~/-]{0,200}")
 TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{16,4096}")
-FIELDS = {"name", "hosts", "address", "port", "upstream", "certificate", "key", "allow", "paths", "methods",
-          "readGateway", "fleetRead", "management", "overlayUser"}
+FIELDS = {"name", "hosts", "address", "port", "upstream", "upstreamHost", "certificate", "key", "allow",
+          "paths", "methods", "readGateway", "fleetRead", "management", "overlayUser"}
 REQUIRED = {"name", "hosts", "address", "upstream", "certificate", "key", "allow"}
 # The paired CLIProxyAPI panel: the marker the bootstrap script signs in with, and the template delimiters that
 # keep the panel's own text inert while the page inserts the script.
@@ -182,6 +182,54 @@ def egress(cfg, engines):
 
 # Configuration -------------------------------------------------------------------------------------------------
 
+def loopback_gateway(value, sites, services, members, *, reserved=(), officer_code_enabled=False):
+    """The dedicated account and local fleet services of an operator-supplied gateway."""
+    if value is None:
+        return None
+    require(isinstance(value, dict) and value.keys() in ({"user", "port", "services", "officers"},
+                                                          {"user", "port", "services", "officers", "enginePorts"}),
+            "loopbackGateway needs user, port, services and officers.")
+    user, port = value["user"], value["port"]
+    require(isinstance(user, str) and ACCOUNT.fullmatch(user) and user != "root" and not user.startswith("ss-"),
+            "loopbackGateway needs a dedicated local service account.")
+    require(type(port) is int and 1 <= port < PRIVILEGED_PORTS
+            and any(site["upstream"] == port and site.get("upstreamHost") for site in sites),
+            "loopbackGateway port must be a privileged numbered site upstream with upstreamHost.")
+    require((port != 443 or not officer_code_enabled) and all(site["port"] != port for site in sites),
+            "loopbackGateway port cannot be a site listener.")
+    officer_ids = {member["id"] for member in members if member["harness"]["type"] == "opencode"}
+    allowed = {"services": {name for name in ("stargate", "agentsview") if services.get(UPSTREAMS[name])},
+               "officers": officer_ids}
+    for key, names in allowed.items():
+        current = value[key]
+        require(isinstance(current, list) and all(isinstance(item, str) and item in names for item in current)
+                and len(set(current)) == len(current), f"loopbackGateway {key} must name enabled targets once each.")
+    require(value["services"] or value["officers"], "loopbackGateway needs at least one target.")
+    aliases = value.get("enginePorts", {})
+    occupied = {port, *(site["port"] for site in sites), *(site["target"] for site in sites), *reserved}
+    require(isinstance(aliases, dict) and aliases.keys() <= set(value["officers"])
+            and all(type(alias) is int and 1024 <= alias <= 65535 and alias not in occupied for alias in aliases.values())
+            and len(set(aliases.values())) == len(aliases),
+            "loopbackGateway enginePorts must map configured officers to distinct unused loopback ports.")
+    return {**value, "services": [UPSTREAMS[name] for name in value["services"]], "enginePorts": aliases}
+
+
+def gateway_uid(gateway, sites, protected):
+    # A local user must never claim the listener while the authenticating gateway is stopped.
+    cutoff = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start").read_text().strip()
+    require(cutoff.isdecimal() and gateway["port"] < int(cutoff),
+            "loopbackGateway port must require a bind capability on this host.")
+    overlays = {pwd.getpwnam(site["overlayUser"]).pw_uid for site in sites if "overlayUser" in site}
+    try:
+        user = pwd.getpwnam(gateway["user"])
+    except KeyError:
+        raise Invalid("The loopbackGateway account does not exist.") from None
+    require(user.pw_uid not in protected | overlays and user.pw_uid != 0
+            and user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
+            "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
+    return user.pw_uid
+
+
 def config(value, ports, reserved, officer_hosts=(), protected={}):
     """fleet.json's sites, checked, each with its loopback target port (None for previews). ports maps each fleet
     service the fleet runs, by UPSTREAMS key, to its loopback port. reserved maps the ports no site listens on (the
@@ -206,6 +254,11 @@ def config(value, ports, reserved, officer_hosts=(), protected={}):
         site.update(listener(entry, label, reserved, overlays))
         site["hosts"] = hostnames(entry["hosts"], site, label, hosts)
         site.update(upstream(entry["upstream"], label, ports, refused))
+        if "upstreamHost" in entry:
+            name = entry["upstreamHost"]
+            require(type(site["upstream"]) is int and name in site["hosts"],
+                    f"{label} upstreamHost requires a numbered upstream and a host listed by the site.")
+            site["upstreamHost"] = name
         for key in ("certificate", "key"):
             site[key] = secret_name(entry[key], f"{label} {key}")
         site["allow"] = networks(entry["allow"], f"{label} allow")
@@ -795,8 +848,12 @@ def site_block(site, context):
         handlers.append("respond @offMethod 403")
     upstream = site["upstream"]
     target = f"127.0.0.1:{site['target']}"
-    # The API sees the name its clients used, as its own origin; other upstreams their own loopback name.
-    host = "" if upstream == "api" else "\n            header_up Host {upstream_hostport}"
+    # The API sees the client's origin name. A numbered upstream may need a fixed virtual host.
+    upstream_host = site.get("upstreamHost", "{upstream_hostport}")
+    host = "" if upstream == "api" else f"\n            header_up Host {upstream_host}"
+    if "upstreamHost" in site:
+        matchers.append("@wrongSni expression {http.request.tls.server_name} != {http.request.host}")
+        handlers.append("respond @wrongSni 421")
     if upstream == "api":
         matchers.append(f"@devSignIn path {DEV_SIGN_IN}*")
         handlers.append("respond @devSignIn 404")
