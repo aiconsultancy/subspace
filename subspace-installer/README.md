@@ -128,7 +128,7 @@ Use `--oauth-callback-port` and an SSH tunnel for a browser callback on a
 remote VM. The installer leaves OAuth and model use to the operator.
 Provider credentials are kept under `/var/lib/subspace-fleet/proxy/auth`. Restart
 `subspace-fleet-proxy.service` if the process has not picked up the new
-credentials. CLIProxyAPI uses its standard routing. The [upstream CLI flags](https://github.com/router-for-me/CLIProxyAPI/blob/v8.0.78/cmd/server/main.go)
+credentials. CLIProxyAPI uses its standard routing. The [upstream CLI flags](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.29/cmd/server/main.go)
 describe the available logins.
 
 ### Officer models
