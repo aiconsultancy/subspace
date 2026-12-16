@@ -188,7 +188,7 @@ def web_rules(uid, dns, allowed):
 
 
 def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allowed=(), clients={},
-          loopback_sites={}, history_reader=None, web_uid=None, web_allowed=(), engine_clients={}):
+          loopback_sites={}, history_reader=None, web_uid=None, web_allowed=(), engine_clients={}, gateway=None):
     """Match local client socket owners, independently of the listener UID. clients maps a service to further
     UIDs that may connect to it, such as the captains to previews and the web server to the services its sites
     name. loopback_sites maps a loopback site listener, (address, port), to the overlay node UIDs that alone, with
@@ -221,6 +221,16 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
         output.append(f'        oifname "lo" {family} daddr {address} tcp dport {port} meta skuid != {{ {ids} }} '
                       "reject with tcp reset")
         inbound.append(f'        iifname != "lo" {family} daddr {address} tcp dport {port} reject with tcp reset')
+    if gateway:
+        uid, port, targets = gateway
+        allowed = ", ".join(str(target) for target in sorted(targets))
+        output[:0] = [
+            f'        oifname "lo" tcp dport {port} meta skuid != {{ 0, {web_uid} }} reject with tcp reset',
+            f"        meta skuid {uid} ct state established,related accept",
+            f"        meta skuid {uid} ip daddr 127.0.0.1 tcp dport {{ {allowed} }} accept",
+            f"        meta skuid {uid} reject",
+        ]
+        inbound.append(f'        iifname != "lo" tcp dport {port} reject with tcp reset')
     return "\n".join([
         "add table inet subspace_fleet",
         "delete table inet subspace_fleet",

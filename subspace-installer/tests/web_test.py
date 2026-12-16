@@ -66,6 +66,15 @@ class ConfigTests(unittest.TestCase):
     def check(self, *sites, officer=()):
         return web.config(list(sites), UPSTREAMS, RESERVED, officer)
 
+    def test_loopback_gateway_requires_a_fixed_site_host_and_known_targets(self):
+        members = [{"id": "captain", "harness": {"type": "opencode"}}]
+        sites = self.check(site(upstream=18445, upstreamHost=HOSTS[0]))
+        gateway = {"port": 18445, "user": "fleetgateway", "services": ["stargate"], "officers": ["captain"]}
+        self.assertEqual(web.loopback_gateway(gateway, sites, UPSTREAMS, members)["services"], ["stargate-api"])
+        for change in ({"port": 18446}, {"user": "root"}, {"services": ["proxy"]}, {"officers": ["other"]}):
+            with self.subTest(change=change), self.assertRaises(Invalid):
+                web.loopback_gateway({**gateway, **change}, sites, UPSTREAMS, members)
+
     def test_managed_service_needs_a_single_matching_origin_without_a_second_route(self):
         [checked] = self.check(site(fleetRead=fleet_read()))
         self.assertEqual(checked["paths"], ["/api/v1/"])
@@ -277,6 +286,7 @@ class RenderTests(unittest.TestCase):
         host = "gateway.example.com"
         block = self.render(site(hosts=[host], upstream=18445, upstreamHost=host))
         self.assertIn(f"reverse_proxy 127.0.0.1:18445 {{\n            header_up Host {host}", block)
+        self.assertLess(block.index("respond @wrongSni 421"), block.index("reverse_proxy"))
 
     def test_a_site_block_restricts_sources_paths_and_methods(self):
         block = self.render(site(paths=["/api/"], methods=["GET"]))

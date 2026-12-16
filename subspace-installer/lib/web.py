@@ -182,6 +182,39 @@ def egress(cfg, engines):
 
 # Configuration -------------------------------------------------------------------------------------------------
 
+def loopback_gateway(value, sites, services, members):
+    """The dedicated account and local fleet services of an operator-supplied gateway."""
+    if value is None:
+        return None
+    require(isinstance(value, dict) and value.keys() == {"user", "port", "services", "officers"},
+            "loopbackGateway needs user, port, services and officers.")
+    user, port = value["user"], value["port"]
+    require(isinstance(user, str) and ACCOUNT.fullmatch(user) and user != "root" and not user.startswith("ss-"),
+            "loopbackGateway needs a dedicated local service account.")
+    require(type(port) is int and any(site["upstream"] == port and site.get("upstreamHost") for site in sites),
+            "loopbackGateway port must be a numbered site upstream with upstreamHost.")
+    officer_ids = {member["id"] for member in members if member["harness"]["type"] == "opencode"}
+    allowed = {"services": {name for name in ("stargate", "agentsview") if services.get(UPSTREAMS[name])},
+               "officers": officer_ids}
+    for key, names in allowed.items():
+        current = value[key]
+        require(isinstance(current, list) and all(isinstance(item, str) and item in names for item in current)
+                and len(set(current)) == len(current), f"loopbackGateway {key} must name enabled targets once each.")
+    require(value["services"] or value["officers"], "loopbackGateway needs at least one target.")
+    return {**value, "services": [UPSTREAMS[name] for name in value["services"]]}
+
+
+def gateway_uid(gateway, protected):
+    try:
+        user = pwd.getpwnam(gateway["user"])
+    except KeyError:
+        raise Invalid("The loopbackGateway account does not exist.") from None
+    require(user.pw_uid not in protected and user.pw_uid != 0
+            and user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
+            "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
+    return user.pw_uid
+
+
 def config(value, ports, reserved, officer_hosts=(), protected={}):
     """fleet.json's sites, checked, each with its loopback target port (None for previews). ports maps each fleet
     service the fleet runs, by UPSTREAMS key, to its loopback port. reserved maps the ports no site listens on (the
@@ -803,6 +836,9 @@ def site_block(site, context):
     # The API sees the client's origin name. A numbered upstream may need a fixed virtual host.
     upstream_host = site.get("upstreamHost", "{upstream_hostport}")
     host = "" if upstream == "api" else f"\n            header_up Host {upstream_host}"
+    if "upstreamHost" in site:
+        matchers.append("@wrongSni expression {http.request.tls.server_name} != {http.request.host}")
+        handlers.append("respond @wrongSni 421")
     if upstream == "api":
         matchers.append(f"@devSignIn path {DEV_SIGN_IN}*")
         handlers.append("respond @devSignIn 404")
