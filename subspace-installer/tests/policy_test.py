@@ -2335,6 +2335,45 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertFalse(support_check.call_args.args[5])
         self.assertTrue(support_check.call_args.kwargs["pinned"])
 
+    def test_channel_status_requires_signed_officers_and_explicit_configuration(self):
+        api = self.config["api"]
+        api["channelStatus"] = {}
+        with self.assertRaisesRegex(Invalid, "requires signed officer access"):
+            validate(self.config, self.secrets)
+        api["enrolment"] = True
+        del self.secrets["apiToken"]
+        cfg = validate(self.config, self.secrets)
+        settings = runtime.subspace_agents_settings(cfg, Path("/example"))
+        self.assertEqual(settings["channelStatus"], {"intervalMinutes": 240})
+        self.assertTrue(all(person["socketPath"] for person in settings["officers"]))
+        self.assertIsNone(cfg["agentDispatch"])
+        # Stop at the status probe before unrelated officer tools can fetch their manifest.
+        with patch.object(runtime, "check_stargate_source", side_effect=Invalid("fixture source probe")) as check:
+            with self.assertRaisesRegex(Invalid, "fixture source probe"):
+                runtime.require_officer_tool_sources(cfg)
+        self.assertEqual(check.call_args.kwargs["marker"], "channelStatus: Schema.optional(")
+        self.assertTrue(check.call_args.kwargs["pinned"])
+        for person in cfg["members"]:
+            docs = roles.role_documents(cfg, person, None, Path("/example"))
+            self.assertIn("Do not send routine progress reports", docs["instructions"])
+            if person["role"] == "captain":
+                self.assertIn("Record the result and pull requests on the issue.", docs["instructions"])
+                skill = docs["skills"]["fleet-captain"]
+                self.assertIn("Update the issue.", skill)
+                self.assertNotIn("or a blocker in command", skill)
+                self.assertIn("in the tracker.", skill)
+        for bad in (True, 0, 1441, 1.5, "240"):
+            api["channelStatus"] = {"intervalMinutes": bad}
+            with self.assertRaisesRegex(Invalid, "intervalMinutes"):
+                validate(self.config, self.secrets)
+        api["channelStatus"] = {"intervalMinutes": 120}
+        cfg = validate(self.config, self.secrets)
+        self.assertEqual(runtime.subspace_agents_settings(cfg, Path("/example"))["channelStatus"],
+                         {"intervalMinutes": 120})
+        del api["channelStatus"]
+        cfg = validate(self.config, self.secrets)
+        self.assertNotIn("channelStatus", runtime.subspace_agents_settings(cfg, Path("/example")))
+
     def test_initiative_morning_summary_uses_the_rear_admiral_signing_socket(self):
         summary = {"scope": "initiative", "timezone": "Europe/London"}
         self.config["agentDispatch"] = {"morningSummary": summary}

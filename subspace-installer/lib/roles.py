@@ -261,7 +261,8 @@ def dispatch_guidance(cfg, person):
         "  tool reports an unconfirmed send, check the channel before answering again. Accepting asks the",
         "  rear admiral to assign the issue to you; it is not human approval.",
         "- **An assignment**: an issue assigned to you. Pick it up, assign it to a crew member and get it done,",
-        "  reporting progress in your ship channel.",
+        ("  keeping the tracker current." if (cfg.get("api") or {}).get("channelStatus")
+         else "  reporting progress in your ship channel."),
         "",
         "Status lines in the channel (accepted, timed out, withdrawn, taken) are notices for people; do not",
         "answer them.",
@@ -365,6 +366,24 @@ def role_documents(cfg, person, references, home, *, flint=False):
     }
     values.update(BUILD_CAPACITY[cfg.get("sharedBuildCapacity", "coordinated")])
     values["dispatch"] = dispatch_guidance(cfg, person)
+    quiet = bool(api.get("channelStatus"))
+    values["result_route"] = (
+        "Record the result and pull requests on the issue.\nEscalate only blockers that require the rear admiral."
+        if quiet else "Report the result, any pull requests and any\nblockers to the rear admiral."
+    )
+    values["check_in"] = (
+        "Update the issue.\n  Escalate only if action is needed."
+        if quiet else "Report progress\n  or a blocker in command without private details."
+    )
+    if quiet:
+        values["dispatch"] += (
+            "\n\n## Channel status\n\n"
+            "The gateway updates channel status from issue state. Keep work and blockers current in the tracker. "
+            "Do not send routine progress reports, completion recaps or requests for a status check. "
+            "If status delivery is known to be unavailable, post one short update for a material change in the original thread. "
+            "Still answer direct questions, hand work to the next owner when needed and escalate urgent problems. "
+            "Use the original thread for those conversations."
+        )
     guard_status = "on" if (cfg.get("usageGuard") or {}).get("enabled") else "off"
     values["guardStatus"] = f"The automated usage guard is {guard_status} for this fleet."
     github_ops = github_officer_operations(cfg, person)
@@ -372,15 +391,16 @@ def role_documents(cfg, person, references, home, *, flint=False):
     github_tool = "`github_officer.operate`" if claude else "`subspace-github-officer`"
     pull_request = (f"Open the pull request with {github_tool}, using `pr-create`." if "pr-create" in github_ops
                     else "Ask an authorised officer to open the pull request.")
+    destination = "the tracker" if quiet else values["channel"]
     values["completion"] = (
         "4. Have crew resolve overlaps, run the checks and push the reviewed branch.\n"
         f"   Inspect their work. {pull_request}\n"
-        "5. Report the result, the pull request and any remaining risk in " + values["channel"] + "."
+        "5. Report the result, the pull request and any remaining risk in " + destination + "."
         if person.get("delegatesCoding") else
         "4. Resolve overlaps and review the combined diff. Crew commit as you, so check\n"
         "   every commit and branch before you push or open a pull request.\n"
         "5. Run the checks and report the result, the pull request and any remaining\n"
-        f"   risk in {values['channel']}."
+        f"   risk in {destination}."
     ) + ("\n   Before completing the issue, add or update its evidence entry for the pull request."
          if has_tracker else "")
     if person.get("crew"):

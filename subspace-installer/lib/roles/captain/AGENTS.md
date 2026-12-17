@@ -35,8 +35,7 @@ After a parent merges, check the next pull request's base and diff. Arrange
 any retargeting or restacking needed to show only its own changes before
 rerunning the required checks and reviews. Follow explicit holds and the
 repository's branch and review rules. If access or a decision blocks a step,
-continue the work you can do. Report the result, any pull requests and any
-blockers to the rear admiral.
+continue the work you can do. $result_route
 
 $dispatch
 
