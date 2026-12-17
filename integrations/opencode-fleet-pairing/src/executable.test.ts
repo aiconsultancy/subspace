@@ -18,14 +18,34 @@ test("selects the first executable in a standard bin and resolves its link once"
     for (const dir of dirs) mkdirSync(dir, { recursive: true });
     const file = (dir: string) => join(dir, "opencode");
     writeFileSync(file(dirs[0]), "", { mode: 0o600 });
-    const target = join(home, "client");
+    const target = join(dirs[1], "client");
     writeFileSync(target, "", { mode: 0o700 });
     symlinkSync(target, file(dirs[1]));
     writeFileSync(file(dirs[2]), "", { mode: 0o700 });
     const path = ["", ".", join(home, "checkout/bin"), ...dirs, ""].join(delimiter);
     expect(resolveClient(path, home)).toEqual({
-      executable: realpathSync(target), path: dirs.join(delimiter),
+      executable: realpathSync(target), path: dirs.map((dir) => realpathSync(dir)).join(delimiter),
     });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("rejects links from a standard directory into a project", () => {
+  const home = mkdtempSync(join(tmpdir(), "opencode-links-"));
+  try {
+    const project = join(home, "project");
+    const bin = join(home, ".local/bin");
+    const alias = join(home, "bin");
+    mkdirSync(project);
+    mkdirSync(bin, { recursive: true });
+    const client = join(project, "opencode");
+    writeFileSync(client, "", { mode: 0o700 });
+    symlinkSync(project, alias);
+    symlinkSync(client, join(bin, "opencode"));
+    for (const path of [project, alias, bin]) {
+      expect(() => resolveClient(path, home)).toThrow("before pairing");
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
