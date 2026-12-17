@@ -15,17 +15,39 @@ Use OpenCode Desktop 2.5.1. Choose one installation method per profile.
   copies the bundled extension into the current user's OpenCode plugins folder
   without changing the OpenCode configuration. It leaves newer versions,
   modified copies and separately configured plugins alone.
-- **From the OpenCode CLI** — Run
-  `opencode plugin add @aiconsultancy/subspace-fleet@latest` for automatic
-  updates. Use `opencode plugin update @aiconsultancy/subspace-fleet` to
-  check for an update now. The unqualified package name installs the current
-  release without requesting automatic updates. If Subspace installed the
-  plugin first, quit OpenCode and move `plugins/subspace-fleet-opencode-pairing/`
-  outside your OpenCode configuration directory before using `plugin add`.
+- **From npm** — For a new profile, run
+  `opencode plugin add @aiconsultancy/subspace-fleet@0.18.0` for the
+  [verified release](https://www.npmjs.com/package/@aiconsultancy/subspace-fleet/v/0.18.0).
+  Use `@latest` instead of `@0.18.0` to follow future releases. Before a
+  controlled upgrade, check `npm view @aiconsultancy/subspace-fleet name version`
+  and replace the existing version in the registration. Adding a pin over
+  `@latest` can leave both active.
 
-Restart OpenCode Desktop after installing or updating the plugin. If the npm
-plugin at 0.17.0 reports that the pairing extension is unavailable, update it
-and restart before copying a fresh pairing link.
+Quit and reopen OpenCode Desktop after installing or updating. Use
+`opencode debug paths` to check the configuration and cache folders.
+If OpenCode Desktop and the terminal use different profiles, apply changes
+to the Desktop profile. Subspace cannot inspect another app's environment.
+
+### Recover a stale installation
+
+If npm 0.17.0 reports that the pairing extension is unavailable, quit
+OpenCode Desktop. Reopen **Pair OpenCode Desktop…** in Subspace on macOS
+and choose **Update OpenCode plugin** if offered. The menu checks the local
+profile each time it opens.
+
+For a single `@aiconsultancy/subspace-fleet@latest` entry in `opencode.json`,
+Subspace recognises the original 0.17.0 GUI by its SHA-256 digest. It moves
+only that package cache to a private `.subspace-npm-*` backup in OpenCode's
+cache directory. Restart OpenCode online to resolve the plugin again.
+If necessary, repeat `opencode plugin add @aiconsultancy/subspace-fleet@latest`
+in that profile. Subspace never runs npm or edits your registration.
+
+For pinned, duplicated, modified or custom installations, check the profile
+manually. Keep one registration. When switching from the bundle to npm,
+move `plugins/subspace-fleet-opencode-pairing/` outside your configuration
+directory first. A bundled update keeps the old folder under
+`.subspace-plugin-*` in that directory. Reopen sessions from the new
+server list after switching, as old tabs can still point to the earlier plugin.
 
 In OpenCode Desktop, select the local server and check **Settings → Extensions
 → Plugins**. For a custom configuration directory, check `opencode debug paths`
@@ -49,7 +71,7 @@ servers from that pairing locally. The issuing operator can revoke it in the API
 ## Connect from a terminal
 
 On macOS or Linux, install the OpenCode v2 CLI and Node.js 22.14 or newer. Then
-run the launcher from a trusted directory. Use the same package as the GUI.
+run the launcher from a trusted directory. No Desktop plugin is required.
 OpenCode's plugin installer only registers the GUI and does not add the
 launcher to your shell's PATH.
 
@@ -63,7 +85,7 @@ or system npm installation. For a custom installation, install the trusted
 binary directly into `~/.local/bin`.
 
 ```sh
-npx @aiconsultancy/subspace-fleet
+npx @aiconsultancy/subspace-fleet@0.18.0
 ```
 
 Wait for the hidden prompt, paste a fresh fleet link and press Enter.
@@ -79,17 +101,26 @@ The launcher passes only the selected ship's password to OpenCode through
 Use a fresh link each time. Exiting the CLI does not revoke the server-side
 pairing. Each redemption issues credentials for **all** ships, valid for up to
 30 days, even if you cancel at ship selection. The issuing operator can revoke
-the pairing through the API. For repeatable launches, pin a published version
-with `npx @aiconsultancy/subspace-fleet@X.Y.Z`.
+the pairing from the paired device using
+`DELETE /api/v1/fleets/{fleetId}/opencode-pairings/{pairingId}`.
+
+Decline at the API prompt to leave the link unused. After confirmation,
+press Enter without a ship number or Ctrl+C to exit. Builds with the
+revocation prompt show the fleet and pairing IDs above the ship list.
+Keep these references for revocation. Never share the link or passwords.
+The 0.18.0 launcher predates this prompt. Selecting a ship before issuance
+would need a separate roster request and a single-ship API grant. The
+current redemption endpoint returns the whole fleet in one response.
 
 ## Build and test locally
 
-Run these commands in this directory with Bun 1.4.4 and Node.js.
+Run these commands in this directory with Bun 1.4.4 and Node.js. The macOS
+app bundling script and package check also need `jq` (`brew install jq`).
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 bun run typecheck
-bun test
+bun run test
 npm pack
 bun run check:package
 ```

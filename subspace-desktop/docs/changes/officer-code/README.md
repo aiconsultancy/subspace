@@ -37,8 +37,8 @@ available when setting up a different machine. It offers installation or an
 update only on request. Restart OpenCode before copying a fresh link.
 A CLI user can also [connect to one ship](../../../../integrations/opencode-fleet-pairing/README.md#connect-from-a-terminal).
 
-The Web Space owns this state alongside the selected fleet. The background
-check uses the bundled GUI and the local OpenCode profile. A version match
+The Web Space owns this state alongside the selected fleet. Opening the menu
+checks the bundled GUI and the local OpenCode profile. A version match
 needs no action. The installer checks the files again before replacement,
 keeps the previous installation until the replacement succeeds and preserves
 custom installations. The macOS packaging step builds the GUI with the
@@ -52,6 +52,16 @@ under its own name. The regression test checks both registrations.
 The installer tests cover a clean profile, upgrades, downgrades, edits,
 links and separately configured installations. The plugin tests cover
 confirmation, selection and the credentials passed to the CLI.
+
+- [x] Decode JSONC string values before offering a bundled copy. Recheck
+  the action before writing and swap bundled directories atomically on macOS.
+  Retain the previous tree, including Finder metadata, outside discovery.
+- [x] For the verified broken automatic npm cache, move the package aside
+  on Update and leave resolution to OpenCode. Preserve custom profiles,
+  pins and other caches. See [recovery](../../../../integrations/opencode-fleet-pairing/README.md#recover-a-stale-installation).
+- [x] Explain the grant before CLI confirmation and print a revocation
+  reference before selection. Check cancellation with a mock API. A future
+  single-ship flow would require a new grant type and roster exchange.
 
 ## Package releases
 

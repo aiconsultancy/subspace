@@ -4,7 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
+
+mod npm;
 
 const DIRECTORY: &str = "subspace-fleet-opencode-pairing";
 const PACKAGE: &str = "@aiconsultancy/subspace-fleet";
@@ -15,6 +18,7 @@ const RECEIPT: &str = ".subspace-sha256";
 pub(super) enum Action {
     Install,
     Update,
+    Refresh,
     External,
 }
 
@@ -22,7 +26,7 @@ impl Action {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Install => "Install OpenCode plugin",
-            Self::Update => "Update OpenCode plugin",
+            Self::Update | Self::Refresh => "Update OpenCode plugin",
             Self::External => "Check plugin in OpenCode settings",
         }
     }
@@ -31,6 +35,7 @@ impl Action {
 struct Plugin {
     bundle: PathBuf,
     config: PathBuf,
+    cache: PathBuf,
     custom_config: bool,
 }
 
@@ -43,6 +48,11 @@ impl Plugin {
             .filter(|p| p.is_absolute())
             .or_else(|| env::home_dir().map(|home| home.join(".config")))?
             .join("opencode");
+        let cache = env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| env::home_dir().map(|home| home.join(".cache")))?
+            .join("opencode");
         let custom_config = [
             "OPENCODE_CONFIG",
             "OPENCODE_CONFIG_DIR",
@@ -53,6 +63,7 @@ impl Plugin {
         Some(Self {
             bundle,
             config,
+            cache,
             custom_config,
         })
     }
@@ -63,29 +74,14 @@ impl Plugin {
 
     fn action(&self) -> io::Result<Option<Action>> {
         let bundled = Payload::read(&self.bundle)?;
-        if self.custom_config {
+        if self.custom_config
+            || !ordinary_directory(&self.config)?
+            || !ordinary_directory(&self.config.join("plugins"))?
+        {
             return Ok(Some(Action::External));
         }
-        for name in [
-            "opencode.json",
-            "opencode.jsonc",
-            "config.json",
-            "tui.json",
-            "tui.jsonc",
-        ] {
-            match fs::read_to_string(self.config.join(name)) {
-                Ok(text)
-                    if text.contains(PACKAGE)
-                        || text.contains("opencode-fleet-pairing")
-                        || text.contains(DIRECTORY) =>
-                {
-                    return Ok(Some(Action::External));
-                }
-                Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                    return Ok(Some(Action::External));
-                }
-                _ => {}
-            }
+        if let Some(action) = npm::registration(self) {
+            return Ok(Some(action));
         }
         let dest = self.destination();
         match fs::symlink_metadata(&dest) {
@@ -106,37 +102,49 @@ impl Plugin {
         if expected == Action::External || self.action()? != Some(expected) {
             return Err(io::Error::other("Plugin installation changed"));
         }
+        if expected == Action::Refresh {
+            return npm::refresh(self);
+        }
         let dest = self.destination();
         let plugins = self.config.join("plugins");
         fs::create_dir_all(&plugins)?;
         if !fs::symlink_metadata(&plugins)?.is_dir() {
             return Err(io::Error::other("Custom plugin directory"));
         }
-        let stage = tempfile::tempdir_in(&self.config)?;
+        let stage = tempfile::Builder::new()
+            .prefix(".subspace-plugin-")
+            .tempdir_in(&self.config)?;
         Payload::read(&self.bundle)?.write(stage.path())?;
-        if expected == Action::Install {
-            return fs::rename(stage.path(), dest);
+        if self.action()? != Some(expected) {
+            return Err(io::Error::other("Plugin installation changed"));
         }
-        // Keep the original outside plugin discovery until the replacement succeeds.
-        let backup = tempfile::tempdir_in(&self.config)?;
-        let old = backup.path().join(DIRECTORY);
-        fs::rename(&dest, &old)?;
-        // The folder may have changed since inspection. Never discard unknown files.
-        let replace = || {
-            let previous = Payload::read(&old)?;
-            if !previous.managed(&old) || previous.version >= Payload::read(stage.path())?.version {
-                return Err(io::Error::other("Plugin installation changed"));
-            }
-            fs::rename(stage.path(), &dest)
-        };
-        if let Err(error) = replace() {
-            if fs::rename(&old, &dest).is_err() {
-                let _ = backup.keep();
-            }
-            return Err(error);
+        if expected == Action::Install {
+            renameat_with(CWD, stage.path(), CWD, dest, RenameFlags::NOREPLACE)?;
+        } else {
+            // Disarm cleanup before the swap. Even a concurrent edit or a crash
+            // leaves the entire previous tree recoverable outside discovery.
+            let backup = stage.keep();
+            renameat_with(CWD, backup, CWD, dest, RenameFlags::EXCHANGE)?;
         }
         Ok(())
     }
+}
+
+fn ordinary_directory(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(err) => Err(err),
+    }
+}
+
+fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    const MAX_FILE_BYTES: u64 = 1024 * 1024;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return Err(io::Error::other("Custom OpenCode file"));
+    }
+    fs::read(path)
 }
 
 struct Payload {
@@ -149,15 +157,13 @@ impl Payload {
     fn read(path: &Path) -> io::Result<Self> {
         if !fs::symlink_metadata(path)?.is_dir()
             || !fs::symlink_metadata(path.join("dist"))?.is_dir()
-            || !fs::symlink_metadata(path.join(ENTRY))?.is_file()
-            || !fs::symlink_metadata(path.join("package.json"))?.is_file()
         {
             return Err(io::Error::other("Expected a regular plugin installation"));
         }
-        let manifest = fs::read(path.join("package.json"))?;
+        let manifest = read_file(&path.join("package.json"))?;
         let json: serde_json::Value = serde_json::from_slice(&manifest)?;
         let version = json["version"].as_str().and_then(version);
-        let script = fs::read(path.join(ENTRY))?;
+        let script = read_file(&path.join(ENTRY))?;
         if json["name"] != DIRECTORY
             || json["exports"]["./gui-experimental"] != format!("./{ENTRY}")
             || script.is_empty()
@@ -185,8 +191,7 @@ impl Payload {
         let legacy = receipt
             == "05afb3675a63419cab695379b065c45d20dded0068dfc97c97aa3dcf6d697b43 5b1aa605ef1db12c6abe4e50d8323b19e174fc096f5353b8e33bff8d82c4eac9";
         let file = path.join(RECEIPT);
-        let stamped = fs::symlink_metadata(&file).is_ok_and(|m| m.is_file())
-            && fs::read_to_string(file).is_ok_and(|s| s == receipt);
+        let stamped = read_file(&file).is_ok_and(|s| s == receipt.as_bytes());
         (legacy || stamped)
             && exact_files(path, 2 + usize::from(stamped))
             && exact_files(&path.join("dist"), 1)
@@ -201,7 +206,9 @@ impl Payload {
 }
 
 fn exact_files(path: &Path, count: usize) -> bool {
-    fs::read_dir(path).is_ok_and(|entries| entries.count() == count)
+    let finder = fs::symlink_metadata(path.join(".DS_Store")).is_ok_and(|m| m.is_file());
+    fs::read_dir(path)
+        .is_ok_and(|entries| entries.take(count + 2).count() == count + usize::from(finder))
 }
 
 fn version(text: &str) -> Option<[u32; 3]> {
@@ -227,10 +234,11 @@ mod tests {
     use super::{Action, DIRECTORY, ENTRY, Payload, Plugin};
     use std::{fs, os::unix::fs::symlink};
 
-    fn fixture() -> (tempfile::TempDir, Plugin) {
+    pub(super) fn fixture() -> (tempfile::TempDir, Plugin) {
         let root = tempfile::tempdir().unwrap();
         let plugin = Plugin {
             bundle: root.path().join("app"),
+            cache: root.path().join("cache"),
             config: root.path().join("config"),
             custom_config: false,
         };
@@ -306,6 +314,47 @@ mod tests {
         assert_eq!(plugin.action().unwrap(), Some(Action::External));
         assert!(plugin.install(Action::Install).is_err());
         assert!(!plugin.config.exists());
+    }
+
+    #[test]
+    fn atomic_swap_retains_the_original_with_finder_metadata() {
+        let (_root, plugin) = fixture();
+        plugin.install(Action::Install).unwrap();
+        let dest = plugin.destination();
+        fs::write(dest.join(".DS_Store"), "metadata").unwrap();
+        write_bundle(&plugin, "1.0.0");
+        plugin.install(Action::Update).unwrap();
+        // Exactly the state left by an interruption immediately after the swap.
+        assert_eq!(plugin.action().unwrap(), None);
+        let backup = fs::read_dir(&plugin.config)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.join(".DS_Store").is_file())
+            .unwrap();
+        assert_eq!(fs::read_to_string(backup.join(ENTRY)).unwrap(), "0.9.0");
+        assert_eq!(fs::read_to_string(dest.join(ENTRY)).unwrap(), "1.0.0");
+    }
+
+    #[test]
+    fn decodes_jsonc_and_rechecks_when_the_registration_changes() {
+        let (_root, plugin) = fixture();
+        fs::create_dir_all(&plugin.config).unwrap();
+        let file = plugin.config.join("opencode.jsonc");
+        fs::write(
+            &file,
+            r#"{/* "@aiconsultancy/subspace-fleet" */"plugins":["other",]}"#,
+        )
+        .unwrap();
+        assert_eq!(plugin.action().unwrap(), Some(Action::Install));
+        fs::write(
+            &file,
+            r#"{"plugins":[["@aiconsultancy\u002fsubspace-fleet@0.18.0",{}],]}"#,
+        )
+        .unwrap();
+        assert_eq!(plugin.action().unwrap(), Some(Action::External));
+        assert!(plugin.install(Action::Install).is_err());
+        fs::write(&file, r#"{"plugin":["@aiconsultancy\/subspace-fleet"]}"#).unwrap();
+        assert_eq!(plugin.action().unwrap(), Some(Action::External));
     }
 
     #[test]

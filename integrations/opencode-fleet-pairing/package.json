@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "bun build src/gui.ts --target=node --format=cjs --packages=external --minify --outfile=dist/gui-experimental.cjs && bun build src/cli.ts --target=node --packages=external --outfile=dist/cli.js",
-    "test": "bun test",
+    "test": "bun test --isolate",
     "typecheck": "tsc --noEmit",
     "prepack": "bun run build",
     "check:package": "node scripts/check-package.mjs"

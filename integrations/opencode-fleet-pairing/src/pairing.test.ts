@@ -114,3 +114,28 @@ test("expiry while choosing a ship prevents launch", async () => {
   }, undefined, async () => ({ ...paired(), key: "test", expiresAt: new Date(0).toISOString() })))
     .rejects.toThrow("fresh link");
 });
+
+test.each(["enter", "interrupt"])("cancellation after redemption by %s leaves a safe revocation reference", async (mode) => {
+  const prompts: string[] = [];
+  let issued = 0;
+  const result = connect(async (prompt) => {
+    prompts.push(prompt);
+    if (prompts.length === 1) return invite;
+    if (prompts.length === 2) return "y";
+    if (mode === "interrupt") throw new DOMException("Cancelled", "AbortError");
+    return "";
+  }, () => { throw new Error("unexpected launch"); }, undefined, (link) =>
+    redeemFleet(link, async () => {
+      issued++;
+      return Response.json(paired());
+    }));
+  if (mode === "interrupt") await expect(result).rejects.toThrow("Cancelled");
+  else expect(await result).toBe(0);
+  expect(issued).toBe(1);
+  expect(prompts[1]).toContain("every ship");
+  expect(prompts[2]).toContain(fleetId);
+  expect(prompts[2]).toContain(pairingId);
+  expect(prompts[2]).toContain("revoke");
+  expect(prompts.join("")).not.toContain(code);
+  expect(prompts.join("")).not.toContain("sp1.");
+});
