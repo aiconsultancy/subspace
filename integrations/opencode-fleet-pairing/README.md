@@ -66,8 +66,10 @@ binary directly into `~/.local/bin`.
 npx @aiconsultancy/subspace-fleet
 ```
 
-Paste a fresh fleet link at the hidden prompt. Check the API origin, confirm
-and enter a ship number. The launcher starts `opencode --server` for that
+Wait for the hidden prompt, paste a fresh fleet link and press Enter.
+Only answer **y** after reading the API address. Choose a number when the
+ship list appears. If a question disappears on version 0.18.0, cancel with
+Ctrl+C and upgrade the launcher before pairing. The launcher starts `opencode --server` for that
 ship. To resume a known session, add `--session <id>`. To install the launcher
 on your PATH, use `npm install --global @aiconsultancy/subspace-fleet` and
 run `subspace-fleet`.
