@@ -6,6 +6,7 @@ import type { SqliteDatabase } from "./db/sqlite";
 import { isAdministrator, type Member } from "./identity";
 import { directFleetIds, initiativeLineage } from "./initiative-access";
 import { problem } from "./problems";
+import { readAuthority } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";
@@ -88,6 +89,10 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
   return Effect.gen(function* () {
     const org = actor.organisationId;
     const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+    const allowed = actor.agentRank
+      ? actor.agentFleetId === fleet
+      : (yield* readAuthority(read, fleet, { user: actor.id }))?.role;
+    if (!allowed) return yield* Effect.fail(problem(404, "Channel unavailable."));
     const routes = routedInitiatives(policy, fleet);
     const projects = routes.size
       ? yield* read<Project>(sql`
@@ -108,7 +113,6 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
       return {
         visible,
         shared: visible,
-        audienceVersion: digest([policy.mode, visible.map((p) => p.id)]),
       };
     const ancestors = ids([...new Set([...routes.values()].flat())]);
     // Officers in the routed fleet already inherit every routed project. A grant
@@ -132,7 +136,7 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
     const shared = sharedProjects([...projects], routes, grants).filter((p) =>
       visibleProject(policy, p),
     );
-    return { visible, shared, audienceVersion: digest([policy.mode, shared.map((p) => p.id)]) };
+    return { visible, shared };
   });
 }
 
@@ -301,7 +305,23 @@ export function channelStatusSources(tx: SourceTx, member: Member, fleet: string
         : sqliteInitiativeAuthorisation(tx.db);
     const actor = yield* auth.currentActor(member);
     const policy = yield* auth.load(actor);
-    const { visible, shared, audienceVersion } = yield* audience(tx, actor, policy, fleet);
+    const { visible, shared } = yield* audience(tx, actor, policy, fleet);
+    // Moves store the old reference atomically. Retire the entire old projection,
+    // including its counts, even when the shared project IDs have not changed.
+    const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+    const transfers = shared.length
+      ? yield* read<{ identifier: string }>(sql`
+      select a.identifier from issue_identifier_aliases a join projects p
+        on p.organisation_id = a.organisation_id
+        and substr(a.identifier, 1, length(p.key) + 1) = p.key || '-'
+      where a.organisation_id = ${actor.organisationId} and p.id in (${ids(shared.map((p) => p.id))})
+      order by a.identifier`)
+      : [];
+    const audienceVersion = digest([
+      policy.mode,
+      shared.map((p) => p.id),
+      transfers.map((a) => a.identifier),
+    ]);
     const outcomes = shared.length ? yield* work(tx, actor.organisationId, fleet, shared) : [];
     const personal = yield* requests(tx, actor, policy, visible, fleet);
     return {

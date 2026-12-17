@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { agentKey, agentToken } from "./certificates";
 import { entraTenant, startApi } from "./entra-stack";
@@ -73,6 +74,16 @@ test("the signed status contract supports a fleet and its ships on the main list
       nextDueAt: null,
     });
     expect(await (await captain.check({})).json()).toMatchObject({ revision: 1, changed: false });
+    expect((await api.call(path, human)).status).toBe(404);
+    expect((await api.call(`${path}es`, human)).status).toBe(404);
+    const db = new Database(database.path);
+    try {
+      db.run(
+        "INSERT INTO fleet_access (fleet_id, all_members_observer) SELECT id, true FROM fleets",
+      );
+    } finally {
+      db.close();
+    }
     const batch = await api.call(`${path}es`, human);
     const { items } = (await batch.json()) as { items: { shipId: string | null }[] };
     expect(items).toHaveLength(2);

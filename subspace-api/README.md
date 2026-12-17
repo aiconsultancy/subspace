@@ -2634,6 +2634,13 @@ each registered ship. The API builds these from structured issue state in
 the same database snapshot as the requesting reader’s live decisions.
 It never stores message text or a separate briefing per person.
 
+Human readers need observer access or higher for the fleet, through a
+personal grant or the all-members observer setting, as well as project
+access. Without a grant, even organisation administrators cannot read
+briefings. Agents can read only their own fleet. Moving an issue out of
+a shared project hides the earlier briefings until a new publication
+and excludes those older revisions from history.
+
 - `GET /api/v1/fleets/{fleetId}/channel-statuses` returns the fleet view.
   A null `shipId` means Starbase. Before the first successful publication
   the channel reports `enabled: false`. Keep using the transcript in that case.

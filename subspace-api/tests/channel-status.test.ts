@@ -238,6 +238,9 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
       yield* db.insert(sqlite.organisations).values(f.organisation);
       const [owner] = yield* db.insert(sqlite.users).values(f.owner).returning();
       yield* db.insert(sqlite.fleets).values(f.fleet);
+      yield* db
+        .insert(sqlite.fleetAccess)
+        .values({ fleetId: f.fleet.id, allMembersObserver: true });
       yield* db.insert(sqlite.ships).values({ ...f.ship, ...shipNameValues(f.ship) });
       const [ra, captain] = yield* db.insert(sqlite.users).values(f.agents).returning();
       yield* db.insert(sqlite.initiatives).values(f.initiative);
@@ -304,6 +307,25 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
         Effect.provideService(SelectedDatabase, selected),
       );
       expect((yield* read()).current?.author).toBe("osprey");
+      yield* db.update(sqlite.fleetAccess).set({ allMembersObserver: false });
+      expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
+      expect(
+        yield* Effect.flip(
+          channelStatuses(owner!, f.fleet.id).pipe(
+            Effect.provideService(SelectedDatabase, selected),
+          ),
+        ),
+      ).toMatchObject({ status: 404 });
+      yield* db.insert(sqlite.fleetAccessGrants).values({
+        organisationId: f.organisation.id,
+        fleetId: f.fleet.id,
+        userId: reader!.id,
+        role: "observer",
+      });
+      expect((yield* read()).history).toHaveLength(1);
+      yield* db.delete(sqlite.fleetAccessGrants);
+      expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
+      yield* db.update(sqlite.fleetAccess).set({ allMembersObserver: true });
       yield* db
         .update(sqlite.channelStatuses)
         .set({ checkedAt: Date.now() - 3 * minute })
@@ -380,6 +402,15 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
       expect(last.nextBefore).toBeNull();
       expect((yield* refresh()).changed).toBe(false);
       expect(yield* db.select().from(sqlite.channelStatuses)).toHaveLength(22);
+      // A move writes an alias even when the reader cannot see the destination.
+      yield* db.insert(sqlite.issueAliases).values({
+        organisationId: f.organisation.id,
+        issueId: f.issue.id,
+        identifier: f.issue.identifier,
+      });
+      expect(yield* page()).toMatchObject({ enabled: false, current: null, history: [] });
+      expect((yield* refresh()).changed).toBe(true);
+      expect((yield* page()).history).toEqual([]);
     }),
   ));
 
@@ -394,6 +425,9 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           yield* db.insert(postgres.organisations).values(f.organisation);
           const [owner] = yield* db.insert(postgres.users).values(f.owner).returning();
           yield* db.insert(postgres.fleets).values(f.fleet);
+          yield* db
+            .insert(postgres.fleetAccess)
+            .values({ fleetId: f.fleet.id, allMembersObserver: true });
           yield* db.insert(postgres.ships).values(f.ship);
           const [ra, captain] = yield* db.insert(postgres.users).values(f.agents).returning();
           yield* db.insert(postgres.initiatives).values(f.initiative);
