@@ -28,6 +28,7 @@ mod pickers;
 mod project_move;
 mod requests;
 mod responder;
+mod saved_filters;
 mod seam;
 mod settings;
 mod view;
@@ -55,7 +56,6 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use crate::lines::Folds;
 use crate::model::{ProjectScope, SubIssues, Tab};
 use crate::navigator::Pane;
 use crate::requests::Request;
@@ -98,6 +98,7 @@ pub struct Issues {
     tab: Tab,
     project: ProjectScope,
     sub_issues: SubIssues,
+    saved_filter_scope: Option<String>,
     filters: subspace_issues_core::filters::Filters,
     search: Entity<InputState>,
     /// The search text the list was asked for.
@@ -109,8 +110,7 @@ pub struct Issues {
     /// Each issue row's group and position in the listing.
     index: HashMap<SharedString, (usize, usize)>,
     branch_guides: HashMap<SharedString, u8>,
-    folds: Folds,
-    search_folds: HashMap<String, bool>,
+    layout: board::ListLayout,
     search_pages: HashMap<String, usize>,
     /// What the board asked Subspace API for, oldest first, until a hub takes it.
     requests: Vec<Request>,
@@ -449,7 +449,7 @@ impl ListDashboard for Issues {
     }
 
     fn comfortable_rows(&self) -> bool {
-        !matches!(self.pane, Pane::Activity)
+        !self.layout.compact && !matches!(self.pane, Pane::Activity)
     }
 
     fn list(&self) -> &ListState {

@@ -26,7 +26,7 @@ fn groups_carry_their_totals_rows_and_more_line() {
         json!({}),
     )];
     done.total = Some(1);
-    let groups = list_groups(&[started, done], SubIssues::Hidden, &[false, true]).groups;
+    let groups = list_groups(&[started, done], SubIssues::Hidden, &[false, true], false).groups;
     assert_eq!(groups[0].name.as_ref(), "In Progress");
     assert_eq!(groups[0].count.as_deref(), Some("40"));
     let titles: Vec<_> = groups[0]
@@ -39,6 +39,37 @@ fn groups_carry_their_totals_rows_and_more_line() {
     assert!(groups[0].rows[0].id.is_none(), "the identifier is a lane");
     assert!(!groups[0].rows[0].done);
     assert!(groups[1].rows[0].done, "a Done row reads muted");
+}
+
+#[test]
+fn compact_groups_keep_unknown_counts_unread_issues_and_retry_actions_after_nesting() {
+    let parent = group("todo", "Todo", StateKind::Unstarted, 1);
+    let mut nested = group("done", "Done", StateKind::Completed, 0);
+    nested
+        .rows
+        .push(child("SUB-3", "SUB-100", ("Done", "completed")));
+    nested.total = Some(1);
+    let mut unknown = group("new", "New", StateKind::Started, 0);
+    unknown.total = None;
+    let mut unread = group("more", "More", StateKind::Completed, 0);
+    unread.total = Some(9);
+    unread.more = More::Unread;
+    let mut retry = group("retry", "Retry", StateKind::Completed, 0);
+    retry.total = Some(0);
+    retry.more = More::Failed;
+    let projection = list_groups(
+        &[parent, nested, unknown, unread, retry],
+        SubIssues::Nested,
+        &[false, false, false, true, false],
+        true,
+    );
+    let names = projection
+        .groups
+        .iter()
+        .map(|g| g.name.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Todo", "New", "More", "Retry"]);
+    assert_eq!(projection.groups[0].rows[1].key.as_str(), "issue:id-SUB-3");
 }
 
 #[test]
@@ -57,7 +88,7 @@ fn nested_rows_follow_their_parent_across_states_and_keep_their_own_status() {
     done.total = Some(5);
     done.more = More::Available;
 
-    let projection = list_groups(&[started, done], SubIssues::Nested, &[false, true]);
+    let projection = list_groups(&[started, done], SubIssues::Nested, &[false, true], false);
     let rows = &projection.groups[0].rows;
     let order: Vec<_> = rows
         .iter()
@@ -99,13 +130,16 @@ fn a_matching_child_stays_in_an_open_group_while_its_parents_group_is_folded() {
     )];
     done.total = Some(1);
     let groups = [todo, done];
-    let folded = list_groups(&groups, SubIssues::Nested, &[false, true]).groups;
+    let folded = list_groups(&groups, SubIssues::Nested, &[false, true], false).groups;
     assert_eq!(folded[0].rows[0].key, issue_key("id-SUB-1"));
     assert_eq!(folded[0].rows[0].indent, 0);
-    let open = list_groups(&groups, SubIssues::Nested, &[false, false]).groups;
+    let open = list_groups(&groups, SubIssues::Nested, &[false, false], false).groups;
     assert!(open[0].rows.is_empty());
     assert_eq!(open[1].rows[1].key, issue_key("id-SUB-1"));
     assert_eq!(open[1].rows[1].indent, 1);
+    let compact = list_groups(&groups, SubIssues::Nested, &[false, false], true).groups;
+    assert_eq!(compact.len(), 1);
+    assert_eq!(compact[0].rows[1].key, issue_key("id-SUB-1"));
 }
 
 #[test]
@@ -115,7 +149,7 @@ fn a_page_follows_the_last_displayed_issue_after_nesting_reorders_the_source() {
         .rows
         .push(child("SUB-3", "SUB-100", ("In Progress", "started")));
     started.more = More::Available;
-    let groups = list_groups(&[started], SubIssues::Nested, &[false]).groups;
+    let groups = list_groups(&[started], SubIssues::Nested, &[false], false).groups;
     assert_eq!(
         visible_page_near(&groups, "issue:id-SUB-101", 1),
         Some("started")

@@ -74,7 +74,12 @@ pub(crate) struct Projection {
     pub(crate) guides: HashMap<SharedString, u8>,
 }
 
-pub(crate) fn list_groups(groups: &[IssueGroup], mode: SubIssues, folded: &[bool]) -> Projection {
+pub(crate) fn list_groups(
+    groups: &[IssueGroup],
+    mode: SubIssues,
+    folded: &[bool],
+    compact: bool,
+) -> Projection {
     let source: Vec<_> = groups
         .iter()
         .enumerate()
@@ -107,6 +112,14 @@ pub(crate) fn list_groups(groups: &[IssueGroup], mode: SubIssues, folded: &[bool
             .iter()
             .zip(rows)
             .zip(layout.moved)
+            // Unknown counts, folded groups with unseen issues and page
+            // actions remain reachable, even when no rows are loaded yet.
+            .filter(|((group, rows), moved)| {
+                !compact
+                    || !rows.is_empty()
+                    || group.total != Some(*moved)
+                    || more_title(group.more).is_some()
+            })
             .map(|((group, rows), moved)| group_line(group, rows, moved))
             .collect(),
     }

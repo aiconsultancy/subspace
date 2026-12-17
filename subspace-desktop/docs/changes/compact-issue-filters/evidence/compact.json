@@ -1,0 +1,9 @@
+{
+  "title": "Compact Issues view",
+  "description": "Empty groups and the idle inspector give way to the issue list. Search, Filters and Saved share one row.",
+  "crop": [0, 0, 1280, 522],
+  "panels": [
+    {"image": "before.png"},
+    {"image": "compact.png"}
+  ]
+}

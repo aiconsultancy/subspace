@@ -108,7 +108,10 @@ fn searching_opens_populated_groups_without_changing_list_preferences(cx: &mut T
     groups[2].total = Some(0);
     groups[2].more = More::None;
     board.update(cx, |board, cx| {
-        board.folds.record("state-started", groups[0].kind, true);
+        board
+            .layout
+            .folds
+            .record("state-started", groups[0].kind, true);
         board.query = "fixture words".into();
         super::show_groups(board, groups.clone(), cx);
         assert!(!board.list().is_folded("group:state-started"));
