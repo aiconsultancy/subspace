@@ -7,7 +7,6 @@
 //! Scope and summaries live in memory only, never in IRC's store or search.
 
 mod follow;
-mod preview;
 mod tile;
 pub(crate) mod tooltip;
 
@@ -24,7 +23,6 @@ use subspace_framework::dashboard::contracts::{BoardContracts, ContractError, De
 use crate::markup::IssueKeys;
 
 pub(crate) use follow::{attach, open, open_document, refresh, want};
-pub(crate) use preview::slot;
 pub(crate) use tile::relative;
 pub(crate) use tooltip::tooltip;
 

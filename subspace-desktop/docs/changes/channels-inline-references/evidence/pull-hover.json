@@ -1,0 +1,14 @@
+{
+  "title": "Pull request on hover",
+  "crop": [
+    245,
+    265,
+    1105,
+    676
+  ],
+  "panels": [
+    {
+      "image": "pull-hover.png"
+    }
+  ]
+}

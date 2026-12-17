@@ -13,8 +13,8 @@ use subspace_framework::contracts::github::{
     CheckStatus, PullRequestDetails, PullRequestStatus, ReviewStatus,
 };
 use subspace_framework::dashboard::panel::IconName;
-use subspace_framework::dashboard::reference_card::{self, Treatment};
-use subspace_framework::dashboard::{Tokens, Tone};
+
+use subspace_framework::dashboard::{Tokens, Tone, reference_card};
 
 const TITLE_REM: f32 = 14. / subspace_framework::dashboard::density::REFERENCE_REM;
 const TITLE_LINES: usize = 2;
@@ -79,8 +79,7 @@ pub(super) fn hover_card(
             card.child(line)
         })
         .child(footer(details, now, tokens));
-    reference_card::frame(content, Treatment::Outline, tokens, cx)
-        .w(rems(crate::tiles::HOVER_WIDTH_REM))
+    crate::tiles::hover_card(content, tokens, cx)
 }
 
 fn header(details: &PullRequestDetails, label: &str, tokens: &Tokens, cx: &App) -> Div {

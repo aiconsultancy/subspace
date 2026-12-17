@@ -1,0 +1,18 @@
+{
+  "title": "Inline references in Channels",
+  "description": "The same conversation shows more messages. Issue and pull request links remain in the text.",
+  "crop": [
+    240,
+    194,
+    1120,
+    690
+  ],
+  "panels": [
+    {
+      "image": "overview-before.png"
+    },
+    {
+      "image": "overview-after.png"
+    }
+  ]
+}

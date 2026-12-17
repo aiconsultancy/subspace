@@ -32,7 +32,7 @@ pub(in crate::issues) fn label(
     facts.extend(tracker(summary));
     facts.extend(dates(summary, now));
     format!(
-        "Open {} in Issues: {}, {}",
+        "{}: {}, {}",
         summary.identifier,
         summary.title,
         facts.join(", ")

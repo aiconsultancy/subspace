@@ -46,7 +46,12 @@ pub(crate) fn message(
     let column = message_column(entry, (&nick, rank), continues, &tokens, cx);
     let below = thread_facts(entry, context, &tokens, cx)
         .into_iter()
-        .chain(crate::tiles::row(entry, &refs, context, cx))
+        .chain(crate::tiles::documents(
+            &id,
+            refs.into_iter()
+                .filter(|found| context.tiles.shows(entry.seq, found)),
+            context,
+        ))
         .chain(crate::decision_questions::view(entry, context, cx))
         .chain(attachments(original, context, &tokens, cx))
         .chain(crate::transcript::reactions::row(entry, context))

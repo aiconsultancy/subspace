@@ -612,27 +612,8 @@ highlights identifiers with the loaded project keys, such as `SUB-827`.
 Lowercase identifiers (`sub-827`), `UTF-8`, text in code and URLs stay plain
 issue text or ordinary links. App links and Linear links are not issue references.
 
-The first message in a conversation to name an issue shows a tile for it
-underneath: the state dot and identifier, the title, then one line of what
-the tracker says (**Ready for agents**, **Tracker**, the state, who it is
-with and when it is due) and, for a tracker with sub-issues, a small bar
-such as **1 of 2**. Every later mention of that issue in the conversation is
-only the inline reference, so the transcript does not repeat it. A tile
-takes its place as soon as the message shows, as an outline with grey bars
-while the issue loads, so nothing below it moves when it arrives. An issue
-that cannot be shown settles to one grey line in the same box, such as
-**Unavailable**. If the message that first showed a tile scrolls out of the
-kept history, the next new mention shows it again. Click a tile, or press
-`Enter` on it, to open the same issue in Issues.
-
-Use the small chevron on a tile to show its summary under the tiles.
-Press it again to close the panel, or choose another tile’s chevron to switch
-the one panel for that message. This keeps you in Channels. Older issues show
-**No summary yet**. The panel grows and fades over 200 ms; reduced motion makes
-the change instant. A transcript at the bottom stays at the bottom.
-
-Point at a tile or an inline reference, or move the keyboard to a reference,
-to see the same floating card. An ordinary issue shows its identifier, urgent
+In channels and threads, issues stay inline. Point at an issue or move
+keyboard focus to it to see its floating card. An ordinary issue shows its identifier, urgent
 or high priority, title and coloured state badge. A supplied summary sits
 below the title in muted text, wrapped to at most three lines. When supplied, its footer
 shows the assignee (an anchor for an agent, initials for a person), agent rank,
@@ -684,15 +665,8 @@ Channels has no repository to read it in. A pull request inside code (between
 backticks or in a code block) stays text too. Other GitHub links stay ordinary
 links.
 
-The first message in a conversation to name a pull request shows a tile for
-it underneath: its glyph in its status colour and `#number`, the title, then
-its status when not open, the repository and the lines changed, and its
-checks as a small bar such as **4/5** when the PRs Space has read them.
-Later mentions show the chip. Grey bars hold the tile's place while it loads.
-If details are unavailable, the message keeps the inline chip. Click a tile
-or chip to open the pull request.
-
-Point at a chip, or move the keyboard to it with `Tab`, to see its card. It shows the state (open, draft, merged or
+Pull requests stay inline in channels and threads. Point at a chip or press
+`Tab` to focus it and see its card. It shows the state (open, draft, merged or
 closed), `repo#number`, the title, branches and changed lines when known, the
 author, the review and checks state and how long ago it changed. The PRs Space
 reads it with the GitHub account it uses, so you see only pull requests that
@@ -855,7 +829,7 @@ command sent meanwhile stays in the message input with a note. While you write a
 reply, a command is kept with a note instead: cancel the reply to run it.
 A short note above the
 message input says what changed, or why the tracker refused; a refused
-command stays in the message input. The issue's tile and **In play here**
+command stays in the message input. The issue's hover card and **In play here**
 show the change once the Issues Space has read it again.
 
 The inspector's **Ship** tab shows the captain's configured model and reasoning
@@ -1153,7 +1127,7 @@ notification** follows the saved master choice.
   Temporary Subspace uploads use the authenticated API rather than IRC file transfer.
 - The channel list keeps the 500 busiest channels of each network and does
   not show topics.
-- An issue reference or preview tile opens in the Issues Space, including
+- An issue reference opens in the Issues Space, including
   while its summary is loading. Without an Issues
   scope, identifiers stay text and ordinary links open in your browser. Issue
   references in formatted messages (bold, code, lists and the like) are

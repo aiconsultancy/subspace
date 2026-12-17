@@ -33,7 +33,7 @@ fn absent_optional_data_has_no_pills_footer_or_pr_facts() {
     assert!(facts::open_prs(&PullRequestSummary::new(0, 0, 0, 0)).is_none());
     assert_eq!(
         super::label(&issue, now(), Default::default()),
-        "Open SUB-28 in Issues: Live issue updates, In progress"
+        "SUB-28: Live issue updates, In progress"
     );
     for priority in [0, 3, 4, 5] {
         assert!(facts::priority(Some(priority)).is_none());
@@ -165,23 +165,4 @@ fn the_label_reads_latest_activity_as_relative_time() {
     let label = super::label(&issue, now(), Default::default());
     assert!(label.contains("latest activity 4m ago"), "{label}");
     assert!(!label.contains(&at), "no raw timestamp: {label}");
-}
-
-#[test]
-fn only_an_answer_without_a_summary_gives_a_reason() {
-    use subspace_framework::contracts::issues::ResolutionState;
-    assert_eq!(super::absence(None), None, "not asked yet");
-    assert_eq!(super::absence(Some(&ResolutionState::Pending)), None);
-    assert_eq!(
-        super::absence(Some(&ResolutionState::Unavailable)),
-        Some("Unavailable")
-    );
-    assert_eq!(
-        super::absence(Some(&ResolutionState::SignedOut)),
-        Some("Signed out")
-    );
-    assert_eq!(
-        super::absence(Some(&ResolutionState::Failed)),
-        Some("Couldn't load")
-    );
 }
