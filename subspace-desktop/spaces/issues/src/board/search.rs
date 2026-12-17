@@ -92,7 +92,7 @@ impl Issues {
             return;
         }
         self.query = text;
-        self.search_folds.clear();
+        self.layout.search_folds.clear();
         self.reset_scope(cx);
     }
 
@@ -263,7 +263,12 @@ impl Issues {
 
     /// Search folds are temporary. Results open even in normally folded states.
     pub(crate) fn group_folded(&self, group: &IssueGroup) -> bool {
-        group_folded(&self.folds, &self.search_folds, &self.query, group)
+        group_folded(
+            &self.layout.folds,
+            &self.layout.search_folds,
+            &self.query,
+            group,
+        )
     }
 
     pub(super) fn record_fold(
@@ -274,11 +279,11 @@ impl Issues {
         cx: &mut Context<Self>,
     ) {
         if self.query.is_empty() {
-            self.folds.record(group, kind, folded);
-            prefs::set_list(cx, FOLDED_PREF, &self.folds.folded);
-            prefs::set_list(cx, UNFOLDED_PREF, &self.folds.unfolded);
+            self.layout.folds.record(group, kind, folded);
+            prefs::set_list(cx, FOLDED_PREF, &self.layout.folds.folded);
+            prefs::set_list(cx, UNFOLDED_PREF, &self.layout.folds.unfolded);
         } else {
-            self.search_folds.insert(group.to_owned(), folded);
+            self.layout.search_folds.insert(group.to_owned(), folded);
         }
     }
 }

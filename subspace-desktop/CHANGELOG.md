@@ -4,6 +4,28 @@ Release Please adds an entry for each release of the Subspace App, from the
 conventional commits that touch `subspace-desktop/`. See
 [Releases](docs/ways-of-working.md#releases).
 
+## [0.17.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.16.0...subspace-desktop-v0.17.0) (2026-12-17)
+
+
+### Features
+
+* **decisions:** keep proposal context and review actions in view ([f089819](https://github.com/aiconsultancy/subspace/commit/f089819ac523ee0499307ee3d350b621e5fefcbd))
+* **decisions:** keep proposal context and review actions in view ([65022ea](https://github.com/aiconsultancy/subspace/commit/65022eae81c2db83441a9afa390337cc7dc41c55))
+* **github:** label and filter pull request status ([7d7e2ff](https://github.com/aiconsultancy/subspace/commit/7d7e2ffbdc1a379fa39690f9886cd5ff3c338bba))
+* **github:** label and filter pull request status ([de4002f](https://github.com/aiconsultancy/subspace/commit/de4002fded3c63801be8cc62f27d937394fd0e74))
+* **SUB-301:** set up the OpenCode fleet plugin and connect from the CLI ([01deb71](https://github.com/aiconsultancy/subspace/commit/01deb71e81b898e448d17774c9aa61eeec9a2e07))
+* **SUB-301:** set up the OpenCode fleet plugin and connect from the CLI ([dbb57fc](https://github.com/aiconsultancy/subspace/commit/dbb57fcd64113e79b64ce78d1478b183c1a00423))
+
+
+### Bug Fixes
+
+* **channels:** keep focused reply links visible in long threads ([36ca629](https://github.com/aiconsultancy/subspace/commit/36ca6298ff6256892ab9cf808a806d9d5855b725))
+* **channels:** keep focused reply links visible in long threads ([3a37e64](https://github.com/aiconsultancy/subspace/commit/3a37e6484f80bef19a433d9b4b38cad9e3f0e8b8))
+* **channels:** keep issue and pull request previews on hover ([10c36bb](https://github.com/aiconsultancy/subspace/commit/10c36bb3c430e43102d42fc1a5539e9f45f9a7f3))
+* **channels:** keep issue and pull request previews on hover ([eda44cb](https://github.com/aiconsultancy/subspace/commit/eda44cb225269f8a7f386a2283aed3f4b74dd1ad))
+* **channels:** restore keyboard previews for links in thread replies ([d409aa6](https://github.com/aiconsultancy/subspace/commit/d409aa6783b792bf3c6960f824ccbe5dc22dbb8b))
+* **channels:** restore keyboard previews for links in thread replies ([cab5621](https://github.com/aiconsultancy/subspace/commit/cab56215f1e306f0483e389e376528366e3187ce))
+
 ## [0.16.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.15.0...subspace-desktop-v0.16.0) (2026-12-16)
 
 

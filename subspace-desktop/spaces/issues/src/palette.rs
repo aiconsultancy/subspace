@@ -193,6 +193,17 @@ impl Issues {
             self.filter_command(crate::filter_menu::FilterMenu::Priority, "Filter priority…"),
             self.filter_command(crate::filter_menu::FilterMenu::More, "Issue filters…"),
         ]);
+        if self.hub.is_some() && self.is_ready() {
+            let weak = self.weak.clone();
+            commands.push(PaletteCommand::callback(
+                "Saved issue filters…",
+                move |window, cx| {
+                    _ = weak.update(cx, |board, cx| {
+                        crate::saved_filters::open(board, window, cx)
+                    });
+                },
+            ));
+        }
         commands
     }
 

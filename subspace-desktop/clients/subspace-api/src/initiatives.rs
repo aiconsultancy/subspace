@@ -16,6 +16,7 @@ mod outcome;
 mod picker;
 mod read;
 mod remembered;
+pub(crate) use remembered::place;
 pub mod repositories;
 #[cfg(any(test, feature = "test-support"))]
 mod testing;

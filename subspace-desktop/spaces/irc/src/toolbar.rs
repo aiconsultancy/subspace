@@ -58,6 +58,7 @@ pub(crate) fn render(board: &mut Irc, cx: &mut Context<Irc>) -> Option<Entity<Ov
 /// leading pickers' and the trailing actions'.
 pub(crate) fn close_menus(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc>) {
     board.initiative_menu.dismiss(window, cx);
+    board.drafts.dismiss(window, cx);
     for toolbar in [&board.toolbar, &board.leading].into_iter().flatten() {
         toolbar.update(cx, |toolbar, cx| toolbar.dismiss(window, cx));
     }
@@ -66,6 +67,7 @@ pub(crate) fn close_menus(board: &mut Irc, window: &mut Window, cx: &mut Context
 /// Whether the initiative chooser or a toolbar's overflow menu is open.
 pub(crate) fn any_menu_open(board: &Irc, cx: &App) -> bool {
     board.initiative_menu.is_open()
+        || board.drafts.menu.is_some()
         || [&board.toolbar, &board.leading]
             .into_iter()
             .flatten()

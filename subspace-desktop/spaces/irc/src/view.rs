@@ -17,6 +17,7 @@ use crate::{Irc, hub, listing, remove, rows, setup, transcript};
 mod comms;
 mod conversations;
 mod details;
+pub(crate) mod drafts;
 mod empty;
 mod frame;
 mod hosting;
@@ -73,6 +74,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         inspector_crew_focus: inspector::crew::CrewFocus::new(cx),
         inspector_activity: None,
         inspector_activity_action: cx.focus_handle().tab_stop(true),
+        inspector_thread_status: cx.focus_handle().tab_stop(true),
         threads: Default::default(),
         seen_groups: Default::default(),
         selection_group: None,
@@ -85,6 +87,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         dock: IrcDock::new(window, cx),
         join: None,
         initiative_menu: Default::default(),
+        drafts: Default::default(),
         toolbar: None,
         leading: None,
         reveal: None,
@@ -113,6 +116,7 @@ pub(crate) fn bind_hub(board: &mut Irc, cx: &mut Context<Irc>) {
     board.ship_panel = Default::default();
     board.dock.reset();
     board.comms = Comms::default();
+    board.drafts = Default::default();
     board.find_revision = board.find_revision.wrapping_add(1);
     let owner = cx.entity().downgrade();
     cx.defer(move |cx| {

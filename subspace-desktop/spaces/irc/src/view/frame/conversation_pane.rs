@@ -61,6 +61,7 @@ fn leading_pickers(
     let units: Vec<_> = conversations
         .into_iter()
         .chain(contexts.into_iter().flatten())
+        .chain((!navigator_open).then(|| crate::view::drafts::unit(board)))
         .collect();
     if units.is_empty() {
         drop_pickers(board, window, cx);
@@ -74,6 +75,7 @@ fn leading_pickers(
 fn pickers_row(board: &mut Irc, units: Vec<OverflowUnit>, cx: &mut Context<Irc>) -> AnyElement {
     let leading = OverflowToolbar::sync(&mut board.leading, units, cx);
     initiatives::set_toolbar(board, &leading);
+    board.drafts.anchors.set_toolbar(&leading);
     div()
         .min_w_0()
         .max_w_full()

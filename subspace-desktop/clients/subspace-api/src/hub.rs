@@ -198,6 +198,26 @@ impl Hub {
         let client = &self.0.client;
         (client.api_origin().to_owned(), client.account_key())
     }
+    /// Local preference namespace for a verified user on this server
+    /// and organisation. Uses the same key as the initiative picker.
+    #[cfg(feature = "gpui")]
+    pub fn preference_namespace(&self) -> Option<String> {
+        if self.account_changed() {
+            return None;
+        }
+        let state = lock(&self.0.state);
+        let snapshot = &state.snapshot;
+        if snapshot.status != HubStatus::Ready {
+            return None;
+        }
+        let client = &self.0.client;
+        Some(crate::initiatives::place(
+            client.api_origin(),
+            &snapshot.me()?.user_id,
+            client.organisation(),
+        ))
+    }
+
     pub fn activate(&self, query: ListQuery) -> Result<(), HubError> {
         self.request_list(query)
     }

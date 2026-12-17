@@ -78,7 +78,9 @@ impl StepKind {
             Self::Stage(Stage::Working) => "Working",
             Self::Stage(Stage::Waiting) => "Waiting for an answer",
             Self::Stage(Stage::Reply) => "Writing the reply",
+            Self::Stage(Stage::Delayed) => "Reply delayed",
             Self::Stage(Stage::Done) | Self::Ended(Some(Outcome::Completed)) => "Done",
+            Self::Ended(Some(Outcome::NoOutput)) => "No output",
             Self::Ended(Some(Outcome::Failed)) => "Failed",
             Self::Ended(None) => "Ended",
         }

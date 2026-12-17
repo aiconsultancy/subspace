@@ -10,6 +10,8 @@ use subspace_framework::lucide::{IconName, SvgIcon};
 use crate::Issues;
 use crate::model::{IssuePriority, ProjectScope, Tab};
 
+pub(crate) const COMPACT: &str = "issues.compact";
+const CHILDREN: &str = "children";
 const ALL_ASSIGNEES: &str = "assignee:";
 const ALL_ASSIGNEES_LABEL: &str = "All assignees";
 
@@ -38,7 +40,28 @@ impl FilterMenu {
         match self {
             Self::Assignee => assignees(issues),
             Self::Priority => priorities(issues),
-            Self::More => more(issues),
+            Self::More => {
+                let mut options = if issues.layout.compact {
+                    all(issues)
+                } else {
+                    more(issues)
+                };
+                if issues.layout.compact {
+                    options.push(section(
+                        CHILDREN,
+                        issues.sub_issues.action(),
+                        "Layout",
+                        false,
+                    ));
+                }
+                options.push(section(
+                    COMPACT,
+                    "Compact view",
+                    "Layout",
+                    issues.layout.compact,
+                ));
+                options
+            }
         }
     }
 }
@@ -48,6 +71,9 @@ pub(crate) fn button(menu: FilterMenu, issues: &Issues, cx: &mut Context<Issues>
     let active = match menu {
         FilterMenu::Assignee => issues.tab == Tab::MyIssues || issues.filters.assignee.is_some(),
         FilterMenu::Priority => !issues.filters.priorities.is_empty(),
+        FilterMenu::More if issues.layout.compact => {
+            subspace_issues_core::filters::is_active(&issues.filters)
+        }
         FilterMenu::More => issues.filters.has_more(),
     };
     let button = match icon {
@@ -64,6 +90,11 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut Context<Issues>,
 ) {
+    let menu = if issues.layout.compact {
+        FilterMenu::More
+    } else {
+        menu
+    };
     let (id, label, _) = menu.facts(issues.tab);
     let kept = !matches!(menu, FilterMenu::Assignee);
     let contents = MenuContents::new(label, "Find an option", menu.options(issues)).keep_open(kept);
@@ -74,12 +105,7 @@ pub(crate) fn open(
     cx.subscribe(&entity, move |this, entity, event: &MenuEvent, cx| {
         match event {
             MenuEvent::Pick(value) => {
-                if this.tab == Tab::MyIssues && value.as_ref() == ALL_ASSIGNEES {
-                    this.set_tab(Tab::All, cx);
-                } else {
-                    this.filters.pick(value);
-                    this.rescope(cx);
-                }
+                pick(this, value, cx);
                 if kept {
                     let options = menu.options(this);
                     entity.update(cx, |menu, cx| menu.set_options(options, cx));
@@ -95,6 +121,39 @@ pub(crate) fn open(
     .detach();
     issues.menu = Some(entity);
     cx.notify();
+}
+
+fn pick(issues: &mut Issues, value: &str, cx: &mut Context<Issues>) {
+    if value == COMPACT {
+        issues.layout.compact = !issues.layout.compact;
+        subspace_framework::dashboard::prefs::set(
+            cx,
+            COMPACT,
+            if issues.layout.compact { "on" } else { "off" },
+        );
+        issues.sync_lines(cx);
+    } else if value == CHILDREN {
+        issues.toggle_sub_issues(cx);
+    } else if issues.tab == Tab::MyIssues && value == ALL_ASSIGNEES {
+        issues.set_tab(Tab::All, cx);
+    } else {
+        issues.filters.pick(value);
+        issues.rescope(cx);
+    }
+}
+
+/// The compact menu and the set of options a saved filter may replay.
+pub(crate) fn all(issues: &Issues) -> Vec<MenuOption> {
+    let mut options = assignees(issues);
+    for option in &mut options {
+        option.section = Some(FilterMenu::Assignee.facts(issues.tab).1.into());
+    }
+    options.extend(priorities(issues).into_iter().map(|option| MenuOption {
+        section: Some("Priority".into()),
+        ..option
+    }));
+    options.extend(more(issues));
+    options
 }
 
 fn assignees(issues: &Issues) -> Vec<MenuOption> {

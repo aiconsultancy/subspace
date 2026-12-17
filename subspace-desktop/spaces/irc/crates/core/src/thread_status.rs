@@ -56,6 +56,8 @@ pub enum Phase {
     Answered,
     /// `reply`.
     Writing,
+    /// A reply is still awaiting delivery.
+    Delayed,
     /// `completed` or `failed`: the request ended.
     Finished(Outcome),
 }
@@ -65,6 +67,7 @@ pub enum Phase {
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Completed,
+    NoOutput,
     Failed,
 }
 
@@ -78,6 +81,7 @@ pub enum Stage {
     Working,
     Waiting,
     Reply,
+    Delayed,
     Done,
 }
 
@@ -104,6 +108,7 @@ impl Phase {
             Self::Waiting => "Waiting for an answer",
             Self::Answered => "Answer received",
             Self::Writing => "Writing a reply",
+            Self::Delayed => "Reply delayed",
             Self::Finished(_) => return None,
         })
     }
@@ -119,6 +124,7 @@ impl Phase {
             Self::Thinking | Self::Tool | Self::Retrying => Stage::Working,
             Self::Waiting | Self::Answered => Stage::Waiting,
             Self::Writing => Stage::Reply,
+            Self::Delayed => Stage::Delayed,
             Self::Finished(_) => Stage::Done,
         }
     }
@@ -128,7 +134,19 @@ impl Phase {
 /// channel or private conversation, replying to a message, whose tag value
 /// this board knows. It says nothing about whether the sender is trusted.
 pub fn marker(line: &Line) -> Option<Marker> {
-    tagged(line).and_then(parse)
+    let mut marker = parse(tagged(line)?)?;
+    let result = line
+        .client_tags
+        .get(subspace_client_irc::RESULT_TAG)
+        .map(String::as_str);
+    marker.phase = match (marker.phase, result) {
+        (Phase::Finished(Outcome::Completed), Some("no-output")) => {
+            Phase::Finished(Outcome::NoOutput)
+        }
+        (Phase::Writing, Some("delayed")) => Phase::Delayed,
+        (phase, _) => phase,
+    };
+    Some(marker)
 }
 
 /// The progress tag's value on a line that may carry a marker.

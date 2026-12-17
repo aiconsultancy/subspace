@@ -25,6 +25,7 @@ struct Chosen {
     /// The root message's ID.
     root: String,
     pinned: bool,
+    status_expanded: bool,
     /// The thread as last built.
     shown: Option<Rc<Thread>>,
     /// The buffer as it was when the thread was last built.
@@ -75,6 +76,7 @@ impl Threads {
             Chosen {
                 root,
                 pinned: false,
+                status_expanded: false,
                 shown: None,
                 seen: None,
                 shown_limit: super::MAX_REPLIES,
@@ -82,6 +84,18 @@ impl Threads {
                 selection: TextSelectionScopeId::pane(),
             },
         );
+    }
+
+    pub(crate) fn status_expanded(&self, buffer: &BufferKey) -> bool {
+        self.chosen
+            .get(buffer)
+            .is_some_and(|chosen| chosen.status_expanded)
+    }
+
+    pub(crate) fn toggle_status(&mut self, buffer: &BufferKey) {
+        if let Some(chosen) = self.chosen.get_mut(buffer) {
+            chosen.status_expanded = !chosen.status_expanded;
+        }
     }
 
     pub(crate) fn set_pinned(&mut self, buffer: &BufferKey, pinned: bool) {

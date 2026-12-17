@@ -806,8 +806,8 @@ and proof commands.
 The runtime also keeps a short allow-list of client-only tags (`+` prefix)
 of a `PRIVMSG` or `NOTICE` as `Line::client_tags`, live and in history, so
 a Space can read a machine-readable marker that another client added:
-`subspace_client_irc::KEPT_CLIENT_TAGS`, today only `+stargate/progress`
-(`PROGRESS_TAG`), with values of at most 64 bytes. Any sender can add
+`subspace_client_irc::KEPT_CLIENT_TAGS`, `+stargate/progress`,
+`+stargate/result` and `+stargate/decision-question`, with values of at most 64 bytes. Any sender can add
 client-only tags, so every other one, and a longer value, is dropped rather
 than held and stored. A multiline message takes them from its opening
 `BATCH` only. They are stored with the line.
@@ -1099,9 +1099,12 @@ It shows one thread at a time: a request, or any message with replies.
 - **Contents**, top to bottom: the root message (author, rank, time and
   text with its reference chips, as the transcript draws them, without
   an avatar); for a request with trusted progress or an ending,
-  **Status**, a plain list of the steps the agent reported, one per change
+  a collapsed status line with the agent and its latest step. Hover for
+  the latest four steps. Click the line or press Space or Enter on it to
+  toggle **Status**. The choice lasts while that thread is selected in
+  the conversation. The list shows one step per change
   of the status line's stage (**Accepted**, **Working**, **Waiting for an
-  answer**, **Writing the reply**, then **Done**, **Failed** or **Ended**),
+  answer**, **Writing the reply**, then **Done**, **No output**, **Failed** or **Ended**),
   each with its server time and how long it lasted, the ending with the
   request's whole time (`in 42 m`) and a running step with `since 17:50`,
   the latest 24 kept by the model and drawn, the rest counted (`N earlier
@@ -1133,6 +1136,14 @@ It shows one thread at a time: a request, or any message with replies.
   **Unsent replies**. Each draft is bound to the message ID it started on.
   New replies and steps show live. A linked status line keeps a zero-size
   status element beside its button so its changes are still announced.
+- **Drafts.** The navigator's searchable picker reads open message and
+  reply editors in the current hub. It excludes server buffers and retired
+  conversations. A reply appears under its own channel even when its
+  inspector is closed. Selecting an entry checks that the original input
+  still has a draft, opens its tab and focuses that input. Missing roots
+  use **Unsent replies**. The conversation toolbar also offers the picker
+  when the navigator is hidden. Drafts stay out of storage, global search
+  and agent tools.
 - **Replying.** The inspector footer holds the separate `ReplyDraft` editor
   (`compose/reply.rs`). **Reply in thread** in the transcript opens the
   inspector and focuses it. **Jump to message** reveals the selected origin
@@ -1171,6 +1182,12 @@ are in the [change record](changes/irc-thread-status/spec.md).
   this buffer holds (in a private conversation, our own), and its
   server-set `account` tag equals the nick that request asks, ignoring
   ASCII case. A channel request can start with `@nick`, `nick:` or `nick,`.
+  A leading `On behalf of Name (Model):` or `[on behalf of Name]` on a
+  request is skipped before resolving the addressee. It gives the sender
+  no trust. Only a verified `completed` notice with
+  `+stargate/result=no-output` gives the **No output** ending.
+  A verified `reply` notice with `+stargate/result=delayed` keeps the
+  request open and shows **Reply delayed**.
   A mention immediately after an introductory comma also addresses a request,
   as in "Thanks, @pilot". Other requests can contain one distinct `@nick`
   outside a URL. In a private conversation, the request asks its partner. A

@@ -130,6 +130,26 @@ fn with_no_thread_chosen_the_tab_says_how_to_open_one(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_latest_status_expands_by_mouse_and_keyboard(cx: &mut TestAppContext) {
+    let (_board, _, cx) = finished(cx, &[MESSAGE_TAGS]);
+    cx.update(|window, cx| window.click("irc-status:ask1", cx));
+    settle(cx);
+    cx.update(|window, cx| {
+        let status = window.find("irc-thread-status");
+        assert_eq!(status.expanded(), Some(false));
+        assert!(status.label().unwrap().contains("aurora-lark"));
+        assert!(window.try_find("irc-thread-steps").is_none());
+        window.click("irc-thread-status", cx);
+        assert_eq!(window.find("irc-thread-status").expanded(), Some(true));
+        window.press("space", cx);
+        assert!(window.try_find("irc-thread-steps").is_none());
+        window.press("enter", cx);
+    });
+    settle(cx);
+    cx.update(|window, _| assert!(window.find("irc-thread-steps").visible()));
+}
+
+#[gpui_kit::test]
 fn the_settled_line_carries_the_reply_count_and_opens_the_thread(cx: &mut TestAppContext) {
     let (board, _, cx) = finished(cx, &[MESSAGE_TAGS]);
     cx.update(|window, _| {
@@ -151,6 +171,8 @@ fn the_settled_line_carries_the_reply_count_and_opens_the_thread(cx: &mut TestAp
         assert_eq!(board.inspector_tab, InspectorTab::Thread);
         assert_eq!(board.threads.chosen(&channel(SHIP)), Some("ask1"));
     });
+    cx.update(|window, cx| window.click("irc-thread-status", cx));
+    settle(cx);
     cx.update(|window, _| {
         assert!(window.find("irc-thread").visible());
         let steps: Vec<_> = (0..3)

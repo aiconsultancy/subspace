@@ -743,11 +743,16 @@ also opens the thread. With the keyboard, focus a message that has either
 and press `Enter`.
 
 The tab shows the message you chose, with its author, time and references.
-For a request to one agent it then lists **Status**: each step the agent reported, such as
-**Accepted**, **Working**, **Writing the reply** and **Done**, with when it
-began and how long it took, the last with how long the whole request took.
-These come only from the agent's own progress notices, the ones that also
-drive the status line; a notice from anyone else is a reply, never a step.
+For a request to one agent, the line below shows who is working and the
+latest step. Hover over the line to preview recent steps. Click it or focus
+it and press **Enter** or **Space** to show or hide **Status**. The list
+shows when each step started and how long it took. The final step gives
+the total time and shows whether the agent finished or failed.
+**Reply delayed** means delivery is still pending.
+**No output** means the agent finished without producing a reply.
+Verified progress notices do not add replies or notifications. A notice
+from another account remains a reply.
+
 Then come the **Replies**, grouped by author as in the transcript, or **No
 replies yet.** A reply belongs to the thread only when the IRC server's reply
 tag says so. New replies and steps appear as they arrive. The channel shows
@@ -756,9 +761,9 @@ the loaded history, **Replies to an earlier message** opens the thread.
 
 Each conversation remembers its thread while Subspace runs, also when you
 switch tabs or conversations. It goes once its first message is no longer
-loaded. If only the end of a request is loaded, the tab says the earlier
-steps are not, with **Load around this message** when the server keeps
-history.
+loaded. If only the end of a request is loaded, expand the status line
+and choose **Load around this message** to find earlier steps. This
+option is available when the server keeps history.
 
 The **Thread** inspector has its own reply box, pinned below the replies.
 Choose **Reply in thread** in the toolbar or right-click anywhere in a message
@@ -771,6 +776,14 @@ channel, Channels joins it before requesting older messages. The channel input
 keeps its draft, and each thread keeps its own draft when you switch threads,
 switch channels or hide the inspector. Choose **Thread draft** in the
 channel composer to return to the last open thread with a draft.
+
+Choose **Drafts** under **Comms**, or in the conversation toolbar when
+the navigator is hidden. It lists unsent messages and replies in open
+conversations, including drafts with only attachments. Type part of a name
+or preview to filter the list. Choose a row or press Enter to return to the
+same editor, cursor and files. A reply opens its pinned thread. **Resume
+draft…** in Commands opens the same list when it has drafts. Drafts exist
+only while their conversation stays open in this session.
 
 Use **Reply** or **Enter** to send. The inspector follows your reply when it appears.
 If the connection is down or the server lacks

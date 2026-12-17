@@ -100,6 +100,7 @@ pub struct Irc {
     /// The captain whose turns the Ship tab shows, while they are open.
     inspector_activity: Option<view::inspector::activity::Selection>,
     inspector_activity_action: gpui_kit::FocusHandle,
+    inspector_thread_status: gpui_kit::FocusHandle,
     /// The thread chosen in each conversation, for the inspector's Thread
     /// tab.
     threads: thread::Threads,
@@ -120,6 +121,7 @@ pub struct Irc {
     dock: dock::IrcDock,
     join: Option<join::Dialog>,
     initiative_menu: initiatives::Picker,
+    drafts: view::drafts::Picker,
     toolbar: Option<Entity<subspace_framework::dashboard::overflow_toolbar::OverflowToolbar>>,
     /// The pane toolbar's leading pickers, which overflow into a menu.
     leading: Option<Entity<subspace_framework::dashboard::overflow_toolbar::OverflowToolbar>>,
@@ -371,6 +373,7 @@ impl Dashboard for Irc {
         }
         let mut commands = commands::commands(self, cx);
         commands.extend(initiatives::commands(self, cx));
+        commands.extend(view::drafts::command(self, cx));
         commands
     }
 
@@ -406,7 +409,7 @@ impl Dashboard for Irc {
             Some(Modal::Dialog)
         } else {
             // Open from its own button or the overflow menu's chevron.
-            self.initiative_menu.is_open().then_some(Modal::Menu)
+            (self.initiative_menu.is_open() || self.drafts.menu.is_some()).then_some(Modal::Menu)
         }
     }
 

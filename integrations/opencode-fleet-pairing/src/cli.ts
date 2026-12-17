@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { delimiter, isAbsolute } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
+import { resolveClient } from "./executable";
 import { connect } from "./terminal";
 
 const { stdin, stderr } = process;
@@ -34,19 +34,15 @@ async function main(args: string[]) {
   }
   if (process.platform === "win32") throw new Error("The fleet launcher needs macOS or Linux.");
   if (!stdin.isTTY || !stderr.isTTY) throw new Error("Run subspace-fleet in a terminal.");
-  // npm exec prepends project-local bins. Do not send a fleet password to a
-  // repository's own executable when looking for the user's OpenCode CLI.
-  const path = (process.env.PATH ?? "").split(delimiter)
-    .filter((dir) => isAbsolute(dir) && !dir.split(/[\\/]/).includes("node_modules"))
-    .join(delimiter);
+  const { executable, path } = resolveClient(process.env.PATH ?? "");
   const environment = { ...process.env, PATH: path };
   const options = { shell: false, windowsHide: true, env: environment };
-  const version = spawnSync("opencode", ["--version"], { ...options, encoding: "utf8" });
+  const version = spawnSync(executable, ["--version"], { ...options, encoding: "utf8" });
   if (version.status !== 0 || !/^(?:opencode )?v?2\./i.test(version.stdout.trim())) {
     throw new Error("Install the OpenCode v2 CLI before pairing.");
   }
   return connect(ask, (argv, env) => {
-    const child = spawnSync("opencode", argv, {
+    const child = spawnSync(executable, argv, {
       ...options, stdio: "inherit", env: { ...environment, ...env },
     });
     if (child.error) throw new Error("Could not start OpenCode.");
