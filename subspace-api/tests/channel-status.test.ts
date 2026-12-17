@@ -223,6 +223,7 @@ function verify(
       status: 403,
     });
     expect(yield* channelStatus(owner, fleet, { shipId })).toMatchObject({
+      enabled: false,
       current: null,
       history: [],
       freshness: "unverified",

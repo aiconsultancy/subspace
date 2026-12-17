@@ -158,7 +158,7 @@ function work(tx: SourceTx, org: string, fleet: string, projects: readonly Proje
        join workflow_states closed on closed.organisation_id = event.organisation_id
          and closed.project_id = i.project_id and cast(closed.id as text) = (event.data ->> 'previousStateId')
        where event.organisation_id = i.organisation_id and event.issue_id = i.id
-         and event.kind = 'issue.changed' and closed.type in ('completed','canceled')
+         and event.kind = 'issue.changed' and closed.type in ('completed','canceled','duplicate')
        order by event.created_at desc, event.id desc limit 1)
     where i.organisation_id=${org} and i.archived_at is null and i.type='issue'
       and i.project_id in (${scope}) and u.agent_fleet_id=${fleet}
@@ -226,33 +226,40 @@ function requests(
   });
 }
 
+const phaseLabels: Readonly<Record<string, string>> = {
+  blocked: "waiting on a dependency",
+  started: "in progress",
+  unstarted: "ready to start",
+  completed: "complete",
+  canceled: "cancelled",
+  duplicate: "a duplicate",
+  triage: "awaiting triage",
+  backlog: "in the backlog",
+};
+
 export function describeWork(items: readonly Outcome[], previousPublication?: number) {
   const blocked = items.filter((item) => item.blocked);
   const active = items.filter((item) => item.phase === "started" && !item.blocked);
   const ready = items.filter((item) => item.phase === "unstarted" && !item.blocked);
   const completed = items.filter((item) => item.phase === "completed");
   const cancelled = items.filter((item) => item.phase === "canceled");
+  const duplicates = items.filter((item) => item.phase === "duplicate");
   const waiting = items.filter(
     (item) => !item.blocked && (item.phase === "triage" || item.phase === "backlog"),
   );
-  const closed = items.findLast((item) => item.phase === "completed" || item.phase === "canceled");
+  const closed = items.findLast(
+    (item) => item.phase === "completed" || item.phase === "canceled" || item.phase === "duplicate",
+  );
   const lead = blocked[0] ?? active[0] ?? ready[0] ?? waiting[0] ?? closed;
   const phase = !lead ? "idle" : lead.blocked ? "blocked" : lead.phase;
-  const label = {
-    blocked: "waiting on a dependency",
-    started: "in progress",
-    unstarted: "ready to start",
-    completed: "complete",
-    canceled: "cancelled",
-    triage: "awaiting triage",
-    backlog: "in the backlog",
-  }[phase];
+  const label = phaseLabels[phase];
   const reopened =
     previousPublication !== undefined &&
     lead?.lastClosure &&
     Number(lead.reopenedAt) > previousPublication &&
     phase !== "completed" &&
-    phase !== "canceled";
+    phase !== "canceled" &&
+    phase !== "duplicate";
   const headline =
     lead && label
       ? `${lead.reference} ${reopened ? "reopened and " : ""}is ${label}.`
@@ -263,6 +270,7 @@ export function describeWork(items: readonly Outcome[], previousPublication?: nu
     ready.length && `${ready.length} ready`,
     waiting.length && `${waiting.length} waiting`,
     completed.length && `${completed.length} complete`,
+    duplicates.length && `${duplicates.length} duplicate${duplicates.length === 1 ? "" : "s"}`,
     cancelled.length && `${cancelled.length} cancelled`,
   ]
     .filter(Boolean)

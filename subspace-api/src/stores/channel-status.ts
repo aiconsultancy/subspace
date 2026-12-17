@@ -105,7 +105,7 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
         current.audienceVersion === facts.audienceVersion;
       return {
         shipId,
-        enabled: !!current && now - Number(current.checkedAt) < 10 * minute,
+        enabled: !!visible && now - Number(current.checkedAt) < 10 * minute,
         current: visible ? briefing(current) : null,
         freshness: !current
           ? ("empty" as const)

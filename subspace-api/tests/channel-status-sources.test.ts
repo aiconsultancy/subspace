@@ -50,6 +50,7 @@ test("typed outcomes have a stable fingerprint independent of chat and personal 
   const completed = describeWork([{ ...issue, phase: "completed" }]);
   expect(completed.phase).toBe("completed");
   expect(completed.fingerprint).not.toBe(initial.fingerprint);
+  expect(describeWork([{ ...issue, phase: "duplicate" }]).headline).toBe("EX-7 is a duplicate.");
   expect(describeWork([]).phase).toBe("idle");
 });
 
