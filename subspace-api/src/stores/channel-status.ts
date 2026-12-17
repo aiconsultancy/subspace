@@ -69,7 +69,7 @@ function placements(tx: SourceTx, org: string, fleet: string) {
       and u.active = ${tx.backend === "postgres" ? true : 1}
       and ((u.agent_rank = 'rearAdmiral' and c.ship_id is null and u.agent_ship_id is null)
         or (u.agent_rank = 'captain' and c.ship_id = u.agent_ship_id))
-    order by c.ship_id`);
+    order by c.ship_id nulls first`);
 }
 
 const missing = () => Effect.fail(problem(404, "Channel unavailable."));

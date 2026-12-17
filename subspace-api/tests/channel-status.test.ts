@@ -196,9 +196,11 @@ function verify(
       revision: 1,
       nextDueAt: null,
     });
-    expect(
-      (yield* channelStatuses(owner, fleet)).items.filter((i) => i.freshness === "current"),
-    ).toHaveLength(2);
+    const channels = (yield* channelStatuses(owner, fleet)).items;
+    expect(channels.filter((i) => i.freshness === "current").map((i) => i.shipId)).toEqual([
+      null,
+      shipId,
+    ]);
     const active = yield* read();
     expect(active.current?.phase).toBe("started");
     expect(active.actions).toMatchObject([{ reference: "D-00001-WEB", urgent: true }]);
@@ -353,6 +355,32 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
         "starbase",
         "starbase",
       ]);
+
+      // Keep just the latest audience and follow an exclusive cursor across the page boundary.
+      const latest = remaining.find((row) => row.revision === full.current?.revision)!;
+      yield* db
+        .update(sqlite.channelStatuses)
+        .set({ publishedAt: Date.now() - 31 * 24 * 60 * minute });
+      yield* db
+        .insert(sqlite.channelStatuses)
+        .values(
+          Array.from({ length: 22 }, (_, index) => ({
+            ...latest,
+            revision: latest.revision + index + 1,
+          })),
+        );
+      const page = (before?: number) =>
+        channelStatus(owner!, f.fleet.id, { before }).pipe(
+          Effect.provideService(SelectedDatabase, selected),
+        );
+      const first = yield* page();
+      expect(first.history).toHaveLength(20);
+      expect(first.nextBefore).toBe(latest.revision + 2);
+      const last = yield* page(first.nextBefore!);
+      expect(last.history.map((entry) => entry.revision)).toEqual([latest.revision + 1]);
+      expect(last.nextBefore).toBeNull();
+      expect((yield* refresh()).changed).toBe(false);
+      expect(yield* db.select().from(sqlite.channelStatuses)).toHaveLength(22);
     }),
   ));
 
