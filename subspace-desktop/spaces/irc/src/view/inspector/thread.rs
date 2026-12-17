@@ -43,16 +43,19 @@ pub(in crate::view) fn in_inspector(
     {
         inspector = inspector.track_scroll(scroll);
     }
-    let first = crate::text::ReplyLink::default();
-    let inspector = inspector.child(body(board, first.clone(), cx));
-    match footer::footer(board, first, cx) {
+    let links = std::sync::Arc::new(crate::text::ThreadLinks {
+        board: cx.weak_entity(),
+        first: Default::default(),
+    });
+    let inspector = inspector.child(body(board, links.clone(), cx));
+    match footer::footer(board, links, cx) {
         Some(footer) => inspector.footer(footer),
         None => inspector,
     }
 }
 
 /// The tab's body for the conversation in front.
-fn body(board: &Irc, first: crate::text::ReplyLink, cx: &mut Context<Irc>) -> AnyElement {
+fn body(board: &Irc, links: crate::text::ReplyLink, cx: &mut Context<Irc>) -> AnyElement {
     let Some(buffer) = board.dock.focused.as_ref() else {
         return prompt(cx);
     };
@@ -65,7 +68,7 @@ fn body(board: &Irc, first: crate::text::ReplyLink, cx: &mut Context<Irc>) -> An
     let body = match board.threads.shown(buffer) {
         Some(thread) => {
             crate::thread::references::schedule(board, buffer, &thread, cx);
-            content(&thread, (board, buffer), conversation, first, cx)
+            content(&thread, (board, buffer), conversation, links, cx)
         }
         None => prompt(cx),
     };
@@ -94,12 +97,12 @@ fn content(
     thread: &Thread,
     (board, buffer): (&Irc, &BufferKey),
     conversation: &Entity<crate::conversation::Conversation>,
-    first: crate::text::ReplyLink,
+    links: crate::text::ReplyLink,
     cx: &App,
 ) -> AnyElement {
     let scope = board.threads.selection_scope(buffer).unwrap_or_default();
     let mut context = conversation.read(cx).row_context(cx);
-    context.reply_link = Some(first);
+    context.reply_link = Some(links);
     context.focus = None;
     context.card = None;
     context.target = None;
