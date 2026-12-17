@@ -25,6 +25,7 @@ mod attachments;
 mod composing;
 mod live;
 mod selection;
+mod session_flow;
 pub(super) use composing::reply_input;
 
 const SHIP: &str = "#aurora-lark";
