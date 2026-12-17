@@ -32,6 +32,19 @@ use crate::transcript::focus::TranscriptFocus;
 use crate::{lines, style, text};
 use subspace_irc_core::styled::Styled;
 
+/// Short non-message text with the same issue chips, actions and previews as a message.
+impl RowContext {
+    pub(crate) fn literal(&self, id: String, value: &str, tone: Tone, cx: &App) -> AnyElement {
+        let styled = subspace_irc_core::styled::with_refs(value, &self.mentions);
+        let text = text::literal(&styled, &Tokens::current(cx));
+        let refs = marks::handlers(self, Some(styled), false);
+        text::prepared(id.into(), text, tone, Some(refs), cx)
+            .w_full()
+            .min_w_0()
+            .into_any_element()
+    }
+}
+
 /// The time format of every row, matching the rest of the app.
 const TIME_FORMAT: &str = "%H:%M";
 /// The monospace time's size before density scaling: small enough that

@@ -304,6 +304,12 @@ Thread tab. Add `--attributed` to `--thread` for requests sent on behalf of anot
 `--thread`, sela react with ✋ to the running request; restart the server
 and the fixture before each capture.
 
+Set `CAPTURE_MANAGED_IRC=1 CAPTURE_CHANNEL_STATUS=1` for a loopback
+connection with a single selected initiative, current and historical
+briefings on Aurora's shared channel and Lark, and one shared decision.
+Set `CAPTURE_STATE='{"app.fleet-universe":"movies"}'` to see the movie
+terminology. The other keys are `space` and `business`.
+
 For the README Channels screenshots, add `CAPTURE_SHARED_FLEETS=1` and
 `CAPTURE_FLEET_API=1`. The fixture selects **Navigation console** first,
 assigns Aurora and Borealis to it and keeps **Design Studio** and

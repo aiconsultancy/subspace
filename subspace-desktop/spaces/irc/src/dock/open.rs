@@ -181,6 +181,18 @@ pub(crate) fn toggle_buffers(board: &mut Irc, cx: &mut Context<Irc>) {
 
 /// Shows or hides the inspector's member list.
 pub(crate) fn toggle_members(board: &mut Irc, cx: &mut Context<Irc>) {
+    if view::reading_status(board, cx)
+        && let Some(view) = board
+            .dock
+            .focused
+            .as_ref()
+            .and_then(|key| board.dock.open.get(key))
+    {
+        view.entity
+            .update(cx, |v, _| v.brief.inspector = !v.brief.inspector);
+        cx.notify();
+        return;
+    }
     board.dock.members.open = !board.dock.members.open;
     crate::view::inspector::crew::visibility_changed(board, cx);
     if !board.dock.members.open {
@@ -232,15 +244,21 @@ fn conversation_event(
         ConversationEvent::Open(Ref::Thread(channel, id)) => {
             crate::reveal::open_thread(board, (&buffer.network, channel), id, window, cx);
         }
-        ConversationEvent::Open(Ref::Issue(identifier)) => issues::open(identifier, &buffer, cx),
+        ConversationEvent::Open(Ref::Issue(identifier)) => {
+            issues::open(identifier, Some(&buffer), cx)
+        }
         ConversationEvent::Open(Ref::Document(link)) => {
             issues::open_document(link, &buffer, cx);
         }
         ConversationEvent::Open(Ref::Decision(identifier)) => {
-            crate::decision_references::open(board, identifier, &buffer, cx);
+            crate::decision_references::open(board, identifier, Some(&buffer), cx);
         }
         ConversationEvent::Open(Ref::PullRequest(found)) => {
             pull_requests::open(found, &buffer, cx);
+        }
+        ConversationEvent::ViewChanged => {
+            view::publish_visible(board, cx);
+            cx.notify();
         }
         ConversationEvent::DraftsChanged => cx.notify(),
         ConversationEvent::Focused => {

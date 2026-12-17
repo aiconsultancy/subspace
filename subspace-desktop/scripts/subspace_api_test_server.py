@@ -563,6 +563,34 @@ def add_fleet(fixture, now):
     add_fleet_decisions(fixture, project_row, now)
 
 
+def channel_status(fixture, path, query):
+    """The same open decision on Aurora and Lark. Other channels keep their transcript."""
+    decision = fixture.decisions[uid('decision-drift-overlay')][0]
+    active = decision['status'] == 'proposed'
+    action = dict(id=decision['id'], reference=decision['identifier'], kind='decision',
+                  title=decision['title'], urgent=False, createdAt=decision['createdAt'])
+
+    def status(ship):
+        author = 'Lark' if ship else 'Titan'
+        current = dict(revision=2, author=author, updatedAt=decision['updatedAt'],
+                       headline='The route preview is ready for review.' if ship else 'Navigation checks passed.',
+                       body='NAV-2 covers the route overlay. The existing map stays available.',
+                       phase='review', generated=False, nextStep='Next up is the navigation rehearsal.')
+        return dict(shipId=ship, enabled=True, freshness='current', current=current,
+                    actions=[action] if active else [])
+
+    ships = [None, 'fixture-ship-lark']
+    if path.endswith('/channel-statuses'):
+        return 200, dict(items=[status(ship) for ship in ships])
+    ship = query.get('shipId', [None])[0]
+    if ship not in ships:
+        raise Problem(404, 'Unknown channel.')
+    result = status(ship)
+    prior = dict(result['current'], revision=1, updatedAt=decision['createdAt'],
+                 headline='The route preview is in progress.', body='', nextStep='Run the navigation checks.')
+    return 200, dict(result, history=[prior], nextBefore=None)
+
+
 def add_fleet_decisions(fixture, project_row, now):
     instant_now = parse_instant(now)
     records = {}
@@ -1572,6 +1600,7 @@ class FixtureServer(ThreadingHTTPServer):
         self.initiative_settings = None
         self.irc_credential = irc_credential
         self.managed_irc = None
+        self.channel_status = False
         self.issued_passphrase = None
         # Off: the fixture person belongs to no initiative.
         self.memberships = memberships
@@ -1935,6 +1964,9 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         catalogue = re.fullmatch(r'/api/v1/initiatives/([^/]+)/repositories', path)
         if method == 'GET' and catalogue:
             return 200, self.server.initiative_repositories(catalogue[1])
+        if method == 'GET' and self.server.channel_status and path in (
+                '/api/v1/fleets/aurora/channel-statuses', '/api/v1/fleets/aurora/channel-status'):
+            return channel_status(fixture, path, query)
         if method == 'GET' and path == '/api/v1/fleets/borealis' and self.server.secondary_fleet:
             return 200, self.server.secondary_fleet
         if method == 'GET' and path == '/api/v1/projects':
@@ -2325,6 +2357,7 @@ def main():
                         help='Retitle SUB-1 SECONDS after its first detail read.')
     parser.add_argument('--decision-scenario', choices=DECISION_SCENARIOS, default='normal',
                         help='Choose which fictional Decisions response to capture.')
+    parser.add_argument('--channel-status', action='store_true', help='Enable the Aurora channel status fixture.')
     parser.add_argument('--fleet', action='store_true',
                         help='Add the fictional FLT, NAV, MAP, WARP and RELAY projects and their issues, for web Space evidence.')
     parser.add_argument('--shared-fleets', action='store_true',
@@ -2357,7 +2390,7 @@ def main():
     args = parser.parse_args()
     with FixtureServer(args.port, args.access_jwt, fail_chat_uploads=args.fail_chat_uploads,
                        updates_stream=not args.no_updates_stream, change_after=args.change_after,
-                       decision_scenario=args.decision_scenario, fleet=args.fleet or args.shared_fleets,
+                       decision_scenario=args.decision_scenario, fleet=args.fleet or args.shared_fleets or args.channel_status,
                        fleet_api_url=args.fleet_api_url, irc_credential=args.irc_credential,
                        memberships=not args.no_memberships,
                        initiatives_delay=args.initiatives_delay, fleet_irc_port=args.fleet_irc_port,
@@ -2374,6 +2407,7 @@ def main():
             server.fixture.issues = [row for row in server.fixture.issues if row['projectKey'] == 'SUB']
         server.member_management = args.member_management
         server.managed_irc = args.managed_irc
+        server.channel_status = args.channel_status
         if args.shared_fleets:
             ids = ['aurora', 'borealis']
             server.fleet_initiative.update(name='Navigation console', fleetIds=ids, effectiveFleetIds=ids)
