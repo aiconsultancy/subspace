@@ -44,6 +44,11 @@ keeps the previous installation until the replacement succeeds and preserves
 custom installations. The macOS packaging step builds the GUI with the
 pinned Bun toolchain. Builds without the API omit it.
 
+OpenCode requires the pairing service to use the installed plugin ID. The
+main process and the window both use the ID supplied by the host. This keeps
+the bundled plugin’s existing identity and lets the scoped npm package pair
+under its own name. The regression test checks both registrations.
+
 The installer tests cover a clean profile, upgrades, downgrades, edits,
 links and separately configured installations. The plugin tests cover
 confirmation, selection and the credentials passed to the CLI.
