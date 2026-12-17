@@ -2648,8 +2648,9 @@ and excludes those older revisions from history.
   to 20 previous revisions, newest first. Supply `shipId` for one ship and
   pass `nextBefore` as `before` for older entries. History covers 30 days.
   Readers can see only revisions matching the current access mode and
-  shared project set. Inactive users do not narrow that set. Removing a
-  ship, fleet or author deletes the corresponding stored revisions.
+  shared project set. Inactive users and people or agents without fleet
+  access do not narrow that set. Removing a ship, fleet or author deletes
+  the corresponding stored revisions.
   Refresh on access changes, reconnect and when a decision changes.
 - `POST /api/v1/fleets/{fleetId}/channel-status/reconcile` accepts a
   signed API credential from the assigned officer. A captain sends `{}`.

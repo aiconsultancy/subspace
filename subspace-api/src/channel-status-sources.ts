@@ -115,8 +115,9 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
         shared: visible,
       };
     const ancestors = ids([...new Set([...routes.values()].flat())]);
-    // Officers in the routed fleet already inherit every routed project. A grant
-    // in another fleet can still be narrow. Keep token-limited readers in scope.
+    // Only humans with fleet access can narrow the common audience. Officers
+    // in this fleet inherit its projects and agents from other fleets cannot read.
+    // Include administrators whose token limits them to member access.
     const grants = yield* read<Grant>(sql`
       with grants as (
       select m.user_id, m.initiative_id, null as project_id
@@ -129,10 +130,10 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
       )
       select g.user_id as "userId", g.initiative_id as "initiativeId", g.project_id as "projectId"
       from grants g join users u on u.organisation_id = ${org} and u.id = g.user_id
-      where u.active and (
-        (u.agent_rank is null and (u.role <> 'admin' or u.token_role = 'member'))
-        or (u.agent_rank is not null and (u.agent_fleet_id is null or u.agent_fleet_id <> ${fleet}))
-      )`);
+      left join fleet_access a on a.fleet_id = ${fleet}
+      left join fleet_access_grants f on f.fleet_id = ${fleet} and f.user_id = u.id
+      where u.active and u.agent_rank is null and (a.all_members_observer or f.role is not null)
+        and (u.role <> 'admin' or u.token_role = 'member')`);
     const shared = sharedProjects([...projects], routes, grants).filter((p) =>
       visibleProject(policy, p),
     );

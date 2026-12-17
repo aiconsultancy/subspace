@@ -316,12 +316,14 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
           ),
         ),
       ).toMatchObject({ status: 404 });
-      yield* db.insert(sqlite.fleetAccessGrants).values({
-        organisationId: f.organisation.id,
-        fleetId: f.fleet.id,
-        userId: reader!.id,
-        role: "observer",
-      });
+      const observer = (userId: string) =>
+        db.insert(sqlite.fleetAccessGrants).values({
+          organisationId: f.organisation.id,
+          fleetId: f.fleet.id,
+          userId,
+          role: "observer",
+        });
+      yield* observer(reader!.id);
       expect((yield* read()).history).toHaveLength(1);
       yield* db.delete(sqlite.fleetAccessGrants);
       expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
@@ -360,11 +362,24 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
         );
       yield* refresh();
       expect((yield* read()).current?.phase).toBe("idle");
+      // The project-only reader must stop narrowing the briefing as soon as
+      // fleet access is removed, even though the project grant is unchanged.
+      const ownerView = () =>
+        channelStatus(owner!, f.fleet.id, {}).pipe(
+          Effect.provideService(SelectedDatabase, selected),
+        );
+      yield* observer(owner!.id);
+      yield* db.update(sqlite.fleetAccess).set({ allMembersObserver: false });
+      expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
+      expect((yield* ownerView()).current).toBeNull();
+      yield* refresh();
+      expect((yield* ownerView()).current?.phase).toBe("completed");
+      yield* observer(reader!.id);
+      yield* refresh();
+      expect((yield* ownerView()).current?.phase).toBe("idle");
       yield* db.update(sqlite.users).set({ active: false }).where(eq(sqlite.users.id, reader!.id));
       expect((yield* refresh()).changed).toBe(true);
-      const full = yield* channelStatus(owner!, f.fleet.id, {}).pipe(
-        Effect.provideService(SelectedDatabase, selected),
-      );
+      const full = yield* ownerView();
       expect(full.current?.phase).toBe("completed");
       yield* db
         .update(sqlite.users)
@@ -372,12 +387,7 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
         .where(eq(sqlite.users.id, captain!.id));
       yield* db.delete(sqlite.ships).where(eq(sqlite.ships.id, f.ship.id));
       const remaining = yield* db.select().from(sqlite.channelStatuses);
-      expect(remaining.map((r) => r.channelKey)).toEqual([
-        "starbase",
-        "starbase",
-        "starbase",
-        "starbase",
-      ]);
+      expect(remaining.map((r) => r.channelKey)).toEqual(Array(6).fill("starbase"));
 
       // Keep just the latest audience and follow an exclusive cursor across the page boundary.
       const latest = remaining.find((row) => row.revision === full.current?.revision)!;
