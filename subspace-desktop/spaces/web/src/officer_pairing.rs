@@ -1,17 +1,23 @@
 //! Pair a separate OpenCode Desktop client to the selected fleet.
 
-mod plugin;
+use std::time::Instant;
 
 use gpui_kit::component::{Disableable as _, menu::PopupMenuItem};
 use gpui_kit::{AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _};
-use subspace_api_client::{Client, OpenCodePairingShip, signed_in_generation};
+use subspace_api_client::{Client, CrewPreference, OpenCodePairingShip, signed_in_generation};
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::anchored;
 use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::lucide::IconName;
 use url::Url;
 
-use crate::{WebBoard, fleet_picker, fleet_sites::Service, fleet_words};
+use crate::{WebBoard, fleet_picker, fleet_words};
+
+mod plugin;
+mod preference;
+mod roster;
+pub(crate) use preference::{crew, shortcut};
+pub(crate) use roster::refresh;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Scope {
@@ -25,6 +31,11 @@ pub(crate) struct Pairing {
     scope: Option<Scope>,
     revision: u64,
     ships: Vec<OpenCodePairingShip>,
+    preferred: Option<CrewPreference>,
+    saving: bool,
+    fetched_at: Option<Instant>,
+    fetch_id: u64,
+    failed: bool,
     pending: Option<&'static str>,
     plugin: Option<plugin::Action>,
     feedback: Option<&'static str>,
@@ -61,70 +72,6 @@ fn ship_at_origin<'a>(
     ships
         .iter()
         .find(|ship| Url::parse(&ship.origin).is_ok_and(|url| url.origin() == origin))
-}
-
-pub(crate) fn refresh(board: &mut WebBoard, fleet: Option<&str>, cx: &mut Context<WebBoard>) {
-    if board.fleet_site != Some(Service::OfficerCode) {
-        return;
-    }
-    let selection = fleet.and_then(|id| Some((id, account(id)?)));
-    let previous = board.officer_pairing.scope.as_ref();
-    if previous.map(|scope| (scope.fleet.as_str(), scope.account)) == selection {
-        return;
-    }
-    let revision = board.officer_pairing.revision.wrapping_add(1);
-    let scope = selection.map(|(fleet, account)| Scope {
-        fleet: fleet.to_owned(),
-        account,
-        revision,
-    });
-    board.officer_pairing = Pairing {
-        scope: scope.clone(),
-        revision,
-        ..Pairing::default()
-    };
-    cx.notify();
-    let Some(scope) = scope else {
-        return;
-    };
-    cx.spawn(async move |board, cx| {
-        let fleet = scope.fleet.clone();
-        let (offer, action) = cx
-            .background_spawn(async move {
-                let offer = ships(&fleet);
-                let action = (!offer.is_empty()).then(plugin::action).flatten();
-                (offer, action)
-            })
-            .await;
-        let _ = board.update(cx, |board, cx| {
-            if board.officer_pairing.is_current(&scope) {
-                board.officer_pairing.ships = offer;
-                board.officer_pairing.plugin = action;
-                cx.notify();
-            }
-        });
-    })
-    .detach();
-}
-
-fn ships(fleet: &str) -> Vec<OpenCodePairingShip> {
-    // The isolated HTTP capture server cannot issue HTTPS pairing links.
-    if capture(fleet)
-        && let Some(roster) = crate::fleet_sites::officers(fleet)
-    {
-        return roster
-            .values()
-            .map(|ship| OpenCodePairingShip {
-                name: ship.name.clone(),
-                origin: ship.url.clone(),
-                crew: vec![],
-            })
-            .collect();
-    }
-    Client::new()
-        .and_then(|client| client.opencode_pairing_offer(fleet))
-        .map(|offer| offer.ships())
-        .unwrap_or_default()
 }
 
 pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<AnyElement> {
@@ -179,44 +126,6 @@ pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<An
                     let _ = owner.update(cx, |board, cx| issue(board, scope.clone(), cx));
                 }))
                 .separator();
-            names.iter().fold(menu, |menu, name| {
-                menu.item(PopupMenuItem::new(name.clone()).disabled(true))
-            })
-        })
-        .into_any_element(),
-    )
-}
-
-pub(crate) fn crew(
-    board: &WebBoard,
-    ship_origin: Option<&str>,
-    cx: &mut Context<WebBoard>,
-) -> Option<AnyElement> {
-    let pairing = &board.officer_pairing;
-    let scope = pairing.scope.as_ref()?;
-    if !pairing.is_current(scope) {
-        return None;
-    }
-    let origin = ship_origin?;
-    let ship = ship_at_origin(&pairing.ships, origin)?;
-    if ship.crew.is_empty() {
-        return None;
-    }
-    let names = ship.crew.clone();
-    let owner = cx.weak_entity();
-    let (label, spoken) =
-        fleet_words::crew_menu(FleetUniverse::current(cx), &ship.name, names.len());
-    let button = action_button(
-        "opencode-ship-crew",
-        Intent::Neutral,
-        Some(IconName::Users),
-        label,
-    )
-    .accessibility_label(spoken)
-    .dropdown_caret(true);
-    Some(
-        anchored::dropdown_menu(button, move |menu, window, cx| {
-            fleet_picker::cover(&owner, WebBoard::set_native_menu, window, cx);
             names.iter().fold(menu, |menu, name| {
                 menu.item(PopupMenuItem::new(name.clone()).disabled(true))
             })
@@ -290,6 +199,7 @@ fn issue(board: &mut WebBoard, scope: Scope, cx: &mut Context<WebBoard>) {
 
 #[cfg(test)]
 mod tests {
+    use super::preference::choices;
     use super::*;
 
     #[test]
@@ -301,8 +211,21 @@ mod tests {
         .map(|(name, origin, member)| OpenCodePairingShip {
             name: name.into(),
             origin: origin.into(),
+            id: name.into(),
+            crew_ids: vec![member.into()],
             crew: vec![member.into()],
         });
+        assert_eq!(choices(&ships[0])[0].crew_id, "Aster");
+        let mut legacy = OpenCodePairingShip {
+            id: "atlas".into(),
+            name: "Atlas".into(),
+            origin: ships[0].origin.clone(),
+            crew: vec!["Aster".into()],
+            crew_ids: vec![],
+        };
+        assert!(choices(&legacy).is_empty());
+        legacy.crew_ids.push("stable".into());
+        assert_eq!(choices(&legacy)[0].crew_id, "stable");
         assert_eq!(
             ship_at_origin(&ships, "https://atlas.example.test/")
                 .unwrap()

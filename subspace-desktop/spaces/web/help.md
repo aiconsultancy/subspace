@@ -40,7 +40,11 @@ profile includes OpenCode routes. If more than one fleet has routes, choose
 one from the **Fleet** dropdown or use **Switch OpenCode to fleet** in the
 command palette. One configured fleet opens directly. Use **Ship** to show
 the selected ship's officer and crew sessions. Where the fleet publishes a
-crew roster, **Crew** lists the names on that ship. **Pair OpenCode Desktop…**
+crew roster, **Crew** lists the names on that ship. If the fleet publishes
+stable crew IDs, select a name to set **My Crew**. The shortcut takes you to
+that ship. Choose a repository and session there. Open **Crew** to change
+your choice or select **Clear My Crew**. All operators keep access to all
+sessions. **Pair OpenCode Desktop…**
 offers to install or update the bundled plugin. Restart OpenCode after setup.
 Use **Copy link** to pair all the offered ships in Desktop or to select a
 ship in the terminal. Use a fresh link for each client.
