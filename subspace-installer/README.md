@@ -284,7 +284,11 @@ The installer selects the shared Stargate tool and its local App adapter.
 Claude SDK captains use the `operate` tool on `github_officer`. Their built-in
 Bash access remains governed by the harness settings.
 Use `--help` for signed commits, PR status and edits, and other authorised
-operations. If the fleet enables direct squash merging for the captain
+operations. With a compatible Stargate version, a captain can use `pr-close`
+with `--pr` and `--expected-head`. In `github_officer.operate`, pass the
+`pr` and `expected-head` fields. Stargate checks that the PR is unmerged,
+was opened by the captain's App and has the expected head SHA.
+If the fleet enables direct squash merging for the captain
 checkout, pass the full reviewed SHA with `merge --expected-head`.
 
 
@@ -1304,7 +1308,8 @@ server, and list them on the initiative. The names are defined once, in
 
 The rear admiral joins every standard channel. Each captain joins its own
 ship channel, fleet command and the other ship channels. Allowlisted humans
-wake the rear admiral in Starbase and the owning captain in its ship channel.
+can start or reply to a conversation in Starbase without tagging the rear
+admiral. The same applies in a captain's own ship channel.
 Elsewhere, fleet command included, tag an agent by its current IRC nick to
 wake it; the rear admiral tags a captain the same way. The installer sets
 Stargate's `dmPolicy` to `redirect`. A plain DM gets a notice pointing a

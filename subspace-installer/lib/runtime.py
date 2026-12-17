@@ -2628,6 +2628,17 @@ def stargate_has_officer_model(cfg):
         return False
 
 
+def stargate_has_pr_close(cfg):
+    """Whether the installed officer CLI and MCP share a pr-close operation."""
+    if source := cfg.get("stargate"):
+        cli = stargate_checkout(source["ref"]) / "scripts/github-officer.ts"
+        try:
+            return '"pr-close": [' in cli.read_text()
+        except (OSError, UnicodeDecodeError):
+            pass
+    return False
+
+
 def stargate_has_pull_request_repositories(cfg):
     """Whether the installed Stargate checkout's Fleet API takes api.pullRequestRepositories. Releases from v0.42.0
     do; v0.40 and v0.41 refuse the key in their config check, so their gateway would not start. The Fleet API's
@@ -2758,7 +2769,7 @@ def harness_permissions(cfg, person, starter_grants=(), *, flint=False):
     if crew_mapping.enabled(cfg, person):
         commands.extend({"action": "shell", "resource": command, "effect": "allow"}
                         for command in (crew_mapping.COMMAND, f"{crew_mapping.COMMAND} *"))
-    if operations := github_officer_operations(cfg, person):
+    if operations := github_officer_operations(cfg, person, pr_close=stargate_has_pr_close(cfg)):
         commands.append({"action": "shell", "resource": "subspace-github-officer --help", "effect": "allow"})
         commands.extend({"action": "shell", "resource": f"subspace-github-officer {operation} *", "effect": "allow"}
                         for operation in operations)
@@ -5063,6 +5074,7 @@ def render(cfg, extra, prune=False, *, install=True):
     write(OFFICER_EXPORT_TMPFILES, f"e {STATE}/file-exports/* - - - 30d -\n", 0o644)
     install_screenshots(cfg)
     flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
+    pr_close = stargate_has_pr_close(cfg)
     homes = {}
     documents = {}
     for person in cfg["members"]:
@@ -5078,7 +5090,7 @@ def render(cfg, extra, prune=False, *, install=True):
         if mockups.enabled(cfg, person):
             run("mkdir", "-p", "-m", "700", "--", mockups.staging(home), user=user)
         references = STATE / "references" / agent_id if cfg["repositories"] else None
-        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint)
+        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, pr_close=pr_close)
         if enrolled(cfg):
             add_request_guidance(documents[agent_id], [SUBSPACE_REQUEST.name])
         subprocess.run(
