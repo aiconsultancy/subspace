@@ -135,7 +135,9 @@ def service_metadata(cfg, fleet_id):
             routes = officer_code.roster(options, cfg["members"])
             services["openCodeRoster"] = [
                 {"id": f"officer-code-{person['id']}", "name": person["name"],
-                 "origin": routes[person["id"]]["url"], "crew": [worker["name"] for worker in person["crew"]]}
+                 "origin": routes[person["id"]]["url"], "crew": [worker["name"] for worker in person["crew"]],
+                 **({"crewIds": [worker["id"] for worker in person["crew"]]}
+                    if any("scheduling" in worker for worker in person["crew"]) else {})}
                 for person in cfg["members"] if person["id"] in routes
             ]
     for site in cfg["sites"]:

@@ -2198,6 +2198,45 @@ class AgentDispatchTests(unittest.TestCase):
         self.config["agentDispatch"] = {"enabled": True, **settings}
         self.secrets["rearAdmiralApiToken"] = FIXTURE_JWT
 
+    def test_human_scheduling_preserves_identity_and_excludes_only_fully_reserved_captains(self):
+        self.enable()
+        captain = self.config["captains"][0]
+        captain["crew"] = {"claude": {"count": 1}, "codex": {"count": 1}}
+        captain["crewNames"] = {"claude-1": "Pilot", "codex-1": "Nova"}
+        original = validate(self.config, self.secrets)
+        for modes, excluded in [({"claude-1": "shared", "codex-1": "shared"}, []),
+                                ({"claude-1": "human"}, []),
+                                ({"claude-1": "human", "codex-1": "human"}, ["example-ouzel"])]:
+            captain["crewScheduling"] = modes
+            cfg = validate(self.config, self.secrets)
+            person = cfg["members"][1]
+            options = runtime.crew_options(cfg, person, Path("/home/ouzel"), 4097, "ses_fixture")
+            expected = runtime.crew_options(original, original["members"][1], Path("/home/ouzel"), 4097, "ses_fixture")
+            for worker, slot in zip(expected["team"]["crew"], ("claude-1", "codex-1"), strict=True):
+                if slot in modes:
+                    worker["scheduling"] = modes[slot]
+            self.assertEqual(options, expected)
+            with patch.object(runtime, "stargate_has_assignment_requests", return_value=True), \
+                    patch.object(runtime, "stargate_has_morning_summary", return_value=False):
+                block, _ = runtime.agent_dispatch_settings(cfg)
+            self.assertEqual(block.get("humanDirectedCaptains", []), excluded)
+            with patch.object(runtime, "stargate_checkout", return_value=Path("/nonexistent")):
+                with self.assertRaisesRegex(Invalid, "crewScheduling requires a compatible"):
+                    runtime.require_officer_tool_sources(cfg, installed_only=True)
+
+    def test_reserved_captain_does_not_enable_dispatch(self):
+        captain = self.config["captains"][0]
+        captain["crew"] = {"claude": {"count": 1}, "codex": {"count": 0}}
+        captain["crewScheduling"] = {"claude-1": "human"}
+        cfg = validate(self.config, self.secrets)
+        self.assertEqual(runtime.agent_dispatch_settings(cfg), (None, {}))
+
+    def test_scheduling_rejects_unknown_slots_and_modes(self):
+        for invalid in ("human", {"unknown": "human"}, {"claude-1": "automatic"}):
+            self.config["captains"][0]["crewScheduling"] = invalid
+            with self.assertRaisesRegex(Invalid, "crewScheduling"):
+                validate(self.config, self.secrets)
+
     def test_dispatch_is_off_by_default(self):
         cfg = validate(self.config, self.secrets)
         self.assertIsNone(cfg["agentDispatch"])
