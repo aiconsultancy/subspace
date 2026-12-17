@@ -70,11 +70,11 @@ pub(crate) fn from_session_flow(
     graph: SessionFlowGraph,
     now_ms: i64,
 ) -> FleetData {
-    let primary_threads = build_primary_thread_map(&graph.threads);
+    let unique_threads = build_unique_thread_map(&graph.threads);
     let sessions = graph
         .sessions
         .into_iter()
-        .map(|node| project_node(node, &primary_threads, None, now_ms))
+        .map(|node| project_node(node, &unique_threads, None, now_ms))
         .collect();
     let conversations = graph
         .threads
@@ -143,12 +143,17 @@ pub(crate) fn fleet_badge(state: &FleetState) -> &'static str {
     }
 }
 
-fn build_primary_thread_map(threads: &[SessionFlowThread]) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+fn build_unique_thread_map(threads: &[SessionFlowThread]) -> HashMap<String, Option<String>> {
+    let mut map: HashMap<String, Option<String>> = HashMap::new();
     for thread in threads {
         for participant in &thread.participant_ids {
             map.entry(participant.clone())
-                .or_insert_with(|| thread.id.clone());
+                .and_modify(|existing| {
+                    if existing.as_deref() != Some(thread.id.as_str()) {
+                        *existing = None;
+                    }
+                })
+                .or_insert_with(|| Some(thread.id.clone()));
         }
     }
     map
@@ -176,14 +181,14 @@ fn resolve_agent_name(name: String, member: Option<&str>, agent_id: &str) -> Str
 
 fn project_node(
     node: SessionFlowNode,
-    primary_threads: &HashMap<String, String>,
+    unique_threads: &HashMap<String, Option<String>>,
     inherited_member: Option<&str>,
     now_ms: i64,
 ) -> SessionRecord {
     let role = map_flow_role(node.role, node.depth);
     let status = map_flow_status(node.status);
     let age_minutes = age_minutes_from_ms(node.updated_at.or(node.created_at), now_ms);
-    let thread_id = primary_threads.get(&node.id).cloned();
+    let thread_id = unique_threads.get(&node.id).and_then(|entry| entry.clone());
     let session_id = node
         .session_id
         .filter(|value| !value.is_empty())
@@ -207,7 +212,7 @@ fn project_node(
     let subagents = node
         .children
         .into_iter()
-        .map(|child| project_node(child, primary_threads, member.as_deref(), now_ms))
+        .map(|child| project_node(child, unique_threads, member.as_deref(), now_ms))
         .collect();
 
     SessionRecord {

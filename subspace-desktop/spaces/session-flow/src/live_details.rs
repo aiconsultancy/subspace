@@ -2,15 +2,15 @@
 //! generation guards and in-memory per-session cache.
 
 use gpui_kit::{AppContext as _, Context};
-use subspace_client_fleet::Error;
 use subspace_client_fleet::session_flow::{
     SessionDiff, SessionTranscriptPage, TranscriptDetailParam, TranscriptQuery,
 };
+use subspace_client_fleet::{Error, FleetAccess};
 
 use crate::SessionFlow;
 use crate::live::now_epoch_ms;
 use crate::live_activity::merge_live_activity;
-use crate::live_state::LiveFleetState;
+use crate::live_state::{LiveFleetState, fresh_client_for, has_live_access};
 use crate::live_transcript::{merge_diffs, merge_transcript};
 use crate::live_watch;
 use crate::model::{ActiveTab, FleetSource};
@@ -106,6 +106,14 @@ fn active_detail_node_id(board: &SessionFlow) -> Option<String> {
     }
 }
 
+struct DetailFetch {
+    generation: u64,
+    access: FleetAccess,
+    fleet_id: String,
+    session_id: String,
+    diffs_supported: bool,
+}
+
 fn fetch_details(
     board: &mut SessionFlow,
     fleet_id: &str,
@@ -113,52 +121,88 @@ fn fetch_details(
     diffs_supported: bool,
     cx: &mut Context<SessionFlow>,
 ) {
-    let Some(api) = &board.live.api else {
+    let Some((client, access)) = board
+        .live
+        .api
+        .as_ref()
+        .and_then(|api| api.read(cx).client_with_access(fleet_id).ok())
+    else {
         return;
     };
-    let Ok(client) = api.read(cx).client(fleet_id) else {
+    if !board.live.matches_access(fleet_id, &access) {
         return;
-    };
+    }
     board.live.transcript_generation = board.live.transcript_generation.wrapping_add(1);
-    let generation = board.live.transcript_generation;
-    let sid = session_id.to_owned();
-    board.live.loading_transcript = Some(sid.clone());
+    let target = DetailFetch {
+        generation: board.live.transcript_generation,
+        access,
+        fleet_id: fleet_id.to_owned(),
+        session_id: session_id.to_owned(),
+        diffs_supported,
+    };
+    board.live.loading_transcript = Some(target.session_id.clone());
+    board.live.transcript_task = Some(spawn_details_task(target, client, cx));
+}
 
-    board.live.transcript_task = Some(cx.spawn(async move |weak, cx| {
-        let sid_bg = sid.clone();
-        let outcome = cx
+fn spawn_details_task(
+    target: DetailFetch,
+    client: subspace_client_fleet::FleetClient,
+    cx: &mut Context<SessionFlow>,
+) -> gpui_kit::Task<()> {
+    cx.spawn(async move |weak, cx| {
+        let sid_bg = target.session_id.clone();
+        let transcript = cx
             .background_spawn(async move {
                 let query = TranscriptQuery {
                     cursor: None,
                     limit: Some(TRANSCRIPT_PAGE_LIMIT),
                     detail: TranscriptDetailParam::Full,
                 };
-                let transcript = client.session_transcript(&sid_bg, query);
-                let diff = if diffs_supported {
-                    client.session_diff(&sid_bg).ok().flatten()
-                } else {
-                    None
-                };
-                (transcript, diff)
+                client.session_transcript(&sid_bg, query)
             })
             .await;
+
+        let diff_client = weak
+            .update(cx, |this, cx| {
+                if target.generation != this.live.transcript_generation
+                    || !target.diffs_supported
+                    || transcript.is_err()
+                {
+                    return None;
+                }
+                fresh_client_for(this, &target.fleet_id, &target.access, cx)
+            })
+            .ok()
+            .flatten();
+
+        let diff = match diff_client {
+            Some(diff_client) => {
+                let sid_diff = target.session_id.clone();
+                cx.background_spawn(
+                    async move { diff_client.session_diff(&sid_diff).ok().flatten() },
+                )
+                .await
+            }
+            None => None,
+        };
         _ = weak.update(cx, |this, cx| {
-            finish_details(this, generation, &sid, outcome, cx);
+            finish_details(this, &target, (transcript, diff), cx);
         });
-    }));
+    })
 }
 
 fn finish_details(
     board: &mut SessionFlow,
-    generation: u64,
-    session_id: &str,
+    target: &DetailFetch,
     outcome: (
         Result<Option<SessionTranscriptPage>, Error>,
         Option<SessionDiff>,
     ),
     cx: &mut Context<SessionFlow>,
 ) {
-    if generation != board.live.transcript_generation {
+    if target.generation != board.live.transcript_generation
+        || !has_live_access(board, &target.fleet_id, &target.access, cx)
+    {
         return;
     }
     board.live.transcript_task = None;
@@ -170,7 +214,7 @@ fn finish_details(
     };
     let now_ms = now_epoch_ms();
     if let Some(fleet) = board.live.data.as_mut()
-        && let Some(record) = fleet.find_by_session_id_mut(session_id)
+        && let Some(record) = fleet.find_by_session_id_mut(&target.session_id)
     {
         if let Some(page) = &page_opt {
             merge_transcript(record, page, now_ms);
@@ -181,7 +225,7 @@ fn finish_details(
     }
     store_cached_details(
         &mut board.live.transcript_cache,
-        session_id,
+        &target.session_id,
         page_opt,
         diff_opt,
     );

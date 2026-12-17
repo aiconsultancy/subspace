@@ -29,7 +29,9 @@ pub(crate) fn merge_transcript(
         return;
     }
     for existing in &session.turns {
-        if existing.status.is_live() && !turns.iter().any(|turn| turn.id == existing.id) {
+        if (existing.status.is_live() || existing.id == DIFF_TURN_ID)
+            && !turns.iter().any(|turn| turn.id == existing.id)
+        {
             turns.push(existing.clone());
         }
     }
@@ -53,19 +55,15 @@ pub(crate) fn merge_diffs(session: &mut SessionRecord, diff: &SessionDiff) {
         return;
     }
     let edits: Vec<TranscriptItem> = diff.files.iter().map(project_diff_file).collect();
-    if let Some(last) = session.turns.last_mut() {
-        last.items.extend(edits);
-    } else {
-        session.turns.push(TranscriptTurn {
-            id: DIFF_TURN_ID.to_owned(),
-            started_label: "session diff".to_owned(),
-            status: session.status,
-            tokens_in: 0,
-            tokens_out: 0,
-            thread_id: session.thread_id.clone(),
-            items: edits,
-        });
-    }
+    session.turns.push(TranscriptTurn {
+        id: DIFF_TURN_ID.to_owned(),
+        started_label: "session diff".to_owned(),
+        status: session.status,
+        tokens_in: 0,
+        tokens_out: 0,
+        thread_id: None,
+        items: edits,
+    });
 }
 
 pub(crate) fn is_file_edit(item: &TranscriptItem) -> bool {
@@ -142,7 +140,7 @@ fn project_durable_item(item: &SessionTranscriptItem) -> Option<TranscriptItem> 
         SessionTranscriptItem::Reply { text, .. } => {
             Some(TranscriptItem::Reply { text: text.clone() })
         }
-        SessionTranscriptItem::Unknown | _ => None,
+        _ => None,
     }
 }
 

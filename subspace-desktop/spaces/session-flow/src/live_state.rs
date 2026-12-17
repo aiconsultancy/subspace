@@ -3,11 +3,13 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{Entity, Subscription, Task};
+use gpui_kit::{Context, Entity, Subscription, Task};
 use subspace_client_fleet::navigation::OpenSessionFlowThread;
-use subspace_client_fleet::{FleetApi, FleetFollow, FleetState};
+use subspace_client_fleet::{FleetAccess, FleetApi, FleetClient, FleetFollow, FleetState};
 
+use crate::SessionFlow;
 use crate::live_details::CachedSessionDetails;
+use crate::live_snapshot::empty_live_fleet;
 use crate::live_watch::LiveActivityWatch;
 use crate::model::AgeFilter;
 use crate::records::FleetData;
@@ -32,6 +34,7 @@ pub(crate) struct LiveFleetState {
     pub _obs: Option<Subscription>,
     pub flow_generation: u64,
     pub flow_task: Option<Task<()>>,
+    pub active_access: Option<(String, FleetAccess)>,
     pub loaded_flow_key: Option<(String, AgeFilter, u64)>,
     pub unsupported_fleet: Option<String>,
     pub transcript_generation: u64,
@@ -53,6 +56,7 @@ impl LiveFleetState {
             _obs: obs,
             flow_generation: 0,
             flow_task: None,
+            active_access: None,
             loaded_flow_key: None,
             unsupported_fleet: None,
             transcript_generation: 0,
@@ -65,13 +69,87 @@ impl LiveFleetState {
     pub(crate) fn clear_live_session_state(&mut self) {
         self.flow_generation = self.flow_generation.wrapping_add(1);
         self.flow_task = None;
+        self.active_access = None;
         self.loaded_flow_key = None;
         self.unsupported_fleet = None;
+        self.clear_details_and_watch();
+        self.banner = None;
+    }
+
+    pub(crate) fn clear_details_and_watch(&mut self) {
         self.transcript_generation = self.transcript_generation.wrapping_add(1);
         self.transcript_task = None;
         self.loading_transcript = None;
         self.transcript_cache.clear();
         self.activity_watch = None;
-        self.banner = None;
+    }
+
+    pub(crate) fn matches_access(&self, fleet_id: &str, access: &FleetAccess) -> bool {
+        self.active_access
+            .as_ref()
+            .is_some_and(|(id, current)| id == fleet_id && current == access)
+    }
+
+    pub(crate) fn has_live_session_activity(&self) -> bool {
+        self.flow_task.is_some()
+            || self.transcript_task.is_some()
+            || !self.transcript_cache.is_empty()
+            || self.activity_watch.is_some()
+    }
+}
+
+/// Return a ready `FleetClient` only if `board` and `FleetApi` still grant the
+/// exact `FleetAccess` (address and credential revision) for `fleet_id`.
+pub(crate) fn fresh_client_for(
+    board: &SessionFlow,
+    fleet_id: &str,
+    access: &FleetAccess,
+    cx: &Context<SessionFlow>,
+) -> Option<FleetClient> {
+    if !board.live.matches_access(fleet_id, access) {
+        return None;
+    }
+    let (client, current) = board
+        .live
+        .api
+        .as_ref()?
+        .read(cx)
+        .client_with_access(fleet_id)
+        .ok()?;
+    (current == *access).then_some(client)
+}
+
+/// Return `true` only if `board` and `FleetApi` still grant `access`.
+pub(crate) fn has_live_access(
+    board: &SessionFlow,
+    fleet_id: &str,
+    access: &FleetAccess,
+    cx: &Context<SessionFlow>,
+) -> bool {
+    fresh_client_for(board, fleet_id, access, cx).is_some()
+}
+
+/// Clear cached data, watches, and in-flight generations whenever `fleet_id`'s
+/// `FleetAccess` (address or credential revision) is revoked or replaced.
+pub(crate) fn reconcile_live_access(
+    board: &mut SessionFlow,
+    (fleet_id, fleet_name, state_label): (&str, &str, &str),
+    next_access: Option<FleetAccess>,
+    cx: &mut Context<SessionFlow>,
+) {
+    let changed = match (&board.live.active_access, &next_access) {
+        (Some((id, current)), Some(next)) => id != fleet_id || current != next,
+        (None, None) => false,
+        _ => true,
+    };
+    if !changed && (next_access.is_some() || !board.live.has_live_session_activity()) {
+        return;
+    }
+    let had_access = board.live.active_access.is_some();
+    board.live.clear_live_session_state();
+    board.live.active_access = next_access.map(|access| (fleet_id.to_owned(), access));
+    if had_access {
+        board.live.data = Some(empty_live_fleet(fleet_id, fleet_name, state_label));
+        board.rebuild_main_graph(cx);
     }
 }

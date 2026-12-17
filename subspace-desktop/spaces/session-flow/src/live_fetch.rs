@@ -4,12 +4,13 @@
 use gpui_kit::{AppContext as _, Context};
 use subspace_client_fleet::navigation::OpenSessionFlowThread;
 use subspace_client_fleet::session_flow::SessionFlowGraph;
-use subspace_client_fleet::{Error, FleetClient, FleetSnapshot};
+use subspace_client_fleet::{Error, FleetAccess, FleetClient, FleetSnapshot};
 
 use crate::SessionFlow;
 use crate::live::{age_to_wire, from_session_flow, now_epoch_ms};
 use crate::live_details;
-use crate::live_snapshot::from_fleet_snapshot;
+use crate::live_snapshot::{empty_live_fleet, from_fleet_snapshot};
+use crate::live_state::has_live_access;
 use crate::live_sync;
 use crate::model::{AgeFilter, FleetSource, GraphScope};
 use crate::records::{FleetData, find_thread_by_ref};
@@ -19,6 +20,7 @@ const FALLBACK_BANNER_DETAIL: &str = "This Stargate gateway does not enable api.
 
 struct FlowFetchTarget {
     generation: u64,
+    access: FleetAccess,
     fleet_id: String,
     fleet_name: String,
 }
@@ -51,12 +53,14 @@ pub(crate) fn start_flow_fetch(
     board: &mut SessionFlow,
     key: (String, AgeFilter, u64),
     fleet_name: String,
-    client: FleetClient,
+    client_access: (FleetClient, FleetAccess),
     cx: &mut Context<SessionFlow>,
 ) {
+    let (client, access) = client_access;
     board.live.flow_generation = board.live.flow_generation.wrapping_add(1);
     let target = FlowFetchTarget {
         generation: board.live.flow_generation,
+        access,
         fleet_id: key.0.clone(),
         fleet_name,
     };
@@ -79,7 +83,9 @@ fn finish_flow_fetch(
     result: Result<Option<SessionFlowGraph>, Error>,
     cx: &mut Context<SessionFlow>,
 ) {
-    if target.generation != board.live.flow_generation {
+    if target.generation != board.live.flow_generation
+        || !has_live_access(board, &target.fleet_id, &target.access, cx)
+    {
         return;
     }
     board.live.flow_task = None;
@@ -111,10 +117,17 @@ fn finish_flow_fetch(
         }
         Err(error) => {
             board.live.pending_thread = None;
-            board.live.banner = Some((
-                "Session Flow request failed".to_owned(),
-                flow_error_message(error).to_owned(),
-            ));
+            let detail = flow_error_message(error);
+            if let Error::TokenRefused | Error::Forbidden = error {
+                board.live.clear_details_and_watch();
+                board.live.data = Some(empty_live_fleet(
+                    &target.fleet_id,
+                    &target.fleet_name,
+                    detail,
+                ));
+                board.rebuild_main_graph(cx);
+            }
+            board.live.banner = Some(("Session Flow request failed".to_owned(), detail.to_owned()));
         }
     }
     cx.notify();

@@ -2,13 +2,13 @@
 //! fallback.
 
 use gpui_kit::{Context, Entity};
-use subspace_client_fleet::{FleetApi, FleetState};
+use subspace_client_fleet::{FleetAccess, FleetApi, FleetClient, FleetState};
 
 use crate::SessionFlow;
 use crate::live::fleet_state_banner;
 use crate::live_fetch::{apply_topology_fallback, start_flow_fetch};
 use crate::live_snapshot::empty_live_fleet;
-use crate::live_state::LiveFleetEntry;
+use crate::live_state::{LiveFleetEntry, reconcile_live_access};
 use crate::live_watch;
 use crate::model::FleetSource;
 
@@ -113,8 +113,18 @@ fn sync_active_live_fleet(
     let state = fleets.state(fleet_id);
     let supports_flow = fleets.supports_session_flow(fleet_id);
     let snapshot = fleets.snapshot(fleet_id);
-    let client = fleets.client(fleet_id).ok();
+    let client_access = fleets.client_with_access(fleet_id).ok();
     let conn_rev = fleets.connection_revision(fleet_id);
+    let next_access = fleets
+        .client_with_access(fleet_id)
+        .ok()
+        .map(|(_, access)| access);
+    reconcile_live_access(
+        board,
+        (fleet_id, &fleet_name, state.label()),
+        next_access,
+        cx,
+    );
 
     board.live.banner = fleet_state_banner(&state);
     let has_overview = snapshot
@@ -127,26 +137,40 @@ fn sync_active_live_fleet(
         board.live.loaded_flow_key = None;
     }
 
-    if has_overview && !supports_flow {
+    if client_access.is_some() && has_overview && !supports_flow {
         apply_topology_fallback(board, fleet_id, &fleet_name, snapshot.as_ref(), cx);
         return;
     }
 
-    if let Some(client) = client {
+    apply_live_fetch_or_placeholder(
+        board,
+        (fleet_id, &fleet_name, conn_rev, state.label()),
+        client_access,
+        cx,
+    );
+
+    live_watch::sync_watch(board, api, cx);
+}
+
+fn apply_live_fetch_or_placeholder(
+    board: &mut SessionFlow,
+    (fleet_id, fleet_name, conn_rev, state_label): (&str, &str, u64, &str),
+    client_access: Option<(FleetClient, FleetAccess)>,
+    cx: &mut Context<SessionFlow>,
+) {
+    if let Some(client_access) = client_access {
         let key = (fleet_id.to_owned(), board.view.age_filter, conn_rev);
         let unsupported = board.live.unsupported_fleet.as_deref() == Some(fleet_id);
         if !unsupported && board.live.loaded_flow_key.as_ref() != Some(&key) {
-            start_flow_fetch(board, key, fleet_name, client, cx);
+            start_flow_fetch(board, key, fleet_name.to_owned(), client_access, cx);
         }
     } else {
-        let placeholder = empty_live_fleet(fleet_id, &fleet_name, state.label());
+        let placeholder = empty_live_fleet(fleet_id, fleet_name, state_label);
         if board.live.data.as_ref() != Some(&placeholder) {
             board.live.data = Some(placeholder);
             board.rebuild_main_graph(cx);
         }
     }
-
-    live_watch::sync_watch(board, api, cx);
 }
 
 fn collect_fleet_entries(

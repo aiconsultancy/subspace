@@ -1,8 +1,10 @@
 //! Headless GPUI integration tests for the Session Flow Space.
 
+mod access_and_threads;
 mod live;
 mod live_fixtures;
 mod live_harness;
+mod thread_fixtures;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{

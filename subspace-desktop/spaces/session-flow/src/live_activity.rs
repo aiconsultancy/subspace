@@ -36,7 +36,7 @@ pub(crate) fn merge_live_activity(
         let Some(record) = target else {
             continue;
         };
-        let projected = project_activity_turn(turn, now_ms, record.thread_id.as_deref());
+        let projected = project_activity_turn(turn, now_ms);
         let status = projected.status;
         upsert_turn(&mut record.turns, projected);
         if status.is_live() || record.status.is_live() {
@@ -50,11 +50,7 @@ pub(crate) fn merge_live_activity(
     changed
 }
 
-fn project_activity_turn(
-    turn: &ActivityTurn,
-    now_ms: i64,
-    thread_id: Option<&str>,
-) -> TranscriptTurn {
+fn project_activity_turn(turn: &ActivityTurn, now_ms: i64) -> TranscriptTurn {
     let (tokens_in, tokens_out) = match &turn.summary.usage {
         Some(usage) => (usage.tokens.input, usage.tokens.output),
         None => (0, 0),
@@ -70,7 +66,7 @@ fn project_activity_turn(
         status: map_turn_status(turn.summary.status),
         tokens_in,
         tokens_out,
-        thread_id: thread_id.map(str::to_owned),
+        thread_id: None,
         items,
     }
 }
@@ -155,8 +151,11 @@ fn map_item_status(status: &str) -> SessionStatus {
     }
 }
 
-fn upsert_turn(turns: &mut Vec<TranscriptTurn>, incoming: TranscriptTurn) {
+fn upsert_turn(turns: &mut Vec<TranscriptTurn>, mut incoming: TranscriptTurn) {
     if let Some(slot) = turns.iter_mut().find(|turn| turn.id == incoming.id) {
+        if incoming.thread_id.is_none() {
+            incoming.thread_id = slot.thread_id.clone();
+        }
         let mut preserved_edits: Vec<TranscriptItem> = slot
             .items
             .iter()

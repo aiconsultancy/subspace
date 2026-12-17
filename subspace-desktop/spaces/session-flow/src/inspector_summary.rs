@@ -8,7 +8,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use subspace_framework::dashboard::action::{Intent, action_button};
-use subspace_framework::dashboard::{Tokens, workspace};
+use subspace_framework::dashboard::{Tokens, feedback, workspace};
 
 use crate::SessionFlow;
 use crate::model::{SessionStatus, TranscriptDetail, TranscriptScope};
@@ -38,6 +38,16 @@ pub(crate) fn sidebar_transcript_section(
         (turns.len(), session.turns.len()),
         cx,
     );
+    let empty_thread = (active_thread.is_some()
+        && scope == TranscriptScope::ThreadOnly
+        && turns.is_empty())
+    .then(|| {
+        feedback::empty_line(
+            &tokens,
+            "sf-sidebar-thread-empty",
+            "No turns attributed to this thread. Choose Full to view all turns and diffs.",
+        )
+    });
     let turn_blocks: Vec<AnyElement> = turns
         .into_iter()
         .map(|(number, turn)| render_sidebar_turn(number, turn, detail, &tokens, cx))
@@ -47,6 +57,7 @@ pub(crate) fn sidebar_transcript_section(
 
     workspace::section("Transcript", cx)
         .child(controls)
+        .children(empty_thread)
         .children(turn_blocks)
         .children(live_footer)
         .into_any_element()

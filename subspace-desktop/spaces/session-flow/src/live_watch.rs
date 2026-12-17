@@ -6,16 +6,18 @@ use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Context, Entity, Task};
 use subspace_client_fleet::activity::{ActivityJoin, AgentActivity, Fetch, activity_subject};
-use subspace_client_fleet::{ActivityWatch, Error, FleetApi, FleetClient};
+use subspace_client_fleet::{ActivityWatch, Error, FleetAccess, FleetApi, FleetClient};
 
 use crate::SessionFlow;
 use crate::live::now_epoch_ms;
 use crate::live_activity::merge_live_activity;
+use crate::live_state::has_live_access;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 pub(crate) struct LiveActivityWatch {
     pub fleet_id: String,
+    pub access: FleetAccess,
     pub agent_id: String,
     pub member: Option<String>,
     pub subject: String,
@@ -34,21 +36,31 @@ pub(crate) fn ensure_watch(
     member: Option<&str>,
     cx: &mut Context<SessionFlow>,
 ) {
+    let Some(api) = board.live.api.clone() else {
+        return;
+    };
+    let Ok((_, access)) = api.read(cx).client_with_access(fleet_id) else {
+        board.live.activity_watch = None;
+        return;
+    };
+    if !board.live.matches_access(fleet_id, &access) {
+        board.live.activity_watch = None;
+        return;
+    }
     let subject = activity_subject(agent_id, member);
     if let Some(watch) = &board.live.activity_watch
         && watch.fleet_id == fleet_id
+        && watch.access == access
         && watch.subject == subject
     {
         return;
     }
-    let Some(api) = board.live.api.clone() else {
-        return;
-    };
     let watch_handle = api.update(cx, |fleets, cx| {
         fleets.watch_activity(fleet_id, &subject, cx)
     });
     board.live.activity_watch = Some(LiveActivityWatch {
         fleet_id: fleet_id.to_owned(),
+        access,
         agent_id: agent_id.to_owned(),
         member: member.map(str::to_owned),
         subject,
@@ -68,34 +80,60 @@ pub(crate) fn sync_watch(
     api: &Entity<FleetApi>,
     cx: &mut Context<SessionFlow>,
 ) {
+    let (access_ok, client_opt, state, news) = {
+        let Some(watch) = board.live.activity_watch.as_ref() else {
+            return;
+        };
+        let fleets = api.read(cx);
+        let client_access = fleets.client_with_access(&watch.fleet_id).ok();
+        let access_ok = board.live.matches_access(&watch.fleet_id, &watch.access)
+            && client_access
+                .as_ref()
+                .is_some_and(|(_, current)| *current == watch.access);
+        let state = fleets.state(&watch.fleet_id);
+        let news = fleets.activity_news(&watch.fleet_id, &watch.subject, watch.join.next());
+        let client = client_access.map(|(client, _)| client);
+        (access_ok, client, state, news)
+    };
+    if !access_ok {
+        board.live.activity_watch = None;
+        return;
+    }
     let Some(watch) = board.live.activity_watch.as_mut() else {
         return;
     };
-    let fleets = api.read(cx);
-    let state = fleets.state(&watch.fleet_id);
-    let news = fleets.activity_news(&watch.fleet_id, &watch.subject, watch.join.next());
-    let client = fleets.client(&watch.fleet_id).ok();
-
     watch.join.set_fleet_state(&state);
     let absorbed = news.is_some_and(|item| watch.join.absorb(item));
     if absorbed {
         apply_activity(board, cx);
     }
-    if let Some(client) = client
+    if let Some(client) = client_opt
         && let Some(watch) = board.live.activity_watch.as_mut()
+        && let Ok((_, fetch_access)) = api.read(cx).client_with_access(&watch.fleet_id)
+        && fetch_access == watch.access
         && watch.join.start_fetch()
     {
-        start_snapshot_fetch(watch, client, cx);
+        start_snapshot_fetch(watch, client, fetch_access, cx);
     }
+}
+
+struct ActivityFetchTarget {
+    fleet_id: String,
+    access: FleetAccess,
+    subject: String,
 }
 
 fn start_snapshot_fetch(
     watch: &mut LiveActivityWatch,
     client: FleetClient,
+    access: FleetAccess,
     cx: &mut Context<SessionFlow>,
 ) {
-    let fleet_id = watch.fleet_id.clone();
-    let subject = watch.subject.clone();
+    let target = ActivityFetchTarget {
+        fleet_id: watch.fleet_id.clone(),
+        access,
+        subject: watch.subject.clone(),
+    };
     let agent_id = watch.agent_id.clone();
     let member = watch.member.clone();
     watch.fetch = Some(cx.spawn(async move |weak, cx| {
@@ -108,22 +146,28 @@ fn start_snapshot_fetch(
             })
             .await;
         _ = weak.update(cx, |this, cx| {
-            finish_fetch(this, &fleet_id, &subject, result, cx);
+            finish_fetch(this, &target, result, cx);
         });
     }));
 }
 
 fn finish_fetch(
     board: &mut SessionFlow,
-    fleet_id: &str,
-    subject: &str,
+    target: &ActivityFetchTarget,
     result: Result<AgentActivity, Error>,
     cx: &mut Context<SessionFlow>,
 ) {
+    if !has_live_access(board, &target.fleet_id, &target.access, cx) {
+        board.live.activity_watch = None;
+        return;
+    }
     let Some(watch) = board.live.activity_watch.as_mut() else {
         return;
     };
-    if watch.fleet_id != fleet_id || watch.subject != subject {
+    if watch.fleet_id != target.fleet_id
+        || watch.access != target.access
+        || watch.subject != target.subject
+    {
         return;
     }
     watch.join.finish_fetch(result);

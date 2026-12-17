@@ -5,23 +5,21 @@
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use subspace_client_fleet::navigation::OpenSessionFlowThread;
-use subspace_client_fleet::session_flow::{SessionFlowAge, TranscriptQuery};
-use subspace_client_fleet::{FleetAddress, FleetClient, FleetRecord, FleetState, Link};
+use subspace_client_fleet::{FleetRecord, FleetState, Link};
 use subspace_framework::client_test_support::Mock;
-use subspace_framework::core::Secret;
 use subspace_framework::dashboard::Dashboard as _;
 use subspace_framework::dashboard::contracts::Declaration;
 
 use super::live_fixtures::FLEET_OVERVIEW_WITHOUT_FLOW;
 use super::live_harness::{
-    bridge_origin, capture_returns, live_mock_server, mount_with_fleet, open_external_thread,
-    wait_until,
+    bridge_origin, capture_returns, live_mock_server, load_fleet_with_details, mount_with_fleet,
+    open_external_thread, wait_until,
 };
 use super::{draw, mounted, press_key};
 use crate::SessionFlow;
-use crate::live::{fleet_badge, fleet_state_banner, from_session_flow};
+use crate::live::{fleet_badge, fleet_state_banner};
 use crate::live_activity::merge_live_activity;
-use crate::live_transcript::{is_file_edit, merge_diffs, merge_transcript};
+use crate::live_transcript::is_file_edit;
 use crate::model::{ActiveTab, AgentRole, FleetSource, SessionStatus, TranscriptDetail};
 use crate::records::TranscriptItem;
 
@@ -73,29 +71,11 @@ fn fleet_state_banners_and_badges_cover_all_degraded_states() {
 #[test]
 fn live_activity_merge_updates_root_subagent_and_nested_subsession_by_session_id() {
     let mock = live_mock_server();
-    let client = FleetClient::new(
-        FleetAddress::parse(mock.base_url()).expect("addr"),
-        Secret::new("fixture-token"),
-    );
-    let graph = client
-        .session_flow(SessionFlowAge::TwentyFourHours)
-        .expect("flow")
-        .expect("some flow");
-    let mut fleet = from_session_flow("aurora", "Aurora Live", graph, TEST_NOW_MS);
-    let page = client
-        .session_transcript("ses_crew_1", TranscriptQuery::default())
-        .expect("transcript")
-        .expect("some transcript");
-    let diff = client
-        .session_diff("ses_crew_1")
-        .expect("diff")
-        .expect("some diff");
-
-    let crew = fleet.find_by_session_id_mut("ses_crew_1").expect("crew");
-    merge_transcript(crew, &page, TEST_NOW_MS);
-    merge_diffs(crew, &diff);
-    assert_eq!(crew.turns.len(), 1);
-    assert!(crew.turns[0].items.iter().any(|item| match item {
+    let (client, mut fleet) = load_fleet_with_details(mock.base_url(), "ses_crew_1", TEST_NOW_MS);
+    let crew = fleet.find_session("crew-nova").expect("crew");
+    assert_eq!(crew.turns.len(), 2);
+    assert_eq!(crew.turns[1].thread_id, None);
+    assert!(crew.turns[1].items.iter().any(|item| match item {
         TranscriptItem::FileEdit { path, .. } => path == "spaces/session-flow/src/live.rs",
         TranscriptItem::Prompt { .. }
         | TranscriptItem::Reasoning { .. }
@@ -112,17 +92,21 @@ fn live_activity_merge_updates_root_subagent_and_nested_subsession_by_session_id
 
     let captain = fleet.find_session("captain-lark").expect("captain");
     assert_eq!(captain.status, SessionStatus::Streaming);
-    assert_eq!(captain.turns.last().expect("turn").tokens_in, 120);
+    let captain_turn = captain.turns.last().expect("turn");
+    assert_eq!(captain_turn.tokens_in, 120);
+    assert_eq!(captain_turn.thread_id, None);
 
     let sub1 = fleet.find_session("sub-nova-audit").expect("sub1");
     assert_eq!(sub1.role, AgentRole::Subagent);
     assert_eq!(sub1.member.as_deref(), Some("nova"));
     assert_eq!(sub1.turns.len(), 1);
+    assert_eq!(sub1.turns[0].thread_id, None);
 
     let sub2 = fleet.find_session("sub-nova-nested").expect("sub2");
     assert_eq!(sub2.role, AgentRole::Subsession);
     assert_eq!(sub2.member.as_deref(), Some("nova"));
     assert_eq!(sub2.turns.len(), 1);
+    assert_eq!(sub2.turns[0].thread_id, None);
 
     // Ensure Stargate mini-node edges in `threads` do not produce duplicate vertical edges.
     assert_eq!(fleet.conversations[0].edges.len(), 2);

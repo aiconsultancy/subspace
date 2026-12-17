@@ -64,6 +64,13 @@ pub(crate) fn render(view: &TranscriptView<'_>, cx: &App) -> AnyElement {
             session.turns.len(),
             &tokens,
         ));
+        if filtered_turns.is_empty() {
+            column = column.child(feedback::empty_line(
+                &tokens,
+                "sf-transcript-thread-empty",
+                "No turns in this session are attributed to this thread. Switch to Full session to inspect all turns and session-wide diffs.",
+            ));
+        }
     }
 
     for (number, turn) in filtered_turns {
@@ -89,24 +96,17 @@ pub(crate) fn select_turns<'a>(
     active_thread: Option<&ConversationThread>,
     scope: TranscriptScope,
 ) -> Vec<(usize, &'a TranscriptTurn)> {
-    let all: Vec<(usize, &TranscriptTurn)> = session
+    let thread_id = match (active_thread, scope) {
+        (Some(thread), TranscriptScope::ThreadOnly) => Some(thread.id.as_str()),
+        _ => None,
+    };
+    session
         .turns
         .iter()
         .enumerate()
         .map(|(index, turn)| (index + 1, turn))
-        .collect();
-    let Some(thread) = active_thread else {
-        return all;
-    };
-    if scope == TranscriptScope::FullSession {
-        return all;
-    }
-    let matched: Vec<(usize, &TranscriptTurn)> = all
-        .iter()
-        .copied()
-        .filter(|(_, turn)| turn.thread_id.as_deref() == Some(thread.id.as_str()))
-        .collect();
-    if matched.is_empty() { all } else { matched }
+        .filter(|(_, turn)| thread_id.is_none_or(|id| turn.thread_id.as_deref() == Some(id)))
+        .collect()
 }
 
 fn thread_slice_banner(

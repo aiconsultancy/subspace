@@ -5,7 +5,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Entity, Focusable as _, Subscription, TestAppContext, VisualTestContext};
-use subspace_client_fleet::{FleetApi, FleetRecord, TokenStore};
+use subspace_client_fleet::session_flow::{SessionFlowAge, TranscriptQuery};
+use subspace_client_fleet::{FleetAddress, FleetApi, FleetClient, FleetRecord, TokenStore};
 use subspace_framework::client_test_support::Mock;
 use subspace_framework::core::Secret;
 use subspace_framework::dashboard::test_support::ToolbarTestAppContext as _;
@@ -19,7 +20,10 @@ use super::live_fixtures::{
 };
 use super::{draw, root};
 use crate::SessionFlow;
+use crate::live::from_session_flow;
+use crate::live_transcript::{merge_diffs, merge_transcript};
 use crate::model::GraphScope;
+use crate::records::FleetData;
 
 pub(super) fn wait_until(
     cx: &mut VisualTestContext,
@@ -114,4 +118,62 @@ pub(super) fn open_external_thread(
         );
     });
     draw(cx);
+}
+
+pub(super) fn wait_for_live_session(
+    board: &Entity<SessionFlow>,
+    node_id: &str,
+    cx: &mut VisualTestContext,
+) {
+    wait_until(cx, |cx| {
+        board.read_with(cx, |this, _| {
+            this.live
+                .data
+                .as_ref()
+                .is_some_and(|fleet| fleet.find_session(node_id).is_some())
+        })
+    });
+}
+
+pub(super) fn mount_aurora_live<'a>(
+    cx: &'a mut TestAppContext,
+    base_url: &str,
+) -> (
+    Entity<SessionFlow>,
+    Entity<FleetApi>,
+    &'a mut VisualTestContext,
+) {
+    let record = FleetRecord::new("aurora", "Aurora Live", Some(base_url.to_owned()));
+    let (board, cx) = mount_with_fleet(cx, vec![record], Some("aurora"));
+    let api = board.read_with(cx, |this, _| this.live.api.clone().expect("api"));
+    wait_for_live_session(&board, "crew-nova", cx);
+    (board, api, cx)
+}
+
+pub(super) fn load_fleet_with_details(
+    base_url: &str,
+    session_id: &str,
+    now_ms: i64,
+) -> (FleetClient, FleetData) {
+    let client = FleetClient::new(
+        FleetAddress::parse(base_url).expect("addr"),
+        Secret::new("fixture-token"),
+    );
+    let graph = client
+        .session_flow(SessionFlowAge::TwentyFourHours)
+        .expect("flow")
+        .expect("some flow");
+    let mut fleet = from_session_flow("aurora", "Aurora Live", graph, now_ms);
+    let page = client
+        .session_transcript(session_id, TranscriptQuery::default())
+        .expect("transcript")
+        .expect("some transcript");
+    let diff = client
+        .session_diff(session_id)
+        .expect("diff")
+        .expect("some diff");
+    let record = fleet.find_by_session_id_mut(session_id).expect("session");
+    merge_transcript(record, &page, now_ms);
+    merge_diffs(record, &diff);
+    (client, fleet)
 }
