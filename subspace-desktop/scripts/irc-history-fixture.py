@@ -81,6 +81,7 @@ STATUS = 'Lark is delegating NAV-2 to Juniper'
 PROGRESS = '+stargate/progress'
 THREADS = (
     {
+        'attributed': 'On behalf of Mira (GPT-6): aurora-lark, please run the chart check.',
         'ask': 'aurora-lark: capture a chart-pan baseline on the pilot laptop before the review.',
         'steps': (('accepted', 1), ('reasoning', 2), ('tool', 3), ('reply', 3), ('completed', 2)),
         'replies': (
@@ -90,6 +91,7 @@ THREADS = (
         ),
     },
     {
+        'attributed': 'On behalf of Mira (GPT-6): aurora-lark, can you check NAV-2?',
         'ask': 'aurora-lark: can you take NAV-2 next, once NAV-7 merges? The preview still ignores relay drift.',
         'steps': (('accepted', 1), ('model', 2), ('tool', 3)),
         'replies': (
@@ -270,13 +272,14 @@ def react(sock, msgid, reaction):
     sock.sendall(f'@+draft/react={reaction};+draft/reply={msgid} TAGMSG {CHANNEL}\r\n'.encode())
 
 
-def play_threads(socks):
+def play_threads(socks, attributed=False):
     """Each request in THREADS, the captain's progress on it and its replies.
     Returns the requests' message IDs."""
     requests = []
     for thread in THREADS:
-        socks['mira'].sendall(f'PRIVMSG {CHANNEL} :{thread["ask"]}\r\n'.encode())
-        request = await_msgid(socks['mira'], thread['ask'])
+        ask = thread['attributed' if attributed else 'ask']
+        socks['mira'].sendall(f'PRIVMSG {CHANNEL} :{ask}\r\n'.encode())
+        request = await_msgid(socks['mira'], ask)
         requests.append(request)
         for stage, wait in thread['steps']:
             time.sleep(wait)
@@ -301,6 +304,7 @@ def main():
     parser.add_argument('--status', action='store_true', help="set aurora-lark's status")
     parser.add_argument('--repeats', action='store_true', help='name NAV-1 and pull request 492 again')
     parser.add_argument('--thread', action='store_true', help='play two requests with progress and replies')
+    parser.add_argument('--attributed', action='store_true', help='use attributed requests with --thread')
     parser.add_argument('--reactions', action='store_true', help='react to some lines, and to the running request')
     parser.add_argument('--decision', action='store_true', help='post a recorded decision question')
     options = parser.parse_args()
@@ -334,7 +338,7 @@ def main():
     for index, nick, reaction in REACTIONS if options.reactions else ():
         react(socks[nick], ids[index], reaction)
         time.sleep(0.3)
-    requests = play_threads(socks) if options.thread else []
+    requests = play_threads(socks, options.attributed) if options.thread else []
     if options.reactions and requests:
         nick, reaction = STOP_REACTION
         react(socks[nick], requests[-1], reaction)

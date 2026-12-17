@@ -56,6 +56,32 @@ fn only_a_tagged_notice_replying_to_a_message_with_a_known_value_is_a_marker() {
 }
 
 #[test]
+fn no_output_only_qualifies_an_otherwise_valid_completion() {
+    use crate::thread_status::Outcome;
+    use subspace_client_irc::RESULT_TAG;
+    let mut line = progress(&room(), "first", "failed", 1);
+    line.client_tags
+        .insert(RESULT_TAG.into(), "no-output".into());
+    assert_eq!(
+        marker(&line).unwrap().phase,
+        Phase::Finished(Outcome::Failed)
+    );
+    line.client_tags
+        .insert(PROGRESS_TAG.into(), "completed".into());
+    assert_eq!(
+        marker(&line).unwrap().phase,
+        Phase::Finished(Outcome::NoOutput)
+    );
+    line.client_tags.insert(RESULT_TAG.into(), "other".into());
+    assert_eq!(
+        marker(&line).unwrap().phase,
+        Phase::Finished(Outcome::Completed)
+    );
+    line.client_tags.remove(PROGRESS_TAG);
+    assert_eq!(marker(&line), None);
+}
+
+#[test]
 fn every_stage_maps_to_one_compact_label() {
     let stages = [
         ("received", Some("Receipt unconfirmed")),

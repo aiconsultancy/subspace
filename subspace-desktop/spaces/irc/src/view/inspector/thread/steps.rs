@@ -19,6 +19,9 @@ use crate::thread::{Step, StepKind, Thread, Timeline};
 use crate::thread_status::Outcome;
 use crate::transcript::status;
 
+mod disclosure;
+pub(super) use disclosure::summary;
+
 /// What the timeline says when only the ending of a request is held.
 pub(crate) const EARLIER_MISSING: &str = "The steps before the end are not loaded.";
 /// Lines asked for around the root when its earlier steps are missing.

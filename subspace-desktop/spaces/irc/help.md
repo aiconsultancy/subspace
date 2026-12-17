@@ -723,11 +723,16 @@ also opens the thread. With the keyboard, focus a message that has either
 and press `Enter`.
 
 The tab shows the message you chose, with its author, time and references.
-For a request to one agent it then lists **Status**: each step the agent reported, such as
-**Accepted**, **Working**, **Writing the reply** and **Done**, with when it
-began and how long it took, the last with how long the whole request took.
-These come only from the agent's own progress notices, the ones that also
-drive the status line; a notice from anyone else is a reply, never a step.
+For a request to one agent, the line below shows who is working and the
+latest step. Hover over the line to preview recent steps. Click it or focus
+it and press **Enter** or **Space** to show or hide **Status**. The list
+shows when each step started and how long it took. The final step gives
+the total time and shows whether the agent finished or failed.
+**Reply delayed** means delivery is still pending.
+**No output** means the agent finished without producing a reply.
+Verified progress notices do not add replies or notifications. A notice
+from another account remains a reply.
+
 Then come the **Replies**, grouped by author as in the transcript, or **No
 replies yet.** A reply belongs to the thread only when the IRC server's reply
 tag says so. New replies and steps appear as they arrive. The channel shows
@@ -736,9 +741,9 @@ the loaded history, **Replies to an earlier message** opens the thread.
 
 Each conversation remembers its thread while Subspace runs, also when you
 switch tabs or conversations. It goes once its first message is no longer
-loaded. If only the end of a request is loaded, the tab says the earlier
-steps are not, with **Load around this message** when the server keeps
-history.
+loaded. If only the end of a request is loaded, expand the status line
+and choose **Load around this message** to find earlier steps. This
+option is available when the server keeps history.
 
 The **Thread** inspector has its own reply box, pinned below the replies.
 Choose **Reply in thread** in the toolbar or right-click anywhere in a message
