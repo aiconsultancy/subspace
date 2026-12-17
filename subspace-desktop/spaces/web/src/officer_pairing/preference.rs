@@ -1,6 +1,6 @@
 //! Operator preference writes and navigation to a configured crew member's ship.
 
-use gpui_kit::component::{Disableable as _, menu::PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::{AnyElement, AppContext as _, Context, IntoElement as _};
 use subspace_api_client::{Client, CrewPreference, OpenCodePairingShip, signed_in_generation};
 use subspace_framework::dashboard::action::{Intent, action_button};
