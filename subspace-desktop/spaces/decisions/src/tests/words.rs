@@ -151,3 +151,35 @@ fn the_read_time_is_said_in_minutes_then_hours() {
         "updated 2 h ago"
     );
 }
+
+#[test]
+fn proposals_use_their_creation_date_and_permission_instead_of_an_outcome() {
+    let mut item = fixtures::item("d1");
+    item.status = DecisionStatus::Proposed;
+    item.can_answer = Some(true);
+    item.decided_on = "2001-01-01".into();
+    let date = super::dated(&item).1.unwrap();
+    assert_eq!(super::date_fact(&item).0, "Proposed on");
+    assert_eq!(
+        super::page_date(&item, date),
+        "Awaiting your decision · today"
+    );
+    assert_eq!(
+        super::page_date(&item, date + chrono::Days::new(1)),
+        "Awaiting your decision · 1 day"
+    );
+    item.can_answer = Some(false);
+    assert_eq!(
+        super::page_date(&item, date + chrono::Days::new(2)),
+        "Awaiting a decision · 2 days"
+    );
+    let spoken = row_label(&item, &fixtures::people(), Default::default());
+    assert!(spoken.contains("proposed "));
+    assert!(!spoken.contains("2001"));
+    item.created_at.clear();
+    assert_eq!(super::page_date(&item, date), "Awaiting a decision");
+    item.status = DecisionStatus::Withdrawn;
+    assert_eq!(super::date_fact(&item).0, "Recorded on");
+    item.status = DecisionStatus::Accepted;
+    assert_eq!(super::page_date(&item, date), "Decided on 1 January 2001");
+}

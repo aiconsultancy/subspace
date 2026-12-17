@@ -299,7 +299,9 @@ impl Github {
     fn toolbar(&self, cx: &mut Context<Self>) -> Toolbar {
         let toolbar = Toolbar::new("github-list-toolbar");
         let toolbar = self.view_controls(toolbar, cx);
-        let toolbar = toolbar.leading(self.repositories_button(cx));
+        let toolbar = toolbar
+            .leading(self.repositories_button(cx))
+            .leading(self.status_filter_button(cx));
         let toolbar = match self.repository_filter_button(cx) {
             Some(clear) => toolbar.leading(clear),
             None => toolbar,

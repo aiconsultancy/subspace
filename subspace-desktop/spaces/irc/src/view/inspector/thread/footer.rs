@@ -21,7 +21,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     )]);
 }
 
-pub(crate) fn footer(board: &Irc, first: crate::text::ReplyLink, cx: &App) -> Option<AnyElement> {
+pub(crate) fn footer(board: &Irc, links: crate::text::ReplyLink, cx: &App) -> Option<AnyElement> {
     let buffer = board.dock.focused.as_ref()?;
     let Target::Channel(channel) = &buffer.target else {
         return None;
@@ -57,7 +57,7 @@ pub(crate) fn footer(board: &Irc, first: crate::text::ReplyLink, cx: &App) -> Op
             .id("irc-thread-footer")
             .key_context("IrcReply")
             .on_action(move |_: &FocusReplyLink, window, cx| {
-                if let Some(link) = first.get().filter(|link| link.is_rendered(window)) {
+                if let Some(link) = links.first.get().filter(|link| link.is_rendered(window)) {
                     link.focus(window, cx);
                 } else {
                     cx.propagate();

@@ -1,4 +1,5 @@
 //! Issue and pull request references stay inline in messages and threads.
+mod scroll;
 
 use crate::fixtures::{channel, message};
 use crate::tests::inject;

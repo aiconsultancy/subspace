@@ -357,6 +357,12 @@ EOF
 printf '%s %s\n' "$(basename "$0")" "$*" >>"$FIXTURE/actions.log"
 EOF
     done
+    cat >"$fixture/scripts/bundle-opencode.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$1/Contents/Resources/subspace-fleet-opencode-pairing"
+echo "$2" >"$1/Contents/Resources/subspace-fleet-opencode-pairing/version"
+EOF
     # Isolated stub for the mise bundling helper: no network, no real
     # extraction. It only proves that build-macos-app.sh bundles mise and
     # package-macos.sh's nested-before-outer signing order; the helper's own

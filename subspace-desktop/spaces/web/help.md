@@ -45,7 +45,9 @@ stable crew IDs, select a name to set **My Crew**. The shortcut takes you to
 that ship. Choose a repository and session there. Open **Crew** to change
 your choice or select **Clear My Crew**. All operators keep access to all
 sessions. **Pair OpenCode Desktop…**
-creates one link for all the ships offered by that fleet.
+offers to install or update the bundled plugin. Restart OpenCode after setup.
+Use **Copy link** to pair all the offered ships in Desktop or to select a
+ship in the terminal. Use a fresh link for each client.
 [OpenCode setup guide](../../../docs/headscale.md#officercode).
 
 In **CLIProxyAPI**, use the **Fleet** menu to switch between fleets assigned

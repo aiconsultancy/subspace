@@ -334,7 +334,7 @@ def source(value, label, repo, ref=None):
 def member(value):
     require(not isinstance(value, dict) or "crewGitHubApps" not in value,
             "Remove crewGitHubApps: crew run as their captain and commit and push with the captain's githubApp.")
-    value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds serviceTokenClientId sessionRoot slack memory", ["id", "name"])
+    value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling serviceTokenClientId sessionRoot slack memory", ["id", "name"])
     pattern(value["id"], r"[a-z][a-z0-9-]{0,19}", "member ID")
     require(not value["id"].startswith("fleet-"), "Member IDs cannot start with fleet-.")
     require(value["id"] != SENTRY_TOKEN[0], "The medical member ID is reserved for integration credentials.")
@@ -1366,6 +1366,14 @@ def require_officer_tool_sources(cfg, installed_only=False):
             "The morning summary setting needs a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
             installed_only, marker=marker, pinned=True,
         )
+    if any("scheduling" in worker for person in cfg.get("members", []) for worker in person.get("crew", [])):
+        ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
+        check_stargate_source(
+            stargate_checkout(ref), repo, ref, "src/config/composition.ts",
+            "crewScheduling requires a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
+            installed_only, marker="humanDirectedCaptains", pinned=True,
+            also=(("src/coordination/crew/team.ts", "scheduling: Schema.optional"),),
+        )
     if any(person.get("signedPublicationRepos") for person in cfg.get("members", [])):
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
         check_stargate_source(
@@ -1639,7 +1647,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(isinstance(cfg["captains"], list), "Captains must be an array.")
     officers = [member(person) for person in [cfg["rearAdmiral"], *cfg["captains"]]]
     officer_names(officers, naming)
-    require(not {"crew", "crewNames", "crewIds"} & officers[0].keys(), "Only captains may declare crew.")
+    require(not {"crew", "crewNames", "crewIds", "crewScheduling"} & officers[0].keys(), "Only captains may declare crew.")
     require("sessionRoot" not in officers[0], "Only captains take sessionRoot: the rear admiral works in its "
             "reference checkout of the first repository.")
     irc = irc_config(cfg["irc"], slug, check_files, plain)
@@ -1680,7 +1688,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     agents = []
     for index, (person, room) in enumerate(zip(officers, officer_rooms, strict=True)):
         role = "captain" if index else "rear_admiral"
-        officer = {key: val for key, val in person.items() if key not in ("crew", "crewNames", "crewIds")}
+        officer = {key: val for key, val in person.items() if key not in ("crew", "crewNames", "crewIds", "crewScheduling")}
         agents.append({**officer, "role": role, "channel": room, "crew": [],
                        "harness": harness_config(person.get("harness", {}), hulls[role]),
                        "memory": memory_config(memory.limits, person.get("memory", {}), f"{person['id']}'s memory")})
@@ -1691,6 +1699,11 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         teams = crew_config(person.get("crew", {}), crew)
         slots = {f"{family}-{slot}" for family, team in teams.items() for slot in range(1, team["count"] + 1)}
         require(crew_names.keys() <= slots, "crewNames may name only enabled crew slots.")
+        scheduling = person.get("crewScheduling", {})
+        require(isinstance(scheduling, dict) and scheduling.keys() <= slots
+                and all(mode in ("human", "shared") for mode in scheduling.values()),
+                "crewScheduling must map enabled slots to human or shared.")
+        require(not scheduling or repositories, "crewScheduling requires a repository.")
         crew_ids = person.get("crewIds", {})
         require(isinstance(crew_ids, dict) and crew_ids.keys() <= slots
                 and all(isinstance(value, str) and re.fullmatch(CREW_ID, value) for value in crew_ids.values()),
@@ -1707,6 +1720,9 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             roster = crew_roster(person, teams, crew_names, slug, crew_ids)
             require(len(roster) * len(repositories) <= MAX_CREW_CONTEXTS,
                     f"Crew times repositories must not exceed {MAX_CREW_CONTEXTS} per captain (Stargate's crew limit).")
+            for worker in roster:
+                if worker["slot"] in scheduling:
+                    worker["scheduling"] = scheduling[worker["slot"]]
             agents[-1]["crew"] = roster
     if plain:
         # A fleet installed before plain names keeps the crew names it has, unique per captain as they were.
@@ -2804,6 +2820,7 @@ def crew_options(cfg, person, home, engine_port, session_id, captain_directory=N
                 # The role is not part of the crew's identity, so it carries the model family and slot.
                 "role": f"Implementation and review ({crew_slot_label(worker)})",
                 "permissionProfile": "coding",
+                **({"scheduling": worker["scheduling"]} if "scheduling" in worker else {}),
             } for worker in person["crew"]],
         },
         "captainSessionID": session_id,
@@ -4813,6 +4830,10 @@ def agent_dispatch_settings(cfg):
             block["morningSummary"] = {**summary, "socketPath": str(agent_socket(rear["id"]))}
     elif stargate_has_morning_summary(cfg):
         block["morningSummary"] = False
+    reserved = [person["account"] for person in captains if person["crew"]
+                and all(worker.get("scheduling") == "human" for worker in person["crew"])]
+    if reserved and dispatch["enabled"]:
+        block["humanDirectedCaptains"] = reserved
     if supports_assignment_requests and dispatch["enabled"]:
         block["readyOffers"] = dispatch["readyOffers"]
         if parent := dispatch.get("readyOfferParentId"):

@@ -6,7 +6,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, div, px,
+    TestSupportExt as _, div,
 };
 use subspace_api_client::documents::{linked_markdown, previews};
 use subspace_api_client::model::DecisionDetail;
@@ -45,25 +45,10 @@ pub(crate) fn render(
             |detail| loaded(board, detail, tokens, cx),
         ),
     };
-    v_flex()
-        .id("decisions-page")
-        .test_support()
-        .size_full()
-        .min_h_0()
-        .overflow_y_scroll()
-        .child(
-            h_flex().w_full().justify_center().child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .max_w(px(workspace::READING_WIDTH_PX))
-                    .px(workspace::text_edge(tokens))
-                    .py_4()
-                    .gap_6()
-                    .children(body),
-            ),
-        )
-        .into_any_element()
+    let actions = board
+        .current_detail()
+        .and_then(|detail| super::choices::actions(board, detail, cx));
+    super::layout::column(body, actions, tokens)
 }
 
 fn loaded(
@@ -153,8 +138,6 @@ fn reading_with_options(
             .map(|older| banner(Banner::Supersedes, older, tokens, cx)),
     );
     parts.push(heading(detail, tokens, cx));
-    parts.extend(choices);
-    parts.extend(super::choices::recorded_notes(detail, tokens));
 
     let issues = crate::open_issue::prose_issues(cx);
     parts.extend(
@@ -162,6 +145,8 @@ fn reading_with_options(
             .into_iter()
             .map(|(title, text)| section(title, text, &issues, tokens, cx)),
     );
+    parts.extend(choices);
+    parts.extend(super::choices::recorded_notes(detail, tokens));
     parts.extend(
         relations
             .evidence
@@ -288,7 +273,7 @@ fn heading(detail: &DecisionDetail, tokens: &Tokens, cx: &Context<Decisions>) ->
                 .child(
                     div()
                         .text_color(tokens.muted)
-                        .child(format!("Decided {}", words::decided_long(detail))),
+                        .child(words::page_date(detail, chrono::Local::now().date_naive())),
                 ),
         )
         .into_any_element()

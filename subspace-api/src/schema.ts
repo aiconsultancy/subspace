@@ -115,6 +115,8 @@ export const fleetAccessGrants = pgTable(
     organisationId: uuid("organisation_id").notNull(),
     fleetId: uuid("fleet_id").notNull(),
     userId: uuid("user_id").notNull(),
+    preferredOfficer: text("preferred_officer"),
+    preferredCrew: text("preferred_crew"),
     role: text().notNull(),
     pairing: boolean("pairing").notNull().default(false),
     providers: boolean("providers").notNull().default(false),

@@ -209,6 +209,7 @@ if grep -q '^# embedded network helper' "$app/Contents/MacOS/$binary"; then
     echo 'the signed app needs only one copy of the network helper' >&2
     exit 1
 fi
+grep -Fxq "$version" "$app/Contents/Resources/subspace-fleet-opencode-pairing/version"
 test -f "$app/Contents/Resources/licenses/mise/LICENSE"
 grep -Fxq "mise 2026.10.17 macos-arm64 (fixture)" <("$app/Contents/Resources/bin/mise")
 staged_app="$(sed -n 's/^bundle-mise //p' "$fixture/actions.log" | tail -1)"

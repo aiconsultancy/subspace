@@ -1,11 +1,16 @@
 //! Operator preference writes and navigation to a configured crew member's ship.
 
+use gpui_kit::component::{Disableable as _, menu::PopupMenuItem};
 use gpui_kit::{AnyElement, AppContext as _, Context, IntoElement as _};
 use subspace_api_client::{Client, CrewPreference, OpenCodePairingShip, signed_in_generation};
 use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::anchored;
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::lucide::IconName;
 
-use super::{Scope, WebBoard, ship_at_origin};
+use crate::{fleet_picker, fleet_words};
+
+use super::{Pairing, Scope, WebBoard, ship_at_origin};
 
 pub(super) fn choices(ship: &OpenCodePairingShip) -> Vec<CrewPreference> {
     if ship.id.is_empty() || ship.crew_ids.len() != ship.crew.len() {
@@ -20,7 +25,7 @@ pub(super) fn choices(ship: &OpenCodePairingShip) -> Vec<CrewPreference> {
         .collect()
 }
 
-pub(super) fn save(
+fn save(
     board: &mut WebBoard,
     scope: Scope,
     choice: Option<CrewPreference>,
@@ -107,4 +112,88 @@ pub(crate) fn shortcut(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<A
         }))
         .into_any_element(),
     )
+}
+
+pub(crate) fn crew(
+    board: &WebBoard,
+    ship_origin: Option<&str>,
+    cx: &mut Context<WebBoard>,
+) -> Option<AnyElement> {
+    let pairing = &board.officer_pairing;
+    let scope = pairing.scope.as_ref()?;
+    if !pairing.is_current(scope) {
+        return None;
+    }
+    let origin = ship_origin?;
+    let ship = ship_at_origin(&pairing.ships, origin)?;
+    if ship.crew.is_empty() {
+        return None;
+    }
+    Some(crew_menu(pairing, scope.clone(), ship, cx))
+}
+
+fn roster_button(
+    ship: &OpenCodePairingShip,
+    failed: bool,
+    cx: &Context<WebBoard>,
+) -> subspace_framework::dashboard::icon_button::IconButton {
+    let (label, spoken) =
+        fleet_words::crew_menu(FleetUniverse::current(cx), &ship.name, ship.crew.len());
+    action_button(
+        "opencode-ship-crew",
+        Intent::Neutral,
+        Some(IconName::Users),
+        if failed {
+            "Save failed. Retry…".into()
+        } else {
+            label
+        },
+    )
+    .accessibility_label(spoken)
+    .dropdown_caret(true)
+}
+
+fn crew_menu(
+    pairing: &Pairing,
+    scope: Scope,
+    ship: &OpenCodePairingShip,
+    cx: &mut Context<WebBoard>,
+) -> AnyElement {
+    let button = roster_button(ship, pairing.failed, cx);
+    let names = ship.crew.clone();
+    let choices = choices(ship);
+    let preferred = pairing.preferred.clone();
+    let saving = pairing.saving;
+    let owner = cx.weak_entity();
+    anchored::dropdown_menu(button, move |menu, window, cx| {
+        fleet_picker::cover(&owner, WebBoard::set_native_menu, window, cx);
+        let menu = names.iter().enumerate().fold(menu, |menu, (index, name)| {
+            let Some(choice) = choices.get(index).cloned() else {
+                return menu.item(PopupMenuItem::new(name.clone()).disabled(true));
+            };
+            let (owner, scope) = (owner.clone(), scope.clone());
+            menu.item(
+                PopupMenuItem::new(format!("Set My Crew to {name}"))
+                    .checked(Some(&choice) == preferred.as_ref())
+                    .disabled(saving)
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |board, cx| {
+                            save(board, scope.clone(), Some(choice.clone()), cx)
+                        });
+                    }),
+            )
+        });
+        if preferred.is_none() {
+            return menu;
+        }
+        let (owner, scope) = (owner.clone(), scope.clone());
+        menu.separator().item(
+            PopupMenuItem::new("Clear My Crew")
+                .disabled(saving)
+                .on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |board, cx| save(board, scope.clone(), None, cx));
+                }),
+        )
+    })
+    .into_any_element()
 }

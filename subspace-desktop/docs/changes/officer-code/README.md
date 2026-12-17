@@ -29,8 +29,36 @@ browser run loaded the corresponding sessions through Caddy from two OpenCode
 2.3.2 engines. The Ubuntu installer smoke test checks the generated service
 and routing settings and verifies an idempotent upgrade.
 
+## Plugin setup and terminal access
+
+Operators can set up the plugin directly from **Pair OpenCode Desktop…**.
+The existing keyboard-accessible menu keeps the copy action and roster
+available when setting up a different machine. It offers installation or an
+update only on request. Restart OpenCode before copying a fresh link.
+A CLI user can also [connect to one ship](../../../../integrations/opencode-fleet-pairing/README.md#connect-from-a-terminal).
+
+The Web Space owns this state alongside the selected fleet. The background
+check uses the bundled GUI and the local OpenCode profile. A version match
+needs no action. The installer checks the files again before replacement,
+keeps the previous installation until the replacement succeeds and preserves
+custom installations. The macOS packaging step builds the GUI with the
+pinned Bun toolchain. Builds without the API omit it.
+
+The installer tests cover a clean profile, upgrades, downgrades, edits,
+links and separately configured installations. The plugin tests cover
+confirmation, selection and the credentials passed to the CLI.
+
+## Package releases
+
+The [release workflow](../../../../.github/workflows/publish-opencode.yml)
+checks the package on pull requests. A maintainer can build a stable desktop
+tag and inspect the tarball before publishing. Only the approved publish job
+can request an npm identity. The [release guide](../../../../integrations/opencode-fleet-pairing/PUBLISH.md)
+covers the first publication and subsequent releases.
+
 ## Screenshot evidence
 
+- [Install the plugin and keep the fleet link available](evidence/opencode-plugin-review.png)
 - [OpenCode ship toolbar before and after](evidence/opencode-ship-review.png)
 - [Crew roster changes when switching ships](evidence/opencode-crew-review.png)
 - [One link for the fleet](evidence/opencode-pair-review.png)
@@ -48,6 +76,12 @@ Earlier views of the Space and its pairing control:
 
 ## Tasks
 
+- [x] Rehearse packing, inspecting and installing the tarball in a clean directory.
+- [ ] Initialise the npm package and verify trusted publishing on a later release.
+- [x] Offer plugin installation and updates in the fleet pairing menu.
+- [x] Verify both installation paths against the OpenCode 2.5.1 GUI endpoint.
+- [x] Check ship selection and terminal authentication with local fixtures.
+- [ ] Verify a live fleet pairing from the released app and CLI.
 - [x] Add the fleet-aware Space and officer picker.
 - [x] Provision operator-only Caddy routes and scoped sessions.
 - [ ] Verify the signed app and routed WebView on a Headscale-connected fleet.

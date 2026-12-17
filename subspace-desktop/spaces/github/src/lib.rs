@@ -23,6 +23,7 @@ mod rows;
 #[cfg(test)]
 mod sample;
 mod search_index;
+mod status_filter;
 mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -341,6 +342,7 @@ struct ComposerState {
 }
 
 enum MenuTarget {
+    Status,
     Account,
     Assignees(String),
     /// The view menu, which stands in for the navigator's views.
@@ -405,6 +407,7 @@ pub struct Github {
     inspector_open: bool,
     /// The one repository the list shows, if any. Kept in memory only.
     repo_filter: Option<String>,
+    status_filter: status_filter::Filter,
     /// The workspace's text edge, read at each render for the list's rows.
     text_edge: Pixels,
     /// Pull request summaries other Spaces asked for.
@@ -552,7 +555,7 @@ impl Github {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.now = model::now_seconds();
         let account = self.account.clone().unwrap_or_default();
-        let mut groups = rows::groups(self.section_items(), &account, self.now);
+        let mut groups = rows::groups(self.section_items(), &account, self.now, self.status_filter);
         self.prioritise_repositories(&mut groups, cx);
         let mut groups = repo_filter::apply(groups, self.repo_filter.as_deref());
         search_index::append_retained(self, &mut groups);
@@ -709,6 +712,7 @@ impl Github {
         if changed {
             self.navigation = None;
             self.repo_filter = None;
+            self.status_filter = status_filter::Filter::All;
             // A draft belongs to the account it was started under: never let
             // another account send it.
             self.composer = None;
@@ -955,6 +959,7 @@ impl Github {
         }
         self.navigation = None;
         self.section = id;
+        self.status_filter = status_filter::Filter::All;
         prefs::set(cx, SECTION_KEY, id);
         self.list.close_detail();
         self.rebuild(cx);
@@ -1040,6 +1045,7 @@ impl Github {
             MenuTarget::Account => "gh-account",
             MenuTarget::Assignees(_) => "gh-assign",
             MenuTarget::View => layout::VIEW_ANCHOR,
+            MenuTarget::Status => status_filter::ANCHOR,
         };
         let anchor = anchor.unwrap_or_else(|| self.menu_anchors.anchor(id, cx));
         let Some(menu) = self.menu_anchors.open(
@@ -1057,6 +1063,7 @@ impl Github {
                     MenuTarget::Account => this.set_account(value.to_string(), cx),
                     MenuTarget::Assignees(key) => this.toggle_assignee(key, value.to_string(), cx),
                     MenuTarget::View => this.go_view(value, cx),
+                    MenuTarget::Status => this.pick_status(value, cx),
                 }
             }
             cx.notify();
@@ -1737,6 +1744,7 @@ impl Dashboard for Github {
             navigator_open: layout::dock_open(cx, layout::NAVIGATOR_KEY),
             inspector_open: layout::dock_open(cx, layout::INSPECTOR_KEY),
             repo_filter: None,
+            status_filter: status_filter::Filter::All,
             text_edge: layout::current_text_edge(cx),
             references: Default::default(),
             _sign_in: references::attach(cx),
@@ -1896,6 +1904,10 @@ impl Dashboard for Github {
                 .and_then(|account| account.sections.get(section))
                 .is_some_and(|data| data.items.iter().any(|item| item.key == id))
         };
+        if holds(self, self.section) && self.status_filter != status_filter::Filter::All {
+            self.status_filter = status_filter::Filter::All;
+            self.rebuild(cx);
+        }
         if !holds(self, self.section)
             && let Some(section) = SECTIONS.iter().find(|section| holds(self, section.id))
         {
@@ -2042,7 +2054,20 @@ impl ListDashboard for Github {
         Some(detail::detail(item, full, self.now))
     }
 
+    fn row_accessible_label(&self, row: &Row, _cx: &App) -> SharedString {
+        if let [review, checks, ..] = &row.trailing[..] {
+            return format!("{}, {}, {}", row.title, review.text, checks.text).into();
+        }
+        row.title.clone()
+    }
+
     fn empty_message(&self) -> (SharedString, SharedString) {
+        if self.status_filter != status_filter::Filter::All {
+            return (
+                "No matching pull requests".into(),
+                "Choose All statuses to clear the filter.".into(),
+            );
+        }
         let (title, hint) = model::empty_message(
             self.section,
             self.favourites.scope(self.section, &self.initiative_repos),
@@ -2415,6 +2440,7 @@ impl Github {
             .map(|(index, section)| self.section_command(index, section))
             .collect();
         commands.extend(self.favourite_commands());
+        commands.extend(self.status_commands());
         commands.extend(
             self.initiative
                 .command(self.weak.clone(), cx, Self::initiative_controls),

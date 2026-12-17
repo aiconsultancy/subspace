@@ -48,8 +48,14 @@ pub(crate) fn targets(styled: &Styled, references: bool) -> Vec<(Range<usize>, O
 pub(crate) type RefTooltip =
     Arc<dyn Fn(&Ref, &mut Window, &mut App) -> Option<AnyView> + Send + Sync>;
 
-/// The first inline link rendered in this frame of the Thread inspector.
-pub(crate) type ReplyLink = Arc<std::sync::OnceLock<gpui_kit::FocusHandle>>;
+/// Markdown plugins are shared across threads. Resolve the UI-only scroll
+/// handle from the board when the inline element is rendered.
+pub(crate) struct ThreadLinks {
+    pub board: gpui_kit::WeakEntity<crate::Irc>,
+    pub first: std::sync::OnceLock<gpui_kit::FocusHandle>,
+}
+
+pub(crate) type ReplyLink = Arc<ThreadLinks>;
 
 pub(crate) struct RefHandlers {
     pub reply_link: Option<ReplyLink>,

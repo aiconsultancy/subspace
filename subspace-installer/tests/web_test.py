@@ -616,6 +616,11 @@ class PlanTests(unittest.TestCase):
             "openCodeRoster": [{"id": "officer-code-ouzel", "name": "Ouzel",
                                 "origin": "https://ouzel.code.fleet.example.com", "crew": ["Pilot"]}],
         })
+        cfg["members"][0]["crew"] = [{"name": "Pilot", "id": "p", "scheduling": "human"},
+                                     {"name": "Nova", "id": "nova"}]
+        officer = fleetctl.service_metadata(cfg, FLEET)["openCodeRoster"][0]
+        self.assertEqual(officer["crew"], ["Pilot", "Nova"])
+        self.assertEqual(officer["crewIds"], ["p", "nova"])
         with self.assertRaisesRegex(Invalid, "different fleet UUID"):
             fleetctl.service_metadata(cfg, "00000000-0000-4000-8000-000000000002")
         self.assertEqual(fleetctl.service_metadata({"sites": [], "officerCode": None}, FLEET), {

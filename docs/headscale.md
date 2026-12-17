@@ -208,8 +208,9 @@ its WebView if it loses the session or cannot renew it.
 
 ### Pair OpenCode Desktop with a fleet
 
-Install the [OpenCode Desktop extension](../integrations/opencode-fleet-pairing/README.md)
-on devices that already reach the fleet's private operator HTTPS network.
+Use a device that can reach the fleet's private operator HTTPS network.
+The [OpenCode setup guide](../integrations/opencode-fleet-pairing/README.md)
+covers the bundled installer in Subspace, package installation and terminal sessions.
 
 1. Deploy the API version that implements fleet grants and apply its database
    migrations. Give the relevant operator a fleet grant that includes the

@@ -191,6 +191,7 @@ shared quick-start fragments live in `subspace/includes/`.
 - [Read issue relations](changes/issue-relations-read/README.md) records
   first-page compatibility, with retry when the relations route is unavailable.
 
+- [Review a proposal](changes/proposal-review/README.md) covers waiting time, options and persistent review actions.
 - [Decision assignment and comments](changes/decision-assignment/README.md)
   records decision assignment, responses and withdrawal.
 
@@ -250,6 +251,7 @@ shared quick-start fragments live in `subspace/includes/`.
 If you want to know why something was built the way it was, read its change
 record. [Change records](changes/README.md) explains the convention.
 
+- [Pull request status filters](changes/pr-status-filters/README.md) explains review and check labels and local filtering.
 - [Links in PRs and Decisions](changes/pr-and-decision-links/README.md)
   covers screenshot labels, clickable decision references and wider side docks.
 - [Public repository examples](changes/public-repository-examples/README.md):
@@ -332,6 +334,8 @@ record. [Change records](changes/README.md) explains the convention.
 - [Channels preview status colour](changes/irc-preview-status-colour/README.md)
   keeps issue and pull request status in their badges.
 - [Channels draft keys and reference cards](changes/channels-composer-and-reference-library/README.md): keyboard navigation and gallery examples.
+- [Keeping thread links visible](changes/thread-link-scroll/README.md) covers
+  scrolling to the focused issue or pull request in long threads.
 - [Keyboard access in Thread](changes/thread-reference-keys/README.md) covers
   inline issue and pull request links in replies and check counts in previews.
 - [Channels inline references](changes/channels-inline-references/README.md):

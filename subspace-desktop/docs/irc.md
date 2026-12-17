@@ -1621,6 +1621,9 @@ IRC shows issue references through the `issues` contract
   from the transcript give inline issues and pull requests their own Tab
   stops. Shift+Tab in the reply editor focuses the first rendered link
   of either kind. Each link keeps its focus handle and preview while rendered.
+  Each such link uses the inspector’s existing scroll handle and a
+  `reveal_focus` scope. When focus enters the link, Thread scrolls just
+  enough to show it. Further renders leave manual scrolling alone.
   Enter follows the click path. Escape dismisses the preview and leaves
   the link focused. Moving focus also dismisses the preview.
 - **Opening an issue** works from a click or `Enter` on a resolved

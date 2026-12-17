@@ -60,7 +60,7 @@ recently recorded come first. A row shows the decision reference, such as
 `D-00042-EXA`, the title, a
 **supersedes** or **superseded** mark, the number of linked issues, who made
 the decision (a person's name, or an agent's name and rank), the assignee
-or required approver when available, and the date it was decided. Superseded and rejected titles read quietly. The detail page
+or required approver when available, and the proposal or decision date. Superseded and rejected titles read quietly. The detail page
 also shows the reference. Paste it into a Channels message to share the
 decision. **Back** returns to the channel or direct message it came from, or
 to the Decisions list when opened there.
@@ -120,12 +120,18 @@ references open in **Issues**, and decision references open in **Decisions**.
 A reference such as `[PR:example-org/tools#7]` opens in **PRs** when that
 Space is available, or on GitHub in your browser.
 
-Beside the page, the inspector shows the decision's facts: status, decided
-on, made by, recorded by, who is assigned, and the outcome. It also shows
+Beside the page, the inspector shows the decision's facts: status, date, made by, recorded by, who is assigned, and the outcome. It also shows
 the project, tags and revision, then supersession and linked issues.
 
 Choose the list's tab to see the list again; the decision's tab stays open.
 Close the decision's tab, or press Escape on the page, to close it.
+
+A proposal shows the time waiting since creation, in local calendar days.
+Read the context, reasons and implications before choosing an option. The
+description under each option explains the trade-off when the author supplied
+one. The bottom of the page keeps the recommendation or your selection and
+the answer buttons in view as you scroll. For a document it names the exact
+revision. Confirm the answer in the dialog. Past revisions are read-only.
 
 ## Actions
 

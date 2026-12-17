@@ -220,3 +220,28 @@ fn the_page_lists_answer_changes_newest_first(cx: &mut TestAppContext) {
         Some("Accepted → Proposed. The relay test failed.")
     );
 }
+
+#[gpui_kit::test]
+fn the_answer_bar_only_appears_for_an_actionable_current_proposal(cx: &mut TestAppContext) {
+    let (board, cx) = mount(cx);
+    board.update(cx, |board, cx| board.open_decision("d1", cx));
+    render(cx);
+    board.update(cx, |board, cx| {
+        let mut detail = with_options(fixtures::detail("d1").unwrap(), None);
+        detail.item.version = Some(2);
+        detail.item.has_choices = true;
+        detail.item.can_answer = Some(true);
+        board.page.as_mut().unwrap().state = crate::page::PageState::Loaded(Box::new(detail));
+        cx.notify();
+    });
+    render(cx);
+    assert!(has(cx, "decision-confirm-option"));
+    assert!(has(cx, "decision-reject-options"));
+    board.update(cx, |board, cx| {
+        board.page.as_mut().unwrap().state = crate::page::PageState::Loading;
+        cx.notify();
+    });
+    render(cx);
+    assert!(!has(cx, "decision-confirm-option"));
+    assert!(!has(cx, "decision-reject-options"));
+}
