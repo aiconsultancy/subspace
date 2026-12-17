@@ -15,13 +15,17 @@ Use OpenCode Desktop 2.5.1. Choose one installation method per profile.
   copies the bundled extension into the current user's OpenCode plugins folder
   without changing the OpenCode configuration. It leaves newer versions,
   modified copies and separately configured plugins alone.
-- **From the OpenCode CLI** — Once the package is published, run
+- **From the OpenCode CLI** — Run
   `opencode plugin add @aiconsultancy/subspace-fleet@latest` for automatic
   updates. Use `opencode plugin update @aiconsultancy/subspace-fleet` to
   check for an update now. The unqualified package name installs the current
   release without requesting automatic updates. If Subspace installed the
   plugin first, quit OpenCode and move `plugins/subspace-fleet-opencode-pairing/`
   outside your OpenCode configuration directory before using `plugin add`.
+
+Restart OpenCode Desktop after installing or updating the plugin. If the npm
+plugin at 0.17.0 reports that the pairing extension is unavailable, update it
+and restart before copying a fresh pairing link.
 
 In OpenCode Desktop, select the local server and check **Settings → Extensions
 → Plugins**. For a custom configuration directory, check `opencode debug paths`
@@ -44,7 +48,7 @@ servers from that pairing locally. The issuing operator can revoke it in the API
 
 ## Connect from a terminal
 
-On macOS or Linux, install the OpenCode v2 CLI and Node.js 22.14 or newer. After publication,
+On macOS or Linux, install the OpenCode v2 CLI and Node.js 22.14 or newer. Then
 run the launcher from a trusted directory. Use the same package as the GUI.
 OpenCode's plugin installer only registers the GUI and does not add the
 launcher to your shell's PATH.
