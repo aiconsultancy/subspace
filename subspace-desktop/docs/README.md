@@ -250,6 +250,7 @@ shared quick-start fragments live in `subspace/includes/`.
 If you want to know why something was built the way it was, read its change
 record. [Change records](changes/README.md) explains the convention.
 
+- [Pull request status filters](changes/pr-status-filters/README.md) explains review and check labels and local filtering.
 - [Links in PRs and Decisions](changes/pr-and-decision-links/README.md)
   covers screenshot labels, clickable decision references and wider side docks.
 - [Public repository examples](changes/public-repository-examples/README.md):

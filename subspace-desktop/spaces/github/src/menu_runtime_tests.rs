@@ -297,3 +297,17 @@ fn the_navigator_switches_views_and_the_view_menu_stands_in_while_it_is_hidden(
     use_dock_switch(&board, cx, SpaceDock::Navigator);
     cx.update(|window, _| assert!(window.try_find("workspace-navigator").is_some()));
 }
+
+#[gpui_kit::test]
+fn the_status_menu_filters_by_keyboard_and_returns_focus(cx: &mut TestAppContext) {
+    let (board, cx) = setup(cx, 1280.);
+    cx.update(|window, cx| window.click("gh-status-button", cx));
+    settle(cx);
+    cx.simulate_keystrokes("f a i l enter");
+    settle(cx);
+    board.read_with(cx, |board, _| {
+        assert!(board.status_filter == crate::status_filter::Filter::Failing);
+        assert!(board.menu.is_none());
+    });
+    cx.update(|window, _| assert_eq!(window.find("gh-status-button").focused(), Some(true)));
+}
