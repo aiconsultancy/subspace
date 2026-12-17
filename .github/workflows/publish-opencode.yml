@@ -1,0 +1,129 @@
+name: Publish OpenCode fleet plugin
+
+on:
+  pull_request:
+    paths:
+      - integrations/opencode-fleet-pairing/**
+      - subspace-desktop/mise.toml
+      - subspace-desktop/scripts/product.sh
+      - subspace-desktop/scripts/bundle-opencode.sh
+      - .github/workflows/publish-opencode.yml
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published desktop tag to package
+        required: true
+        type: string
+      publish:
+        description: Request approval to publish to npm
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish-opencode-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - name: Resolve a published desktop release on main
+        id: release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^subspace-desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" | jq -e '(.draft or .prerelease) | not'
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          gh api "repos/$GITHUB_REPOSITORY/compare/$commit...$GITHUB_SHA" |
+            jq -e '.status == "ahead" or .status == "identical"'
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#subspace-desktop-v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.release.outputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.4'
+      - name: Pack and test the desktop release's package
+        working-directory: integrations/opencode-fleet-pairing
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$VERSION" ]]; then
+            VERSION="$(jq -r '.["subspace-desktop"]' ../../.release-please-manifest.json)"
+          fi
+          test "$(jq -r '.["subspace-desktop"]' ../../.release-please-manifest.json)" = "$VERSION"
+          jq -e '.name == "@aiconsultancy/subspace-fleet" and .private != true' package.json
+          grep -Fxq "bun = \"$(bun --version)\"" ../../subspace-desktop/mise.toml
+          bun install --frozen-lockfile --ignore-scripts
+          bun run typecheck
+          bun test
+          source_commit="$(git rev-parse HEAD)"
+          echo "Package source commit: $source_commit" >> "$GITHUB_STEP_SUMMARY"
+          npm pkg set version="$VERSION" gitHead="$source_commit"
+          cp ../../LICENSE .
+          npm pack
+          bun run check:package
+          package="aiconsultancy-subspace-fleet-$VERSION.tgz"
+          npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts --no-audit --no-fund "./$package"
+          "$RUNNER_TEMP/consumer/node_modules/.bin/subspace-fleet" --help
+          mv "$package" "$RUNNER_TEMP/plugin.tgz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: plugin
+          path: ${{ runner.temp }}/plugin.tgz
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    environment: opencode-npm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: plugin
+      - name: Publish only a newer version of the tested package
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          set -euo pipefail
+          name=@aiconsultancy/subspace-fleet
+          tar -xOzf plugin.tgz package/package.json |
+            jq -e --arg name "$name" --arg version "$VERSION" --arg commit "$COMMIT" \
+              '.name == $name and .version == $version and .gitHead == $commit and .private != true'
+          current="$(npm view "$name@latest" version)"
+          [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$current" != "$VERSION"
+          test "$(printf '%s\n' "$current" "$VERSION" | sort -V | tail -1)" = "$VERSION"
+          npm publish ./plugin.tgz --access public --provenance --ignore-scripts
