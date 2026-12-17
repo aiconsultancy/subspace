@@ -64,6 +64,7 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
+    issues.issue_view.scroll_to_comment(window, cx);
     let modal = issues.decision.is_some();
     let shown = issues.shown_docks(tokens, cx);
     let strip = div().id("issue-tabs").child(open_tabs(issues, open, cx));

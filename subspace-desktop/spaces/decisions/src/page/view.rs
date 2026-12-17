@@ -48,7 +48,7 @@ pub(crate) fn render(
     let actions = board
         .current_detail()
         .and_then(|detail| super::choices::actions(board, detail, cx));
-    super::layout::column(body, actions, tokens)
+    super::layout::column(body, actions, &page.scroll, tokens)
 }
 
 fn loaded(

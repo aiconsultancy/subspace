@@ -31,18 +31,23 @@ pub(super) fn single(issues: &Issues, item: &Notification, cx: &mut Context<Issu
         None => "Notification",
     };
     let id = item.id.clone();
+    let label = match (&target, &item.comment_id) {
+        (Some(_), Some(_)) => "Open at comment",
+        _ => "Open",
+    };
     let open = action_button(
         "issues-inbox-open",
         Intent::Neutral,
         Some(IconName::ArrowUpRight),
-        "Open",
+        label,
     )
-    .tooltip("Open (Enter)")
+    .tooltip(format!("{label} (Enter)"))
     .on_click(cx.listener(move |this, _, _, cx| this.open_inbox_item(&id, cx)));
     Inspector::new("issues-inbox-inspector", title)
         .when(target.is_some(), |inspector| inspector.action(open))
         .child(lead(item, record, &tokens, cx))
         .child(notification(issues, item, &tokens, cx))
+        .children(super::comment::preview(issues, item, &tokens, cx))
         .children(record.map(|record| properties(issues, record, &tokens, cx)))
         .children(missing(issues, target.as_ref(), &tokens))
         .footer(super::footer::for_one(issues, item, &target, cx))

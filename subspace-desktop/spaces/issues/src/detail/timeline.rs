@@ -182,6 +182,7 @@ impl Issues {
     }
 
     pub(crate) fn show_timeline(&mut self, mode: TimelineMode, cx: &mut Context<Self>) {
+        self.issue_view.jump = None;
         self.issue_view.timeline.mode = mode;
         if let Some(issue) = self.issue_view.snapshot.clone() {
             self.start_timeline(&issue, cx);

@@ -1,6 +1,7 @@
 //! The Inbox against a synthetic Subspace API: rows under days, the badge,
 //! selection, keys and opening a decision.
 //! The fixture serves `inbox_sync` as well.
+mod comments;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,7 +10,7 @@ use chrono::{Duration, Utc};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, Modifiers, Subscription, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
-use subspace_framework::contracts::decisions::{OpenDecision, link};
+use subspace_framework::contracts::decisions::{OpenDecision, comment_link, link};
 use subspace_framework::dashboard::contracts::{self, BoardContracts, Declaration};
 use subspace_framework::dashboard::{BoardNavigation, Dashboard as _, DashboardEvent, Toast};
 use subspace_issues_core::inbox::Chip;
@@ -260,8 +261,19 @@ fn a_narrow_pane_folds_the_chips_into_a_types_menu_that_stays_open(cx: &mut Test
 
 #[gpui_kit::test]
 fn a_decision_notification_opens_its_decision(cx: &mut TestAppContext) {
-    let offline = fixture();
-    let (board, cx) = opened(&offline, cx);
+    assert_eq!(decision_navigation(&fixture(), cx), link(DECISION));
+}
+
+#[gpui_kit::test]
+fn a_decision_notification_opens_its_comment_and_returns_to_the_inbox(cx: &mut TestAppContext) {
+    assert_eq!(
+        decision_navigation(&comments::comments(), cx),
+        comment_link(DECISION, "q")
+    );
+}
+
+fn decision_navigation(offline: &Offline, cx: &mut TestAppContext) -> Option<String> {
+    let (board, cx) = opened(offline, cx);
     cx.update(|_, cx| {
         contracts::install(
             vec![
@@ -286,5 +298,13 @@ fn a_decision_notification_opens_its_decision(cx: &mut TestAppContext) {
         .borrow()
         .last()
         .map(|navigation| navigation.url.to_string());
-    assert_eq!(opened, link(DECISION));
+    let origin = navigations.borrow().last().unwrap().origin.clone().unwrap();
+    cx.update(|window, cx| {
+        board.update(cx, |board, cx| {
+            assert!(board.return_to(&origin.key, window, cx));
+            board.reset_inbox(cx);
+            assert!(!board.return_to(&origin.key, window, cx));
+        });
+    });
+    opened
 }

@@ -27,7 +27,7 @@ const RECONCILE: Duration = Duration::from_secs(180);
 /// stream also moves whenever it ends, and whether the service has an inbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Scope {
-    generation: ScopeGeneration,
+    pub(super) generation: ScopeGeneration,
     epoch: u64,
     serves: bool,
 }

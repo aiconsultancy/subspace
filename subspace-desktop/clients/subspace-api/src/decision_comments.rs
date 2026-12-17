@@ -44,6 +44,12 @@ pub enum DecisionCommentError {
 
 // qual:allow(coupling, oi) reason: "The comment routes compose endpoint building, single-attempt transport and response classification."
 impl Client {
+    /// One decision comment, including replies, for a notification preview.
+    pub fn decision_comment(&self, decision: &str, id: &str) -> Result<DecisionComment, Error> {
+        self.comment_backend()?;
+        self.get(&["decisions", decision, "comments", id], &[])
+    }
+
     /// One page of decision `id`'s root comments, oldest first.
     pub fn decision_comments(
         &self,

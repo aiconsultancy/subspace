@@ -249,6 +249,9 @@ impl Dashboard for Issues {
             warnings.push("Unsent or unconfirmed issue comment drafts will be discarded.".into());
         }
 
+        if self.inbox.replies.values().any(|draft| draft.unsent(cx)) {
+            warnings.push("Unsent Inbox replies will be discarded.".into());
+        }
         if self.issue_editor_dirty(cx) {
             warnings.push("Unsaved or unconfirmed issue edits will be discarded.".into());
         }
@@ -295,6 +298,18 @@ impl Dashboard for Issues {
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         self.open_document_link(url, cx) || self.open_issue_link(url, cx)
+    }
+
+    fn return_to(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.watch_inbox(cx);
+        if key != format!("inbox:{}", self.inbox.era())
+            || !self.inbox.available()
+            || self.inline_navigation_blocked(cx)
+        {
+            return false;
+        }
+        self.open_inbox(window, cx);
+        true
     }
 
     fn arrived_from(

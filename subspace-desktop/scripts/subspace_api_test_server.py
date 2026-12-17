@@ -1547,6 +1547,21 @@ class FixtureServer(ThreadingHTTPServer):
         self.notifications = NotificationStore(
             dict(grace=GRACE, orbit=AGENT), self.fixture.issues,
             [row for row, _ in self.fixture.decisions.values()][:3])
+        mention = self.notifications.items[0]
+        row = self.fixture.find_issue(mention['issueId'])
+        note = comment(row['id'], 'Ada, could you confirm who will test the connection before Friday?',
+                       None, mention['createdAt'], GRACE)
+        note['id'] = mention['commentId']
+        self.fixture.comments.append(note)
+        row['commentCount'] += 1
+        event = activity(row, mention['createdAt'], 'comment.created', note)
+        event.update(actor=actor(GRACE))
+        self.fixture.events[row['id']].insert(0, event)
+        discussion = next(n for n in self.notifications.items if n['type'] == 'decisionCommentAdded')
+        decision_id = discussion['decisionId']
+        root = self.fixture.decision_conversations[decision_id]['roots'][0]
+        discussion.update(commentId=root['id'], relatedEntityId=root['id'],
+                          actionUrl=f"/api/v1/decisions/{decision_id}/comments/{root['id']}")
         self.fixture.decision_revisions = {}
         self.fixture.decision_conflicts = set()
         for row, detail in self.fixture.decisions.values():
@@ -2141,6 +2156,12 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         if method == 'GET' and suffix == '/comments':
             rows = [c for c in fixture.comments if c['issueId'] == row['id'] and c['parentCommentId'] is None]
             return 200, page(sorted(rows, key=lambda c: (c['displayCreatedAt'], c['id']), reverse=True), query, row['id'] + suffix)
+        match = re.fullmatch(r'/comments/([^/]+)', suffix)
+        if method == 'GET' and match:
+            item = next((c for c in fixture.comments if c['issueId'] == row['id'] and c['id'] == match[1]), None)
+            if item is None:
+                raise Problem(404, 'Comment not found.')
+            return 200, item
         match = re.fullmatch(r'/comments/([^/]+)/replies', suffix)
         if method == 'GET' and match:
             find_root(fixture.comments, row['id'], match[1])

@@ -23,6 +23,7 @@ use crate::fixtures::OPERATOR;
 pub(super) fn quiet() -> Service {
     Service {
         read: Arc::new(|_, _| Ok(page(Vec::new()))),
+        lookup: Arc::new(|_, _, _| Err(subspace_api_client::Error::NotFound)),
         write: Arc::new(|_, _| Err(DecisionCommentError::Unsupported)),
         people: Arc::new(|_, _| None),
         follow: Arc::new(|_, _| None),
@@ -234,4 +235,90 @@ fn a_server_without_decision_comments_shows_no_section(cx: &mut TestAppContext) 
     let (board, cx) = open(service, cx);
     assert!(board.read_with(cx, |board, _| board.comments.is_some()));
     assert!(!has(cx, "decisions-comments"));
+}
+
+#[gpui_kit::test]
+fn comment_link_pages_to_a_reply_and_scrolls_once(cx: &mut TestAppContext) {
+    use gpui_kit::px;
+    let (board, cx) = mount(cx);
+    let mut reply = root("reply", ALEX, 1, 0);
+    reply.parent_comment_id = Some("parent".into());
+    let found = reply.clone();
+    board.update(cx, |board, cx| {
+        board.comment_service = Service {
+            lookup: Arc::new(move |decision, id, _| {
+                assert_eq!((decision, id), ("d1", "reply"));
+                Ok(found.clone())
+            }),
+            read: Arc::new(move |read, _| {
+                Ok(match read {
+                    Read::Roots { cursor: None, .. } => {
+                        let mut first = page(vec![root("first", ALEX, 1, 0)]);
+                        first.next_cursor = Some("next".into());
+                        first
+                    }
+                    Read::Roots { .. } => page(vec![root("parent", ALEX, 1, 1)]),
+                    Read::Replies { root, .. } => {
+                        assert_eq!(root, "parent");
+                        page(vec![reply.clone()])
+                    }
+                })
+            }),
+            ..quiet()
+        };
+        assert!(board.open_decision_link("subspace-decision:D-00001-WARP#comment=reply", cx));
+    });
+    for _ in 0..6 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        render(cx);
+    }
+    assert!(has(cx, "decisions-comment:reply"));
+    board.read_with(cx, |board, _| {
+        let page = board.shown_page().unwrap();
+        assert!(page.jump.is_none());
+        assert!(page.scroll.offset().y < px(0.));
+    });
+}
+
+#[gpui_kit::test]
+fn a_missing_comment_leaves_the_decision_open_and_stops_paging(cx: &mut TestAppContext) {
+    let (board, cx) = mount(cx);
+    board.update(cx, |board, cx| {
+        assert!(!board.open_decision_link("subspace-decision:D-00001-WARP#comment=../private", cx));
+        assert!(board.open_decision_link("subspace-decision:D-00001-WARP#comment=missing", cx));
+    });
+    for _ in 0..3 {
+        render(cx);
+    }
+    assert!(has(cx, "decisions-comments-empty"));
+    assert!(board.read_with(cx, |board, _| board.shown_page().unwrap().jump.is_none()));
+}
+
+#[gpui_kit::test]
+fn comment_lookup_stops_after_four_extra_pages_even_with_a_repeating_cursor(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (board, cx) = mount(cx);
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    board.update(cx, |board, cx| {
+        board.comment_service = Service {
+            lookup: Arc::new(|_, _, _| Ok(root("target", ALEX, 1, 0))),
+            read: Arc::new(move |_, _| {
+                assert!(calls.fetch_add(1, Ordering::SeqCst) < 5);
+                let mut roots = page(vec![root("other", ALEX, 1, 0)]);
+                roots.next_cursor = Some("again".into());
+                Ok(roots)
+            }),
+            ..quiet()
+        };
+        assert!(board.open_decision_link("subspace-decision:D-00001-WARP#comment=target", cx));
+    });
+    for _ in 0..3 {
+        render(cx);
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 5);
+    assert!(board.read_with(cx, |board, _| board.shown_page().unwrap().jump.is_none()));
+    assert!(has(cx, "decisions-comments-more"));
 }

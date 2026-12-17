@@ -665,6 +665,12 @@ and the Find bar closes when the user returns from a detail page to the list.
   `links::copy` copies; `ServiceLink` puts a service link on the detail
   panel; `reveal` shows a local file. Search citations go through
   `SearchNavigation`, never the OS.
+- **Decision comments**: for a specific comment use
+  `contracts::decisions::comment_link` with the existing `OpenDecision`
+  responder. Carry only the decision reference and comment ID. The
+  receiver validates them with `from_comment_link` and resolves the comment
+  under its own account. [Decision comment links](changes/decision-comment-links/README.md)
+  describes the format and fallback.
 - **Cross-board references**: today the only shared reference model is the
   search index's `ReferenceIdentity` with `related_items`. There is no
   Framework call to open a GitHub item in the PRs board from another board.

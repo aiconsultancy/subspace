@@ -8,7 +8,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Styled as _, TestSupportExt as _, div,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 use subspace_api_client::model::{ActivityKind, Comment, IssueActivity};
 use subspace_framework::dashboard::comment_thread::{self, CommentFacts, CommentRow};
@@ -199,11 +199,25 @@ fn row(entry: Entry<'_>, scope: &RowScope<'_, '_>, nested: bool, timestamp: Stri
                 .child("Reply in a thread"),
         );
     }
-    row.children(
-        live.into_iter()
-            .flat_map(|comment| comment_content(comment, entry, scope)),
-    )
-    .render(tokens)
+    let row = row
+        .children(
+            live.into_iter()
+                .flat_map(|comment| comment_content(comment, entry, scope)),
+        )
+        .render(tokens);
+    match entry
+        .comment()
+        .and_then(|comment| scope.issues.issue_view.comment_anchor(&comment.id))
+    {
+        Some(anchor) => div().min_w_0().child(
+            div()
+                .id("inbox-comment-target")
+                .min_w_0()
+                .anchor_scroll(Some(anchor))
+                .child(row),
+        ),
+        None => row,
+    }
 }
 
 /// The comment's body and media tiles, and where it was imported from.

@@ -9,6 +9,7 @@
 mod actions;
 mod delete;
 mod drafts;
+pub(crate) mod jump;
 mod live;
 mod reads;
 mod row;

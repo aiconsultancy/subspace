@@ -7,9 +7,11 @@
 //! Notifications are not indexed for search or kept in the search cache.
 
 mod choose;
+pub(crate) mod comments;
 pub(crate) mod keys;
 mod reads;
 mod records;
+mod replies;
 mod watch;
 mod writes;
 
@@ -39,6 +41,8 @@ pub(crate) struct Inbox {
     /// change or a reconnect.
     missing: Option<(String, u64)>,
     pub(crate) filter: InboxFilter,
+    pub(crate) preview: Option<comments::Preview>,
+    pub(crate) replies: HashMap<comments::Source, replies::Draft>,
     pub(crate) rows: Rows,
     pub(crate) selection: Selection,
     pub(crate) counts: Option<Counts>,

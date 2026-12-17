@@ -111,6 +111,10 @@ People show their initials and agents a square mark. Rows fall under
 **Earlier**; click a day, or focus it with Tab and press Enter or Space, to
 fold it. **Show 25 more** reads the next page.
 
+The number beside **Unread** counts all unread notifications. The number
+beside **Important only** counts the ones that also raise the badge.
+Both counts cover all projects and senders.
+
 The toolbar chooses **Unread** or **All**, **From** everyone, **People** or
 **Agents**, **Important only**, and the kinds: **Mentions & assignments**,
 **State changes**, **Comments** and **Decisions**, each with its unread
@@ -135,6 +139,17 @@ the inspector's footer and in a row's right-click menu. A right-click
 selects the row without marking it read. For an issue, the
 footer also offers **Unfollow** or **Follow**: unfollowing stops comments
 and state changes, while mentions and assignments still reach you.
+
+When a Subspace API notification links to a comment, the inspector
+previews its text. Choose **Reply** to write a text reply in the same
+thread. Press Command/Ctrl+Enter to post. Switching rows keeps your
+draft in memory. If the app cannot confirm the post, check the thread
+before discarding the draft. Use **All** to return to a read notification.
+
+Choose **Open at comment**, press Enter or double-click to show the
+comment on the issue or decision. Decisions opens a reply’s thread for
+you. If the comment is too old or unavailable, you can still read the
+issue or decision. **Back** returns to the Inbox.
 
 While the Inbox shows, the command palette offers the same actions: mark
 the selection read or unread, add a row to the selection, **Open**,

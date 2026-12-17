@@ -32,6 +32,8 @@ pub(crate) struct Page {
     pub(crate) title: String,
     pub(crate) state: PageState,
     pub(crate) origin: Option<ReturnPoint>,
+    pub(crate) scroll: gpui_kit::ScrollHandle,
+    pub(crate) jump: Option<crate::comments::jump::Jump>,
 }
 
 pub(crate) enum PageState {
@@ -97,13 +99,18 @@ impl Decisions {
     /// Opens a reference routed by the workspace, retaining the source view.
     pub(crate) fn open_decision_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         let arrival = self.arrival.take();
-        let Some(identifier) = decisions::from_link(url) else {
+        let (identifier, jump) = if let Some((identifier, id)) = decisions::from_comment_link(url) {
+            (identifier, Some(crate::comments::jump::Jump::new(id)))
+        } else if let Some(identifier) = decisions::from_link(url) {
+            (identifier, None)
+        } else {
             return false;
         };
         self.follow_account(cx);
         self.open_page(identifier.to_owned(), identifier.to_owned(), cx);
         if let Some(page) = self.page.as_mut() {
             page.origin = arrival;
+            page.jump = jump;
         }
         true
     }
@@ -131,6 +138,8 @@ impl Decisions {
             title,
             state: PageState::Loading,
             origin,
+            scroll: Default::default(),
+            jump: None,
         });
         self.showing_page = true;
         self.read_page(cx);
@@ -239,6 +248,7 @@ impl Decisions {
     pub(crate) fn show_list(&mut self, cx: &mut Context<Self>) {
         if self.showing_page {
             self.showing_page = false;
+            self.cancel_comment_jump();
             cx.notify();
         }
     }
@@ -247,6 +257,9 @@ impl Decisions {
     pub(crate) fn show_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         self.follow_account(cx);
         self.showing_page = index > 0 && self.page.is_some();
+        if !self.showing_page {
+            self.cancel_comment_jump();
+        }
         cx.notify();
     }
 
