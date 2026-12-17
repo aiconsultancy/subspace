@@ -4,6 +4,21 @@ Release Please adds an entry for each release of the Subspace App, from the
 conventional commits that touch `subspace-desktop/`. See
 [Releases](docs/ways-of-working.md#releases).
 
+## [0.18.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.17.0...subspace-desktop-v0.18.0) (2026-12-17)
+
+
+### Features
+
+* **channels:** resume channel and thread drafts together ([c447222](https://github.com/aiconsultancy/subspace/commit/c447222e65aac7c5f8146cf5420db890d78f8806))
+* **issues:** add compact lists and saved filters ([052bd5d](https://github.com/aiconsultancy/subspace/commit/052bd5de69da7f8b69d58d85cfbc3266c9231151))
+
+
+### Bug Fixes
+
+* **channels:** group progress for attributed requests ([8960ae3](https://github.com/aiconsultancy/subspace/commit/8960ae33750b61f4cfd5e2df8c73dbf7b15f482f))
+* **SUB-320:** use the installed OpenCode plugin identity for fleet pairing ([f0e23ac](https://github.com/aiconsultancy/subspace/commit/f0e23ac2a599593f370cc15ea65b7a96443e2b07))
+* **SUB-320:** use the installed plugin ID for OpenCode pairing ([2b0d544](https://github.com/aiconsultancy/subspace/commit/2b0d544a50f675bd4a968aa0837ff534676def3e))
+
 ## [0.17.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.16.0...subspace-desktop-v0.17.0) (2026-12-17)
 
 
