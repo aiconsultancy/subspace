@@ -30,3 +30,19 @@ fn the_last_activity_watch_going_unsubscribes_the_officer(cx: &mut TestAppContex
         "the fleet is still followed"
     );
 }
+
+#[gpui_kit::test]
+fn supports_session_flow_reports_false_until_gateway_advertises_feature(cx: &mut TestAppContext) {
+    let service = service(
+        Arc::new(TokenStore::memory()),
+        aurora(closed_address().as_str()),
+        cx,
+    );
+    save(&service, TOKEN, cx).unwrap();
+    assert!(!service.read_with(cx, |service, _| service.supports_session_flow("aurora")));
+    let _follow = service.update(cx, |service, cx| service.follow("aurora", cx));
+    service.update(cx, |service, _| {
+        service.feeds.get_mut("aurora").unwrap().feed = Feed::detached();
+    });
+    assert!(!service.read_with(cx, |service, _| service.supports_session_flow("aurora")));
+}

@@ -90,6 +90,14 @@ impl Feed {
     }
 
     pub(crate) fn supports_crew_diffs(&self) -> bool {
+        self.has_gateway_feature("api.crewDiffs")
+    }
+
+    pub(crate) fn supports_session_flow(&self) -> bool {
+        self.has_gateway_feature("api.sessionFlow")
+    }
+
+    fn has_gateway_feature(&self, key: &str) -> bool {
         let snapshot = lock(&self.0.state);
         snapshot
             .overview
@@ -99,7 +107,7 @@ impl Feed {
                 gateway
                     .features
                     .iter()
-                    .any(|feature| feature.key == "api.crewDiffs" && feature.enabled)
+                    .any(|feature| feature.key == key && feature.enabled)
             })
     }
 

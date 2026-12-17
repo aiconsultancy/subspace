@@ -305,6 +305,13 @@ impl FleetApi {
             .is_some_and(|followed| followed.feed.supports_crew_diffs())
     }
 
+    /// Whether the followed Fleet API advertises the Session Flow routes.
+    pub fn supports_session_flow(&self, fleet: &str) -> bool {
+        self.feeds
+            .get(fleet)
+            .is_some_and(|followed| followed.feed.supports_session_flow())
+    }
+
     /// The matching checkout's fingerprint, if supplied by the followed fleet.
     pub fn crew_fingerprint(
         &self,
