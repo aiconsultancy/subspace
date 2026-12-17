@@ -79,6 +79,44 @@ fn route(roster: &Roster, channel: &str) -> Option<Route> {
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Coverage {
+    Current,
+    Pending,
+    Stale,
+    Empty,
+    Unverified,
+}
+
+impl Coverage {
+    fn verified(self) -> bool {
+        matches!(self, Self::Current | Self::Pending | Self::Stale)
+    }
+}
+
+/// Unknown states must never silence the only available copy of a message.
+fn coverage(online: bool, status: &ChannelStatus) -> Coverage {
+    if !online
+        || !status.enabled
+        || status
+            .current
+            .as_ref()
+            .is_some_and(|item| item.phase == "unavailable")
+    {
+        return Coverage::Unverified;
+    }
+    if status.current.is_none() {
+        return Coverage::Empty;
+    }
+    match status.freshness.as_str() {
+        "current" => Coverage::Current,
+        "pending" => Coverage::Pending,
+        "stale" => Coverage::Stale,
+        "empty" => Coverage::Empty,
+        _ => Coverage::Unverified,
+    }
+}
+
 type Items = BTreeMap<String, Vec<ChannelStatus>>;
 type Alert = (String, String, bool);
 
@@ -90,6 +128,7 @@ fn alert(fleet: &str, item: &Action) -> Alert {
 pub(crate) struct Feed {
     scope: Option<Scope>,
     items: Items,
+    failed_reads: HashSet<String>,
     // Keep only identifiers so resolving an action cannot resurrect its
     // earlier IRC copies. Drop on a reader change or deactivation.
     decisions: BTreeMap<String, HashSet<String>>,
@@ -137,13 +176,7 @@ fn refresh(previous: &Items, reads: BTreeMap<String, Result<Vec<ChannelStatus>, 
         .filter_map(|(fleet, result)| {
             let values = match result {
                 Ok(values) => values,
-                Err(error) if transient(error) => {
-                    let mut values = previous.get(&fleet)?.clone();
-                    for item in &mut values {
-                        item.freshness = "unverified".into();
-                    }
-                    values
-                }
+                Err(error) if transient(error) => previous.get(&fleet)?.clone(),
                 Err(_) => return None,
             };
             Some((fleet, values))
@@ -153,10 +186,17 @@ fn refresh(previous: &Items, reads: BTreeMap<String, Result<Vec<ChannelStatus>, 
 
 impl Feed {
     fn apply(&mut self, reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> bool {
+        let failed = reads
+            .iter()
+            .filter(|(_, read)| read.is_err())
+            .map(|(fleet, _)| fleet.clone())
+            .collect();
+        let changed = self.failed_reads != failed;
+        self.failed_reads = failed;
         self.record_success(&reads);
         let result = refresh(&self.items, reads);
         self.confirmed.retain(|fleet, _| result.contains_key(fleet));
-        self.install(result)
+        self.install(result) || changed
     }
 
     fn record_success(&mut self, reads: &BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) {
@@ -194,6 +234,10 @@ impl Feed {
         }
     }
 
+    fn covered(&self, fleet: &str, status: &ChannelStatus) -> bool {
+        coverage(!self.failed_reads.contains(fleet), status).verified()
+    }
+
     /// A shared room can relay progress for ships at different rollout
     /// stages. Only silence an author whose own status is available.
     pub(super) fn covers(&self, roster: &Roster, nick: &str, fleet: &str) -> bool {
@@ -209,7 +253,7 @@ impl Feed {
         };
         key.fleet == fleet
             && key.ship == agent.ship_id
-            && self.item(&key).is_some_and(|s| s.freshness != "unverified")
+            && self.item(&key).is_some_and(|s| self.covered(fleet, s))
     }
 
     pub(super) fn represents_decision(&self, fleet: &str, reference: &str) -> bool {
@@ -248,6 +292,7 @@ impl Feed {
         };
         if old.selection != next.selection || old.fleets != next.fleets {
             self.items.clear();
+            self.failed_reads.clear();
             self.confirmed.clear();
             self.decisions.clear();
         }
@@ -344,7 +389,31 @@ impl Hub {
             && Scope::read(self, cx).is_some_and(|scope| scope.fleets.contains(&place.fleet))
     }
 
+    pub(crate) fn channel_connected(&self, buffer: &BufferKey) -> bool {
+        self.state.network(&buffer.network).is_some_and(|network| {
+            matches!(
+                network.status,
+                subspace_client_irc::ConnectionStatus::Connected { .. }
+            )
+        })
+    }
+
+    pub(crate) fn channel_coverage(
+        &self,
+        buffer: &BufferKey,
+        key: &Route,
+        status: &ChannelStatus,
+    ) -> Coverage {
+        coverage(
+            self.channel_connected(buffer) && !self.briefings.failed_reads.contains(&key.fleet),
+            status,
+        )
+    }
+
     pub(crate) fn quiet(&self, buffer: &BufferKey, cx: &App) -> bool {
+        if !self.channel_connected(buffer) {
+            return false;
+        }
         let Target::Channel(name) = &buffer.target else {
             return false;
         };
@@ -353,13 +422,15 @@ impl Hub {
             return self.briefings.valid(self, cx)
                 && roster.fleets().iter().any(|f| {
                     f.holds(name)
-                        && self.briefings.items.get(&f.id).is_some_and(|v| {
-                            v.iter().any(|s| s.enabled && s.freshness != "unverified")
-                        })
+                        && self
+                            .briefings
+                            .items
+                            .get(&f.id)
+                            .is_some_and(|v| v.iter().any(|s| self.briefings.covered(&f.id, s)))
                 });
         }
         self.briefing(buffer, cx)
-            .is_some_and(|(_, s)| s.freshness != "unverified")
+            .is_some_and(|(key, s)| self.channel_coverage(buffer, &key, s).verified())
     }
 
     pub(crate) fn requests(&self, cx: &App) -> Vec<(&str, &Action)> {

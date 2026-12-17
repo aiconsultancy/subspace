@@ -30,6 +30,22 @@ fn visibility_follows_availability_and_tagged_direct_questions_stay_visible(
         line.client_tags
             .insert(DECISION_QUESTION_TAG.into(), "D-00001-DEMO".into());
         assert!(hub.silent_line(&line, cx));
+        let snapshot = fixture(Some("s-lark"));
+        let update = |s| [("aurora".into(), Ok(vec![s]))].into();
+        let mut unknown = snapshot.clone();
+        unknown.freshness = "unknown".into();
+        hub.briefings.apply(update(unknown));
+        assert!(!hub.silent_line(&line, cx));
+        let mut unavailable = snapshot.clone();
+        unavailable.current.as_mut().unwrap().phase = "unavailable".into();
+        hub.briefings.apply(update(unavailable));
+        assert!(!hub.silent_line(&line, cx));
+        hub.briefings.apply(update(snapshot.clone()));
+        hub.briefings
+            .apply([("aurora".into(), Err(subspace_api_client::Error::Network))].into());
+        assert!(!hub.silent_line(&line, cx));
+        hub.briefings.apply(update(snapshot));
+        assert!(hub.silent_line(&line, cx));
         line.highlight = true;
         assert!(!hub.silent_line(&line, cx));
         line.client_tags.clear();

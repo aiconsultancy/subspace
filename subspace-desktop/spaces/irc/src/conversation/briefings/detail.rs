@@ -1,5 +1,9 @@
 //! Stable presentation shared by current and earlier revisions.
-use crate::{fleet::Rank, hub::briefings::Route, markup::Ref};
+use crate::{
+    fleet::Rank,
+    hub::briefings::{Coverage, Route},
+    markup::Ref,
+};
 use chrono::{DateTime, Local};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{App, Div, FontWeight, ParentElement as _, Styled as _, div};
@@ -14,31 +18,13 @@ pub(super) fn reference(item: &Action) -> Option<Ref> {
     }
 }
 
-pub(crate) fn attention(freshness: &str, count: usize) -> Option<&'static str> {
+pub(crate) fn attention(freshness: Coverage, count: usize) -> Option<&'static str> {
     match freshness {
-        "current" => (count == 0).then_some("Nothing needed from you"),
-        "pending" => Some("Updates pending"),
-        "empty" => Some("No status yet"),
-        "stale" => Some("Status overdue"),
-        _ => Some("Status unverified"),
-    }
-}
-
-pub(crate) fn coverage(
-    online: bool,
-    status: &subspace_api_client::channel_status::ChannelStatus,
-) -> &str {
-    if !online
-        || status
-            .current
-            .as_ref()
-            .is_some_and(|item| item.phase == "unavailable")
-    {
-        "unverified"
-    } else if status.current.is_none() && status.freshness == "current" {
-        "empty"
-    } else {
-        &status.freshness
+        Coverage::Current => (count == 0).then_some("Nothing needed from you"),
+        Coverage::Pending => Some("Updates pending"),
+        Coverage::Empty => Some("No status yet"),
+        Coverage::Stale => Some("Status overdue"),
+        Coverage::Unverified => Some("Status unverified"),
     }
 }
 

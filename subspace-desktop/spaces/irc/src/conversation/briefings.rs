@@ -8,7 +8,7 @@ mod sheet;
 mod sources;
 use detail::detail;
 #[cfg(test)]
-pub(crate) use detail::{attention, byline, coverage};
+pub(crate) use detail::{attention, byline};
 use gpui_kit::component::{
     h_flex,
     tab::{Tab as ViewTab, TabBar},
@@ -62,24 +62,11 @@ impl Conversation {
         }
     }
 
-    fn connected(&self, cx: &App) -> bool {
-        self.hub
-            .read(cx)
-            .state
-            .network(&self.buffer.network)
-            .is_some_and(|network| {
-                matches!(
-                    network.status,
-                    subspace_client_irc::ConnectionStatus::Connected { .. }
-                )
-            })
-    }
-
     pub(super) fn sync_briefing(&mut self, cx: &mut Context<Self>) {
         if self.brief.tab == Tab::Status {
             return;
         }
-        let offline = !self.connected(cx);
+        let offline = !self.hub.read(cx).channel_connected(&self.buffer);
         if std::mem::replace(&mut self.brief.disconnected, offline)
             && !offline
             && self.hub.read(cx).briefing(&self.buffer, cx).is_some()

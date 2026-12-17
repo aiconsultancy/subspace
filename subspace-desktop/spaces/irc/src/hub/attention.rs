@@ -130,9 +130,10 @@ impl Hub {
         let Some(fleet) = roster.fleets().iter().find(|f| f.holds(name)) else {
             return false;
         };
-        match line.client_tags.get(DECISION_QUESTION_TAG) {
-            Some(reference) => self.briefings.represents_decision(&fleet.id, reference),
-            None => self.briefings.covers(&roster, nick, &fleet.id),
-        }
+        self.briefings.covers(&roster, nick, &fleet.id)
+            && line
+                .client_tags
+                .get(DECISION_QUESTION_TAG)
+                .is_none_or(|reference| self.briefings.represents_decision(&fleet.id, reference))
     }
 }

@@ -1,7 +1,7 @@
 //! One reading surface, shared by a ship and its fleet channel.
 use super::sources::source_strip;
 use super::{Conversation, ConversationEvent, Route, detail};
-use crate::hub::briefings::order;
+use crate::hub::briefings::{Coverage, order};
 use gpui_kit::component::{Disableable as _, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::{App, Context, Div, FontWeight, ParentElement as _, Styled as _, div};
 use subspace_api_client::channel_status::{Action, ChannelStatus};
@@ -23,7 +23,7 @@ pub(super) fn current(
         page = page.child(detail::officer(item, key, cx));
     }
     page = page
-        .child(summary_text(conversation, status, primary, cx))
+        .child(summary_text(conversation, key, status, primary, cx))
         .child(controls(conversation, key, status, primary, cx));
     if actions.len() > 1 {
         page = page.child(other_requests(conversation, key, &actions, cx));
@@ -33,12 +33,16 @@ pub(super) fn current(
 
 fn summary_text(
     conversation: &Conversation,
+    key: &Route,
     status: &ChannelStatus,
     primary: Option<&Action>,
     cx: &Context<Conversation>,
 ) -> Div {
     let t = Tokens::current(cx);
-    let coverage = detail::coverage(conversation.connected(cx), status);
+    let coverage = conversation
+        .hub
+        .read(cx)
+        .channel_coverage(&conversation.buffer, key, status);
     let mut text = v_flex().gap_2();
     if let Some(label) = detail::attention(coverage, status.actions.len()) {
         let colour = coverage_colour(coverage, &t);
@@ -71,7 +75,7 @@ fn summary_text(
                 cx,
             ));
         }
-    } else if coverage != "empty" {
+    } else if coverage != Coverage::Empty {
         text = text.child("No status yet");
     }
     text
@@ -217,8 +221,8 @@ fn request_title(item: &Action, primary: bool, cx: &App) -> Div {
         .child(title)
 }
 
-fn coverage_colour(coverage: &str, t: &Tokens) -> gpui_kit::Hsla {
-    if coverage == "current" {
+fn coverage_colour(coverage: Coverage, t: &Tokens) -> gpui_kit::Hsla {
+    if coverage == Coverage::Current {
         t.green
     } else {
         t.muted
