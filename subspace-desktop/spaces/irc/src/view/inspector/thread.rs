@@ -97,6 +97,7 @@ fn content(
     first: crate::text::ReplyLink,
     cx: &App,
 ) -> AnyElement {
+    let timeline = thread.timeline.as_ref();
     let scope = board.threads.selection_scope(buffer).unwrap_or_default();
     let mut context = conversation.read(cx).row_context(cx);
     context.reply_link = Some(first);
@@ -116,15 +117,9 @@ fn content(
                 .gap_2()
                 .child(origin(thread, (board, buffer), conversation, cx))
                 .child(thread_message(&thread.root, (false, false), &context, cx))
+                .children(timeline.map(|timeline| steps::summary(timeline, board, buffer)))
                 .children(
-                    thread
-                        .timeline
-                        .as_ref()
-                        .map(|timeline| steps::summary(timeline, board, buffer)),
-                )
-                .children(
-                    thread
-                        .timeline
+                    timeline
                         .is_none()
                         .then(|| {
                             let tokens = Tokens::current(cx);
@@ -140,9 +135,7 @@ fn content(
                 ),
         )
         .children(
-            thread
-                .timeline
-                .as_ref()
+            timeline
                 .filter(|_| board.threads.status_expanded(buffer))
                 .map(|timeline| steps::section(timeline, (board, buffer, thread), cx)),
         )
