@@ -143,7 +143,7 @@ pub(crate) fn order(a: &Action, b: &Action) -> std::cmp::Ordering {
     (!a.urgent, &a.created_at, &a.id).cmp(&(!b.urgent, &b.created_at, &b.id))
 }
 
-fn transient(error: Error) -> bool {
+fn transient(error: &Error) -> bool {
     error.is_unreachable() || matches!(error, Error::UnexpectedStatus(408 | 429 | 500 | 502..=599))
 }
 
@@ -156,7 +156,7 @@ pub(crate) fn history_page(
     let mut page = match result {
         Ok(page) if page.enabled => page,
         Ok(_) => return None,
-        Err(error) => return if transient(error) { previous } else { None },
+        Err(error) => return if transient(&error) { previous } else { None },
     };
     if let Some(mut earlier) = previous {
         if page.current != earlier.current {
@@ -176,7 +176,7 @@ fn refresh(previous: &Items, reads: BTreeMap<String, Result<Vec<ChannelStatus>, 
         .filter_map(|(fleet, result)| {
             let values = match result {
                 Ok(values) => values,
-                Err(error) if transient(error) => previous.get(&fleet)?.clone(),
+                Err(error) if transient(&error) => previous.get(&fleet)?.clone(),
                 Err(_) => return None,
             };
             Some((fleet, values))
@@ -185,6 +185,15 @@ fn refresh(previous: &Items, reads: BTreeMap<String, Result<Vec<ChannelStatus>, 
 }
 
 impl Feed {
+    fn evict_refused(&mut self, fleet: &str, error: &Error) -> bool {
+        if transient(error) {
+            return false;
+        }
+        self.confirmed.remove(fleet);
+        self.decisions.remove(fleet);
+        self.items.remove(fleet).is_some()
+    }
+
     fn apply(&mut self, reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> bool {
         let failed = reads
             .iter()

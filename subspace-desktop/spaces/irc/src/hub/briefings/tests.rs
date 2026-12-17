@@ -9,6 +9,21 @@ use crate::conversation::briefings::{attention, byline};
 use crate::fleet::{Roster, tests::aurora};
 
 #[test]
+fn refusal_evicts_only_that_fleet_before_the_next_response() {
+    use super::Error;
+
+    let mut feed = Feed::default();
+    let records = || Ok(vec![fixture(None)]);
+    feed.apply([("first".into(), records()), ("pending".into(), records())].into());
+    assert!(!feed.evict_refused("first", &Error::Network));
+    assert!(feed.evict_refused("first", &Error::Forbidden));
+    assert!(!feed.items.contains_key("first"));
+    assert!(!feed.confirmed.contains_key("first"));
+    assert!(!feed.decisions.contains_key("first"));
+    assert!(feed.items.contains_key("pending"));
+}
+
+#[test]
 fn refreshing_a_catalogue_does_not_repeat_alerts_or_revive_expired_data() {
     use super::{Error, Instant, MAX_OFFLINE, Scope};
     let mut feed = Feed::default();
