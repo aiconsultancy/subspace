@@ -51,7 +51,7 @@ pub(crate) struct Facts {
     pub keys: IssueKeys,
     /// The tracker's project keys, for completing a new identifier.
     pub projects: Vec<String>,
-    /// The issues this conversation has shown (its tile owners), newest
+    /// The issues this conversation has shown (its first mentions), newest
     /// first.
     pub in_play: Vec<String>,
     /// What the tracker said about each identifier asked for.

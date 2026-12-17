@@ -56,14 +56,14 @@ pub(crate) fn documents(
 
 /// A reference tracked by its stable identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) enum TileRef {
+pub(crate) enum ReferenceKey {
     Issue(String),
     PullRequest(String),
     Document(DocumentLink),
 }
 
-impl TileRef {
-    /// The tile identity of `found`; `None` for channels and nicks.
+impl ReferenceKey {
+    /// The stable identity of `found`; `None` for channels and nicks.
     pub fn of(found: &Ref) -> Option<Self> {
         match found {
             Ref::Issue(identifier) => Some(Self::Issue(identifier.clone())),
@@ -79,23 +79,23 @@ pub(crate) fn candidates(found: impl IntoIterator<Item = Ref>) -> Vec<Ref> {
     let mut seen = HashSet::new();
     found
         .into_iter()
-        .filter(|found| TileRef::of(found).is_some_and(|key| seen.insert(key)))
+        .filter(|found| ReferenceKey::of(found).is_some_and(|key| seen.insert(key)))
         .collect()
 }
 
-/// Which message, by local sequence, keeps each reference's tile in one
+/// Which message, by local sequence, first named each reference in one
 /// conversation, with where in that message it was named.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct TileOwners(HashMap<TileRef, (i64, usize)>);
+pub(crate) struct FirstMentions(HashMap<ReferenceKey, (i64, usize)>);
 
-impl TileOwners {
+impl FirstMentions {
     /// The rule: each reference of `messages`, read in order, that has no
     /// owner yet goes to the message that names it first. An owner is
     /// never replaced, but a message read again (as a new recognition reads
     /// every held message) gives its own claims their place among the
     /// references it names now, so a kept pull request and a newly
     /// recognised issue never share a place.
-    pub fn claim<'a>(&mut self, messages: impl IntoIterator<Item = (i64, &'a [TileRef])>) {
+    pub fn claim<'a>(&mut self, messages: impl IntoIterator<Item = (i64, &'a [ReferenceKey])>) {
         for (seq, refs) in messages {
             for (at, found) in refs.iter().enumerate() {
                 let claim = self.0.entry(found.clone()).or_insert((seq, at));
@@ -106,16 +106,15 @@ impl TileOwners {
         }
     }
 
-    /// Whether message `seq` shows the tile for `found`.
-    pub fn shows(&self, seq: i64, found: &TileRef) -> bool {
+    /// Whether message `seq` owns the claim for `found`.
+    pub fn shows(&self, seq: i64, found: &ReferenceKey) -> bool {
         self.0.get(found).is_some_and(|(owner, _)| *owner == seq)
     }
 
     /// Lets go of every claim whose message `held` does not hold, so a
-    /// later message may show that tile: the owner was dropped by the line
+    /// later message may claim that reference: the owner was dropped by the line
     /// cap, folded into its request, or removed with its conversation. Only
-    /// messages not yet read ever claim, so no message already drawn gains
-    /// a tile.
+    /// messages not yet read ever claim, so no message already drawn gains a claim.
     pub fn release(&mut self, held: &HashSet<i64>) {
         self.0.retain(|_, (seq, _)| held.contains(seq));
     }
@@ -125,7 +124,7 @@ impl TileOwners {
     /// no identifier keeps a claim another scope made.
     pub fn release_issues(&mut self) {
         self.0
-            .retain(|found, _| !matches!(found, TileRef::Issue(_)));
+            .retain(|found, _| !matches!(found, ReferenceKey::Issue(_)));
     }
 
     /// Whether any claim's message is missing from `held`.
@@ -133,18 +132,22 @@ impl TileOwners {
         self.0.values().any(|(seq, _)| !held.contains(seq))
     }
 
-    /// Every reference with a tile, in the order the conversation first
+    /// Every indexed reference, in the order the conversation first
     /// showed them, message by message and within a message as it named
     /// them: what is in play in it, so a cap keeps the first named.
     #[cfg(test)]
-    pub fn in_play(&self) -> Vec<TileRef> {
+    pub fn in_play(&self) -> Vec<ReferenceKey> {
         self.in_play_first(usize::MAX, |_| true)
     }
 
     /// The first `limit` of [`Self::in_play`], chosen before any is
     /// cloned or the rest are sorted.
-    pub fn in_play_first(&self, limit: usize, include: impl Fn(&TileRef) -> bool) -> Vec<TileRef> {
-        let mut owned: Vec<(&(i64, usize), &TileRef)> = self
+    pub fn in_play_first(
+        &self,
+        limit: usize,
+        include: impl Fn(&ReferenceKey) -> bool,
+    ) -> Vec<ReferenceKey> {
+        let mut owned: Vec<(&(i64, usize), &ReferenceKey)> = self
             .0
             .iter()
             .filter(|(found, _)| include(found))
@@ -162,7 +165,7 @@ impl TileOwners {
 /// One conversation's owners and the messages already read for them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Tiles {
-    owners: TileOwners,
+    owners: FirstMentions,
     /// Messages read under `recognition`.
     read: HashSet<i64>,
     /// The issue recognition the messages were read with.
@@ -170,14 +173,18 @@ pub(crate) struct Tiles {
 }
 
 impl Tiles {
-    /// Whether message `seq` shows the tile for `found`.
+    /// Whether message `seq` owns the claim for `found`.
     pub fn shows(&self, seq: i64, found: &Ref) -> bool {
-        TileRef::of(found).is_some_and(|found| self.owners.shows(seq, &found))
+        ReferenceKey::of(found).is_some_and(|found| self.owners.shows(seq, &found))
     }
 
     /// The first `limit` of what is in play in the conversation; see
-    /// [`TileOwners::in_play_first`].
-    pub fn in_play_first(&self, limit: usize, include: impl Fn(&TileRef) -> bool) -> Vec<TileRef> {
+    /// [`FirstMentions::in_play_first`].
+    pub fn in_play_first(
+        &self,
+        limit: usize,
+        include: impl Fn(&ReferenceKey) -> bool,
+    ) -> Vec<ReferenceKey> {
         self.owners.in_play_first(limit, include)
     }
 
@@ -187,7 +194,7 @@ impl Tiles {
         self.owners
             .0
             .keys()
-            .any(|found| matches!(found, TileRef::Issue(_)))
+            .any(|found| matches!(found, ReferenceKey::Issue(_)))
     }
 
     /// Of `messages`, those not yet read under `recognition`.
@@ -202,13 +209,13 @@ impl Tiles {
 
     /// Whether reading `found` under `recognition`, with `held` the
     /// messages shown now, would change anything: something new to claim,
-    /// a new recognition, or a message read or owning a tile that is no
+    /// a new recognition, or a message read or owning a claim that is no
     /// longer shown. Lets a sync with nothing new skip copying the owners.
     pub fn stale(
         &self,
         recognition: u64,
         held: &HashSet<i64>,
-        found: &[(i64, Vec<TileRef>)],
+        found: &[(i64, Vec<ReferenceKey>)],
     ) -> bool {
         recognition != self.recognition
             || !found.is_empty()
@@ -221,7 +228,12 @@ impl Tiles {
     /// those no longer shown are forgotten as read and let go as owners.
     /// A new recognition lets go of every issue's claim, so the messages,
     /// all read again, claim issues within the new tracker scope.
-    pub fn read(&mut self, recognition: u64, held: &HashSet<i64>, found: &[(i64, Vec<TileRef>)]) {
+    pub fn read(
+        &mut self,
+        recognition: u64,
+        held: &HashSet<i64>,
+        found: &[(i64, Vec<ReferenceKey>)],
+    ) {
         if recognition != self.recognition {
             self.read.clear();
             self.owners.release_issues();
@@ -235,23 +247,23 @@ impl Tiles {
     }
 }
 
-/// Every conversation's tiles for this session.
+/// Every conversation's reference index for this session.
 #[derive(Default)]
 pub(crate) struct Sessions(HashMap<BufferKey, Rc<Tiles>>);
 
 impl Sessions {
-    /// `buffer`'s tiles as they stand.
+    /// `buffer`'s reference index as they stand.
     pub fn get(&self, buffer: &BufferKey) -> Rc<Tiles> {
         self.0.get(buffer).cloned().unwrap_or_default()
     }
 
-    /// Reads `found` into `buffer`'s tiles; see [`Tiles::read`]. With
+    /// Reads `found` into `buffer`'s reference index; see [`Tiles::read`]. With
     /// nothing new it changes nothing and copies nothing.
     pub fn read(
         &mut self,
         buffer: &BufferKey,
         recognition: u64,
-        (held, found): (&[i64], &[(i64, Vec<TileRef>)]),
+        (held, found): (&[i64], &[(i64, Vec<ReferenceKey>)]),
     ) -> Rc<Tiles> {
         let held: HashSet<i64> = held.iter().copied().collect();
         let tiles = self.0.entry(buffer.clone()).or_default();
@@ -261,7 +273,7 @@ impl Sessions {
         Rc::clone(tiles)
     }
 
-    /// Forgets `buffer`'s tiles, as when the conversation is removed: if it
+    /// Forgets `buffer`'s reference index, as when the conversation is removed: if it
     /// is joined again, its messages claim afresh.
     pub fn forget(&mut self, buffer: &BufferKey) {
         self.0.remove(buffer);

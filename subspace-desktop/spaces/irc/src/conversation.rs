@@ -365,6 +365,7 @@ impl Conversation {
         RowContext {
             conversation: self.me.clone(),
             virtual_row: None,
+            reply_link: None,
             mentions: mentions(self, cx),
             today: Local::now().date_naive(),
             claim: claim(self, cx),

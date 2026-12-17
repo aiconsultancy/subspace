@@ -11,7 +11,6 @@ use super::{TRACKER, open_board, open_room};
 
 #[gpui_kit::test]
 fn inline_issues_navigate_to_the_responder(cx: &mut TestAppContext) {
-    const TILE: &str = "irc-line:2:issue-preview:TST-12";
     let text = "TST-12 [same issue](https://linear.example.com/workspace/issue/TST-12/fixture) TST-13 `see TST-14`";
     let (board, _, tracker, cx) = open_board(cx, true, text);
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -25,12 +24,6 @@ fn inline_issues_navigate_to_the_responder(cx: &mut TestAppContext) {
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert!(window.find_all(TILE).is_empty());
-        assert!(
-            window
-                .find_all("irc-line:2:issue-preview:TST-13")
-                .is_empty()
-        );
         window.click("irc-reference:Some(0..36)", cx);
     });
     cx.run_until_parked();
@@ -52,12 +45,10 @@ fn inline_issues_navigate_to_the_responder(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn changing_scope_keeps_the_message(cx: &mut TestAppContext) {
-    const TILE: &str = "irc-line:2:issue-preview:TST-12";
     let (_, tracker, cx) = open_room(cx, true, "TST-12 and its link");
     let tracker = tracker.unwrap();
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert!(window.find_all(TILE).is_empty());
         tracker.update(cx, |tracker, _| {
             let next = IssueScope::new("dev", "Subspace API", "https://other-api.example.test/api");
             tracker.scope = Some(next.with_project_keys(["TST"]));
@@ -70,7 +61,6 @@ fn changing_scope_keeps_the_message(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert!(window.find_all(TILE).is_empty());
         assert_eq!(
             window.find("irc-line:2:row").label(),
             Some("bob: TST-12 and its link")
@@ -80,12 +70,10 @@ fn changing_scope_keeps_the_message(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn withdrawing_scope_clears_the_answer_and_keeps_the_message(cx: &mut TestAppContext) {
-    const TILE: &str = "irc-line:2:issue-preview:TST-12";
     let (hub, tracker, cx) = open_room(cx, true, "TST-12 and its link");
     let tracker = tracker.unwrap();
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert!(window.find_all(TILE).is_empty());
         tracker.update(cx, |tracker, _| tracker.scope = None);
         assert!(contracts::publish(TRACKER, Changed, cx).is_ok());
     });
@@ -93,7 +81,6 @@ fn withdrawing_scope_clears_the_answer_and_keeps_the_message(cx: &mut TestAppCon
     cx.update(|window, cx| {
         window.render_frame(cx);
         assert!(hub.read(cx).issues.state("TST-12").is_none());
-        assert!(window.find_all(TILE).is_empty());
         assert_eq!(
             window.find("irc-line:2:row").label(),
             Some("bob: TST-12 and its link")

@@ -622,6 +622,11 @@ within the last hour. Tracker cards show sub-issue progress, open pull requests
 and known checks, merged pull requests and a due date. Missing facts are omitted.
 The cards have no controls and do not take keyboard focus.
 
+From the reply input, press `Shift+Tab` to reach the first visible issue or
+pull request link in a reply shown only in **Thread**. Use `Tab` and `Shift+Tab` to reach
+issue and pull request links. Press `Enter` to open the focused link or
+`Esc` to dismiss its preview. Moving focus also closes the preview.
+
 Once its summary arrives, an inline reference leads with a dot for its
 state, in the colour of its hover card's state icon: yellow while started,
 blue in review, the accent colour when done, grey when cancelled or a
@@ -668,7 +673,8 @@ links.
 Pull requests stay inline in channels and threads. Point at a chip or press
 `Tab` to focus it and see its card. It shows the state (open, draft, merged or
 closed), `repo#number`, the title, branches and changed lines when known, the
-author, the review and checks state and how long ago it changed. The PRs Space
+author, the review and checks state and how long ago it changed. When counts
+are available, it also shows how many checks passed. The PRs Space
 reads it with the GitHub account it uses, so you see only pull requests that
 account can read. Until it answers the card says `Loading api#421…`. When the
 account cannot read it, nobody is signed in, the PRs Space is off or the read
@@ -998,6 +1004,7 @@ the message input is ordinary text input.
 | `Tab` in the message input | Complete a nick, or insert the highlighted choice |
 | `Esc` in the message input | Close the completion list, or leave reply mode |
 | `Esc` in **Join a channel** | Cancel |
+| `Shift+Tab` in the reply input | Focus the first issue or pull request link in a thread-only reply |
 | `Shift+Tab` in the message input | Move to the newest message |
 | `↑` / `↓` on a message | Previous or next message |
 | `Tab` / `Shift+Tab` on a message | Next or previous link or reference in it |

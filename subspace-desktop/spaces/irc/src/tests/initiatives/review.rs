@@ -24,7 +24,7 @@ use crate::Irc;
 use crate::fixtures::{channel, message};
 use crate::hub::Hub;
 use crate::thread::MESSAGE_TAGS;
-use crate::tiles::TileRef;
+use crate::tiles::ReferenceKey;
 use crate::view::{self, InspectorTab};
 
 #[gpui_kit::test]
@@ -57,7 +57,7 @@ fn choosing_the_ship_tab_asks_for_what_in_play_lists(cx: &mut TestAppContext) {
             .and_then(|held| held.entries.front())
             .map(|entry| entry.seq)
             .unwrap();
-        let found = [(seq, vec![TileRef::PullRequest(KEY.into())])];
+        let found = [(seq, vec![ReferenceKey::PullRequest(KEY.into())])];
         hub.tiles.read(&room, u64::MAX, (&[seq], &found));
     });
     assert!(hub.read_with(cx, |hub, _| hub.pull_requests.state(KEY).is_none()));
@@ -71,14 +71,19 @@ fn choosing_the_ship_tab_asks_for_what_in_play_lists(cx: &mut TestAppContext) {
 
 const IN_PLAY: &str = "acme/web#492";
 
-/// A tile for [`IN_PLAY`] kept by `room`'s first message, as if that
+/// A first mention of [`IN_PLAY`] kept by `room`'s first message, as if that
 /// message were out of view, so no row asks for it; then the board syncs.
 fn tile_out_of_view(
     (board, hub): (&Entity<Irc>, &Entity<Hub>),
     room: &BufferKey,
     cx: &mut VisualTestContext,
 ) {
-    remember_tiles(hub, room, vec![TileRef::PullRequest(IN_PLAY.into())], cx);
+    remember_tiles(
+        hub,
+        room,
+        vec![ReferenceKey::PullRequest(IN_PLAY.into())],
+        cx,
+    );
     board.update(cx, view::sync);
     settle(cx);
 }
@@ -86,7 +91,7 @@ fn tile_out_of_view(
 fn remember_tiles(
     hub: &Entity<Hub>,
     room: &BufferKey,
-    references: Vec<TileRef>,
+    references: Vec<ReferenceKey>,
     cx: &mut VisualTestContext,
 ) {
     hub.update(cx, |hub, _| {
@@ -202,8 +207,8 @@ fn seed_navigation_rows(
         hub,
         room,
         vec![
-            TileRef::Issue(ISSUE.into()),
-            TileRef::PullRequest(IN_PLAY.into()),
+            ReferenceKey::Issue(ISSUE.into()),
+            ReferenceKey::PullRequest(IN_PLAY.into()),
         ],
         cx,
     );

@@ -1,6 +1,6 @@
 //! What an inline reference shows of its answer: an issue's state category
 //! as a dot (a hollow ring before work starts) in the tone the issue's hover
-//! card and tile give that state, named by the state's name, and a pull
+//! card gives that state, named by the state's name, and a pull
 //! request's status as its glyph's tint. A reference without an answer,
 //! still loading or unresolved, shows neither, as before.
 
@@ -18,7 +18,18 @@ use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::{Tokens, Tone};
 
 use super::Opens;
-use crate::markup::Ref;
+use crate::markup::{self, Ref};
+
+/// What a pull request chip shows: `repo#n`, with the owner only when the
+/// message also names another owner's repository of that name.
+pub(super) fn shown_label(found: &Opens, source: &str) -> Option<String> {
+    match found {
+        Opens::Ref(Ref::PullRequest(found)) => {
+            Some(found.label_among(&markup::linked_pull_requests(source)))
+        }
+        _ => None,
+    }
+}
 
 /// The dot's width as a share of the caption size, so it scales with the
 /// text.

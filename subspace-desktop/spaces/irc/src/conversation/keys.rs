@@ -51,6 +51,10 @@ pub(crate) const KEYS: &[KeyHelp] = &[
         "Shift+Tab in the message input",
         "Move to the newest message",
     ),
+    KeyHelp::new(
+        "Shift+Tab in the reply input",
+        "Focus the first issue or pull request in a thread-only reply",
+    ),
     KeyHelp::new("↑ / ↓ on a message", "Previous or next message"),
     KeyHelp::new(
         "Tab / Shift+Tab on a message",
@@ -231,6 +235,7 @@ fn scroll_to_message(this: &Conversation, seq: i64, cx: &mut App) {
 /// text area's own outdent; the rest act while the transcript has focus.
 pub(crate) fn bind_keys(cx: &mut App) {
     crate::uploads::viewer::bind(cx);
+    crate::view::inspector::thread::bind_keys(cx);
     let input = Some("IrcConversation > Input");
     let transcript = Some(TRANSCRIPT);
     cx.bind_keys([

@@ -4,6 +4,7 @@
 
 mod hover;
 mod interaction;
+pub(super) use interaction::watch;
 mod keyboard;
 
 use std::collections::HashMap;

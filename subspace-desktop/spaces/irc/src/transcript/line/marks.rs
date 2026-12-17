@@ -89,13 +89,18 @@ pub(super) fn focus_card(entry: &Entry, context: &RowContext) -> Option<AnyEleme
 
 /// Reference handlers for styled text: opening through the thread-safe
 /// claim, an issue reference's tooltip, and the state a chip shows.
-pub(super) fn handlers(context: &RowContext, styled: Option<Styled>) -> RefHandlers {
+pub(super) fn handlers(
+    context: &RowContext,
+    styled: Option<Styled>,
+    thread_only: bool,
+) -> RefHandlers {
     let claim = context.claim.clone();
     let hub = context.hub.clone();
     let answers = context.hub.clone();
     let source = context.conversation.clone();
     let preview_source = source.clone();
     RefHandlers {
+        reply_link: context.reply_link.clone().filter(|_| thread_only),
         look: Arc::new(move |found, cx| {
             if let Ref::Thread(channel, id) = found {
                 let source = source.upgrade()?;

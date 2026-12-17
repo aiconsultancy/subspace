@@ -1,4 +1,4 @@
-//! Reads the conversation's messages it has not read yet for tile owners,
+//! Reads the conversation's messages it has not read yet for first mentions,
 //! in transcript order, before their rows are laid out (`crate::tiles`).
 
 use std::rc::Rc;
@@ -8,10 +8,10 @@ use gpui_kit::App;
 use super::Conversation;
 use crate::lines::Item;
 use crate::state::Buffer;
-use crate::tiles::{TileRef, Tiles};
+use crate::tiles::{ReferenceKey, Tiles};
 use crate::transcript::Row;
 
-/// The conversation's tiles once every message `rows` shows has been read.
+/// The conversation's reference index once every message `rows` shows has been read.
 /// A conversation whose buffer the hub no longer holds reads nothing, so
 /// its owners are not let go as if every message had left.
 pub(super) fn follow(conversation: &Conversation, rows: &[Row], cx: &mut App) -> Rc<Tiles> {
@@ -31,7 +31,7 @@ fn found(
     conversation: &Conversation,
     rows: &[Row],
     cx: &App,
-) -> Option<(u64, Vec<i64>, Vec<(i64, Vec<TileRef>)>)> {
+) -> Option<(u64, Vec<i64>, Vec<(i64, Vec<ReferenceKey>)>)> {
     let mentions = super::mentions(conversation, cx);
     let hub = conversation.hub.read(cx);
     let recognition = hub.issues.recognition_revision();
@@ -46,8 +46,8 @@ fn found(
         .iter()
         .filter(|(_, seq)| unread.contains(seq))
         .map(|(at, seq)| {
-            let refs = crate::transcript::tile_refs(&held.entries[*at], Some(hub), &mentions);
-            (*seq, refs.iter().filter_map(TileRef::of).collect())
+            let refs = crate::transcript::indexed_refs(&held.entries[*at], Some(hub), &mentions);
+            (*seq, refs.iter().filter_map(ReferenceKey::of).collect())
         })
         .collect();
     Some((recognition, seqs, found))

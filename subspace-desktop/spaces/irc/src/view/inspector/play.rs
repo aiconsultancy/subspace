@@ -1,10 +1,10 @@
 //! **In play here**: the issues and pull requests the conversation has
-//! shown, from its tile owners (`crate::tiles`), in the order it first
-//! showed them, each with its state as the chips and tiles draw it. A
+//! shown, from its first mentions (`crate::tiles`), in the order it first
+//! showed them, each with its state as the chips draw it. A
 //! reference awaiting its first answer says `Loading`. Unavailable issues
 //! stay out of the list. Unavailable pull requests keep their row and say
 //! `Unavailable`. The section asks for its references itself
-//! ([`want`]): a tile's message may be out of view, where its row never
+//! ([`want`]): the original message may be out of view, where its row never
 //! asked.
 
 use gpui_kit::component::{
@@ -28,7 +28,7 @@ use crate::Irc;
 use crate::hub::Hub;
 use crate::markup::PrRef;
 use crate::text::look;
-use crate::tiles::TileRef;
+use crate::tiles::ReferenceKey;
 
 /// The most references the section lists.
 pub(crate) const MAX_IN_PLAY: usize = 8;
@@ -102,7 +102,7 @@ pub(crate) fn lines(hub: &Hub, buffer: &BufferKey) -> Vec<PlayLine> {
 }
 
 /// Asks for the answers of what the conversation in front has in play,
-/// as a transcript row asks for its own (the message that keeps a tile
+/// as a transcript row asks for its own (the original message
 /// may be out of view), only while the section shows: the Space is in
 /// front, the inspector shows, and it is on a ship's Ship tab. Nothing is
 /// asked for an ordinary conversation, a Starbase or a hidden view, so no
@@ -120,7 +120,7 @@ pub(crate) fn want(board: &Irc, cx: &mut gpui_kit::Context<Irc>) {
     // Keep a bounded set of hidden issues eligible for the next resolution
     // round. They do not take a slot away from the visible references.
     let hidden = tiles.in_play_first(MAX_IN_PLAY, |found| {
-        matches!(found, TileRef::Issue(_)) && !visible(current, found)
+        matches!(found, ReferenceKey::Issue(_)) && !visible(current, found)
     });
     let (issues, prs) = split(shown.into_iter().chain(hidden));
     hub.update(cx, |hub, cx| {
@@ -141,14 +141,14 @@ fn shows(board: &Irc, cx: &App) -> bool {
 }
 
 /// `found` as issue identifiers and pull request keys.
-fn split(found: impl IntoIterator<Item = TileRef>) -> (Vec<String>, Vec<String>) {
+fn split(found: impl IntoIterator<Item = ReferenceKey>) -> (Vec<String>, Vec<String>) {
     let mut issues = Vec::new();
     let mut prs = Vec::new();
     for found in found {
         match found {
-            TileRef::Issue(identifier) => issues.push(identifier),
-            TileRef::PullRequest(key) => prs.push(key),
-            TileRef::Document(_) => {}
+            ReferenceKey::Issue(identifier) => issues.push(identifier),
+            ReferenceKey::PullRequest(key) => prs.push(key),
+            ReferenceKey::Document(_) => {}
         }
     }
     (issues, prs)
@@ -163,17 +163,17 @@ pub(super) fn standing<T>(answer: Option<&T>, known: bool, pending: bool) -> Ans
     }
 }
 
-fn visible(hub: &Hub, found: &TileRef) -> bool {
+fn visible(hub: &Hub, found: &ReferenceKey) -> bool {
     match found {
-        TileRef::Issue(identifier) => !hub.issues.is_unavailable(identifier),
-        TileRef::PullRequest(_) => true,
-        TileRef::Document(_) => false,
+        ReferenceKey::Issue(identifier) => !hub.issues.is_unavailable(identifier),
+        ReferenceKey::PullRequest(_) => true,
+        ReferenceKey::Document(_) => false,
     }
 }
 
-fn line(hub: &Hub, found: TileRef) -> Option<PlayLine> {
+fn line(hub: &Hub, found: ReferenceKey) -> Option<PlayLine> {
     let (key, title, mark, answer) = match found {
-        TileRef::Issue(identifier) => {
+        ReferenceKey::Issue(identifier) => {
             let state = hub.issues.state(&identifier);
             let summary = match state {
                 Some(IssueAnswer::Available(summary)) => Some(summary),
@@ -185,7 +185,7 @@ fn line(hub: &Hub, found: TileRef) -> Option<PlayLine> {
             let mark = Mark::Issue(summary.map(|summary| summary.state.clone()));
             (identifier, title, mark, answer)
         }
-        TileRef::PullRequest(key) => {
+        ReferenceKey::PullRequest(key) => {
             let state = hub.pull_requests.state(&key);
             let details = match state {
                 Some(PullRequestAnswer::Available(details)) => Some(details),
@@ -197,7 +197,7 @@ fn line(hub: &Hub, found: TileRef) -> Option<PlayLine> {
             let mark = Mark::PullRequest(details.map(|details| details.status));
             (key, title, mark, answer)
         }
-        TileRef::Document(_) => return None,
+        ReferenceKey::Document(_) => return None,
     };
     Some(PlayLine {
         key,

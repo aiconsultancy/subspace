@@ -11,7 +11,17 @@ use subspace_framework::dashboard::{Tokens, truncated};
 
 use crate::Irc;
 
-pub(crate) fn footer(board: &Irc, cx: &App) -> Option<AnyElement> {
+gpui_kit::actions!(irc_reply, [FocusReplyLink]);
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([gpui_kit::KeyBinding::new(
+        "shift-tab",
+        FocusReplyLink,
+        Some("IrcReply > Input"),
+    )]);
+}
+
+pub(crate) fn footer(board: &Irc, first: crate::text::ReplyLink, cx: &App) -> Option<AnyElement> {
     let buffer = board.dock.focused.as_ref()?;
     let Target::Channel(channel) = &buffer.target else {
         return None;
@@ -45,6 +55,14 @@ pub(crate) fn footer(board: &Irc, cx: &App) -> Option<AnyElement> {
     Some(
         v_flex()
             .id("irc-thread-footer")
+            .key_context("IrcReply")
+            .on_action(move |_: &FocusReplyLink, window, cx| {
+                if let Some(link) = first.get().filter(|link| link.is_rendered(window)) {
+                    link.focus(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            })
             .test_support()
             .w_full()
             .min_w_0()
