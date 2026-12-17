@@ -37,7 +37,6 @@ pub(crate) struct Pairing {
     fetch_id: u64,
     failed: bool,
     pending: Option<&'static str>,
-    plugin: Option<plugin::Action>,
     feedback: Option<&'static str>,
 }
 
@@ -87,7 +86,6 @@ pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<An
         .map(|ship| fleet_words::with_crew(universe, &ship.name, ship.crew.len()))
         .collect();
     let owner = cx.weak_entity();
-    let action = pairing.plugin;
     let label = pairing
         .pending
         .or(pairing.feedback)
@@ -103,7 +101,7 @@ pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<An
     Some(
         anchored::dropdown_menu(button, move |menu, window, cx| {
             fleet_picker::cover(&owner, WebBoard::set_native_menu, window, cx);
-            let menu = if let Some(action) = action {
+            let menu = if let Some(action) = plugin::action() {
                 let owner = owner.clone();
                 let scope = scope.clone();
                 menu.item(
@@ -136,20 +134,19 @@ pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<An
 
 fn install(board: &mut WebBoard, scope: Scope, action: plugin::Action, cx: &mut Context<WebBoard>) {
     let pairing = &mut board.officer_pairing;
-    if pairing.pending.is_some() || !pairing.is_current(&scope) || pairing.plugin != Some(action) {
+    if pairing.pending.is_some() || !pairing.is_current(&scope) {
         return;
     }
     pairing.pending = Some("Setting up plugin…");
     cx.notify();
     cx.spawn(async move |board, cx| {
-        let (installed, next) = cx
-            .background_spawn(async move { (plugin::install(action), plugin::action()) })
+        let installed = cx
+            .background_spawn(async move { plugin::install(action) })
             .await;
         let _ = board.update(cx, |board, cx| {
             let pairing = &mut board.officer_pairing;
             if pairing.is_current(&scope) {
                 pairing.pending = None;
-                pairing.plugin = next;
                 pairing.feedback = Some(if installed {
                     "Restart OpenCode to pair…"
                 } else {

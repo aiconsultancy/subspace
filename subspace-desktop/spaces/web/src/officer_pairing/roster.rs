@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{AppContext as _, Context};
 use subspace_api_client::{Client, CrewPreference, OpenCodePairingShip};
 
-use super::{Pairing, Scope, WebBoard, account, capture, plugin};
+use super::{Pairing, Scope, WebBoard, account, capture};
 use crate::fleet_sites::Service;
 
 const ROSTER_REFRESH: Duration = Duration::from_secs(60);
@@ -54,16 +54,7 @@ pub(crate) fn refresh(board: &mut WebBoard, fleet: Option<&str>, cx: &mut Contex
 fn fetch(scope: Scope, fetch_id: u64, cx: &mut Context<WebBoard>) {
     cx.spawn(async move |board, cx| {
         let fleet = scope.fleet.clone();
-        let (offer, action) = cx
-            .background_spawn(async move {
-                let offer = roster(&fleet);
-                let action = offer
-                    .as_ref()
-                    .filter(|(ships, _)| !ships.is_empty())
-                    .and_then(|_| plugin::action());
-                (offer, action)
-            })
-            .await;
+        let offer = cx.background_spawn(async move { roster(&fleet) }).await;
         let _ = board.update(cx, |board, cx| {
             let pairing = &mut board.officer_pairing;
             if !pairing.is_current(&scope) || pairing.fetch_id != fetch_id {
@@ -72,13 +63,8 @@ fn fetch(scope: Scope, fetch_id: u64, cx: &mut Context<WebBoard>) {
             let Some((ships, preferred)) = offer else {
                 return;
             };
-            if pairing.failed
-                || pairing.plugin != action
-                || pairing.preferred != preferred
-                || pairing.ships != ships
-            {
+            if pairing.failed || pairing.preferred != preferred || pairing.ships != ships {
                 pairing.failed = false;
-                pairing.plugin = action;
                 pairing.preferred = preferred;
                 pairing.ships = ships;
                 cx.notify();
