@@ -1,5 +1,5 @@
 //! Page prior revisions without replacing the current briefing.
-use super::{Panel, Route, Scope, Tab, detail};
+use super::{ChannelStatus, Panel, Route, Scope, Tab, detail};
 use crate::conversation::Conversation;
 use crate::hub::briefings::history_page;
 use gpui_kit::component::{h_flex, v_flex};
@@ -56,20 +56,33 @@ impl Conversation {
                 .await;
             _ = this.update(cx, |this, cx| {
                 this.brief.task = None;
-                let hub = this.hub.read(cx);
-                if let Some(data) = response
-                    && let Some(now) = Scope::read(hub, cx)
-                    && now.same_reader_and_fleets(&scope)
-                    && let Some((key, status)) = hub.briefing(&this.buffer, cx)
-                    && key == route
-                    && data.current == status.current
-                {
-                    this.brief.page = Some((now, route, data));
+                if let Some(data) = response {
+                    this.install_history(scope, route, data, cx);
                 }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    // A catalogue refresh can advance its revision while this page is in flight.
+    // Recheck the reader, route and current briefing before showing any history.
+    fn install_history(
+        &mut self,
+        scope: Scope,
+        route: Route,
+        data: ChannelStatus,
+        cx: &Context<Self>,
+    ) {
+        let hub = self.hub.read(cx);
+        if let Some(now) = Scope::read(hub, cx)
+            && now.same_reader_and_fleets(&scope)
+            && let Some((key, status)) = hub.briefing(&self.buffer, cx)
+            && key == route
+            && data.current == status.current
+        {
+            self.brief.page = Some((now, route, data));
+        }
     }
 
     pub(super) fn revisions(&self, key: &Route, cx: &mut Context<Self>) -> Div {

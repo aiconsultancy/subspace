@@ -46,6 +46,10 @@ fn visibility_follows_availability_and_tagged_direct_questions_stay_visible(
         assert!(!hub.silent_line(&line, cx));
         hub.briefings.apply(update(snapshot));
         assert!(hub.silent_line(&line, cx));
+        line.text = "Review the rocket launch".into();
+        assert!(!line.highlight);
+        assert!(!hub.silent_line(&line, cx));
+        line.text = "A decision".into();
         line.highlight = true;
         assert!(!hub.silent_line(&line, cx));
         line.client_tags.clear();

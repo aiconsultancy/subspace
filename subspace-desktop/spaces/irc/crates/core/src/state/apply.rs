@@ -229,7 +229,7 @@ fn append(state: &mut IrcState, line: Line, live: bool) -> Option<Attention> {
         }
         return None;
     }
-    let highlight = super::is_highlight(&line, &state.highlights);
+    let highlight = state.is_highlight(&line);
     let key = line.buffer.clone();
     folding::make_room(state, &key);
     let seq = state.next_seq;

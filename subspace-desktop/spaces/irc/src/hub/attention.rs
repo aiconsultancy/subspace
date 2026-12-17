@@ -98,13 +98,13 @@ impl Hub {
                 .entries
                 .iter()
                 .find(|e| e.seq == seq)
-                .is_some_and(|e| self.silent_line(&e.line, cx))
+                .is_some_and(|e| !e.highlight && self.silent_line(&e.line, cx))
         };
         shown(row.preview_seq) && row.unread_lines().all(shown)
     }
 
     pub(crate) fn silent_line(&self, line: &Line, cx: &App) -> bool {
-        if line.highlight || line.reply_to.is_some() {
+        if self.state.is_highlight(line) || line.reply_to.is_some() {
             return false;
         }
         if !line.client_tags.contains_key(DECISION_QUESTION_TAG)
