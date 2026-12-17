@@ -52,7 +52,7 @@ pub(crate) struct Draft {
     pub recall: Recall,
     oversized: bool,
     export: Entity<paste::Export>,
-    has_text: bool,
+    pub(crate) has_text: bool,
     /// The choices for the word at the cursor, above the input.
     list: Entity<CompletionList>,
     /// What the list offers now; `None` while it is closed.
@@ -207,14 +207,24 @@ pub(crate) fn handle(
     }
 }
 
+/// Programmatic clears and restored drafts notify the input without a
+/// typing event. Only presence changes redraw the navigator.
+pub(crate) fn presence(
+    conversation: &mut Conversation,
+    input: Entity<ChatInput>,
+    cx: &mut Context<Conversation>,
+) {
+    let has_text = !input.read(cx).text(cx).trim().is_empty();
+    if conversation.draft.has_text != has_text {
+        conversation.draft.has_text = has_text;
+        cx.emit(crate::conversation::ConversationEvent::DraftsChanged);
+        cx.notify();
+    }
+}
+
 fn changed(conversation: &mut Conversation, text: &str, cx: &mut Context<Conversation>) {
     let batches = batches_lines(conversation, cx);
     validate_draft(&mut conversation.draft, text, batches, cx);
-    let has_text = !text.trim().is_empty();
-    if conversation.draft.has_text != has_text {
-        conversation.draft.has_text = has_text;
-        cx.notify();
-    }
     recall::follow(conversation, text, cx);
     if conversation.draft.oversized {
         typed(conversation, "", Instant::now(), cx);

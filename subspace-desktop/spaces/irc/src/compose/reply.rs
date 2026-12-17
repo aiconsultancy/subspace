@@ -46,7 +46,7 @@ pub(crate) struct ReplyDraft {
     oversized: bool,
     export: Entity<super::paste::Export>,
     pub(crate) recall: Recall,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl ReplyDraft {
@@ -68,6 +68,9 @@ impl ReplyDraft {
         let list = cx.new(|cx| CompletionList::new("irc-reply-completion", window, cx));
         let subscriptions = [
             cx.observe(&hub, |draft, _, cx| outgoing::follow(draft, cx)),
+            cx.observe(&input, |draft, _, cx| {
+                draft.update_draft_presence(draft.has_draft(cx), cx);
+            }),
             cx.subscribe_in(&input, window, |this, _, event, window, cx| {
                 this.handle(event, window, cx)
             }),
@@ -206,7 +209,6 @@ impl ReplyDraft {
             .then(|| suggest(&text, cursor, &self.facts(cx)))
             .flatten();
         self.show(offer, cx);
-        self.update_draft_presence(self.has_draft(cx), cx);
         let has_text = !text.trim().is_empty();
         if self.has_text != has_text {
             self.has_text = has_text;
@@ -223,14 +225,15 @@ impl ReplyDraft {
         if draft_present != self.draft_present {
             self.draft_present = draft_present;
             cx.notify();
-            if !draft_present {
-                let (channel, root) = (self.channel.clone(), self.root.clone());
-                cx.defer(move |cx| {
-                    _ = channel.update(cx, |channel, cx| {
+            let (channel, root) = (self.channel.clone(), self.root.clone());
+            cx.defer(move |cx| {
+                _ = channel.update(cx, |channel, cx| {
+                    if !draft_present {
                         channel.reply_drafts.retire_inactive(root, cx);
-                    });
+                    }
+                    cx.emit(crate::conversation::ConversationEvent::DraftsChanged);
                 });
-            }
+            });
         }
     }
 

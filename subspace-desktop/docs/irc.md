@@ -1128,6 +1128,14 @@ It shows one thread at a time: a request, or any message with replies.
   **Unsent replies**. Each draft is bound to the message ID it started on.
   New replies and steps show live. A linked status line keeps a zero-size
   status element beside its button so its changes are still announced.
+- **Drafts.** The navigator's searchable picker reads open message and
+  reply editors in the current hub. It excludes server buffers and retired
+  conversations. A reply appears under its own channel even when its
+  inspector is closed. Selecting an entry checks that the original input
+  still has a draft, opens its tab and focuses that input. Missing roots
+  use **Unsent replies**. The conversation toolbar also offers the picker
+  when the navigator is hidden. Drafts stay out of storage, global search
+  and agent tools.
 - **Replying.** The inspector footer holds the separate `ReplyDraft` editor
   (`compose/reply.rs`). **Reply in thread** in the transcript opens the
   inspector and focuses it. **Jump to message** reveals the selected origin

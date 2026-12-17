@@ -1,0 +1,10 @@
+{
+  "title": "Open Drafts from Channels",
+  "description": "Find unfinished messages and replies in one place below Comms.",
+  "layout": "side-by-side",
+  "crop": [0, 143, 240, 210],
+  "panels": [
+    { "image": "before.png" },
+    { "image": "after.png" }
+  ]
+}

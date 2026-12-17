@@ -1,0 +1,6 @@
+{
+  "title": "Resume a draft",
+  "description": "Filter by conversation or text. Choose a reply to open its thread.",
+  "crop": [0, 38, 289, 367],
+  "panels": [{ "image": "drafts.png" }]
+}

@@ -150,6 +150,19 @@ fn select(
     }
 }
 
+/// Keep the same thread pinned while the user resumes a reply.
+pub(crate) fn reply(
+    board: &mut Irc,
+    buffer: &BufferKey,
+    root: String,
+    window: &mut Window,
+    cx: &mut Context<Irc>,
+) {
+    open(board, buffer, root, window, cx);
+    board.threads.set_pinned(buffer, true);
+    focus_reply(board, buffer, window, cx);
+}
+
 pub(crate) fn focus_reply(
     board: &Irc,
     buffer: &BufferKey,

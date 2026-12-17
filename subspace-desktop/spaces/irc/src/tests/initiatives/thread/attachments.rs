@@ -36,6 +36,13 @@ fn files_dropped_in_thread_stay_with_the_reply_and_send_with_its_tag(cx: &mut Te
     assert!(draft.read_with(cx, |draft, cx| draft.has_draft(cx)
         && draft.text(cx).is_empty()));
 
+    cx.update(|window, cx| window.click("workspace-inspector-close", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("irc-drafts-nav", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(("menu-option", 0usize), cx));
+    settle(cx);
+    assert_eq!(draft.read_with(cx, |draft, _| draft.tray.items.len()), 1);
     cx.update(|window, cx| window.within("irc-reply-editor").click("message-send", cx));
     settle(cx);
     hub.read_with(cx, |hub, _| {

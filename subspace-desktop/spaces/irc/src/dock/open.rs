@@ -242,6 +242,7 @@ fn conversation_event(
         ConversationEvent::Open(Ref::PullRequest(found)) => {
             pull_requests::open(found, &buffer, cx);
         }
+        ConversationEvent::DraftsChanged => cx.notify(),
         ConversationEvent::Focused => {
             if board.dock.focused.as_ref() != Some(&buffer) {
                 board.dock.dismiss_message_menus(Some(&buffer), window, cx);
@@ -268,9 +269,7 @@ fn conversation_event(
         }
         ConversationEvent::ReplyInThread(root) => {
             super::members::focus(board, &buffer, cx);
-            crate::thread::open(board, &buffer, root.clone(), window, cx);
-            board.threads.set_pinned(&buffer, true);
-            crate::thread::focus_reply(board, &buffer, window, cx);
+            crate::thread::reply(board, &buffer, root.clone(), window, cx);
         }
     }
 }

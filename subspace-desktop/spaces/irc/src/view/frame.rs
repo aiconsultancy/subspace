@@ -53,6 +53,7 @@ impl Render for Irc {
             .size_full()
             .child(frame)
             .children(self.initiative_menu.host())
+            .children(self.drafts.anchors.view())
             .children(join::render(self, cx))
     }
 }
@@ -132,8 +133,9 @@ fn navigator(
         .w_full()
         .bg(tokens.sidebar);
     let navigator = navigator.overflow_action(toolbar::navigator_menu(board, cx));
-    let navigator =
-        initiatives::navigator_controls(board, navigator, cx).row(comms::nav(board, cx));
+    let navigator = initiatives::navigator_controls(board, navigator, cx)
+        .row(comms::nav(board, cx))
+        .child(super::drafts::nav(board, cx));
     super::navigator::headquarters(board, cx)
         .into_iter()
         .fold(navigator, |navigator, row| navigator.row(row))

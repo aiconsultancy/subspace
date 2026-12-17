@@ -48,6 +48,8 @@ pub(crate) enum ConversationEvent {
     Open(Ref),
     /// Focus moved into the conversation, such as its composer.
     Focused,
+    /// A message or reply changed the navigator draft count.
+    DraftsChanged,
     /// Its dock panel was closed.
     Closed,
     /// The displayed local-find document changed.
@@ -120,6 +122,7 @@ impl Conversation {
             cx.observe_in(&hub, window, |this: &mut Self, _, window, cx| {
                 this.sync(window, cx);
             }),
+            cx.observe(&draft.entity, compose::presence),
             cx.subscribe_in(&draft.entity, window, |this, _, event, window, cx| {
                 compose::handle(this, event, window, cx);
             }),

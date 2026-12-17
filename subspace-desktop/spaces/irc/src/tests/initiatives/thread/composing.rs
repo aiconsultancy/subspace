@@ -151,3 +151,93 @@ fn capabilities(enabled: Vec<String>) -> Event {
         enabled,
     }
 }
+
+#[gpui_kit::test]
+fn drafts_reopen_the_exact_reply_and_preserve_both_cursors(cx: &mut TestAppContext) {
+    let (board, _, cx) = finished(cx, &[MESSAGE_TAGS]);
+    cx.update(|_, cx| subspace_framework::dashboard::bind_keys(cx));
+    cx.update(|window, cx| window.click("irc-status:ask1", cx));
+    settle(cx);
+    let conversation = front(&board, cx);
+    let reply = reply_input(&conversation, "ask1", cx);
+    let message = conversation.read_with(cx, |view, _| view.composer().clone());
+    cx.update(|window, cx| {
+        message.update(cx, |input, cx| {
+            input.set_text("Channel draft", window, cx);
+            input.set_selection(7..7, cx);
+        });
+        reply.update(cx, |input, cx| {
+            input.set_text("First reply", window, cx);
+            input.set_selection(5..5, cx);
+        });
+    });
+    settle(cx);
+    board.update_in(cx, |board, window, cx| {
+        crate::thread::open(board, &channel(SHIP), "r1".into(), window, cx)
+    });
+    settle(cx);
+    let other = reply_input(&conversation, "r1", cx);
+    other.update_in(cx, |input, window, cx| {
+        input.set_text("Second reply", window, cx)
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("workspace-inspector-close", cx));
+    settle(cx);
+    cx.update(|window, cx| {
+        assert_eq!(window.find("irc-drafts-nav").label(), Some("Drafts · 3"));
+        window.click("irc-drafts-nav", cx);
+    });
+    settle(cx);
+    cx.simulate_input("First");
+    settle(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(reply_input(&conversation, "ask1", cx), reply);
+    board.read_with(cx, |board, _| {
+        assert_eq!(board.threads.chosen(&channel(SHIP)), Some("ask1"));
+        assert!(board.threads.is_pinned(&channel(SHIP)));
+    });
+    cx.simulate_input(" edited");
+    reply.read_with(cx, |input, cx| {
+        assert_eq!(input.text(cx), "First edited reply")
+    });
+    other.read_with(cx, |input, cx| assert_eq!(input.text(cx), "Second reply"));
+    cx.update(|window, cx| window.click("irc-drafts-nav", cx));
+    settle(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    cx.simulate_input(" edited");
+    message.read_with(cx, |input, cx| {
+        assert_eq!(input.text(cx), "Channel edited draft")
+    });
+}
+
+#[gpui_kit::test]
+fn drafts_switch_conversations_and_drop_cleared_messages(cx: &mut TestAppContext) {
+    let (board, hub, cx) = finished(cx, &[MESSAGE_TAGS]);
+    let conversation = front(&board, cx);
+    let input = conversation.read_with(cx, |view, _| view.composer().clone());
+    input.update_in(cx, |input, window, cx| {
+        input.set_text("Ship draft", window, cx)
+    });
+    let starbase = channel("#aurora-starbase");
+    inject(
+        &hub,
+        vec![Event::Joined {
+            buffer: starbase.clone(),
+        }],
+        cx,
+    );
+    board.update(cx, |board, cx| crate::view::reveal(board, &starbase, cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("irc-drafts-nav", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(("menu-option", 0usize), cx));
+    settle(cx);
+    board.read_with(cx, |board, _| {
+        assert_eq!(board.dock.focused, Some(channel(SHIP)))
+    });
+    input.update_in(cx, |input, window, cx| input.clear(window, cx));
+    settle(cx);
+    cx.update(|window, _| assert_eq!(window.find("irc-drafts-nav").label(), Some("Drafts")));
+}
