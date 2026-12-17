@@ -284,7 +284,9 @@ The installer selects the shared Stargate tool and its local App adapter.
 Claude SDK captains use the `operate` tool on `github_officer`. Their built-in
 Bash access remains governed by the harness settings.
 Use `--help` for signed commits, PR status and edits, and other authorised
-operations. If the fleet enables direct squash merging for the captain
+operations. With a compatible Stargate version, a captain can use `pr-close`
+with `--pr` and `--expected-head` to close an unmerged PR opened by its App.
+If the fleet enables direct squash merging for the captain
 checkout, pass the full reviewed SHA with `merge --expected-head`.
 
 

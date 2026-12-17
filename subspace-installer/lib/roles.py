@@ -279,7 +279,7 @@ def github_officer_operations(cfg, person):
         return []
     operations = ["check", "pr-status", "review-context"]
     if person["role"] == "captain" and app.get("contents", "write") == "write":
-        operations.extend(("pr-create", "pr-edit", "ready"))
+        operations.extend(("pr-create", "pr-edit", "pr-close", "ready"))
         if not person.get("delegatesCoding"):
             operations.extend(("push", "publish", "branch-create"))
         if person.get("mergeCheckouts") or person.get("mergeTargets"):

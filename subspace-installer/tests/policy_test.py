@@ -1144,12 +1144,29 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(backend["allowedTools"], ["Read"])
         self.assertIn("github_officer.operate", backend["systemPrompt"])
         self.assertIn("`pr-create`", backend["systemPrompt"])
+        self.assertIn("`pr-close`", backend["systemPrompt"])
         self.assertNotIn("`publish`", backend["systemPrompt"])
         self.assertIn(str(home / "outbox"), backend["systemPrompt"])
         captain["githubApp"]["contents"] = "read"
         read_only = roles.role_documents(cfg, captain, None, home)
         self.assertIn("`pr-status`", read_only["instructions"])
         self.assertNotIn("`pr-create`", read_only["instructions"])
+        self.assertNotIn("`pr-close`", read_only["instructions"])
+
+    def test_only_a_writable_captain_gets_the_close_command(self):
+        config = example_config()
+        config["captainTools"] = "delegate"
+        config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
+        cfg = validate(config, officer_secrets())
+        captain = {**cfg["members"][1], "githubApp": {"contents": "write"}}
+        rear_admiral = {**cfg["members"][0], "githubApp": {"contents": "read"}}
+        resource = "subspace-github-officer pr-close *"
+        allow = {"action": "shell", "resource": resource, "effect": "allow"}
+
+        self.assertIn(allow, runtime.harness_permissions(cfg, captain))
+        self.assertNotIn(allow, runtime.harness_permissions(cfg, rear_admiral))
+        captain["githubApp"]["contents"] = "read"
+        self.assertNotIn(allow, runtime.harness_permissions(cfg, captain))
 
     def test_an_operator_rule_for_the_api_tools_stands(self):
         config = example_config()
