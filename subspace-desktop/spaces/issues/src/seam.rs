@@ -245,8 +245,8 @@ impl Issues {
     pub(crate) fn apply_list(&mut self, list: ListSnapshot, cx: &mut Context<Self>) {
         let nested = self.sub_issues == crate::model::SubIssues::Nested;
         let query = &self.query;
-        let folds = &self.folds;
-        let search_folds = &self.search_folds;
+        let folds = &self.layout.folds;
+        let search_folds = &self.layout.search_folds;
         let search_pages = &mut self.search_pages;
         let projects = &self.projects;
         let adopted = self.listing.apply_snapshot(

@@ -28,6 +28,7 @@ impl Render for Issues {
     }
 }
 fn content(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) -> AnyElement {
+    crate::saved_filters::dismiss_stale(issues, window, cx);
     issues.width = f32::from(window.viewport_size().width);
     let tokens = Tokens::current(cx);
     issues.text_edge = text_edge(&tokens);

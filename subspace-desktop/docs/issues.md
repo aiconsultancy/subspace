@@ -81,6 +81,11 @@ around the list and `view/issue.rs` around the issue page.
   example *Subspace API · Signed in as Ada Fixture · Live*, then the count
   and read time. The Space draws no heading, scope line or live indicator.
 
+The optional [compact list and saved filters](changes/compact-issue-filters/README.md)
+use the same list, filter menu and query builder. The compact layout
+preference applies to issue lists. Named filters are local to the verified
+account and current list scope.
+
 One click on an issue row selects it and fills the peek
 (`ListDashboard::activates_on_click` is false for issue rows); a double
 click, Enter or the selected row's **Open** opens the page. Group headers,

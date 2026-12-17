@@ -207,7 +207,13 @@ impl Issues {
             Some(open) => open.detail().is_some(),
             None if matches!(self.pane, Pane::Inbox) => self.is_ready(),
             None => {
-                !matches!(self.pane, Pane::Activity)
+                (!self.layout.compact
+                    || self
+                        .list
+                        .selected()
+                        .and_then(|key| self.issue(key))
+                        .is_some())
+                    && !matches!(self.pane, Pane::Activity)
                     && !(crate::initiative::no_initiative_projects(self) && self.is_ready())
                     && subspace_issues_core::scope::body(&self.access, &self.listing).controls()
             }

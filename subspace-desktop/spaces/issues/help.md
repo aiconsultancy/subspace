@@ -166,9 +166,27 @@ toolbar.
 | Projects | Choose an active project in the current initiative in the navigator, or the project picker while the navigator is hidden. Once your initiatives are read, Issues lists the selected initiative's projects only; before then, or while they cannot be read or the API does not list them, it lists every project and **All projects**. |
 | **Owner or assignee** / **Assignee** | My issues includes both roles for **Me**. In other views, **Me** filters by assignee. Choose **All assignees** in My issues to open All issues. |
 | **Priority** | Select priorities from **No priority** to **Low**, or clear with **Any priority**. |
-| **Filters** | Workflow statuses for one project, or state types for all projects; issue or tracker type, due date and **Show archived**. |
+| **Filters** | Filter by status, type or due date, include archived issues, or switch **Compact view** on or off. |
+| **Saved** | Name or apply a combination of filters for this view and project. |
 | **Show sub-issues** / **Hide sub-issues** | Show children beneath their parents. Each child keeps its own status. If its parent is outside the current view or in a folded group, the child stays in its own open group. Off by default. If hidden sub-issues are the only matches, the empty list offers **Show sub-issues**. While searching, Issues offers to show matching hidden sub-issues even if other results are visible. |
 | **New issue…** | Opens the issue editor. It is the toolbar's main action. |
+
+### Compact view and saved filters
+
+Choose **Filters → Compact view** to hide empty groups and fit more rows.
+The inspector opens when you select an issue if you have left it enabled
+and there is room. Assignee, priority and the sub-issue switch move into
+**Filters**. Choose **Compact view** again to restore the usual layout.
+
+To reuse a combination, set the filters and open **Saved** or choose
+**Saved issue filters…** in Commands. Type a name such as *Urgent trackers*
+and choose **Save as**. To apply it later, choose the name in **Saved**.
+To remove it, type the full name and choose **Remove**.
+
+Names and filters stay on this computer, separate for each account,
+organisation, initiative, project and view. Saving leaves out search text
+and layout choices. Applying a combination keeps your current search.
+If a status is no longer available, your current filters stay in place.
 
 Type in a menu to find an option. Use arrows and Enter to choose it, or its
 number while the search is empty. Priority and Filters remain open for more

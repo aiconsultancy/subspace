@@ -1,0 +1,6 @@
+{
+  "title": "Standard issue list",
+  "description": "The default layout keeps separate assignee and priority menus alongside Saved.",
+  "crop": [0, 0, 1280, 522],
+  "panels": [{"image": "standard.png"}]
+}

@@ -1,0 +1,6 @@
+{
+  "title": "Name an issue filter",
+  "description": "Open Saved and enter a name to keep the current filter choices for this project and view.",
+  "crop": [238, 37, 921, 285],
+  "panels": [{"image": "save.png"}]
+}

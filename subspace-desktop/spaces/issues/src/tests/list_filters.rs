@@ -1,5 +1,6 @@
 //! Slice 5 exercises the real toolbar controls and their hub query.
 
+mod compact;
 mod counts;
 
 use gpui_kit::test::TestWindowExt as _;

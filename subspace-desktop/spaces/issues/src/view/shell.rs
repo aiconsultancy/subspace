@@ -120,10 +120,18 @@ fn bare_toolbar(
 fn list_toolbar(issues: &Issues, shown: Docks, cx: &mut Context<Issues>) -> Toolbar {
     scoped_toolbar(issues, shown, cx)
         .leading(search(issues, cx))
-        .leading(filter_menu::button(FilterMenu::Assignee, issues, cx))
-        .leading(filter_menu::button(FilterMenu::Priority, issues, cx))
+        .when(!issues.layout.compact, |toolbar| {
+            toolbar
+                .leading(filter_menu::button(FilterMenu::Assignee, issues, cx))
+                .leading(filter_menu::button(FilterMenu::Priority, issues, cx))
+        })
         .leading(filter_menu::button(FilterMenu::More, issues, cx))
-        .trailing(sub_issues_button(issues, cx))
+        .when(issues.hub.is_some() && issues.is_ready(), |toolbar| {
+            toolbar.leading(crate::saved_filters::button(issues, cx))
+        })
+        .when(!issues.layout.compact, |toolbar| {
+            toolbar.trailing(sub_issues_button(issues, cx))
+        })
         .trailing(refresh_button(cx))
         .when(issues.can_create_issue(), |toolbar| {
             toolbar.trailing(crate::editing::view::new_button(cx))
