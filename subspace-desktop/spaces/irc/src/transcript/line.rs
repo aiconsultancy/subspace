@@ -21,7 +21,7 @@ use subspace_framework::dashboard::{Tokens, Tone, avatar, chat_bubble};
 
 mod marks;
 mod message;
-pub(crate) use message::{displayed, message, named_issues, thread_message, tile_refs};
+pub(crate) use message::{displayed, indexed_refs, message, named_issues, thread_message};
 
 use super::fill::{RowFill, filled};
 use crate::fleet::Rank;
@@ -44,6 +44,7 @@ pub(crate) type Claim = Arc<dyn Fn(&Ref, &mut Window, &mut App) + Send + Sync>;
 
 /// What every row of one transcript shares.
 pub(crate) struct RowContext {
+    pub reply_link: Option<crate::text::ReplyLink>,
     pub conversation: WeakEntity<crate::conversation::Conversation>,
     pub virtual_row: Option<(gpui_kit::base::TextSelectionScopeId, u64)>,
     /// Who the channel's messages may mention.
@@ -216,6 +217,7 @@ fn body(
         Some(marks::handlers(
             context,
             rendered.is_none().then_some(styled),
+            context.threads && entry.line.reply_to.is_some(),
         )),
         cx,
     )

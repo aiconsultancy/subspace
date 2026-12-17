@@ -1,4 +1,4 @@
-//! A pull request chip's passive hover tile: the card when the PRs Space
+//! A pull request chip's passive hover card: the card when the PRs Space
 //! can read it, "Details unavailable" when it cannot, and nothing private
 //! after the account changes.
 

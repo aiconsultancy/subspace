@@ -245,9 +245,8 @@ fn attachments(
     crate::uploads::tiles(&original.line.text, context, focused, tokens, cx)
 }
 
-/// The issues and pull requests message `original` names that could show
-/// a tile, read exactly as its row reads them.
-pub(crate) fn tile_refs(
+/// The references indexed for `original`, read exactly as its row reads them.
+pub(crate) fn indexed_refs(
     original: &Entry,
     hub: Option<&crate::hub::Hub>,
     mentions: &crate::markup::Mentions,

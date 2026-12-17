@@ -15,12 +15,12 @@ use crate::Irc;
 /// What the board asked the shell: a navigation's URL, or a toast's text
 /// and whether it is information.
 #[derive(Default)]
-pub(super) struct Asked {
+pub(in crate::tests) struct Asked {
     pub navigated: Option<String>,
     pub toast: Option<(String, bool)>,
 }
 
-pub(super) fn watch(
+pub(in crate::tests) fn watch(
     board: &Entity<Irc>,
     cx: &mut VisualTestContext,
 ) -> (Rc<RefCell<Asked>>, gpui_kit::Subscription) {

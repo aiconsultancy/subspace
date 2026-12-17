@@ -48,8 +48,11 @@ pub(crate) fn targets(styled: &Styled, references: bool) -> Vec<(Range<usize>, O
 pub(crate) type RefTooltip =
     Arc<dyn Fn(&Ref, &mut Window, &mut App) -> Option<AnyView> + Send + Sync>;
 
-/// Reference behaviour plus the literal row's presentation, when applicable.
+/// The first inline link rendered in this frame of the Thread inspector.
+pub(crate) type ReplyLink = Arc<std::sync::OnceLock<gpui_kit::FocusHandle>>;
+
 pub(crate) struct RefHandlers {
+    pub reply_link: Option<ReplyLink>,
     pub open: Claim,
     pub tooltip: RefTooltip,
     /// The answered state a reference's chip shows.

@@ -21,6 +21,7 @@ use super::{Opens, RefHandlers, look, targets};
 use crate::markup::{self, Ref};
 use subspace_irc_core::styled::RunStyle;
 
+mod keyboard;
 mod thread;
 
 const REFERENCE_TINT: f32 = 0.16;
@@ -96,7 +97,7 @@ impl MarkdownPlugin for References {
         let start = node.position()?.start.offset;
         let prefix = context.source().get(..start)?;
         let occurrence = link_occurrence(prefix, &link.url);
-        let shown = shown_label(&found, context.source());
+        let shown = look::shown_label(&found, context.source());
         Some(
             MarkdownNode::new(self.name(), (found, occurrence, link.url.clone(), shown))
                 .text(label),
@@ -107,7 +108,7 @@ impl MarkdownPlugin for References {
         &self,
         node: &MarkdownNode,
         _: &InlineRenderContext,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Option<InlineElement> {
         let (found, occurrence, url, shown) = node
@@ -122,7 +123,7 @@ impl MarkdownPlugin for References {
         let (label, styled) = self.label(node, shown, reference_style(run, &tokens), cx);
         let id: SharedString = format!("irc-reference:{:?}", node.source_range()).into();
         let trigger = div()
-            .id(id)
+            .id(id.clone())
             .cursor_pointer()
             .px(px(REFERENCE_PAD_X_PX))
             .rounded(px(REFERENCE_RADIUS_PX))
@@ -138,6 +139,15 @@ impl MarkdownPlugin for References {
                 |trigger, dot| trigger.flex().items_center().gap_1().child(dot),
             )
             .map(|trigger| thread::trigger(trigger, &found, &label, &self.handlers.tooltip))
+            .when_some(self.handlers.reply_link.as_ref(), |trigger, first| {
+                keyboard::link(
+                    trigger,
+                    (id, &found),
+                    (first, &self.handlers.tooltip),
+                    window,
+                    cx,
+                )
+            })
             .test_support()
             .child(div().child(self.hover(&found, styled)).test_text(label))
             .on_mouse_down(MouseButton::Right, self.mark_link(copied_link(&found, url)))
@@ -149,17 +159,6 @@ impl MarkdownPlugin for References {
 /// Record and thread links use the shared text menu in both renderers.
 fn chip(found: &Opens) -> bool {
     matches!(found, Opens::Ref(found) if found.is_record() || matches!(found, Ref::Thread(..)))
-}
-
-/// What a pull request chip shows: `repo#n`, with the owner only when the
-/// message also names another owner's repository of that name.
-fn shown_label(found: &Opens, source: &str) -> Option<String> {
-    match found {
-        Opens::Ref(Ref::PullRequest(found)) => {
-            Some(found.label_among(&markup::linked_pull_requests(source)))
-        }
-        _ => None,
-    }
 }
 
 /// What Copy link copies: a pull request's URL as written, never the
@@ -478,6 +477,7 @@ mod tests {
                 let range = styled.links[0].0.clone();
                 let styled = with_focus(styled, Some(range));
                 let refs = References::new(RefHandlers {
+                    reply_link: None,
                     open: Arc::new(|_, _, _| {}),
                     tooltip: Arc::new(|_, _, _| None),
                     look: Arc::new(|_, _| None),
@@ -512,6 +512,7 @@ mod tests {
         let occurrence = link_occurrence(prefix, &url);
         assert_eq!(occurrence, 1);
         let refs = References::new(RefHandlers {
+            reply_link: None,
             open: Arc::new(|_, _, _| {}),
             tooltip: Arc::new(|_, _, _| None),
             look: Arc::new(|_, _| None),

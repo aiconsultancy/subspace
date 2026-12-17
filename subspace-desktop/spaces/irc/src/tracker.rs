@@ -18,9 +18,9 @@
 //! - **Honest results.** A brief notice in the conversation's notice area
 //!   says what changed, or the tracker's refusal in plain words. A refused
 //!   command keeps its draft.
-//! - **Fresh tiles.** After a write the Issues Space is asked to read the
+//! - **Fresh references.** After a write the Issues Space is asked to read the
 //!   issue again (`issues@1/refresh`); its `changed` brings the new state to
-//!   the tiles and the inspector's **In play here**.
+//!   the chips and the inspector's **In play here**.
 //!
 //! Message text, titles and names are untrusted: they are bounded and shown
 //! as text, and nothing in a message can make a command run.
@@ -49,7 +49,7 @@ use subspace_framework::dashboard::avatar::FleetUniverse;
 use crate::conversation::Conversation;
 use crate::fleet::{ChannelKind, Roster};
 use crate::issues::IssueReferences;
-use crate::tiles::{TileRef, Tiles};
+use crate::tiles::{ReferenceKey, Tiles};
 
 #[cfg(test)]
 pub(crate) use destination::WRONG_TRACKER;
@@ -126,7 +126,7 @@ pub(crate) fn facts(conversation: &Conversation, typed: Option<String>, cx: &App
     })
 }
 
-/// The facts from the hub's answers, the conversation's tiles and the
+/// The facts from the hub's answers, the conversation's reference index and the
 /// fleet roles.
 pub(crate) fn gather(
     issues: &IssueReferences,
@@ -171,8 +171,8 @@ pub(crate) fn in_play(tiles: &Tiles) -> Vec<String> {
         .in_play_first(usize::MAX, |_| true)
         .into_iter()
         .filter_map(|found| match found {
-            TileRef::Issue(identifier) => Some(identifier),
-            TileRef::PullRequest(_) | TileRef::Document(_) => None,
+            ReferenceKey::Issue(identifier) => Some(identifier),
+            ReferenceKey::PullRequest(_) | ReferenceKey::Document(_) => None,
         })
         .collect();
     found.reverse();

@@ -468,12 +468,12 @@ in `live.rs` and `live/`.
   queued work) and **Done** (the captain's done jobs), each only when the
   API gives it; **Crew**, each member with a dot, the task's phase and
   summary, and how long (`dates::age`); **In play here**, the issues and pull
-  requests the conversation's tiles show, in order, with their state, or
+  requests mentioned in the conversation, in order, with their state, or
   **Loading** until answered and **Unavailable** when they cannot be shown.
   Selecting a row opens the issue in Issues or the pull request in PRs.
   Pull requests open in the browser when the PRs Space is off, and
   in-app navigation keeps a Back link to the ship's channel.
-  The section asks for its own answers, as a tile's message may be out of
+  The section asks for its own answers, as the original message may be out of
   view, but only while it is on screen (the Space in front, the inspector
   shown on a ship's Ship tab); and
   **Here now**, the channel's members. The captain card's **Activity**
@@ -918,7 +918,7 @@ as a repeat or an older operation from a history page, wakes nothing.
 Each conversation reads what its messages show again only when its
 revision in the book or its held lines changed, and measures again only
 the rows whose reactions changed (`conversation/reacting.rs`), so a row appearing or
-growing moves nothing else; tiles keep their fixed box.
+growing moves nothing else.
 
 - **Pills** (`transcript/reactions.rs`): under a message, one small pill per
   reaction with its count, in the book's order, wrapping, with the rest
@@ -999,7 +999,7 @@ private message.
   nick, or the person; `/ready` refuses an assigned, closed or tracker issue,
   as the API does. A refusal keeps the draft and shows in the composer.
 - **Completion** (`tracker/suggest.rs`): the commands among the composer's,
-  then the issues the conversation has shown (its tile owners, newest
+  then the issues the conversation has shown (first mentions, newest
   first), the tracker's project keys, whom to assign and `off`. Once the
   draft is a whole command that can run, the first row says what Return will
   do (`Return assigns NAV-2 · … to aurora-lark`); Return or a click on it
@@ -1026,9 +1026,9 @@ private message.
   composer, the one reactions use; a landed write empties the composer, a
   refused one keeps it. The write never retries and never puts a token or a
   server body in the notice.
-- **Fresh tiles.** After a write Channels sends `issues@1/refresh` for the
+- **Fresh references.** After a write Channels sends `issues@1/refresh` for the
   issue; the Issues Space reads it again, keeping the old card until the new
-  one lands, and its `changed` brings the new state to the tiles and **In
+  one lands, and its `changed` brings the new state to the chips and **In
   play here**.
 - **Message toolbar** (`transcript/actions.rs`): the toolbar opens at the
   top right of a message on hover or keyboard focus. **Add reaction**
@@ -1093,7 +1093,7 @@ It shows one thread at a time: a request, or any message with replies.
   how to open one.
 - **Contents**, top to bottom: the root message (author, rank, time and
   text with its reference chips, as the transcript draws them, without
-  avatar or tiles); for a request with trusted progress or an ending,
+  an avatar); for a request with trusted progress or an ending,
   **Status**, a plain list of the steps the agent reported, one per change
   of the status line's stage (**Accepted**, **Working**, **Waiting for an
   answer**, **Writing the reply**, then **Done**, **Failed** or **Ended**),
@@ -1604,87 +1604,26 @@ IRC shows issue references through the `issues` contract
   the inline object, so selection and Copy keep the reference as written. Formatted
   (Markdown) lines show issue references as links (`subspace-irc:issue/…`)
   without an inline muted look.
-- **Hover cards** (`issues/tooltip.rs`) share one observed view for tile hover,
-  inline-reference hover and the keyboard's focused reference. The view reads
-  the hub on each draw, so `Pending` (*Loading SUB-42…*) becomes the current
-  summary after `changed`. Available summaries use the ordinary issue or tracker
-  composition from `issues/tile/`, at `400 / REFERENCE_REM` rem. The shared
-  `reference_card::frame` supplies the card's surface, 2 px edge, padding,
-  radius and shadow. The transcript is drawn on the popover colour, so the
-  frame does not use Kit's popover surface: its surface and edge come from
-  `Tokens::card_surface` and `Tokens::card_edge`, set apart from
-  both page colours in every theme, and never from the state's tone. The
-  frame is the tooltip view itself, with no surrounding Kit tooltip frame
-  and no interactive children or focus. Pending, Unavailable, SignedOut and
-  Failed keep plain Kit tooltip notes. Pull request, decision and document
-  hover cards share the frame, and the inline tiles
-  (`reference_card::surface`) take the same surface and edge. The keyboard
-  card floats through `anchored::floating`.
-- **Tiles once** (`tiles.rs`): within one conversation, the first message
-  to name an issue keeps its tile under it. A pull request gets one tile in
-  every message that names it. In play lists each reference once per
-  conversation. On every sync with the hub, before
-  any new row is laid out, `conversation/owners.rs` reads the messages not
-  read yet, in transcript order, and `TileOwners::claim` gives each
-  reference nobody owns to the earliest of them. Only messages not read yet
-  claim, so no message already drawn gains a tile or changes height: history
-  loaded above or lines merged from the store are read after the held ones,
-  so an older mention found later stays a chip. An owner the conversation no
-  longer shows (dropped by the line cap, folded into its request) lets go of
-  its claim, so the next new message that names the reference shows the
-  tile; a removed conversation's owners are forgotten. A new issue scope
-  reads every message again and claims issues afresh within that scope;
-  pull requests keep their owners. A sync with nothing new copies nothing.
-  Owners live in the hub per conversation for the session, in memory only,
-  so reopening a conversation keeps them and a restart decides again from
-  the messages then held. See the
-  [change record](changes/channels-tiles-once/README.md) and the
-  [fixes carried to the next one](changes/channels-fleet-live/README.md).
-- **Issue tiles** (`issues/preview.rs`, `issues/tile/compact.rs`,
-  `tiles/frame.rs`) use the same batched lookup as the hover card. A tile
-  leads with a checklist glyph tinted by state and the key, then the title,
-  then one line of what the summary carries: **Ready for agents** (when
-  `ready_for_agents` is true), **Tracker**, **Archived**, the state's name,
-  the assignee (an agent captain's or rear admiral's icon before the name,
-  through `avatar::agent_icon` and the Icons setting; people get none) or
-  else the owner, and the due date (`due Wed`, or a date after seven days);
-  the assignee or owner, untrusted text, is the part that gives way on a
-  full line. A tracker (the summary's tracker flag) with sub-items ends with
-  a small bar and **1 of 2**. A missing
-  fact leaves no gap. Tiles keep their full accessible names and native
-  activation. The cards appear on hover or reference keyboard focus. Ordinary
-  hover cards show a mono key, urgent or high priority pill, state pill, two-line title and
-  optional assignment and latest-activity footer. Tracker hover cards show a
-  progress bar and available pull request and due-date facts.
-  Code spans and blocks do not request tiles. The additive summary builders
-  carry priority, owner, assignee kind/rank, progress, pull requests, due date
-  and latest activity without coupling Channels to the API client.
-  `reference_card` supplies the tile surface and passive card treatments,
-  pills and avatars; Kit supplies icons and progress. Colours come from `Tokens`.
-  Inline tiles and hover cards take the same surface and 2 px edge,
-  `Tokens::card_surface` and `Tokens::card_edge`; only hover cards add a
-  shadow. A tile's button comes from `reference_card::tile_button`, without
-  Kit's outline, so the tile keeps its full edge while hovered or pressed.
-  Pure UTC formatting uses `hub.now`: minutes, hours, days, then a British date
-  after seven days; future activity says *just now* without a recent dot.
-  Activity within an hour has a success dot. Missing or malformed optional
-  dates are omitted. See the [change record](changes/subspace-api-accounts/README.md).
-- **Reserved tiles** (`tiles/frame.rs`): every tile, loaded, loading or
-  unresolved, has the same fixed width (368 px at the reference text size,
-  capped at the row's width) and two-line height, so an answer never changes
-  how tiles wrap or how tall the message is, and nothing above or below it
-  moves. The slot is drawn from the message's first frame. With no answer
-  yet or `Pending`, it is an inert outline tile with the known key and
-  static skeleton bars in `Tokens::line`, the shared list skeleton's colour;
-  nothing animates, so reduced motion needs no case. `Unavailable`,
-  `SignedOut` and `Failed` settle to a muted `CircleSlash`, the key and
-  **Unavailable**, **Signed out** or **Couldn't load** on one line in the
-  same box; the inline reference still opens it, and the hover note gives
-  the reason. An answer already held draws its tile on the first frame.
-  Only recognition changes the reservation: a scope that arrives later,
-  changes or is withdrawn still adds or removes references. See the
-  [earlier change record](changes/channels-reserve-issue-tile-space/README.md).
-- **Opening an issue** works from a tile, resolved reference click or `Enter` on a resolved
+- **Floating previews** (`issues/tooltip.rs`, `pull_requests/tooltip.rs`).
+  Hover and keyboard focus use the same passive view. It reads the hub
+  on each draw, so the loading note becomes a summary when the answer
+  arrives. A reference never adds a row below the message. Available
+  summaries use the shared 400 px frame in `tiles.rs`, with a 2 px outline
+  blended towards the foreground. Keyboard previews use `anchored::floating`.
+- **First mentions** (`conversation/owners.rs`, `tiles.rs`). Each conversation
+  indexes issues, pull requests and documents in reading order. This feeds
+  **In play here**, issue completion and the placement of document cards.
+  Earlier history loaded later cannot displace an existing claim. When a
+  message leaves the buffer a new message can claim its references. A new
+  issue scope rebuilds issue claims alone. The hub keeps the index in
+  memory until the conversation is removed or the app quits.
+- **Thread replies** (`text/references/keyboard.rs`). Only replies hidden
+  from the transcript give inline issues and pull requests their own Tab
+  stops. Shift+Tab in the reply editor focuses the first rendered link
+  of either kind. Each link keeps its focus handle and preview while rendered.
+  Enter follows the click path. Escape dismisses the preview and leaves
+  the link focused. Moving focus also dismisses the preview.
+- **Opening an issue** works from a click or `Enter` on a resolved
   reference. The shell opens the issue in the answering board after it checks
   the profile on the navigation request.
   A reference without a summary keeps its browser destination while the
@@ -1732,28 +1671,17 @@ GitHub client or the PRs board.
   with the owner only beside another owner's same-named repository in the
   message (`PrRef::label_among`). The node text stays as written, so Copy
   keeps it; Copy link gives `PrRef::url`.
-- **Tile** (`pull_requests/slot.rs`, `pull_requests/compact.rs`), under each
-  message that mentions it in the transcript or Thread: the status glyph in its
-  tone and `#n`, the title, then the status in words when not open, the
-  repository and the lines added and removed, and the checks as a small bar
-  with **4/5** (`check_counts`; red once a check failed, green when all
-  passed, yellow while running). The PRs Space answers a pull request it
-  holds only from a list at once, without counts, and reads it once for its
-  check runs; the bar appears when that read lands, inside the tile's fixed
-  box (`spaces/github/src/references.rs`). A missing fact leaves no gap. It shares the
-  issue tile's fixed box and loading skeleton; a click
-  opens the pull request as the chip does, and hovering shows the chip's
-  card.
 - **Answers** (`pull_requests.rs`, `pull_requests/follow.rs`): the hub asks
   for the distinct keys in batches of at most 50, keeps the answers in
   memory and forgets them, and the wanted keys, on every `changed`. A refused
   request records `Unavailable` and leaves the inline reference available.
   Nothing reaches IRC's store,
   search, state file or logs.
-- **Hover tile** (`pull_requests/tooltip.rs`, `pull_requests/tile.rs`): a
+- **Hover card** (`pull_requests/tooltip.rs`, `pull_requests/tile.rs`): a
   passive 400 px outlined `reference_card` with a coloured state pill,
   `repo#n`, title, branches and changed lines when known, author, review and
-  check marks and the time since update from `hub.now`. Every other state is
+  check marks and the time since update from `hub.now`. When the PRs Space
+  supplies a non-zero total, the card also shows how many checks passed. Every other state is
   a note: `Loading repo#n…` while pending, otherwise **Details unavailable**.
 - **Opening** (`pull_requests/follow.rs`): a click, or `Enter` on a chip the
   keyboard focused (which shows the same card), navigates to
@@ -2051,8 +1979,8 @@ messages after its anchor.
   open, Tab completes a bare nick before the cursor (`compose/complete.rs`),
   adding `: ` at the start of the line.
 
-## Issue tile previews
+## Issue previews
 
-Hover over an issue tile to see its summary and state. The card shows up to
-three lines of the summary when one is available. Click the tile to open the
+Hover over an inline issue reference to see its summary and state. The card shows up to
+three lines of the summary when one is available. Click the reference to open the
 issue.
