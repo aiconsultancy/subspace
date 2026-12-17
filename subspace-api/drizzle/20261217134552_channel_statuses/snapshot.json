@@ -1,0 +1,501 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "20cb2f7a-06ac-464a-a7ec-7dea1f315cbe",
+  "prevIds": [
+    "3d6354a3-79cc-46e4-907e-7413ad7a796b"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_statuses"
+      ],
+      "writes": [
+        "s|tbl|public.channel_statuses",
+        "n|tbl|public.channel_statuses",
+        "e|tbl|public.channel_statuses",
+        "n|rel|public.channel_statuses",
+        "n|type|public.channel_statuses",
+        "n|rel|public.channel_statuses_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_statuses"
+      ],
+      "writes": [
+        "s|fk|public.channel_statuses.channel_statuses_organisation_id_organisations_id_fkey",
+        "n|fk|public.channel_statuses.channel_statuses_organisation_id_organisations_id_fkey",
+        "e|fk|public.channel_statuses.channel_statuses_organisation_id_organisations_id_fkey",
+        "n|con|public.channel_statuses.channel_statuses_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channel_statuses",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.channel_statuses.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_statuses"
+      ],
+      "writes": [
+        "s|fk|public.channel_statuses.channel_statuses_4ahQBtrFQJ9v_fkey",
+        "n|fk|public.channel_statuses.channel_statuses_4ahQBtrFQJ9v_fkey",
+        "e|fk|public.channel_statuses.channel_statuses_4ahQBtrFQJ9v_fkey",
+        "n|con|public.channel_statuses.channel_statuses_4ahQBtrFQJ9v_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channel_statuses",
+        "n|sch|public",
+        "n|tbl|public.fleets",
+        "n|sch|public",
+        "n|col|public.channel_statuses.organisation_id",
+        "n|col|public.channel_statuses.fleet_id",
+        "n|col|public.fleets.organisation_id",
+        "n|col|public.fleets.id",
+        "e|uniqueness|public.fleets.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_statuses"
+      ],
+      "writes": [
+        "s|fk|public.channel_statuses.channel_statuses_8OtBe6FI1tOv_fkey",
+        "n|fk|public.channel_statuses.channel_statuses_8OtBe6FI1tOv_fkey",
+        "e|fk|public.channel_statuses.channel_statuses_8OtBe6FI1tOv_fkey",
+        "n|con|public.channel_statuses.channel_statuses_8OtBe6FI1tOv_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channel_statuses",
+        "n|sch|public",
+        "n|tbl|public.ships",
+        "n|sch|public",
+        "n|col|public.channel_statuses.organisation_id",
+        "n|col|public.channel_statuses.fleet_id",
+        "n|col|public.channel_statuses.ship_id",
+        "n|col|public.ships.organisation_id",
+        "n|col|public.ships.fleet_id",
+        "n|col|public.ships.id",
+        "e|uniqueness|public.ships.fleet_id.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_statuses"
+      ],
+      "writes": [
+        "s|fk|public.channel_statuses.channel_statuses_pzFKcVk6bCVN_fkey",
+        "n|fk|public.channel_statuses.channel_statuses_pzFKcVk6bCVN_fkey",
+        "e|fk|public.channel_statuses.channel_statuses_pzFKcVk6bCVN_fkey",
+        "n|con|public.channel_statuses.channel_statuses_pzFKcVk6bCVN_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channel_statuses",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.channel_statuses.organisation_id",
+        "n|col|public.channel_statuses.author_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "channel_statuses",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "fleet_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "ship_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "channel_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "author_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "author",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "audience_version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "fingerprint",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "phase",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "headline",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "body",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "next_step",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "published_at",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "checked_at",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "next_due_at",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "channel_statuses_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "channel_statuses_4ahQBtrFQJ9v_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "fleet_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "fleets",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "channel_statuses_8OtBe6FI1tOv_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "fleet_id",
+          "ship_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "ships",
+        "columnsTo": [
+          "organisation_id",
+          "fleet_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "channel_statuses_pzFKcVk6bCVN_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "author_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "channel_statuses_pkey",
+        "columns": [
+          "organisation_id",
+          "fleet_id",
+          "channel_key",
+          "revision"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

@@ -113,7 +113,7 @@ function sqliteWriter(
   };
 }
 
-function readAuthority(rows: Rows, fleetId: string, actor: Actor) {
+export function readAuthority(rows: Rows, fleetId: string, actor: Actor) {
   const credentialJoin =
     "device" in actor
       ? sql`JOIN agent_credentials d

@@ -2130,6 +2130,44 @@ export const cycleResults = pgTable(
   ],
 );
 
+export const channelStatuses = pgTable(
+  "channel_statuses",
+  {
+    organisationId: organisationId(),
+    fleetId: uuid("fleet_id").notNull(),
+    shipId: uuid("ship_id"),
+    channelKey: text("channel_key").notNull(),
+    revision: integer().notNull(),
+    authorId: uuid("author_id").notNull(),
+    author: text().notNull(),
+    audienceVersion: text("audience_version").notNull(),
+    fingerprint: text().notNull(),
+    phase: text().notNull(),
+    headline: text().notNull(),
+    body: text().notNull(),
+    nextStep: text("next_step").notNull(),
+    publishedAt: bigint("published_at", { mode: "number" }).notNull(),
+    checkedAt: bigint("checked_at", { mode: "number" }).notNull(),
+    nextDueAt: bigint("next_due_at", { mode: "number" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.fleetId, t.channelKey, t.revision] }),
+
+    foreignKey({
+      columns: [t.organisationId, t.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId, t.shipId],
+      foreignColumns: [ships.organisationId, ships.fleetId, ships.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const initiativeDailyUpdates = pgTable(
   "initiative_daily_updates",
   {

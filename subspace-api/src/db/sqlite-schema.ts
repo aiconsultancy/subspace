@@ -2489,6 +2489,44 @@ export const issueViews = sqliteTable(
   ],
 );
 
+export const channelStatuses = sqliteTable(
+  "channel_statuses",
+  {
+    organisationId: organisationId(),
+    fleetId: uuid("fleet_id").notNull(),
+    shipId: uuid("ship_id"),
+    channelKey: text("channel_key").notNull(),
+    revision: integer().notNull(),
+    authorId: uuid("author_id").notNull(),
+    author: text().notNull(),
+    audienceVersion: text("audience_version").notNull(),
+    fingerprint: text().notNull(),
+    phase: text().notNull(),
+    headline: text().notNull(),
+    body: text().notNull(),
+    nextStep: text("next_step").notNull(),
+    publishedAt: integer("published_at").notNull(),
+    checkedAt: integer("checked_at").notNull(),
+    nextDueAt: integer("next_due_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.fleetId, t.channelKey, t.revision] }),
+    ...canonicalUuids("channel_statuses", t.organisationId, t.fleetId, t.shipId, t.authorId),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId, t.shipId],
+      foreignColumns: [ships.organisationId, ships.fleetId, ships.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const initiativeDailyUpdates = sqliteTable(
   "initiative_daily_updates",
   {

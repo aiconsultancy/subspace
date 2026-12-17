@@ -163,7 +163,7 @@ function loadAccessSqlite(db: Reader, member: DecisionScope) {
 export function rowDataSqlite(
   db: Reader,
   member: DecisionScope,
-  reference: string,
+  reference: string | string[],
   project?: string,
   policy: InitiativePolicy | null = null,
 ) {

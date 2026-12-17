@@ -1,3 +1,9 @@
+import {
+  channelStatusEndpoints,
+  channelStatus,
+  channelStatuses,
+  reconcileChannelStatus,
+} from "./channel-status";
 import { decisionCommentGroup, decisionCommentHandlers } from "./decision-comments";
 import {
   changeProjectMember,
@@ -231,6 +237,7 @@ const identityGroup = HttpApiGroup.make("identity")
 const fleetParams = { reference: FleetRef };
 const fleetGroup = HttpApiGroup.make("fleets")
   .add(
+    ...channelStatusEndpoints,
     HttpApiEndpoint.get("fleets", "/fleets", {
       query: PageQuery,
       success: pageOf(Fleet),
@@ -572,6 +579,21 @@ const identityLive = HttpApiBuilder.group(api, "identity", (handlers) =>
 
 const fleetLive = HttpApiBuilder.group(api, "fleets", (handlers) =>
   handlers
+    .handle("channelStatuses", ({ params }) =>
+      handleDb(Effect.flatMap(CurrentMember, (member) => channelStatuses(member, params.fleetId))),
+    )
+    .handle("channelStatus", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => channelStatus(member, params.fleetId, query)),
+      ),
+    )
+    .handle("reconcileChannelStatus", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          reconcileChannelStatus(member, params.fleetId, payload),
+        ),
+      ),
+    )
     .handle("fleets", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => listFleets(member, query))),
     )
