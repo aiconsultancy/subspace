@@ -329,7 +329,9 @@ impl Hub {
     }
 
     pub(crate) fn briefing_pending(&self, buffer: &BufferKey, cx: &App) -> bool {
-        if self.briefings.checked.is_some() || !self.is_running() {
+        if self.briefings.checked.is_some()
+            || (!self.is_running() && self.briefings.fetch.is_none())
+        {
             return false;
         }
         let Target::Channel(name) = &buffer.target else {

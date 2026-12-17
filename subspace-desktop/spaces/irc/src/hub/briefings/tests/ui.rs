@@ -185,3 +185,33 @@ fn mention_opens_messages_instead_of_the_default_status(cx: &mut gpui_kit::TestA
     cx.run_until_parked();
     board.read_with(cx, |board, cx| assert!(!view::reading_status(board, cx)));
 }
+
+#[gpui_kit::test]
+fn messages_are_available_before_the_first_status_arrives(cx: &mut gpui_kit::TestAppContext) {
+    use crate::{fixtures::channel, tests::initiatives::fleet::ship, view};
+    use gpui_kit::test::TestWindowExt as _;
+    let (board, hub, cx) = ship(cx);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(840.)));
+    hub.update(cx, |hub, cx| {
+        hub.briefings.scope = Scope::read(hub, cx);
+        hub.briefings.fetch = Some(cx.spawn(async |_, _| std::future::pending::<()>().await));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    board.read_with(cx, |board, cx| assert!(view::reading_status(board, cx)));
+    cx.update(|window, cx| window.click("brief-loading-messages", cx));
+    cx.run_until_parked();
+    let front = board.read_with(cx, |board, _| {
+        board.dock.open[&channel("#aurora-lark")].entity.clone()
+    });
+    front.read_with(cx, |front, cx| assert!(!front.reading_status(cx)));
+    hub.update(cx, |hub, cx| {
+        hub.briefings.fetch = None;
+        hub.briefings
+            .apply([("aurora".into(), Ok(vec![fixture(Some("s-lark"))]))].into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    front.read_with(cx, |front, cx| assert!(!front.reading_status(cx)));
+}

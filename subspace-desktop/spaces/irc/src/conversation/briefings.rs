@@ -19,6 +19,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div, px,
 };
 use subspace_api_client::channel_status::ChannelStatus;
+use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{Tokens, workspace};
 use subspace_framework::lucide::IconName;
@@ -156,7 +157,21 @@ impl Conversation {
             return None;
         }
         if self.hub.read(cx).briefing_pending(&self.buffer, cx) {
-            return Some(div().p_4().child("Loading status…").into_any_element());
+            let messages = action_button(
+                "brief-loading-messages",
+                Intent::Neutral,
+                Some(IconName::MessagesSquare),
+                "Show messages",
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.choose(1, window, cx)));
+            return Some(
+                h_flex()
+                    .p_4()
+                    .gap_3()
+                    .child("Loading status…")
+                    .child(messages)
+                    .into_any_element(),
+            );
         }
         let (key, status) = self.hub.read(cx).briefing(&self.buffer, cx)?;
         let status = status.clone();
