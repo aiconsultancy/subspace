@@ -10,6 +10,8 @@ import { endpointErrors, problem } from "./problems";
 import { fleetAuthority, withFleetAccessLock } from "./stores/fleet-access";
 import {
   activeOpenCodePairing,
+  crewPreference,
+  saveCrewPreference,
   consumeOpenCodeInvite,
   pendingOpenCodeInvite,
   revokeOpenCodePairing,
@@ -28,11 +30,42 @@ const headers = { "Cache-Control": "private, no-store" };
 const json = (body: object) => HttpServerResponse.jsonUnsafe(body, { headers });
 const unavailable = () => problem(404, "OpenCode pairing is unavailable.");
 
+const preferred = Schema.Struct({ officerId: Schema.String, crewId: Schema.String });
+const offer = Schema.Struct({
+  officers: Schema.Array(openCodeOfficer),
+  preferred: Schema.optional(preferred),
+});
+
+function pairingOffer(enabled: boolean, fleetId: string, update?: typeof preferred.Type | null) {
+  const fleet = fleetId.toLowerCase();
+  const work = Effect.gen(function* () {
+    const { roster, userId } = yield* authorised(enabled, fleet);
+    const choice = update === undefined ? yield* crewPreference(fleet, userId) : update;
+    const valid =
+      choice &&
+      roster.some((ship) => ship.id === choice.officerId && ship.crewIds?.includes(choice.crewId));
+    if (update !== undefined) {
+      if (choice && !valid)
+        return yield* Effect.fail(problem(400, "Choose a current crew member."));
+      if (!(yield* saveCrewPreference(fleet, userId, choice)).length)
+        return yield* Effect.fail(unavailable());
+    }
+    return json({ officers: roster, ...(valid && { preferred: choice }) });
+  });
+  return update === undefined ? work : withFleetAccessLock(fleet, work);
+}
+
 export const openCodePairingGroup = HttpApiGroup.make("openCodePairing")
   .add(
     HttpApiEndpoint.get("openCodePairingOffer", route, {
       params,
-      success: Schema.Struct({ officers: Schema.Array(openCodeOfficer) }),
+      success: offer,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.put("setPreferredCrew", `${route}/preference`, {
+      params,
+      payload: Schema.Struct({ preferred: Schema.NullOr(preferred) }),
+      success: offer,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("openCodePairingInvite", route, {
@@ -103,9 +136,10 @@ export const openCodePairingHandlers =
   ) =>
     handlers
       .handle("openCodePairingOffer", ({ params: { fleetId } }) =>
-        handleDb(
-          authorised(enabled, fleetId).pipe(Effect.map(({ roster }) => json({ officers: roster }))),
-        ),
+        handleDb(pairingOffer(enabled, fleetId)),
+      )
+      .handle("setPreferredCrew", ({ params: { fleetId }, payload }) =>
+        handleDb(pairingOffer(enabled, fleetId, payload.preferred)),
       )
       .handle("openCodePairingInvite", ({ params: { fleetId } }) =>
         handleDb(

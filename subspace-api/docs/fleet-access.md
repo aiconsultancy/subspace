@@ -198,3 +198,26 @@ the receipt. Review the saved grants against the current member list.
 
 Grant and catalogue changes are audited and use the same transaction as the
 change. Gateway checks deny access when the database cannot confirm a session.
+
+## Remember a crew member
+
+A catalogue may supply `crewIds` alongside `crew` on each officer. Supply
+one canonical member ID per name in the same order, for example
+`"crew": ["Navigator"], "crewIds": ["navigator"]`. Keep IDs stable when
+renaming members. Each ID uses up to 32 lowercase letters, digits, hyphens
+or underscores, starting with a letter or digit. Older catalogues continue
+to show the roster without a preference control.
+
+An operator with pairing enabled can send
+`PUT /api/v1/fleets/{fleetId}/opencode-pairings/preference` from their
+paired device with this body.
+
+```json
+{ "preferred": { "officerId": "officer-code-vireo", "crewId": "navigator" } }
+```
+
+Send `{"preferred":null}` to clear the selection. The response and the
+pairing offer include the full roster and an optional `preferred` field.
+A member missing from the current roster is omitted. The preference
+belongs to the operator across their paired devices and disappears when
+their grant is deleted. It never changes access, routing or authorisation.

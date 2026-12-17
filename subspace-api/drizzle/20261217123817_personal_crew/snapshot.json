@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3d6354a3-79cc-46e4-907e-7413ad7a796b",
+  "prevIds": [
+    "dca12c01-36e6-48a4-8cfb-3b36c7b39f21"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "fleet_access_grants",
+        "preferred_officer"
+      ],
+      "writes": [
+        "s|col|public.fleet_access_grants.preferred_officer",
+        "n|col|public.fleet_access_grants.preferred_officer",
+        "e|col|public.fleet_access_grants.preferred_officer"
+      ],
+      "reads": [
+        "n|tbl|public.fleet_access_grants",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "fleet_access_grants",
+        "preferred_crew"
+      ],
+      "writes": [
+        "s|col|public.fleet_access_grants.preferred_crew",
+        "n|col|public.fleet_access_grants.preferred_crew",
+        "e|col|public.fleet_access_grants.preferred_crew"
+      ],
+      "reads": [
+        "n|tbl|public.fleet_access_grants",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "preferred_officer",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleet_access_grants",
+        "name": "preferred_crew",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}
