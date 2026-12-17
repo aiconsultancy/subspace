@@ -59,7 +59,7 @@ def seed_conversation(detail, row, people, now):
 
 
 def decision_comments(conversation, method, suffix, query, decision_id):
-    """GET …/comments and GET …/comments/:root/replies."""
+    """Read a page of comments, a specific comment or a page of replies."""
     if method != 'GET':
         raise Problem(405, 'The fixture keeps its comments as they are.')
     if conversation is None:
@@ -67,6 +67,12 @@ def decision_comments(conversation, method, suffix, query, decision_id):
     if suffix == 'comments':
         return page(conversation['roots'], query, decision_id, maximum=100)
     root, _, rest = suffix.removeprefix('comments/').partition('/')
+    if suffix == f'comments/{root}':
+        rows = conversation['roots'] + [item for thread in conversation['replies'].values() for item in thread]
+        found = next((item for item in rows if item['id'] == root), None)
+        if found is None:
+            raise Problem(404, 'Comment not found.')
+        return found
     if rest != 'replies':
         raise Problem(404, 'Route not found.')
     return page(conversation['replies'].get(root, []), query, root, maximum=100)

@@ -1,6 +1,7 @@
 //! The inspector beside the Inbox: the one notification chosen, the
 //! several chosen, or a line that says to choose one.
 
+mod comment;
 mod footer;
 mod several;
 mod single;

@@ -4,7 +4,7 @@
 
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 use subspace_api_client::markdown::{MentionStatus, Options, prepare_markdown};
 use subspace_api_client::model::DecisionComment;
@@ -53,11 +53,22 @@ pub(super) fn render(
     let actions = editing
         .is_none()
         .then(|| super::actions::render(row, board, cx));
-    line.children((editing.is_none() || conflicted).then(|| body(comment, cx)))
+    let row = line
+        .children((editing.is_none() || conflicted).then(|| body(comment, cx)))
         .children(editing.map(|view| view.into_any_element()))
         .children(actions)
         .children(super::delete::confirm(row, tokens, cx))
-        .render(tokens)
+        .render(tokens);
+    match board.comment_anchor(id) {
+        Some(anchor) => div().min_w_0().child(
+            div()
+                .id("decision-comment-target")
+                .min_w_0()
+                .anchor_scroll(Some(anchor))
+                .child(row),
+        ),
+        None => row,
+    }
 }
 
 fn spoken(comment: &DecisionComment) -> String {

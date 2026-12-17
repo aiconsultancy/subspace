@@ -72,6 +72,8 @@ impl Decisions {
                 let origin = self.shown_page().and_then(|page| page.origin.clone());
                 self.showing_page = true;
                 self.page = Some(Page {
+                    scroll: Default::default(),
+                    jump: None,
                     origin,
                     id: detail.id.clone(),
                     title: detail.title.clone(),

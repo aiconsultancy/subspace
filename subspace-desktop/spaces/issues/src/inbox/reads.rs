@@ -180,6 +180,7 @@ impl Issues {
         inbox.refreshed = Some(Instant::now());
         inbox.selection.retain(&inbox.rows.ids());
         self.read_inbox_records(&stale, cx);
+        self.preview_selection(read == PageRead::Refresh || !stale.is_empty(), cx);
         self.read_inbox_actors(ActorsRead::Unknown, cx);
     }
 

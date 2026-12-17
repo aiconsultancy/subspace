@@ -100,7 +100,8 @@ are in `subspace-issues-core`'s `inbox` module (filters and chips, the
 unread counts, day groups, the rows a page adds and the selection); the
 board's `inbox/` reads and writes, and `view/inbox/` draws the toolbar, the
 rows, the inspector and the context menu. See the
-[change record](changes/desktop-notification-inbox/intent.md).
+[Inbox change record](changes/desktop-notification-inbox/intent.md) and
+[comment previews and replies](changes/inbox-comment-actions/README.md).
 
 - **Where it shows.** Only where `Capabilities::notifications` holds: the
   Subspace API always, NETT once its capability list names

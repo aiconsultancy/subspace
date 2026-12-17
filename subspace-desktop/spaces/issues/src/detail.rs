@@ -1,6 +1,7 @@
 //! The read-only issue page follows the hub's single open-issue snapshot.
 //! The list owns its selection and scroll independently of this page.
 
+mod comment_jump;
 mod markdown;
 mod subissues;
 pub(crate) mod timeline;
@@ -34,6 +35,7 @@ pub(crate) struct IssueView {
     created_subissues: subissues::CreatedSubissues,
     pub(crate) description: Option<SharedString>,
     pub(crate) scroll: ScrollHandle,
+    jump: Option<comment_jump::Jump>,
     pub(crate) timeline: timeline::TimelineView,
     pub(crate) timeline_focus: Option<timeline::TimelineFocus>,
     pub(crate) comment_bodies: HashMap<String, SharedString>,
@@ -226,6 +228,7 @@ impl Issues {
         crate::decision::follow(&mut self.decision, issue);
         self.settle_state_change();
         self.start_timeline(issue, cx);
+        self.find_inbox_comment(issue, cx);
         self.follow_comments(snapshot, cx);
     }
 }

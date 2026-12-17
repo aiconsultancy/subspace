@@ -209,6 +209,10 @@ why.
 
 ### Comment on a decision
 
+Opening a comment from the Issues Inbox scrolls to the comment and
+expands its thread when needed. If the comment cannot be found, the
+decision stays open. Use **Back** to return to the Inbox.
+
 On a server that supports decision comments, the page ends with
 **Comments**: root comments oldest first, each with its replies under a
 thin rule. Choose **Show replies** to read a thread and **Reply** to answer

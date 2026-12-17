@@ -1,0 +1,9 @@
+{
+  "issue": "SUB-292",
+  "title": "Open the issue at the selected comment",
+  "description": "Press Enter on a mention to see it in the issue’s recent activity.",
+  "crop": [285, 579, 1073, 858],
+  "panels": [
+    { "image": "jump.png" }
+  ]
+}

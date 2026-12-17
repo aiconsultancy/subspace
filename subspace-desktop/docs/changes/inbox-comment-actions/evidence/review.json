@@ -1,0 +1,11 @@
+{
+  "issue": "SUB-292",
+  "title": "Read and reply to a mention in the Inbox",
+  "description": "The selected notification shows the comment and a Reply button. Open at comment takes you to the issue discussion.",
+  "layout": "side-by-side",
+  "crop": [1120, 39, 1440, 466],
+  "panels": [
+    { "image": "before.png" },
+    { "image": "preview.png" }
+  ]
+}

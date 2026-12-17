@@ -63,7 +63,10 @@ fn shown(issues: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> AnyEleme
     let weak = cx.weak_entity();
     segmented::control(
         "issues-inbox-shown",
-        SHOWN.map(|(_, name)| Segment::new(name)),
+        SHOWN.map(|(shown, name)| match (shown, &issues.inbox.counts) {
+            (Shown::Unread, Some(counts)) => Segment::new(format!("Unread {}", counts.total())),
+            _ => Segment::new(name),
+        }),
         selected,
         tokens,
         move |index, _, _, cx| {
@@ -114,7 +117,10 @@ fn important(issues: &Issues, cx: &mut Context<Issues>) -> AnyElement {
         "issues-inbox-important",
         Intent::Quiet,
         Some(IconName::Star),
-        "Important only",
+        issues.inbox.counts.as_ref().map_or_else(
+            || "Important only".to_owned(),
+            |counts| format!("Important only {}", counts.important()),
+        ),
     )
     .role(ButtonRole::Toolbar)
     .latched(issues.inbox.filter.important)

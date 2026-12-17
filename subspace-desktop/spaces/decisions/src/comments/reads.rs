@@ -126,6 +126,7 @@ impl Decisions {
         let Some(comments) = self.comments.as_mut().filter(|c| c.reads == number) else {
             return;
         };
+        let success = result.is_ok();
         match result {
             Ok(page) => {
                 if first {
@@ -145,6 +146,7 @@ impl Decisions {
             }
             Err(_) => {}
         }
+        self.advance_comment_jump(success, cx);
         cx.notify();
     }
 
@@ -227,6 +229,7 @@ impl Decisions {
         };
         let thread = comments.threads.entry(root.to_owned()).or_default();
         thread.loading = false;
+        let success = result.is_ok();
         match result {
             Ok(page) => {
                 if first {
@@ -238,6 +241,7 @@ impl Decisions {
             }
             Err(_) => thread.failed = thread.items.is_empty(),
         }
+        self.advance_comment_jump(success, cx);
         cx.notify();
     }
 }

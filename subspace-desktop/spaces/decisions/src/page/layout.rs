@@ -9,6 +9,7 @@ use subspace_framework::dashboard::{Tokens, truncated, workspace};
 pub(super) fn column(
     body: Vec<AnyElement>,
     actions: Option<AnyElement>,
+    scroll: &gpui_kit::ScrollHandle,
     tokens: &Tokens,
 ) -> AnyElement {
     let column = || {
@@ -25,6 +26,7 @@ pub(super) fn column(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+        .track_scroll(scroll)
         .child(
             h_flex()
                 .w_full()
