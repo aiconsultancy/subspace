@@ -40,7 +40,10 @@ pub(super) fn render(
             "Current revision {} · {}",
             detail.revision_number, detail.title
         )))
-        .child(div().child(format!("Decided on {}", detail.decided_on)))
+        .child(div().child({
+            let (label, date) = crate::words::date_fact(detail);
+            format!("{label} {date}")
+        }))
         .children(
             detail
                 .supersedes
