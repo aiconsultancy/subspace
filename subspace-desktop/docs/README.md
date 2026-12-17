@@ -191,6 +191,7 @@ shared quick-start fragments live in `subspace/includes/`.
 - [Read issue relations](changes/issue-relations-read/README.md) records
   first-page compatibility, with retry when the relations route is unavailable.
 
+- [Review a proposal](changes/proposal-review/README.md) covers waiting time, options and persistent review actions.
 - [Decision assignment and comments](changes/decision-assignment/README.md)
   records decision assignment, responses and withdrawal.
 

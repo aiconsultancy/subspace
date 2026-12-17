@@ -10,13 +10,11 @@ use super::approval_card;
 use crate::Decisions;
 
 pub(super) fn document_approval(
-    board: &Decisions,
     detail: &DecisionDetail,
     approval: (&DesignApproval, bool),
     tokens: &Tokens,
     cx: &mut Context<Decisions>,
 ) -> AnyElement {
-    let actions = document_approval_actions(board, detail, approval.1, cx);
     let progress = detail.approval_progress.as_ref().map(|progress| {
         approval_progress_label(
             progress.approved_by.len(),
@@ -27,17 +25,12 @@ pub(super) fn document_approval(
     });
     v_flex()
         .gap_2()
-        .child(approval_card(
-            approval,
-            actions.map(|row| row.into_any_element()),
-            tokens,
-            cx,
-        ))
+        .child(approval_card(approval, tokens, cx))
         .children(progress)
         .into_any_element()
 }
 
-fn document_approval_actions(
+pub(super) fn document_approval_actions(
     board: &Decisions,
     detail: &DecisionDetail,
     design: bool,

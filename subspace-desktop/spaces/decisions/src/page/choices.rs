@@ -34,6 +34,13 @@ pub(super) fn status_label(detail: &DecisionDetail) -> &'static str {
     }
 }
 
+fn current_selection<'a>(board: &'a Decisions, detail: &DecisionDetail) -> Option<&'a Selection> {
+    board
+        .option_selection
+        .as_ref()
+        .filter(|choice| choice.decision == detail.id && choice.version == detail.version)
+}
+
 pub(super) fn render(
     board: &Decisions,
     detail: &DecisionDetail,
@@ -42,12 +49,9 @@ pub(super) fn render(
 ) -> Option<AnyElement> {
     let choices = detail.choices.as_ref()?;
     if let Some(approval) = choices.approval() {
-        return Some(document_approval(board, detail, approval, tokens, cx));
+        return Some(document_approval(detail, approval, tokens, cx));
     }
-    let selection = board
-        .option_selection
-        .as_ref()
-        .filter(|choice| choice.decision == detail.id && choice.version == detail.version);
+    let selection = current_selection(board, detail);
     let can_answer = board.review_item().is_some();
     let picked = detail.selected_option_id.as_deref().or_else(|| {
         can_answer
@@ -56,9 +60,6 @@ pub(super) fn render(
             .map(|choice| choice.option.as_str())
     });
     let radios = selection::radio_group(choices, detail, picked, tokens, cx).disabled(!can_answer);
-    let actions = can_answer
-        .then(|| answer_buttons(choices, detail, picked, selection, cx))
-        .flatten();
     Some(
         v_flex()
             .gap_2()
@@ -74,7 +75,6 @@ pub(super) fn render(
                 };
                 can_answer.then(|| fields::form_field(label, fields::textarea(input, label)))
             }))
-            .children(actions)
             .children(
                 detail
                     .selected_option()
@@ -90,7 +90,7 @@ pub(super) fn design_snapshot(
     cx: &Context<Decisions>,
 ) -> Option<AnyElement> {
     let approval = detail.choices.as_ref()?.approval()?;
-    Some(approval_card(approval, None, tokens, cx))
+    Some(approval_card(approval, tokens, cx))
 }
 
 fn design_revision(design: &DesignApproval, cx: &Context<Decisions>) -> AnyElement {
@@ -119,7 +119,6 @@ fn design_revision(design: &DesignApproval, cx: &Context<Decisions>) -> AnyEleme
 
 fn approval_card(
     approval: (&DesignApproval, bool),
-    actions: Option<AnyElement>,
     tokens: &Tokens,
     cx: &Context<Decisions>,
 ) -> AnyElement {
@@ -133,7 +132,6 @@ fn approval_card(
         .gap_2()
         .child(div().text_color(tokens.fg_strong).child(title))
         .child(design_revision(document, cx))
-        .children(actions)
         .children(document.revision_notes.as_ref().map(|notes| {
             v_flex()
                 .gap_1()
@@ -145,6 +143,32 @@ fn approval_card(
                 .child(notes.clone())
         }))
         .into_any_element()
+}
+
+/// Keep the action and its target together when the options scroll away.
+/// A retained page or a history snapshot must never offer a write.
+pub(super) fn actions(
+    board: &Decisions,
+    detail: &DecisionDetail,
+    cx: &mut Context<Decisions>,
+) -> Option<AnyElement> {
+    board.review_item()?;
+    let choices = detail.choices.as_ref()?;
+    if let Some((document, design)) = choices.approval() {
+        let buttons = approval::document_approval_actions(board, detail, design, cx)?;
+        let reference = document
+            .document_reference
+            .as_ref()
+            .unwrap_or(&document.document_id);
+        let target = format!("{reference} · revision {}", document.document_revision);
+        return Some(super::layout::actions(target, buttons));
+    }
+    let selection = current_selection(board, detail);
+    let picked = detail
+        .selected_option_id
+        .as_deref()
+        .or_else(|| selection.map(|choice| choice.option.as_str()));
+    answer_buttons(choices, detail, picked, selection, cx)
 }
 
 fn answer_buttons(
@@ -170,30 +194,36 @@ fn answer_buttons(
         ("Confirm choice", option)
     });
     let (review, disabled) = option_review(option, selection, cx);
-    Some(
-        h_flex()
-            .flex_wrap()
-            .gap_2()
-            .child(
-                main_action("decision-confirm-option", IconName::Check, label)
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |board, _, window, cx| {
-                        board.review_displayed(&approval_id, version, review.clone(), window, cx)
-                    })),
-            )
-            .child(
-                action_button(
-                    "decision-reject-options",
-                    Intent::Neutral,
-                    Some(IconName::X),
-                    "Reject",
-                )
+    let target = if alternate.is_some() {
+        "Selected"
+    } else {
+        "Recommended"
+    };
+    let actions = h_flex()
+        .flex_wrap()
+        .gap_2()
+        .child(
+            main_action("decision-confirm-option", IconName::Check, label)
+                .disabled(disabled)
                 .on_click(cx.listener(move |board, _, window, cx| {
-                    board.review_displayed(&rejection_id, version, rejection.clone(), window, cx)
+                    board.review_displayed(&approval_id, version, review.clone(), window, cx)
                 })),
+        )
+        .child(
+            action_button(
+                "decision-reject-options",
+                Intent::Neutral,
+                Some(IconName::X),
+                "Reject",
             )
-            .into_any_element(),
-    )
+            .on_click(cx.listener(move |board, _, window, cx| {
+                board.review_displayed(&rejection_id, version, rejection.clone(), window, cx)
+            })),
+        );
+    Some(super::layout::actions(
+        format!("{target} · {}", option.label),
+        actions,
+    ))
 }
 
 fn option_review(

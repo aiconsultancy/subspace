@@ -35,7 +35,7 @@ pub(crate) struct Evidence {
 pub(crate) struct Peek {
     pub(crate) status: DecisionStatus,
     pub(crate) title: String,
-    /// Decided on, made by, recorded by and project always; tags when there
+    /// Date, made by, recorded by and project always; tags when there
     /// are any.
     pub(crate) facts: Vec<(&'static str, String)>,
     /// The agent maker's role mark and name, for the `Made by` fact.
@@ -66,7 +66,7 @@ pub(crate) fn peek(
     universe: FleetUniverse,
 ) -> Peek {
     let mut facts = vec![
-        ("Decided on", words::decided_long(item)),
+        words::date_fact(item),
         (MADE_BY, words::maker_full(item, people, universe)),
         (
             "Recorded by",
@@ -94,7 +94,7 @@ pub(crate) fn facts(
 ) -> Vec<(&'static str, String)> {
     let mut facts = vec![
         ("Status", words::status(detail.status).to_owned()),
-        ("Decided on", words::decided_long(detail)),
+        words::date_fact(detail),
         (MADE_BY, words::maker_full(detail, people, universe)),
         ("Recorded by", words::recorder(&detail.recorded_by)),
     ];

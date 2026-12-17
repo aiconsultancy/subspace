@@ -5,6 +5,7 @@ mod answers;
 pub(crate) mod choices;
 pub(crate) mod controls;
 mod identifier;
+mod layout;
 pub(crate) mod references;
 pub(crate) mod view;
 
