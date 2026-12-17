@@ -358,6 +358,42 @@ are refused. The primary dashboard shows registrations in the rear admiral's
 gateway. The pinned revision has a Codex SDK adapter. The OpenAI Agents SDK
 (`openai-sdk`) is currently unavailable.
 
+### Human-directed crew
+
+To reserve crew for operator requests, add `crewScheduling` to a captain
+in a hand-maintained `fleet.json`. Use the same slot keys as `crewNames`.
+Keep these settings in your source manifest. Guided setup and
+`rename-officers` regenerate the manifest from saved answers and do
+not retain manual edits.
+For example, this captain has one reserved member and one shared member.
+
+```json
+{
+  "id": "ouzel",
+  "name": "Ouzel",
+  "crew": {"claude": {"count": 1}, "codex": {"count": 1}},
+  "crewNames": {"claude-1": "Pilot", "codex-1": "Nova"},
+  "crewScheduling": {"claude-1": "human", "codex-1": "shared"}
+}
+```
+
+Omitted slots stay shared. Automatic assignments use shared members.
+Set every enabled slot to `human` to exclude the captain from automatic
+offers too. Ask the captain to dispatch a specific member for a human
+request. Scheduling leaves all operator access and publication rules intact.
+
+Use a Stargate revision supporting both member scheduling and
+`agentDispatch.humanDirectedCaptains`. The installer checks both before
+applying the configuration. At least one repository is required.
+For OpenCode pairing, update the API to accept `crewIds` alongside `crew`
+before refreshing the service catalogue. Each opted-in captain publishes
+all member IDs in the same order as their display names.
+
+Run a dry run, apply the configuration and verify the shared capacity and
+existing sessions. To restore the original behaviour, remove
+`crewScheduling` and reapply before reverting Stargate. Leave the slot
+names and IDs in place to keep workspaces and session history.
+
 ### Crew names
 
 Every crew member has a name of its own. In Movies, `subspace-setup`
