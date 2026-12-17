@@ -50,8 +50,7 @@ $completion
   earliest outstanding deadline. Round down and handle sub-minute waits
   now. Omit notes. Verify the returned deadline. One timer covers the ship.
   Check `op: "status"` first so a later job never postpones an earlier one.
-- When it fires, inspect live work and collect hand-backs. Report progress
-  or a blocker in command without private details. Set the next deadline
+- When it fires, inspect live work and collect hand-backs. $check_in Set the next deadline
   or use `op: "cancel"` when all work is accounted for. A missed response
   escalates once to the rear admiral after ten minutes. Never replay a job.
 - A local completion wake can collect results but cannot use fleet tools.
