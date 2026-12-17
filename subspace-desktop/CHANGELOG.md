@@ -4,6 +4,20 @@ Release Please adds an entry for each release of the Subspace App, from the
 conventional commits that touch `subspace-desktop/`. See
 [Releases](docs/ways-of-working.md#releases).
 
+## [0.19.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.18.0...subspace-desktop-v0.19.0) (2026-12-17)
+
+
+### Features
+
+* **desktop:** remember a crew member in OpenCode ([1fc7259](https://github.com/aiconsultancy/subspace/commit/1fc72596e111e8c7d1b9264e90af20cb1472c1d2))
+* **issues:** preview and reply to comments from the inbox ([59d1e4d](https://github.com/aiconsultancy/subspace/commit/59d1e4db96726e20513125cd30a905990b37411d))
+* **SUB-314:** open managed channels on one current briefing ([005f333](https://github.com/aiconsultancy/subspace/commit/005f333ddc72aacb57c673bdd8a5d7d5d9dc78dc))
+
+
+### Bug Fixes
+
+* **SUB-314:** evict refused briefings before polling the next fleet ([0a3ed9c](https://github.com/aiconsultancy/subspace/commit/0a3ed9c1a05a4256490ec1d006428a6ac9ec032b))
+
 ## [0.18.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.17.0...subspace-desktop-v0.18.0) (2026-12-17)
 
 
