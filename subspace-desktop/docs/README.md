@@ -321,6 +321,8 @@ record. [Change records](changes/README.md) explains the convention.
   the fleet's one event stream, with paged items loaded in full.
 - [Officer model and reasoning](changes/channels-officer-model/README.md)
   shows the captain's configured model and reasoning in the Ship tab.
+- [Channels drafts](changes/channels-drafts/README.md) lists unfinished
+  messages and thread replies across open conversations.
 - [Channels Thread tab](changes/channels-thread-tab/README.md): the
   inspector's Thread tab with a request's status timeline and its replies,
   reply counts and status lines that open it, and reply mode.

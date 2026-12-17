@@ -757,6 +757,14 @@ keeps its draft, and each thread keeps its own draft when you switch threads,
 switch channels or hide the inspector. Choose **Thread draft** in the
 channel composer to return to the last open thread with a draft.
 
+Choose **Drafts** under **Comms**, or in the conversation toolbar when
+the navigator is hidden. It lists unsent messages and replies in open
+conversations, including drafts with only attachments. Type part of a name
+or preview to filter the list. Choose a row or press Enter to return to the
+same editor, cursor and files. A reply opens its pinned thread. **Resume
+draft…** in Commands opens the same list when it has drafts. Drafts exist
+only while their conversation stays open in this session.
+
 Use **Reply** or **Enter** to send. The inspector follows your reply when it appears.
 If the connection is down or the server lacks
 `message-tags`, the tab explains why sending is unavailable. When the

@@ -47,6 +47,17 @@ impl Drafts {
         self.selected.as_ref().map(|selected| selected.seq)
     }
 
+    /// Only unsent replies, most recently opened first. Presence is updated
+    /// on edits and attachment changes without copying text during layout.
+    pub(crate) fn pending<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a ReplyDraft> {
+        self.opened
+            .iter()
+            .rev()
+            .filter_map(|root| self.by_root.get(root))
+            .map(move |draft| draft.read(cx))
+            .filter(|draft| draft.draft_present)
+    }
+
     pub(crate) fn resumable(&self, cx: &App) -> Option<&str> {
         self.opened.iter().rev().find_map(|root| {
             self.by_root
