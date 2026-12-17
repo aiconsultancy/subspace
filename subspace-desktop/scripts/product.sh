@@ -285,4 +285,7 @@ create_bundle() {
 </dict></plist>
 EOF
     plutil -lint "$app/Contents/Info.plist" >/dev/null
+    if [[ "$(build_api_backend)" != none ]]; then
+        bash "$root/scripts/bundle-opencode.sh" "$app" "$version" >&2
+    fi
 }

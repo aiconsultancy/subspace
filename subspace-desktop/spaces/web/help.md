@@ -41,7 +41,9 @@ one from the **Fleet** dropdown or use **Switch OpenCode to fleet** in the
 command palette. One configured fleet opens directly. Use **Ship** to show
 the selected ship's officer and crew sessions. Where the fleet publishes a
 crew roster, **Crew** lists the names on that ship. **Pair OpenCode Desktop…**
-creates one link for all the ships offered by that fleet.
+offers to install or update the bundled plugin. Restart OpenCode after setup.
+Use **Copy link** to pair all the offered ships in Desktop or to select a
+ship in the terminal. Use a fresh link for each client.
 [OpenCode setup guide](../../../docs/headscale.md#officercode).
 
 In **CLIProxyAPI**, use the **Fleet** menu to switch between fleets assigned

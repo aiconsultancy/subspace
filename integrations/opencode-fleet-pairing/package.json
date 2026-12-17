@@ -1,19 +1,19 @@
 {
-  "name": "subspace-fleet-opencode-pairing",
+  "name": "@aiconsultancy/subspace-fleet",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "license": "Apache-2.0",
   "exports": {
     "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "scripts": {
-    "build": "vite build",
+    "build": "bun build src/gui.ts --target=node --format=cjs --packages=external --minify --outfile=dist/gui-experimental.cjs && bun build src/cli.ts --target=node --packages=external --outfile=dist/cli.js",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prepack": "bun run build",
+    "check:package": "node scripts/check-package.mjs"
   },
   "dependencies": {
-    "@opencode/plugin": "2.3.2",
     "effect": "4.1.0"
   },
   "devDependencies": {
@@ -21,7 +21,25 @@
     "electron": "44.9.1",
     "solid-js": "1.9.17",
     "typescript": "7.0.2",
-    "vite": "8.2.4",
-    "vite-plugin-solid": "2.11.10"
+    "@opencode/plugin": "2.3.2"
+  },
+  "description": "Pair OpenCode Desktop and terminal sessions with a Subspace fleet",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aiconsultancy/subspace.git",
+    "directory": "integrations/opencode-fleet-pairing"
+  },
+  "files": [
+    "dist/gui-experimental.cjs",
+    "dist/cli.js"
+  ],
+  "bin": {
+    "subspace-fleet": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
