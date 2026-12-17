@@ -49,6 +49,7 @@ pub(crate) fn follow(board: &mut SessionFlow, fleet_id: &str, cx: &mut Context<S
         .unwrap_or_else(|| fleet_id.to_owned());
     board.live.clear_live_session_state();
     board.live.data = Some(empty_live_fleet(fleet_id, &fleet_name, "Connecting…"));
+    reset_live_views(board, cx);
     board.live.follow = Some(api.update(cx, |fleets, cx| fleets.follow(fleet_id, cx)));
     sync_active_live_fleet(board, fleet_id, &api, cx);
 }
@@ -60,6 +61,7 @@ pub(crate) fn reload(board: &mut SessionFlow, cx: &mut Context<SessionFlow>) {
     let Some(api) = board.live.api.clone() else {
         return;
     };
+    board.live.refused_access = None;
     board.live.loaded_flow_key = None;
     board.live.unsupported_fleet = None;
     board.live.transcript_cache.clear();
@@ -75,7 +77,6 @@ pub(crate) fn select_live_fleet(
     board.view.selected_source = FleetSource::LiveFleet {
         fleet_id: fleet_id.to_owned(),
     };
-    reset_live_views(board, cx);
     follow(board, fleet_id, cx);
     cx.notify();
 }
@@ -111,14 +112,16 @@ fn sync_active_live_fleet(
         .map(|item| item.record.name)
         .unwrap_or_else(|| fleet_id.to_owned());
     let state = fleets.state(fleet_id);
-    let denied = is_auth_denied(&state);
     let supports_flow = fleets.supports_session_flow(fleet_id);
     let snapshot = fleets.snapshot(fleet_id);
-    let client_access = (!denied)
-        .then(|| fleets.client_with_access(fleet_id).ok())
-        .flatten();
     let conn_rev = fleets.connection_revision(fleet_id);
-    let next_access = (!denied)
+    let raw_access = fleets.client_with_access(fleet_id).ok();
+    let refused_now = raw_access
+        .as_ref()
+        .is_some_and(|(_, acc)| board.live.is_refused(fleet_id, acc));
+    let blocked = is_auth_denied(&state) || refused_now;
+    let client_access = (!blocked).then_some(raw_access).flatten();
+    let next_access = (!blocked)
         .then(|| fleets.client_with_access(fleet_id).ok().map(|(_, acc)| acc))
         .flatten();
     reconcile_live_access(
@@ -128,7 +131,11 @@ fn sync_active_live_fleet(
         cx,
     );
 
-    board.live.banner = fleet_state_banner(&state);
+    if let Some(state_banner) = fleet_state_banner(&state) {
+        board.live.banner = Some(state_banner);
+    } else if !refused_now {
+        board.live.banner = None;
+    }
     let has_overview = snapshot
         .as_ref()
         .and_then(|snap| snap.overview.as_ref())

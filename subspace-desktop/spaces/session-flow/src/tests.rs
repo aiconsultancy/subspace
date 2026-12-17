@@ -4,6 +4,7 @@ mod access_and_threads;
 mod live;
 mod live_fixtures;
 mod live_harness;
+mod refusal_and_switch;
 mod thread_fixtures;
 
 use gpui_kit::test::TestWindowExt as _;

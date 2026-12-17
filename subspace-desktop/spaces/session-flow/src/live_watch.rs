@@ -155,14 +155,14 @@ fn start_snapshot_fetch(
             })
             .await;
         _ = weak.update(cx, |this, cx| {
-            finish_fetch(this, &target, result, cx);
+            finish_fetch(this, target, result, cx);
         });
     }));
 }
 
 fn finish_fetch(
     board: &mut SessionFlow,
-    target: &ActivityFetchTarget,
+    target: ActivityFetchTarget,
     result: Result<AgentActivity, Error>,
     cx: &mut Context<SessionFlow>,
 ) {
@@ -188,9 +188,8 @@ fn finish_fetch(
             .unwrap_or_else(|| target.fleet_id.clone());
         handle_auth_refusal(
             board,
-            &target.fleet_id,
-            &name,
-            "Fleet API refused credentials.",
+            (&target.fleet_id, &name, "Fleet API refused credentials."),
+            target.access,
             cx,
         );
         cx.notify();

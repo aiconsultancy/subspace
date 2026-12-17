@@ -72,14 +72,14 @@ pub(crate) fn start_flow_fetch(
             .background_spawn(async move { client.session_flow(age_wire) })
             .await;
         _ = weak.update(cx, |this, cx| {
-            finish_flow_fetch(this, &target, result, cx);
+            finish_flow_fetch(this, target, result, cx);
         });
     }));
 }
 
 fn finish_flow_fetch(
     board: &mut SessionFlow,
-    target: &FlowFetchTarget,
+    target: FlowFetchTarget,
     result: Result<Option<SessionFlowGraph>, Error>,
     cx: &mut Context<SessionFlow>,
 ) {
@@ -119,9 +119,16 @@ fn finish_flow_fetch(
             board.live.pending_thread = None;
             let detail = flow_error_message(error);
             if let Error::TokenRefused | Error::Forbidden = error {
-                handle_auth_refusal(board, &target.fleet_id, &target.fleet_name, detail, cx);
+                handle_auth_refusal(
+                    board,
+                    (&target.fleet_id, &target.fleet_name, detail),
+                    target.access,
+                    cx,
+                );
+            } else {
+                board.live.banner =
+                    Some(("Session Flow request failed".to_owned(), detail.to_owned()));
             }
-            board.live.banner = Some(("Session Flow request failed".to_owned(), detail.to_owned()));
         }
     }
     cx.notify();

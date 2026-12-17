@@ -187,9 +187,12 @@ impl SessionFlow {
         } else {
             self.live.data = None;
             self.live.clear_live_session_state();
+            self.canvases
+                .subagents
+                .set_graph(Vec::new(), Vec::new(), None, cx);
+            self.rebuild_main_graph(cx);
             self.start_demo_stream(cx);
         }
-        self.rebuild_main_graph(cx);
         cx.notify();
     }
 

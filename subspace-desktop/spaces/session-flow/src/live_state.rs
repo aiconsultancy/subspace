@@ -35,6 +35,7 @@ pub(crate) struct LiveFleetState {
     pub flow_generation: u64,
     pub flow_task: Option<Task<()>>,
     pub active_access: Option<(String, FleetAccess)>,
+    pub refused_access: Option<(String, FleetAccess)>,
     pub loaded_flow_key: Option<(String, AgeFilter, u64)>,
     pub unsupported_fleet: Option<String>,
     pub transcript_generation: u64,
@@ -57,6 +58,7 @@ impl LiveFleetState {
             flow_generation: 0,
             flow_task: None,
             active_access: None,
+            refused_access: None,
             loaded_flow_key: None,
             unsupported_fleet: None,
             transcript_generation: 0,
@@ -70,6 +72,7 @@ impl LiveFleetState {
         self.flow_generation = self.flow_generation.wrapping_add(1);
         self.flow_task = None;
         self.active_access = None;
+        self.refused_access = None;
         self.loaded_flow_key = None;
         self.unsupported_fleet = None;
         self.clear_details_and_watch();
@@ -90,6 +93,12 @@ impl LiveFleetState {
             .is_some_and(|(id, current)| id == fleet_id && current == access)
     }
 
+    pub(crate) fn is_refused(&self, fleet_id: &str, access: &FleetAccess) -> bool {
+        self.refused_access
+            .as_ref()
+            .is_some_and(|(id, refused)| id == fleet_id && refused == access)
+    }
+
     pub(crate) fn has_live_session_activity(&self) -> bool {
         self.flow_task.is_some()
             || self.transcript_task.is_some()
@@ -106,16 +115,22 @@ pub(crate) fn is_auth_denied(state: &FleetState) -> bool {
     )
 }
 
-/// Clear all rendered graphs, caches, and watches after a confirmed 401/403 refusal.
+/// Clear all rendered graphs, caches, watches, and in-flight requests after a
+/// confirmed 401/403 refusal, and block restoring `refused` until credentials change
+/// or the user explicitly reloads.
 pub(crate) fn handle_auth_refusal(
     board: &mut SessionFlow,
-    fleet_id: &str,
-    fleet_name: &str,
-    detail: &str,
+    (fleet_id, fleet_name, detail): (&str, &str, &str),
+    refused: FleetAccess,
     cx: &mut Context<SessionFlow>,
 ) {
-    board.live.clear_details_and_watch();
+    board.live.clear_live_session_state();
+    board.live.refused_access = Some((fleet_id.to_owned(), refused));
     board.live.data = Some(empty_live_fleet(fleet_id, fleet_name, detail));
+    board.live.banner = Some((
+        "Session Flow authentication failed".to_owned(),
+        detail.to_owned(),
+    ));
     reset_live_views(board, cx);
 }
 
@@ -148,6 +163,9 @@ pub(crate) fn fresh_client_for(
         return None;
     }
     let (client, current) = fleets.client_with_access(fleet_id).ok()?;
+    if board.live.is_refused(fleet_id, &current) {
+        return None;
+    }
     (current == *access).then_some(client)
 }
 

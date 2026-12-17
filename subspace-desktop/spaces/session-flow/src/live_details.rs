@@ -181,25 +181,23 @@ fn spawn_details_task(
         let diff = match diff_client {
             Some(diff_client) => {
                 let sid_diff = target.session_id.clone();
-                cx.background_spawn(
-                    async move { diff_client.session_diff(&sid_diff).ok().flatten() },
-                )
-                .await
+                cx.background_spawn(async move { diff_client.session_diff(&sid_diff) })
+                    .await
             }
-            None => None,
+            None => Ok(None),
         };
         _ = weak.update(cx, |this, cx| {
-            finish_details(this, &target, (transcript, diff), cx);
+            finish_details(this, target, (transcript, diff), cx);
         });
     })
 }
 
 fn finish_details(
     board: &mut SessionFlow,
-    target: &DetailFetch,
+    target: DetailFetch,
     outcome: (
         Result<Option<SessionTranscriptPage>, Error>,
-        Option<SessionDiff>,
+        Result<Option<SessionDiff>, Error>,
     ),
     cx: &mut Context<SessionFlow>,
 ) {
@@ -210,31 +208,30 @@ fn finish_details(
     }
     board.live.transcript_task = None;
     board.live.loading_transcript = None;
-    let (transcript_res, diff_opt) = outcome;
-    let page_opt = match transcript_res {
-        Ok(page_opt) => page_opt,
-        Err(Error::TokenRefused | Error::Forbidden) => {
-            let name = board
-                .live
-                .data
-                .as_ref()
-                .map(|fleet| fleet.fleet_name.clone())
-                .unwrap_or_else(|| target.fleet_id.clone());
-            handle_auth_refusal(
-                board,
-                &target.fleet_id,
-                &name,
-                "Fleet API refused credentials.",
-                cx,
-            );
-            cx.notify();
-            return;
-        }
-        Err(_) => {
-            cx.notify();
-            return;
-        }
+    let (transcript_res, diff_res) = outcome;
+    let auth_refused = matches!(transcript_res, Err(Error::TokenRefused | Error::Forbidden))
+        || matches!(diff_res, Err(Error::TokenRefused | Error::Forbidden));
+    if auth_refused {
+        let name = board
+            .live
+            .data
+            .as_ref()
+            .map(|fleet| fleet.fleet_name.clone())
+            .unwrap_or_else(|| target.fleet_id.clone());
+        handle_auth_refusal(
+            board,
+            (&target.fleet_id, &name, "Fleet API refused credentials."),
+            target.access,
+            cx,
+        );
+        cx.notify();
+        return;
+    }
+    let Ok(page_opt) = transcript_res else {
+        cx.notify();
+        return;
     };
+    let diff_opt = diff_res.ok().flatten();
     let now_ms = now_epoch_ms();
     if let Some(fleet) = board.live.data.as_mut()
         && let Some(record) = fleet.find_by_session_id_mut(&target.session_id)
