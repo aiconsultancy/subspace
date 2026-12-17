@@ -100,6 +100,7 @@ fn each_agent_talks_in_its_ship_channel_or_the_starbase() {
             recorded: false,
             user_id: "user-aurora-ouzel".into(),
             ship: Some("Ouzel".into()),
+            ship_id: Some("ship-Ouzel".into()),
         })
     );
 }

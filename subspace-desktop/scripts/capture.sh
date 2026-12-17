@@ -200,6 +200,7 @@ if [ -n "${CAPTURE_INITIATIVES_DELAY:-}" ]; then
     api_args+=(--initiatives-delay "$CAPTURE_INITIATIVES_DELAY")
 fi
 if [ -n "${CAPTURE_FLEET:-}" ]; then api_args+=(--fleet); fi
+if [ -n "${CAPTURE_CHANNEL_STATUS:-}" ]; then api_args+=(--channel-status); fi
 if [ -n "${CAPTURE_SHARED_FLEETS:-}" ]; then api_args+=(--shared-fleets); fi
 if [ -n "${CAPTURE_SECONDARY_FLEET_IRC_PORT:-}" ]; then
     api_args+=(--secondary-fleet-irc-port "$CAPTURE_SECONDARY_FLEET_IRC_PORT")

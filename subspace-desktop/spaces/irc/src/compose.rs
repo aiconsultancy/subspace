@@ -20,7 +20,7 @@ use subspace_framework::dashboard::{ChatInput, ChatInputEvent};
 use crate::conversation::Conversation;
 
 mod agents;
-mod ask;
+pub(crate) mod ask;
 mod complete;
 mod destination;
 mod gates;

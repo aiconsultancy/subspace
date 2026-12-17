@@ -3,6 +3,7 @@
 //! scroll position and composer draft, follows the hub itself, and tells its
 //! host about navigation through [`ConversationEvent`]s.
 
+pub(crate) mod briefings;
 mod clock;
 #[cfg(test)]
 pub(crate) use clock::ticking;
@@ -48,6 +49,7 @@ pub(crate) enum ConversationEvent {
     Open(Ref),
     /// Focus moved into the conversation, such as its composer.
     Focused,
+    ViewChanged,
     /// Its dock panel was closed.
     Closed,
     /// The displayed local-find document changed.
@@ -64,6 +66,7 @@ pub(crate) enum ConversationEvent {
 }
 
 pub(crate) struct Conversation {
+    pub(crate) brief: briefings::Panel,
     me: WeakEntity<Self>,
     pub(crate) buffer: BufferKey,
     pub(crate) hub: Entity<Hub>,
@@ -131,6 +134,7 @@ impl Conversation {
             .map_or(0, |refusal| refusal.serial);
         let reacting = reacting::Reacting::new(seen_refusal, cx);
         let mut conversation = Self {
+            brief: Default::default(),
             me: cx.entity().downgrade(),
             buffer,
             hub,
@@ -166,6 +170,10 @@ impl Conversation {
 
     /// Puts the keyboard in the composer.
     pub fn focus_composer(&self, window: &mut Window, cx: &mut App) {
+        if self.reading_status(cx) {
+            self.focus.focus(window, cx);
+            return;
+        }
         self.draft
             .entity
             .update(cx, |input, cx| input.focus(window, cx));
@@ -229,6 +237,7 @@ impl Conversation {
         let (Some(index), Some((_, seq))) = (index, shown) else {
             return false;
         };
+        self.show_messages(cx);
         self.target = Some(seq);
         self.scroll
             .state
@@ -247,6 +256,7 @@ impl Conversation {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let previous = (self.replies.clone(), self.statuses.shown.clone());
         let ranks_changed = self.refresh_roster(cx);
+        self.sync_briefing(cx);
         self.refresh_replies(cx);
         self.refresh_statuses(cx);
         let reactions_before = reacting::refresh(self, cx);
@@ -560,14 +570,35 @@ fn claim(conversation: &Conversation, cx: &App) -> Claim {
     })
 }
 
+fn frame(
+    conversation: &mut Conversation,
+    cx: &mut Context<Conversation>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let tokens = Tokens::current(cx);
+    let header = conversation.standalone_header(&tokens, cx);
+    let tabs = conversation.status_tabs(cx);
+    v_flex()
+        .id("irc-conversation")
+        .track_focus(&conversation.focus)
+        .size_full()
+        .min_h_0()
+        .relative()
+        .bg(tokens.surface)
+        .children(header)
+        .children(tabs)
+}
+
 impl Render for Conversation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.upload_viewer.is_some() {
             let content = crate::uploads::viewer::render(self, cx);
             return find::scope(self, content, cx);
         }
-        let tokens = Tokens::current(cx);
-        let header = self.standalone_header(&tokens, cx);
+        let frame = frame(self, cx);
+        if let Some(briefing) = self.status_body(cx) {
+            let content = frame.child(briefing).into_any_element();
+            return find::scope(self, content, cx);
+        }
         let transcript = keys::transcript(self, cx)
             .flex_1()
             .min_h_0()
@@ -578,18 +609,11 @@ impl Render for Conversation {
         let dialog = crate::tracker::message::render(self, cx);
         let uploads = !matches!(self.buffer.target, Target::Server)
             && subspace_api_client::capabilities().chat_uploads;
-        let content = v_flex()
-            .id("irc-conversation")
-            .track_focus(&self.focus)
+        let content = frame
             .key_context(keys::CONVERSATION)
             .on_action(cx.listener(|this, _: &keys::FocusTranscript, window, cx| {
                 keys::enter(this, window, cx);
             }))
-            .size_full()
-            .min_h_0()
-            .relative()
-            .bg(tokens.surface)
-            .children(header)
             .child(transcript)
             .child(
                 div()

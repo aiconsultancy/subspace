@@ -32,7 +32,7 @@ impl Render for Irc {
         if self.dock.buffers_open() || !configured {
             frame = frame.navigator(navigator(self, configured, window, cx));
         }
-        if configured && self.dock.members_open() {
+        if configured && super::inspector_open(self, cx) {
             let inspector = if self.comms.active {
                 comms::inspector(self, cx)
             } else {
@@ -101,7 +101,7 @@ pub(crate) fn space_docks(board: &Irc, cx: &App) -> SpaceDocks {
     if !configured(board, cx) {
         return SpaceDocks::NONE;
     }
-    SpaceDocks::both(board.dock.buffers_open(), board.dock.members_open())
+    SpaceDocks::both(board.dock.buffers_open(), super::inspector_open(board, cx))
 }
 
 /// A dock's status bar switch was used: the buffer list or the members.

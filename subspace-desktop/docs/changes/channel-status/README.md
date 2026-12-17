@@ -1,0 +1,102 @@
+# Channel status and personal requests
+
+A channel with an enabled status opens on its briefing. Readers can
+inspect prior revisions or open Messages for the normal transcript,
+search results, replies and drafts. The member inspector starts closed.
+The author’s role and channel glyph use the selected Fleet universe in
+both the current and historical views. Changing universe leaves identities
+and channel routes alone.
+
+## Fixture screenshots
+
+The same decision appears once in Comms across both channels.
+The fixture uses the Twilight Two theme and a synthetic fleet.
+
+| Universe | Channel | Review | Source |
+|---|---|---|---|
+| Space | Starbase | [Rear admiral](evidence/starbase-review.png) | [Screenshot](evidence/starbase.png) |
+| Movies | Lark | [Actor](evidence/movies-review.png) | [Screenshot](evidence/movies.png) |
+| Business | Office | [Head of Engineering](evidence/business-review.png) | [Screenshot](evidence/business.png) |
+
+## Reader contract
+
+Channels polls `GET /api/v1/fleets/{id}/channel-statuses` every 15 seconds
+while running with verified fleet memberships. It maps the selected
+initiative’s fleet IDs and captain ship IDs to unique roster channels.
+The shared channel has no ship ID. Command and audit stay on Messages.
+A disabled, missing or unsupported route leaves the transcript available.
+
+A transient failure keeps the last successful projection for that reader
+and marks it unverified for up to ten minutes from the last successful
+read. A refusal, account change or loss of verified membership removes
+access to the projection. No briefing or request body
+is written to the transcript or its local cache. History reads use
+`GET /api/v1/fleets/{id}/channel-status` with an optional ship ID and
+exclusive revision cursor.
+
+Comms orders urgent requests first, then oldest first with an ID tie-break.
+A shared request appears once per fleet. Marking a request read affects
+only this reader’s local session. An escalation is unread again. The
+source service controls resolution. On active channels and Command,
+verified progress and copies of decisions already shown to this reader
+stay in Messages. This applies to progress only when the author’s own ship
+or shared channel has an enabled, verified status. Mentions and direct
+replies still reach Comms, even on tagged updates. Messages shows its unread
+count separately. Unverified delivery restores normal attention handling.
+
+Request notifications open Comms. Mention notifications open Messages.
+Returning to a channel after switching tabs or reconnecting opens Status
+again. Drafts remain available under Messages.
+
+## Fixture checks
+
+Run `cargo test -p subspace-irc-board --lib` under the pinned toolchain
+and `python3 -I scripts/test-subspace-api-test-server.py`.
+Use the [desktop capture fixture](../../capture.md) with
+`CAPTURE_MANAGED_IRC=1 CAPTURE_CHANNEL_STATUS=1` and Twilight Two.
+Open Aurora's shared channel and Lark in Space, Movies and Business.
+Check the role names, one shared decision in Comms, the prior revision,
+the return to Messages and an unsent Ask draft. Repeat without
+`CAPTURE_CHANNEL_STATUS` to verify transcript behaviour on an older API.
+
+## Board checklist for Channels
+
+[Before](evidence/lark-before-review.png) shows the transcript and inspector.
+The [source](evidence/lark-before.png) reuses the v0.16.0 Lark fixture from
+[inline references](../channels-inline-references/evidence/overview-after.png).
+The three captures above show the new default for enabled channels.
+
+- [x] Identity, title, icon, registration, artwork and process retention stay
+  with the existing Channels board. No additional board or process is needed.
+- [x] Keep the conversation dock because each tab owns its transcript, draft
+  and thread. The navigator, its top placement, toolbar and inspector switches
+  use the existing shell. The status tabs sit below the conversation header.
+- [x] Use the workspace text edge, reading width and theme tokens. The
+  fixture cards show the aligned strips, navigator and single reading column.
+  Existing GPUI Kit controls compose the view. No new gallery component.
+- [x] Keep connection, sync, busy state and counts in the existing shell.
+  The tabs and actions belong to the selected conversation. No new toolbar
+  command, shortcut, dialog, menu or quit warning is needed.
+- [x] Messages remains available during initial load and when publication is
+  disabled. Unverified data has a time limit and refresh retries automatically.
+- [x] Use the existing service, account and notification settings. The fleet
+  controls publication. No new secret, config file, experiment or persistent
+  user preference. The tab and read state are session choices.
+- [x] Keep personalised status out of storage, startup caches, the full-text
+  index, index metadata and agent context because access can change. Fetch
+  asynchronously in the Channels process with its own coverage deadline.
+- [x] Keep transcript search, find, recent items and message navigation in
+  Messages. Status is a single current item with a separate revision list.
+- [x] No MCP, app-only or cloud tools, task subjects or new CLI actions.
+  The guide covers the reader controls. No tool catalogue changes.
+- [x] Use existing process notifications and badges. Open requests in Comms
+  and message mentions in their conversations.
+- [x] Update the in-app guide and link this record from the documentation
+  index. Board registration and the board directory entry are unchanged.
+- [x] Reuse the initiative catalogue, fleet presentation and navigation
+  contracts for source links. No new globals, board dependencies, direct
+  browser URLs, citations or cross-board contracts.
+- [x] No status publication from the client. Keep reader failures free of
+  message text and credentials. No additional diagnostic config path.
+- [x] Cover scope, attention, freshness and navigation in headless tests.
+  Use the isolated capture build for visual evidence.

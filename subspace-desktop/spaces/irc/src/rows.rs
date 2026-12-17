@@ -340,15 +340,19 @@ fn kind_glyph(target: &Target) -> &'static str {
 /// The unread count, in the accent tone when it includes a mention, after
 /// a distinct `@` mark for the mention.
 fn count(buffer: &Buffer) -> Vec<Glyph> {
-    if buffer.unread == 0 {
+    attention_glyphs(buffer.unread, buffer.highlights > 0)
+}
+
+pub(crate) fn attention_glyphs(unread: usize, mentions: bool) -> Vec<Glyph> {
+    if unread == 0 {
         return Vec::new();
     }
-    let text = if buffer.unread > MAX_COUNT {
+    let text = if unread > MAX_COUNT {
         format!("{MAX_COUNT}+")
     } else {
-        buffer.unread.to_string()
+        unread.to_string()
     };
-    if buffer.highlights > 0 {
+    if mentions {
         return vec![
             Glyph::new(MENTION, Tone::Red),
             Glyph::new(text, Tone::Accent),

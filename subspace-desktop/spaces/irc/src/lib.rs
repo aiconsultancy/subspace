@@ -270,6 +270,11 @@ impl Dashboard for Irc {
     }
 
     fn open_notification(&mut self, target: u64, _window: &mut Window, cx: &mut Context<Self>) {
+        if target == hub::briefings::COMMS_TARGET {
+            self.active = true;
+            view::show_comms(self, cx);
+            return;
+        }
         let buffer = self
             .hub
             .as_ref()

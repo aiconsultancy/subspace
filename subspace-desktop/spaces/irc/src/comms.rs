@@ -32,6 +32,10 @@ impl Summary {
         self.unread.len()
     }
 
+    pub(crate) fn unread_lines(&self) -> impl Iterator<Item = i64> + '_ {
+        self.unread.iter().map(|(seq, _)| *seq)
+    }
+
     pub(crate) fn unread_mention(&self) -> bool {
         self.unread.iter().any(|(_, mention)| *mention)
     }
@@ -93,6 +97,7 @@ impl Inbox {
         self.unread_for(|_| true)
     }
 
+    #[cfg(test)]
     pub(crate) fn unread_for(&self, include: impl Fn(&BufferKey) -> bool) -> (usize, bool) {
         self.rows()
             .filter(|row| include(&row.key.buffer))
@@ -113,7 +118,7 @@ impl Inbox {
         }
     }
 
-    fn rows(&self) -> impl Iterator<Item = &Rc<Summary>> {
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &Rc<Summary>> {
         self.channels
             .values()
             .flat_map(|channel| &channel.summaries)

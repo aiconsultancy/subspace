@@ -257,7 +257,7 @@ fn row(
 
 fn open(line: &PlayLine, from: &BufferKey, cx: &mut Context<Irc>) {
     match &line.mark {
-        Mark::Issue(_) => crate::issues::open(&line.key, from, cx),
+        Mark::Issue(_) => crate::issues::open(&line.key, Some(from), cx),
         Mark::PullRequest(_) => {
             if let Some(found) = PrRef::from_key(&line.key) {
                 crate::pull_requests::open(&found, from, cx);

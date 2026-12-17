@@ -181,6 +181,26 @@ A row with unread messages has a bold title and a small trailing number. When
 they mention you, an **@** mark comes before the number, which uses the accent
 colour. Joins, parts and other membership lines never count as unread.
 
+### Channel status
+
+On a channel that publishes status, open **Status** for a short briefing,
+its author, the last update and your requests. Urgent requests come first.
+Use **View all** for the others. Open a decision to review it in Decisions.
+Reading the request does not approve it. A request shared across channels
+appears once in **Comms**.
+
+**Messages** returns to the transcript and its composer. **Ask** prepares
+a question about the current revision when the composer is empty. Review the
+question before sending it. An existing draft stays intact.
+**Status history** lists prior revisions. Reading either status view leaves
+the transcript's read marker in place. Switching back to a managed
+channel or reconnecting opens Status again. Mention notifications take you
+straight to Messages.
+
+A pending, overdue or unverified status may be incomplete. Check Messages
+for context. Channels without a status publisher keep their transcript.
+The role labels and channel icons follow **Settings → Appearance → Fleet universe**.
+
 ### Transcript
 
 A message with replies shows their count and the last reply's local time

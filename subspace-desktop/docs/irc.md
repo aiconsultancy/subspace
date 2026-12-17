@@ -11,6 +11,11 @@ networks and the network settings' rules) is in `spaces/irc/crates/core`
 below are in either crate's `src`. The in-app guide is
 [spaces/irc/help.md](../spaces/irc/help.md).
 
+## Current channel status
+
+See [Channel status and personal requests](changes/channel-status/README.md)
+for the optional fleet reader, notification rules and fixture checks.
+
 ## Fleet Audit
 
 On a network associated with a fleet in the Subspace API, Channels groups

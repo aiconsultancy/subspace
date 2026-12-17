@@ -22,7 +22,9 @@ use crate::{agent_tools, notice, store};
 const AROUND: u16 = 50;
 
 mod account;
+pub(crate) mod attention;
 pub(crate) mod audit;
+pub(crate) mod briefings;
 mod captain_notifications;
 mod configuration;
 mod persist;
@@ -43,6 +45,7 @@ enum Outbox {
 
 pub(crate) struct Hub {
     pub state: IrcState,
+    pub briefings: briefings::Feed,
     pub comms: crate::comms::Inbox,
     pub initiatives: InitiativeIrc,
     outbox: Outbox,
@@ -276,6 +279,7 @@ impl Hub {
         Self {
             state,
             comms: Default::default(),
+            briefings: Default::default(),
             initiatives,
             outbox,
             visible: None,
@@ -381,6 +385,7 @@ impl Hub {
         receive(self, updates, now, cx);
         self.flush_store(false, cx);
         captain_notifications::tick(self, cx);
+        briefings::tick(self, cx);
         crate::managed::tick(self, cx);
     }
 
@@ -444,7 +449,10 @@ impl Hub {
         self.recall.answered(&events);
         let attention: Vec<Attention> = events
             .into_iter()
-            .filter_map(|event| self.apply_event(event, now))
+            .filter_map(|event| {
+                let represented = matches!(&event, Event::Line(line) if self.silent_line(line, cx));
+                self.apply_event(event, now).filter(|_| !represented)
+            })
             .collect();
         self.state.expire_typing(now);
         self.recall.keep(&self.state, stored);

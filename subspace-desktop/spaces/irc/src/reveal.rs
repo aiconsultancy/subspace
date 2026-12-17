@@ -172,6 +172,9 @@ fn settled(board: &mut Irc, cx: &mut Context<Irc>) -> bool {
                 show_conversation(board, &pending.buffer, window, cx);
             }
             if board.dock.focused.as_ref() == Some(&pending.buffer) {
+                if let Some(view) = board.dock.open.get(&pending.buffer) {
+                    view.entity.update(cx, |v, cx| v.show_messages(cx));
+                }
                 crate::thread::open(board, &pending.buffer, id, window, cx);
             }
         } else if let Some(hosted) = board.dock.open.get(&pending.buffer) {
