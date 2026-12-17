@@ -101,6 +101,7 @@ pub(crate) fn toolbar(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<To
                 board.officers.ship_origin(),
                 cx,
             ))
+            .chain(crate::officer_pairing::shortcut(board, cx))
             .chain(crate::officer_pairing::control(board, cx))
             .fold(Toolbar::new("officer-code-toolbar"), Toolbar::leading)
     })
@@ -236,7 +237,7 @@ impl WebBoard {
         );
     }
 
-    fn select_officer(
+    pub(crate) fn select_officer(
         &mut self,
         fleet: &str,
         id: &str,

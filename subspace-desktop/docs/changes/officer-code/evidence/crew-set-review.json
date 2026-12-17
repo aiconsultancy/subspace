@@ -1,0 +1,9 @@
+{
+  "title": "Choose a crew member from the ship’s roster",
+  "crop": [8, 39, 510, 146],
+  "layout": "side-by-side",
+  "panels": [
+    {"image": "crew-before.png"},
+    {"image": "crew-set.png"}
+  ]
+}

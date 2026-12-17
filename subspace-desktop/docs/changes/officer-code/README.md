@@ -58,12 +58,33 @@ Earlier views of the Space and its pairing control:
 | --- | --- |
 | Identity and registration | `officer-code` is the stable ID. A fleet profile registers the existing Web Board with its title and globe artwork. The Space owns no processes. |
 | Layout | The shared Web Board workspace supplies the pane, aligned toolbar strip and status bar. The officer picker is a shared action button and native anchored menu. OpenCode owns the page layout. The Space has no list, navigator or inspector of its own. |
-| Commands and states | The command palette offers the same officer choices as the picker. There are no additional Space shortcuts. The shell can dismiss the menu, and the Web Board supplies loading, retry and sign-in states. |
+| Commands and states | The command palette offers the same officer choices as the picker. The **My Crew** toolbar action returns to the preferred ship. The shell can dismiss the menu, and the Web Board supplies loading, retry and sign-in states. |
 | Settings and credentials | The private Headscale profile supplies the routes. The WebView session stays in memory. There are no Space-specific notification, background update or experiment settings. |
-| Data and refresh | OpenCode stores and refreshes sessions on each ship. The Space remembers the last ship per fleet while it is open. The Subspace grant renews asynchronously. |
+| Data and refresh | OpenCode stores and refreshes sessions on each ship. The Space remembers the last ship per fleet while it is open. The roster refreshes each minute in the active Space. The API stores each operator’s preference per fleet. The Subspace grant renews asynchronously. |
 | Search, tools and context | Session search lives in OpenCode. The Space has no Subspace index, cross-board references, agent tools, cloud tasks or chat context. |
 | Notifications | The Space owns no background actions that need badges or notices. |
 | Help | The [Web Spaces guide](../../../spaces/web/help.md) covers the picker, and the [Headscale setup guide](../../../../docs/headscale.md#officercode) covers fleet installation. |
 | Integration | The Space observes the shared Subspace API initiative catalogue. The OpenCode page has no native Subspace bridge or board contracts. |
 | Links and diagnostics | The WebView is scoped to the officer's origin. The session interface reports failures without logging its grant. |
 | Tests | The desktop tests exercise selection and native session handling. The paired API, Caddy and Linux installer checks verify the deployment paths. |
+
+## My Crew
+
+Open the ship’s roster and choose **Set My Crew to &lt;name&gt;**.
+Use **My Crew** to return to that ship, then choose the repository and
+existing session in OpenCode. The roster identifies a ship and crew member
+but does not identify a unique session. The shortcut never starts a task.
+To switch, select another member. **Clear My Crew** removes the shortcut.
+The roster checks for changes every minute while the Space is active.
+Every ship and session remains available to other operators.
+
+If the ship only publishes names, its roster stays read-only. Pair the
+workstation and check that the fleet publishes stable crew IDs before
+setting a preference.
+
+- [Choose a crew member from the roster](evidence/crew-set-review.png)
+- [Save and clear the shortcut](evidence/crew-saved-review.png)
+
+The Twilight Two captures use a fictional paired account, a two-ship
+profile and simulated roster and save responses. They exercise the toolbar
+and menus only. The fixture has no running OpenCode server.

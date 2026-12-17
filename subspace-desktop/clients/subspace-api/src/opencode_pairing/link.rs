@@ -10,10 +10,22 @@ const ENCODED_CODE_LENGTH: usize = 43;
 #[derive(Deserialize)]
 pub struct OpenCodePairingOffer {
     officers: Vec<OpenCodePairingShip>,
+    pub preferred: Option<CrewPreference>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrewPreference {
+    pub officer_id: String,
+    pub crew_id: String,
+}
+
+#[derive(Deserialize, Eq, PartialEq)]
 pub struct OpenCodePairingShip {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default, rename = "crewIds")]
+    pub crew_ids: Vec<String>,
     pub name: String,
     pub origin: String,
     #[serde(default)]
