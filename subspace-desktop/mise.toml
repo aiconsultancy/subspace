@@ -6,6 +6,8 @@ mr-boxington = "2.0.0"
 "github:Boshen/cargo-shear" = "1.14.0"
 "github:j178/prek" = "0.6.0"
 "conda:imagemagick" = "7.1.2_31"
+# Runs scripts/capture.py for `make capture` and `mise run capture`.
+"aqua:astral-sh/uv" = "0.13.14"
 
 [env]
 IPHONEOS_DEPLOYMENT_TARGET = "18.0"
