@@ -199,7 +199,12 @@ mod tests {
     fn groups() -> Vec<Group> {
         let mut items = sample::items();
         items.retain(|item| item.kind == ItemKind::Pr);
-        rows::groups(&items, "someone", i64::MAX / 2)
+        rows::groups(
+            &items,
+            "someone",
+            i64::MAX / 2,
+            crate::status_filter::Filter::All,
+        )
     }
 
     fn keys(groups: &[Group]) -> Vec<&str> {

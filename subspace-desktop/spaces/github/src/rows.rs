@@ -10,11 +10,6 @@ use subspace_framework::dashboard::{Glyph, Group, Row, Tone};
 
 use crate::model::{age, group_by_repo, group_key, same_login, user_initials};
 
-/// An empty slot keeps the trailing glyphs of rows aligned.
-fn slot() -> Glyph {
-    Glyph::new(" ", Tone::Muted)
-}
-
 /// State icon colours from `styles.css` (`.gh-pr-open`, `.gh-issue-closed`, …).
 pub fn state_glyph(item: &GhItem) -> Glyph {
     match (item.kind, item.state) {
@@ -36,23 +31,24 @@ pub fn state_label(item: &GhItem) -> &'static str {
     }
 }
 
-/// `.gh-review-approved`, `.gh-review-changes_requested`, …
-pub fn review_glyph(decision: Option<ReviewDecision>) -> Glyph {
-    match decision {
-        Some(ReviewDecision::Approved) => Glyph::new("✓", Tone::Green),
-        Some(ReviewDecision::ChangesRequested) => Glyph::new("±", Tone::Red),
-        Some(ReviewDecision::ReviewRequired) => Glyph::new("•", Tone::Muted),
-        None => slot(),
+fn review_glyph(item: &GhItem) -> Glyph {
+    if item.state == PrState::Draft {
+        return Glyph::new("Draft", Tone::Muted);
+    }
+    match item.review_decision {
+        Some(ReviewDecision::Approved) => Glyph::new("Approved", Tone::Green),
+        Some(ReviewDecision::ChangesRequested) => Glyph::new("Changes requested", Tone::Red),
+        Some(ReviewDecision::ReviewRequired) => Glyph::new("Needs review", Tone::Yellow),
+        None => Glyph::new("Review —", Tone::Muted),
     }
 }
 
-/// `.gh-ci-success`, `.gh-ci-failure`, `.gh-ci-pending`.
-pub fn ci_glyph(checks: Option<CheckState>) -> Glyph {
+fn ci_glyph(checks: Option<CheckState>) -> Glyph {
     match checks {
-        Some(CheckState::Success) => Glyph::new("✓", Tone::Green),
-        Some(CheckState::Failure) => Glyph::new("✕", Tone::Red),
-        Some(CheckState::Pending) => Glyph::new("◌", Tone::Yellow),
-        None => slot(),
+        Some(CheckState::Success) => Glyph::new("CI passed", Tone::Green),
+        Some(CheckState::Failure) => Glyph::new("CI failed", Tone::Red),
+        Some(CheckState::Pending) => Glyph::new("CI pending", Tone::Yellow),
+        None => Glyph::new("No checks", Tone::Muted),
     }
 }
 
@@ -225,7 +221,7 @@ fn label_dots(labels: &[GhLabel]) -> Vec<Glyph> {
 pub fn row(item: &GhItem, account: &str, now: i64) -> Row {
     let mut trailing = match item.kind {
         ItemKind::Pr => {
-            let mut glyphs = vec![review_glyph(item.review_decision), ci_glyph(item.checks)];
+            let mut glyphs = vec![review_glyph(item), ci_glyph(item.checks)];
             // The UI font is monospaced: padding keeps the columns aligned.
             let (additions, deletions) = match (item.additions, item.deletions) {
                 (Some(additions), Some(deletions)) => {
@@ -264,15 +260,24 @@ pub fn row(item: &GhItem, account: &str, now: i64) -> Row {
 }
 
 /// The groups of one section's items.
-pub fn groups(items: &[GhItem], account: &str, now: i64) -> Vec<Group> {
+pub(super) fn groups(
+    items: &[GhItem],
+    account: &str,
+    now: i64,
+    filter: crate::status_filter::Filter,
+) -> Vec<Group> {
     group_by_repo(items)
         .into_iter()
-        .map(|group| {
+        .filter_map(|mut group| {
+            group.items.retain(|item| filter.includes(item));
+            if group.items.is_empty() {
+                return None;
+            }
             let quiet_owner = group
                 .repo
                 .split_once('/')
                 .is_some_and(|(owner, _)| same_login(owner, account));
-            Group {
+            Some(Group {
                 key: group_key(group.repo).into(),
                 icon: Glyph::new("▣", if quiet_owner { Tone::Muted } else { Tone::Blue }),
                 name: group.repo.to_string().into(),
@@ -282,7 +287,7 @@ pub fn groups(items: &[GhItem], account: &str, now: i64) -> Vec<Group> {
                     .iter()
                     .map(|item| row(item, account, now))
                     .collect(),
-            }
+            })
         })
         .collect()
 }
@@ -350,7 +355,12 @@ mod tests {
             .into_iter()
             .filter(|item| item.kind == ItemKind::Pr)
             .collect();
-        let groups = groups(&items, "someone", i64::MAX / 2);
+        let groups = groups(
+            &items,
+            "someone",
+            i64::MAX / 2,
+            crate::status_filter::Filter::All,
+        );
         let row = &groups[0].rows[0];
         assert_eq!(row.id.as_deref(), Some("#421"));
         let texts: Vec<&str> = row.trailing.iter().map(|g| g.text.as_ref()).collect();
