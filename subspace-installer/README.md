@@ -4045,6 +4045,29 @@ another pinned crew-hosting captain by ID with `via: "ship"` or `via: "command"`
 Omit `via` for local crew mail. Agent dispatch has its own switch. Setup saves the choice
 for upgrades. Use `--no-captain-peer-messages` to turn it off.
 
+### Channel status
+
+For a fleet with signed officer access, set `api.enrolment` to `true` and
+add `"channelStatus": {"intervalMinutes": 240}` inside `api` in the fleet
+configuration. Omit the field to leave publication off. The installer
+checks the pinned gateway for support and supplies the existing officer
+sockets. This works independently of agent dispatch.
+
+Deploy the matching API and Channels reader first. Start with one fleet
+and check that each ship shows its latest work, Starbase updates after
+four hours of changes and an open decision appears once in Comms.
+A quiet fleet needs no reporting turns. Keep the initiative morning
+summary, explicit timers and urgent handovers on their own schedules.
+After the pilot, an operator can set the interval to 1–1440 whole minutes.
+
+If status delivery fails, keep urgent requests on their usual route and
+post one short update for a material change in the original thread.
+To roll back, remove the field, regenerate both the gateway configuration
+and officer guidance and restart the gateway. Confirm that the reader
+restores the transcript and its notifications when the ten-minute lease
+expires. Keep the API available until the readers have switched back.
+Previous briefings remain subject to retention and access checks.
+
 ### Crew hand-backs and timed check-ins
 
 The installer enables Stargate completion wakes for pinned OpenCode captains

@@ -24,7 +24,7 @@ mod hosting;
 pub(crate) mod inspector;
 mod navigator;
 
-pub(crate) use comms::Comms;
+pub(crate) use comms::{Comms, show_comms};
 use details::{kind, kind_icon};
 
 pub(crate) use details::{server_summary, status_line};
@@ -180,7 +180,8 @@ pub(crate) fn publish_visible(board: &mut Irc, cx: &mut Context<Irc>) {
     if board.comms.active {
         inspector::activity::close(board, cx);
     }
-    let front = board.active && board.window_active && !board.comms.active;
+    let front =
+        board.active && board.window_active && !board.comms.active && !reading_status(board, cx);
     let visible = front.then(|| board.dock.focused.clone()).flatten();
     let shown = if front {
         dock::shown(board, cx)
@@ -190,6 +191,28 @@ pub(crate) fn publish_visible(board: &mut Irc, cx: &mut Context<Irc>) {
     if let Some(hub) = board.hub.clone() {
         hub.update(cx, |hub, cx| hub.set_visible(visible, shown, cx));
     }
+}
+
+pub(crate) fn reading_status(board: &Irc, cx: &App) -> bool {
+    !board.comms.active
+        && board
+            .dock
+            .focused
+            .as_ref()
+            .and_then(|b| board.dock.open.get(b))
+            .is_some_and(|host| host.entity.read(cx).reading_status(cx))
+}
+
+pub(crate) fn inspector_open(board: &Irc, cx: &App) -> bool {
+    if reading_status(board, cx) {
+        return board
+            .dock
+            .focused
+            .as_ref()
+            .and_then(|b| board.dock.open.get(b))
+            .is_some_and(|host| host.entity.read(cx).brief.inspector);
+    }
+    board.dock.members_open()
 }
 
 /// Selects buffer `buffer` in the list and shows its conversation.
@@ -214,7 +237,17 @@ pub(crate) fn show_notified(board: &mut Irc, buffer: &BufferKey, cx: &mut Contex
         .as_ref()
         .is_some_and(|hub| hub.read(cx).state.removed().get(buffer).is_some());
     match (&buffer.target, removed) {
-        (_, false) => reveal(board, buffer, cx),
+        (_, false) => {
+            reveal(board, buffer, cx);
+            // The dock opens the requested buffer on the next window update.
+            // A mention should reveal its conversation even on a managed ship.
+            let key = buffer.clone();
+            dock::with_window(board, cx, move |board, _, cx| {
+                if let Some(view) = board.dock.open.get(&key) {
+                    view.entity.update(cx, |v, cx| v.show_messages(cx));
+                }
+            });
+        }
         (Target::Query(nick), true) => board.open_query(&buffer.network, nick, cx),
         _ => {}
     }

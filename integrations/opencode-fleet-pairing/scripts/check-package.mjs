@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -34,6 +37,30 @@ try {
   });
   assert.ok(module.exports.default.main);
   assert.ok(module.exports.default.setup);
+
+  // Run the same question helper with Node's real terminal line editor.
+  // Read only what remains after the last erase-to-end-of-screen sequence.
+  const helper = join(app, "question.mjs");
+  execFileSync("bun", ["build", "src/question.ts", "--target=node", "--outfile", helper]);
+  process.env.TERM = "xterm";
+  const { ask } = await import(pathToFileURL(helper).href);
+  for (const [label, typed, secret] of [
+    ["Invite: ", "sample-invite", true],
+    ["Connect to example.test? ", "y", false],
+    ["1. Example\nSelect: ", "1", false],
+  ]) {
+    const input = new PassThrough();
+    const screen = new PassThrough();
+    let output = "";
+    screen.setEncoding("utf8").on("data", (part) => { output += part; });
+    const answer = ask(label, secret, input, screen);
+    if (!secret) assert.ok(output.includes("\x1b[0J"), "expected terminal redraw");
+    const line = stripVTControlCharacters(output.split("\x1b[0J").at(-1));
+    assert.ok(line.includes(label.split("\n").at(-1)), "terminal cleared the question");
+    input.write(typed + "\r");
+    assert.equal(await answer, typed);
+    if (secret) assert.ok(!output.includes(typed));
+  }
 } finally {
   rmSync(app, { recursive: true, force: true });
 }

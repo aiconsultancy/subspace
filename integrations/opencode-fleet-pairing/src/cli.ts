@@ -1,26 +1,10 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { createInterface } from "node:readline/promises";
-import { Writable } from "node:stream";
+import { ask } from "./question";
 import { resolveClient } from "./executable";
 import { connect } from "./terminal";
 
 const { stdin, stderr } = process;
-
-async function ask(prompt: string, hidden = false) {
-  stderr.write(prompt);
-  const muted = new Writable({ write(_chunk, _encoding, done) { done(); } });
-  const reader = createInterface({ input: stdin, output: hidden ? muted : stderr, terminal: true });
-  const controller = new AbortController();
-  reader.once("SIGINT", () => controller.abort());
-  reader.once("close", () => controller.abort());
-  try {
-    return await reader.question("", { signal: controller.signal });
-  } finally {
-    reader.close();
-    if (hidden) stderr.write("\n");
-  }
-}
 
 async function main(args: string[]) {
   const usage = "Usage: subspace-fleet [--session ID]\n";

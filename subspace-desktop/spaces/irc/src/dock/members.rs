@@ -17,10 +17,7 @@ pub(super) fn focus(board: &mut Irc, buffer: &BufferKey, cx: &mut Context<Irc>) 
     for (key, hosted) in &board.dock.open {
         let active = key == buffer && !board.comms.active;
         hosted.entity.update(cx, |view, cx| {
-            if view.find_active != active {
-                view.find_active = active;
-                cx.notify();
-            }
+            view.focus_changed(changed, active, cx);
         });
     }
     if changed {

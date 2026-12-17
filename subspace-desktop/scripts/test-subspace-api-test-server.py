@@ -550,6 +550,18 @@ class FixtureTests(FixtureCase):
             fleet.server_close()
             worker.join()
 
+    def test_channel_status_reuses_the_fleet_decision(self):
+        self.server.channel_status = True
+        self.server.fixture = FIXTURE.Fixture(fleet=True)
+        path = '/fleets/aurora/channel-status'
+        base, ship = self.get(path + 'es')['items']
+        self.assertEqual(base['actions'], ship['actions'])
+        first = ship['actions'][0]
+        self.assertEqual(first['reference'], self.server.fixture.decisions[first['id']][0]['identifier'])
+        page = self.get(path + '?shipId=' + ship['shipId'])
+        self.assertEqual(page['current'], ship['current'])
+        self.assertLess(page['history'][0]['revision'], ship['current']['revision'])
+
     def test_the_fleet_records_its_fixture_addresses(self):
         for url, port, expected_url, expected_irc in (
             (None, None, 'http://127.0.0.1:18484', ('irc.example.test', 6697, True)),

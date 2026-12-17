@@ -3,6 +3,7 @@
 mod activity;
 pub mod agent_tools;
 pub mod backend;
+pub mod channel_status;
 pub mod chat_uploads;
 mod connection_policy;
 pub mod decision_comments;

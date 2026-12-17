@@ -70,7 +70,7 @@ function joinedDecisions(db: Reader, member: DecisionScope) {
 export function rowData(
   db: Reader,
   member: DecisionScope,
-  reference: string,
+  reference: string | string[],
   project?: string,
   policy: InitiativePolicy | null = null,
 ) {

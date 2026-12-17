@@ -527,6 +527,11 @@ impl IrcState {
         true
     }
 
+    /// Match the highlight that an incoming line will receive, including custom words.
+    pub fn is_highlight(&self, line: &Line) -> bool {
+        is_highlight(line, &self.highlights)
+    }
+
     /// Switcher badge: every highlight plus unread private messages.
     #[cfg(any(test, feature = "test-support"))]
     pub fn attention_count(&self) -> usize {

@@ -55,13 +55,19 @@ export function decisionQueries(tables: Tables, organisationId: string) {
               )})`)
           : undefined,
       ),
-    reference: (reference: string, project: string | undefined, visible: SQL | undefined) =>
+    reference: (
+      reference: string | string[],
+      project: string | undefined,
+      visible: SQL | undefined,
+    ) =>
       and(
         eq(decisions.organisationId, organisationId),
         visible,
-        isUuid(reference)
-          ? eq(decisions.id, reference.toLowerCase())
-          : eq(decisions.identifier, reference.toUpperCase()),
+        Array.isArray(reference)
+          ? inArray(decisions.id, reference)
+          : isUuid(reference)
+            ? eq(decisions.id, reference.toLowerCase())
+            : eq(decisions.identifier, reference.toUpperCase()),
         project ? eq(decisions.projectId, project.toLowerCase()) : undefined,
       ),
     linkedIssues: (ids: readonly string[], visible: SQL | undefined, identifierOrder: SQL) => sql`

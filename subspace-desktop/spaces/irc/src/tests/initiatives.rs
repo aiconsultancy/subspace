@@ -6,7 +6,7 @@ mod crew;
 mod default;
 mod direct;
 mod first_read;
-mod fleet;
+pub(crate) mod fleet;
 pub(super) use fleet::aurora;
 mod folding;
 mod header;

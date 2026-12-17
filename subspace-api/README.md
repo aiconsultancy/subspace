@@ -2627,6 +2627,50 @@ See the [document attachment change record](docs/changes/office-attachment-reade
 
 ## Contract and verification
 
+### Channel status
+
+The Channels client can read one current briefing for Starbase and one for
+each registered ship. The API builds these from structured issue state in
+the same database snapshot as the requesting reader’s live decisions.
+It never stores message text or a separate briefing per person.
+
+Human readers need observer access or higher for the fleet, through a
+personal grant or the all-members observer setting, as well as project
+access. Without a grant, even organisation administrators cannot read
+briefings. Agents can read only their own fleet. Moving an issue out of
+a shared project hides the earlier briefings until a new publication
+and excludes those older revisions from history.
+
+- `GET /api/v1/fleets/{fleetId}/channel-statuses` returns the fleet view.
+  A null `shipId` means Starbase. Before the first successful publication
+  the channel reports `enabled: false`. Keep using the transcript in that case.
+- `GET /api/v1/fleets/{fleetId}/channel-status` returns Starbase with up
+  to 20 previous revisions, newest first. Supply `shipId` for one ship and
+  pass `nextBefore` as `before` for older entries. History covers 30 days.
+  Readers can see only revisions matching the current access mode and
+  shared project set. Inactive users and people or agents without fleet
+  access do not narrow that set. Removing a ship, fleet or author deletes
+  the corresponding stored revisions.
+  Refresh on access changes, reconnect and when a decision changes.
+- `POST /api/v1/fleets/{fleetId}/channel-status/reconcile` accepts a
+  signed API credential from the assigned officer. A captain sends `{}`.
+  The rear admiral sends `{"intervalMinutes":240}` for four-hour batches.
+  The permitted interval is 1–1,440 minutes. An explicit `"refresh":true`
+  on the rear admiral's request checks immediately without moving the next
+  scheduled tick. A changed interval takes effect after that tick.
+
+The gateway renews each active channel every minute. A missing renewal for
+180 seconds makes coverage unverified. After 10 minutes without a renewal,
+the channel reports `enabled: false` so clients restore the transcript and
+its notification policy even if a gateway was switched off abruptly.
+Keep live requests separate from
+the saved text and never infer an all-clear from a pending or unverified
+briefing. The server verifies the active assignment and reads the outcome
+fingerprint on each reconciliation. A repeat with unchanged inputs renews
+the lease without publishing another revision. Changes to ship work publish
+at the next check. Starbase batches changes until its next due time. After
+an outage one successful check covers missed intervals.
+
 ### Initiative daily updates
 
 See the [change record](docs/changes/initiative-daily-updates/README.md).

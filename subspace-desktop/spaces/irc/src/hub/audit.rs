@@ -22,10 +22,26 @@ pub(crate) fn is_fleet_audit(hub: &Hub, key: &BufferKey, cx: &App) -> bool {
 }
 
 pub(crate) fn attention_count(hub: &Hub, cx: &App) -> usize {
-    hub.state
-        .attention_count_for(|key| !is_fleet_audit(hub, key, cx))
+    let direct = hub
+        .state
+        .attention_count_for(|key| !is_fleet_audit(hub, key, cx) && !hub.quiet(key, cx));
+    direct
+        + hub
+            .comms
+            .rows()
+            .filter(|row| hub.quiet(&row.key.buffer, cx) && !hub.represented(row, cx))
+            .map(|row| row.unread())
+            .sum::<usize>()
+        + hub.request_count(cx)
 }
 
 pub(crate) fn comms_unread(hub: &Hub, cx: &App) -> (usize, bool) {
-    hub.comms.unread_for(|key| !is_fleet_audit(hub, key, cx))
+    let (n, at) = hub
+        .comms
+        .rows()
+        .filter(|row| !is_fleet_audit(hub, &row.key.buffer, cx) && !hub.represented(row, cx))
+        .fold((0, false), |(n, at), r| {
+            (n + r.unread(), at || r.unread_mention())
+        });
+    (n + hub.request_count(cx), at)
 }

@@ -689,7 +689,7 @@ def history_config(value):
 
 
 def api_config(value):
-    value = fields(value, "api", "url initiatives vmHost fleetApiUrl agentUrl enrolment", ["url"])
+    value = fields(value, "api", "url initiatives vmHost fleetApiUrl agentUrl enrolment channelStatus", ["url"])
     base = url(value["url"], "API base URL", True, ("", "/", "/api", "/api/")).rstrip("/")
     initiatives = value.get("initiatives", [])
     require(isinstance(initiatives, list), "API initiatives must be an array.")
@@ -708,6 +708,13 @@ def api_config(value):
         cfg["origin"] = f"{parts.scheme}://{parts.netloc.lower()}"
         cfg["enrolment"] = True
         require(api_skill_path() is not None, API_SKILL_MISSING)
+    if "channelStatus" in value:
+        require(cfg.get("enrolment"), "api.channelStatus requires signed officer access (api.enrolment).")
+        status = fields(value["channelStatus"], "api.channelStatus", "intervalMinutes")
+        interval = status.get("intervalMinutes", 240)
+        require(type(interval) is int and 1 <= interval <= 1440,
+                "api.channelStatus.intervalMinutes must be a whole number from 1 to 1440.")
+        cfg["channelStatus"] = {"intervalMinutes": interval}
     if "agentUrl" in value:
         # The API's agent-only listener, on this VM's loopback: agents name themselves there and need no token.
         agent_url = url(value["agentUrl"], "API agent listener URL", True, ("", "/"))
@@ -1352,6 +1359,13 @@ def require_slack_participant_source(cfg, installed_only=False):
 
 
 def require_officer_tool_sources(cfg, installed_only=False):
+    if (cfg.get("api") or {}).get("channelStatus"):
+        ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
+        check_stargate_source(
+            stargate_checkout(ref), repo, ref, "src/config/settings-schema.ts",
+            "Channel status needs a compatible Stargate revision. Set stargate.ref or omit api.channelStatus.",
+            installed_only, marker="channelStatus: Schema.optional(", pinned=True,
+        )
     dispatch = cfg.get("agentDispatch") or {}
     if "morningSummary" in dispatch:
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
@@ -2685,6 +2699,7 @@ def subspace_agents_settings(cfg, gateway_home):
         })
     return {
         "enabled": True, "api": {"baseUrl": cfg["api"]["origin"]},
+        **({"channelStatus": cfg["api"]["channelStatus"]} if "channelStatus" in cfg["api"] else {}),
         "enrolment": {"tokenFile": str(gateway_home / ENROLMENT_TOKEN)}, "officers": officers,
     }
 
