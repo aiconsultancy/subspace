@@ -4,6 +4,13 @@ Release Please adds an entry for each release of the Subspace App, from the
 conventional commits that touch `subspace-desktop/`. See
 [Releases](docs/ways-of-working.md#releases).
 
+## [0.19.1](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.19.0...subspace-desktop-v0.19.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **SUB-318:** recover stale OpenCode installs and explain CLI grants ([d6e89b7](https://github.com/aiconsultancy/subspace/commit/d6e89b7634c346fef150bce482b7815922f7218d))
+
 ## [0.19.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.18.0...subspace-desktop-v0.19.0) (2026-12-17)
 
 
