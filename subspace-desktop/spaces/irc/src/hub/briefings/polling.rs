@@ -1,11 +1,11 @@
 //! Refresh once per selected fleet and notify only on newly actionable changes.
 use super::{COMMS_TARGET, Hub, Scope, alert};
-use gpui_kit::{AppContext as _, Context};
+use gpui_kit::{AppContext as _, AsyncApp, Context, WeakEntity};
 use std::{
     collections::{BTreeMap, HashSet},
     time::Instant,
 };
-use subspace_api_client::Client;
+use subspace_api_client::{Client, Error, channel_status::ChannelStatus};
 use subspace_framework::dashboard::notifications::{self, Notice};
 
 pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
@@ -25,35 +25,8 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
     if feed.fetch.is_some() {
         return;
     }
-    let fleets = scope.fleets.clone();
     feed.fetch = Some(cx.spawn(async move |this, cx| {
-        let client = cx.background_spawn(async { Client::new().ok() }).await;
-        let mut result = BTreeMap::new();
-        if let Some(client) = client {
-            for fleet in fleets {
-                let reader = client.clone();
-                let id = fleet.clone();
-                let read = cx
-                    .background_spawn(async move { reader.channel_statuses(&id) })
-                    .await;
-                if client.account_changed() {
-                    result.clear();
-                    break;
-                }
-                // Do not wait for the other fleets to honour a refusal. Keep
-                // successful reads together so a poll sends at most one alert.
-                if let Err(error) = &read {
-                    _ = this.update(cx, |hub, cx| {
-                        if hub.briefings.scope.as_ref() == Some(&scope)
-                            && hub.briefings.evict_refused(&fleet, error)
-                        {
-                            cx.notify();
-                        }
-                    });
-                }
-                result.insert(fleet, read);
-            }
-        }
+        let result = poll_fleets(&this, &scope, cx).await;
         _ = this.update(cx, |hub, cx| {
             if hub.briefings.scope.as_ref() != Some(&scope) {
                 return;
@@ -68,6 +41,39 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
             }
         });
     }));
+}
+
+async fn poll_fleets(
+    this: &WeakEntity<Hub>,
+    scope: &Scope,
+    cx: &mut AsyncApp,
+) -> BTreeMap<String, Result<Vec<ChannelStatus>, Error>> {
+    let mut result = BTreeMap::new();
+    let Some(client) = cx.background_spawn(async { Client::new().ok() }).await else {
+        return result;
+    };
+    for fleet in &scope.fleets {
+        let reader = client.clone();
+        let id = fleet.clone();
+        let read = cx
+            .background_spawn(async move { reader.channel_statuses(&id) })
+            .await;
+        if client.account_changed() {
+            return BTreeMap::new();
+        }
+        // Honour refusals immediately, but announce successful reads together.
+        if let Err(error) = &read {
+            _ = this.update(cx, |hub, cx| {
+                if hub.briefings.scope.as_ref() == Some(scope)
+                    && hub.briefings.evict_refused(fleet, error)
+                {
+                    cx.notify();
+                }
+            });
+        }
+        result.insert(fleet.clone(), read);
+    }
+    result
 }
 
 fn announce(hub: &mut Hub, cx: &mut Context<Hub>) {
