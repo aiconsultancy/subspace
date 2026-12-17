@@ -4,13 +4,15 @@ use gpui_kit::{ScrollHandle, TestAppContext, VisualTestContext};
 
 fn check_visible(index: usize, scroll: &ScrollHandle, cx: &mut VisualTestContext) {
     let link = cx.update(|window, _| {
-        let links = gpui_kit::base::test_support::snapshots(window)
+        let mut links = gpui_kit::base::test_support::snapshots(window)
             .into_iter()
             .filter(|node| node.label() == Some("TST-18"))
             .map(|node| node.bounds())
             .collect::<Vec<_>>();
 
         assert_eq!(links.len(), 2);
+        // The snapshot registry is unordered. Match the replies in reading order.
+        links.sort_unstable_by_key(|bounds| (bounds.origin.y, bounds.origin.x));
         links[index]
     });
     let viewport = scroll.bounds();
