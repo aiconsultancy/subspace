@@ -63,3 +63,29 @@ export function revokeOpenCodePairing(fleet: string, id: string, user: string) {
     RETURNING id
   `).pipe(Effect.map((rows) => rows.length === 1));
 }
+
+export function crewPreference(fleet: string, user: string) {
+  return execute<{ preferred_officer: string | null; preferred_crew: string | null }>(sql`
+    SELECT preferred_officer, preferred_crew FROM fleet_access_grants
+    WHERE fleet_id = ${fleet} AND user_id = ${user}
+  `).pipe(
+    Effect.map(([row]) =>
+      row?.preferred_officer && row.preferred_crew
+        ? { officerId: row.preferred_officer, crewId: row.preferred_crew }
+        : null,
+    ),
+  );
+}
+
+export function saveCrewPreference(
+  fleet: string,
+  user: string,
+  preference: { officerId: string; crewId: string } | null,
+) {
+  return execute(sql`
+    UPDATE fleet_access_grants SET preferred_officer = ${preference?.officerId ?? null},
+      preferred_crew = ${preference?.crewId ?? null}
+    WHERE fleet_id = ${fleet} AND user_id = ${user}
+    RETURNING user_id
+  `);
+}

@@ -291,6 +291,8 @@ export const fleetAccessGrants = sqliteTable(
     organisationId: uuid("organisation_id").notNull(),
     fleetId: uuid("fleet_id").notNull(),
     userId: uuid("user_id").notNull(),
+    preferredOfficer: text("preferred_officer"),
+    preferredCrew: text("preferred_crew"),
     role: text().notNull(),
     pairing: bool("pairing").notNull().default(false),
     providers: bool("providers").notNull().default(false),

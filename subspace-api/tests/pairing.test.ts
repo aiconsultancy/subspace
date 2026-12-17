@@ -171,7 +171,10 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     id: `officer-code-${name}`,
     name,
     origin: `https://${name}.fleet.example.test`,
-    ...(name === "aster" && { crew: ["Aster Pilot", "Aster Engineer"] }),
+    ...(name === "aster" && {
+      crew: ["Aster Pilot", "Aster Engineer"],
+      crewIds: ["pilot", "engineer"],
+    }),
     ...(name === "birch" && { crew: ["Birch Navigator"] }),
   }));
   const logged: string[] = [];
@@ -1254,6 +1257,18 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     const signed = () => deviceToken(key, deviceAudience);
     const offer = await api.call(route, await signed());
     expect(await offer.json()).toEqual({ officers: pairingRoster });
+    const set = async (crewId: string | null) =>
+      api.call(`${route}/preference`, await signed(), "PUT", {
+        preferred: crewId ? { officerId: "officer-code-aster", crewId } : null,
+      });
+    expect((await set("unknown")).status).toBe(400);
+    for (const crewId of ["pilot", "engineer", null]) {
+      expect((await set(crewId)).status).toBe(200);
+      expect(await (await api.call(route, await signed())).json()).toEqual({
+        officers: pairingRoster,
+        ...(crewId && { preferred: { officerId: "officer-code-aster", crewId } }),
+      });
+    }
     expect((await api.call(route, undefined, "POST", {})).status).toBe(401);
     const expiring = await api.call(route, await signed(), "POST", {});
     const expired = (await expiring.json()) as { code: string };
