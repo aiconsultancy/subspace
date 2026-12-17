@@ -8,9 +8,7 @@
 //! Space the chips stay and say their details are unavailable. Answers live
 //! in memory only, never in IRC's store or search.
 
-mod compact;
 mod follow;
-mod slot;
 mod tile;
 mod tooltip;
 
@@ -22,7 +20,6 @@ use subspace_framework::contracts::github::{
 use subspace_framework::dashboard::contracts::ContractError;
 
 pub(crate) use follow::{attach, open, want};
-pub(crate) use slot::slot;
 pub(crate) use tooltip::tooltip;
 
 /// What the answering Space said about the pull requests shown, since the
@@ -50,7 +47,7 @@ impl PullRequestReferences {
         self.wanted.clear();
     }
 
-    /// Revalidate summaries without dropping the contents of existing tiles.
+    /// Revalidate summaries without dropping the contents of open cards.
     pub fn refreshed(&mut self) -> bool {
         let before = self.stale.len();
         self.stale.extend(self.answers.keys().cloned());

@@ -1,9 +1,8 @@
-//! Chip slots reserved from a message's first frame, so an answer landing
-//! never changes the row's height and nothing below or above it moves.
+//! Resolving an inline reference leaves the transcript in place.
 use super::{answer, open_board};
-use crate::{Irc, fixtures::channel};
+
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Bounds, Entity, Pixels, SharedString, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Bounds, Pixels, SharedString, TestAppContext, VisualTestContext};
 use subspace_framework::contracts::issues::{IssueState, IssueSummary, ResolutionState, StateType};
 
 const ROW: &str = "irc-line:2:row";
@@ -40,14 +39,14 @@ fn assigned(identifier: &str) -> ResolutionState {
 }
 
 #[gpui_kit::test]
-fn a_reference_without_an_answer_reserves_the_slot_its_chip_fills(cx: &mut TestAppContext) {
+fn an_unanswered_reference_resolves_without_a_placeholder(cx: &mut TestAppContext) {
     let (_, hub, tracker, cx) = open_board(cx, true, "TST-30 lands today");
     let tracker = tracker.expect("a tracker");
     // The tracker leaves TST-30 out of its answer, so every frame so far is
     // drawn as the first one is: with no answer at all.
     let unanswered = settle(cx);
     cx.update(|_, cx| assert!(hub.read(cx).issues.state("TST-30").is_none()));
-    assert!(present(cx, "irc-line:2:issue-loading:TST-30"));
+    assert!(!present(cx, "irc-line:2:issue-loading:TST-30"));
     answer(
         &tracker,
         "TST-30",
@@ -55,79 +54,37 @@ fn a_reference_without_an_answer_reserves_the_slot_its_chip_fills(cx: &mut TestA
         cx,
     );
     let resolved = settle(cx);
-    assert!(present(cx, "irc-line:2:issue-preview:TST-30"));
+    assert!(!present(cx, "irc-line:2:issue-preview:TST-30"));
     assert!(!present(cx, "irc-line:2:issue-loading:TST-30"));
     assert_eq!(resolved.size.height, unanswered.size.height);
 }
 
 #[gpui_kit::test]
-fn a_pending_slot_keeps_its_height_when_an_assigned_issue_lands(cx: &mut TestAppContext) {
+fn a_pending_reference_keeps_its_height_when_an_assigned_issue_lands(cx: &mut TestAppContext) {
     let (_, _, tracker, cx) = open_board(cx, true, "TST-13 lands today");
     let tracker = tracker.expect("a tracker");
     let pending = settle(cx);
-    assert!(present(cx, "irc-line:2:issue-loading:TST-13"));
-    cx.update(|window, _| {
-        assert_eq!(
-            window.find("irc-line:2:issue-loading:TST-13:slot").label(),
-            Some("Loading TST-13…")
-        );
-    });
+    assert!(!present(cx, "irc-line:2:issue-loading:TST-13"));
     answer(&tracker, "TST-13", assigned("TST-13"), cx);
     let resolved = settle(cx);
-    assert!(present(cx, "irc-line:2:issue-preview:TST-13"));
+    assert!(!present(cx, "irc-line:2:issue-preview:TST-13"));
     assert_eq!(resolved.size.height, pending.size.height);
 }
 
 #[gpui_kit::test]
-fn an_unresolved_reference_keeps_its_slot_and_says_why(cx: &mut TestAppContext) {
+fn an_unresolved_issue_never_adds_a_row(cx: &mut TestAppContext) {
     let (_, _, tracker, cx) = open_board(cx, true, "TST-13 lands today");
     let tracker = tracker.expect("a tracker");
     let pending = settle(cx);
-    for (state, reason) in [
-        (
-            ResolutionState::SignedOut,
-            "Sign in to Subspace API to see this issue.",
-        ),
-        (ResolutionState::Failed, "Couldn't reach Subspace API."),
+    for state in [
+        ResolutionState::SignedOut,
+        ResolutionState::Unavailable,
+        ResolutionState::Failed,
     ] {
         answer(&tracker, "TST-13", state, cx);
-        let answered = settle(cx);
-        assert!(!present(cx, "irc-line:2:issue-loading:TST-13"));
-        cx.update(|window, _| {
-            assert_eq!(
-                window
-                    .find("irc-line:2:issue-unavailable:TST-13:slot")
-                    .label(),
-                Some(reason)
-            );
-        });
-        assert_eq!(answered.size.height, pending.size.height, "{reason}");
+        assert_eq!(settle(cx).size.height, pending.size.height);
+        assert!(!present(cx, "irc-line:2:issue-unavailable:TST-13"));
     }
-}
-
-#[gpui_kit::test]
-fn an_unavailable_issue_keeps_the_message_and_hides_the_tile(cx: &mut TestAppContext) {
-    let (_, _, tracker, cx) = open_board(cx, true, "TST-13 lands today");
-    let tracker = tracker.expect("a tracker");
-    settle(cx);
-    answer(&tracker, "TST-13", ResolutionState::Unavailable, cx);
-    settle(cx);
-
-    assert!(present(cx, "irc-line:2:row"));
-    assert!(!present(cx, "irc-line:2:issue-unavailable:TST-13:slot"));
-}
-
-#[gpui_kit::test]
-fn a_known_answer_draws_its_chip_without_a_placeholder(cx: &mut TestAppContext) {
-    let (_, _, tracker, cx) = open_board(cx, true, "TST-12 lands today");
-    let tracker = tracker.expect("a tracker");
-    settle(cx);
-    answer(&tracker, "TST-13", ResolutionState::Unavailable, cx);
-    // The new round asks again only after this frame: the frame still has
-    // the earlier answer, so it draws the chip.
-    cx.update(|window, cx| window.render_frame(cx));
-    assert!(present(cx, "irc-line:2:issue-preview:TST-12"));
-    assert!(!present(cx, "irc-line:2:issue-loading:TST-12"));
 }
 
 #[gpui_kit::test]
@@ -139,47 +96,6 @@ fn a_followed_transcript_stays_put_when_answers_land(cx: &mut TestAppContext) {
     let pending = settle(cx);
     answer(&tracker, "TST-13", assigned("TST-13"), cx);
     let resolved = settle(cx);
-    assert!(present(cx, "irc-line:2:issue-preview:TST-13"));
+    assert!(!present(cx, "irc-line:2:issue-preview:TST-13"));
     assert_eq!(resolved, pending, "the row neither grows nor moves");
-}
-
-#[gpui_kit::test]
-fn reserved_slots_wrap_in_the_chip_row_of_a_narrow_transcript(cx: &mut TestAppContext) {
-    const IDS: [&str; 5] = ["TST-21", "TST-22", "TST-23", "TST-24", "TST-25"];
-    let (board, _, _, cx) = open_board(cx, true, &IDS.join(" "));
-    let view = conversation(&board, cx);
-    cx.update(|window, cx| {
-        window.resize(size(px(860.), px(960.)));
-        view.update(cx, |conversation, cx| assert!(conversation.reveal(2, cx)));
-    });
-    settle(cx);
-    cx.update(|window, _| {
-        let transcript = window.find("irc-transcript-pane").bounds();
-        let slots: Vec<_> = IDS
-            .iter()
-            .map(|id| {
-                window
-                    .find(SharedString::from(format!("irc-line:2:issue-loading:{id}")))
-                    .bounds()
-            })
-            .collect();
-        assert!(slots.iter().all(|slot| slot.right() <= transcript.right()));
-        let first = slots[0].top();
-        assert!(
-            slots.iter().any(|slot| slot.top() > first),
-            "the slots wrap: {slots:?}"
-        );
-        assert!(window.find(ROW).bounds().bottom() >= slots[4].bottom());
-    });
-}
-
-fn conversation(
-    board: &Entity<Irc>,
-    cx: &mut VisualTestContext,
-) -> Entity<crate::conversation::Conversation> {
-    cx.update(|_, cx| {
-        board.read(cx).dock.open[&channel("#subspace")]
-            .entity
-            .clone()
-    })
 }

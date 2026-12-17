@@ -1,12 +1,11 @@
 //! Stateless issue compositions. Session ownership stays in IssueReferences.
 mod activity;
-mod compact;
 mod facts;
 mod label;
 mod ordinary;
 mod tracker;
 pub(crate) use activity::relative;
-pub(super) use compact::tile;
+
 pub(super) use label::label;
 #[cfg(test)]
 mod tests;
@@ -15,11 +14,8 @@ use super::tooltip::state_glyph;
 use chrono::{DateTime, Utc};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{AnyElement, App, Div, IntoElement as _, ParentElement as _, Styled as _, div};
-use subspace_framework::contracts::issues::{IssueSummary, ResolutionState};
-use subspace_framework::dashboard::{
-    Tokens,
-    reference_card::{self, Treatment},
-};
+use subspace_framework::contracts::issues::IssueSummary;
+use subspace_framework::dashboard::{Tokens, reference_card};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Variant {
@@ -44,13 +40,7 @@ pub(super) fn hover_card(
     cx: &App,
 ) -> Div {
     let variant = variant(summary);
-    reference_card::frame(
-        content(summary, variant, now, tokens, cx),
-        Treatment::Outline,
-        tokens,
-        cx,
-    )
-    .w(gpui_kit::rems(crate::tiles::HOVER_WIDTH_REM))
+    crate::tiles::hover_card(content(summary, variant, now, tokens, cx), tokens, cx)
 }
 
 pub(super) fn content(
@@ -63,16 +53,6 @@ pub(super) fn content(
     match variant {
         Variant::Ordinary => ordinary::card(summary, now, tokens, cx).into_any_element(),
         Variant::Tracker => tracker::card(summary, now, tokens, cx).into_any_element(),
-    }
-}
-/// The short reason an answered reference has no summary; `None` while it
-/// has no answer yet.
-pub(super) fn absence(state: Option<&ResolutionState>) -> Option<&'static str> {
-    match state {
-        Some(ResolutionState::Unavailable) => Some("Unavailable"),
-        Some(ResolutionState::SignedOut) => Some("Signed out"),
-        Some(ResolutionState::Failed) => Some("Couldn't load"),
-        _ => None,
     }
 }
 fn key(label: String, tokens: &Tokens, cx: &App) -> Div {

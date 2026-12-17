@@ -9,7 +9,6 @@ use subspace_framework::contracts::issues::{
 };
 use subspace_framework::dashboard::contracts;
 
-const CHIP: &str = "irc-line:2:issue-preview:TST-12";
 const INLINE: &str = "irc-reference:Some(0..36)";
 const TOOLTIP: &str = "irc-issue-tooltip";
 
@@ -98,7 +97,7 @@ fn chip_hover_reveals_accent_content_using_the_hub_clock(cx: &mut TestAppContext
         });
         assert!(window.find_all(TOOLTIP).is_empty());
     });
-    hover(CHIP, cx);
+    hover(INLINE, cx);
     let text = visible_text(cx);
     assert!(
         text.contains("Explain the work beside its conversation"),
@@ -129,13 +128,17 @@ fn chip_hover_reveals_tracker_progress_without_accent_priority(cx: &mut TestAppC
         ResolutionState::Available(summary(true)),
         cx,
     );
-    hover(CHIP, cx);
+    hover(INLINE, cx);
     let text = visible_text(cx);
     assert!(
         text.contains("Explain the work beside its conversation"),
         "{text}"
     );
     assert!(text.contains("3 of 7 done"), "{text}");
+    cx.update(|window, _| {
+        let card = window.find("irc-issue-hover-card");
+        assert!(card.label().unwrap().contains("3 of 7 done"));
+    });
     assert!(!text.contains("High"), "tracker composition: {text}");
     assert_card(cx);
 }

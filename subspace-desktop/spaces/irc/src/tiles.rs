@@ -1,38 +1,8 @@
-//! Tiles once: within one conversation, the first message to show a tile
-//! for an issue or document keeps it. Every named pull request may show a
-//! tile once per message. The owners index still tracks unique pull requests
-//! for the conversation's In play inspector.
-//!
-//! "First" is decided once and is sticky. Whenever the conversation syncs
-//! with the hub, before any new row is laid out, the messages it has not
-//! read yet are read in transcript order and each reference nobody owns yet
-//! goes to the earliest of them ([`TileOwners::claim`]). An owner never
-//! changes after that, so a message never gains or loses a tile once drawn
-//! and never changes height:
-//!
-//! - History loaded above, and lines merged in from the store, are read
-//!   after the messages already held: an older mention found later stays a
-//!   chip, and the message that showed the tile first in this session
-//!   keeps it.
-//! - New messages only ever see references already owned or new ones.
-//! - Re-rendering reads nothing again.
-//! - An owner no longer shown (dropped by the line cap, folded into its
-//!   request, or removed with its conversation) lets go of its claim, so
-//!   the next new message that names it shows the tile. Only messages not
-//!   yet read ever claim, so no message already drawn gains a tile.
-//! - A new issue scope can recognise references the messages did not have
-//!   before (those messages change anyway, as their text gains chips), so
-//!   every held message is read again then, and issues are claimed afresh
-//!   within the new scope: an identifier another tracker recognised keeps
-//!   no claim. Pull requests and documents keep their owners.
-//!
-//! Owners live in the hub per conversation (`BufferKey`) for the session,
-//! in memory only: closing and reopening a conversation keeps them, and a
-//! restart decides again from the messages then held. Conversations never
-//! share owners.
+//! First mentions in a conversation feed the In play inspector and
+//! determine where document previews appear. Issues and pull requests
+//! stay inline even on first mention. Earlier history loaded later never
+//! displaces a claim. A new tracker scope resets only issue claims.
 
-mod frame;
-mod row;
 #[cfg(test)]
 mod tests;
 
@@ -45,13 +15,46 @@ use subspace_client_irc::BufferKey;
 use crate::markup::Ref;
 
 /// Room for titles, branch names and the hover cards' metadata.
-pub(crate) const HOVER_WIDTH_REM: f32 =
-    400. / subspace_framework::dashboard::density::REFERENCE_REM;
+const HOVER_WIDTH_REM: f32 = 400. / subspace_framework::dashboard::density::REFERENCE_REM;
 
-pub(crate) use frame::{Lead, Slot, loading, meter, slot, tile, unresolved};
-pub(crate) use row::{pull_request_row, row};
+/// Move the shared edge another third of the way towards the text colour.
+const EDGE_STEP: f32 = 0.35;
 
-/// A reference a tile can show, by its stable identity.
+/// Use the same opaque surface and stronger outline for both kinds of
+/// floating preview, including keyboard focus over a highlighted line.
+pub(crate) fn hover_card(
+    content: impl gpui_kit::IntoElement,
+    tokens: &subspace_framework::dashboard::Tokens,
+    cx: &gpui_kit::App,
+) -> gpui_kit::Div {
+    use gpui_kit::Styled as _;
+    use subspace_framework::dashboard::reference_card::{self, Treatment};
+    reference_card::frame(content, Treatment::Outline, tokens, cx)
+        .w(gpui_kit::rems(HOVER_WIDTH_REM))
+        .border_color(tokens.card_edge().blend(tokens.fg.opacity(EDGE_STEP)))
+}
+
+/// Render only document previews. The transcript reserves them for the
+/// first mention, while the thread can be read independently.
+pub(crate) fn documents(
+    id: &str,
+    refs: impl IntoIterator<Item = Ref>,
+    context: &crate::transcript::RowContext,
+) -> Option<gpui_kit::AnyElement> {
+    let links = refs
+        .into_iter()
+        .filter_map(|found| match found {
+            Ref::Document(link) => Some(link),
+            _ => None,
+        })
+        .collect();
+    let claim = context.claim.clone();
+    subspace_api_client::documents::previews::row(id, links, move |link, window, cx| {
+        claim(&Ref::Document(link.clone()), window, cx);
+    })
+}
+
+/// A reference tracked by its stable identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum TileRef {
     Issue(String),
@@ -71,7 +74,7 @@ impl TileRef {
     }
 }
 
-/// The references of a message that could show a tile, each once in reading order.
+/// The indexed references of a message, each once in reading order.
 pub(crate) fn candidates(found: impl IntoIterator<Item = Ref>) -> Vec<Ref> {
     let mut seen = HashSet::new();
     found

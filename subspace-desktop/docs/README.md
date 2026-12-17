@@ -332,6 +332,8 @@ record. [Change records](changes/README.md) explains the convention.
 - [Channels preview status colour](changes/irc-preview-status-colour/README.md)
   keeps issue and pull request status in their badges.
 - [Channels draft keys and reference cards](changes/channels-composer-and-reference-library/README.md): keyboard navigation and gallery examples.
+- [Channels inline references](changes/channels-inline-references/README.md):
+  issue and pull request previews on hover and keyboard focus.
 - [Channels tiles once](changes/channels-tiles-once/README.md): an issue or
   pull request tile only under the first message that names it, and fuller
   two-line tiles of a fixed size for both.
