@@ -1,0 +1,9 @@
+{
+  "title": "Keyboard focus brings the earlier reply into view",
+  "description": "Before and after moving focus in the same thread. The first NAV-6 link appears at the top and the reply input stays fixed.",
+  "crop": [955, 34, 1280, 472],
+  "panels": [
+    { "image": "scrolled.png" },
+    { "image": "reveal.png" }
+  ]
+}

@@ -622,9 +622,10 @@ within the last hour. Tracker cards show sub-issue progress, open pull requests
 and known checks, merged pull requests and a due date. Missing facts are omitted.
 The cards have no controls and do not take keyboard focus.
 
-From the reply input, press `Shift+Tab` to reach the first visible issue or
+From the reply input, press `Shift+Tab` to reach the first issue or
 pull request link in a reply shown only in **Thread**. Use `Tab` and `Shift+Tab` to reach
-issue and pull request links. Press `Enter` to open the focused link or
+issue and pull request links. Thread scrolls to show the focused link
+when needed. Press `Enter` to open the focused link or
 `Esc` to dismiss its preview. Moving focus also closes the preview.
 
 Once its summary arrives, an inline reference leads with a dot for its
