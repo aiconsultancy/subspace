@@ -33,6 +33,13 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
+    pub(crate) fn same_reader_and_fleets(&self, other: &Self) -> bool {
+        self.account == other.account
+            && self.actor == other.actor
+            && self.selection == other.selection
+            && self.fleets == other.fleets
+    }
+
     pub(crate) fn read(hub: &Hub, cx: &App) -> Option<Self> {
         let catalog = hub.initiatives.catalog.read(cx);
         let (account, actor) = catalog.verified_for()?;
@@ -99,6 +106,27 @@ pub(crate) fn order(a: &Action, b: &Action) -> std::cmp::Ordering {
 
 fn transient(error: Error) -> bool {
     error.is_unreachable() || matches!(error, Error::UnexpectedStatus(408 | 429 | 500 | 502..=599))
+}
+
+/// Keep loaded pages on a retryable failure only. The caller verifies the
+/// reader, route and current briefing before installing the result.
+pub(crate) fn history_page(
+    result: Result<ChannelStatus, Error>,
+    previous: Option<ChannelStatus>,
+) -> Option<ChannelStatus> {
+    let mut page = match result {
+        Ok(page) if page.enabled => page,
+        Ok(_) => return None,
+        Err(error) => return if transient(error) { previous } else { None },
+    };
+    if let Some(mut earlier) = previous {
+        if page.current != earlier.current {
+            return None;
+        }
+        earlier.history.append(&mut page.history);
+        page.history = earlier.history;
+    }
+    Some(page)
 }
 
 /// A transport failure may retain a same-reader snapshot. Refusals,
@@ -241,8 +269,7 @@ impl Feed {
         self.scope.as_ref().is_some_and(|s| {
             catalog.verified_for() == Some((s.account, s.actor.as_str()))
                 && (s.revision == catalog.revision()
-                    || Scope::read(hub, cx)
-                        .is_some_and(|new| s.selection == new.selection && s.fleets == new.fleets))
+                    || Scope::read(hub, cx).is_some_and(|new| s.same_reader_and_fleets(&new)))
         })
     }
 

@@ -26,7 +26,9 @@ fn refreshing_a_catalogue_does_not_repeat_alerts_or_revive_expired_data() {
     feed.read_all();
     let announced = super::alert("fleet", &request);
     feed.announced.insert(announced.clone());
+    let initial = scope.clone();
     scope.revision += 1;
+    assert!(initial.same_reader_and_fleets(&scope));
     feed.rebind(Some(scope.clone()));
     assert!(!feed.unread("fleet", &request));
     assert!(feed.announced.contains(&announced));
@@ -37,6 +39,7 @@ fn refreshing_a_catalogue_does_not_repeat_alerts_or_revive_expired_data() {
     assert!(feed.expire(stamp + MAX_OFFLINE));
     assert!(feed.actions().is_empty());
     scope.actor = "bob".into();
+    assert!(!initial.same_reader_and_fleets(&scope));
     feed.rebind(Some(scope));
     assert!(feed.unread("fleet", &request));
     assert!(feed.announced.is_empty());
@@ -172,4 +175,30 @@ fn current_and_history_credit_both_roles_in_every_universe() {
             assert!(text.contains("Revision 3 · Generated"));
         }
     }
+}
+
+#[test]
+fn older_pages_survive_network_errors_but_never_refusals_or_a_changed_head() {
+    use super::{Error, history_page};
+    let mut first = fixture(None);
+    first.next_before = Some(2);
+    first.history = vec![first.current.clone().unwrap()];
+    let previous = Some(first.clone());
+    assert_eq!(
+        history_page(Err(Error::Network), previous.clone()),
+        previous
+    );
+    assert_eq!(
+        history_page(Err(Error::UnexpectedStatus(403)), previous.clone()),
+        None
+    );
+    let mut next = first.clone();
+    next.next_before = None;
+    let combined = history_page(Ok(next.clone()), previous.clone()).unwrap();
+    assert_eq!(combined.history.len(), 2);
+    assert_eq!(combined.next_before, None);
+    next.current = None;
+    assert_eq!(history_page(Ok(next), previous), None);
+    first.enabled = false;
+    assert_eq!(history_page(Ok(first), None), None);
 }

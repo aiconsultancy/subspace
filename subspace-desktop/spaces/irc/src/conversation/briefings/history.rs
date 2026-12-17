@@ -1,6 +1,7 @@
 //! Page prior revisions without replacing the current briefing.
 use super::{Panel, Route, Scope, Tab, detail};
 use crate::conversation::Conversation;
+use crate::hub::briefings::history_page;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, Context, Div, ParentElement as _, Styled as _};
 use subspace_api_client::Client;
@@ -18,7 +19,7 @@ impl Conversation {
             return;
         };
         if let Some((scope, key, page)) = &self.brief.page
-            && (Scope::read(hub, cx).as_ref() != Some(scope)
+            && (Scope::read(hub, cx).is_none_or(|now| !now.same_reader_and_fleets(scope))
                 || *key != route
                 || page.current != status.current)
         {
@@ -36,33 +37,34 @@ impl Conversation {
         };
         self.brief.tab = Tab::History;
         let earlier = self.brief.page.take().filter(|(who, key, page)| {
-            before.is_some() && who == &scope && key == &route && page.next_before == before
+            before.is_some()
+                && who.same_reader_and_fleets(&scope)
+                && key == &route
+                && page.next_before == before
         });
         self.brief.task = Some(cx.spawn(async move |this, cx| {
             let query = route.clone();
             let response = cx
                 .background_spawn(async move {
                     let client = Client::new().ok()?;
-                    client
-                        .channel_status(&query.fleet, query.ship.as_deref(), before)
-                        .ok()
-                        .filter(|s| {
-                            s.enabled && s.ship_id == query.ship && !client.account_changed()
-                        })
+                    let result = client.channel_status(&query.fleet, query.ship.as_deref(), before);
+                    if client.account_changed() {
+                        return None;
+                    }
+                    history_page(result, earlier.map(|(_, _, page)| page))
                 })
                 .await;
             _ = this.update(cx, |this, cx| {
                 this.brief.task = None;
-                if let Some(mut data) = response
-                    && Scope::read(this.hub.read(cx), cx).as_ref() == Some(&scope)
+                let hub = this.hub.read(cx);
+                if let Some(data) = response
+                    && let Some(now) = Scope::read(hub, cx)
+                    && now.same_reader_and_fleets(&scope)
+                    && let Some((key, status)) = hub.briefing(&this.buffer, cx)
+                    && key == route
+                    && data.current == status.current
                 {
-                    if let Some((_, _, mut previous)) = earlier
-                        && data.current == previous.current
-                    {
-                        previous.history.append(&mut data.history);
-                        data.history = previous.history;
-                    }
-                    this.brief.page = Some((scope, route, data));
+                    this.brief.page = Some((now, route, data));
                 }
                 cx.notify();
             });
@@ -76,11 +78,12 @@ impl Conversation {
             return body.child("Loading status history…");
         }
         let scope = Scope::read(self.hub.read(cx), cx);
-        let page = self
-            .brief
-            .page
-            .as_ref()
-            .filter(|(who, k, _)| Some(who) == scope.as_ref() && k == key);
+        let page = self.brief.page.as_ref().filter(|(who, k, _)| {
+            scope
+                .as_ref()
+                .is_some_and(|now| now.same_reader_and_fleets(who))
+                && k == key
+        });
         let Some((_, _, page)) = page else {
             return body
                 .child("History unavailable.")

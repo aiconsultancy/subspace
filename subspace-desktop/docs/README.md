@@ -327,6 +327,7 @@ record. [Change records](changes/README.md) explains the convention.
 - [Comms, reference tiles and window dragging](changes/comms-reference-tiles/README.md)
   covers formatted previews, unread rows and the macOS toolbar.
 - [Channel status and personal requests](changes/channel-status/README.md)
+  covers the briefing, status history and shared requests in Comms.
 - [Channels threads and Comms](changes/channels-comms/README.md): thread links,
   the Comms inbox and fleet navigator grouping.
 - [Channels reactions](changes/channels-reactions/README.md): message
