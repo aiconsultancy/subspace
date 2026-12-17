@@ -1,0 +1,222 @@
+//! Interactive tiered transcript section rendered directly inside the right-hand
+//! Inspector sidebar, with inline detail-level controls (`Summary`, `Compact`,
+//! `Detailed`, `Everything`) and thread-vs-full slicing.
+
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+};
+use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::{Tokens, workspace};
+
+use crate::SessionFlow;
+use crate::model::{SessionStatus, TranscriptDetail, TranscriptScope};
+use crate::records::{ConversationThread, SessionRecord, TranscriptTurn};
+use crate::theme;
+use crate::transcript::{select_turns, streaming_banner};
+use crate::transcript_diff::render_turn_rollup;
+use crate::transcript_items::{ItemCtx, render_item};
+
+/// Render the selected session's transcript inside the Inspector sidebar with
+/// inline four-level detail controls.
+pub(crate) fn sidebar_transcript_section(
+    this: &SessionFlow,
+    session: &SessionRecord,
+    cx: &mut Context<SessionFlow>,
+) -> AnyElement {
+    let tokens = Tokens::current(cx);
+    let detail = this.view.transcript_detail;
+    let scope = this.view.transcript_scope;
+    let active_thread = this.active_thread();
+    let turns = select_turns(session, active_thread, scope);
+
+    let controls = sidebar_controls_header(
+        detail,
+        active_thread,
+        scope,
+        (turns.len(), session.turns.len()),
+        cx,
+    );
+    let turn_blocks: Vec<AnyElement> = turns
+        .into_iter()
+        .map(|(number, turn)| render_sidebar_turn(number, turn, detail, &tokens, cx))
+        .collect();
+    let live_footer = (session.status == SessionStatus::Streaming)
+        .then(|| streaming_banner(this.view.stream_ticks, &tokens));
+
+    workspace::section("Transcript", cx)
+        .child(controls)
+        .children(turn_blocks)
+        .children(live_footer)
+        .into_any_element()
+}
+
+fn sidebar_controls_header(
+    current: TranscriptDetail,
+    active_thread: Option<&ConversationThread>,
+    scope: TranscriptScope,
+    turn_counts: (usize, usize),
+    cx: &mut Context<SessionFlow>,
+) -> AnyElement {
+    let pills = detail_controls_row(current, cx);
+    let thread_bar = thread_scope_row(active_thread, scope, turn_counts.0, turn_counts.1, cx);
+    v_flex()
+        .w_full()
+        .gap_1p5()
+        .child(pills)
+        .children(thread_bar)
+        .into_any_element()
+}
+
+fn detail_controls_row(current: TranscriptDetail, cx: &mut Context<SessionFlow>) -> AnyElement {
+    let tokens = Tokens::current(cx);
+    let hover = tokens.button_hover;
+    let mut row = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap_0p5()
+        .p_0p5()
+        .rounded(tokens.control_radius)
+        .bg(tokens.surface)
+        .border_1()
+        .border_color(tokens.hair);
+    for level in TranscriptDetail::ALL {
+        let active = current == level;
+        let (weight, fg) = if active {
+            (FontWeight::MEDIUM, tokens.fg_strong)
+        } else {
+            (FontWeight::NORMAL, tokens.muted)
+        };
+        let id = SharedString::from(format!("sf-sb-detail-{}", level.label().to_lowercase()));
+        let mut pill = div()
+            .id(id)
+            .flex_shrink_0()
+            .px_1p5()
+            .py_1()
+            .rounded(tokens.control_radius)
+            .text_size(tokens.secondary_size())
+            .font_weight(weight)
+            .text_color(fg)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_transcript_detail(level, cx);
+            }))
+            .child(level.label());
+        if active {
+            pill = pill.bg(tokens.button_on);
+        }
+        row = row.child(pill);
+    }
+    row.into_any_element()
+}
+
+fn thread_scope_row(
+    active_thread: Option<&ConversationThread>,
+    scope: TranscriptScope,
+    shown: usize,
+    total: usize,
+    cx: &mut Context<SessionFlow>,
+) -> Option<AnyElement> {
+    let thread = active_thread?;
+    let tokens = Tokens::current(cx);
+    let thread_only = scope == TranscriptScope::ThreadOnly;
+    let info = if thread_only {
+        format!(
+            "{} · {shown}/{total} turns",
+            thread.thread_ref.display_badge()
+        )
+    } else {
+        format!("Full session · {total} turns")
+    };
+    let toggle = action_button(
+        "sf-sidebar-scope-toggle",
+        Intent::Quiet,
+        None,
+        if thread_only { "Full" } else { "Thread" },
+    )
+    .tooltip("Switch between active thread turns and the full long-running session")
+    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.toggle_transcript_scope(cx);
+    }));
+
+    Some(
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(tokens.secondary_size())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.accent)
+                    .truncate()
+                    .child(info),
+            )
+            .child(toggle)
+            .into_any_element(),
+    )
+}
+
+fn render_sidebar_turn(
+    number: usize,
+    turn: &TranscriptTurn,
+    detail: TranscriptDetail,
+    tokens: &Tokens,
+    cx: &gpui_kit::App,
+) -> AnyElement {
+    let tone = theme::status_color(turn.status, tokens);
+    let header = h_flex()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_size(tokens.secondary_size())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens.muted)
+                .child(format!("TURN {number} · {}", turn.started_label)),
+        )
+        .child(
+            div()
+                .text_size(tokens.secondary_size())
+                .text_color(tone)
+                .child(turn.status.label()),
+        );
+
+    let rollup = render_turn_rollup(turn, detail, tokens);
+    let items: Vec<AnyElement> = turn
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let ctx = ItemCtx {
+                prefix: "sf-sb",
+                turn_id: &turn.id,
+                index,
+                detail,
+                tokens,
+            };
+            render_item(&ctx, item, cx)
+        })
+        .collect();
+
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .pb_3()
+        .border_b_1()
+        .border_color(tokens.hair)
+        .child(header)
+        .children(rollup)
+        .children(items)
+        .into_any_element()
+}

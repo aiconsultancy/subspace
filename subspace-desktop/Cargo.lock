@@ -3919,6 +3919,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui-flow"
+version = "0.1.0"
+source = "git+https://github.com/aiconsultancy/gpui-flow?rev=a604839585dfef152ffdb50496ece998b23ce3f6#a604839585dfef152ffdb50496ece998b23ce3f6"
+dependencies = [
+ "gpui-fast",
+ "resvg",
+ "serde",
+]
+
+[[package]]
 name = "gpui-kit"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10127,6 +10137,7 @@ dependencies = [
  "subspace-irc-board",
  "subspace-issues-board",
  "subspace-projects-board",
+ "subspace-session-flow-board",
  "subspace-space-lab-board",
  "subspace-terminal-panel",
  "subspace-tsx-board",
@@ -10743,6 +10754,16 @@ dependencies = [
  "subspace-dashboard",
  "subspace-lucide",
  "subspace-search",
+]
+
+[[package]]
+name = "subspace-session-flow-board"
+version = "0.19.1"
+dependencies = [
+ "gpui-flow",
+ "gpui-kit",
+ "subspace-client-fleet",
+ "subspace-framework",
 ]
 
 [[package]]

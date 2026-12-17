@@ -1,0 +1,8 @@
+{
+  "title": "Full reading transcript with thinking, tool payloads, and unified diff",
+  "description": "At the Everything detail level, the full transcript pane displays prompts, thinking blocks with even borders, tool inputs/outputs, and inline unified diffs alongside sidebar detail controls.",
+  "background": "#181816",
+  "panels": [
+    {"image": "sample-transcript.png"}
+  ]
+}

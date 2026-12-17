@@ -1,0 +1,8 @@
+{
+  "title": "Session Flow hierarchical graph and sidebar transcript",
+  "description": "Zero-fleet sample mode shows Rear Admiral, Captains, Crew, slim inline sub-agent and nested sub-session mini nodes, and 4-level transcript controls in the Inspector sidebar.",
+  "background": "#181816",
+  "panels": [
+    {"image": "sample-graph.png"}
+  ]
+}

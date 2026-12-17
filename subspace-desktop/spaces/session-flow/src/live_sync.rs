@@ -1,0 +1,173 @@
+//! Live Stargate fleet synchronization, auto-selection, and zero-fleet sample
+//! fallback.
+
+use gpui_kit::{Context, Entity};
+use subspace_client_fleet::{FleetApi, FleetState};
+
+use crate::SessionFlow;
+use crate::live::fleet_state_banner;
+use crate::live_fetch::{apply_topology_fallback, start_flow_fetch};
+use crate::live_snapshot::empty_live_fleet;
+use crate::live_state::LiveFleetEntry;
+use crate::live_watch;
+use crate::model::FleetSource;
+
+pub(crate) fn refresh(board: &mut SessionFlow, cx: &mut Context<SessionFlow>) {
+    let Some(api) = board.live.api.clone() else {
+        return;
+    };
+    board.live.fleets = collect_fleet_entries(&api, cx);
+
+    if board.live.fleets.is_empty() {
+        if board.view.selected_source != FleetSource::Demo {
+            switch_to_sample_mode(board, cx);
+        }
+        return;
+    }
+
+    if should_auto_select_live_fleet(board)
+        && let Some(target) = preferred_live_fleet_id(&board.live.fleets)
+    {
+        select_live_fleet(board, &target, cx);
+        return;
+    }
+
+    if let FleetSource::LiveFleet { fleet_id } = board.view.selected_source.clone() {
+        sync_active_live_fleet(board, &fleet_id, &api, cx);
+    }
+    cx.notify();
+}
+
+pub(crate) fn follow(board: &mut SessionFlow, fleet_id: &str, cx: &mut Context<SessionFlow>) {
+    let Some(api) = board.live.api.clone() else {
+        return;
+    };
+    let fleet_name = api
+        .read(cx)
+        .fleet(fleet_id)
+        .map(|item| item.record.name)
+        .unwrap_or_else(|| fleet_id.to_owned());
+    board.live.clear_live_session_state();
+    board.live.data = Some(empty_live_fleet(fleet_id, &fleet_name, "Connecting…"));
+    board.live.follow = Some(api.update(cx, |fleets, cx| fleets.follow(fleet_id, cx)));
+    sync_active_live_fleet(board, fleet_id, &api, cx);
+}
+
+pub(crate) fn reload(board: &mut SessionFlow, cx: &mut Context<SessionFlow>) {
+    let FleetSource::LiveFleet { fleet_id } = board.view.selected_source.clone() else {
+        return;
+    };
+    let Some(api) = board.live.api.clone() else {
+        return;
+    };
+    board.live.loaded_flow_key = None;
+    board.live.unsupported_fleet = None;
+    board.live.transcript_cache.clear();
+    sync_active_live_fleet(board, &fleet_id, &api, cx);
+}
+
+pub(crate) fn select_live_fleet(
+    board: &mut SessionFlow,
+    fleet_id: &str,
+    cx: &mut Context<SessionFlow>,
+) {
+    board.stream_task = None;
+    board.view.reset_for_source(FleetSource::LiveFleet {
+        fleet_id: fleet_id.to_owned(),
+    });
+    follow(board, fleet_id, cx);
+    board.rebuild_main_graph(cx);
+    cx.notify();
+}
+
+fn should_auto_select_live_fleet(board: &SessionFlow) -> bool {
+    match &board.view.selected_source {
+        FleetSource::Demo => true,
+        FleetSource::LiveFleet { fleet_id } => {
+            !board.live.fleets.iter().any(|entry| entry.id == *fleet_id)
+        }
+    }
+}
+
+fn switch_to_sample_mode(board: &mut SessionFlow, cx: &mut Context<SessionFlow>) {
+    board.live.follow = None;
+    board.live.data = None;
+    board.live.clear_live_session_state();
+    board.view.reset_for_source(FleetSource::Demo);
+    board.rebuild_main_graph(cx);
+    board.start_demo_stream(cx);
+    cx.notify();
+}
+
+fn sync_active_live_fleet(
+    board: &mut SessionFlow,
+    fleet_id: &str,
+    api: &Entity<FleetApi>,
+    cx: &mut Context<SessionFlow>,
+) {
+    let fleets = api.read(cx);
+    let fleet_name = fleets
+        .fleet(fleet_id)
+        .map(|item| item.record.name)
+        .unwrap_or_else(|| fleet_id.to_owned());
+    let state = fleets.state(fleet_id);
+    let supports_flow = fleets.supports_session_flow(fleet_id);
+    let snapshot = fleets.snapshot(fleet_id);
+    let client = fleets.client(fleet_id).ok();
+    let conn_rev = fleets.connection_revision(fleet_id);
+
+    board.live.banner = fleet_state_banner(&state);
+    let has_overview = snapshot
+        .as_ref()
+        .and_then(|snap| snap.overview.as_ref())
+        .is_some();
+
+    if has_overview && supports_flow && board.live.unsupported_fleet.as_deref() == Some(fleet_id) {
+        board.live.unsupported_fleet = None;
+        board.live.loaded_flow_key = None;
+    }
+
+    if has_overview && !supports_flow {
+        apply_topology_fallback(board, fleet_id, &fleet_name, snapshot.as_ref(), cx);
+        return;
+    }
+
+    if let Some(client) = client {
+        let key = (fleet_id.to_owned(), board.view.age_filter, conn_rev);
+        let unsupported = board.live.unsupported_fleet.as_deref() == Some(fleet_id);
+        if !unsupported && board.live.loaded_flow_key.as_ref() != Some(&key) {
+            start_flow_fetch(board, key, fleet_name, client, cx);
+        }
+    } else {
+        let placeholder = empty_live_fleet(fleet_id, &fleet_name, state.label());
+        if board.live.data.as_ref() != Some(&placeholder) {
+            board.live.data = Some(placeholder);
+            board.rebuild_main_graph(cx);
+        }
+    }
+
+    live_watch::sync_watch(board, api, cx);
+}
+
+fn collect_fleet_entries(
+    api: &Entity<FleetApi>,
+    cx: &mut Context<SessionFlow>,
+) -> Vec<LiveFleetEntry> {
+    api.read(cx)
+        .fleets()
+        .into_iter()
+        .map(|info| LiveFleetEntry {
+            id: info.record.id,
+            name: info.record.name,
+            state: info.state,
+        })
+        .collect()
+}
+
+fn preferred_live_fleet_id(entries: &[LiveFleetEntry]) -> Option<String> {
+    entries
+        .iter()
+        .find(|entry| entry.state.is_live() || entry.state == FleetState::Ready)
+        .or_else(|| entries.first())
+        .map(|entry| entry.id.clone())
+}
