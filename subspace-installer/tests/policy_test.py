@@ -1144,11 +1144,13 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(backend["allowedTools"], ["Read"])
         self.assertIn("github_officer.operate", backend["systemPrompt"])
         self.assertIn("`pr-create`", backend["systemPrompt"])
-        self.assertIn("`pr-close`", backend["systemPrompt"])
+        self.assertNotIn("`pr-close`", backend["systemPrompt"])
+        compatible = roles.role_documents(cfg, captain, None, home, pr_close=True)
+        self.assertIn("`pr-close`", compatible["claudePrompt"])
         self.assertNotIn("`publish`", backend["systemPrompt"])
         self.assertIn(str(home / "outbox"), backend["systemPrompt"])
         captain["githubApp"]["contents"] = "read"
-        read_only = roles.role_documents(cfg, captain, None, home)
+        read_only = roles.role_documents(cfg, captain, None, home, pr_close=True)
         self.assertIn("`pr-status`", read_only["instructions"])
         self.assertNotIn("`pr-create`", read_only["instructions"])
         self.assertNotIn("`pr-close`", read_only["instructions"])
@@ -1158,15 +1160,24 @@ class FleetPolicyTests(unittest.TestCase):
         config["captainTools"] = "delegate"
         config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
         cfg = validate(config, officer_secrets())
-        captain = {**cfg["members"][1], "githubApp": {"contents": "write"}}
-        rear_admiral = {**cfg["members"][0], "githubApp": {"contents": "read"}}
+        captain = {**cfg["members"][1], "githubApp": {"contents": "write"}, "delegatesCoding": True}
+        rear_admiral = {**cfg["members"][0], "githubApp": {"contents": "write"}}
         resource = "subspace-github-officer pr-close *"
         allow = {"action": "shell", "resource": resource, "effect": "allow"}
 
-        self.assertIn(allow, runtime.harness_permissions(cfg, captain))
-        self.assertNotIn(allow, runtime.harness_permissions(cfg, rear_admiral))
-        captain["githubApp"]["contents"] = "read"
-        self.assertNotIn(allow, runtime.harness_permissions(cfg, captain))
+        with tempfile.TemporaryDirectory() as checkout, patch.object(
+            runtime, "stargate_checkout", return_value=Path(checkout)
+        ):
+            self.assertNotIn(allow, runtime.harness_permissions(cfg, captain))
+            cli = Path(checkout) / "scripts/github-officer.ts"
+            cli.parent.mkdir()
+            cli.write_text('export const requiredOptions = { "pr-close": ["pr", "expected-head"] };')
+            policy = runtime.harness_permissions(cfg, captain)
+            self.assertIn(allow, policy)
+            self.assertNotIn({**allow, "effect": "deny"}, policy)
+            self.assertNotIn(allow, runtime.harness_permissions(cfg, rear_admiral))
+            captain["githubApp"]["contents"] = "read"
+            self.assertNotIn(allow, runtime.harness_permissions(cfg, captain))
 
     def test_an_operator_rule_for_the_api_tools_stands(self):
         config = example_config()

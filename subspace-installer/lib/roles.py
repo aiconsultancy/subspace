@@ -273,13 +273,15 @@ def render(role, name, values):
     return Template((ROLES / role / name).read_text()).substitute(values)
 
 
-def github_officer_operations(cfg, person):
+def github_officer_operations(cfg, person, *, pr_close=False):
     app = person.get("githubApp")
     if not app or not officer_github_repositories(cfg):
         return []
     operations = ["check", "pr-status", "review-context"]
     if person["role"] == "captain" and app.get("contents", "write") == "write":
-        operations.extend(("pr-create", "pr-edit", "pr-close", "ready"))
+        operations.extend(("pr-create", "pr-edit", "ready"))
+        if pr_close:
+            operations.append("pr-close")
         if not person.get("delegatesCoding"):
             operations.extend(("push", "publish", "branch-create"))
         if person.get("mergeCheckouts") or person.get("mergeTargets"):
@@ -350,7 +352,7 @@ cannot support the required checks.""",
 }
 
 
-def role_documents(cfg, person, references, home, *, flint=False):
+def role_documents(cfg, person, references, home, *, flint=False, pr_close=False):
     """Instructions and skills for an officer, plus a system prompt per crew member it hosts."""
     role = person["role"].replace("_", "-")
     api = cfg.get("api") or {}
@@ -386,7 +388,7 @@ def role_documents(cfg, person, references, home, *, flint=False):
         )
     guard_status = "on" if (cfg.get("usageGuard") or {}).get("enabled") else "off"
     values["guardStatus"] = f"The automated usage guard is {guard_status} for this fleet."
-    github_ops = github_officer_operations(cfg, person)
+    github_ops = github_officer_operations(cfg, person, pr_close=pr_close)
     claude = (person.get("harness") or {}).get("type") == "claude-sdk"
     github_tool = "`github_officer.operate`" if claude else "`subspace-github-officer`"
     pull_request = (f"Open the pull request with {github_tool}, using `pr-create`." if "pr-create" in github_ops
