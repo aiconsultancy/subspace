@@ -361,14 +361,12 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
       yield* db
         .update(sqlite.channelStatuses)
         .set({ publishedAt: Date.now() - 31 * 24 * 60 * minute });
-      yield* db
-        .insert(sqlite.channelStatuses)
-        .values(
-          Array.from({ length: 22 }, (_, index) => ({
-            ...latest,
-            revision: latest.revision + index + 1,
-          })),
-        );
+      yield* db.insert(sqlite.channelStatuses).values(
+        Array.from({ length: 22 }, (_, index) => ({
+          ...latest,
+          revision: latest.revision + index + 1,
+        })),
+      );
       const page = (before?: number) =>
         channelStatus(owner!, f.fleet.id, { before }).pipe(
           Effect.provideService(SelectedDatabase, selected),
