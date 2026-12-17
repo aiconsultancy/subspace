@@ -48,6 +48,14 @@ The installer tests cover a clean profile, upgrades, downgrades, edits,
 links and separately configured installations. The plugin tests cover
 confirmation, selection and the credentials passed to the CLI.
 
+## Package releases
+
+The [release workflow](../../../../.github/workflows/publish-opencode.yml)
+checks the package on pull requests. A maintainer can build a stable desktop
+tag and inspect the tarball before publishing. Only the approved publish job
+can request an npm identity. The [release guide](../../../../integrations/opencode-fleet-pairing/PUBLISH.md)
+covers the first publication and subsequent releases.
+
 ## Screenshot evidence
 
 - [Install the plugin and keep the fleet link available](evidence/opencode-plugin-review.png)
@@ -68,6 +76,8 @@ Earlier views of the Space and its pairing control:
 
 ## Tasks
 
+- [x] Rehearse packing, inspecting and installing the tarball in a clean directory.
+- [ ] Initialise the npm package and verify trusted publishing on a later release.
 - [x] Offer plugin installation and updates in the fleet pairing menu.
 - [x] Verify both installation paths against the OpenCode 2.5.1 GUI endpoint.
 - [x] Check ship selection and terminal authentication with local fixtures.
