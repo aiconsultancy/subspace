@@ -10,7 +10,9 @@ use subspace_client_fleet::{Error, FleetAccess};
 use crate::SessionFlow;
 use crate::live::now_epoch_ms;
 use crate::live_activity::merge_live_activity;
-use crate::live_state::{LiveFleetState, fresh_client_for, has_live_access};
+use crate::live_state::{
+    LiveFleetState, fresh_client_for, handle_auth_refusal, has_live_access, is_auth_denied,
+};
 use crate::live_transcript::{merge_diffs, merge_transcript};
 use crate::live_watch;
 use crate::model::{ActiveTab, FleetSource};
@@ -121,12 +123,13 @@ fn fetch_details(
     diffs_supported: bool,
     cx: &mut Context<SessionFlow>,
 ) {
-    let Some((client, access)) = board
-        .live
-        .api
-        .as_ref()
-        .and_then(|api| api.read(cx).client_with_access(fleet_id).ok())
-    else {
+    let Some((client, access)) = board.live.api.as_ref().and_then(|api| {
+        let fleets = api.read(cx);
+        if is_auth_denied(&fleets.state(fleet_id)) {
+            return None;
+        }
+        fleets.client_with_access(fleet_id).ok()
+    }) else {
         return;
     };
     if !board.live.matches_access(fleet_id, &access) {
@@ -208,9 +211,29 @@ fn finish_details(
     board.live.transcript_task = None;
     board.live.loading_transcript = None;
     let (transcript_res, diff_opt) = outcome;
-    let Ok(page_opt) = transcript_res else {
-        cx.notify();
-        return;
+    let page_opt = match transcript_res {
+        Ok(page_opt) => page_opt,
+        Err(Error::TokenRefused | Error::Forbidden) => {
+            let name = board
+                .live
+                .data
+                .as_ref()
+                .map(|fleet| fleet.fleet_name.clone())
+                .unwrap_or_else(|| target.fleet_id.clone());
+            handle_auth_refusal(
+                board,
+                &target.fleet_id,
+                &name,
+                "Fleet API refused credentials.",
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+        Err(_) => {
+            cx.notify();
+            return;
+        }
     };
     let now_ms = now_epoch_ms();
     if let Some(fleet) = board.live.data.as_mut()

@@ -28,25 +28,27 @@ pub(crate) fn sidebar_transcript_section(
     let tokens = Tokens::current(cx);
     let detail = this.view.transcript_detail;
     let scope = this.view.transcript_scope;
+    let scoped_thread_id = this.view.scope.thread_id();
     let active_thread = this.active_thread();
-    let turns = select_turns(session, active_thread, scope);
+    let turns = select_turns(session, scoped_thread_id, scope);
 
     let controls = sidebar_controls_header(
         detail,
-        active_thread,
+        (scoped_thread_id, active_thread),
         scope,
         (turns.len(), session.turns.len()),
         cx,
     );
-    let empty_thread = (active_thread.is_some()
+    let empty_thread = (scoped_thread_id.is_some()
         && scope == TranscriptScope::ThreadOnly
         && turns.is_empty())
     .then(|| {
-        feedback::empty_line(
-            &tokens,
-            "sf-sidebar-thread-empty",
-            "No turns attributed to this thread. Choose Full to view all turns and diffs.",
-        )
+        let message = if active_thread.is_some() {
+            "No turns attributed to this thread. Choose Full to view all turns and diffs."
+        } else {
+            "Selected thread is no longer in the graph. Choose Full to view all turns and diffs."
+        };
+        feedback::empty_line(&tokens, "sf-sidebar-thread-empty", message)
     });
     let turn_blocks: Vec<AnyElement> = turns
         .into_iter()
@@ -65,13 +67,13 @@ pub(crate) fn sidebar_transcript_section(
 
 fn sidebar_controls_header(
     current: TranscriptDetail,
-    active_thread: Option<&ConversationThread>,
+    thread_ctx: (Option<&str>, Option<&ConversationThread>),
     scope: TranscriptScope,
     turn_counts: (usize, usize),
     cx: &mut Context<SessionFlow>,
 ) -> AnyElement {
     let pills = detail_controls_row(current, cx);
-    let thread_bar = thread_scope_row(active_thread, scope, turn_counts.0, turn_counts.1, cx);
+    let thread_bar = thread_scope_row(thread_ctx, scope, turn_counts, cx);
     v_flex()
         .w_full()
         .gap_1p5()
@@ -125,20 +127,19 @@ fn detail_controls_row(current: TranscriptDetail, cx: &mut Context<SessionFlow>)
 }
 
 fn thread_scope_row(
-    active_thread: Option<&ConversationThread>,
+    (scoped_thread_id, active_thread): (Option<&str>, Option<&ConversationThread>),
     scope: TranscriptScope,
-    shown: usize,
-    total: usize,
+    (shown, total): (usize, usize),
     cx: &mut Context<SessionFlow>,
 ) -> Option<AnyElement> {
-    let thread = active_thread?;
+    let thread_id = scoped_thread_id?;
     let tokens = Tokens::current(cx);
     let thread_only = scope == TranscriptScope::ThreadOnly;
+    let badge = active_thread
+        .map(|thread| thread.thread_ref.display_badge())
+        .unwrap_or_else(|| format!("Thread unavailable ({thread_id})"));
     let info = if thread_only {
-        format!(
-            "{} · {shown}/{total} turns",
-            thread.thread_ref.display_badge()
-        )
+        format!("{badge} · {shown}/{total} turns")
     } else {
         format!("Full session · {total} turns")
     };

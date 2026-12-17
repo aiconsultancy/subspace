@@ -111,6 +111,7 @@ fn pane_content(this: &SessionFlow, cx: &mut Context<SessionFlow>) -> AnyElement
             transcript::render(
                 &transcript::TranscriptView {
                     session,
+                    scoped_thread_id: this.view.scope.thread_id(),
                     active_thread: this.active_thread(),
                     detail: this.view.transcript_detail,
                     scope: this.view.transcript_scope,

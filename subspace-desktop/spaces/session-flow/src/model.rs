@@ -260,6 +260,15 @@ pub(crate) enum GraphScope {
     Thread(String),
 }
 
+impl GraphScope {
+    pub(crate) fn thread_id(&self) -> Option<&str> {
+        match self {
+            Self::AllSessions => None,
+            Self::Thread(id) => Some(id.as_str()),
+        }
+    }
+}
+
 /// Active tab inside the workspace pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ActiveTab {

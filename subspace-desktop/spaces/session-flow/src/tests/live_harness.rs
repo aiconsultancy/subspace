@@ -31,6 +31,7 @@ pub(super) fn wait_until(
 ) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
+        cx.executor().advance_clock(Duration::from_millis(250));
         cx.run_until_parked();
         if check(cx) {
             return;

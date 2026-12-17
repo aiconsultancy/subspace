@@ -8,7 +8,7 @@ use crate::SessionFlow;
 use crate::live::fleet_state_banner;
 use crate::live_fetch::{apply_topology_fallback, start_flow_fetch};
 use crate::live_snapshot::empty_live_fleet;
-use crate::live_state::{LiveFleetEntry, reconcile_live_access};
+use crate::live_state::{LiveFleetEntry, is_auth_denied, reconcile_live_access, reset_live_views};
 use crate::live_watch;
 use crate::model::FleetSource;
 
@@ -72,11 +72,11 @@ pub(crate) fn select_live_fleet(
     cx: &mut Context<SessionFlow>,
 ) {
     board.stream_task = None;
-    board.view.reset_for_source(FleetSource::LiveFleet {
+    board.view.selected_source = FleetSource::LiveFleet {
         fleet_id: fleet_id.to_owned(),
-    });
+    };
+    reset_live_views(board, cx);
     follow(board, fleet_id, cx);
-    board.rebuild_main_graph(cx);
     cx.notify();
 }
 
@@ -93,8 +93,8 @@ fn switch_to_sample_mode(board: &mut SessionFlow, cx: &mut Context<SessionFlow>)
     board.live.follow = None;
     board.live.data = None;
     board.live.clear_live_session_state();
-    board.view.reset_for_source(FleetSource::Demo);
-    board.rebuild_main_graph(cx);
+    board.view.selected_source = FleetSource::Demo;
+    reset_live_views(board, cx);
     board.start_demo_stream(cx);
     cx.notify();
 }
@@ -111,14 +111,16 @@ fn sync_active_live_fleet(
         .map(|item| item.record.name)
         .unwrap_or_else(|| fleet_id.to_owned());
     let state = fleets.state(fleet_id);
+    let denied = is_auth_denied(&state);
     let supports_flow = fleets.supports_session_flow(fleet_id);
     let snapshot = fleets.snapshot(fleet_id);
-    let client_access = fleets.client_with_access(fleet_id).ok();
+    let client_access = (!denied)
+        .then(|| fleets.client_with_access(fleet_id).ok())
+        .flatten();
     let conn_rev = fleets.connection_revision(fleet_id);
-    let next_access = fleets
-        .client_with_access(fleet_id)
-        .ok()
-        .map(|(_, access)| access);
+    let next_access = (!denied)
+        .then(|| fleets.client_with_access(fleet_id).ok().map(|(_, acc)| acc))
+        .flatten();
     reconcile_live_access(
         board,
         (fleet_id, &fleet_name, state.label()),

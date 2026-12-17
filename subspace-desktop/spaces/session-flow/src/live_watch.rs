@@ -11,7 +11,7 @@ use subspace_client_fleet::{ActivityWatch, Error, FleetAccess, FleetApi, FleetCl
 use crate::SessionFlow;
 use crate::live::now_epoch_ms;
 use crate::live_activity::merge_live_activity;
-use crate::live_state::has_live_access;
+use crate::live_state::{handle_auth_refusal, has_live_access, is_auth_denied};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -39,7 +39,14 @@ pub(crate) fn ensure_watch(
     let Some(api) = board.live.api.clone() else {
         return;
     };
-    let Ok((_, access)) = api.read(cx).client_with_access(fleet_id) else {
+    let Ok((_, access)) = ({
+        let fleets = api.read(cx);
+        if is_auth_denied(&fleets.state(fleet_id)) {
+            board.live.activity_watch = None;
+            return;
+        }
+        fleets.client_with_access(fleet_id)
+    }) else {
         board.live.activity_watch = None;
         return;
     };
@@ -85,12 +92,14 @@ pub(crate) fn sync_watch(
             return;
         };
         let fleets = api.read(cx);
-        let client_access = fleets.client_with_access(&watch.fleet_id).ok();
+        let state = fleets.state(&watch.fleet_id);
+        let client_access = (!is_auth_denied(&state))
+            .then(|| fleets.client_with_access(&watch.fleet_id).ok())
+            .flatten();
         let access_ok = board.live.matches_access(&watch.fleet_id, &watch.access)
             && client_access
                 .as_ref()
                 .is_some_and(|(_, current)| *current == watch.access);
-        let state = fleets.state(&watch.fleet_id);
         let news = fleets.activity_news(&watch.fleet_id, &watch.subject, watch.join.next());
         let client = client_access.map(|(client, _)| client);
         (access_ok, client, state, news)
@@ -168,6 +177,23 @@ fn finish_fetch(
         || watch.access != target.access
         || watch.subject != target.subject
     {
+        return;
+    }
+    if let Err(Error::TokenRefused | Error::Forbidden) = &result {
+        let name = board
+            .live
+            .data
+            .as_ref()
+            .map(|fleet| fleet.fleet_name.clone())
+            .unwrap_or_else(|| target.fleet_id.clone());
+        handle_auth_refusal(
+            board,
+            &target.fleet_id,
+            &name,
+            "Fleet API refused credentials.",
+            cx,
+        );
+        cx.notify();
         return;
     }
     watch.join.finish_fetch(result);

@@ -23,6 +23,7 @@ const PULSE_FRAMES: usize = 3;
 
 pub(crate) struct TranscriptView<'a> {
     pub session: Option<&'a SessionRecord>,
+    pub scoped_thread_id: Option<&'a str>,
     pub active_thread: Option<&'a ConversationThread>,
     pub detail: TranscriptDetail,
     pub scope: TranscriptScope,
@@ -44,8 +45,9 @@ pub(crate) fn render(view: &TranscriptView<'_>, cx: &App) -> AnyElement {
             ))
             .into_any_element();
     };
-
-    let filtered_turns = select_turns(session, view.active_thread, view.scope);
+    let filtered_turns = select_turns(session, view.scoped_thread_id, view.scope);
+    let thread_notice =
+        thread_scope_blocks(view, filtered_turns.len(), session.turns.len(), &tokens);
     let mut column = v_flex()
         .w_full()
         .max_w(px(workspace::READING_WIDTH_PX))
@@ -53,34 +55,14 @@ pub(crate) fn render(view: &TranscriptView<'_>, cx: &App) -> AnyElement {
         .px(workspace::text_edge(&tokens))
         .py_5()
         .gap_5()
-        .child(header_summary(session, &tokens, cx));
-
-    if let Some(thread) = view.active_thread
-        && view.scope == TranscriptScope::ThreadOnly
-    {
-        column = column.child(thread_slice_banner(
-            thread,
-            filtered_turns.len(),
-            session.turns.len(),
-            &tokens,
-        ));
-        if filtered_turns.is_empty() {
-            column = column.child(feedback::empty_line(
-                &tokens,
-                "sf-transcript-thread-empty",
-                "No turns in this session are attributed to this thread. Switch to Full session to inspect all turns and session-wide diffs.",
-            ));
-        }
-    }
-
+        .child(header_summary(session, &tokens, cx))
+        .children(thread_notice);
     for (number, turn) in filtered_turns {
         column = column.child(render_turn(number, turn, view.detail, &tokens, cx));
     }
-
     if session.status == SessionStatus::Streaming {
         column = column.child(streaming_banner(view.stream_ticks, &tokens));
     }
-
     v_flex()
         .id("sf-transcript-scroll")
         .size_full()
@@ -91,13 +73,44 @@ pub(crate) fn render(view: &TranscriptView<'_>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+fn thread_scope_blocks(
+    view: &TranscriptView<'_>,
+    shown: usize,
+    total: usize,
+    tokens: &Tokens,
+) -> Vec<AnyElement> {
+    let Some(thread_id) = view.scoped_thread_id else {
+        return Vec::new();
+    };
+    if view.scope != TranscriptScope::ThreadOnly {
+        return Vec::new();
+    }
+    let badge = view
+        .active_thread
+        .map(|thread| thread.thread_ref.display_badge())
+        .unwrap_or_else(|| format!("Unavailable thread ({thread_id})"));
+    let mut blocks = vec![thread_slice_banner(&badge, shown, total, tokens)];
+    if shown == 0 {
+        let empty_msg = if view.active_thread.is_some() {
+            "No turns in this session are attributed to this thread. Switch to Full session to inspect all turns and session-wide diffs."
+        } else {
+            "Selected thread is no longer in the current graph. Switch to Full session to inspect all turns and session-wide diffs."
+        };
+        blocks.push(
+            feedback::empty_line(tokens, "sf-transcript-thread-empty", empty_msg)
+                .into_any_element(),
+        );
+    }
+    blocks
+}
+
 pub(crate) fn select_turns<'a>(
     session: &'a SessionRecord,
-    active_thread: Option<&ConversationThread>,
+    scoped_thread_id: Option<&str>,
     scope: TranscriptScope,
 ) -> Vec<(usize, &'a TranscriptTurn)> {
-    let thread_id = match (active_thread, scope) {
-        (Some(thread), TranscriptScope::ThreadOnly) => Some(thread.id.as_str()),
+    let thread_id = match (scoped_thread_id, scope) {
+        (Some(id), TranscriptScope::ThreadOnly) => Some(id),
         _ => None,
     };
     session
@@ -109,16 +122,9 @@ pub(crate) fn select_turns<'a>(
         .collect()
 }
 
-fn thread_slice_banner(
-    thread: &ConversationThread,
-    shown: usize,
-    total: usize,
-    tokens: &Tokens,
-) -> AnyElement {
-    let label = format!(
-        "Thread view · {} ({shown} of {total} turns in this long-running session)",
-        thread.thread_ref.display_badge(),
-    );
+fn thread_slice_banner(badge: &str, shown: usize, total: usize, tokens: &Tokens) -> AnyElement {
+    let label =
+        format!("Thread view · {badge} ({shown} of {total} turns in this long-running session)");
     h_flex()
         .w_full()
         .items_center()

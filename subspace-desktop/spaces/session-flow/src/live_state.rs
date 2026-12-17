@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use gpui_kit::{Context, Entity, Subscription, Task};
 use subspace_client_fleet::navigation::OpenSessionFlowThread;
-use subspace_client_fleet::{FleetAccess, FleetApi, FleetClient, FleetFollow, FleetState};
+use subspace_client_fleet::{FleetAccess, FleetApi, FleetClient, FleetFollow, FleetState, Link};
 
 use crate::SessionFlow;
 use crate::live_details::CachedSessionDetails;
@@ -98,6 +98,40 @@ impl LiveFleetState {
     }
 }
 
+/// Return `true` when the shared fleet feed reports a confirmed credential refusal.
+pub(crate) fn is_auth_denied(state: &FleetState) -> bool {
+    matches!(
+        state,
+        FleetState::Followed(Link::TokenRefused | Link::Forbidden)
+    )
+}
+
+/// Clear all rendered graphs, caches, and watches after a confirmed 401/403 refusal.
+pub(crate) fn handle_auth_refusal(
+    board: &mut SessionFlow,
+    fleet_id: &str,
+    fleet_name: &str,
+    detail: &str,
+    cx: &mut Context<SessionFlow>,
+) {
+    board.live.clear_details_and_watch();
+    board.live.data = Some(empty_live_fleet(fleet_id, fleet_name, detail));
+    reset_live_views(board, cx);
+}
+
+/// Reset both graph canvases and open sub-view navigation state after losing or
+/// switching fleet access so no stale session cards remain visible.
+pub(crate) fn reset_live_views(board: &mut SessionFlow, cx: &mut Context<SessionFlow>) {
+    let source = board.view.selected_source.clone();
+    board.view.reset_for_source(source);
+    board.view.selected_id = None;
+    board
+        .canvases
+        .subagents
+        .set_graph(Vec::new(), Vec::new(), None, cx);
+    board.rebuild_main_graph(cx);
+}
+
 /// Return a ready `FleetClient` only if `board` and `FleetApi` still grant the
 /// exact `FleetAccess` (address and credential revision) for `fleet_id`.
 pub(crate) fn fresh_client_for(
@@ -109,13 +143,11 @@ pub(crate) fn fresh_client_for(
     if !board.live.matches_access(fleet_id, access) {
         return None;
     }
-    let (client, current) = board
-        .live
-        .api
-        .as_ref()?
-        .read(cx)
-        .client_with_access(fleet_id)
-        .ok()?;
+    let fleets = board.live.api.as_ref()?.read(cx);
+    if is_auth_denied(&fleets.state(fleet_id)) {
+        return None;
+    }
+    let (client, current) = fleets.client_with_access(fleet_id).ok()?;
     (current == *access).then_some(client)
 }
 
@@ -129,8 +161,8 @@ pub(crate) fn has_live_access(
     fresh_client_for(board, fleet_id, access, cx).is_some()
 }
 
-/// Clear cached data, watches, and in-flight generations whenever `fleet_id`'s
-/// `FleetAccess` (address or credential revision) is revoked or replaced.
+/// Clear cached data, watches, both canvases, and in-flight generations whenever
+/// `fleet_id`'s `FleetAccess` (address or credential revision) is revoked or replaced.
 pub(crate) fn reconcile_live_access(
     board: &mut SessionFlow,
     (fleet_id, fleet_name, state_label): (&str, &str, &str),
@@ -150,6 +182,6 @@ pub(crate) fn reconcile_live_access(
     board.live.active_access = next_access.map(|access| (fleet_id.to_owned(), access));
     if had_access {
         board.live.data = Some(empty_live_fleet(fleet_id, fleet_name, state_label));
-        board.rebuild_main_graph(cx);
+        reset_live_views(board, cx);
     }
 }

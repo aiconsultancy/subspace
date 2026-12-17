@@ -1,10 +1,13 @@
-//! Regression tests for credential revocation/replacement invalidation and
-//! strict thread turn attribution in `ThreadOnly` vs `FullSession` views.
+//! Regression tests for credential revocation/replacement invalidation (including
+//! gateway feed refusals and Sub-agents canvas cleanup) and strict thread turn
+//! attribution in `ThreadOnly` vs `FullSession` views.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use subspace_client_fleet::{FleetAccess, FleetApi, FleetState, Link};
 use subspace_framework::client_test_support::Mock;
 use subspace_framework::core::Secret;
 
@@ -18,17 +21,45 @@ use super::live_harness::{
 use super::thread_fixtures::{
     TWO_THREAD_ACTIVITY_JSON, TWO_THREAD_FLOW_JSON, TWO_THREAD_TRANSCRIPT_JSON,
 };
+use crate::SessionFlow;
 use crate::live_activity::merge_live_activity;
 use crate::live_state::{fresh_client_for, has_live_access};
 use crate::live_sync;
-use crate::model::{FleetSource, GraphScope, TranscriptScope};
+use crate::model::{ActiveTab, FleetSource, GraphScope, TranscriptScope};
 use crate::transcript::select_turns;
 
 const TEST_NOW_MS: i64 = 1_750_000_000_000;
 
-fn counting_live_mock(diff_calls: Arc<AtomicUsize>) -> Mock {
+fn counting_live_mock(
+    diff_calls: Arc<AtomicUsize>,
+    refuse_events: Option<Arc<AtomicBool>>,
+) -> Mock {
     Mock::new(move |req| match req.path.split('?').next().unwrap_or("") {
-        "/api/v1/fleet" => (200, FLEET_OVERVIEW_WITH_FLOW.to_owned()),
+        "/api/v1/fleet" => {
+            if refuse_events
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+            {
+                (401, String::new())
+            } else {
+                (200, FLEET_OVERVIEW_WITH_FLOW.to_owned())
+            }
+        }
+        "/api/v1/events" => {
+            if let Some(flag) = refuse_events.as_ref() {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !flag.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if flag.load(Ordering::Acquire) {
+                    (401, String::new())
+                } else {
+                    (404, String::new())
+                }
+            } else {
+                (404, String::new())
+            }
+        }
         "/api/v1/session-flow" => (200, LIVE_FLOW_JSON.to_owned()),
         "/api/v1/session-flow/sessions/ses_crew_1/transcript" => {
             (200, LIVE_TRANSCRIPT_JSON.to_owned())
@@ -48,11 +79,35 @@ fn has_bearer_request(mock: &Mock, prefix: &str, token: &str) -> bool {
         .any(|req| req.path.starts_with(prefix) && req.headers.contains(&header))
 }
 
+fn assert_cleared_views(board: &Entity<SessionFlow>, cx: &mut VisualTestContext) {
+    board.read_with(cx, |this, cx| {
+        assert!(this.live.active_access.is_none());
+        assert!(this.live.transcript_cache.is_empty());
+        assert!(this.live.activity_watch.is_none());
+        assert_eq!(this.view.active_tab, ActiveTab::Graph);
+        assert!(this.view.subagents_parent_id.is_none());
+        assert!(this.view.transcript_session_id.is_none());
+        assert_eq!(this.canvases.subagents.summary_counts(cx).0, 0);
+        assert!(
+            this.live
+                .data
+                .as_ref()
+                .is_none_or(|fleet| fleet.find_session("crew-nova").is_none())
+        );
+    });
+}
+
 #[gpui_kit::test]
-fn clearing_token_invalidates_in_flight_reads_cache_and_followup_diff(cx: &mut TestAppContext) {
+fn clearing_token_invalidates_reads_subagents_canvas_and_followup_diff(cx: &mut TestAppContext) {
     let diff_calls = Arc::new(AtomicUsize::new(0));
-    let mock = counting_live_mock(Arc::clone(&diff_calls));
+    let mock = counting_live_mock(Arc::clone(&diff_calls), None);
     let (board, api, cx) = mount_aurora_live(cx, mock.base_url());
+
+    board.update(cx, |this, cx| this.open_subagents("crew-nova", None, cx));
+    board.read_with(cx, |this, cx| {
+        assert_eq!(this.view.active_tab, ActiveTab::Subagents);
+        assert!(this.canvases.subagents.summary_counts(cx).0 > 0);
+    });
 
     let old_access = api
         .read_with(cx, |fleets, _| fleets.client_with_access("aurora").ok())
@@ -74,35 +129,55 @@ fn clearing_token_invalidates_in_flight_reads_cache_and_followup_diff(cx: &mut T
     draw(cx);
 
     assert_eq!(diff_calls.load(Ordering::SeqCst), 0);
+    assert_cleared_views(&board, cx);
     board.read_with(cx, |this, _| {
-        assert!(this.live.active_access.is_none());
         assert_ne!(this.live.flow_generation, old_flow_gen);
         assert_ne!(this.live.transcript_generation, old_transcript_gen);
-        assert!(this.live.transcript_cache.is_empty());
-        assert!(this.live.activity_watch.is_none());
-        assert!(
-            this.live
-                .data
-                .as_ref()
-                .is_none_or(|fleet| fleet.find_session("crew-nova").is_none())
-        );
     });
 }
 
-#[gpui_kit::test]
-fn replacing_token_clears_cached_details_and_reloads_with_new_credentials(cx: &mut TestAppContext) {
-    let mock = counting_live_mock(Arc::new(AtomicUsize::new(0)));
-    let (board, api, cx) = mount_aurora_live(cx, mock.base_url());
-
+fn open_crew_views_and_access(
+    board: &Entity<SessionFlow>,
+    api: &Entity<FleetApi>,
+    cx: &mut VisualTestContext,
+) -> FleetAccess {
+    board.update(cx, |this, cx| this.open_subagents("crew-nova", None, cx));
     board.update(cx, |this, cx| this.open_transcript("crew-nova", None, cx));
     wait_until(cx, |cx| {
         board.read_with(cx, |this, _| !this.live.transcript_cache.is_empty())
     });
+    api.read_with(cx, |fleets, _| fleets.client_with_access("aurora").ok())
+        .expect("ready access")
+        .1
+}
 
-    let old_access = api
-        .read_with(cx, |fleets, _| fleets.client_with_access("aurora").ok())
-        .expect("old access")
-        .1;
+#[gpui_kit::test]
+fn gateway_feed_token_refusal_clears_graph_subagents_and_cache(cx: &mut TestAppContext) {
+    let refuse = Arc::new(AtomicBool::new(false));
+    let mock = counting_live_mock(Arc::new(AtomicUsize::new(0)), Some(Arc::clone(&refuse)));
+    let (board, api, cx) = mount_aurora_live(cx, mock.base_url());
+    let old_access = open_crew_views_and_access(&board, &api, cx);
+
+    refuse.store(true, Ordering::Release);
+    wait_until(cx, |cx| {
+        api.read_with(cx, |fleets, _| {
+            fleets.state("aurora") == FleetState::Followed(Link::TokenRefused)
+        })
+    });
+    draw(cx);
+
+    board.update(cx, |this, cx| {
+        assert!(fresh_client_for(this, "aurora", &old_access, cx).is_none());
+    });
+    assert_cleared_views(&board, cx);
+}
+
+#[gpui_kit::test]
+fn replacing_token_clears_subagents_and_cache_then_reloads(cx: &mut TestAppContext) {
+    let mock = counting_live_mock(Arc::new(AtomicUsize::new(0)), None);
+    let (board, api, cx) = mount_aurora_live(cx, mock.base_url());
+    let old_access = open_crew_views_and_access(&board, &api, cx);
+
     let replaced = api.update(cx, |fleets, cx| {
         fleets.save_token("aurora", Secret::new("replacement-token"), cx)
     });
@@ -111,6 +186,12 @@ fn replacing_token_clears_cached_details_and_reloads_with_new_credentials(cx: &m
         assert!(fresh_client_for(this, "aurora", &old_access, cx).is_none());
     });
 
+    wait_for_live_session(&board, "crew-nova", cx);
+    board.read_with(cx, |this, cx| {
+        assert_eq!(this.view.active_tab, ActiveTab::Graph);
+        assert_eq!(this.canvases.subagents.summary_counts(cx).0, 0);
+    });
+    board.update(cx, |this, cx| this.open_transcript("crew-nova", None, cx));
     wait_until(cx, |_| {
         has_bearer_request(&mock, "/api/v1/session-flow?", "replacement-token")
             && has_bearer_request(
@@ -123,10 +204,6 @@ fn replacing_token_clears_cached_details_and_reloads_with_new_credentials(cx: &m
                 "/api/v1/session-flow/sessions/ses_crew_1/diff",
                 "replacement-token",
             )
-    });
-    wait_for_live_session(&board, "crew-nova", cx);
-    board.read_with(cx, |this, _| {
-        assert!(!this.live.transcript_cache.is_empty())
     });
 }
 
@@ -143,7 +220,7 @@ fn two_thread_mock() -> Mock {
 }
 
 #[gpui_kit::test]
-fn thread_only_hides_other_threads_live_turns_and_session_diffs(cx: &mut TestAppContext) {
+fn thread_only_hides_other_threads_missing_threads_live_turns_and_diffs(cx: &mut TestAppContext) {
     let mock = two_thread_mock();
     let (client, mut fleet) = load_fleet_with_details(mock.base_url(), "ses_lark", TEST_NOW_MS);
     assert_eq!(
@@ -153,22 +230,18 @@ fn thread_only_hides_other_threads_live_turns_and_session_diffs(cx: &mut TestApp
             .thread_id,
         None
     );
-
     let live = client.activity("lark", None).expect("activity");
     assert!(merge_live_activity(&mut fleet, &live, TEST_NOW_MS));
 
     let captain = fleet.find_session("captain-lark").expect("captain");
-    let in_a = select_turns(
-        captain,
-        Some(&fleet.conversations[0]),
-        TranscriptScope::ThreadOnly,
-    );
+    let in_a = select_turns(captain, Some("thread-a"), TranscriptScope::ThreadOnly);
     assert_eq!(in_a.len(), 1);
     assert_eq!(in_a[0].1.id, "turn-a");
+    assert!(select_turns(captain, Some("thread-b"), TranscriptScope::ThreadOnly).is_empty());
     assert!(
         select_turns(
             captain,
-            Some(&fleet.conversations[1]),
+            Some("aged-out-thread"),
             TranscriptScope::ThreadOnly
         )
         .is_empty()
@@ -176,7 +249,7 @@ fn thread_only_hides_other_threads_live_turns_and_session_diffs(cx: &mut TestApp
     assert_eq!(
         select_turns(
             captain,
-            Some(&fleet.conversations[1]),
+            Some("aged-out-thread"),
             TranscriptScope::FullSession
         )
         .len(),
@@ -185,12 +258,15 @@ fn thread_only_hides_other_threads_live_turns_and_session_diffs(cx: &mut TestApp
 
     let (board, cx) = mount_with_fleet(cx, Vec::new(), None);
     board.update(cx, |this, cx| {
+        fleet.conversations.retain(|conv| conv.id != "thread-b");
         this.live.data = Some(fleet);
         this.view.selected_source = FleetSource::LiveFleet {
             fleet_id: "aurora".to_owned(),
         };
         this.select_scope(GraphScope::Thread("thread-b".to_owned()), cx);
         this.focus_node("captain-lark", None, cx);
+        assert!(this.active_thread().is_none());
+        assert_eq!(this.view.scope.thread_id(), Some("thread-b"));
     });
     draw(cx);
     board.update(cx, |this, cx| {
