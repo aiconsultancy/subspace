@@ -1,0 +1,19 @@
+{
+  "title": "Preview and expand the timeline",
+  "description": "Hover to preview recent steps. Click the status line or press Space or Enter to see the timeline.",
+  "crop": [
+    1121,
+    39,
+    1440,
+    442
+  ],
+  "panels": [
+    {
+      "image": "hover.png"
+    },
+    {
+      "image": "expanded.png"
+    }
+  ],
+  "layout": "side-by-side"
+}

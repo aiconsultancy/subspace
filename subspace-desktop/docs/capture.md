@@ -299,7 +299,8 @@ the configuration's on the loopback connection. `--status` gives `aurora-lark` a
 capture build joins, so a capture that shows another buffer meanwhile finds
 them new; `--thread` adds two requests to `aurora-lark` with its threaded
 progress notices and replies, one finished and one still working, for the
-Thread tab; `--reactions` has people react to some lines and, with
+Thread tab. Add `--attributed` to `--thread` for requests sent on behalf of another person.
+`--reactions` has people react to some lines and, with
 `--thread`, sela react with ✋ to the running request; restart the server
 and the fixture before each capture.
 

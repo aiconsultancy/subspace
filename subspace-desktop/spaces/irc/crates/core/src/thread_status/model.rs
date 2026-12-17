@@ -331,6 +331,7 @@ fn settled_line(entry: &Entry, agent: String, ending: &Ending) -> Shown {
         label: match ending.outcome {
             Some(Outcome::Failed) => "Failed",
             Some(Outcome::Completed) => "Done",
+            Some(Outcome::NoOutput) => "No output",
             None => "Ended",
         },
         stale: None,

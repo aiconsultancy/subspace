@@ -1,5 +1,5 @@
 //! The **Thread** tab: the chosen thread of the conversation in front, top
-//! to bottom its root message, a request's status timeline as a plain list,
+//! to bottom its root message, a request's expandable status line,
 //! then the replies grouped by author as the transcript groups them, or an
 //! honest line when there are none. With no thread chosen it says how to
 //! open one. Its footer holds the reply editor and its delivery scope. See [`crate::thread`].
@@ -119,6 +119,12 @@ fn content(
                 .children(
                     thread
                         .timeline
+                        .as_ref()
+                        .map(|timeline| steps::summary(timeline, board, buffer)),
+                )
+                .children(
+                    thread
+                        .timeline
                         .is_none()
                         .then(|| {
                             let tokens = Tokens::current(cx);
@@ -137,6 +143,7 @@ fn content(
             thread
                 .timeline
                 .as_ref()
+                .filter(|_| board.threads.status_expanded(buffer))
                 .map(|timeline| steps::section(timeline, (board, buffer, thread), cx)),
         )
         .child(replies(thread, (board, buffer), &context, cx))

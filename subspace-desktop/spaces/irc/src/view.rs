@@ -73,6 +73,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         inspector_crew_focus: inspector::crew::CrewFocus::new(cx),
         inspector_activity: None,
         inspector_activity_action: cx.focus_handle().tab_stop(true),
+        inspector_thread_status: cx.focus_handle().tab_stop(true),
         threads: Default::default(),
         seen_groups: Default::default(),
         selection_group: None,
