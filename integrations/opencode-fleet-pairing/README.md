@@ -49,6 +49,15 @@ run the launcher from a trusted directory. Use the same package as the GUI.
 OpenCode's plugin installer only registers the GUI and does not add the
 launcher to your shell's PATH.
 
+The launcher checks for OpenCode before asking for a link. It uses the same
+absolute executable for the version check and the session. Put OpenCode on
+your PATH in a standard system, Homebrew or MacPorts bin directory, or in
+`~/.opencode/bin`, `~/.local/bin`, `~/.bun/bin` or `~/bin`. Only these
+directories reach the child process. The executable must resolve inside
+one of them or the OpenCode package directory of a supported Homebrew
+or system npm installation. For a custom installation, install the trusted
+binary directly into `~/.local/bin`.
+
 ```sh
 npx @aiconsultancy/subspace-fleet
 ```
