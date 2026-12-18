@@ -2060,6 +2060,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         except fleet_records.Refused as error:
             raise Invalid(str(error)) from None
     integrations = integrations_config(cfg)
+    require(not (integrations.get("teams") or {}).get("projectChatAccess") or agents[0]["harness"]["type"] == "opencode",
+            "Signed Teams project chat requires a rear admiral on the shared OpenCode gateway.")
     check_officer_slack(agents, integrations["slack"])
     compatible_ref = (shared_fleet_dispatch_ref(STARGATE_RELEASE, STARGATE_REF)
                       if dispatch and dispatch["enabled"] and dispatch["readyOffers"] else STARGATE_REF)

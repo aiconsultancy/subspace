@@ -1469,10 +1469,16 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     if "fleetAudit" in answers:
         config["irc"]["fleetAudit"] = answers["fleetAudit"]
     previous = read_json(INPUTS / "fleet.json", {})
-    previous_irc = previous.get("irc", {})
-    if config["irc"]["mode"] == "remote" and isinstance(previous_irc, dict) and "permissionSource" in previous_irc:
-        config["irc"]["permissionSource"] = previous_irc["permissionSource"]
-        config["irc"].pop("allowedAccounts")
+    installed_path = FLEET_ETC / "fleet.json"
+    installed = read_json(installed_path, {}) if os.access(installed_path, os.R_OK) else {}
+    for existing in (installed, previous):
+        existing_irc = existing.get("irc", {})
+        if isinstance(existing_irc, dict) and "permissionSource" in existing_irc:
+            if config["irc"]["mode"] != "remote":
+                raise SetupError("The fleet uses API-backed IRC permissions. Change the permission source explicitly before switching to local IRC.")
+            config["irc"]["permissionSource"] = existing_irc["permissionSource"]
+            config["irc"].pop("allowedAccounts")
+            break
     if endpoints := answers.get("agentEgress", previous.get("agentEgress", [])):
         config["agentEgress"] = endpoints
     if answers.get("captainPeerMessages", previous.get("captainPeerMessages", False)):

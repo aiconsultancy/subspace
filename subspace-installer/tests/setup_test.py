@@ -765,9 +765,16 @@ class SetupInputsTests(unittest.TestCase):
         rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, api)
         self.assertEqual(rebuilt["irc"]["permissionSource"], "subspace")
         self.assertNotIn("allowedAccounts", rebuilt["irc"])
-        standalone = fleet_setup.fleet_config({**answers, "irc": "local"}, members, "a" * 40)
-        self.assertIn("allowedAccounts", standalone["irc"])
-        self.assertNotIn("permissionSource", standalone["irc"])
+        with self.assertRaisesRegex(fleet_setup.SetupError, "permission source explicitly"):
+            fleet_setup.fleet_config({**answers, "irc": "local"}, members, "a" * 40)
+        installed_path = fleet_setup.INPUTS / "installed"
+        installed_path.mkdir()
+        (fleet_setup.INPUTS / "fleet.json").unlink()
+        fleet_setup.write_json(installed_path / "fleet.json", config)
+        with patch.object(fleet_setup, "FLEET_ETC", installed_path):
+            rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, api)
+        self.assertEqual(rebuilt["irc"]["permissionSource"], "subspace")
+        self.assertNotIn("allowedAccounts", rebuilt["irc"])
 
     def test_monitoring_reuses_private_credentials_for_an_installed_watch(self):
         watch = {"source": {"type": "sentry", "tokenEnv": "STARGATE_MONITOR_SENTRY"}}
