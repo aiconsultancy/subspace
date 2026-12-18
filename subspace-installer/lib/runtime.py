@@ -1420,7 +1420,7 @@ def require_officer_tool_sources(cfg, installed_only=False):
     dispatch = cfg.get("agentDispatch") or {}
     if status:
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
-        fleet = status.get("fleet") or dispatch.get("fleet")
+        fleet = status.get("fleet")
         independent_fleet = () if dispatch and not (fleet and re.fullmatch(UUID, fleet)) else (
             ("src/subspace/start.ts", "host.expectedFleet ?? section.channelStatus?.fleet"),
         )
@@ -1918,7 +1918,10 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         require(all(person["harness"]["type"] == "opencode" for person in agents),
                 "fleetCheckout needs all officers on the same OpenCode fleet gateway.")
     peer_messages = boolean(cfg.get("captainPeerMessages", False))
-    dispatch = agent_dispatch_config(cfg.get("agentDispatch", {}), api, agents)
+    dispatch_options = cfg.get("agentDispatch", {})
+    dispatch = agent_dispatch_config(dispatch_options, api, agents)
+    if status := (api or {}).get("channelStatus"):
+        status.setdefault("fleet", dispatch_options.get("fleet", slug))
     require_reply_dispatch(dispatch, irc["auditChannel"])
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = cfg.get("operatorUsers", [])
@@ -2816,10 +2819,9 @@ def subspace_agents_settings(cfg, gateway_home):
             "ircNick": person["account"], "socketPath": str(agent_socket(person["id"])),
         })
     status = cfg["api"].get("channelStatus")
-    dispatch_fleet = (cfg.get("agentDispatch") or {}).get("fleet", cfg["slug"])
     return {
         "enabled": True, "api": {"baseUrl": cfg["api"]["origin"]},
-        **({"channelStatus": {"fleet": dispatch_fleet, **status}} if status else {}),
+        **({"channelStatus": status} if status else {}),
         "enrolment": {"tokenFile": str(gateway_home / ENROLMENT_TOKEN)}, "officers": officers,
     }
 
@@ -4961,8 +4963,9 @@ def agent_dispatch_settings(cfg):
     api = {"socketPath": str(agent_socket(rear["id"]))} if signed else {
         "baseUrl": cfg["api"]["url"], "tokenEnv": DISPATCH_TOKEN_ENV,
     }
+    status = (cfg.get("api") or {}).get("channelStatus") or {}
     block = {
-        "enabled": dispatch["enabled"], "fleet": dispatch.get("fleet", cfg["slug"]),
+        "enabled": dispatch["enabled"], "fleet": dispatch.get("fleet", status.get("fleet", cfg["slug"])),
         "api": api,
         "messaging": {"type": "irc", "registration": rear["id"], "channel": cfg["irc"]["commandChannel"]},
         "captainAccounts": accounts,

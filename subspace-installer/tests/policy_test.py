@@ -2515,9 +2515,16 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertNotEqual(cfg["slug"], "registered-fleet")
         self.assertEqual(settings["channelStatus"], {"fleet": "registered-fleet", "intervalMinutes": 240})
         self.config["agentDispatch"]["enabled"] = False
-        api["channelStatus"]["fleet"] = "registered-fleet"
         cfg = validate(self.config, self.secrets)
         self.assertIsNone(cfg["agentDispatch"])
+        self.assertEqual(runtime.subspace_agents_settings(cfg, Path("/example"))["channelStatus"],
+                         settings["channelStatus"])
+        self.config["agentDispatch"] = {"enabled": True}
+        api["channelStatus"]["fleet"] = "registered-fleet"
+        cfg = validate(self.config, self.secrets)
+        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
+            dispatch, _ = runtime.agent_dispatch_settings(cfg)
+        self.assertEqual(dispatch["fleet"], "registered-fleet")
         self.assertEqual(runtime.subspace_agents_settings(cfg, Path("/example"))["channelStatus"],
                          settings["channelStatus"])
         api["channelStatus"]["fleet"] = "invalid/fleet"
