@@ -229,8 +229,8 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
             f"        meta skuid {uid} ct state established,related accept",
         ]
         if targets:
-            allowed = ", ".join(str(target) for target in sorted(targets))
-            scoped.append(f"        meta skuid {uid} ip daddr 127.0.0.1 tcp dport {{ {allowed} }} accept")
+            target_ports = ", ".join(str(target) for target in sorted(targets))
+            scoped.append(f"        meta skuid {uid} ip daddr 127.0.0.1 tcp dport {{ {target_ports} }} accept")
         if aliases:
             redirected = ", ".join(str(target) for target in sorted(aliases.values()))
             scoped.append(f'        oifname "lo" meta skuid {uid} ip daddr 127.0.0.1 ct status dnat '

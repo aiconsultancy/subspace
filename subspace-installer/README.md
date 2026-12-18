@@ -3653,7 +3653,8 @@ link-local ranges, plus IPv6 unique-local and link-local ranges. The VM's
 configured DNS resolvers remain reachable. Set extra TCP destinations in
 `agentEgress` or pass `subspace-setup --agent-egress DESTINATION`. Repeat the
 flag to replace the saved list with several entries. Use `--agent-egress ''`
-to clear the list.
+to clear the list. The installer renders these officer rules separately from
+the loopback gateway's target ports.
 
 Use `HOST:PORT` for a hostname or IPv4 address and `[IPv6]:PORT` for a literal
 IPv6 address. Re-run setup when a hostname's destination addresses change.
