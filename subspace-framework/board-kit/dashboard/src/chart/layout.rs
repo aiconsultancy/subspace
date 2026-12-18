@@ -56,14 +56,8 @@ pub fn stacked_extent(series: &[Series], categories: usize) -> (f64, f64) {
 }
 
 /// The extent of stacked point series: their totals at every x they share.
-// qual:allow(complexity, magic_numbers) reason: "Chart arithmetic: the numbers are the formula itself - a zero base, the 1-2-5 tick ladder, a half of a band. The paddings, tick count and scale thresholds that are choices are named constants."
 fn point_stack_extent(series: &[Series]) -> (f64, f64) {
-    x_positions(series)
-        .into_iter()
-        .fold((0., 0.), |(low, high), x| {
-            let total = running_at(series, series.len(), x);
-            (low.min(total), high.max(total))
-        })
+    crate::chart::stack::StackedPoints::new(series).extent()
 }
 
 /// Every x a point series has, in order and without repeats.
@@ -79,6 +73,7 @@ pub fn x_positions(series: &[Series]) -> Vec<f64> {
 
 /// The total of the first `count` series at `x`, counting only the series
 /// that have a point there.
+#[cfg(test)]
 pub fn running_at(series: &[Series], count: usize, x: f64) -> f64 {
     series
         .iter()
@@ -88,6 +83,7 @@ pub fn running_at(series: &[Series], count: usize, x: f64) -> f64 {
 }
 
 /// One series' y at `x`, when it has a point there.
+#[cfg(test)]
 pub fn y_at(series: &Series, x: f64) -> Option<f64> {
     series
         .points
