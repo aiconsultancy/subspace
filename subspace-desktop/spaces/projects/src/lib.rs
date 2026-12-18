@@ -247,11 +247,9 @@ impl Dashboard for Projects {
             .or_else(|| self.catalogue_place())
     }
 
-    fn return_to(&mut self, key: &str, _: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn return_to(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match key.split_once(':') {
-            Some(("catalogue", _)) => self
-                .catalogue_place()
-                .is_some_and(|place| place.key.as_ref() == key),
+            Some(("catalogue", _)) => self.return_to_catalogue(key, window, cx),
             Some(("evidence", _)) => self.return_to_evidence(key, cx),
             _ => self.return_to_milestone(key, cx),
         }

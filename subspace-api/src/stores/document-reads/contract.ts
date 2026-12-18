@@ -35,8 +35,12 @@ type Query<A> = Effect.Effect<A, EffectDrizzleQueryError | ReturnType<typeof pro
  * turns that into the HTTP problem.
  */
 export type DocumentReadStore = {
-  readonly projectDocuments: (reference: string) => Query<{
-    projectId: string;
+  readonly projectDocuments: (
+    reference: string,
+    search: string,
+    anchor: string | undefined,
+    take: number,
+  ) => Query<{
     rows: readonly (DocumentMetadataRow & { issueReference: string })[];
   }>;
   readonly document: (reference: string) => Query<DocumentRow | undefined>;

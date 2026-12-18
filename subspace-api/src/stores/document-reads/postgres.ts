@@ -1,5 +1,6 @@
 import { readProject } from "../../projects";
-import { and, eq, inArray } from "drizzle-orm";
+import { postgresLiteralSearch } from "../../db/literal-search";
+import { and, eq, inArray, gt, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
@@ -53,37 +54,48 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
           .where(query.document(reference, visible(policy)))
           .pipe(Effect.map(([row]) => row)),
       ),
-    projectDocuments: (reference) =>
-      scoped((policy) =>
-        Effect.gen(function* () {
-          const { project } = yield* readProject(db, member, reference);
-          const rows = yield* db
-            .select({
-              doc: issueDocuments,
-              rev: query.documentMetadata,
-              author: users,
-              issueReference: issues.identifier,
-            })
-            .from(issueDocuments)
-            .innerJoin(
-              issues,
-              and(
-                eq(issues.id, issueDocuments.issueId),
-                eq(issues.organisationId, issueDocuments.organisationId),
-              ),
-            )
-            .innerJoin(documentRevisions, query.currentRevisionJoin)
-            .innerJoin(users, query.authorJoin)
-            .where(
-              and(
-                eq(issueDocuments.organisationId, organisationId),
-                eq(issues.projectId, project.id),
-                visible(policy),
-              ),
-            );
-          return { projectId: project.id, rows };
-        }),
-      ),
+    projectDocuments: (reference, search, anchor, take) =>
+      Effect.gen(function* () {
+        const { project, policy } = yield* readProject(db, member, reference);
+        const matches = postgresLiteralSearch(search);
+        const rows = yield* db
+          .select({
+            doc: issueDocuments,
+            rev: query.documentMetadata,
+            author: users,
+            issueReference: issues.identifier,
+          })
+          .from(issueDocuments)
+          .innerJoin(
+            issues,
+            and(
+              eq(issues.id, issueDocuments.issueId),
+              eq(issues.organisationId, issueDocuments.organisationId),
+            ),
+          )
+          .innerJoin(documentRevisions, query.currentRevisionJoin)
+          .innerJoin(users, query.authorJoin)
+          .where(
+            and(
+              eq(issueDocuments.organisationId, organisationId),
+              eq(issues.projectId, project.id),
+              visible(policy),
+              anchor ? gt(issueDocuments.id, anchor) : undefined,
+              search
+                ? or(
+                    matches(documentRevisions.title),
+                    matches(issueDocuments.reference),
+                    matches(issues.identifier),
+                    matches(issueDocuments.subtype),
+                    matches(sql`${issueDocuments.type}::text`),
+                  )
+                : undefined,
+            ),
+          )
+          .orderBy(issueDocuments.id)
+          .limit(take);
+        return { rows };
+      }),
     issueDocuments: (issueReference, filter) =>
       scoped((policy) =>
         Effect.gen(function* () {

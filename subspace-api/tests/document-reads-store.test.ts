@@ -742,6 +742,12 @@ function cases(run: Harness) {
         const first = yield* listProjectIssueDocumentsWith(reads, ids.home, "NAV", { limit: 1 });
         expect(first.items).toHaveLength(1);
         expect(first.nextCursor).toBeTruthy();
+        const second = yield* listProjectIssueDocumentsWith(reads, ids.home, "NAV", {
+          limit: 1,
+          cursor: first.nextCursor!,
+        });
+        expect(second.items).toHaveLength(1);
+        expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
         const search = yield* listProjectIssueDocumentsWith(reads, ids.home, "NAV", {
           q: " sPeC v3 ",
         });

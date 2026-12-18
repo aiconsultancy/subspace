@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { byKey, page } from "../../paging";
+import { byKey, page, cursorAnchor, cursorAfter } from "../../paging";
 import { person } from "../../projects";
 import { problem } from "../../problems";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
@@ -145,23 +145,18 @@ export function listProjectIssueDocumentsWith(
   query: RevisionListQuery & { readonly q?: string },
 ) {
   return Effect.gen(function* () {
-    const { projectId, rows } = yield* store.projectDocuments(reference);
     const search = query.q?.trim().toLowerCase() ?? "";
-    const filtered = rows.filter(({ doc, rev, issueReference }) =>
-      [rev.title, doc.type, doc.reference, issueReference, doc.subtype].some((value) =>
-        value?.toLowerCase().includes(search),
-      ),
-    );
-    const result = yield* page(
-      filtered.sort(byKey(documentKey)),
-      { org: organisationId, issueDocumentsFor: projectId, search },
-      (row: (typeof rows)[number]) => documentKey(row),
-      query.limit,
-      query.cursor,
-    );
+    const scope = { org: organisationId, issueDocumentsFor: reference, search };
+    const anchor = yield* cursorAnchor(scope, query.cursor);
+    if (anchor !== undefined && !isUuid(anchor))
+      return yield* Effect.fail(problem(400, "Invalid document cursor."));
+    const limit = query.limit ?? 50;
+    const { rows } = yield* store.projectDocuments(reference, search, anchor, limit + 1);
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
     return {
-      ...result,
-      items: result.items.map((row) => ({
+      nextCursor: last && rows.length > limit ? cursorAfter(scope, last.doc.id) : null,
+      items: items.map((row) => ({
         ...documentMetadataDto(row),
         issueReference: row.issueReference,
       })),

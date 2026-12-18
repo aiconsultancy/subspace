@@ -89,7 +89,11 @@ function withDocumentReads<A, E, R>(
   use: (store: DocumentReadStore) => Effect.Effect<A, E, R>,
 ) {
   return onBackend({
-    postgres: (db) => use(documentReadStorePostgres(db, member)),
+    postgres: (db) =>
+      db.transaction((tx) => use(documentReadStorePostgres(tx, member)), {
+        isolationLevel: "repeatable read",
+        accessMode: "read only",
+      }),
     sqlite: ({ db }) =>
       sqliteReadSnapshot(db.transaction((tx) => use(documentReadStoreSqlite(tx, member)))),
   });

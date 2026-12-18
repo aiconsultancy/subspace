@@ -103,7 +103,9 @@ impl Projects {
                         }
                     }
                     Err(error) => {
-                        docs.matches = None;
+                        if !more || !transient_read(error) {
+                            docs.matches = None;
+                        }
                         docs.error = Some(error.to_string());
                     }
                 }
@@ -121,9 +123,58 @@ impl Projects {
         }
         Some(ReturnLocation {
             label: "Documents".into(),
-            key: format!("catalogue:{:?}:{}", self.account, self.selected.as_ref()?).into(),
+            key: format!(
+                "{}{}:{}",
+                self.catalogue_prefix(),
+                self.selected.as_ref()?,
+                self.documents.title
+            )
+            .into(),
         })
     }
+
+    fn catalogue_prefix(&self) -> String {
+        format!("catalogue:{:?}:{}:", self.account, self.access_revision)
+    }
+
+    pub(crate) fn return_to_catalogue(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.follow_account(cx);
+        let Some((project, query)) = key
+            .strip_prefix(&self.catalogue_prefix())
+            .and_then(|tail| tail.split_once(':'))
+        else {
+            return false;
+        };
+        if self.editing_held() || !self.visible_projects().any(|row| row.id == project) {
+            return false;
+        }
+        if self
+            .catalogue_place()
+            .is_some_and(|place| place.key.as_ref() == key)
+        {
+            return true;
+        }
+        self.select(project, cx);
+        self.documents.close_page();
+        self.documents.issues = true;
+        self.documents.matches = None;
+        self.documents.title = query.to_owned();
+        self.documents.search = (!query.is_empty())
+            .then(|| crate::editor::input(query, "Search documents", window, cx));
+        if self.tab == Tab::Documents {
+            self.close_milestone(cx);
+            self.show_documents(cx);
+        } else {
+            self.show_page(crate::navigation::Destination::Page(Tab::Documents), cx);
+        }
+        true
+    }
+
     #[cfg(test)]
     pub(crate) fn read_fixture_documents(&mut self, cx: &mut Context<Self>) {
         self.document_io(

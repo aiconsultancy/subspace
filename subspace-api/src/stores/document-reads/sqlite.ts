@@ -1,5 +1,6 @@
 import { readProjectSqlite } from "../../projects";
-import { and, eq, inArray } from "drizzle-orm";
+import { sqliteRawLiteralSearch } from "../../db/literal-search";
+import { and, eq, inArray, gt, or } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -58,37 +59,48 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
           .where(query.document(reference, visible(policy)))
           .pipe(Effect.map(([row]) => row)),
       ),
-    projectDocuments: (reference) =>
-      scoped((policy) =>
-        Effect.gen(function* () {
-          const { project } = yield* readProjectSqlite(db, member, reference);
-          const rows = yield* db
-            .select({
-              doc: sqlite.issueDocuments,
-              rev: query.documentMetadata,
-              author: sqlite.users,
-              issueReference: sqlite.issues.identifier,
-            })
-            .from(sqlite.issueDocuments)
-            .innerJoin(
-              sqlite.issues,
-              and(
-                eq(sqlite.issues.id, sqlite.issueDocuments.issueId),
-                eq(sqlite.issues.organisationId, sqlite.issueDocuments.organisationId),
-              ),
-            )
-            .innerJoin(sqlite.documentRevisions, query.currentRevisionJoin)
-            .innerJoin(sqlite.users, query.authorJoin)
-            .where(
-              and(
-                eq(sqlite.issueDocuments.organisationId, organisation),
-                eq(sqlite.issues.projectId, project.id),
-                visible(policy),
-              ),
-            );
-          return { projectId: project.id, rows };
-        }),
-      ),
+    projectDocuments: (reference, search, anchor, take) =>
+      Effect.gen(function* () {
+        const { project, policy } = yield* readProjectSqlite(db, member, reference);
+        const matches = sqliteRawLiteralSearch(search);
+        const rows = yield* db
+          .select({
+            doc: sqlite.issueDocuments,
+            rev: query.documentMetadata,
+            author: sqlite.users,
+            issueReference: sqlite.issues.identifier,
+          })
+          .from(sqlite.issueDocuments)
+          .innerJoin(
+            sqlite.issues,
+            and(
+              eq(sqlite.issues.id, sqlite.issueDocuments.issueId),
+              eq(sqlite.issues.organisationId, sqlite.issueDocuments.organisationId),
+            ),
+          )
+          .innerJoin(sqlite.documentRevisions, query.currentRevisionJoin)
+          .innerJoin(sqlite.users, query.authorJoin)
+          .where(
+            and(
+              eq(sqlite.issueDocuments.organisationId, organisation),
+              eq(sqlite.issues.projectId, project.id),
+              visible(policy),
+              anchor ? gt(sqlite.issueDocuments.id, anchor) : undefined,
+              search
+                ? or(
+                    matches(sqlite.documentRevisions.title),
+                    matches(sqlite.issueDocuments.reference),
+                    matches(sqlite.issues.identifier),
+                    matches(sqlite.issueDocuments.subtype),
+                    matches(sqlite.issueDocuments.type),
+                  )
+                : undefined,
+            ),
+          )
+          .orderBy(sqlite.issueDocuments.id)
+          .limit(take);
+        return { rows };
+      }),
     issueDocuments: (issueReference, filter) =>
       scoped((policy) =>
         Effect.gen(function* () {
