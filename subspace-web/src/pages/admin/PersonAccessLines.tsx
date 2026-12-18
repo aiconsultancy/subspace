@@ -1,5 +1,5 @@
 import { NativeSelect } from "@/components/ui/input.tsx";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import {
@@ -8,17 +8,15 @@ import {
 } from "@/integrations/admin/mutations.ts";
 import { useRosters } from "@/integrations/admin/queries.ts";
 import {
+  buildInitiativeIndex,
   describeRosterChange,
   describeRosterReadProblem,
-  initiativeChain,
-  initiativeTree,
   membershipRoles,
   ownedAbove,
   planRoleChange,
   replacedRole,
   roleLabels,
   rosterWriteProblem,
-  treeOrder,
 } from "./roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
@@ -31,6 +29,7 @@ import type {
 import type {
   AncestorRoster,
   InheritedRole,
+  InitiativeIndex,
   InitiativeNode,
 } from "./roster.ts";
 
@@ -62,11 +61,11 @@ interface RosterRead {
 
 function lineState(
   initiative: AdminInitiative,
-  initiatives: readonly AdminInitiative[],
+  index: InitiativeIndex<AdminInitiative>,
   reads: ReadonlyMap<string, RosterRead>,
   userId: string,
 ): LineState {
-  const chain = initiativeChain(initiative.id, initiatives);
+  const chain = index.chainOf(initiative.id);
   const roster = reads.get(initiative.id)?.data;
 
   if (
@@ -144,8 +143,12 @@ export function PersonAccessLines({
   onSaving,
   onSaved,
 }: PersonAccessLinesProps) {
-  const tree = initiativeTree(initiatives);
-  const ordered = treeOrder(tree);
+  const initiativeIndex = useMemo(
+    () => buildInitiativeIndex(initiatives),
+    [initiatives],
+  );
+
+  const { tree, order: ordered } = initiativeIndex;
   const queries = useRosters(ordered.map((item) => item.id));
   const change = useMemberChange();
   const resetRoster = useRosterReset();
@@ -202,7 +205,7 @@ export function PersonAccessLines({
   }
 
   function line(initiative: AdminInitiative) {
-    const state = lineState(initiative, initiatives, reads, person.id);
+    const state = lineState(initiative, initiativeIndex, reads, person.id);
     const error = errors[initiative.id];
     const selectId = `role-${initiative.id}`;
     const describedBy = `replaces-${initiative.id}`;

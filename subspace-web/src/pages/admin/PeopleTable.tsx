@@ -1,17 +1,21 @@
+import { useMemo } from "react";
+
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
 import { AccessCell } from "./AccessCell.tsx";
+import { buildInitiativeIndex } from "./roster.ts";
 
 import { cellClass, headCellClass, scrollRegionClass } from "./styles.ts";
 
+import type { InitiativeIndex } from "./roster.ts";
 import type { InitiativeName, PersonRow } from "@/integrations/admin/types.ts";
 
 export interface PeopleTableProps {
   readonly people: readonly PersonRow[];
-  readonly initiatives: readonly InitiativeName[];
+  readonly initiatives: readonly InitiativeName[] | InitiativeIndex;
   /** Administrators in the organisation's roster. */
   readonly adminIds: ReadonlySet<string>;
   readonly readOnlyAdminIds: ReadonlySet<string>;
@@ -29,6 +33,14 @@ export function PeopleTable({
   label,
   onChange,
 }: PeopleTableProps) {
+  const initiativeIndex = useMemo(
+    () =>
+      Array.isArray(initiatives)
+        ? buildInitiativeIndex(initiatives)
+        : initiatives,
+    [initiatives],
+  );
+
   return (
     <ScrollRegion label={label} className={scrollRegionClass}>
       <table className="w-full min-w-[720px] border-collapse text-left">
@@ -64,7 +76,7 @@ export function PeopleTable({
                 <td className={cellClass}>
                   <AccessCell
                     person={person}
-                    initiatives={initiatives}
+                    initiatives={initiativeIndex}
                     admin={admin}
                   />
                 </td>

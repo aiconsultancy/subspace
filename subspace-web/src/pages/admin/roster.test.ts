@@ -6,6 +6,7 @@ import {
   accessLines,
   accessRows,
   awaitingAccess,
+  buildInitiativeIndex,
   busyRoster,
   describeAccessLine,
   describeRoleReplacement,
@@ -170,6 +171,130 @@ describe("a person's access lines", () => {
     expect(lines.map((line) => describeAccessLine(line))).toStrictEqual([
       "Another initiative: Viewer",
     ]);
+  });
+
+  it("matches raw-array output when reusing a prebuilt InitiativeIndex across edge cases", () => {
+    const orphan: InitiativeName = {
+      id: "orphan",
+      name: "Orphan",
+      parentId: "missing-parent",
+    };
+
+    const selfLoop: InitiativeName = {
+      id: "self",
+      name: "Self loop",
+      parentId: "self",
+    };
+
+    const cycleA: InitiativeName = {
+      id: "cyc-a",
+      name: "Cycle A",
+      parentId: "cyc-b",
+    };
+
+    const cycleB: InitiativeName = {
+      id: "cyc-b",
+      name: "Cycle B",
+      parentId: "cyc-a",
+    };
+
+    const edgeInitiatives = [...all, orphan, selfLoop, cycleA, cycleB];
+    const index = buildInitiativeIndex(edgeInitiatives);
+
+    const cases: readonly PersonRow[] = [
+      person({ id: "empty" }),
+      person({
+        id: "mixed",
+        ownedInitiativeIds: ["plat", "orphan", "unlisted-owner"],
+        initiativeMemberships: [
+          { initiativeId: "pay", role: "viewer" },
+          { initiativeId: "self", role: "contributor" },
+          { initiativeId: "cyc-a", role: "viewer" },
+          { initiativeId: "unlisted-owner", role: "viewer" },
+          { initiativeId: "unlisted-member", role: "contributor" },
+        ],
+      }),
+      person({
+        id: "deep-override",
+        initiativeMemberships: [
+          { initiativeId: "plat", role: "viewer" },
+          { initiativeId: "cards", role: "contributor" },
+        ],
+      }),
+    ];
+
+    for (const candidate of cases) {
+      expect(accessLines(candidate, index)).toStrictEqual(
+        accessLines(candidate, edgeInitiatives),
+      );
+    }
+
+    expect(index.chainOf("cards")).toBe(index.chainOf("cards"));
+    expect(index.chainOf("cyc-a").map((item) => item.id)).toStrictEqual([
+      "cyc-a",
+      "cyc-b",
+    ]);
+  });
+
+  it("scales linearly with a prebuilt InitiativeIndex across many people and initiatives", () => {
+    const initiatives: InitiativeName[] = [];
+
+    for (let root = 0; root < 50; root++) {
+      const rootId = `root-${String(root).padStart(3, "0")}`;
+
+      initiatives.push({
+        id: rootId,
+        name: `Root ${String(root).padStart(3, "0")}`,
+        parentId: null,
+      });
+
+      for (let child = 0; child < 9; child++) {
+        initiatives.push({
+          id: `${rootId}-c-${String(child)}`,
+          name: `Child ${String(child)}`,
+          parentId: rootId,
+        });
+      }
+    }
+
+    const index = buildInitiativeIndex(initiatives);
+
+    const owners = Array.from({ length: 50 }, (_, i) =>
+      person({
+        id: `o-${String(i)}`,
+        ownedInitiativeIds: [`root-${String(i).padStart(3, "0")}`],
+        initiativeMemberships: [
+          {
+            initiativeId: `root-${String((i + 1) % 50).padStart(3, "0")}-c-0`,
+            role: "viewer",
+          },
+        ],
+      }),
+    );
+
+    const members = Array.from({ length: 450 }, (_, i) =>
+      person({
+        id: `m-${String(i)}`,
+        initiativeMemberships: [
+          {
+            initiativeId: `root-${String(i % 50).padStart(3, "0")}-c-0`,
+            role: "viewer",
+          },
+        ],
+      }),
+    );
+
+    const people = [...owners, ...members];
+
+    const started = performance.now();
+    let totalLines = 0;
+
+    for (const row of people) totalLines += accessLines(row, index).length;
+
+    const elapsedMs = performance.now() - started;
+
+    expect(totalLines).toBe(50 * 10 + 500);
+    expect(elapsedMs).toBeLessThan(200);
   });
 });
 
