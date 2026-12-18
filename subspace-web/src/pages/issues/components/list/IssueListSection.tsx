@@ -1,3 +1,5 @@
+import { useCallback } from "react";
+
 import { useLabels } from "@/integrations/issues/queries.ts";
 import { activeFilterCount, noFilters } from "@/pages/issues/query.ts";
 
@@ -65,6 +67,11 @@ export function IssueListSection({
   );
 
   const activeCount = activeFilterCount(filters);
+  const { setSubIssues } = controls;
+
+  const handleShowSubIssues = useCallback(() => {
+    setSubIssues(true);
+  }, [setSubIssues]);
 
   return (
     <>
@@ -105,9 +112,7 @@ export function IssueListSection({
           skeletonRows={skeletonRows}
           emptyText={emptyText}
           filtered={filtered}
-          onShowSubIssues={() => {
-            controls.setSubIssues(true);
-          }}
+          onShowSubIssues={handleShowSubIssues}
           onRetry={onRetry}
         />
       )}

@@ -36,13 +36,11 @@ function content() {
 }
 
 function disclosure(title: string) {
-  const summary = content()
-    .getByText(title, { exact: true })
-    .closest("summary");
+  const button = content().getByText(title, { exact: true }).closest("button");
 
-  if (summary === null) throw new Error("Missing group disclosure.");
+  if (button === null) throw new Error("Missing group disclosure.");
 
-  return summary;
+  return button;
 }
 
 function readOneEvidenceRowPerPage() {
@@ -72,15 +70,15 @@ describe("Project evidence", () => {
     "shows folding %s groups and passes axe",
     async (grouping, label) => {
       const { container } = await openPage(`${page}&groupBy=${grouping}`);
-      const issue = await content().findByRole("link", { name: streamIssue });
+      await content().findByRole("link", { name: streamIssue });
       const summary = disclosure(label);
       const user = userEvent.setup();
 
       expect(summary).toHaveTextContent(/\d+ of \d+ issues have evidence/u);
       await user.click(summary);
-      expect(issue).not.toBeVisible();
+      expect(content().queryByRole("link", { name: streamIssue })).toBeNull();
       await user.click(summary);
-      expect(issue).toBeVisible();
+      expect(content().getByRole("link", { name: streamIssue })).toBeVisible();
       await expect(axe(container)).resolves.toHaveNoViolations();
     },
   );

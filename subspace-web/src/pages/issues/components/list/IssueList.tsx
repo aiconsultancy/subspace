@@ -1,3 +1,5 @@
+import { memo } from "react";
+
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
@@ -28,11 +30,7 @@ export interface IssueListProps {
   readonly onRetry: () => void;
 }
 
-/**
- * An issue list: the hidden sub-issues note and one folding section per
- * state; or the skeleton, the empty state or the problem.
- */
-export function IssueList({
+function IssueListContent({
   model,
   error,
   refreshFailed,
@@ -74,3 +72,9 @@ export function IssueList({
     </div>
   );
 }
+
+/**
+ * An issue list: the hidden sub-issues note and one folding section per
+ * state; or the skeleton, the empty state or the problem.
+ */
+export const IssueList = memo(IssueListContent);

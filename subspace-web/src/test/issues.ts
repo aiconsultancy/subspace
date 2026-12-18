@@ -26,8 +26,9 @@ export function rowKeys() {
 /** The groups' names, in order, without their counts. */
 export function groupNames() {
   return screen
-    .getAllByText((_content, element) => element?.tagName === "SUMMARY")
-    .map((summary) => summary.textContent.replace(/\d+$/u, ""));
+    .getAllByRole("button")
+    .filter((button) => button.closest("[data-folding-group]") !== null)
+    .map((button) => button.textContent.replace(/\d+$/u, ""));
 }
 
 /** The page header's Edit button (comments have their own Edit buttons). */

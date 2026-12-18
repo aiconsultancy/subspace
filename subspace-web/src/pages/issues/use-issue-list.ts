@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useDeferredValue, useMemo } from "react";
 
 import { useIssueList, useTrackers } from "@/integrations/issues/queries.ts";
 import { buildIssueList } from "./tree.ts";
@@ -35,6 +35,7 @@ export function useIssueListView(
   const failed = rows.isError && rows.data === undefined;
 
   const items = failed ? undefined : rows.data;
+  const deferredItems = useDeferredValue(items);
 
   const trackers = useTrackers(
     options.trackerProject,
@@ -60,16 +61,16 @@ export function useIssueListView(
 
   const model = useMemo(
     () =>
-      items === undefined
+      deferredItems === undefined
         ? undefined
-        : buildIssueList(items, {
+        : buildIssueList(deferredItems, {
             showSubIssues,
             groupBy,
             states,
             isInitiallyFolded,
             parents,
           }),
-    [items, showSubIssues, groupBy, states, isInitiallyFolded, parents],
+    [deferredItems, showSubIssues, groupBy, states, isInitiallyFolded, parents],
   );
 
   return {

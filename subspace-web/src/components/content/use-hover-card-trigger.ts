@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useHoverCardMode } from "./hover-card-store.ts";
 
@@ -22,9 +22,11 @@ function fromLink(event: Event) {
  * Wires a trigger to its family's hover card: the pointer resting on it
  * (not a touch) opens the card, keyboard focus on its link opens it at
  * once, and leaving, a touch or blurring the link closes it. Put
- * `triggerRef` on the trigger's element; `anchor` is that element once
- * mounted. `cardId` is the family's card element: the pointer moving
- * straight from the trigger onto its card does not count as leaving.
+ * `triggerRef` on the trigger's element; `anchor` is populated lazily once
+ * this trigger is active so mounting a list of triggers never causes a
+ * mount-time state re-render. `cardId` is the family's card element: the
+ * pointer moving straight from the trigger onto its card does not count as
+ * leaving.
  */
 export function useHoverCardTrigger<Sheet extends "sheet">(
   cards: HoverCardStore<Sheet>,
@@ -32,7 +34,16 @@ export function useHoverCardTrigger<Sheet extends "sheet">(
   cardId: string,
 ) {
   const mode = useHoverCardMode(cards, owner);
+  const anchorRef = useRef<HTMLElement | null>(null);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (mode !== null) {
+      const current = anchorRef.current;
+
+      setAnchor((previous) => (previous === current ? previous : current));
+    }
+  }, [mode]);
 
   useEffect(
     () => () => {
@@ -43,12 +54,19 @@ export function useHoverCardTrigger<Sheet extends "sheet">(
 
   const triggerRef = useCallback(
     (element: HTMLElement | null) => {
-      setAnchor(element);
+      anchorRef.current = element;
+
+      if (cards.get()?.owner === owner) {
+        setAnchor((previous) => (previous === element ? previous : element));
+      }
 
       if (element === null) return;
 
       function onEnter(event: PointerEvent) {
-        if (event.pointerType !== "touch") cards.hover(owner);
+        if (event.pointerType !== "touch") {
+          setAnchor((previous) => (previous === element ? previous : element));
+          cards.hover(owner);
+        }
       }
 
       function onLeave(event: PointerEvent) {
@@ -77,8 +95,10 @@ export function useHoverCardTrigger<Sheet extends "sheet">(
           fromLink(event) &&
           event.target instanceof Element &&
           focusIsVisible(event.target)
-        )
+        ) {
+          setAnchor((previous) => (previous === element ? previous : element));
           cards.focus(owner);
+        }
       }
 
       function onFocusOut(event: FocusEvent) {
