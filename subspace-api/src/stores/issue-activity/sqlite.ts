@@ -316,7 +316,7 @@ function appendSqliteIssueActivity(
       );
     const [parent] = issue.parentId
       ? yield* tx
-          .select({ identifier: issues.identifier })
+          .select({ identifier: issues.identifier, projectId: issues.projectId })
           .from(issues)
           .where(
             and(eq(issues.organisationId, activity.organisationId), eq(issues.id, issue.parentId)),
@@ -331,6 +331,7 @@ function appendSqliteIssueActivity(
         issueId: issue.id,
         identifier: issue.identifier,
         parentIdentifier: parent?.identifier ?? null,
+        parentProjectId: parent?.projectId ?? null,
         version: issue.version,
         auditId: stored.id,
         action: eventAction(activity.kind),

@@ -42,7 +42,12 @@ const Change = Schema.Struct({
 const Notification = Schema.fromJsonString(
   Schema.Union([
     Schema.Struct({ organisationId: Uuid, accessChanged: Schema.Literal(true) }),
-    Schema.Struct({ organisationId: Uuid, projectId: Uuid, ...Change.fields }),
+    Schema.Struct({
+      organisationId: Uuid,
+      projectId: Uuid,
+      parentProjectId: Schema.optional(Schema.NullOr(Uuid)),
+      ...Change.fields,
+    }),
     Schema.Struct({ organisationId: Uuid, ...DecisionChangeEvent.fields }),
     ProjectEvidenceNotice,
   ]),
@@ -53,7 +58,12 @@ type Mode = "organisation" | "scoped";
 
 export type IssueChange = typeof Change.Type;
 type DecisionChange = typeof DecisionChangeEvent.Type;
-type IssueUpdate = { event: "issueChanged"; projectId: string; data: IssueChange };
+type IssueUpdate = {
+  event: "issueChanged";
+  projectId: string;
+  parentProjectId?: string | null;
+  data: IssueChange;
+};
 type DecisionUpdate = { event: "decisionChanged"; projectId: string; data: DecisionChange };
 type EvidenceChange = typeof ProjectEvidenceChange.Type;
 type EvidenceUpdate = {
@@ -85,8 +95,11 @@ function decodeUpdate(payload: string): { organisationId: string; update: Update
       organisationId,
       update: { event: "decisionChanged", projectId: data.projectId, data },
     };
-  const { projectId, ...issue } = data;
-  return { organisationId, update: { event: "issueChanged", projectId, data: issue } };
+  const { projectId, parentProjectId, ...issue } = data;
+  return {
+    organisationId,
+    update: { event: "issueChanged", projectId, parentProjectId, data: issue },
+  };
 }
 
 export type Subscriber = {
@@ -199,10 +212,12 @@ export const updatesGroup = HttpApiGroup.make("updates")
   .middleware(BearerAuth)
   .middleware(ValidationErrors);
 
-type Access = {
+export type Access = {
   readonly mode: Mode;
+  readonly isAdmin: boolean;
   readonly fingerprint: string;
   readonly projects: ReadonlySet<string>;
+  readonly readableProjects: ReadonlySet<string>;
   readonly data: IssueChange | DecisionChange | EvidenceChange | null;
 };
 
@@ -213,10 +228,30 @@ function organisationAccess(
 ): Access {
   return {
     mode,
+    isAdmin: true,
     fingerprint: mode,
     projects: requested,
+    readableProjects: requested,
     data: update && update !== "accessChanged" ? update.data : null,
   };
+}
+
+function resolveIssueWithCachedParent(
+  access: Pick<Access, "isAdmin" | "readableProjects">,
+  update: IssueUpdate,
+): IssueChange | undefined {
+  if (access.isAdmin) return update.data;
+  if (!update.data.parentIdentifier) return { ...update.data, parentIdentifier: null };
+  if (update.parentProjectId !== undefined) {
+    return {
+      ...update.data,
+      parentIdentifier:
+        update.parentProjectId && access.readableProjects.has(update.parentProjectId)
+          ? update.data.parentIdentifier
+          : null,
+    };
+  }
+  return undefined;
 }
 
 function scopedAccess<E, R>(
@@ -232,6 +267,8 @@ function scopedAccess<E, R>(
 ): Effect.Effect<Access, E, R> {
   return Effect.gen(function* () {
     const ids = [...readable].sort();
+    const readableProjects = new Set(ids);
+    const admin = isAdministrator(actor);
     const grants = [...policy.grants.entries()].sort(([left], [right]) =>
       left.localeCompare(right),
     );
@@ -245,19 +282,23 @@ function scopedAccess<E, R>(
         case "decisionChanged":
           data = update.data;
           break;
-        case "issueChanged":
-          data = yield* visibleUpdate(update, ids);
+        case "issueChanged": {
+          const fast = resolveIssueWithCachedParent({ isAdmin: admin, readableProjects }, update);
+          data = fast !== undefined ? fast : yield* visibleUpdate(update, ids);
           break;
+        }
         case "projectEvidenceChanged":
           // A subscriber who cannot see the tracker cannot see its changes either.
-          if (ids.includes(update.trackerProjectId)) data = update.data;
+          if (readableProjects.has(update.trackerProjectId)) data = update.data;
           break;
       }
     }
     const access: Access = {
       mode: "scoped",
+      isAdmin: admin,
       fingerprint: JSON.stringify(["scoped", actor.role, grants, direct, ids]),
       projects: allowed,
+      readableProjects,
       data,
     };
     return access;
@@ -416,20 +457,104 @@ function visibleSqliteUpdate(
   });
 }
 
-function confirmStreamAccess(
-  member: Member,
+function visibleIssueOnBackend(member: Member, update: IssueUpdate, visible: string[]) {
+  return onBackend({
+    postgres: (db) => visiblePostgresUpdate(db, member, update, visible),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(db.transaction((tx) => visibleSqliteUpdate(tx, member, update, visible))),
+  });
+}
+
+function confirmStreamAccess<E, R>(
   subscriber: Subscriber,
-  requested: ReadonlySet<string>,
-  update: Update,
+  resolve: (update?: Update) => Effect.Effect<Access, E, R>,
+  update?: Update,
 ) {
   return Effect.gen(function* () {
     for (let attempt = 0; attempt < 3; attempt++) {
       const revision = subscriber.accessRevision;
-      const access = yield* streamAccess(member, requested, update);
-      if (subscriber.accessRevision === revision) return access;
+      const access = yield* resolve(update);
+      if (subscriber.accessRevision === revision) return { access, revision };
     }
     return yield* Effect.fail(problem(503, "Live access is changing. Reconnect and reload."));
   });
+}
+
+function resolveCachedUpdate<E, R>(
+  access: Access,
+  update: Exclude<Update, "accessChanged">,
+  resolveIssue: (update: IssueUpdate, visible: string[]) => Effect.Effect<IssueChange | null, E, R>,
+): Effect.Effect<Access["data"], E, R> {
+  if (!access.projects.has(update.projectId)) return Effect.succeed(null);
+  if (access.mode === "organisation") return Effect.succeed(update.data);
+  switch (update.event) {
+    case "decisionChanged":
+      return Effect.succeed(update.data);
+    case "projectEvidenceChanged":
+      return Effect.succeed(
+        access.readableProjects.has(update.trackerProjectId) ? update.data : null,
+      );
+    case "issueChanged": {
+      const fast = resolveIssueWithCachedParent(access, update);
+      return fast !== undefined
+        ? Effect.succeed(fast)
+        : resolveIssue(update, [...access.readableProjects]);
+    }
+  }
+}
+
+export type StreamSubscriber = Subscriber & {
+  projects: Set<string>;
+};
+
+/**
+ * Formats queued updates for one SSE subscriber using cached access until `accessChanged`
+ * advances `subscriber.accessRevision`.
+ */
+export function subscriberChangesStream<E, R>(
+  subscriber: StreamSubscriber,
+  initial: { readonly access: Access; readonly revision: number },
+  resolveAccess: (update?: Update) => Effect.Effect<Access, E, R>,
+  resolveIssue: (update: IssueUpdate, visible: string[]) => Effect.Effect<IssueChange | null, E, R>,
+) {
+  let access = initial.access;
+  let cachedRevision = initial.revision;
+  return Stream.fromQueue(subscriber.queue).pipe(
+    Stream.mapEffect((update) =>
+      Effect.gen(function* () {
+        const handleRefresh = (refreshUpdate: Update) =>
+          Effect.gen(function* () {
+            const confirmed = yield* confirmStreamAccess(subscriber, resolveAccess, refreshUpdate);
+            cachedRevision = confirmed.revision;
+            if (confirmed.access.fingerprint !== access.fingerprint) {
+              access = confirmed.access;
+              subscriber.projects.clear();
+              for (const project of access.projects) subscriber.projects.add(project);
+              // The client reloads after this event. Drop stale payloads but preserve a concurrent hint.
+              const discarded = yield* Queue.clear(subscriber.queue);
+              if (discarded.includes("accessChanged")) enqueue(subscriber, "accessChanged");
+              return "event: accessChanged\ndata: null\n\n";
+            }
+            if (refreshUpdate === "accessChanged" || !access.projects.has(refreshUpdate.projectId))
+              return null;
+            const { data } = confirmed.access;
+            if (!data) return null;
+            return `event: ${refreshUpdate.event}\ndata: ${JSON.stringify(data)}\n\n`;
+          });
+
+        if (update === "accessChanged" || subscriber.accessRevision !== cachedRevision) {
+          return yield* handleRefresh(update);
+        }
+        const data = yield* resolveCachedUpdate(access, update, resolveIssue);
+        if (subscriber.accessRevision !== cachedRevision) {
+          return yield* handleRefresh(update);
+        }
+        if (!data) return null;
+        return `event: ${update.event}\ndata: ${JSON.stringify(data)}\n\n`;
+      }),
+    ),
+    Stream.filter((event): event is string => event !== null),
+  );
 }
 
 function subscribe(references: readonly string[]) {
@@ -446,7 +571,7 @@ function subscribe(references: readonly string[]) {
     );
     const requested = new Set(requestedIds);
     const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(64);
-    const subscriber = {
+    const subscriber: StreamSubscriber = {
       organisationId: member.organisationId,
       memberId: member.id,
       projects: new Set(requested),
@@ -463,32 +588,16 @@ function subscribe(references: readonly string[]) {
       }),
       () => Effect.sync(() => hub.remove(subscriber)),
     );
-    let access = yield* streamAccess(member, requested);
-    if (!requested.size && access.mode !== "scoped")
+    const resolveAccess = (update?: Update) => streamAccess(member, requested, update);
+    const initial = yield* confirmStreamAccess(subscriber, resolveAccess);
+    if (!requested.size && initial.access.mode !== "scoped")
       return yield* Effect.fail(problem(400, "Supply at least one project."));
-    if (access.projects.size !== requested.size)
+    if (initial.access.projects.size !== requested.size)
       return yield* Effect.fail(problem(404, "Project unavailable."));
     const lifetime = Math.max(0, Math.min(180_000, member.tokenExpiresAt * 1000 - Date.now()));
-    const changes = Stream.fromQueue(queue).pipe(
-      Stream.mapEffect((update) =>
-        Effect.gen(function* () {
-          const current = yield* confirmStreamAccess(member, subscriber, requested, update);
-          if (current.fingerprint !== access.fingerprint) {
-            access = current;
-            subscriber.projects.clear();
-            for (const project of access.projects) subscriber.projects.add(project);
-            // The client reloads after this event. Drop stale payloads but preserve a concurrent hint.
-            const discarded = yield* Queue.clear(queue);
-            if (discarded.includes("accessChanged")) enqueue(subscriber, "accessChanged");
-            return "event: accessChanged\ndata: null\n\n";
-          }
-          if (update === "accessChanged" || !access.projects.has(update.projectId)) return null;
-          const { data } = current;
-          if (!data) return null;
-          return `event: ${update.event}\ndata: ${JSON.stringify(data)}\n\n`;
-        }),
-      ),
-      Stream.filter((event): event is string => event !== null),
+    const changes = subscriberChangesStream(subscriber, initial, resolveAccess, (update, visible) =>
+      visibleIssueOnBackend(member, update, visible),
+    ).pipe(
       Stream.catch(() => Stream.empty),
       Stream.provideService(SelectedDatabase, selected),
     );
