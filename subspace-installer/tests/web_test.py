@@ -101,6 +101,14 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(Invalid, "distinct private IP addresses"):
                 web.loopback_gateway({**gateway, "httpsEgress": invalid}, sites, UPSTREAMS, [])
 
+    def test_gateway_targets_preserve_officer_egress(self):
+        firewall = network.rules(
+            {}, [], set(), 0, officers={901}, allowed={(ip_address("10.20.1.5"), 443, 901)},
+            web_uid=991, gateway=(900, 845, {4102, 4101}, {}, set()),
+        )
+        self.assertIn("meta skuid 900 ip daddr 127.0.0.1 tcp dport { 4101, 4102 } accept", firewall)
+        self.assertIn("meta skuid 901 ip daddr 10.20.1.5 tcp dport 443 return", firewall)
+
     def test_loopback_gateway_firewall_scopes_https_and_resolver_access(self):
         dns = list(map(ip_address, ("127.0.0.53", "::1", "10.20.0.53")))
         addresses = list(map(ip_address, ("10.20.1.5", "fd00::5")))
