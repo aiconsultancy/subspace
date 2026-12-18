@@ -6,6 +6,8 @@ import {
   prepare,
   disposition,
   savedRequests,
+  storeRequests,
+  type RequestLedger,
   type Maintenance,
   type Publication,
 } from "./channel-maintenance";
@@ -158,12 +160,19 @@ function valid(row: Stored, facts: Facts) {
 function observed(facts: Facts) {
   return digest([facts.sourceVersion, facts.fingerprint]);
 }
-function workVersion(facts: Facts, officer: string, current?: Stored | number) {
-  return digest([
-    officer,
-    observed(facts),
-    typeof current === "number" ? current : current ? version(current) : null,
-  ]);
+function workVersion(facts: Facts, officer: string, revision: number | null) {
+  return digest([officer, observed(facts), revision]);
+}
+
+// The private write cursor may lead the last published revision, including
+// before the first briefing. It never renews the lease or consumes a tick.
+function writeState(current: Stored | undefined, visible: boolean, ledger?: RequestLedger) {
+  const published = current ? version(current) : 0;
+  const cursor = ledger?.cursor;
+  const privateVersion = cursor?.receipt.baseRevision ?? 0;
+  const pending = privateVersion > published ? cursor : undefined;
+  const previous = Math.max(published, privateVersion);
+  return { previous, pending, base: visible || pending ? previous : null };
 }
 
 // Include only current officers with the same shared audience. A heartbeat and
@@ -219,17 +228,21 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
     const officers = officerMap(assignments);
     const saved = yield* savedRequests(tx, org, fleet);
     const issueIds = [
-      ...new Set([...saved.values()].flat().flatMap((a) => (a.issueId ? [a.issueId] : []))),
+      ...new Set(
+        [...saved.values()]
+          .flatMap((r) => r.actions)
+          .flatMap((a) => (a.issueId ? [a.issueId] : [])),
+      ),
     ];
     const source = yield* channelStatusSources(tx, member, fleet, issueIds);
     const heads = yield* currentHeads(tx, org, fleet);
     const uncertain = new Set<string | null>();
 
     const actions = Array.from(officers, ([shipId, officer]) => {
-      return (saved.get(keyOf(shipId)) ?? []).flatMap((a) => {
+      return (saved.get(keyOf(shipId))?.actions ?? []).flatMap((a) => {
         const addressed = member.agentRank
           ? member.id === officer &&
-            a.origin === source.assignment(member.id) &&
+            a.origin === source.requestOwner(member.id) &&
             member.keyCredential?.scopes.includes("api")
           : member.id === a.assigneeId;
         if (!addressed) return [];
@@ -265,6 +278,7 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
         shipId === null ? withShips(source.forShip(null), rollup) : source.forShip(shipId);
       const visible = current && current.authorId === officer && valid(current, facts);
       const info = visible ? meta(current) : null;
+      const state = writeState(current, !!visible, saved.get(keyOf(shipId)));
       const coverage = !current
         ? "empty"
         : visible &&
@@ -280,13 +294,13 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
           coverage === "current" &&
           info?.authored &&
           info.observed === observed(facts) &&
-          info.confirmedAt === version(current)
+          info.confirmedAt === state.previous
         ),
         ...(member.id === officer && member.keyCredential?.scopes.includes("api")
           ? {
               audienceVersion: source.writeAudience,
-              workVersion: workVersion(facts, officer, current),
-              baseRevision: visible ? version(current) : null,
+              workVersion: workVersion(facts, officer, state.previous || null),
+              baseRevision: state.base,
             }
           : { baseRevision: null }),
         issueReferences: info?.issueReferences ?? [],
@@ -491,9 +505,10 @@ export function reconcile(
         : undefined;
     const visible = prior && prior.authorId === member.id && valid(prior, source);
     const metadata = visible ? meta(prior) : null;
-    const previous = prior ? version(prior) : 0;
-    const base = visible ? previous : null;
-    const token = workVersion(source, member.id, prior);
+    const ledger = (yield* savedRequests(tx, org, fleet)).get(key);
+    const { previous, base, pending } = writeState(prior, !!visible, ledger);
+    const last = pending ?? metadata;
+    const token = workVersion(source, member.id, previous || null);
     const turnRequest = operationId
       ? digest([
           "turn",
@@ -508,11 +523,11 @@ export function reconcile(
       : "";
     if (
       turnRequest &&
-      metadata?.receipt &&
-      metadata.request === turnRequest &&
+      last?.receipt &&
+      last.request === turnRequest &&
       audienceVersion === sources.writeAudience
     )
-      return metadata.receipt;
+      return last.receipt;
     if (
       beginTurn &&
       (baseRevision !== base || audienceVersion !== sources.writeAudience || expectedWork !== token)
@@ -520,35 +535,33 @@ export function reconcile(
       return yield* conflict();
     if (input) {
       if (input.audienceVersion !== sources.writeAudience) return yield* conflict();
-      if (metadata?.receipt && metadata.request === digest(input)) return metadata.receipt;
+      if (last?.receipt && last.request === digest(input)) return last.receipt;
       if (input.baseRevision !== base || input.workVersion !== token) return yield* conflict();
     }
     if (input?.headline && (!sources.complete || facts.phase === "unavailable"))
       return yield* Effect.fail(problem(403, "A shared audience is required to publish."));
     const write = input;
-    const actionsOnly = write?.headline === "";
+    const privateWrite = beginTurn || write?.headline === "";
+    let actions = ledger?.actions ?? [];
     let next: Maintenance | null = null;
     if (write) {
-      const saved = (yield* savedRequests(tx, org, fleet)).get(key) ?? [];
-      const { actions, ...prepared } = yield* prepare(
+      const { actions: updated, ...prepared } = yield* prepare(
         tx,
         {
           org,
           fleet,
           readers: sources.readers,
-          origin: sources.assignment(member.id),
+          origin: sources.requestOwner(member.id),
           decisions: source.decisions,
           work: source.work,
         },
         write,
-        saved,
+        actions,
         source.pulls,
         previous + 1,
         now,
       );
-      yield* query(sql`insert into channel_requests(organisation_id,fleet_id,ship_id,channel_key,requests)
-        values (${org},${fleet},${ship},${key},${JSON.stringify(actions)})
-        on conflict(organisation_id,fleet_id,channel_key) do update set requests=excluded.requests returning channel_key`);
+      actions = updated;
       const prose = [write.headline, write.body, write.nextStep].join(" ");
       const citations = [...source.versioned].filter(([key]) => prose.includes(key));
       next = {
@@ -557,31 +570,34 @@ export function reconcile(
         dependencies: [...source.dependencies],
         citations,
       };
-      if (actionsOnly) {
-        next.batch = metadata?.batch;
-        next.citations = metadata?.citations;
-        next.authored = !!metadata?.authored;
-        next.issueReferences = metadata?.issueReferences ?? [];
-        next.dependencies = metadata?.dependencies ?? next.dependencies;
-      }
     }
+    if (privateWrite) {
+      const receipt = {
+        changed: false as const,
+        revision: visible ? prior.revision : null,
+        nextDueAt: oldDue === null ? null : new Date(oldDue).toISOString(),
+        baseRevision: previous + 1,
+        workVersion: workVersion(source, member.id, previous + 1),
+        audienceVersion: sources.writeAudience,
+      };
+      yield* storeRequests(tx, org, fleet, ship, {
+        actions,
+        cursor: { request: next?.request ?? turnRequest, receipt },
+      });
+      return receipt;
+    }
+    if (write) yield* storeRequests(tx, org, fleet, ship, { actions });
     // Reconfirming the same content advances only the write version. A lease
     // check must never replace a captain's statement with a generated baseline.
     const material = source.fingerprint !== prior?.fingerprint;
     const changed =
       !visible ||
       (write && next
-        ? !actionsOnly && (material || !sameBriefing(prior, metadata, write, next))
+        ? material || !sameBriefing(prior, metadata, write, next)
         : material && due && (!metadata?.authored || ship === null));
     const revision = (prior?.revision ?? 0) + (changed ? 1 : 0);
-    const writeRevision = previous + Number(changed || beginTurn || !!write);
-    // A private request edit does not satisfy a due narrative refresh.
-    const nextDue =
-      interval === undefined
-        ? null
-        : actionsOnly && material && !changed
-          ? oldDue
-          : deadline(now, oldDue, interval);
+    const writeRevision = previous + Number(changed || !!write);
+    const nextDue = interval === undefined ? null : deadline(now, oldDue, interval);
     const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();
     // A scheduled batch can cover an older cut-off than the work visible
     // to the next officer edit. Issue the same write tokens as a live GET.
@@ -596,7 +612,7 @@ export function reconcile(
       changed,
       revision,
       nextDueAt,
-      ...(conditioned || beginTurn || input
+      ...(conditioned || input
         ? {
             baseRevision: writeRevision,
             workVersion: workVersion(live, member.id, writeRevision),
@@ -606,16 +622,15 @@ export function reconcile(
     };
     if (next) {
       next.receipt = receipt;
-      if (!actionsOnly) next.batch = material || !metadata?.batch ? batch : metadata.batch;
+      next.batch = material || !metadata?.batch ? batch : metadata.batch;
       if (!changed) next.citations = metadata?.citations;
     }
     if (changed) {
       const preserve = visible && metadata?.authored && !write && ship === null;
-      const text = write && !actionsOnly ? write : preserve ? prior : fitBriefing(source);
+      const text = write ? write : preserve ? prior : fitBriefing(source);
       const state: Maintenance = next ?? {
         authored: !!preserve,
-        request: turnRequest,
-        receipt: turnRequest ? receipt : undefined,
+        request: "",
         issueReferences: preserve ? metadata.issueReferences : [],
         confirmedAt: null,
         observed: observed(source),
@@ -635,17 +650,8 @@ export function reconcile(
          ${now},${nextDue},${source.audienceVersion},${source.fingerprint},${source.phase},
          ${text.headline},${text.body},${text.nextStep},${writeRevision},${state ? JSON.stringify(state) : null}) returning revision`);
     } else {
-      const current =
-        beginTurn && metadata
-          ? {
-              ...metadata,
-              request: turnRequest,
-              receipt: turnRequest ? receipt : undefined,
-              confirmedAt: null,
-            }
-          : next;
-      yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue},write_revision=${writeRevision},
-        maintenance=${current ? JSON.stringify(current) : prior.maintenance}
+      yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue},write_revision=${next ? writeRevision : prior.writeRevision},
+        maintenance=${next ? JSON.stringify(next) : prior.maintenance}
         where organisation_id=${org} and fleet_id=${fleet} and channel_key=${key}
         and revision=${revision} returning revision`);
     }

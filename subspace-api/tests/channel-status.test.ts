@@ -205,6 +205,21 @@ function verifyBatch(owner: Member, admiral: Member) {
     yield* alter(
       sql`update channel_statuses set next_due_at=${due} where channel_key='starbase' returning revision`,
     );
+    const beforeTurn = yield* channelStatus(owner, fleet, {});
+    const turn = {
+      intervalMinutes: 240,
+      beginTurn: true,
+      operationId: crypto.randomUUID(),
+      ...(yield* current()),
+    };
+    const started = yield* reconcileChannelStatus(signed(admiral), fleet, turn);
+    expect(started).toMatchObject({
+      changed: false,
+      revision: beforeTurn.current?.revision,
+      nextDueAt: new Date(due).toISOString(),
+    });
+    expect(yield* reconcileChannelStatus(signed(admiral), fleet, turn)).toEqual(started);
+    expect((yield* channelStatus(owner, fleet, {})).current).toEqual(beforeTurn.current);
     const request = {
       id: crypto.randomUUID(),
       assigneeId: owner.id,
@@ -344,6 +359,40 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
         user: { login },
         submitted_at: { epochMilliseconds: Date.now() - 1_000 },
       });
+    // Before publication a private request and turn start must leave the
+    // public page empty, even when the response is lost and retried.
+    const empty = yield* read();
+    const ask = {
+      ...(yield* officer()),
+      headline: "",
+      body: "",
+      nextStep: "",
+      confirmed: false,
+      issueReferences: [],
+      actions: [manual],
+    };
+    const privateReceipt = yield* publish(ask);
+    expect(privateReceipt).toMatchObject({ changed: false, revision: null });
+    expect(yield* publish(ask)).toEqual(privateReceipt);
+    expect(yield* officer()).toMatchObject({
+      baseRevision: privateReceipt.baseRevision,
+      workVersion: privateReceipt.workVersion,
+    });
+    expect(yield* read()).toMatchObject({
+      enabled: false,
+      current: null,
+      history: [],
+      freshness: "empty",
+    });
+    expect((yield* read()).actions.some((a) => a.title === manual.title)).toBe(true);
+    const start = { ...(yield* officer()), beginTurn: true, operationId: crypto.randomUUID() };
+    const turnReceipt = yield* reconcileChannelStatus(signed(captain), fleet, start);
+    expect(turnReceipt).toMatchObject({ changed: false, revision: null });
+    expect(yield* reconcileChannelStatus(signed(captain), fleet, start)).toEqual(turnReceipt);
+    expect(yield* Effect.flip(publish(ask))).toMatchObject({ status: 409 });
+    yield* publish({ ...ask, ...(yield* officer()), actions: [], resolve: [manual.id] });
+    expect(yield* read()).toEqual(empty);
+    yield* alter(sql`delete from channel_requests returning channel_key`);
     yield* bad(first);
     const stale = yield* officer();
     yield* verdict(sha, "approved", "early");
@@ -561,6 +610,18 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
     yield* observe("closed");
     expect((yield* read()).confirmed).toBe(false);
     expect((yield* read()).actions.map((a) => a.kind)).toEqual(["question"]);
+    yield* pollGitHubPass(pollState, owner.organisationId, {
+      async pulls() {
+        throw new Error("offline");
+      },
+    });
+    expect((yield* read()).actions.map((a) => a.kind)).toEqual(["question"]);
+    expect((yield* starbase()).actions.map((a) => a.kind)).toEqual(["question"]);
+    yield* pollGitHubPass(pollState, owner.organisationId, {
+      async pulls() {
+        return { rows: [], next: false };
+      },
+    });
     yield* alter(sql`update project_decisions set status='proposed' returning id`);
     expect((yield* starbase()).actions.map((a) => a.kind).sort()).toEqual(["decision", "question"]);
     const before = (yield* read()).current;
@@ -592,6 +653,11 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
     yield* alter(sql`update users set active=true where id=${captain.id} returning id`);
     expect(yield* Effect.flip(publish({ ...base, ...queued }))).toMatchObject({ status: 409 });
     expect(yield* Effect.flip(publish({ ...base, ...old }))).toMatchObject({ status: 409 });
+    const restored = yield* channelStatus(signed(captain), fleet, { shipId });
+    expect(restored.actions.some((a) => a.title === manual.title)).toBe(true);
+    expect((yield* channelStatus(signed(admiral), fleet, { shipId })).actions).toHaveLength(0);
+    yield* publish({ ...base, ...fence(restored), resolve: [manual.id] });
+    expect((yield* read()).actions.some((a) => a.title === manual.title)).toBe(false);
     yield* alter(sql`delete from channel_requests returning channel_key`);
   });
 }

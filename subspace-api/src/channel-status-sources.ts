@@ -443,7 +443,12 @@ export function channelStatusSources(
     return {
       complete,
       readers,
-      assignment,
+      // Authority generations fence stale drafts. Request ownership survives
+      // reactivation only for the original officer in the same assignment.
+      requestOwner(id: string) {
+        const owner = assignments.find((a) => a.id === id);
+        return digest([fleet, id, owner?.rank, owner?.shipId]);
+      },
       bindings,
       linked,
       writeAudience: digest([

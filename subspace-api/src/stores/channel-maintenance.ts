@@ -99,6 +99,8 @@ export function disposition(a: SavedAsk, pulls: readonly Pull[]) {
   if (!isPull(a)) return "open";
   const links = pulls.filter((p) => p.issue === a.issue && p.reference === key(a));
   if (!links.length) return "unverified";
+  // A verified merge is irreversible. Still require the current binding above.
+  if (links.some((p) => p.state === "merged")) return "satisfied";
   if (
     links.some(
       (p) =>
@@ -114,13 +116,44 @@ export function disposition(a: SavedAsk, pulls: readonly Pull[]) {
   return links.some((p) => isClosed(p, a)) ? "satisfied" : "open";
 }
 
+export type RequestLedger = {
+  actions: SavedAsk[];
+  cursor?: {
+    request: string;
+    receipt: {
+      baseRevision: number;
+      workVersion: string;
+      audienceVersion: string;
+      changed: false;
+      revision: number | null;
+      nextDueAt: string | null;
+    };
+  };
+};
+
+function decodeLedger(value: string): RequestLedger {
+  const saved = JSON.parse(value) as SavedAsk[] | RequestLedger;
+  return Array.isArray(saved) ? { actions: saved } : saved;
+}
+
+export function storeRequests(
+  tx: SourceTx,
+  org: string,
+  fleet: string,
+  ship: string | null,
+  ledger: RequestLedger,
+) {
+  const query = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+  return query(sql`insert into channel_requests(organisation_id,fleet_id,ship_id,channel_key,requests)
+    values (${org},${fleet},${ship},${ship ?? "starbase"},${JSON.stringify(ledger)})
+    on conflict(organisation_id,fleet_id,channel_key) do update set requests=excluded.requests returning channel_key`);
+}
+
 export function savedRequests(tx: SourceTx, org: string, fleet: string) {
   const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
   return read<{ key: string; requests: string }>(
     sql`select channel_key as key,requests from channel_requests where organisation_id=${org} and fleet_id=${fleet}`,
-  ).pipe(
-    Effect.map((rows) => new Map(rows.map((r) => [r.key, JSON.parse(r.requests) as SavedAsk[]]))),
-  );
+  ).pipe(Effect.map((rows) => new Map(rows.map((r) => [r.key, decodeLedger(r.requests)]))));
 }
 
 const invalid = () =>

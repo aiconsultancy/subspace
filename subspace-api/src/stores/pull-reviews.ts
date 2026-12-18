@@ -48,7 +48,7 @@ export function watchedPulls(org: string, repository: string) {
     select ${postgres ? sql`entry->>'issueId'` : sql`entry.value->>'issueId'`} as issue_id,
            lower(${postgres ? sql`entry->>'reference'` : sql`entry.value->>'reference'`}) as ref,
            ${postgres ? sql`entry->>'reviewerLogin'` : sql`entry.value->>'reviewerLogin'`} as reviewer
-    from channel_requests s,${postgres ? sql`jsonb_array_elements(s.requests::jsonb) entry` : sql`json_each(s.requests) entry`}
+    from channel_requests s,${postgres ? sql`jsonb_array_elements(coalesce(s.requests::jsonb->'actions',s.requests::jsonb)) entry` : sql`json_each(coalesce(json_extract(s.requests,'$.actions'),s.requests)) entry`}
     where s.organisation_id=${org})
   select p.number, max(case when r.reviewer is not null then 1 else 0 end) as reviews
   from github_pull_requests p join issue_pull_request_links l on l.organisation_id=p.organisation_id and l.pull_request_id=p.id and l.active

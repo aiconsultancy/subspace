@@ -2673,6 +2673,10 @@ assignment has changed, the API returns 409 without renewing the channel.
 These renewals, turn starts and briefing writes return the committed
 `baseRevision`, `audienceVersion` and `workVersion` for the next operation.
 
+Starting a turn or changing only private requests never publishes a
+briefing, renews the lease or advances the Starbase schedule. Until a
+briefing is published the public revision stays null.
+
 Before handling a new turn, read the channel and send `"beginTurn": true`
 along with its top-level `baseRevision`, `audienceVersion` and `workVersion` on a separate
 reconciliation. Include a top-level UUID `operationId` to replay the same
@@ -2742,6 +2746,8 @@ and `"confirmed": false`. Private requests do not create public revisions.
 - The owning officer can read their registered actions. The recipient
   sees the same action on the ship and Starbase, with one stable reader
   ID and the originating `shipId`. Acknowledgement does not resolve it.
+  After reactivation, only the original officer in the same assignment
+  can manage the request, using a fresh signed read.
 
 The gateway renews each active channel every minute without invoking a
 model. A renewal cannot confirm a briefing. After 180 seconds without
