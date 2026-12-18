@@ -38,7 +38,7 @@ export type DocumentReadStore = {
   readonly projectDocuments: (
     reference: string,
     search: string,
-    anchor: string | undefined,
+    anchor: { createdAt: Date; id: string } | undefined,
     take: number,
   ) => Query<{
     rows: readonly (DocumentMetadataRow & { issueReference: string })[];

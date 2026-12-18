@@ -1,6 +1,6 @@
 import { readProject } from "../../projects";
 import { postgresLiteralSearch } from "../../db/literal-search";
-import { and, eq, inArray, gt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, gt, lt, desc, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
@@ -57,6 +57,8 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
     projectDocuments: (reference, search, anchor, take) =>
       Effect.gen(function* () {
         const { project, policy } = yield* readProject(db, member, reference);
+        const created = sql`date_trunc('milliseconds', ${issueDocuments.createdAt})`;
+        const after = anchor && sql.param(anchor.createdAt, issueDocuments.createdAt);
         const matches = postgresLiteralSearch(search);
         const rows = yield* db
           .select({
@@ -80,7 +82,9 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
               eq(issueDocuments.organisationId, organisationId),
               eq(issues.projectId, project.id),
               visible(policy),
-              anchor ? gt(issueDocuments.id, anchor) : undefined,
+              anchor && after
+                ? or(lt(created, after), and(eq(created, after), gt(issueDocuments.id, anchor.id)))
+                : undefined,
               search
                 ? or(
                     matches(documentRevisions.title),
@@ -92,7 +96,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
                 : undefined,
             ),
           )
-          .orderBy(issueDocuments.id)
+          .orderBy(desc(created), issueDocuments.id)
           .limit(take);
         return { rows };
       }),

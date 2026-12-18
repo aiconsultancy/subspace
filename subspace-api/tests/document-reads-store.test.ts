@@ -747,7 +747,8 @@ function cases(run: Harness) {
           cursor: first.nextCursor!,
         });
         expect(second.items).toHaveLength(1);
-        expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
+        expect(titles(first.items)).toEqual(["NAV-DOC-3"]);
+        expect(titles(second.items)).toEqual(["NAV-DOC-4"]);
         const search = yield* listProjectIssueDocumentsWith(reads, ids.home, "NAV", {
           q: " sPeC v3 ",
         });

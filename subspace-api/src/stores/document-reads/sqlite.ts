@@ -1,6 +1,6 @@
 import { readProjectSqlite } from "../../projects";
 import { sqliteRawLiteralSearch } from "../../db/literal-search";
-import { and, eq, inArray, gt, or } from "drizzle-orm";
+import { and, eq, inArray, gt, lt, desc, or } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -62,6 +62,8 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
     projectDocuments: (reference, search, anchor, take) =>
       Effect.gen(function* () {
         const { project, policy } = yield* readProjectSqlite(db, member, reference);
+        const created = sqlite.issueDocuments.createdAt;
+        const after = anchor?.createdAt;
         const matches = sqliteRawLiteralSearch(search);
         const rows = yield* db
           .select({
@@ -85,7 +87,12 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
               eq(sqlite.issueDocuments.organisationId, organisation),
               eq(sqlite.issues.projectId, project.id),
               visible(policy),
-              anchor ? gt(sqlite.issueDocuments.id, anchor) : undefined,
+              anchor && after
+                ? or(
+                    lt(created, after),
+                    and(eq(created, after), gt(sqlite.issueDocuments.id, anchor.id)),
+                  )
+                : undefined,
               search
                 ? or(
                     matches(sqlite.documentRevisions.title),
@@ -97,7 +104,7 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
                 : undefined,
             ),
           )
-          .orderBy(sqlite.issueDocuments.id)
+          .orderBy(desc(created), sqlite.issueDocuments.id)
           .limit(take);
         return { rows };
       }),
