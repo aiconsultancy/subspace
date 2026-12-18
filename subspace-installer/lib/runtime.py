@@ -2772,10 +2772,16 @@ def require_subspace_agents(cfg):
             "stargate.ref (subspace-setup --stargate-ref) to that commit or a later one.")
 
 
-    if cfg["irc"].get("permissionSource") == "subspace":
-        policy = stargate_checkout(cfg["stargate"]["ref"]) / "src/coordination/fleet/fleet-policy.ts"
-        require(policy.is_file() and "permissionSource: Schema.optional" in policy.read_text(),
-                "Subspace IRC permissions require a Stargate revision with API-backed fleet policy.")
+def require_fleet_chat_source(cfg, installed_only):
+    if cfg["irc"].get("permissionSource") != "subspace":
+        return
+    ref = cfg["stargate"]["ref"]
+    teams = cfg["integrations"]["teams"]
+    also = (("src/config/settings-schema.ts", "projectChatAccess = settingsStruct"),) if teams else ()
+    check_stargate_source(stargate_checkout(ref), cfg["stargate"]["repo"], ref,
+                          "src/coordination/fleet/fleet-policy.ts",
+                          "Select a Stargate revision with API-backed fleet chat permissions.",
+                          installed_only, marker="permissionSource: Schema.optional", pinned=True, also=also)
 
 
 def subspace_agents_settings(cfg, gateway_home):
@@ -5656,6 +5662,7 @@ def main(args):
             check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
         require_usage_guard_source(cfg, installed_only=verb == "render")
+        require_fleet_chat_source(cfg, installed_only=verb == "render")
         if cfg["incidentMonitoring"] and verb != "render":
             require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
         require_peer_message_source(cfg, installed_only=verb == "render")

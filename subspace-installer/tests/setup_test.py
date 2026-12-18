@@ -755,6 +755,9 @@ class SetupInputsTests(unittest.TestCase):
         self.directory.cleanup()
 
     def test_setup_preserves_subspace_permissions_on_rebuild(self):
+        installed_path = fleet_setup.INPUTS / "installed"
+        installed_path.mkdir()
+        self.enterContext(patch.object(fleet_setup, "FLEET_ETC", installed_path))
         api = {"url": "https://subspace.example.com", "enrolment": True}
         args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"]
         answers, members, config, _, _ = self.generate(args, api)
@@ -767,17 +770,24 @@ class SetupInputsTests(unittest.TestCase):
         self.assertNotIn("allowedAccounts", rebuilt["irc"])
         with self.assertRaisesRegex(fleet_setup.SetupError, "permission source explicitly"):
             fleet_setup.fleet_config({**answers, "irc": "local"}, members, "a" * 40)
-        installed_path = fleet_setup.INPUTS / "installed"
-        installed_path.mkdir()
         teams_route = {"projectChatAccess": {"routes": [{"conversation": "enrolled-conversation"}]}}
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {
             **config, "stakeholders": {"teams": {"users": ["legacy-user"]}}})
         fleet_setup.write_json(installed_path / "fleet.json", {**config, "stakeholders": {"teams": teams_route}})
-        with patch.object(fleet_setup, "FLEET_ETC", installed_path):
-            rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, api)
+        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, api)
         self.assertEqual(rebuilt["irc"]["permissionSource"], "subspace")
         self.assertNotIn("allowedAccounts", rebuilt["irc"])
         self.assertEqual(rebuilt["stakeholders"]["teams"], teams_route)
+        edited = {"projectChatAccess": {"routes": [{"conversation": "updated-conversation"}]}}
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {**config, "stakeholders": {"teams": edited}})
+        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, api)
+        self.assertEqual(rebuilt["stakeholders"]["teams"], edited)
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {**config, "stakeholders": {"teams": None}})
+        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, api)
+        self.assertNotIn("teams", rebuilt["stakeholders"])
+        fleet_setup.write_json(installed_path / "fleet.json", {**config, "irc": {"allowedAccounts": ["operator"]}})
+        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, api)
+        self.assertNotIn("permissionSource", rebuilt["irc"])
 
     def test_monitoring_reuses_private_credentials_for_an_installed_watch(self):
         watch = {"source": {"type": "sentry", "tokenEnv": "STARGATE_MONITOR_SENTRY"}}

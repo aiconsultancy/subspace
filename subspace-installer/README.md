@@ -2315,6 +2315,10 @@ organisation and reserve those names for their authenticated owners.
 The gateway denies new requests while it cannot read current API grants.
 If the installation includes a Teams stakeholder registration, provide signed
 `projectChatAccess` for the enrolled conversations and omit `users`.
+Guided rebuilds preserve the installed IRC permission source. Use the fleet
+installer with an explicit configuration to change that source. To remove an
+installed signed Teams registration through guided setup, set `stakeholders.teams`
+to `null` in the saved inputs.
 
 What is verified: the rendered files and refusals in the installer's tests,
 and the token check against the merged API in a throwaway PostgreSQL. No
