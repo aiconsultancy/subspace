@@ -3,9 +3,7 @@ use super::{FleetUniverse, fixture};
 use crate::hub::briefings::Scope;
 
 #[gpui_kit::test]
-fn visibility_follows_availability_and_tagged_direct_questions_stay_visible(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn verified_copies_follow_coverage_and_keep_direct_replies(cx: &mut gpui_kit::TestAppContext) {
     use crate::{
         fixtures::{channel, message},
         tests::initiatives::fleet::{ship, signed},
@@ -48,14 +46,14 @@ fn visibility_follows_availability_and_tagged_direct_questions_stay_visible(
         assert!(hub.silent_line(&line, cx));
         line.text = "Review the rocket launch".into();
         assert!(!line.highlight);
-        assert!(!hub.silent_line(&line, cx));
+        assert!(hub.silent_line(&line, cx));
         line.text = "A decision".into();
         line.highlight = true;
-        assert!(!hub.silent_line(&line, cx));
+        assert!(hub.silent_line(&line, cx));
         line.client_tags.clear();
         line.client_tags
             .insert(PROGRESS_TAG.into(), "working".into());
-        assert!(!hub.silent_line(&line, cx));
+        assert!(hub.silent_line(&line, cx));
         line.highlight = false;
         line.reply_to = Some("message".into());
         assert!(!hub.silent_line(&line, cx));
@@ -234,4 +232,73 @@ fn messages_are_available_before_the_first_status_arrives(cx: &mut gpui_kit::Tes
     });
     cx.run_until_parked();
     front.read_with(cx, |front, cx| assert!(!front.reading_status(cx)));
+}
+
+#[gpui_kit::test]
+fn returning_to_status_requests_fresh_actions_without_sending_a_message(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::{fixtures::channel, tests::initiatives::fleet::ship};
+    let (board, hub, cx) = ship(cx);
+    let front = board.read_with(cx, |b, _| {
+        b.dock.open[&channel("#aurora-lark")].entity.clone()
+    });
+    let before = hub.update(cx, |h, cx| {
+        h.briefings.scope = Scope::read(h, cx);
+        h.briefings
+            .apply([("aurora".into(), Ok(vec![fixture(Some("s-lark"))]))].into());
+        h.briefings.refresh_requested = false;
+        h.sent().len()
+    });
+    front.update(cx, |view, cx| {
+        view.show_messages(cx);
+        view.focus_changed(true, true, cx);
+        assert!(view.reading_status(cx));
+    });
+    hub.read_with(cx, |h, _| {
+        assert!(h.briefings.refresh_requested);
+        assert_eq!(h.sent().len(), before);
+    });
+}
+
+#[gpui_kit::test]
+fn shared_question_targets_the_origin_and_preserves_a_draft(cx: &mut gpui_kit::TestAppContext) {
+    use crate::{fixtures::channel, hub::attention, tests::initiatives::fleet::ship};
+    let (board, hub, cx) = ship(cx);
+    let room = channel("#aurora-lark");
+    let front = board.read_with(cx, |b, _| b.dock.open[&room].entity.clone());
+    let before = hub.read_with(cx, |h, _| h.sent().len());
+    for id in ["first", "second"] {
+        hub.update(cx, |h, cx| {
+            h.briefings.scope = Scope::read(h, cx);
+            let mut base = fixture(None);
+            let question = &mut base.actions[0];
+            question.id = id.into();
+            question.reference = "channel".into();
+            question.kind = "question".into();
+            question.ship_id = Some("s-lark".into());
+            h.briefings
+                .apply([("aurora".into(), Ok(vec![base]))].into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        board.update(cx, |b, cx| {
+            let request = attention::requests(b, cx, true, false).pop().unwrap();
+            assert!(request.unread);
+            request.open(b, cx);
+        });
+        cx.run_until_parked();
+        front.read_with(cx, |front, cx| {
+            assert_eq!(
+                front.composer().read(cx).text(cx),
+                "/ask Regarding request first, "
+            );
+        });
+        board.read_with(cx, |b, cx| {
+            let open = attention::requests(b, cx, true, false);
+            assert_eq!(open.len(), 1);
+            assert!(!open[0].unread);
+        });
+    }
+    assert_eq!(hub.read_with(cx, |h, _| h.sent().len()), before);
 }

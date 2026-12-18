@@ -3,6 +3,9 @@
 
 import importlib.util
 import json
+import os
+import tempfile
+from unittest.mock import patch
 import sys
 import uuid
 from datetime import date, datetime
@@ -33,7 +36,7 @@ class FixtureCase(unittest.TestCase):
     """Starts a fixture server for each test and holds the request helpers the fixture tests share."""
 
     def setUp(self):
-        self.server = FIXTURE.FixtureServer(0, 'fixture-access')
+        self.server = FIXTURE.FixtureServer(0, 'fixture-access', fleet=getattr(self,'fleet',False))
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.worker.start()
         self.addCleanup(self.close_server)
@@ -84,6 +87,34 @@ class FixtureCase(unittest.TestCase):
         status, body, _ = self.media_request(
             route, body, 'POST', f'multipart/form-data; boundary={boundary}', timeout=timeout)
         return status, json.loads(body)
+
+
+class ChannelStatusTests(FixtureCase):
+    fleet = True
+
+    def test_channel_status_reuses_the_fleet_decision(self):
+        self.server.channel_status = True
+        path = '/fleets/aurora/channel-status'
+        base, ship = self.get(path + 'es')['items']
+        self.assertEqual(base['actions'], ship['actions'])
+        self.assertTrue(ship['confirmed'])
+        first, merge = ship['actions']
+        self.assertEqual(merge['kind'], 'merge')
+        self.assertEqual(first['reference'], self.server.fixture.decisions[first['id']][0]['identifier'])
+        page = self.get(path + '?shipId=' + ship['shipId'])
+        self.assertEqual(page['current'], ship['current'])
+        self.assertLess(page['history'][0]['revision'], ship['current']['revision'])
+        decision_path = '/decisions/' + first['id']
+        decision = self.get(decision_path)
+        code, result, _ = self.request(decision_path + '/status',
+                                       dict(version=decision['version'], status='accepted'), method='PUT')
+        self.assertEqual((code, result.get('status')), (200, 'accepted'))
+        for status in self.get(path + 'es')['items']:
+            self.assertEqual(status['actions'], [merge])
+        self.assertEqual(self.get(path + '?shipId=' + ship['shipId'])['current'], ship['current'])
+        with tempfile.NamedTemporaryFile() as marker, patch.dict(os.environ, CAPTURE_OVERLAY_MERGED=marker.name):
+            for status in self.get(path + 'es')['items']:
+                self.assertEqual(status['actions'], [])
 
 
 class FixtureTests(FixtureCase):
@@ -549,18 +580,6 @@ class FixtureTests(FixtureCase):
             fleet.shutdown()
             fleet.server_close()
             worker.join()
-
-    def test_channel_status_reuses_the_fleet_decision(self):
-        self.server.channel_status = True
-        self.server.fixture = FIXTURE.Fixture(fleet=True)
-        path = '/fleets/aurora/channel-status'
-        base, ship = self.get(path + 'es')['items']
-        self.assertEqual(base['actions'], ship['actions'])
-        first = ship['actions'][0]
-        self.assertEqual(first['reference'], self.server.fixture.decisions[first['id']][0]['identifier'])
-        page = self.get(path + '?shipId=' + ship['shipId'])
-        self.assertEqual(page['current'], ship['current'])
-        self.assertLess(page['history'][0]['revision'], ship['current']['revision'])
 
     def test_the_fleet_records_its_fixture_addresses(self):
         for url, port, expected_url, expected_irc in (

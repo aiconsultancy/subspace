@@ -237,6 +237,7 @@ fn conversation_event(
 ) {
     let buffer = conversation.read(cx).buffer.clone();
     match event {
+        ConversationEvent::OpenRequest(request) => request.open_from(board, Some(&buffer), cx),
         ConversationEvent::Open(Ref::Nick(nick)) => board.open_query(&buffer.network, nick, cx),
         ConversationEvent::Open(Ref::Channel(name)) => {
             view::open_channel(board, &buffer.network, name, cx);

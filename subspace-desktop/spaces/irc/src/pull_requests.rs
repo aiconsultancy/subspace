@@ -19,7 +19,7 @@ use subspace_framework::contracts::github::{
 };
 use subspace_framework::dashboard::contracts::ContractError;
 
-pub(crate) use follow::{attach, open, want};
+pub(crate) use follow::{attach, open, open_from, want};
 pub(crate) use tooltip::tooltip;
 
 /// What the answering Space said about the pull requests shown, since the

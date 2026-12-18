@@ -9,6 +9,9 @@ pub struct ChannelStatus {
     pub ship_id: Option<String>,
     pub enabled: bool,
     pub freshness: String,
+    /// Absent on servers that only generate a tracker summary.
+    #[serde(default)]
+    pub confirmed: bool,
     pub current: Option<Briefing>,
     pub actions: Vec<Action>,
     #[serde(default)]
@@ -32,6 +35,8 @@ pub struct Briefing {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Action {
+    /// Origin for a channel request also shown in the fleet briefing.
+    pub ship_id: Option<String>,
     pub id: String,
     pub kind: String,
     pub reference: String,

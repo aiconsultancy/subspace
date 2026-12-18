@@ -9,7 +9,7 @@ and channel routes alone.
 
 ## Fixture screenshots
 
-The same decision appears once in Comms across both channels.
+The merge and decision each appear once in Comms across both channels.
 The fixture uses the Twilight Two theme and a synthetic fleet.
 
 | Universe | Channel | Review | Source |
@@ -20,8 +20,20 @@ The fixture uses the Twilight Two theme and a synthetic fleet.
 
 ## Reader contract
 
+An all-clear requires a current, connected, explicitly confirmed briefing
+with an author, no generated fallback and no requests for the reader.
+A missing `confirmed` field defaults to false. Known requests remain visible
+while confirmation is pending. A channel question links back to the
+originating channel. A review or merge opens the canonical pull request.
+Opening a link never resolves it. Each new snapshot replaces the action list
+independently of the narrative revision, so resolving a decision cannot
+remove an outstanding merge.
+
 Channels polls `GET /api/v1/fleets/{id}/channel-statuses` every 15 seconds
-while running with verified fleet memberships. It maps the selected
+while running with verified fleet memberships. Live issue and decision hints
+in the subscribed projects, stream reconnects, opening Status and local pull
+request changes bring the next read forward. Channels coalesces bursts within one second.
+Changes outside those feeds appear on the next successful poll. It maps the selected
 initiative’s fleet IDs and captain ship IDs to unique roster channels.
 The shared channel has no ship ID. Command and audit stay on Messages.
 A disabled, missing or unsupported route leaves the transcript available.
@@ -40,8 +52,10 @@ only this reader’s local session. An escalation is unread again. The
 source service controls resolution. On active channels and Command,
 verified progress and copies of decisions already shown to this reader
 stay in Messages. This applies to progress only when the author’s own ship
-or shared channel has an enabled, verified status. Mentions and direct
-replies still reach Comms, even on tagged updates. Messages shows its unread
+or shared channel has an enabled, verified status. A mention on a verified progress or decision copy
+adds no alert. A newer confirmed briefing supersedes older officer roots.
+Keep direct replies, human mentions, result notices and newer unclassified
+messages visible. Messages shows its unread
 count separately. Unverified delivery restores normal attention handling.
 
 Request notifications open Comms. Mention notifications open Messages.
@@ -55,7 +69,7 @@ and `python3 -I scripts/test-subspace-api-test-server.py`.
 Use the [desktop capture fixture](../../capture.md) with
 `CAPTURE_MANAGED_IRC=1 CAPTURE_CHANNEL_STATUS=1` and Twilight Two.
 Open Aurora's shared channel and Lark in Space, Movies and Business.
-Check the role names, one shared decision in Comms, the prior revision,
+Check the role names, one merge and one decision in Comms, the prior revision,
 the return to Messages and an unsent Ask draft. Repeat without
 `CAPTURE_CHANNEL_STATUS` to verify transcript behaviour on an older API.
 

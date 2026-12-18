@@ -564,20 +564,28 @@ def add_fleet(fixture, now):
 
 
 def channel_status(fixture, path, query):
-    """The same open decision on Aurora and Lark. Other channels keep their transcript."""
+    """A shared decision and a separate merge request on Aurora and Lark."""
     decision = fixture.decisions[uid('decision-drift-overlay')][0]
     active = decision['status'] == 'proposed'
     action = dict(id=decision['id'], reference=decision['identifier'], kind='decision',
                   title=decision['title'], urgent=False, createdAt=decision['createdAt'])
 
+    merge = dict(id=uid('map-merge'), reference='example/navigation#86', kind='merge',
+                 title='Merge the overlay fix so the release can proceed.', urgent=False,
+                 shipId='fixture-ship-lark', createdAt='2026-01-01T10:00:00Z')
+
+    actions = [action] if active else []
+    if not os.path.exists(os.environ.get('CAPTURE_OVERLAY_MERGED', '')):
+        actions.append(merge)
+
     def status(ship):
         author = 'Lark' if ship else 'Titan'
-        current = dict(revision=2, author=author, updatedAt=decision['updatedAt'],
+        current = dict(revision=2, author=author, updatedAt='2026-12-14T13:06:00Z',
                        headline='The route preview is ready for review.' if ship else 'Navigation checks passed.',
                        body='NAV-2 covers the route overlay. The existing map stays available.',
                        phase='review', generated=False, nextStep='Next up is the navigation rehearsal.')
-        return dict(shipId=ship, enabled=True, freshness='current', current=current,
-                    actions=[action] if active else [])
+        return dict(shipId=ship, enabled=True, freshness='current', confirmed=True, current=current,
+                    actions=actions)
 
     ships = [None, 'fixture-ship-lark']
     if path.endswith('/channel-statuses'):

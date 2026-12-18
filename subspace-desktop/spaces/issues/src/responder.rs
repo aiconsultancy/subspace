@@ -27,7 +27,7 @@ const POLL: Duration = Duration::from_millis(100);
 
 pub(crate) struct Responder {
     pub(crate) hub: Hub,
-    seen: u64,
+    seen: (u64, u64),
     _poll: Task<()>,
 }
 
@@ -64,7 +64,7 @@ pub(crate) fn announce(cx: &mut App) {
 impl Responder {
     fn new(hub: Hub, cx: &mut Context<Self>) -> Self {
         Self {
-            seen: hub.reference_version(),
+            seen: (hub.reference_version(), hub.hints()),
             hub,
             _poll: cx.spawn(async move |this, cx| {
                 loop {
@@ -91,7 +91,9 @@ impl Responder {
             return;
         }
         self.hub.reconnect_when_account_ready(cx);
-        let version = self.hub.reference_version();
+        // A remote decision can clear a channel request without changing any
+        // reference card. The stream counter also advances on reconnect.
+        let version = (self.hub.reference_version(), self.hub.hints());
         if self.seen != version {
             self.seen = version;
             announce(cx);

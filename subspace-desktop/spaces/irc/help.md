@@ -185,9 +185,15 @@ colour. Joins, parts and other membership lines never count as unread.
 
 On a channel that publishes status, open **Status** for a short briefing,
 its author, the last update and your requests. Urgent requests come first.
-Use **View all** for the others. Open a decision to review it in Decisions.
+Up to three requests appear together. Use **View all** for longer lists.
+Open a decision, issue or pull request to act on it. For a channel question,
+use **Reply** in the originating channel. Check the draft before sending it.
 Reading the request does not approve it. A request shared across channels
-appears once in **Comms**.
+appears once in **Comms**. Verified progress and copies of that decision
+do not add extra badges, even when they mention you. A newer confirmed
+briefing also retires older top-level officer messages from attention.
+Direct replies, human mentions and newer unclassified requests stay visible.
+The conversation remains available in **Messages**.
 
 **Messages** returns to the transcript and its composer. **Ask** prepares
 a question about the current revision when the composer is empty. Review the
@@ -197,8 +203,9 @@ the transcript's read marker in place. Switching back to a managed
 channel or reconnecting opens Status again. Mention notifications take you
 straight to Messages.
 
-A pending, overdue or unverified status may be incomplete. Check Messages
-for context. Channels without a status publisher keep their transcript.
+**Awaiting confirmation** means the person responsible has yet to confirm
+the current briefing. An automatic summary cannot confirm that you have
+nothing to do. Pending, overdue or unverified briefings may be incomplete. Channels without a status publisher keep their transcript.
 The role labels and channel icons follow **Settings → Appearance → Fleet universe**.
 
 ### Transcript

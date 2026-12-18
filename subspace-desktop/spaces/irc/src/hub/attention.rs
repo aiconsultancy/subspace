@@ -1,20 +1,59 @@
 //! Explicit requests are separate from unread transcript entries. Keep
-//! unclassified mentions and direct replies even on a quiet channel.
+//! human mentions and direct replies even on a quiet channel.
 use gpui_kit::{App, Context};
 use subspace_api_client::channel_status::Action;
 use subspace_client_irc::{BufferKey, DECISION_QUESTION_TAG, Line, PROGRESS_TAG};
 
+use crate::markup::{PrRef, Ref};
 use crate::{Irc, comms::Summary, hub::Hub};
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Request {
     pub fleet: String,
     pub action: Action,
     pub unread: bool,
 }
 
+/// Use the same typed destination in Comms and on the channel. Never open
+/// a URL supplied as the title or reference of a request.
+pub(crate) fn reference(action: &Action) -> Option<Ref> {
+    match action.kind.as_str() {
+        "decision" => Some(Ref::Decision(action.reference.clone())),
+        "merge" | "review" => PrRef::from_key(&action.reference).map(Ref::PullRequest),
+        "issue" | "question" | "approval" if action.reference != "channel" => {
+            Some(Ref::Issue(action.reference.clone()))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn channel_reply(action: &Action) -> bool {
+    action.reference == "channel" && matches!(action.kind.as_str(), "question" | "approval")
+}
+
 impl Request {
+    fn reply(&self, board: &Irc, buffer: BufferKey, cx: &mut Context<Irc>) {
+        let request = self.clone();
+        crate::dock::with_window(board, cx, move |board, window, cx| {
+            let Some(host) = board.dock.open.get(&buffer) else {
+                return;
+            };
+            host.entity.update(cx, |conversation, cx| {
+                conversation.reply_to_request(&request, window, cx);
+            });
+        });
+    }
+
     pub(crate) fn open(&self, board: &mut Irc, cx: &mut Context<Irc>) {
+        self.open_from(board, None, cx);
+    }
+
+    pub(crate) fn open_from(
+        &self,
+        board: &mut Irc,
+        origin: Option<&BufferKey>,
+        cx: &mut Context<Irc>,
+    ) {
         let Some(hub) = board.hub.clone() else { return };
         if !hub
             .read(cx)
@@ -24,17 +63,21 @@ impl Request {
         {
             return;
         }
-        let buffer = hub
-            .read(cx)
-            .request_buffer(&self.fleet, &self.action.id, cx);
-        match self.action.kind.as_str() {
-            "decision" if crate::decision_references::available(hub.read(cx), cx) => {
-                crate::decision_references::open(board, &self.action.reference, buffer.as_ref(), cx)
+        let buffer = hub.read(cx).request_buffer(&self.fleet, &self.action, cx);
+        let back = origin.or(buffer.as_ref());
+        match reference(&self.action) {
+            Some(Ref::Decision(id)) if crate::decision_references::available(hub.read(cx), cx) => {
+                crate::decision_references::open(board, &id, back, cx)
             }
-            "issue" => crate::issues::open(&self.action.reference, buffer.as_ref(), cx),
+            Some(Ref::Issue(id)) => crate::issues::open(&id, back, cx),
+            Some(Ref::PullRequest(pr)) => {
+                crate::pull_requests::open_from(&pr, back, cx);
+            }
             _ => {
-                if let Some(buffer) = buffer {
-                    crate::view::reveal(board, &buffer, cx);
+                let Some(buffer) = buffer else { return };
+                crate::view::reveal(board, &buffer, cx);
+                if channel_reply(&self.action) {
+                    self.reply(board, buffer, cx);
                 }
                 return;
             }
@@ -98,24 +141,19 @@ impl Hub {
                 .entries
                 .iter()
                 .find(|e| e.seq == seq)
-                .is_some_and(|e| !e.highlight && self.silent_line(&e.line, cx))
+                .is_some_and(|e| self.silent_line(&e.line, cx))
         };
         shown(row.preview_seq) && row.unread_lines().all(shown)
     }
 
     pub(crate) fn silent_line(&self, line: &Line, cx: &App) -> bool {
-        if self.state.is_highlight(line) || line.reply_to.is_some() {
-            return false;
-        }
-        if !line.client_tags.contains_key(DECISION_QUESTION_TAG)
-            && !line.client_tags.contains_key(PROGRESS_TAG)
+        if line.reply_to.is_some()
+            || line
+                .client_tags
+                .contains_key(subspace_client_irc::RESULT_TAG)
         {
             return false;
         }
-        self.covers_update(line, cx)
-    }
-
-    fn covers_update(&self, line: &Line, cx: &App) -> bool {
         let roster = self.roster(&line.buffer.network, cx);
         let Some(nick) = line.from.as_deref() else {
             return false;
@@ -130,10 +168,14 @@ impl Hub {
         let Some(fleet) = roster.fleets().iter().find(|f| f.holds(name)) else {
             return false;
         };
-        self.briefings.covers(&roster, nick, &fleet.id)
-            && line
-                .client_tags
-                .get(DECISION_QUESTION_TAG)
-                .is_none_or(|reference| self.briefings.represents_decision(&fleet.id, reference))
+        if !self.briefings.covers(&roster, nick, &fleet.id) {
+            return false;
+        }
+        // A mention inside a verified progress or decision copy is still a copy.
+        if let Some(id) = line.client_tags.get(DECISION_QUESTION_TAG) {
+            return self.briefings.represents_decision(&fleet.id, id);
+        }
+        line.client_tags.contains_key(PROGRESS_TAG)
+            || self.briefings.supersedes(&roster, nick, name, line.time)
     }
 }

@@ -82,6 +82,7 @@ fn route(roster: &Roster, channel: &str) -> Option<Route> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Coverage {
     Current,
+    Unconfirmed,
     Pending,
     Stale,
     Empty,
@@ -90,7 +91,10 @@ pub(crate) enum Coverage {
 
 impl Coverage {
     fn verified(self) -> bool {
-        matches!(self, Self::Current | Self::Pending | Self::Stale)
+        matches!(
+            self,
+            Self::Current | Self::Unconfirmed | Self::Pending | Self::Stale
+        )
     }
 }
 
@@ -109,7 +113,16 @@ fn coverage(online: bool, status: &ChannelStatus) -> Coverage {
         return Coverage::Empty;
     }
     match status.freshness.as_str() {
-        "current" => Coverage::Current,
+        "current"
+            if status.confirmed
+                && status
+                    .current
+                    .as_ref()
+                    .is_some_and(|b| !b.generated && !b.author.trim().is_empty()) =>
+        {
+            Coverage::Current
+        }
+        "current" => Coverage::Unconfirmed,
         "pending" => Coverage::Pending,
         "stale" => Coverage::Stale,
         "empty" => Coverage::Empty,
@@ -129,6 +142,8 @@ pub(crate) struct Feed {
     scope: Option<Scope>,
     items: Items,
     failed_reads: HashSet<String>,
+    reconnected: HashSet<String>,
+    refresh_requested: bool,
     // Keep only identifiers so resolving an action cannot resurrect its
     // earlier IRC copies. Drop on a reader change or deactivation.
     decisions: BTreeMap<String, HashSet<String>>,
@@ -185,6 +200,37 @@ fn refresh(previous: &Items, reads: BTreeMap<String, Result<Vec<ChannelStatus>, 
 }
 
 impl Feed {
+    /// Coalesce bursts. A signal received during a read schedules one more read.
+    pub(crate) fn source_changed(&mut self) {
+        self.refresh_requested = true;
+    }
+
+    fn refresh_due(&self, now: Instant) -> bool {
+        let delay = if self.refresh_requested {
+            Duration::from_secs(1)
+        } else {
+            REFRESH
+        };
+        self.checked
+            .is_none_or(|t| now.saturating_duration_since(t) >= delay)
+    }
+
+    /// A snapshot from before a reconnect cannot confirm the new session.
+    pub(super) fn resync(&mut self, fleet: &str) {
+        if self.items.contains_key(fleet)
+            || self
+                .scope
+                .as_ref()
+                .is_some_and(|s| s.fleets.iter().any(|f| f == fleet))
+        {
+            self.checked = None;
+            self.failed_reads.insert(fleet.into());
+            if self.fetch.is_some() {
+                self.reconnected.insert(fleet.into());
+            }
+        }
+    }
+
     fn evict_refused(&mut self, fleet: &str, error: &Error) -> bool {
         if transient(error) {
             return false;
@@ -194,7 +240,10 @@ impl Feed {
         self.items.remove(fleet).is_some()
     }
 
-    fn apply(&mut self, reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> bool {
+    fn apply(&mut self, mut reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> bool {
+        // A pre-reconnect result cannot introduce requests or announcements.
+        // Honour access refusals, but retain the previous view on stale success.
+        reads.retain(|fleet, result| result.is_err() || !self.reconnected.contains(fleet));
         let failed = reads
             .iter()
             .filter(|(_, read)| read.is_err())
@@ -203,9 +252,22 @@ impl Feed {
         let changed = self.failed_reads != failed;
         self.failed_reads = failed;
         self.record_success(&reads);
-        let result = refresh(&self.items, reads);
+        let mut result = refresh(&self.items, reads);
+        for fleet in &self.reconnected {
+            if !self.failed_reads.contains(fleet)
+                && let Some(previous) = self.items.get(fleet)
+            {
+                result.insert(fleet.clone(), previous.clone());
+            }
+        }
         self.confirmed.retain(|fleet, _| result.contains_key(fleet));
-        self.install(result) || changed
+        let installed = self.install(result);
+        if !self.reconnected.is_empty() {
+            self.checked = None;
+            self.failed_reads.extend(self.reconnected.drain());
+            return true;
+        }
+        installed || changed
     }
 
     fn record_success(&mut self, reads: &BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) {
@@ -265,6 +327,34 @@ impl Feed {
             && self.item(&key).is_some_and(|s| self.covered(fleet, s))
     }
 
+    /// Legacy officer roots predate typed progress. Only a newer confirmed
+    /// briefing from that same channel can replace their attention signal.
+    pub(super) fn supersedes(
+        &self,
+        roster: &Roster,
+        nick: &str,
+        channel: &str,
+        sent: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        let Some(agent) = roster.agent(nick) else {
+            return false;
+        };
+        if agent.rank == crate::fleet::Rank::Crew {
+            return false;
+        }
+        let Some(key) = route(roster, channel) else {
+            return false;
+        };
+        if key.ship != agent.ship_id {
+            return false;
+        }
+        self.item(&key)
+            .filter(|s| coverage(!self.failed_reads.contains(&key.fleet), s) == Coverage::Current)
+            .and_then(|s| s.current.as_ref())
+            .and_then(|b| b.updated_at.parse::<chrono::DateTime<chrono::Utc>>().ok())
+            .is_some_and(|updated| sent < updated)
+    }
+
     pub(super) fn represents_decision(&self, fleet: &str, reference: &str) -> bool {
         self.decisions
             .get(fleet)
@@ -305,6 +395,7 @@ impl Feed {
             self.confirmed.clear();
             self.decisions.clear();
         }
+        self.reconnected.clear();
         self.scope = new;
         self.fetch = None;
         self.checked = None;
@@ -315,7 +406,7 @@ impl Feed {
             .as_ref()
             .is_some_and(|s| s.revision == hub.initiatives.catalog.read(cx).revision())
             && self.valid(hub, cx)
-            && self.checked.is_some_and(|t| t.elapsed() < REFRESH)
+            && !self.refresh_due(Instant::now())
     }
 
     fn valid(&self, hub: &Hub, cx: &App) -> bool {
@@ -450,13 +541,30 @@ impl Hub {
         }
     }
 
-    pub(crate) fn request_buffer(&self, fleet: &str, id: &str, cx: &App) -> Option<BufferKey> {
+    pub(crate) fn request_buffer(
+        &self,
+        fleet: &str,
+        action: &Action,
+        cx: &App,
+    ) -> Option<BufferKey> {
         self.state
             .buffers()
             .filter_map(|(buffer, _)| {
-                let (key, s) = self.briefing(buffer, cx)?;
-                (key.fleet == fleet && s.actions.iter().any(|a| a.id == id))
-                    .then_some((key.ship.is_some(), buffer))
+                let Target::Channel(name) = &buffer.target else {
+                    return None;
+                };
+                let key = route(&self.roster(&buffer.network, cx), name)?;
+                if key.fleet != fleet {
+                    return None;
+                }
+                if action.reference == "channel" {
+                    return (key.ship == action.ship_id).then_some((false, buffer));
+                }
+                self.briefings
+                    .item(&key)?
+                    .actions
+                    .contains(action)
+                    .then_some((key.ship != action.ship_id, buffer))
             })
             .min_by_key(|(ship, _)| *ship)
             .map(|(_, b)| b.clone())

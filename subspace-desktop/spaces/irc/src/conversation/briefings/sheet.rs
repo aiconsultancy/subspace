@@ -1,8 +1,9 @@
 //! One reading surface, shared by a ship and its fleet channel.
+use super::requests::open_request;
 use super::sources::source_strip;
-use super::{Conversation, ConversationEvent, Route, detail};
+use super::{Conversation, Route, detail};
 use crate::hub::briefings::{Coverage, order};
-use gpui_kit::component::{Disableable as _, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::{App, Context, Div, FontWeight, ParentElement as _, Styled as _, div};
 use subspace_api_client::channel_status::{Action, ChannelStatus};
 use subspace_framework::dashboard::action::{Intent, action_button};
@@ -43,16 +44,7 @@ fn summary_text(
         .hub
         .read(cx)
         .channel_coverage(&conversation.buffer, key, status);
-    let mut text = v_flex().gap_2();
-    if let Some(label) = detail::attention(coverage, status.actions.len()) {
-        let colour = coverage_colour(coverage, &t);
-        text = text.child(
-            div()
-                .text_color(colour)
-                .font_weight(FontWeight::MEDIUM)
-                .child(label),
-        );
-    }
+    let mut text = attention_header(coverage, status.actions.len(), &t);
     if let Some(action) = primary {
         text = text.child(request_title(action, true, cx));
     }
@@ -77,6 +69,27 @@ fn summary_text(
         }
     } else if coverage != Coverage::Empty {
         text = text.child("No status yet");
+    }
+    text
+}
+
+fn attention_header(coverage: Coverage, count: usize, t: &Tokens) -> Div {
+    let mut text = v_flex().gap_2();
+    if let Some(label) = detail::attention(coverage, count) {
+        let colour = coverage_colour(coverage, t);
+        text = text.child(
+            div()
+                .text_color(colour)
+                .font_weight(FontWeight::MEDIUM)
+                .child(label),
+        );
+    }
+    if count > 1 {
+        text = text.child(
+            div()
+                .text_color(t.muted)
+                .child(format!("{} requests", count)),
+        );
     }
     text
 }
@@ -109,26 +122,32 @@ fn controls(
     row
 }
 
+const INLINE_REQUESTS: usize = 3;
+
 fn other_requests(
     conversation: &Conversation,
     key: &Route,
     items: &[&Action],
     cx: &Context<Conversation>,
 ) -> Div {
-    let label = if conversation.brief.expanded {
+    let expanded = items.len() <= INLINE_REQUESTS || conversation.brief.expanded;
+    let label = if expanded {
         "Show fewer".to_owned()
     } else {
         format!("View all ({})", items.len())
     };
-    let mut list = v_flex().gap_4().child(h_flex().child(
-        action_button("brief-all", Intent::Quiet, Some(IconName::Inbox), label).on_click(
-            cx.listener(|this, _, _, cx| {
-                this.brief.expanded = !this.brief.expanded;
-                cx.notify();
-            }),
-        ),
-    ));
-    if conversation.brief.expanded {
+    let mut list = v_flex().gap_4();
+    if items.len() > INLINE_REQUESTS {
+        list = list.child(h_flex().child(
+            action_button("brief-all", Intent::Quiet, Some(IconName::Inbox), label).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.brief.expanded = !this.brief.expanded;
+                    cx.notify();
+                }),
+            ),
+        ));
+    }
+    if expanded {
         for item in items.iter().skip(1) {
             list = list.child(
                 v_flex()
@@ -139,49 +158,6 @@ fn other_requests(
         }
     }
     list
-}
-
-fn open_request(
-    conversation: &Conversation,
-    key: &Route,
-    item: &Action,
-    intent: Intent,
-    cx: &Context<Conversation>,
-) -> Div {
-    let (fleet, item) = (key.fleet.clone(), item.clone());
-    let target = detail::reference(&item);
-    let id = format!("brief-open-{}", item.id);
-    let label = if item.kind == "decision" {
-        "View decision"
-    } else {
-        "View issue"
-    };
-    let available = target.is_some()
-        && (item.kind != "decision"
-            || crate::decision_references::available(conversation.hub.read(cx), cx));
-    h_flex().child(
-        action_button(id, intent, Some(IconName::ArrowRight), label)
-            .with_size(Size::Medium)
-            .font_weight(FontWeight::SEMIBOLD)
-            .disabled(!available)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(found) = target.clone()
-                    && this
-                        .hub
-                        .read(cx)
-                        .briefing(&this.buffer, cx)
-                        .is_some_and(|(key, status)| {
-                            key.fleet == fleet && status.actions.contains(&item)
-                        })
-                {
-                    this.hub.update(cx, |hub, cx| {
-                        hub.briefings.read(&fleet, &item);
-                        cx.notify();
-                    });
-                    cx.emit(ConversationEvent::Open(found));
-                }
-            })),
-    )
 }
 
 const HEADLINE_SIZE: f32 = 24.;
@@ -201,6 +177,10 @@ fn request_title(item: &Action, primary: bool, cx: &App) -> Div {
     let tag = match (item.urgent, item.kind.as_str()) {
         (true, _) => "Urgent",
         (_, "decision") => "Your decision",
+        (_, "review") => "Review requested",
+        (_, "merge") => "Merge requested",
+        (_, "approval") => "Approval requested",
+        (_, "question") => "Your answer",
         _ => "Needs you",
     };
     let title = if primary {

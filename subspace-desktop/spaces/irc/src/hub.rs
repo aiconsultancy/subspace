@@ -451,7 +451,7 @@ impl Hub {
             .into_iter()
             .filter_map(|event| {
                 let represented = matches!(&event, Event::Line(line) if self.silent_line(line, cx));
-                self.apply_event(event, now).filter(|_| !represented)
+                self.apply_event(event, now, cx).filter(|_| !represented)
             })
             .collect();
         self.state.expire_typing(now);
@@ -469,11 +469,23 @@ impl Hub {
         cx.notify();
     }
 
-    fn apply_event(&mut self, event: Event, now: DateTime<Utc>) -> Option<Attention> {
+    fn apply_event(&mut self, event: Event, now: DateTime<Utc>, cx: &App) -> Option<Attention> {
         if let Event::Sent { id, result, .. } = &event
             && self.captain_notifications.answered(*id, result)
         {
             return None;
+        }
+        if matches!(
+            &event,
+            Event::Status {
+                status: subspace_client_irc::ConnectionStatus::Connected { .. },
+                ..
+            }
+        ) {
+            let roster = self.roster(event.network(), cx);
+            for fleet in roster.fleets() {
+                self.briefings.resync(&fleet.id);
+            }
         }
         self.state.apply(event, now)
     }
