@@ -53,6 +53,9 @@ impl Issues {
         // the shell has just named the view it came from.
         self.back.closed();
         self.activity.clear();
+        self.filter_menu_state.people = None;
+        self.filters.assignees.clear();
+        self.filters.owners.clear();
         self.attach_inbox(link.clone(), cx);
         self.hub_id = link.as_ref().map(|link| link.id);
         self.hub = link.map(|link| link.hub);
@@ -279,6 +282,7 @@ impl Issues {
         }
         self.cancel_search_fallback();
         self.filters.clear_status();
+        self.filter_menu_state.people = None;
         if matches!(access, Access::Failed(Failure::Edge | Failure::Forbidden)) {
             self.editor = None;
             self.project_move = None;

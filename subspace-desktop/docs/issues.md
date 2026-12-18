@@ -85,6 +85,7 @@ The optional [compact list and saved filters](changes/compact-issue-filters/READ
 use the same list, filter menu and query builder. The compact layout
 preference applies to issue lists. Named filters are local to the verified
 account and current list scope.
+[People filters](changes/people-filters/README.md) combine multiple assignees and owners.
 
 One click on an issue row selects it and fills the peek
 (`ListDashboard::activates_on_click` is false for issue rows); a double

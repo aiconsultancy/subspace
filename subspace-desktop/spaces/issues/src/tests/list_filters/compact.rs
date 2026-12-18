@@ -56,7 +56,7 @@ fn compact_menu_keeps_frequent_choices_reachable(cx: &mut TestAppContext) {
     }
     board.read_with(cx, |board, _| {
         assert_eq!(board.sub_issues, crate::model::SubIssues::Nested);
-        assert_eq!(board.filters.assignee.as_deref(), Some("none"));
+        assert_eq!(board.filters.assignees, ["none"]);
         assert_eq!(board.filters.priorities, [2]);
         assert_eq!(board.filters.due.as_deref(), Some("overdue"));
     });
@@ -145,4 +145,47 @@ fn saved_filter_menu_is_private_to_the_verified_api(cx: &mut TestAppContext) {
     assert!(!has(cx, "menu"));
     click(cx, "issues-saved-filters");
     assert!(!has_saved_filter(cx));
+}
+
+#[gpui_kit::test]
+fn saved_people_restore_by_id_and_agents_are_only_assignees(cx: &mut TestAppContext) {
+    use crate::tests::offline::{board_with_hub, offline_with, settle_board};
+    let fixture = offline_with(|request| {
+        request.path.starts_with("/api/v1/users?").then(|| {
+            (
+                200,
+                serde_json::json!({"items":[
+                {"id":"fixture-agent","displayName":"Orbit","kind":"agent"},
+                {"id":"fixture-human","displayName":"Juniper","kind":"human"}
+            ],"nextCursor":null})
+                .to_string(),
+            )
+        })
+    });
+    let (board, cx) = board_with_hub(&fixture, cx);
+    settle_board(&board, cx, |board| board.listing.content().is_some());
+    render(cx);
+    click(cx, "issues-assignee-button");
+    settle_board(&board, cx, |board| board.filter_menu_state.people.is_some());
+    board.read_with(cx, |board, _| {
+        let options = crate::filter_menu::all(board);
+        let available = |id: &str| options.iter().any(|o| o.value.as_str() == id);
+        assert!(available("owner:fixture-human"));
+        assert!(!available("owner:fixture-agent"));
+    });
+    pick(cx, "Orbit");
+    press(cx, "escape");
+    click(cx, "issues-saved-filters");
+    pick(cx, "Automation");
+    board.update(cx, |board, _| {
+        board.filters = Default::default();
+        board.filter_menu_state.people = None;
+    });
+    click(cx, "issues-saved-filters");
+    settle_board(&board, cx, |board| board.filter_menu_state.people.is_some());
+    render(cx);
+    press(cx, "enter");
+    board.read_with(cx, |board, _| {
+        assert_eq!(board.filters.assignees, ["fixture-agent"])
+    });
 }
