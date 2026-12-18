@@ -4053,11 +4053,29 @@ for upgrades. Use `--no-captain-peer-messages` to turn it off.
 
 ### Channel status
 
-For a fleet with signed officer access, set `api.enrolment` to `true` and
+For a fleet with every officer on the shared OpenCode gateway, set
+`api.enrolment` to `true` and
 add `"channelStatus": {"intervalMinutes": 240}` inside `api` in the fleet
 configuration. Omit the field to leave publication off. The installer
 checks the pinned gateway for support and supplies the existing officer
-sockets. This works independently of agent dispatch.
+sockets. This works independently of agent dispatch. Setup retains an
+existing opt-in when it regenerates fleet configuration.
+
+The captain maintains the ship briefing. The rear admiral maintains
+Starbase. Both read `subspace-request briefing` on ordinary work turns
+and pipe the checked briefing to `subspace-request briefing --input -`
+before asking for help, pausing, handing off or yielding. The gateway
+invalidates a previous confirmation at turn start. A missed update
+therefore stays unverified. Normal turns wait for a successful status check.
+Use ordinary messages for fleets with separate Claude SDK gateways. Keep direct and promised replies and results
+for untracked work in their original conversation too.
+
+Include each human request as a structured action. Decisions appear
+automatically. Source events clear tracked requests. Manual answers need
+explicit resolution. A failed delivery can leave a private pending draft
+on the gateway. It retries transient failures without calling a model.
+On conflict, reconcile the pending requests in the next normal turn
+using the instructions generated for that officer.
 
 Deploy the matching API and Channels reader first. Start with one fleet
 and check that each ship shows its latest work, Starbase updates after
