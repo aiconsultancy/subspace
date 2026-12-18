@@ -54,6 +54,10 @@ final class FakeChannelsCore: ChannelsClientProtocol, @unchecked Sendable {
 
     func loadHistory(buffer: UInt64, limit: UInt16) throws { record("history \(buffer)") }
     func markRead(buffer: UInt64) throws { record("read \(buffer)") }
+    func members(buffer: UInt64) throws -> [IrcMember] {
+        record("members \(buffer)")
+        return []
+    }
     func openQuery(networkId: String, nick: String) throws { record("query \(networkId) \(nick)") }
     func partChannel(buffer: UInt64, reason: String) throws { record("part \(buffer)") }
     func react(buffer: UInt64, msgid: String, reaction: String) throws { record("react \(buffer) \(msgid) \(reaction)") }
@@ -89,7 +93,7 @@ enum ChannelsFixture {
     static func buffer(_ id: UInt64, _ target: IrcTarget, unread: UInt64 = 0, mentions: UInt64 = 0) -> IrcBufferState {
         IrcBufferState(
             id: id, key: IrcBufferKey(networkId: network, target: target), topic: nil, joined: true,
-            unreadCount: unread, mentionCount: mentions, members: [], newestSeq: nil, historyState: .idle
+            unreadCount: unread, mentionCount: mentions, newestSeq: nil, historyState: .idle
         )
     }
 
