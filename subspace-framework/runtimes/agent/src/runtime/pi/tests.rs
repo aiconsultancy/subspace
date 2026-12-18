@@ -72,7 +72,7 @@ fn fixture_batch(
     (tool, mutations, first, release)
 }
 
-fn test_actor(dir: &std::path::Path, tools: Catalog) -> PiActor {
+pub(super) fn test_actor(dir: &std::path::Path, tools: Catalog) -> PiActor {
     let events = Arc::new(super::EventQueue::default());
     let decisions = decisions(events.clone(), dir);
     let (sender, incoming) = mpsc::channel(super::EVENT_LIMIT);
@@ -93,6 +93,7 @@ fn test_actor(dir: &std::path::Path, tools: Catalog) -> PiActor {
         order: Vec::new(),
         active: 1,
         library: Library::default(),
+        library_dirty: false,
         incoming,
         sender,
     }
