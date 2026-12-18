@@ -4,6 +4,39 @@ Release Please adds an entry for each release of the Subspace App, from the
 conventional commits that touch `subspace-desktop/`. See
 [Releases](docs/ways-of-working.md#releases).
 
+## [0.20.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.19.1...subspace-desktop-v0.20.0) (2026-12-18)
+
+
+### Features
+
+* **fleet:** add Session Flow client DTOs, crew activity SSE, and navigation contract ([f247210](https://github.com/aiconsultancy/subspace/commit/f2472104d5fa22aaece499079bc8029d0beac1f5))
+* **irc:** add View in Session Flow thread action with Esc return ([42aad3d](https://github.com/aiconsultancy/subspace/commit/42aad3d58d552d74a2e289e9e52a26ba73385e65))
+* **session-flow:** add read-only Session Flow Space and Channels thread link ([4779c39](https://github.com/aiconsultancy/subspace/commit/4779c39904c4a23e82102d4be5fca28646b8e52a))
+* **session-flow:** add read-only Session Flow Space backed by live Stargate fleets ([d5e9c81](https://github.com/aiconsultancy/subspace/commit/d5e9c812f6430091a02ce62515644ea1e4fbb8ce))
+* **SUB-314:** show confirmed briefings and outstanding channel requests ([caf337a](https://github.com/aiconsultancy/subspace/commit/caf337a202a58da994c5bbb8bfb5cb8b3da4ed24))
+* **SUB-314:** show confirmed briefings and outstanding channel requests ([18c82c9](https://github.com/aiconsultancy/subspace/commit/18c82c901c5e08705d6fbfff7cc6e69437119f46))
+* **SUB-323:** filter issues by multiple owners and assignees ([a29c0f1](https://github.com/aiconsultancy/subspace/commit/a29c0f17aaa91834c4e062bd5c5b39b39843f843))
+* **SUB-323:** filter issues by multiple owners and assignees ([5f75a69](https://github.com/aiconsultancy/subspace/commit/5f75a695075a8bcb3032a27b87a1b8d11d35a117))
+* **SUB-324:** search project and issue documents and open pinned revisions ([44ce3ee](https://github.com/aiconsultancy/subspace/commit/44ce3ee626f72e9ed17df6607ef4cfc16e41a073))
+* **SUB-324:** search project and issue documents and open pinned revisions ([ceff9b4](https://github.com/aiconsultancy/subspace/commit/ceff9b4d61af1dd14d4bd0861be4475d806f304b))
+* **SUB-325:** open trackers and return to the previous issue filters ([fdec12d](https://github.com/aiconsultancy/subspace/commit/fdec12d3c7e7648c837af5977f61282270865228))
+* **SUB-325:** open trackers and return to the previous issue filters ([7fd021b](https://github.com/aiconsultancy/subspace/commit/7fd021bd8cbd1937c985609ac73e2ff7a1b0275d))
+* **SUB-326:** accept an alternative answer on choice decisions ([62908f9](https://github.com/aiconsultancy/subspace/commit/62908f993ed9cc3488bc181fb6d72e74f3d46dab))
+* **SUB-326:** accept an alternative answer on choice decisions ([e3354b4](https://github.com/aiconsultancy/subspace/commit/e3354b4bed2d5b82e4e5aafaf956d2fde72c8408))
+
+
+### Bug Fixes
+
+* **session-flow:** clear sub-agent views on auth refusal and keep missing-thread scope strict ([1f4172f](https://github.com/aiconsultancy/subspace/commit/1f4172faf81ecb6db04a443dc708ecb582913a0d))
+* **session-flow:** enforce credential revocation and strict thread turn filtering ([1f42ca9](https://github.com/aiconsultancy/subspace/commit/1f42ca9b974ce77e3ffb6b7415751b63692c820a))
+* **session-flow:** install fleet placeholder before rebuild and purge on diff refusal ([4828882](https://github.com/aiconsultancy/subspace/commit/482888237e6f15ff04b9793eda1b88dfaa328b14))
+* **SUB-314:** count verified requests once and retire covered officer mentions ([7fbac56](https://github.com/aiconsultancy/subspace/commit/7fbac566f2ae80abbcd01d360f3314d4612b913c))
+* **SUB-314:** keep other channels visible when a ship confirms its briefing ([265088b](https://github.com/aiconsultancy/subspace/commit/265088b701d2e9b83740cdf0afb4af9e3dedb5a9))
+* **SUB-323:** dismiss stale people menus and guard saved selections ([aa6ee60](https://github.com/aiconsultancy/subspace/commit/aa6ee60493ae4c0a8b47c05b2af26238ca6b30ac))
+* **SUB-324:** bound catalogue reads and restore the scoped search ([eaf322f](https://github.com/aiconsultancy/subspace/commit/eaf322f153de739cfefabf22c069bd547cda5fb7))
+* **SUB-326:** align alternative answers with provider and recorder access ([4ab0390](https://github.com/aiconsultancy/subspace/commit/4ab03905d2f81ef7afdcb63f9e60e81ed9fae6ef))
+* **SUB-326:** require direct answers and retain superseded responses ([d90ecab](https://github.com/aiconsultancy/subspace/commit/d90ecab1e45c2b8578cf8f4fbd2e737b3350ef28))
+
 ## [0.19.1](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.19.0...subspace-desktop-v0.19.1) (2026-12-17)
 
 
