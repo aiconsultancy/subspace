@@ -47,6 +47,7 @@ export type ProjectDocumentReads = {
     projectId: string,
     candidates: boolean,
     policy: InitiativePolicy | null,
+    search?: string,
   ) => Query<ListedDocument[]>;
   readonly read: (
     projectId: string,

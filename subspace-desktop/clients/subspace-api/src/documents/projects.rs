@@ -92,16 +92,65 @@ impl Client {
         candidates: bool,
         cursor: Option<&str>,
     ) -> Result<ProjectDocuments, Error> {
+        self.document_page(project, candidates, cursor, "")
+    }
+
+    pub fn search_project_documents(
+        &self,
+        project: &str,
+        candidates: bool,
+        cursor: Option<&str>,
+        title: &str,
+    ) -> Result<ProjectDocuments, Error> {
+        if title.trim().is_empty() {
+            return self.project_documents(project, candidates, cursor);
+        }
+        self.document_page(project, candidates, cursor, title)
+    }
+
+    fn document_page(
+        &self,
+        project: &str,
+        candidates: bool,
+        cursor: Option<&str>,
+        title: &str,
+    ) -> Result<ProjectDocuments, Error> {
         self.current()?;
         let mut path = self.project_document_path(project);
         if candidates {
             path.push("candidates");
         }
-        let query: Vec<_> = cursor
+        let mut query: Vec<_> = cursor
             .map(|cursor| ("cursor".into(), cursor.into()))
             .into_iter()
             .collect();
+        let title = title.trim();
+        if !title.is_empty() {
+            query.push(("q".into(), title.to_owned()));
+        }
         let result = self.get(&path, &query)?;
+        self.current()?;
+        Ok(result)
+    }
+
+    pub fn project_issue_documents(
+        &self,
+        project: &str,
+        cursor: Option<&str>,
+        search: &str,
+    ) -> Result<crate::model::Page<super::ProjectIssueDocument>, Error> {
+        self.current()?;
+        if self.service() != Backend::Subspace {
+            return Err(Error::NotFound);
+        }
+        let mut query = Vec::new();
+        if let Some(cursor) = cursor {
+            query.push(("cursor".into(), cursor.to_owned()));
+        }
+        if !search.trim().is_empty() {
+            query.push(("q".into(), search.trim().to_owned()));
+        }
+        let result = self.get(&["projects", project, "issue-documents"], &query)?;
         self.current()?;
         Ok(result)
     }

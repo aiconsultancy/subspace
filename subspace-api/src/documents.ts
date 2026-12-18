@@ -13,6 +13,7 @@ import type { DocumentReadStore } from "./stores/document-reads/contract";
 import {
   docDto,
   listDocumentsWith,
+  listProjectIssueDocumentsWith,
   listRevisionsWith,
   requireDocument,
   requireRevision,
@@ -88,7 +89,11 @@ function withDocumentReads<A, E, R>(
   use: (store: DocumentReadStore) => Effect.Effect<A, E, R>,
 ) {
   return onBackend({
-    postgres: (db) => use(documentReadStorePostgres(db, member)),
+    postgres: (db) =>
+      db.transaction((tx) => use(documentReadStorePostgres(tx, member)), {
+        isolationLevel: "repeatable read",
+        accessMode: "read only",
+      }),
     sqlite: ({ db }) =>
       sqliteReadSnapshot(db.transaction((tx) => use(documentReadStoreSqlite(tx, member)))),
   });
@@ -182,6 +187,12 @@ export function changeDocument(
 const params = { reference: Ref };
 export const documentGroup = HttpApiGroup.make("documents")
   .add(
+    HttpApiEndpoint.get("projectIssues", "/projects/:reference/issue-documents", {
+      params,
+      query: { ...PageQuery, q: Schema.optional(Line(200)) },
+      success: pageOf(Schema.Struct({ ...Metadata.fields, issueReference: Ref })),
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.get("list", "/issues/:reference/documents", {
       params,
       query: DocumentQuery,
@@ -235,6 +246,15 @@ export const documentHandlers = (
   handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof documentGroup>,
 ) =>
   handlers
+    .handle("projectIssues", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          withDocumentReads(member, (store) =>
+            listProjectIssueDocumentsWith(store, member.organisationId, params.reference, query),
+          ),
+        ),
+      ),
+    )
     .handle("list", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) => listDocuments(member, params.reference, query)),

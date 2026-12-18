@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { byKey, page } from "../../paging";
+import { byKey, page, readInboxCursor, cursorAfter } from "../../paging";
 import { person } from "../../projects";
 import { problem } from "../../problems";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
@@ -134,6 +134,30 @@ export function listRevisionsWith(
     return {
       ...result,
       items: result.items.map(revisionMetadataDto),
+    };
+  });
+}
+
+export function listProjectIssueDocumentsWith(
+  store: DocumentReadStore,
+  organisationId: string,
+  reference: string,
+  query: RevisionListQuery & { readonly q?: string },
+) {
+  return Effect.gen(function* () {
+    const search = query.q?.trim() ?? "";
+    const scope = { org: organisationId, issueDocumentsFor: reference, search };
+    const anchor = yield* readInboxCursor(scope, query.cursor);
+    const limit = query.limit ?? 50;
+    const { rows } = yield* store.projectDocuments(reference, search, anchor, limit + 1);
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    return {
+      nextCursor: last && rows.length > limit ? cursorAfter(scope, documentKey(last)) : null,
+      items: items.map((row) => ({
+        ...documentMetadataDto(row),
+        issueReference: row.issueReference,
+      })),
     };
   });
 }

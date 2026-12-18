@@ -2012,6 +2012,17 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             return 200, dict(
                 page([dict(EXAMPLE_DOCUMENT_TYPE, version=1)], query, path), canManage=True,
             )
+        match = re.fullmatch(r'/api/v1/projects/([^/]+)/issue-documents', path)
+        if method == 'GET' and match:
+            project_row = next((p for p in fixture.projects if match[1] in (p['key'], p['id'])), None)
+            if project_row is None:
+                raise Problem(404, 'Project not found.')
+            term = query.get('q', [''])[0].strip().casefold()
+            doc = dict(EXAMPLE_ISSUE_DOCUMENT, issueReference='SUB-1')
+            visible = project_row['key'] == 'SUB' and any(
+                term in doc[field].casefold() for field in ('title', 'reference', 'issueReference', 'type')
+            )
+            return 200, page([doc] if visible else [], query, path)
         match = re.fullmatch(r'/api/v1/projects/([^/]+)/documents(?:/([^/]+))?', path)
         if method == 'GET' and match:
             project_row = next((p for p in fixture.projects if match[1] in (p['key'], p['id'])), None)
@@ -2029,7 +2040,7 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             else:
                 raise Problem(404, 'Document not found.')
             return 200, dict(
-                page(rows, query, path), version=project_row['version'],
+                page([row for row in rows if query.get('q', [''])[0].strip().casefold() in row['title'].casefold()], query, path), version=project_row['version'],
                 canChangeReferences=True, canCreate=True,
             )
         match = re.fullmatch(r'/api/v1/projects/([^/]+)/updates', path)

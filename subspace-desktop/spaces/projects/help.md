@@ -74,7 +74,13 @@ issues and projects through their existing sources.
 
 ## Actions
 
-Select **Documents** in a project to read its linked Markdown documents. Use
+Select **Documents** in a project to read its linked Markdown documents.
+Use **Search titles** to filter them or the documents available to attach.
+With the Subspace API, select **Show issue documents** to search by title, type,
+issue key or document reference. Select a title to read the listed revision.
+Select the issue key to check human approval or upload evidence on the issue.
+Use **Clear** to remove a search, or **Show project documents** to return.
+Use
 **New document** to draft a document and choose a type from the API catalogue.
 **Attach existing** links a document already available in your organisation.
 

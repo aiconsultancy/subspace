@@ -1,4 +1,7 @@
+mod catalogue;
 mod form;
+mod linked;
+mod reader;
 mod recent;
 pub(crate) mod settings;
 mod view;
@@ -13,7 +16,7 @@ use subspace_api_client::{
     projects::PlanningWriteError,
     signed_in_generation,
 };
-use subspace_framework::dashboard::{DashboardEvent, Toast};
+use subspace_framework::dashboard::{DashboardEvent, ReturnLocation, Toast};
 
 use crate::{
     Projects, Tab,
@@ -23,6 +26,12 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct Documents {
     pub(crate) recent: Recent,
+    search: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+    title: String,
+    issues: bool,
+    matches: Option<
+        subspace_api_client::model::Page<subspace_api_client::documents::ProjectIssueDocument>,
+    >,
     list: Option<ProjectDocuments>,
     candidates: Option<ProjectDocuments>,
     choosing: bool,
@@ -70,6 +79,102 @@ impl Documents {
 
 // qual:allow(coupling, oi) reason: "The project owns the scope and task lifetime for its documents panel."
 impl Projects {
+    pub(super) fn read_catalogue(&mut self, more: bool, cx: &mut Context<Self>) {
+        let search = self.documents.title.clone();
+        let cursor = self
+            .documents
+            .matches
+            .as_ref()
+            .filter(|_| more)
+            .and_then(|page| page.next_cursor.clone());
+        self.document_io(
+            move |client, project| {
+                client.project_issue_documents(&project, cursor.as_deref(), &search)
+            },
+            move |board, result, _| {
+                let docs = &mut board.documents;
+                match result {
+                    Ok(mut page) => {
+                        if more && let Some(previous) = docs.matches.as_mut() {
+                            previous.items.append(&mut page.items);
+                            previous.next_cursor = page.next_cursor;
+                        } else {
+                            docs.matches = Some(page);
+                        }
+                    }
+                    Err(error) => {
+                        if !more || !transient_read(error) {
+                            docs.matches = None;
+                        }
+                        docs.error = Some(error.to_string());
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn catalogue_place(&self) -> Option<ReturnLocation> {
+        if self.tab != crate::Tab::Documents
+            || !self.documents.issues
+            || self.account != signed_in_generation()
+        {
+            return None;
+        }
+        Some(ReturnLocation {
+            label: "Documents".into(),
+            key: format!(
+                "{}{}:{}",
+                self.catalogue_prefix(),
+                self.selected.as_ref()?,
+                self.documents.title
+            )
+            .into(),
+        })
+    }
+
+    fn catalogue_prefix(&self) -> String {
+        format!("catalogue:{:?}:{}:", self.account, self.access_revision)
+    }
+
+    pub(crate) fn return_to_catalogue(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.follow_account(cx);
+        let Some((project, query)) = key
+            .strip_prefix(&self.catalogue_prefix())
+            .and_then(|tail| tail.split_once(':'))
+        else {
+            return false;
+        };
+        if self.editing_held() || !self.visible_projects().any(|row| row.id == project) {
+            return false;
+        }
+        if self
+            .catalogue_place()
+            .is_some_and(|place| place.key.as_ref() == key)
+        {
+            return true;
+        }
+        self.select(project, cx);
+        self.documents.close_page();
+        self.documents.issues = true;
+        self.documents.matches = None;
+        self.documents.title = query.to_owned();
+        self.documents.search = (!query.is_empty())
+            .then(|| crate::editor::input(query, "Search documents", window, cx));
+        if self.tab == Tab::Documents {
+            self.close_milestone(cx);
+            self.show_documents(cx);
+        } else {
+            self.show_page(crate::navigation::Destination::Page(Tab::Documents), cx);
+        }
+        true
+    }
+
     #[cfg(test)]
     pub(crate) fn read_fixture_documents(&mut self, cx: &mut Context<Self>) {
         self.document_io(
@@ -97,7 +202,12 @@ impl Projects {
     }
 
     pub(crate) fn show_documents(&mut self, cx: &mut Context<Self>) {
-        if !self.documents.busy() {
+        if self.documents.busy() {
+            return;
+        }
+        if self.documents.issues {
+            self.read_catalogue(false, cx);
+        } else {
             self.read_documents(false, false, cx);
         }
     }
@@ -112,9 +222,10 @@ impl Projects {
             .then(|| page.and_then(|page| page.next_cursor.clone()))
             .flatten();
         self.documents.choosing = candidates;
+        let title = self.documents.title.clone();
         self.document_io(
             move |client, project| {
-                client.project_documents(&project, candidates, cursor.as_deref())
+                client.search_project_documents(&project, candidates, cursor.as_deref(), &title)
             },
             move |this, result, _| {
                 let docs = &mut this.documents;
@@ -238,7 +349,12 @@ impl Projects {
         );
     }
 
-    pub(crate) fn open_project_document(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn open_project_document(
+        &mut self,
+        id: String,
+        revision: u32,
+        cx: &mut Context<Self>,
+    ) {
         if self.documents.busy() {
             return;
         }
@@ -249,7 +365,12 @@ impl Projects {
                     document: id,
                 })
             },
-            |this, result, _| match result {
+            move |this, result, _| match result {
+                Ok(content) if content.revision != revision => {
+                    this.documents.error = Some(
+                        "The revision changed. Reload documents to see the latest version.".into(),
+                    );
+                }
                 Ok(content) => {
                     this.documents.reader_scroll = ScrollHandle::new();
                     this.documents.reader = Some(content);

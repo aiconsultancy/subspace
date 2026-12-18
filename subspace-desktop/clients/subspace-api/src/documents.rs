@@ -18,6 +18,18 @@ use crate::{
 use serde::Deserialize;
 use std::collections::HashSet;
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectIssueDocument {
+    pub reference: String,
+    pub issue_reference: String,
+    pub title: String,
+    pub revision: u32,
+    pub archived_at: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
 /// Whether the configured tracker understands numbered document references.
 pub fn supports_references() -> bool {
     crate::has_backend() && crate::backend() == Backend::Subspace
