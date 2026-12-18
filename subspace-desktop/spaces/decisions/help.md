@@ -133,6 +133,10 @@ one. The bottom of the page keeps the recommendation or your selection and
 the answer buttons in view as you scroll. For a document it names the exact
 revision. Confirm the answer in the dialog. Past revisions are read-only.
 
+When none of the proposed choices fits, choose **Other answer…**.
+Enter up to 2,000 characters and confirm. This accepts the decision with
+your own answer. Document and design approvals keep their fixed options.
+
 ## Actions
 
 ### Open a linked issue

@@ -106,6 +106,7 @@ const Decision = Schema.Struct({
   assigneeId: Schema.optional(Schema.NullOr(Uuid)),
   assignee: Schema.optional(Schema.NullOr(DecisionMember)),
   primaryIssueId: Schema.optional(Schema.NullOr(Uuid)),
+  customAnswer: Schema.optional(NullableString),
   answerNotes: NullableString,
   answerProvenance: Schema.optional(Schema.NullOr(AnswerProvenance)),
   decidedOn: DateOnly,
@@ -300,17 +301,24 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
  */
 export function withoutPrivateResponse<
   T extends {
+    customAnswer?: unknown;
     answerNotes: unknown;
     answerProvenance?: AnswerProvenance | null;
     answerChanges?: readonly AnswerChangeItem[];
   },
->({ answerNotes: _answerNotes, answerProvenance, answerChanges, ...visible }: T) {
+>({
+  customAnswer: _custom,
+  answerNotes: _answerNotes,
+  answerProvenance,
+  answerChanges,
+  ...visible
+}: T) {
   return {
     ...visible,
     ...(answerChanges && {
       answerChanges: answerChanges.map((change) => {
-        const { answerNotes: _from, ...from } = change.from;
-        const { answerNotes: _to, ...to } = change.to;
+        const { customAnswer: _fromCustom, answerNotes: _from, ...from } = change.from;
+        const { customAnswer: _toCustom, answerNotes: _to, ...to } = change.to;
         return { ...change, from, to };
       }),
     }),

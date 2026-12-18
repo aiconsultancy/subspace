@@ -187,12 +187,14 @@ export function requireCurrentApproval(
 }
 
 export function carriesAnswer(input: {
+  readonly customAnswer?: string;
   readonly selectedOptionId?: string;
   readonly chatAnswerSource?: object;
   readonly revisionNotes?: string;
   readonly answerNotes?: string;
 }) {
   return (
+    input.customAnswer !== undefined ||
     input.selectedOptionId !== undefined ||
     input.chatAnswerSource !== undefined ||
     input.revisionNotes !== undefined ||

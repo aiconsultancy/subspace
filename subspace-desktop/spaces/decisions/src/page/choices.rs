@@ -171,6 +171,24 @@ pub(super) fn actions(
     answer_buttons(choices, detail, picked, selection, cx)
 }
 
+fn alternative_answer(id: String, version: u32, cx: &Context<Decisions>) -> impl IntoElement {
+    action_button(
+        "decision-custom-answer",
+        Intent::Neutral,
+        None,
+        "Other answer…",
+    )
+    .on_click(cx.listener(move |board, _, window, cx| {
+        board.review_displayed(
+            &id,
+            version,
+            DecisionReview::Custom(String::new()),
+            window,
+            cx,
+        )
+    }))
+}
+
 fn answer_buttons(
     choices: &DecisionChoices,
     detail: &DecisionDetail,
@@ -181,6 +199,7 @@ fn answer_buttons(
     let version = detail.version?;
     let approval_id = detail.id.clone();
     let rejection_id = detail.id.clone();
+    let alternative_id = detail.id.clone();
     let rejection = selection
         .filter(|_| detail.can_withdraw.is_some())
         .and_then(|choice| choice.drafts.get(&choice.option))
@@ -208,6 +227,10 @@ fn answer_buttons(
                 .on_click(cx.listener(move |board, _, window, cx| {
                     board.review_displayed(&approval_id, version, review.clone(), window, cx)
                 })),
+        )
+        .children(
+            (subspace_api_client::backend() == subspace_api_client::Backend::Subspace)
+                .then(|| alternative_answer(alternative_id, version, cx)),
         )
         .child(
             action_button(

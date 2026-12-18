@@ -145,6 +145,13 @@ fn reading_with_options(
             .into_iter()
             .map(|(title, text)| section(title, text, &issues, tokens, cx)),
     );
+    if let Some(answer) = detail
+        .custom_answer
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+    {
+        parts.push(section("Custom answer", answer, &issues, tokens, cx));
+    }
     parts.extend(choices);
     parts.extend(super::choices::recorded_notes(detail, tokens));
     parts.extend(

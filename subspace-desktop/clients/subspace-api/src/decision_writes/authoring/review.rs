@@ -6,6 +6,7 @@ use crate::model::DecisionOptionNotes;
 #[derive(Clone, Debug)]
 pub enum DecisionReview {
     Accept,
+    Custom(String),
     Choose {
         id: String,
         label: String,
@@ -55,6 +56,7 @@ impl DecisionReview {
     fn status(&self) -> Result<&'static str, DecisionWriteError> {
         Ok(match self {
             Self::Accept
+            | Self::Custom(_)
             | Self::AcceptWithComment(_)
             | Self::Choose { .. }
             | Self::ChooseWithNotes { .. } => "accepted",
@@ -67,6 +69,7 @@ impl DecisionReview {
         matches!(
             self,
             Self::ChooseWithNotes { .. }
+                | Self::Custom(_)
                 | Self::Withdraw(_)
                 | Self::AcceptWithComment(_)
                 | Self::RejectWithComment(_)
@@ -83,6 +86,10 @@ impl DecisionReview {
         }
         let mut body = json!({"version": version, "status": self.status()?});
         match self {
+            DecisionReview::Custom(answer) => {
+                body["customAnswer"] =
+                    json!(Self::answer_notes(&answer, DecisionOptionNotes::Required)?);
+            }
             DecisionReview::Choose { id, .. } => body["selectedOptionId"] = json!(id),
             DecisionReview::ChooseWithNotes {
                 id, notes, mode, ..
@@ -123,4 +130,21 @@ fn add_answer_notes(
         body["answerNotes"] = json!(notes);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_answers_use_the_current_version_and_require_a_direct_response() {
+        let custom = |value: &str| DecisionReview::Custom(value.to_owned());
+        assert_eq!(
+            custom("  A smaller pilot  ").status_body(3, None).unwrap(),
+            json!({"status":"accepted","customAnswer":"A smaller pilot","version":3})
+        );
+        assert!(custom(" ").status_body(3, None).is_err());
+        assert!(custom(&"🌱".repeat(1001)).status_body(3, None).is_err());
+        assert!(custom("A").status_body(3, Some("message")).is_err());
+    }
 }

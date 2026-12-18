@@ -23,6 +23,7 @@ const HistoryAnswer = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected", "proposed"]),
   selectedOptionId: NullableString,
   optionLabel: NullableString,
+  customAnswer: Schema.optional(NullableString),
   answerNotes: NullableString,
 });
 export const AnswerHistory = Schema.Array(

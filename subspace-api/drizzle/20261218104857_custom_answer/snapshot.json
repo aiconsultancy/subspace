@@ -1,0 +1,115 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "20c236ab-a488-413f-90ea-5f043b3056af",
+  "prevIds": [
+    "20cb2f7a-06ac-464a-a7ec-7dea1f315cbe"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "decision_answer_changes",
+        "from_custom_answer"
+      ],
+      "writes": [
+        "s|col|public.decision_answer_changes.from_custom_answer",
+        "n|col|public.decision_answer_changes.from_custom_answer",
+        "e|col|public.decision_answer_changes.from_custom_answer"
+      ],
+      "reads": [
+        "n|tbl|public.decision_answer_changes",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "decision_answer_changes",
+        "to_custom_answer"
+      ],
+      "writes": [
+        "s|col|public.decision_answer_changes.to_custom_answer",
+        "n|col|public.decision_answer_changes.to_custom_answer",
+        "e|col|public.decision_answer_changes.to_custom_answer"
+      ],
+      "reads": [
+        "n|tbl|public.decision_answer_changes",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_decisions",
+        "custom_answer"
+      ],
+      "writes": [
+        "s|col|public.project_decisions.custom_answer",
+        "n|col|public.project_decisions.custom_answer",
+        "e|col|public.project_decisions.custom_answer"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "from_custom_answer",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "to_custom_answer",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "custom_answer",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}
