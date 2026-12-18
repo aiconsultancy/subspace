@@ -4075,8 +4075,11 @@ For a fleet with every officer on the shared OpenCode gateway, set
 add `"channelStatus": {"intervalMinutes": 240}` inside `api` in the fleet
 configuration. Omit the field to leave publication off. The installer
 checks the pinned gateway for support and supplies the existing officer
-sockets. This works independently of agent dispatch. Setup retains an
-existing opt-in when it regenerates fleet configuration.
+sockets. If the fleet's registered slug differs from its local slug, set
+`api.channelStatus.fleet` to the registered slug or UUID. The installer
+uses the dispatch fleet when available, then the local slug. Channel
+status also works with dispatch disabled. Setup retains an existing opt-in
+when it regenerates fleet configuration.
 
 The captain maintains the ship briefing. The rear admiral maintains
 Starbase. Both read `subspace-request briefing` on ordinary work turns

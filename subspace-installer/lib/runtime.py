@@ -720,11 +720,14 @@ def api_config(value):
         require(api_skill_path() is not None, API_SKILL_MISSING)
     if "channelStatus" in value:
         require(cfg.get("enrolment"), "api.channelStatus requires signed officer access (api.enrolment).")
-        status = fields(value["channelStatus"], "api.channelStatus", "intervalMinutes")
+        status = fields(value["channelStatus"], "api.channelStatus", "intervalMinutes fleet")
         interval = status.get("intervalMinutes", 240)
         require(type(interval) is int and 1 <= interval <= 1440,
                 "api.channelStatus.intervalMinutes must be a whole number from 1 to 1440.")
         cfg["channelStatus"] = {"intervalMinutes": interval}
+        if "fleet" in status:
+            cfg["channelStatus"]["fleet"] = pattern(
+                status["fleet"], r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", "Channel status fleet slug or UUID")
     if "agentUrl" in value:
         # The API's agent-only listener, on this VM's loopback: agents name themselves there and need no token.
         agent_url = url(value["agentUrl"], "API agent listener URL", True, ("", "/"))
@@ -1413,8 +1416,14 @@ def require_slack_participant_source(cfg, installed_only=False):
 
 
 def require_officer_tool_sources(cfg, installed_only=False):
-    if (cfg.get("api") or {}).get("channelStatus"):
+    status = (cfg.get("api") or {}).get("channelStatus")
+    dispatch = cfg.get("agentDispatch") or {}
+    if status:
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
+        fleet = status.get("fleet") or dispatch.get("fleet")
+        independent_fleet = () if dispatch and not (fleet and re.fullmatch(UUID, fleet)) else (
+            ("src/subspace/start.ts", "host.expectedFleet ?? section.channelStatus?.fleet"),
+        )
         check_stargate_source(
             stargate_checkout(ref), repo, ref, "src/config/settings-schema.ts",
             "Channel status needs a compatible Stargate revision. Set stargate.ref or omit api.channelStatus.",
@@ -1423,9 +1432,8 @@ def require_officer_tool_sources(cfg, installed_only=False):
                   ("src/app/cli.ts", 'briefing: ["socket", "input"]'),
                   ("src/subspace/cli.ts", 'case "briefing":'),
                   ("src/subspace/start.ts", "new BriefingOutbox("),
-                  ("src/subspace/briefing.ts", "workVersion: Schema.String")),
+                  ("src/subspace/briefing.ts", "workVersion: Schema.String"), *independent_fleet),
         )
-    dispatch = cfg.get("agentDispatch") or {}
     if "morningSummary" in dispatch:
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
         if dispatch["morningSummary"] is False:
@@ -2807,9 +2815,11 @@ def subspace_agents_settings(cfg, gateway_home):
             **({} if rear else {"ship": person["name"]}), "model": person["harness"]["model"],
             "ircNick": person["account"], "socketPath": str(agent_socket(person["id"])),
         })
+    status = cfg["api"].get("channelStatus")
+    dispatch_fleet = (cfg.get("agentDispatch") or {}).get("fleet", cfg["slug"])
     return {
         "enabled": True, "api": {"baseUrl": cfg["api"]["origin"]},
-        **({"channelStatus": {**cfg["api"]["channelStatus"], "fleet": cfg["slug"]}} if "channelStatus" in cfg["api"] else {}),
+        **({"channelStatus": {"fleet": dispatch_fleet, **status}} if status else {}),
         "enrolment": {"tokenFile": str(gateway_home / ENROLMENT_TOKEN)}, "officers": officers,
     }
 

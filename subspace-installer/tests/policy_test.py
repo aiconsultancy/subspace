@@ -2505,6 +2505,25 @@ class AgentDispatchTests(unittest.TestCase):
             docs = roles.role_documents(cfg, person, None, Path("/example"))
             self.assertNotIn("subspace-request briefing", docs["instructions"])
 
+    def test_channel_status_binds_to_the_registered_fleet(self):
+        api = self.config["api"]
+        api.update(enrolment=True, channelStatus={"intervalMinutes": 240})
+        del self.secrets["apiToken"]
+        self.config["agentDispatch"] = {"enabled": True, "fleet": "registered-fleet"}
+        cfg = validate(self.config, self.secrets)
+        settings = runtime.subspace_agents_settings(cfg, Path("/example"))
+        self.assertNotEqual(cfg["slug"], "registered-fleet")
+        self.assertEqual(settings["channelStatus"], {"fleet": "registered-fleet", "intervalMinutes": 240})
+        self.config["agentDispatch"]["enabled"] = False
+        api["channelStatus"]["fleet"] = "registered-fleet"
+        cfg = validate(self.config, self.secrets)
+        self.assertIsNone(cfg["agentDispatch"])
+        self.assertEqual(runtime.subspace_agents_settings(cfg, Path("/example"))["channelStatus"],
+                         settings["channelStatus"])
+        api["channelStatus"]["fleet"] = "invalid/fleet"
+        with self.assertRaisesRegex(Invalid, "Channel status fleet slug or UUID"):
+            validate(self.config, self.secrets)
+
     def test_initiative_morning_summary_uses_the_rear_admiral_signing_socket(self):
         summary = {"scope": "initiative", "timezone": "Europe/London"}
         self.config["agentDispatch"] = {"morningSummary": summary}
