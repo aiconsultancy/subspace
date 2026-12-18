@@ -586,7 +586,6 @@ export function reconcile(
       });
       return receipt;
     }
-    if (write) yield* storeRequests(tx, org, fleet, ship, { actions });
     // Reconfirming the same content advances only the write version. A lease
     // check must never replace a captain's statement with a generated baseline.
     const material = source.fingerprint !== prior?.fingerprint;
@@ -596,6 +595,10 @@ export function reconcile(
         ? material || !sameBriefing(prior, metadata, write, next)
         : material && due && (!metadata?.authored || ship === null));
     const revision = (prior?.revision ?? 0) + (changed ? 1 : 0);
+    // Every write advancing the cursor must touch the same row. Otherwise
+    // concurrent first renewals and private turns can both claim version 1
+    // on separate PostgreSQL snapshots without triggering a retry.
+    if (changed || write) yield* storeRequests(tx, org, fleet, ship, { actions });
     const writeRevision = previous + Number(changed || !!write);
     const nextDue = interval === undefined ? null : deadline(now, oldDue, interval);
     const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();

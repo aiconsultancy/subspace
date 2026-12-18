@@ -1,6 +1,6 @@
 import { describe, expect, test, setSystemTime } from "bun:test";
 import { eq, sql, type SQL } from "drizzle-orm";
-import { Effect, Option } from "effect";
+import { Effect, Fiber, Option } from "effect";
 import { decodePull, recordPullRequestEvent } from "../src/github";
 import { githubConfig } from "../src/github-app";
 import { githubPollState, pollGitHubPass } from "../src/github-poll";
@@ -998,6 +998,53 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
     }),
   ));
 
+// Block each transaction after it takes its repeatable-read snapshot. The
+// private turn goes first, so a first renewal must advance past its cursor.
+function verifyConcurrentRenewal(
+  client: Awaited<ReturnType<typeof isolatedDatabase>>["client"],
+  captain: Member,
+) {
+  return Effect.gen(function* () {
+    const db = yield* Database;
+    const officer = signed(captain);
+    const fleet = captain.agentFleetId!;
+    const shipId = captain.agentShipId!;
+    const read = () => channelStatus(officer, fleet, { shipId }).pipe(Effect.map(fence));
+    const turn = { ...(yield* read()), beginTurn: true, operationId: crypto.randomUUID() };
+    const waitFor = (count: number) =>
+      Effect.gen(function* () {
+        for (let n = 0; n < 250; n++) {
+          const [row] = yield* postgresRows(db)<{ waiting: number }>(sql`
+            select count(*)::int as waiting from pg_stat_activity
+            where datname=current_database() and wait_event_type='Lock'`);
+          if (row?.waiting === count) return;
+          yield* Effect.sleep("20 millis");
+        }
+        throw new Error("Status writers did not queue behind the officer lock");
+      });
+    yield* Effect.promise(() => client.query("begin"));
+    yield* Effect.promise(() =>
+      client.query("select id from users where id=$1 for update", [captain.id]),
+    );
+    const begin = yield* Effect.forkChild(reconcileChannelStatus(officer, fleet, turn));
+    yield* waitFor(1);
+    const renewal = yield* Effect.forkChild(
+      reconcileChannelStatus(officer, fleet, {
+        expectedOfficerId: captain.id,
+        expectedFleetId: fleet,
+        expectedShipId: shipId,
+      }),
+    );
+    yield* waitFor(2);
+    yield* Effect.promise(() => client.query("rollback"));
+    expect((yield* Fiber.join(begin)).baseRevision).toBe(1);
+    expect(yield* Fiber.join(renewal)).toMatchObject({ baseRevision: 2, revision: 1 });
+    expect((yield* read()).baseRevision).toBe(2);
+    yield* db.delete(postgres.channelStatuses);
+    yield* alter(sql`delete from channel_requests returning channel_key`);
+  });
+}
+
 describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
   test("scopes officers and reconciles each channel independently", async () => {
     const database = await isolatedDatabase("channel_status");
@@ -1035,6 +1082,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
             projectId: f.project.id,
             repository: "example/app",
           });
+          yield* verifyConcurrentRenewal(database.client, captain!);
           yield* verifyOfficer(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);
           yield* verify(
