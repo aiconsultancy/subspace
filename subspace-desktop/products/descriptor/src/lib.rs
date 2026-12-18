@@ -96,6 +96,7 @@ fn descriptor_for_version(channel: Channel, version: &str, agentsview: bool) -> 
     boards.push(board("actions", true));
     #[cfg(feature = "tsx-spaces")]
     boards.push(board("tsx", false));
+    boards.push(board("session-flow", false));
     #[cfg(feature = "component-gallery")]
     boards.push(board("component-gallery", false));
 
@@ -252,6 +253,7 @@ mod tests {
         if cfg!(feature = "tsx-spaces") {
             tail.push("tsx");
         }
+        tail.push("session-flow");
         if cfg!(feature = "component-gallery") {
             tail.push("component-gallery");
         }
@@ -419,6 +421,7 @@ mod tests {
                 "actions",
                 #[cfg(feature = "tsx-spaces")]
                 "tsx",
+                "session-flow",
                 #[cfg(feature = "component-gallery")]
                 "component-gallery"
             ]
@@ -437,6 +440,7 @@ mod tests {
             #[cfg(feature = "copilot")]
             ("github-copilot-agents", false),
             ("actions", true),
+            ("session-flow", false),
         ] {
             let board = products[0]
                 .boards

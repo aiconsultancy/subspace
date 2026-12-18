@@ -14,6 +14,12 @@ board, channel and update source, are in the
 | Job graph | In Actions, one node per API job and directed edges from workflow `needs` dependencies. Matrix variants remain separate nodes. |
 | Degraded graph | An Actions job graph without edges, with an explanation that dependencies could not be read or matched. |
 | Dispatch | An explicitly confirmed `workflow_dispatch` request with a ref and declared or unvalidated string inputs. |
+| Session Flow | The read-only Space (`session-flow`) visualising fleet conversations and agent sessions as an interactive `gpui-flow` hierarchy with four-level transcripts and live streaming. |
+| Conversation thread | In Session Flow, a thread-rooted exchange across IRC (`+draft/reply` root `msgid`), Slack (`thread_ts`), or Teams (`replyToId` / `activity.id`), identified by a canonical thread reference and spanning one or more long-running agent sessions (`ConversationThread`). |
+| Agent session | One underlying harness session belonging to a Rear Admiral, Captain, Crew member, sub-agent, or nested sub-session (`SessionRecord`). Officers often reuse a single long-running session across many conversation threads. |
+| Turn | One execution unit within an agent session (`TranscriptTurn`), optionally tagged with its originating transport and conversation thread root via Stargate's `sourceLine` header. |
+| Sub-agent | A direct child agent session (`AgentRole::Subagent`) spawned by a Captain or Crew member, rendered inline as a slim single-line mini node that can branch further right if it spawns nested sub-sessions. |
+| Sub-session | A nested child agent session (`AgentRole::Subsession`) spawned by a sub-agent (supported one level deeper by OpenCode, laid out recursively without assuming leaf depth), rendered as a distinct slim mini node (`↳` indicator and flush accent). |
 
 
 ## Proposed managed-board terms

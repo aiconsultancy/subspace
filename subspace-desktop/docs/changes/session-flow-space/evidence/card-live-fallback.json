@@ -1,0 +1,8 @@
+{
+  "title": "Live fleet auto-selection with older-gateway topology fallback",
+  "description": "When a live fleet is configured, Session Flow hides Aurora Demo Fleet, connects to the live Aurora fleet, and degrades gracefully to FleetSnapshot topology when api.sessionFlow is off.",
+  "background": "#181816",
+  "panels": [
+    {"image": "live-fallback.png"}
+  ]
+}

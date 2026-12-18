@@ -173,6 +173,7 @@ fn irc_declares_its_cross_board_contracts() {
             (Role::Requests, "github@1/open-pull-request".to_owned()),
             (Role::Requests, "decisions@1/open".to_owned()),
             (Role::Requests, "crew-diff@1/open-crew-diff".to_owned()),
+            (Role::Requests, "session-flow@1/open-thread".to_owned()),
         ]
     );
 }

@@ -117,9 +117,10 @@ impl Agents {
         !attempted.is_empty()
     }
 
-    /// Keeps `event` for its officer while watched; whether it was kept.
+    /// Keeps `event` for its officer or crew subject while watched; whether it was kept.
     pub(crate) fn push(&mut self, event: AgentActivityEvent) -> bool {
-        let Some(log) = self.logs.get_mut(&event.agent_id) else {
+        let subject = event.subject();
+        let Some(log) = self.logs.get_mut(&subject) else {
             return false;
         };
         log.bytes = log.bytes.saturating_add(event.bytes);
