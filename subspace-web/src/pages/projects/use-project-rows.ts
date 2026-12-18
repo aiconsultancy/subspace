@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -13,16 +14,26 @@ import type { RowProgress } from "./components/IssuesCell.tsx";
 /**
  * Issue progress for the projects a table lists, in one parallel round.
  * A change to a listed project re-reads its counts in place; a
- * reconnection re-reads them all; an access change clears and re-reads.
- * `onReconnect` lets the page refresh its other reads at the same time.
+ * reconnection after a gap re-reads them all; an access change clears and
+ * re-reads. `onReconnect` lets the page refresh its other reads at the
+ * same time.
  */
 export function useProjectRows(
   projects: readonly Project[],
   onReconnect?: () => void,
 ) {
   const queryClient = useQueryClient();
-  const keys = projects.map((project) => project.key);
+
+  const keys = useMemo(
+    () => projects.map((project) => project.key),
+    [projects],
+  );
+
   const results = useProgressFor(keys);
+
+  const byKey = new Map(
+    keys.map((key, index) => [key, results[index]] as const),
+  );
 
   useLiveRefresh(keys, (change) => {
     if (change === null) {
@@ -42,7 +53,7 @@ export function useProjectRows(
   });
 
   return (projectKey: string): RowProgress => {
-    const result = results[keys.indexOf(projectKey)];
+    const result = byKey.get(projectKey);
 
     if (result?.data !== undefined)
       return { state: "loaded", progress: result.data };

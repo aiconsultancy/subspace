@@ -154,7 +154,7 @@ describe("LiveUpdates", () => {
     expect(events).toStrictEqual([{ type: "ready", reconnected: false }]);
   });
 
-  it("reconnects at once when the server ends the stream", async () => {
+  it("rotates cleanly without a refetch storm when the server ends the stream", async () => {
     const { live, streams, events, options } = setup();
 
     live.start();
@@ -170,7 +170,34 @@ describe("LiveUpdates", () => {
     streams[1]?.send("ready");
     await settle();
 
+    expect(options.reloadIdentity).not.toHaveBeenCalled();
+    expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: false });
+  });
+
+  it("reloads identity and marks reconnected after a genuine failure or stall", async () => {
+    const { live, streams, events, options } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send("ready");
+    streams[0]?.fail(apiErrorFor(503, null));
+    await settle(1500);
+
+    expect(streams).toHaveLength(2);
+
+    streams[1]?.send("ready");
+    await settle();
+
     expect(options.reloadIdentity).toHaveBeenCalledTimes(1);
+    expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: true });
+
+    // A stall also marks the next ready as reconnected.
+    await settle(stallTimeoutMs + 1);
+    streams[2]?.send("ready");
+    await settle();
+
+    expect(options.reloadIdentity).toHaveBeenCalledTimes(2);
     expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: true });
   });
 

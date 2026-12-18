@@ -332,6 +332,40 @@ export interface Thread {
   readonly replies: readonly Comment[];
 }
 
+/** Maximum simultaneous reply-thread requests in flight per issue. */
+export const MAX_THREAD_REPLY_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+
+  const results: R[] = Array.from({ length: items.length });
+  let nextIndex = 0;
+
+  async function worker(): Promise<void> {
+    const current = nextIndex;
+
+    if (current >= items.length) return;
+
+    nextIndex += 1;
+
+    const item = items[current];
+
+    if (item !== undefined) results[current] = await mapper(item);
+
+    await worker();
+  }
+
+  const workers = Math.min(limit, items.length);
+
+  await Promise.all(Array.from({ length: workers }, async () => worker()));
+
+  return results;
+}
+
 async function fetchReplies(api: ApiClient, reference: string, root: string) {
   const { items } = await collectPages(async (page) =>
     api.unwrap(
@@ -363,15 +397,19 @@ export async function fetchThreads(
     ),
   );
 
-  const threads = await Promise.all(
-    roots
-      .filter((comment) => comment.parentCommentId === null)
-      .map(async (root) => ({
-        root,
-        replies: root.hasReplies
-          ? await fetchReplies(api, reference, root.id)
-          : [],
-      })),
+  const rootComments = roots.filter(
+    (comment) => comment.parentCommentId === null,
+  );
+
+  const threads = await mapWithConcurrency(
+    rootComments,
+    MAX_THREAD_REPLY_CONCURRENCY,
+    async (root) => ({
+      root,
+      replies: root.hasReplies
+        ? await fetchReplies(api, reference, root.id)
+        : [],
+    }),
   );
 
   return threads.toSorted((a, b) =>

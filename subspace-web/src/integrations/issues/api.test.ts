@@ -1,0 +1,81 @@
+import { HttpResponse, http } from "msw";
+import { describe, expect, it } from "vitest";
+
+import { server } from "@/test/msw-server.ts";
+import { createTestServices, signInAs } from "@/test/services.ts";
+
+import { MAX_THREAD_REPLY_CONCURRENCY, fetchThreads } from "./api.ts";
+
+describe("fetchThreads", () => {
+  it("bounds concurrent reply fetches while returning all threads in oldest-first order", async () => {
+    const rootCount = 10;
+    let inFlight = 0;
+    let peakInFlight = 0;
+
+    const roots = Array.from({ length: rootCount }, (_, i) => ({
+      id: `root-${String(i).padStart(2, "0")}`,
+      issueId: "issue-1",
+      parentCommentId: null,
+      authorType: "user",
+      authorId: "user-1",
+      authorName: "Ada Kim",
+      body: `Root ${i}`,
+      hasReplies: true,
+      replyCount: 1,
+      createdAt: `2026-12-04T09:${String(rootCount - 1 - i).padStart(2, "0")}:00Z`,
+      updatedAt: `2026-12-04T09:${String(rootCount - 1 - i).padStart(2, "0")}:00Z`,
+    }));
+
+    server.use(
+      http.get("*/api/v1/issues/PLAT-99/comments", () =>
+        HttpResponse.json({ items: roots, nextCursor: null }),
+      ),
+      http.get(
+        "*/api/v1/issues/PLAT-99/comments/:root/replies",
+        async ({ params }) => {
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+
+          const gate = Promise.withResolvers<void>();
+
+          queueMicrotask(() => {
+            gate.resolve();
+          });
+          await gate.promise;
+          inFlight -= 1;
+
+          return HttpResponse.json({
+            items: [
+              {
+                id: `reply-${String(params["root"])}`,
+                issueId: "issue-1",
+                parentCommentId: String(params["root"]),
+                authorType: "user",
+                authorId: "user-1",
+                authorName: "Ada Kim",
+                body: `Reply to ${String(params["root"])}`,
+                hasReplies: false,
+                replyCount: 0,
+                createdAt: "2026-12-04T10:00:00Z",
+                updatedAt: "2026-12-04T10:00:00Z",
+              },
+            ],
+            nextCursor: null,
+          });
+        },
+      ),
+    );
+
+    const services = createTestServices();
+
+    await signInAs(services, "admin");
+
+    const threads = await fetchThreads(services.api, "PLAT-99");
+
+    expect(threads).toHaveLength(rootCount);
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(peakInFlight).toBeLessThanOrEqual(MAX_THREAD_REPLY_CONCURRENCY);
+    expect(threads[0]?.root.id).toBe("root-09");
+    expect(threads.at(-1)?.root.id).toBe("root-00");
+  });
+});

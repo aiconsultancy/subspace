@@ -134,6 +134,8 @@ export class LiveUpdates {
   private failures = 0;
   private unauthorised = 0;
   private connectedBefore = false;
+  /** True only after a failure, stall or dropped stream where events may have been missed. */
+  private missedWindow = false;
   private notFoundAnnounced: string | null = null;
 
   public constructor(options: LiveUpdatesOptions) {
@@ -241,6 +243,7 @@ export class LiveUpdates {
 
     this.running = true;
     this.connectedBefore = false;
+    this.missedWindow = false;
     this.notFoundAnnounced = null;
 
     this.failures = 0;
@@ -329,12 +332,16 @@ export class LiveUpdates {
       if (controller.signal.aborted && this.controller !== controller) return;
 
       // The server ends every stream within three minutes; open the next one.
+      // Only a stream that ended before becoming ready implies a missed-event gap.
+      if (!connection.sawReady) this.missedWindow = true;
+
       this.controller = null;
       this.setStatus("reconnecting");
       this.schedule(connection.sawReady ? 0 : this.nextBackoff());
     } catch (error) {
       if (controller.signal.aborted && this.controller !== controller) return;
 
+      this.missedWindow = true;
       this.controller = null;
       this.handleFailure(error, keys);
     }
@@ -347,7 +354,10 @@ export class LiveUpdates {
     this.stallTimer = setTimeout(() => {
       this.stallTimer = null;
 
-      if (this.controller === controller) controller.abort();
+      if (this.controller === controller) {
+        this.missedWindow = true;
+        controller.abort();
+      }
     }, stallTimeoutMs);
   }
 
@@ -369,9 +379,10 @@ export class LiveUpdates {
 
         this.setStatus("live");
 
-        const reconnected = this.connectedBefore;
+        const reconnected = this.connectedBefore && this.missedWindow;
 
         this.connectedBefore = true;
+        this.missedWindow = false;
 
         if (reconnected)
           void this.afterIdentity({ type: "ready", reconnected: true });
