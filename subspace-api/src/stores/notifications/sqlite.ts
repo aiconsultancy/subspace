@@ -10,7 +10,7 @@ import {
 import { recordAuditSqlite } from "../audit/sqlite";
 import {
   lookupReadableIssueSqlite,
-  readableIssueIdsSqlite,
+  readableIssueExistsSqlite,
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
@@ -24,7 +24,7 @@ const inbox = inboxQueries(
   issueNotifications,
   users,
   readableProjectIdsSqlite,
-  readableIssueIdsSqlite,
+  readableIssueExistsSqlite,
 );
 const item = { ...getColumns(issueNotifications), actorKind: inbox.actorKind };
 

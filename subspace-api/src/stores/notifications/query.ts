@@ -13,6 +13,7 @@ import {
   or,
   sql,
   type SQL,
+  type SQLWrapper,
 } from "drizzle-orm";
 import { Effect } from "effect";
 import type * as sqlite from "../../db/sqlite-schema";
@@ -30,12 +31,13 @@ import type { NotificationFilters, NotificationRow, NotificationType } from "./c
 type Inbox = typeof postgres.issueNotifications | typeof sqlite.issueNotifications;
 type Users = typeof postgres.users | typeof sqlite.users;
 type VisibleIds = (actor: AuditActor, policy: InitiativePolicy) => SQL;
+type VisibleIssueExists = (actor: AuditActor, policy: InitiativePolicy, issueId: SQLWrapper) => SQL;
 
 export function inboxQueries(
   inbox: Inbox,
   users: Users,
   projects: VisibleIds,
-  issues: VisibleIds,
+  issueExists: VisibleIssueExists,
   milliseconds = sql`${inbox.createdAt}`,
 ) {
   const owned = (actor: AuditActor, id?: string) =>
@@ -46,7 +48,7 @@ export function inboxQueries(
     );
 
   const readableIssue = (actor: AuditActor, policy: InitiativePolicy) =>
-    inArray(inbox.issueId, issues(actor, policy));
+    issueExists(actor, policy, inbox.issueId);
 
   // A decision notice follows its decision's project. Issue-only notices also follow the issue.
   const visibleIssueId = (actor: AuditActor, policy: InitiativePolicy | null) =>

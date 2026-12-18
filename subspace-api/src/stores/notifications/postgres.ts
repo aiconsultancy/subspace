@@ -3,7 +3,7 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
   currentScopedActor,
-  readableIssueIds,
+  readableIssueExists,
   readableProjectIds,
   scopedInitiativePolicy,
 } from "../../initiative-policy";
@@ -21,7 +21,7 @@ const inbox = inboxQueries(
   issueNotifications,
   users,
   readableProjectIds,
-  readableIssueIds,
+  readableIssueExists,
   sql`date_trunc('milliseconds', ${issueNotifications.createdAt})`,
 );
 const item = { ...getColumns(issueNotifications), actorKind: inbox.actorKind };

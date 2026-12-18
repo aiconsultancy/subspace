@@ -36,13 +36,17 @@ type Tables =
 type IssueQueryBindings = {
   tables: Pick<typeof postgres, Tables> | Pick<typeof sqlite, Tables>;
   calendar: Record<"id" | "organisationId" | "projectId" | "state" | "number", AnyColumn>;
-  textId: (column: AnyColumn) => SQLWrapper;
   cycleNumber: SQLWrapper;
   stateName: SQLWrapper;
   search: (q: string) => (column: SQLWrapper) => SQL;
   searchColumns: readonly SQLWrapper[];
   nativeId: (id: string) => string;
 };
+
+// Matches canonical lower-case UUIDs so text-based filters preserve exact case-sensitive semantics
+// while still binding natively to indexed UUID columns without `::text` casts on PostgreSQL.
+const canonicalLowerUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+const isCanonicalLowerUuid = (value: string) => canonicalLowerUuid.test(value);
 
 type JoinTables =
   | Pick<typeof postgres, "issues" | "projects" | "states" | "cycles">
@@ -89,7 +93,7 @@ export function issueWhere(
   projectId?: string,
   parent?: string,
 ) {
-  const { tables, calendar, textId, nativeId } = bindings;
+  const { tables, calendar, nativeId } = bindings;
   const {
     issues,
     projects,
@@ -106,10 +110,13 @@ export function issueWhere(
     if (!values?.length) return;
     const ids = values
       .filter((value) => value !== "none")
-      .map((value) => (value === "me" ? member.id : value));
-    return or(
-      ids.length ? inArray(textId(column), ids) : undefined,
-      values.includes("none") ? isNull(column) : undefined,
+      .map((value) => (value === "me" ? self : value))
+      .filter(isCanonicalLowerUuid);
+    return (
+      or(
+        ids.length ? inArray(column, ids) : undefined,
+        values.includes("none") ? isNull(column) : undefined,
+      ) ?? sql`false`
     );
   };
   const adjacent = (state: "upcoming" | "closed") =>
@@ -125,15 +132,19 @@ export function issueWhere(
             : lt(cycles.number, calendar.number),
         )})`),
     );
-  const cycleFilter = (values: readonly string[]) =>
-    or(
-      inArray(textId(cycles.id), values),
-      projectId ? inArray(bindings.cycleNumber, values) : undefined,
-      values.includes("none") || values.includes("unplanned") ? isNull(cycles.id) : undefined,
-      values.includes("current") ? eq(cycles.state, "current") : undefined,
-      values.includes("next") ? adjacent("upcoming") : undefined,
-      values.includes("previous") ? adjacent("closed") : undefined,
+  const cycleFilter = (values: readonly string[]) => {
+    const cycleIds = values.filter(isCanonicalLowerUuid);
+    return (
+      or(
+        cycleIds.length ? inArray(cycles.id, cycleIds) : undefined,
+        projectId ? inArray(bindings.cycleNumber, values) : undefined,
+        values.includes("none") || values.includes("unplanned") ? isNull(cycles.id) : undefined,
+        values.includes("current") ? eq(cycles.state, "current") : undefined,
+        values.includes("next") ? adjacent("upcoming") : undefined,
+        values.includes("previous") ? adjacent("closed") : undefined,
+      ) ?? sql`false`
     );
+  };
   const dueFilter = () => {
     if (filters.due === "none") return isNull(issues.dueDate);
     if (filters.due === "overdue") return lt(issues.dueDate, today());
@@ -167,7 +178,12 @@ export function issueWhere(
     projectId ? eq(issues.projectId, projectId) : undefined,
     filters.projectIds ? inArray(issues.projectId, filters.projectIds.map(nativeId)) : undefined,
     filters.milestone?.length
-      ? inArray(sql`coalesce(${textId(issues.milestoneId)}, 'none')`, filters.milestone)
+      ? (or(
+          filters.milestone.some(isCanonicalLowerUuid)
+            ? inArray(issues.milestoneId, filters.milestone.filter(isCanonicalLowerUuid))
+            : undefined,
+          filters.milestone.includes("none") ? isNull(issues.milestoneId) : undefined,
+        ) ?? sql`false`)
       : undefined,
     filters.cycle?.length ? cycleFilter(filters.cycle) : undefined,
     filters.subscribed === undefined
@@ -198,7 +214,9 @@ export function issueWhere(
     filters.stateType?.length ? inArray(states.type, filters.stateType) : undefined,
     filters.state?.length
       ? or(
-          inArray(textId(states.id), filters.state),
+          filters.state.some(isCanonicalLowerUuid)
+            ? inArray(states.id, filters.state.filter(isCanonicalLowerUuid))
+            : undefined,
           inArray(
             bindings.stateName,
             filters.state.map((name) => name.toLowerCase()),

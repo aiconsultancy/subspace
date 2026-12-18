@@ -2027,6 +2027,9 @@ export const issueNotifications = sqliteTable(
       t.createdAt,
       t.id,
     ),
+    index("issue_notifications_unread_idx")
+      .on(t.organisationId, t.userId, t.createdAt, t.id)
+      .where(sql`${t.readAt} is null`),
     enumCheck("issue_notifications", t.type, notificationTypes),
     foreignKey({
       columns: [t.organisationId, t.userId],

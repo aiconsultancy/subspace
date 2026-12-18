@@ -1710,6 +1710,9 @@ export const issueNotifications = pgTable(
   (table) => [
     unique().on(table.organisationId, table.userId, table.changeId),
     index().on(table.organisationId, table.userId, table.createdAt, table.id),
+    index("issue_notifications_unread_idx")
+      .on(table.organisationId, table.userId, table.createdAt, table.id)
+      .where(sql`${table.readAt} is null`),
     foreignKey({
       columns: [table.organisationId, table.userId],
       foreignColumns: [users.organisationId, users.id],
