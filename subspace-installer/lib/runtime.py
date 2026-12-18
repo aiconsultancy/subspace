@@ -1235,7 +1235,7 @@ def teams_project_chat(value, channels):
     headers = chat.get("headersEnv", {})
     require(isinstance(headers, dict), "Teams headersEnv must be an object.")
     for header, variable in headers.items():
-        pattern(header, r"[A-Za-z0-9-]+", "Teams project chat header")
+        pattern(header, r"[Xx]-[A-Za-z0-9-]+", "Teams project chat header")
         pattern(variable, r"[A-Za-z_][A-Za-z0-9_]*", "Teams project chat environment variable")
     routes = chat["routes"]
     require(isinstance(routes, list) and routes, "Teams needs an enrolled project chat route.")
@@ -1277,7 +1277,9 @@ def integrations_config(cfg):
         for key in ("botClientId", "tenantId"):
             pattern(teams[key], UUID, f"Teams {key}")
         require(isinstance(teams.get("channels", []), list), "Teams channels must be an array.")
-        managed_teams = cfg["irc"].get("permissionSource") == "subspace" or "projectChatAccess" in teams
+        managed_teams = cfg["irc"].get("permissionSource") == "subspace"
+        require(managed_teams or "projectChatAccess" not in teams,
+                "Signed Teams project chat requires Subspace IRC permissions for this fleet.")
         if managed_teams:
             require("users" not in teams, "Subspace API Teams permissions do not use a local user list.")
             teams_project_chat(teams.get("projectChatAccess"), teams.get("channels", []))
@@ -2060,8 +2062,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         except fleet_records.Refused as error:
             raise Invalid(str(error)) from None
     integrations = integrations_config(cfg)
-    require(not (integrations.get("teams") or {}).get("projectChatAccess") or agents[0]["harness"]["type"] == "opencode",
-            "Signed Teams project chat requires a rear admiral on the shared OpenCode gateway.")
     check_officer_slack(agents, integrations["slack"])
     compatible_ref = (shared_fleet_dispatch_ref(STARGATE_RELEASE, STARGATE_REF)
                       if dispatch and dispatch["enabled"] and dispatch["readyOffers"] else STARGATE_REF)

@@ -1501,6 +1501,9 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
                 "sites", "fleetCheckout", "sharedBuildCapacity"):
         if key in previous:
             config[key] = previous[key]
+    installed_teams = (installed.get("stakeholders") or {}).get("teams")
+    if isinstance(installed_teams, dict) and "projectChatAccess" in installed_teams:
+        config.setdefault("stakeholders", {})["teams"] = installed_teams
     if answers.get("localDemo"):
         # The demo API's name on the overlay, served by the fleet's web server.
         config["sites"] = [*(site for site in config.get("sites", []) if site.get("name") != LOCAL_DEMO_SITE["name"]),

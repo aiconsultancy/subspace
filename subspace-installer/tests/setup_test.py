@@ -769,12 +769,15 @@ class SetupInputsTests(unittest.TestCase):
             fleet_setup.fleet_config({**answers, "irc": "local"}, members, "a" * 40)
         installed_path = fleet_setup.INPUTS / "installed"
         installed_path.mkdir()
-        (fleet_setup.INPUTS / "fleet.json").unlink()
-        fleet_setup.write_json(installed_path / "fleet.json", config)
+        teams_route = {"projectChatAccess": {"routes": [{"conversation": "enrolled-conversation"}]}}
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {
+            **config, "stakeholders": {"teams": {"users": ["legacy-user"]}}})
+        fleet_setup.write_json(installed_path / "fleet.json", {**config, "stakeholders": {"teams": teams_route}})
         with patch.object(fleet_setup, "FLEET_ETC", installed_path):
             rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, api)
         self.assertEqual(rebuilt["irc"]["permissionSource"], "subspace")
         self.assertNotIn("allowedAccounts", rebuilt["irc"])
+        self.assertEqual(rebuilt["stakeholders"]["teams"], teams_route)
 
     def test_monitoring_reuses_private_credentials_for_an_installed_watch(self):
         watch = {"source": {"type": "sentry", "tokenEnv": "STARGATE_MONITOR_SENTRY"}}

@@ -2884,9 +2884,10 @@ Step-by-step guides: [Slack](../docs/slack.md) and [Teams](../docs/teams.md).
   as `<secrets-dir>/<rear-admiral-id>/slack-app-token` and
   `slack-bot-token`, both mode `0600`. See
   [Stargate's Slack scope list](https://github.com/aiconsultancy/stargate/blob/fcf6ac75d9c780878c06c8b49fb160e4a27832ff/docs/slack-scopes.md).
-- Set `stakeholders.teams` to an Azure Bot `botClientId` and `tenantId`
-  plus an explicit `users` array of Entra object IDs and optional
-  `channels`. The supported Bot Framework backend uses an Azure
+- Set `stakeholders.teams` to an Azure Bot `botClientId` and `tenantId`.
+  For standalone permissions, add an explicit `users` array of Entra object
+  IDs and optional `channels`. With signed Subspace IRC permissions, configure
+  `projectChatAccess` and the enrolled conversations. The Bot Framework backend uses an Azure
   user-assigned managed identity at runtime. Route the bot's HTTPS
   `/api/messages` callback to `/var/lib/subspace-fleet/teams/bot.sock`.
   Set `socketGroup` to an existing Linux group for the trusted reverse

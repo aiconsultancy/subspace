@@ -490,6 +490,10 @@ class FleetPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "do not use a local user list"):
             validate(config, officer_secrets(), check_files=False)
         config["stakeholders"]["teams"] = teams
+        standalone_irc = {**config["irc"], "allowedAccounts": ["operator"]}
+        standalone_irc.pop("permissionSource")
+        with self.assertRaisesRegex(Invalid, "requires Subspace IRC permissions"):
+            validate({**config, "irc": standalone_irc}, officer_secrets(), check_files=False)
         route = teams["projectChatAccess"]["routes"][0]
         generation = route.pop("generation")
         with self.assertRaisesRegex(Invalid, "route is missing a required field"):
