@@ -596,8 +596,8 @@ def listener(value, label, default_port, allow_bind=False):
     return {"port": port(value.get("port", default_port)), "bind": ip(value.get("bind", LOOPBACK))}
 
 
-def irc_config(value, slug, check_files, plain=False):
-    value = fields(value, "irc", "mode host port tls caFile allowedAccounts commandChannel starbaseChannel advertise compose auth fleetAudit", ["mode", "allowedAccounts"])
+def irc_config(value, slug, check_files, plain=False, *, signed_api=False):
+    value = fields(value, "irc", "mode host port tls caFile allowedAccounts permissionSource commandChannel starbaseChannel advertise compose auth fleetAudit", ["mode"])
     mode = pattern(value["mode"], r"local|remote", "IRC mode")
     tls = boolean(value.get("tls", mode == "remote"))
     require(mode == "local" or tls, "Remote IRC requires TLS.")
@@ -606,14 +606,22 @@ def irc_config(value, slug, check_files, plain=False):
     server_port = port(value.get("port", 6697 if tls else 6667))
     if mode == "local":
         require(server_host == LOOPBACK, "Local fleet members use loopback IRC.")
-    allowed = value["allowedAccounts"]
-    require(isinstance(allowed, list) and 1 <= len(allowed) <= 50, "Specify 1 to 50 allowed IRC accounts.")
+    allowed = value.get("allowedAccounts", [])
+    permissions_from_api = "permissionSource" in value
+    if permissions_from_api:
+        require(signed_api and value["permissionSource"] == "subspace",
+                "irc.permissionSource must be subspace with signed API enrolment.")
+        require(mode == "remote", "Subspace IRC permissions require a registered remote IRC server.")
+        require(not allowed, "Subspace IRC permissions cannot be combined with irc.allowedAccounts.")
+    require(isinstance(allowed, list) and (permissions_from_api or allowed) and len(allowed) <= 50,
+            "Specify 1 to 50 allowed IRC accounts for standalone permissions.")
     for account in allowed:
         pattern(account, ACCOUNT, "allowed IRC account")
     require(len({name.lower() for name in allowed}) == len(allowed), "Allowed IRC accounts must be unique.")
     irc = {
         "mode": mode, "host": server_host, "port": server_port, "tls": tls, "allowedAccounts": allowed,
         "starbaseChannel": standard_channels.starbase(slug), "commandChannel": standard_channels.command(slug),
+        **({"permissionSource": "subspace"} if permissions_from_api else {}),
     }
     irc["auth"] = auth
     for key, label in (("starbaseChannel", "irc.starbaseChannel"), ("commandChannel", "irc.commandChannel")):
@@ -653,6 +661,8 @@ def irc_config(value, slug, check_files, plain=False):
     if "advertise" in value:
         advertised = fields(value["advertise"], "irc.advertise", "host port tls websocketUrl", ["host", "port", "tls"])
         irc["advertise"] = {"host": host(advertised["host"]), "port": port(advertised["port"]), "tls": boolean(advertised["tls"])}
+        require(not permissions_from_api or all(irc["advertise"][key] == irc[key] for key in ("host", "port", "tls")),
+                "Subspace IRC permissions require the registered and gateway IRC endpoints to match.")
         if "websocketUrl" in advertised:
             irc["advertise"]["websocketUrl"] = url(advertised["websocketUrl"], "IRC WebSocket URL", True, websocket=True)
     return irc
@@ -710,11 +720,14 @@ def api_config(value):
         require(api_skill_path() is not None, API_SKILL_MISSING)
     if "channelStatus" in value:
         require(cfg.get("enrolment"), "api.channelStatus requires signed officer access (api.enrolment).")
-        status = fields(value["channelStatus"], "api.channelStatus", "intervalMinutes")
+        status = fields(value["channelStatus"], "api.channelStatus", "intervalMinutes fleet")
         interval = status.get("intervalMinutes", 240)
         require(type(interval) is int and 1 <= interval <= 1440,
                 "api.channelStatus.intervalMinutes must be a whole number from 1 to 1440.")
         cfg["channelStatus"] = {"intervalMinutes": interval}
+        if "fleet" in status:
+            cfg["channelStatus"]["fleet"] = pattern(
+                status["fleet"], r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", "Channel status fleet slug or UUID")
     if "agentUrl" in value:
         # The API's agent-only listener, on this VM's loopback: agents name themselves there and need no token.
         agent_url = url(value["agentUrl"], "API agent listener URL", True, ("", "/"))
@@ -860,6 +873,11 @@ def require_incident_monitoring_source(repo, ref, installed_only=False):
     )
 
 
+def registered_fleet(cfg):
+    status = (cfg.get("api") or {}).get("channelStatus") or {}
+    return (cfg.get("agentDispatch") or {}).get("fleet", status.get("fleet", cfg["slug"]))
+
+
 def incident_monitoring_settings(cfg):
     watches = cfg.get("incidentMonitoring", [])
     if not watches:
@@ -867,8 +885,9 @@ def incident_monitoring_settings(cfg):
     source = cfg["stargate"]
     require_incident_monitoring_source(source["repo"], source["ref"], installed_only=True)
     rear = cfg["members"][0]["id"]
+    fleet = registered_fleet(cfg)
     return [
-        {**watch, "subspace": {**watch["subspace"], "fleet": cfg["slug"], "api": {"socketPath": str(agent_socket(rear))}}}
+        {**watch, "subspace": {**watch["subspace"], "fleet": fleet, "api": {"socketPath": str(agent_socket(rear))}}}
         if watch["mode"] != "observe" else watch
         for watch in watches
     ]
@@ -1214,6 +1233,41 @@ def maintenance_config(value, repositories=(), tools=()):
     return result
 
 
+def teams_project_chat(value, channels):
+    chat = fields(value, "Teams projectChatAccess", "baseUrl signingKeyPath managedIdentity routes headersEnv",
+                  ["baseUrl", "signingKeyPath", "managedIdentity", "routes"])
+    url(chat["baseUrl"], "Teams project chat URL")
+    absolute_file(chat["signingKeyPath"], False)
+    identity = fields(chat["managedIdentity"], "Teams managed identity", "clientId resource", ["clientId", "resource"])
+    pattern(identity["clientId"], UUID, "Teams managed identity client ID")
+    string(identity["resource"], "Teams managed identity resource", 1024)
+    headers = chat.get("headersEnv", {})
+    require(isinstance(headers, dict), "Teams headersEnv must be an object.")
+    for header, variable in headers.items():
+        pattern(header, r"[Xx]-[A-Za-z0-9-]+", "Teams project chat header")
+        pattern(variable, r"[A-Za-z_][A-Za-z0-9_]*", "Teams project chat environment variable")
+    routes = chat["routes"]
+    require(isinstance(routes, list) and routes, "Teams needs an enrolled project chat route.")
+    conversations = set()
+    route_ids = set()
+    for route in routes:
+        route = fields(route, "Teams project chat route", "id generation conversation conversationKind conversational handler",
+                       ["id", "generation", "conversation"])
+        route_id = pattern(route["id"], UUID, "Teams project chat route ID").lower()
+        pattern(route["generation"], UUID, "Teams project chat generation")
+        conversation = string(route["conversation"], "Teams project chat conversation", 500)
+        require(conversation in channels and conversation not in conversations and route_id not in route_ids,
+                "Enrolled Teams routes must use distinct configured conversations and route IDs.")
+        group_chat = route.get("conversationKind") == "groupChat"
+        conversational = route.get("conversational") is True
+        agent = route.get("handler") == "agent"
+        require(("conversationKind" not in route or group_chat) and ("conversational" not in route or conversational)
+                and ("handler" not in route or agent) and (not (conversational or agent) or group_chat)
+                and not (conversational and agent), "Teams group chat accepts one conversational handler.")
+        conversations.add(conversation)
+        route_ids.add(route_id)
+
+
 def integrations_config(cfg):
     stakeholder = fields(cfg.get("stakeholders", {}), "stakeholders", "slack teams")
     slack = None
@@ -1226,14 +1280,23 @@ def integrations_config(cfg):
                 pattern(val, expression, f"Slack {key} entry")
     teams = None
     if "teams" in stakeholder:
-        teams = fields(stakeholder["teams"], "stakeholders.teams", "botClientId tenantId users channels socketGroup attachmentFileHosts",
-                       ["botClientId", "tenantId", "users"])
+        teams = fields(stakeholder["teams"], "stakeholders.teams",
+                       "botClientId tenantId users channels socketGroup attachmentFileHosts projectChatAccess",
+                       ["botClientId", "tenantId"])
         for key in ("botClientId", "tenantId"):
             pattern(teams[key], UUID, f"Teams {key}")
-        require(isinstance(teams["users"], list) and teams["users"], "Teams users requires an explicit allowlist.")
-        for user in teams["users"]:
-            pattern(user, UUID, "Teams user object ID")
         require(isinstance(teams.get("channels", []), list), "Teams channels must be an array.")
+        managed_teams = cfg["irc"].get("permissionSource") == "subspace"
+        require(managed_teams or "projectChatAccess" not in teams,
+                "Signed Teams project chat requires Subspace IRC permissions for this fleet.")
+        if managed_teams:
+            require("users" not in teams, "Subspace API Teams permissions do not use a local user list.")
+            teams_project_chat(teams.get("projectChatAccess"), teams.get("channels", []))
+        else:
+            require(isinstance(teams.get("users"), list) and teams["users"],
+                    "Standalone Teams requires an explicit user allowlist.")
+            for user in teams["users"]:
+                pattern(user, UUID, "Teams user object ID")
         for name in teams.get("channels", []):
             string(name, "Teams channel ID", 1024)
         if "socketGroup" in teams:
@@ -1359,8 +1422,14 @@ def require_slack_participant_source(cfg, installed_only=False):
 
 
 def require_officer_tool_sources(cfg, installed_only=False):
-    if (cfg.get("api") or {}).get("channelStatus"):
+    status = (cfg.get("api") or {}).get("channelStatus")
+    dispatch = cfg.get("agentDispatch") or {}
+    if status:
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
+        fleet = status.get("fleet")
+        independent_fleet = () if dispatch and not (fleet and re.fullmatch(UUID, fleet)) else (
+            ("src/subspace/start.ts", "host.expectedFleet ?? section.channelStatus?.fleet"),
+        )
         check_stargate_source(
             stargate_checkout(ref), repo, ref, "src/config/settings-schema.ts",
             "Channel status needs a compatible Stargate revision. Set stargate.ref or omit api.channelStatus.",
@@ -1369,9 +1438,8 @@ def require_officer_tool_sources(cfg, installed_only=False):
                   ("src/app/cli.ts", 'briefing: ["socket", "input"]'),
                   ("src/subspace/cli.ts", 'case "briefing":'),
                   ("src/subspace/start.ts", "new BriefingOutbox("),
-                  ("src/subspace/briefing.ts", "workVersion: Schema.String")),
+                  ("src/subspace/briefing.ts", "workVersion: Schema.String"), *independent_fleet),
         )
-    dispatch = cfg.get("agentDispatch") or {}
     if "morningSummary" in dispatch:
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
         if dispatch["morningSummary"] is False:
@@ -1669,7 +1737,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(not {"crew", "crewNames", "crewIds", "crewScheduling"} & officers[0].keys(), "Only captains may declare crew.")
     require("sessionRoot" not in officers[0], "Only captains take sessionRoot: the rear admiral works in its "
             "reference checkout of the first repository.")
-    irc = irc_config(cfg["irc"], slug, check_files, plain)
+    api = api_config(cfg["api"]) if "api" in cfg else None
+    irc = irc_config(cfg["irc"], slug, check_files, plain, signed_api=bool((api or {}).get("enrolment")))
     captain_ids = [person["id"] for person in officers[1:]]
     trouble = standard_channels.problem(slug, captain_ids, plain)
     require(trouble is None, trouble)
@@ -1781,7 +1850,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         listeners.append(stargate_api["port"])
     if irc["mode"] == "local":
         listeners += [6667 if irc["tls"] else irc["port"], irc["compose"]["tlsPort"], 8097]
-    api = api_config(cfg["api"]) if "api" in cfg else None
     memory_options = memory_config(memory.config, cfg.get("memory", {}))
     previews = fields(cfg.get("mockupPreviews", {}), "mockupPreviews", "enabled port url backend cloudflareCredentialsFile",
                       hint="The fleet's web server serves previews on a private name itself: declare a previews "
@@ -1856,7 +1924,10 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         require(all(person["harness"]["type"] == "opencode" for person in agents),
                 "fleetCheckout needs all officers on the same OpenCode fleet gateway.")
     peer_messages = boolean(cfg.get("captainPeerMessages", False))
-    dispatch = agent_dispatch_config(cfg.get("agentDispatch", {}), api, agents)
+    dispatch_options = cfg.get("agentDispatch", {})
+    dispatch = agent_dispatch_config(dispatch_options, api, agents)
+    if status := (api or {}).get("channelStatus"):
+        status.setdefault("fleet", dispatch_options.get("fleet", slug))
     require_reply_dispatch(dispatch, irc["auditChannel"])
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = cfg.get("operatorUsers", [])
@@ -1901,6 +1972,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     passwords = private.get("ircPasswords", {})
     require(isinstance(passwords, dict), "ircPasswords must be an object.")
     medical = medical_config(cfg.get("medical", {}), irc, agents)
+    require(not (irc.get("permissionSource") == "subspace" and medical and medical["target"]),
+            "Medical IRC messages require standalone permissions for their service account.")
     required = {person["account"] for person in agents}
     operator_password = private.get("ircOperatorPassword")
     permitted = required
@@ -1941,6 +2014,9 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         require(not api.get("channelStatus") or all(person["harness"]["type"] == "opencode" for person in agents),
                 "api.channelStatus requires every officer on the shared OpenCode gateway. "
                 "With a separate Claude SDK officer, omit api.channelStatus to keep ordinary messages.")
+        if irc.get("permissionSource") == "subspace":
+            require(all(person["harness"]["type"] == "opencode" for person in agents),
+                    "Subspace IRC permissions require every officer to share the OpenCode gateway.")
         release = tuple(int(part) for part in re.findall(r"\d+", STARGATE_RELEASE)[:3])
         require(stargate.get("ref", STARGATE_REF) != STARGATE_REF or release >= SUBSPACE_AGENTS_RELEASE,
                 f"api.enrolment needs a Stargate with its subspaceAgents section, from commit "
@@ -2713,6 +2789,18 @@ def require_subspace_agents(cfg):
             "stargate.ref (subspace-setup --stargate-ref) to that commit or a later one.")
 
 
+def require_fleet_chat_source(cfg, installed_only):
+    if cfg["irc"].get("permissionSource") != "subspace":
+        return
+    ref = cfg["stargate"]["ref"]
+    teams = cfg["integrations"]["teams"]
+    also = (("src/config/settings-schema.ts", "projectChatAccess = settingsStruct"),) if teams else ()
+    check_stargate_source(stargate_checkout(ref), cfg["stargate"]["repo"], ref,
+                          "src/coordination/fleet/fleet-policy.ts",
+                          "Select a Stargate revision with API-backed fleet chat permissions.",
+                          installed_only, marker="permissionSource: Schema.optional", pinned=True, also=also)
+
+
 def subspace_agents_settings(cfg, gateway_home):
     """Stargate's subspaceAgents section for the gateway that runs as the gateway user: one entry per officer,
     named as the API registration names them (fleet_records.agent_name: its ID with plain names; the rear
@@ -2736,9 +2824,10 @@ def subspace_agents_settings(cfg, gateway_home):
             **({} if rear else {"ship": person["name"]}), "model": person["harness"]["model"],
             "ircNick": person["account"], "socketPath": str(agent_socket(person["id"])),
         })
+    status = cfg["api"].get("channelStatus")
     return {
         "enabled": True, "api": {"baseUrl": cfg["api"]["origin"]},
-        **({"channelStatus": {**cfg["api"]["channelStatus"], "fleet": cfg["slug"]}} if "channelStatus" in cfg["api"] else {}),
+        **({"channelStatus": status} if status else {}),
         "enrolment": {"tokenFile": str(gateway_home / ENROLMENT_TOKEN)}, "officers": officers,
     }
 
@@ -3552,8 +3641,14 @@ def irc_officer(cfg, person, registration):
         decision_sender = cfg["members"][0]["account"]
         if decision_sender not in peers:
             peers = [*peers[:49], decision_sender]
-    access = {"allCallWords": [], "channelRequests": "nick-mention", "peerCaptains": peers,
+    managed = cfg["irc"].get("permissionSource") == "subspace"
+    access = {"allCallWords": [], "channelRequests": "nick-mention",
+              **({} if managed else {"peerCaptains": peers}),
               "humanWakeChannels": [{"channel": room, "replies": "all"}]}
+    permissions = {"permissionSource": "subspace"} if managed else {
+        "humanAccounts": cfg["irc"]["allowedAccounts"],
+        "agentAccounts": sorted({person["account"], *peers}),
+    }
     model_profile = {}
     if registration["backend"].get("type") == "opencode" and stargate_has_officer_model(cfg):
         harness = person["harness"]
@@ -3571,8 +3666,7 @@ def irc_officer(cfg, person, registration):
         **({"decisionOutcomeSender": decision_sender} if decision_sender else {}),
         # Route by authenticated account in strict mode.
         "features": {"botMode": False},
-        "fleetPolicy": {"role": role, "humanAccounts": cfg["irc"]["allowedAccounts"],
-                        "agentAccounts": sorted({person["account"], *peers}), "assignedCheckout": registration["backend"]["directory"],
+        "fleetPolicy": {"role": role, **permissions, "assignedCheckout": registration["backend"]["directory"],
                         "capabilities": ["read_code"] if role == "rear_admiral" else ["read_code", "implement"]},
     }
 
@@ -4825,10 +4919,16 @@ def stakeholder_settings(cfg, tokens, backend, user, data, environment, *, quota
         socket_dir = STATE / "teams"
         directory(socket_dir, 0o2750, user, teams.get("socketGroup", user))
         writable.append(socket_dir)
+        access = {"users": teams.get("users", []), "channels": teams.get("channels", [])}
+        project_chat = teams.get("projectChatAccess")
+        if project_chat:
+            access.update(projectOnly=True, replyToDeniedRequests=True)
+            environment["FLEET_TEAMS_PROJECT_CHAT_AGENT"] = fleet_records.agent_name(cfg, cfg["members"][0])
         settings["teams"] = [{
             "id": "fleet-stakeholder-teams", "backend": backend,
             "tenantId": teams["tenantId"], "botClientId": teams["botClientId"], "socketPath": str(socket_dir / "bot.sock"),
-            "access": {"users": teams["users"], "channels": teams.get("channels", [])},
+            "access": access,
+            **({"projectChatAccess": project_chat} if project_chat else {}),
         }]
         if hosts := teams.get("attachmentFileHosts"):
             settings["teams"][0]["attachmentFileHosts"] = hosts
@@ -4870,7 +4970,7 @@ def agent_dispatch_settings(cfg):
         "baseUrl": cfg["api"]["url"], "tokenEnv": DISPATCH_TOKEN_ENV,
     }
     block = {
-        "enabled": dispatch["enabled"], "fleet": dispatch.get("fleet", cfg["slug"]),
+        "enabled": dispatch["enabled"], "fleet": registered_fleet(cfg),
         "api": api,
         "messaging": {"type": "irc", "registration": rear["id"], "channel": cfg["irc"]["commandChannel"]},
         "captainAccounts": accounts,
@@ -5580,6 +5680,7 @@ def main(args):
             check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
         require_usage_guard_source(cfg, installed_only=verb == "render")
+        require_fleet_chat_source(cfg, installed_only=verb == "render")
         if cfg["incidentMonitoring"] and verb != "render":
             require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
         require_peer_message_source(cfg, installed_only=verb == "render")

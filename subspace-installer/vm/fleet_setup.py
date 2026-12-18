@@ -1469,6 +1469,14 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     if "fleetAudit" in answers:
         config["irc"]["fleetAudit"] = answers["fleetAudit"]
     previous = read_json(INPUTS / "fleet.json", {})
+    installed_path = FLEET_ETC / "fleet.json"
+    installed = read_json(installed_path, {}) if os.access(installed_path, os.R_OK) else {}
+    installed_irc = (installed or previous).get("irc", {})
+    if isinstance(installed_irc, dict) and "permissionSource" in installed_irc:
+        if config["irc"]["mode"] != "remote":
+            raise SetupError("The fleet uses API-backed IRC permissions. Change the permission source explicitly before switching to local IRC.")
+        config["irc"]["permissionSource"] = installed_irc["permissionSource"]
+        config["irc"].pop("allowedAccounts")
     if endpoints := answers.get("agentEgress", previous.get("agentEgress", [])):
         config["agentEgress"] = endpoints
     if answers.get("captainPeerMessages", previous.get("captainPeerMessages", False)):
@@ -1491,6 +1499,15 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
                 "sites", "fleetCheckout", "sharedBuildCapacity"):
         if key in previous:
             config[key] = previous[key]
+    stakeholder_chat = dict(config.get("stakeholders") or {})
+    installed_teams = (installed.get("stakeholders") or {}).get("teams")
+    if "teams" in stakeholder_chat and stakeholder_chat["teams"] is None:
+        stakeholder_chat.pop("teams")
+        config["stakeholders"] = stakeholder_chat
+    elif config["irc"].get("permissionSource") == "subspace":
+        requested_teams = stakeholder_chat.get("teams") or {}
+        if isinstance(installed_teams, dict) and "projectChatAccess" in installed_teams and "projectChatAccess" not in requested_teams:
+            config["stakeholders"] = {**stakeholder_chat, "teams": installed_teams}
     if answers.get("localDemo"):
         # The demo API's name on the overlay, served by the fleet's web server.
         config["sites"] = [*(site for site in config.get("sites", []) if site.get("name") != LOCAL_DEMO_SITE["name"]),
