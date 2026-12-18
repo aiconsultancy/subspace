@@ -126,6 +126,7 @@ fn list_toolbar(issues: &Issues, shown: Docks, cx: &mut Context<Issues>) -> Tool
                 .leading(filter_menu::button(FilterMenu::Priority, issues, cx))
         })
         .leading(filter_menu::button(FilterMenu::More, issues, cx))
+        .leading(trackers(issues, cx))
         .when(issues.hub.is_some() && issues.is_ready(), |toolbar| {
             toolbar.leading(crate::saved_filters::button(issues, cx))
         })
@@ -204,6 +205,25 @@ fn sub_issues_button(issues: &Issues, cx: &Context<Issues>) -> impl IntoElement 
     .tooltip(tooltip)
     .latched(issues.sub_issues == SubIssues::Nested)
     .on_click(cx.listener(|this, _, _, cx| this.toggle_sub_issues(cx)))
+}
+
+/// Change just the type so search, project and saved choices stay in scope.
+fn trackers(issues: &Issues, cx: &Context<Issues>) -> impl IntoElement {
+    let active = issues.filters.kind.as_deref() == Some("tracker");
+    let label = if active { "Back to issues" } else { "Trackers" };
+    action_button("issues-trackers", Intent::Quiet, None, label)
+        .role(ButtonRole::Toolbar)
+        .latched(active)
+        .on_click(cx.listener(|board, _, _, cx| {
+            if board.filters.kind.as_deref() == Some("tracker") {
+                board.filters.kind = board.filter_menu_state.kind_before_trackers.take();
+            } else {
+                board.filter_menu_state.kind_before_trackers =
+                    board.filters.kind.replace("tracker".into());
+            }
+            board.rescope(cx);
+            cx.notify();
+        }))
 }
 
 #[cfg(test)]

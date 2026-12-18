@@ -174,3 +174,29 @@ pub(crate) fn exceeds_limit(
     ))));
     true
 }
+
+pub(super) fn named(item: &MenuOption) -> bool {
+    item.value.split_once(':').is_some_and(|(role, id)| {
+        matches!(role, "assignee" | "owner") && !matches!(id, "" | "me" | "none")
+    })
+}
+
+pub(super) fn refresh(
+    board: &Issues,
+    menu: super::FilterMenu,
+    entity: Entity<Menu>,
+    cx: &mut Context<Issues>,
+) {
+    if !matches!(menu, super::FilterMenu::Assignee) && !board.layout.compact {
+        return;
+    }
+    load(
+        board,
+        entity,
+        move |board, entity, cx| {
+            let items = menu.options(board);
+            entity.update(cx, |menu, cx| menu.set_options(items, cx));
+        },
+        cx,
+    );
+}

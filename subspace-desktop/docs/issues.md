@@ -86,6 +86,7 @@ use the same list, filter menu and query builder. The compact layout
 preference applies to issue lists. Named filters are local to the verified
 account and current list scope.
 [People filters](changes/people-filters/README.md) combine multiple assignees and owners.
+[Trackers](changes/trackers-view/README.md) narrows the current list and remembers the previous type.
 
 One click on an issue row selects it and fills the peek
 (`ListDashboard::activates_on_click` is false for issue rows); a double

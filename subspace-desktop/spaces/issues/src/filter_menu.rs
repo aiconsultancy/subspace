@@ -20,6 +20,7 @@ const ALL_ASSIGNEES_LABEL: &str = "All assignees";
 #[derive(Default)]
 pub(crate) struct State {
     opened: Option<(gpui_kit::EntityId, people::Scope)>,
+    pub(crate) kind_before_trackers: Option<String>,
     pub(crate) people: Option<people::Directory>,
     pub(crate) saved_scope: Option<String>,
     pub(crate) saved_query: String,
@@ -50,7 +51,7 @@ impl FilterMenu {
     }
 
     pub(crate) fn options(self, issues: &Issues) -> Vec<MenuOption> {
-        match self {
+        let mut items = match self {
             Self::Assignee => assignees(issues),
             Self::Priority => priorities(issues),
             Self::More => {
@@ -75,7 +76,10 @@ impl FilterMenu {
                 ));
                 options
             }
-        }
+        };
+        // Appending directory rows keeps keyboard focus on the same option.
+        items.sort_by_key(people::named);
+        items
     }
 }
 
@@ -128,6 +132,9 @@ pub(crate) fn open(
         match event {
             MenuEvent::Pick(value) => {
                 pick(this, value, cx);
+                if value.as_str() == COMPACT {
+                    people::refresh(this, menu, entity.clone(), cx);
+                }
                 if kept {
                     let options = menu.options(this);
                     entity.update(cx, |menu, cx| menu.set_options(options, cx));
@@ -142,17 +149,7 @@ pub(crate) fn open(
     })
     .detach();
     issues.menu = Some(entity.clone());
-    if matches!(menu, FilterMenu::Assignee) || issues.layout.compact {
-        people::load(
-            issues,
-            entity,
-            move |board, entity, cx| {
-                let items = menu.options(board);
-                entity.update(cx, |menu, cx| menu.set_options(items, cx));
-            },
-            cx,
-        );
-    }
+    people::refresh(issues, menu, entity, cx);
     cx.notify();
 }
 
@@ -173,9 +170,16 @@ fn pick(issues: &mut Issues, value: &str, cx: &mut Context<Issues>) {
         if !people::allowed(issues, value, cx) {
             return;
         }
-        issues.filters.pick(value);
+        apply_choice(issues, value);
         issues.rescope(cx);
     }
+}
+
+fn apply_choice(issues: &mut Issues, value: &str) {
+    if value.starts_with("type:") {
+        issues.filter_menu_state.kind_before_trackers = None;
+    }
+    issues.filters.pick(value);
 }
 
 /// The compact menu and the set of options a saved filter may replay.
