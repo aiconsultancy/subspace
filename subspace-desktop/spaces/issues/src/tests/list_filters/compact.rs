@@ -149,19 +149,8 @@ fn saved_filter_menu_is_private_to_the_verified_api(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn saved_people_restore_by_id_and_agents_are_only_assignees(cx: &mut TestAppContext) {
-    use crate::tests::offline::{board_with_hub, offline_with, settle_board};
-    let fixture = offline_with(|request| {
-        request.path.starts_with("/api/v1/users?").then(|| {
-            (
-                200,
-                serde_json::json!({"items":[
-                {"id":"fixture-agent","displayName":"Orbit","kind":"agent"},
-                {"id":"fixture-human","displayName":"Juniper","kind":"human"}
-            ],"nextCursor":null})
-                .to_string(),
-            )
-        })
-    });
+    use crate::tests::offline::{board_with_hub, settle_board};
+    let fixture = directory_fixture();
     let (board, cx) = board_with_hub(&fixture, cx);
     settle_board(&board, cx, |board| board.listing.content().is_some());
     render(cx);
@@ -188,4 +177,56 @@ fn saved_people_restore_by_id_and_agents_are_only_assignees(cx: &mut TestAppCont
     board.read_with(cx, |board, _| {
         assert_eq!(board.filters.assignees, ["fixture-agent"])
     });
+}
+
+#[gpui_kit::test]
+fn an_account_change_closes_the_people_menu_and_forgets_its_names(cx: &mut TestAppContext) {
+    use crate::tests::offline::{attach_hub, board_with_hub, offline, settle_board};
+    let first = directory_fixture();
+    let (board, cx) = board_with_hub(&first, cx);
+    settle_board(&board, cx, |board| board.listing.content().is_some());
+    render(cx);
+    click(cx, "issues-assignee-button");
+    settle_board(&board, cx, |board| board.filter_menu_state.people.is_some());
+    render(cx);
+    assert!(has(cx, "menu"));
+    let second = offline();
+    attach_hub(&second, &board, cx);
+    settle_board(&board, cx, |board| board.listing.content().is_some());
+    render(cx);
+    assert!(!has(cx, "menu"));
+    board.read_with(cx, |board, _| {
+        assert!(board.filter_menu_state.people.is_none());
+        assert!(board.filters.assignees.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn full_role_still_allows_removing_a_person_or_clearing_it(cx: &mut TestAppContext) {
+    use crate::filter_menu::people::exceeds_limit;
+    let (board, cx) = listed(cx);
+    board.update(cx, |board, cx| {
+        board.filters.owners = (0..subspace_api_client::ListQuery::MAX_PEOPLE)
+            .map(|n| format!("person-{n}"))
+            .collect();
+        assert!(exceeds_limit(&board.filters, "owner:next", cx));
+        assert!(!exceeds_limit(&board.filters, "owner:person-1", cx));
+        assert!(!exceeds_limit(&board.filters, "owner:", cx));
+        assert!(!exceeds_limit(&board.filters, "assignee:next", cx));
+    });
+}
+
+fn directory_fixture() -> crate::tests::offline::Offline {
+    crate::tests::offline::offline_with(|request| {
+        request.path.starts_with("/api/v1/users?").then(|| {
+            (
+                200,
+                serde_json::json!({"items":[
+                {"id":"fixture-agent","displayName":"Orbit","kind":"agent"},
+                {"id":"fixture-human","displayName":"Juniper","kind":"human"}
+            ],"nextCursor":null})
+                .to_string(),
+            )
+        })
+    })
 }

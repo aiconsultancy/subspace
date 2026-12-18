@@ -32,6 +32,7 @@ pub struct ListQuery {
 
 // qual:allow(dry, boilerplate) reason: "Three native builders keep the list scope private without a derive dependency."
 impl ListQuery {
+    pub const MAX_PEOPLE: usize = filters::MAX_VALUES;
     /// Me or no assignee. Invalid values are refused when the query is used.
     // qual:api — consumed by the slice 5 board toolbar.
     pub fn assignee(mut self, value: Option<&str>) -> Self {

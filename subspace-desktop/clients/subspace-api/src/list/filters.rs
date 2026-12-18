@@ -12,7 +12,7 @@ const STATE_TYPES: &[&str] = &[
     "canceled",
     "duplicate",
 ];
-const MAX_VALUES: usize = 50;
+pub(super) const MAX_VALUES: usize = 50;
 const MAX_PRIORITY: u8 = 4;
 const MAX_PERSON_BYTES: usize = 256;
 

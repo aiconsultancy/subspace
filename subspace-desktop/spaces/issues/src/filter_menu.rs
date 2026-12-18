@@ -19,6 +19,7 @@ const ALL_ASSIGNEES_LABEL: &str = "All assignees";
 
 #[derive(Default)]
 pub(crate) struct State {
+    opened: Option<(gpui_kit::EntityId, people::Scope)>,
     pub(crate) people: Option<people::Directory>,
     pub(crate) saved_scope: Option<String>,
     pub(crate) saved_query: String,
@@ -112,14 +113,18 @@ pub(crate) fn open(
         menu
     };
     let (id, label, _) = menu.facts(issues.tab);
-    let kept = !matches!(menu, FilterMenu::Assignee)
-        || (issues.tab != Tab::MyIssues && subspace_api_client::capabilities().issue_owners);
+    let kept = people::kept(menu, issues.tab);
     let contents = MenuContents::new(label, "Find an option", menu.options(issues)).keep_open(kept);
     let anchor = issues.menu_anchors.anchor(id, cx);
     let Some(entity) = issues.menu_anchors.open(anchor, contents, window, cx) else {
         return;
     };
+    let opened = people::scope(issues);
+    issues.filter_menu_state.opened = Some((entity.entity_id(), opened.clone()));
     cx.subscribe(&entity, move |this, entity, event: &MenuEvent, cx| {
+        if this.menu.as_ref() != Some(&entity) || opened != people::scope(this) {
+            return;
+        }
         match event {
             MenuEvent::Pick(value) => {
                 pick(this, value, cx);
@@ -165,8 +170,8 @@ fn pick(issues: &mut Issues, value: &str, cx: &mut Context<Issues>) {
     } else if issues.tab == Tab::MyIssues && value == ALL_ASSIGNEES {
         issues.set_tab(Tab::All, cx);
     } else {
-        if value.starts_with("assignee:") && !subspace_api_client::capabilities().issue_owners {
-            issues.filters.assignees.clear();
+        if !people::allowed(issues, value, cx) {
+            return;
         }
         issues.filters.pick(value);
         issues.rescope(cx);

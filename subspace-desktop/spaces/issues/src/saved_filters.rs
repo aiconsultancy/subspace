@@ -13,7 +13,7 @@ use crate::Issues;
 use crate::model::{ProjectScope, Tab};
 
 mod options;
-use options::{hint, options};
+use options::{directory_ready, hint, needs_directory, refresh, rows};
 
 const ANCHOR: &str = "issues-saved-filters";
 const LABEL: &str = "Saved issue filters";
@@ -69,8 +69,8 @@ pub(crate) fn open(issues: &mut Issues, window: &mut Window, cx: &mut Context<Is
     let saved = read(&key, cx);
     issues.filter_menu_state.saved_query.clear();
     let wait = needs_directory(issues, &saved);
-    let contents =
-        MenuContents::new(LABEL, "Find or name a filter", Vec::new()).owner_filtered(true);
+    let contents = MenuContents::new(LABEL, "Find or name a filter", rows(issues, &saved))
+        .owner_filtered(true);
     let anchor = issues.menu_anchors.anchor(ANCHOR, cx);
     let Some(menu) = issues.menu_anchors.open(anchor, contents, window, cx) else {
         return;
@@ -102,50 +102,6 @@ pub(crate) fn open(issues: &mut Issues, window: &mut Window, cx: &mut Context<Is
         crate::filter_menu::people::load(issues, menu, directory_ready, cx);
     }
     cx.notify();
-}
-
-fn named(values: &[String]) -> bool {
-    values.iter().any(|value| {
-        value.split_once(':').is_some_and(|(role, id)| {
-            matches!(role, "assignee" | "owner") && !matches!(id, "" | "me" | "none")
-        })
-    })
-}
-
-fn needs_directory(board: &Issues, saved: &Saved) -> bool {
-    board.filter_menu_state.people.is_none()
-        && board.tab != Tab::MyIssues
-        && subspace_api_client::capabilities().issue_owners
-        && saved.values().any(|values| named(values))
-}
-
-type Picker = gpui_kit::Entity<subspace_framework::dashboard::menu::Menu>;
-
-fn directory_ready(board: &Issues, menu: &Picker, cx: &mut Context<Issues>) {
-    if let Some(key) = &board.filter_menu_state.saved_scope {
-        refresh(board, menu, &read(key, cx), cx);
-    }
-}
-
-fn refresh(board: &Issues, menu: &Picker, saved: &Saved, cx: &mut Context<Issues>) {
-    let name = &board.filter_menu_state.saved_query;
-    let mut items = options(saved, &current(board), name);
-    let note = if needs_directory(board, saved) {
-        items.retain(|item| {
-            !item
-                .value
-                .strip_prefix("apply:")
-                .and_then(|label| saved.get(label))
-                .is_some_and(|values| named(values))
-        });
-        Some("Loading people…")
-    } else {
-        hint(saved, name)
-    };
-    menu.update(cx, |menu, cx| {
-        menu.set_options(items, cx);
-        menu.set_note(note.map(Into::into), cx);
-    });
 }
 
 fn current(issues: &Issues) -> Vec<String> {
@@ -213,6 +169,9 @@ fn apply(issues: &mut Issues, values: &[String], cx: &mut Context<Issues>) {
             cx.emit(DashboardEvent::Toast(Toast::info(
                 "A saved option is no longer available. Check the filters.",
             )));
+            return;
+        }
+        if crate::filter_menu::people::exceeds_limit(&filters, value, cx) {
             return;
         }
         filters.pick(value);
