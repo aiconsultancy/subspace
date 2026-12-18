@@ -10,6 +10,7 @@ import { documentKeys } from "@/integrations/documents/keys.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
+import { clearMermaidCache } from "@/lib/markdown/mermaid-renderer.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 
@@ -27,4 +28,6 @@ const recordReads = [
 export function forgetRecordReads(queryClient: QueryClient) {
   for (const queryKey of recordReads)
     void queryClient.resetQueries({ queryKey });
+
+  clearMermaidCache();
 }
