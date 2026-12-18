@@ -1090,6 +1090,12 @@ export const issueActivity = pgTable(
   },
   (table) => [
     index().on(table.organisationId, table.issueId, table.createdAt),
+    index("issue_activity_head_idx").on(
+      table.organisationId,
+      table.issueId,
+      table.createdAt,
+      table.id,
+    ),
     foreignKey({
       columns: [table.organisationId, table.issueId],
       foreignColumns: [issues.organisationId, issues.id],

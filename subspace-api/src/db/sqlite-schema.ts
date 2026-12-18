@@ -1288,6 +1288,7 @@ export const issueActivity = sqliteTable(
       t.issueId,
       t.createdAt,
     ),
+    index("issue_activity_head_idx").on(t.organisationId, t.issueId, t.createdAt, t.id),
     foreignKey({
       columns: [t.organisationId, t.issueId],
       foreignColumns: [issues.organisationId, issues.id],
