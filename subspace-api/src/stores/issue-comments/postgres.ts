@@ -47,6 +47,10 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectPostgres(db, organisationId, reference, policy),
     commentRows: (issueId, commentId) => commentSelection().where(query.rows(issueId, commentId)),
+    commentRowsByIds: (issueId, commentIds) =>
+      commentIds.length
+        ? commentSelection().where(query.rowsByIds(issueId, commentIds))
+        : Effect.succeed([]),
     discussionRows: (issueId, archived) =>
       commentSelection().where(query.discussion(issueId, archived)),
     threadRows: (issueId, rootId) => commentSelection().where(query.thread(issueId, rootId)),

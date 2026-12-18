@@ -34,6 +34,8 @@ export function commentQueries(
         issueId ? issue(issueId) : organisation,
         commentId ? eq(comments.id, commentId) : undefined,
       ),
+    rowsByIds: (issueId: string, commentIds: readonly string[]) =>
+      and(issue(issueId), inArray(comments.id, [...commentIds])),
     discussion: (issueId: string, archived: boolean) =>
       and(
         issue(issueId),

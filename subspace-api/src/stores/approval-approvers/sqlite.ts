@@ -9,11 +9,12 @@ import {
 } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
-import { initiativePlacementsSqlite } from "../initiative-placement/sqlite";
 import { approvalCandidateQueries } from "./query";
 import {
   type ApprovalCandidateReads,
+  type ApprovalPlacement,
   approvalCandidatesWith,
+  buildApprovalPlacements,
   validateApprovalApproversWith,
 } from "./policy";
 
@@ -33,12 +34,35 @@ const candidates = approvalCandidateQueries({
 export function approvalCandidateReadsSqlite(db: Reader, member: Member) {
   const organisationId = canonical(member.organisationId);
   const access = sqliteInitiativeAuthorisation(db);
+  let cachedMode: "organisation" | "scoped" | undefined;
+  let cachedPlacements: Map<string, ApprovalPlacement> | undefined;
+  let cachedScopedRows: Effect.Success<ReturnType<typeof access.load>>["rows"] | undefined;
   return {
     placement: (initiativeId) =>
-      initiativePlacementsSqlite(db, organisationId, { id: canonical(initiativeId) }).pipe(
-        Effect.map(([row]) => row && { archived: row.archived, ancestorIds: row.ancestorIds }),
-      ),
-    mode: () => access.mode(member),
+      Effect.gen(function* () {
+        if (!cachedPlacements) {
+          const all = yield* db
+            .select({
+              id: initiatives.id,
+              parentId: initiatives.parentId,
+              archived: initiatives.archived,
+            })
+            .from(initiatives)
+            .where(eq(initiatives.organisationId, organisationId));
+          cachedPlacements = buildApprovalPlacements(all);
+        }
+        return cachedPlacements.get(canonical(initiativeId));
+      }),
+    mode: () =>
+      cachedMode !== undefined
+        ? Effect.succeed(cachedMode)
+        : access.mode(member).pipe(
+            Effect.tap((value) =>
+              Effect.sync(() => {
+                cachedMode = value;
+              }),
+            ),
+          ),
     people: ({ initiativeId, ancestorIds, onlyUserId, administratorsOnly }) =>
       db
         .select()
@@ -56,10 +80,13 @@ export function approvalCandidateReadsSqlite(db: Reader, member: Member) {
         .orderBy(sql`${users.displayName} collate binary`, asc(users.id)),
     writable: (initiativeId, people, projectId) =>
       Effect.gen(function* () {
-        const { rows } = yield* access.load(member, undefined, "scoped");
+        if (!cachedScopedRows) {
+          const { rows } = yield* access.load(member, undefined, "scoped");
+          cachedScopedRows = rows;
+        }
         return yield* access.usersInScope(
           organisationId,
-          rows,
+          cachedScopedRows,
           people,
           new Set(projectId ? [] : [canonical(initiativeId)]),
           false,

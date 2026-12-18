@@ -1,5 +1,6 @@
 import type { AnswerChangeItem } from "./answer-history";
 import { Effect } from "effect";
+import { approvalTarget } from "../../decision-choices";
 import { withQuotedEvidenceNull } from "../../decision-provenance";
 import { type Member, memberKind } from "../../identity";
 import { cursorAfter, cursorAnchor } from "../../paging";
@@ -133,6 +134,28 @@ export type DecisionAccess = {
   readonly policy: InitiativePolicy | null;
   readonly actionPolicy: InitiativePolicy | null;
 };
+
+export function preloadDecisionListReads<
+  R extends ApprovalReads & {
+    readonly preloadMembers: (ids: readonly string[]) => Effect.Effect<void, unknown>;
+    readonly preloadDocumentTypes: (
+      refs: readonly NonNullable<ReturnType<typeof approvalTarget>>["target"][],
+    ) => Effect.Effect<void, unknown>;
+  },
+>(reads: R, items: readonly DecisionJoin[]) {
+  return Effect.gen(function* () {
+    const memberIds: string[] = [];
+    const targetRefs: NonNullable<ReturnType<typeof approvalTarget>>["target"][] = [];
+    for (const { decision, project } of items) {
+      if (decision.assigneeId) memberIds.push(decision.assigneeId);
+      for (const userId of Object.values(project.humanApprovalApprovers)) memberIds.push(userId);
+      const approval = approvalTarget(decision.choices);
+      if (approval) targetRefs.push(approval.target);
+    }
+    if (memberIds.length) yield* reads.preloadMembers(memberIds);
+    if (targetRefs.length) yield* reads.preloadDocumentTypes(targetRefs);
+  });
+}
 
 export function decisionAccessWith(
   member: DecisionScope,

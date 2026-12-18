@@ -33,6 +33,7 @@ import {
   decisionNotFound,
   decisionViewWith,
   groupDecisionLinks,
+  preloadDecisionListReads,
   readRevisionCursor,
   relatedDecisionIds,
   requireNotWaiting,
@@ -276,6 +277,10 @@ export function listDecisionsSqlite(
           access.policy,
         );
         const related = yield* relatedSummariesSqlite(tx, member, items, access.policy);
+        yield* preloadDecisionListReads(
+          access.reads as ReturnType<typeof decisionApprovalReadsSqlite>,
+          items,
+        );
         const last = items.at(-1);
         return {
           items: yield* Effect.forEach(items, (row) =>

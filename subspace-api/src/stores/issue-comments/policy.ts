@@ -233,24 +233,77 @@ export function issueTimelineWith(
       ),
     ];
     const decisions = ids.length ? yield* store.decisionRefs(ids) : [];
-    const items = yield* Effect.forEach(pagedItems, ({ event, actor }, index) =>
-      Effect.gen(function* () {
-        const commentId = event.data.commentId;
-        const [row] =
-          event.kind !== "comment.archived" &&
-          event.kind !== "comment.restored" &&
-          typeof commentId === "string" &&
-          isUuid(commentId)
-            ? yield* store.commentRows(issue.id, commentId)
-            : [];
-        const comment = row ? yield* commentDtoWith(store, row.comment, row.author, 0) : null;
-        return {
-          ...activityDto({ ...event, data: data[index]! }, actor),
-          displayAt: dateTime(event.createdAt),
-          comment,
-        };
-      }),
+    const timelineCommentId = (event: {
+      readonly kind: string;
+      readonly data: Record<string, unknown>;
+    }) => {
+      const commentId = event.data.commentId;
+      return event.kind !== "comment.archived" &&
+        event.kind !== "comment.restored" &&
+        typeof commentId === "string" &&
+        isUuid(commentId)
+        ? commentId
+        : undefined;
+    };
+    const commentIds = [
+      ...new Set(
+        pagedItems.flatMap(({ event }) => {
+          const id = timelineCommentId(event);
+          return id ? [id] : [];
+        }),
+      ),
+    ];
+    const commentRecords = commentIds.length
+      ? yield* store.commentRowsByIds(issue.id, commentIds)
+      : [];
+    const { people, contents } = commentRecords.length
+      ? yield* commentContentsWith(
+          store.mentionPeople,
+          commentRecords.map(({ comment }) => comment),
+          commentRecords.flatMap(({ comment }) =>
+            comment.resolvedById ? [comment.resolvedById] : [],
+          ),
+        )
+      : { people: new Map<string, Member>(), contents: [] };
+    const commentsById = new Map(
+      yield* Effect.forEach(commentRecords, ({ comment: row, author }, idx) =>
+        Effect.gen(function* () {
+          const media = row.deletedAt ? [] : yield* store.media(row.issueId, row.body, false);
+          return [
+            row.id,
+            {
+              id: row.id,
+              issueId: row.issueId,
+              parentCommentId: row.parentCommentId,
+              ...contents[idx]!,
+              version: row.version,
+              actualAuthor: person(author)!,
+              createdAt: dateTime(row.createdAt),
+              displayCreatedAt: dateTime(row.createdAt),
+              editedAt: dateTimeOrNull(row.editedAt),
+              deletedAt: dateTimeOrNull(row.deletedAt),
+              archivedAt: dateTimeOrNull(row.archivedAt),
+              resolved: Boolean(row.resolvedAt),
+              resolvedBy: row.resolvedById ? person(people.get(row.resolvedById)) : null,
+              resolvedAt: dateTimeOrNull(row.resolvedAt),
+              replyCount: 0,
+              hasReplies: false,
+              provenance: null,
+              relayedCrew: row.relayedCrew,
+              media,
+            },
+          ] as const;
+        }),
+      ),
     );
+    const items = pagedItems.map(({ event, actor }, index) => {
+      const commentId = timelineCommentId(event);
+      return {
+        ...activityDto({ ...event, data: data[index]! }, actor),
+        displayAt: dateTime(event.createdAt),
+        comment: commentId ? (commentsById.get(commentId) ?? null) : null,
+      };
+    });
     return { nextCursor, items, references: { decisions } };
   });
 }

@@ -31,6 +31,7 @@ import {
   decisionNotFound,
   decisionViewWith,
   groupDecisionLinks,
+  preloadDecisionListReads,
   readRevisionCursor,
   relatedDecisionIds,
   requireNotWaiting,
@@ -266,6 +267,10 @@ export function listDecisionsPostgres(db: Db, member: DecisionScope, query: Deci
           access.policy,
         );
         const related = yield* relatedSummaries(tx, member, items, access.policy);
+        yield* preloadDecisionListReads(
+          access.reads as ReturnType<typeof decisionApprovalReadsPostgres>,
+          items,
+        );
         const last = items.at(-1);
         return {
           items: yield* Effect.forEach(items, (row) =>
