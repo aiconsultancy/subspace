@@ -21,7 +21,8 @@ export type SourceTx =
   | { backend: "postgres"; db: (typeof Database)["Service"] }
   | { backend: "sqlite"; db: Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0] };
 
-const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
+export const digest = (data: unknown) =>
+  createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const ids = (values: string[]) =>
   sql.join(
     values.map((id) => sql`${id}`),
@@ -65,7 +66,7 @@ function routedInitiatives(policy: InitiativePolicy, fleet: string) {
 // A project grant can give someone a narrower view than their colleagues.
 // Compute the intersection once per fleet, never from the publishing officer's
 // own access alone. The read path still intersects this set with the caller's live policy.
-export function sharedProjects(
+function projectReaders(
   projects: Project[],
   routes: Map<string, string[]>,
   grants: readonly Grant[],
@@ -82,6 +83,18 @@ export function sharedProjects(
     }
     readers.set(grant.userId, access);
   }
+  return readers;
+}
+
+export function sharedProjects(
+  projects: Project[],
+  routes: Map<string, string[]>,
+  grants: readonly Grant[],
+) {
+  return common(projects, projectReaders(projects, routes, grants));
+}
+
+function common(projects: readonly Project[], readers: Map<string, Set<string>>) {
   return projects.filter((p) => [...readers.values()].every((access) => access.has(p.id)));
 }
 
@@ -113,6 +126,8 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
       return {
         visible,
         shared: visible,
+        complete: visible.length === projects.length,
+        readers: policy.mode === "scoped" ? new Map<string, Set<string>>() : null,
       };
     const ancestors = ids([...new Set([...routes.values()].flat())]);
     // Only humans with fleet access can narrow the common audience. Officers
@@ -134,18 +149,22 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
       left join fleet_access_grants f on f.fleet_id = ${fleet} and f.user_id = u.id
       where u.active and u.agent_rank is null and (a.all_members_observer or f.role is not null)
         and (u.role <> 'admin' or u.token_role = 'member')`);
-    const shared = sharedProjects([...projects], routes, grants).filter((p) =>
-      visibleProject(policy, p),
-    );
-    return { visible, shared };
+    const readers = projectReaders([...projects], routes, grants);
+    const shared = common(projects, readers).filter((p) => visibleProject(policy, p));
+    return {
+      visible,
+      shared,
+      complete: shared.length === projects.length,
+      readers,
+    };
   });
 }
 
 function work(tx: SourceTx, org: string, fleet: string, projects: readonly Project[]) {
   const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
   const scope = ids(projects.map((p) => p.id));
-  return read<Outcome>(sql`
-    select i.id, i.identifier as reference, u.agent_ship_id as "shipId", w.type as phase,
+  return read<Outcome & { projectId: string; version: number }>(sql`
+    select i.project_id as "projectId", i.id, i.version, i.identifier as reference, u.agent_ship_id as "shipId", w.type as phase,
       reopened.id as "lastClosure",
       ${tx.backend === "postgres" ? sql`floor(extract(epoch from reopened.created_at) * 1000)` : sql`reopened.created_at`} as "reopenedAt",
       case when w.type in ('started','unstarted','backlog','triage') and exists (
@@ -168,6 +187,45 @@ function work(tx: SourceTx, org: string, fleet: string, projects: readonly Proje
     where i.organisation_id=${org} and i.archived_at is null and i.type='issue'
       and i.project_id in (${scope}) and u.agent_fleet_id=${fleet}
     order by coalesce(i.completed_at, i.canceled_at, i.created_at), i.id`);
+}
+
+// Keep signed evidence independent of PR ingestion order. Only an active
+// link through a current project mapping can expose it to this channel.
+function pullSources(
+  tx: SourceTx,
+  org: string,
+  fleet: string,
+  projects: Project[],
+  savedIds: string[],
+) {
+  const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+  return read<{
+    shipId: string | null;
+    issue: string;
+    reference: string;
+    id: string;
+    state: string;
+    head: string | null;
+    failure: string | null;
+    closedExpired: number;
+    approvalExpired: number;
+    login: string | null;
+    verdict: string | null;
+  }>(sql`
+  select u.agent_ship_id as "shipId", i.identifier as issue, p.repository || '#' || p.number as reference,
+    p.id,p.state,p.head_sha as head,r.login,r.verdict,f.failure,
+    case when p.state='closed' and coalesce(p.closure_verified_at,0) <=${Date.now() - 180_000} then 1 else 0 end as "closedExpired",
+    case when r.verdict='approved' and r.observed_at<=${Date.now() - 180_000} then 1 else 0 end as "approvalExpired"
+  from issues i left join users u on u.organisation_id=i.organisation_id and u.id=i.assignee_id
+  join issue_pull_request_links l on l.organisation_id=i.organisation_id and l.issue_id=i.id and l.active
+  join github_pull_requests p on p.organisation_id=i.organisation_id and p.id=l.pull_request_id
+  join project_repositories m on m.organisation_id=i.organisation_id and m.project_id=i.project_id and m.repository=p.repository
+  left join github_poll_failures f on f.organisation_id=p.organisation_id and f.repository=p.repository
+  left join github_pull_reviews r on r.organisation_id=p.organisation_id and r.repository=p.repository and r.number=p.number and r.head_sha=p.head_sha
+  where i.organisation_id=${org} and i.archived_at is null and i.type='issue' and (u.agent_fleet_id=${fleet} ${savedIds.length ? sql`or i.id in (${ids(savedIds)})` : sql``})
+    and i.project_id in (${ids(projects.map((p) => p.id))})
+    and (f.failure is null or f.failure<>'denied')
+  order by i.identifier,p.id,r.login`);
 }
 
 // Resolve approval eligibility through the same rules as the decision detail.
@@ -298,7 +356,12 @@ export function describeWork(items: readonly Outcome[], previousPublication?: nu
   };
 }
 
-export function channelStatusSources(tx: SourceTx, member: Member, fleet: string) {
+export function channelStatusSources(
+  tx: SourceTx,
+  member: Member,
+  fleet: string,
+  savedIds: string[] = [],
+) {
   return Effect.gen(function* () {
     const auth =
       tx.backend === "postgres"
@@ -306,7 +369,7 @@ export function channelStatusSources(tx: SourceTx, member: Member, fleet: string
         : sqliteInitiativeAuthorisation(tx.db);
     const actor = yield* auth.currentActor(member);
     const policy = yield* auth.load(actor);
-    const { visible, shared } = yield* audience(tx, actor, policy, fleet);
+    const { visible, shared, complete, readers } = yield* audience(tx, actor, policy, fleet);
     // Moves store the old reference atomically. Retire the entire old projection,
     // including its counts, even when the shared project IDs have not changed.
     const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
@@ -318,19 +381,116 @@ export function channelStatusSources(tx: SourceTx, member: Member, fleet: string
       where a.organisation_id = ${actor.organisationId} and p.id in (${ids(shared.map((p) => p.id))})
       order by a.identifier`)
       : [];
+    // A withdrawn repository mapping must also retire any prose based on its pull requests.
+    const repositories = shared.length
+      ? yield* read<{ project: string; repository: string }>(
+          sql`select project_id as project,repository from project_repositories where organisation_id=${actor.organisationId} and project_id in (${ids(shared.map((p) => p.id))}) order by project_id, repository`,
+        )
+      : [];
+    const people = yield* read<{ id: string }>(sql`select u.id from users u
+     left join fleet_access f on f.fleet_id=${fleet}
+     left join fleet_access_grants g on g.fleet_id=${fleet} and g.user_id=u.id and g.organisation_id=u.organisation_id
+     where u.organisation_id=${actor.organisationId} and u.active and u.agent_rank is null
+       and (f.all_members_observer or g.role is not null) order by u.id`);
+    const assignments = yield* read<{
+      id: string;
+      shipId: string | null;
+      rank: string;
+      generation: number;
+    }>(sql`select id,agent_ship_id as "shipId",agent_rank as rank,coalesce(g.generation,0) as generation from users u left join channel_assignments g on g.user_id=u.id
+      where organisation_id=${actor.organisationId} and agent_fleet_id=${fleet} and active and agent_rank in ('rearAdmiral','captain') order by id`);
+    const assignment = (id: string) => digest([fleet, assignments.find((a) => a.id === id)]);
     const audienceVersion = digest([
+      "officer-briefing-v1",
+      people.map((p) => p.id),
+      ...(repositories.length ? [repositories.map((r) => [r.project, r.repository])] : []),
       policy.mode,
+      ...(complete ? [] : ["partial"]),
       shared.map((p) => p.id),
       transfers.map((a) => a.identifier),
     ]);
     const outcomes = shared.length ? yield* work(tx, actor.organisationId, fleet, shared) : [];
+    const authorised =
+      visible.length === shared.length
+        ? outcomes
+        : yield* work(tx, actor.organisationId, fleet, visible);
+    const bindings =
+      savedIds.length && visible.length
+        ? yield* read<{ id: string; reference: string }>(
+            sql`select id,identifier as reference from issues where organisation_id=${actor.organisationId} and archived_at is null and id in (${ids(savedIds)}) and project_id in (${ids(visible.map((p) => p.id))})`,
+          )
+        : [];
+    const linked = visible.length
+      ? yield* pullSources(tx, actor.organisationId, fleet, visible, savedIds)
+      : [];
+    const decisions = visible.length
+      ? yield* read<{
+          id: string;
+          shipId: string | null;
+          projectId: string;
+          identifier: string;
+          version: number;
+          status: string;
+          superseded: string | null;
+        }>(sql`
+     select d.id,d.project_id as "projectId",d.identifier,d.version,d.status,d.superseded_by_id as superseded,coalesce(u.agent_ship_id,w.agent_ship_id) as "shipId"
+     from project_decisions d left join issues i on i.organisation_id=d.organisation_id and i.id=d.primary_issue_id and i.archived_at is null
+     left join users u on u.organisation_id=d.organisation_id and u.id=i.assignee_id and u.agent_fleet_id=${fleet}
+     left join users w on w.organisation_id=d.organisation_id and w.id=d.recorded_by_id and w.agent_fleet_id=${fleet}
+     where d.organisation_id=${actor.organisationId} and d.project_id in (${ids(visible.map((p) => p.id))}) order by d.id`)
+      : [];
     const personal = yield* requests(tx, actor, policy, visible, fleet);
     return {
+      complete,
+      readers,
+      // Authority generations fence stale drafts. Request ownership survives
+      // reactivation only for the original officer in the same assignment.
+      requestOwner(id: string) {
+        const owner = assignments.find((a) => a.id === id);
+        return digest([fleet, id, owner?.rank, owner?.shipId]);
+      },
+      bindings,
+      linked,
+      writeAudience: digest([
+        assignment(actor.id),
+        actor.id,
+        fleet,
+        audienceVersion,
+        actor.agentShipId,
+        ...(readers ? [...readers].map(([id, set]) => [id, [...set].sort()]).sort() : []),
+      ]),
       forShip(shipId: string | null, previousPublication?: number) {
         const inChannel = (item: { shipId: string | null }) =>
           shipId === null || item.shipId === shipId;
+        const currentDecisions = decisions.filter(inChannel);
+        const sharedItems = outcomes.filter(inChannel);
+        const work = authorised.filter(inChannel);
+        const assigned = new Set(work.map((i) => i.reference));
+        const pulls = linked.filter((p) => inChannel(p) && assigned.has(p.issue));
+        const sharedReferences = new Set(sharedItems.map((i) => i.reference));
+        const sharedPulls = pulls.filter((p) => sharedReferences.has(p.issue));
+        const description = describeWork(sharedItems, previousPublication);
+        const versioned = new Map(
+          currentDecisions
+            .filter((d) => shared.some((p) => p.id === d.projectId))
+            .map((d) => [d.identifier, digest(d)]),
+        );
+        const dependencies = new Set([
+          ...assignments.filter(inChannel).map((a) => assignment(a.id)),
+          ...currentDecisions
+            .filter((d) => shared.some((p) => p.id === d.projectId))
+            .map((d) => digest([d.id, d.identifier])),
+          ...sharedItems.map((i) => digest([i.id, i.shipId, i.reference])),
+          ...sharedPulls.map((p) => digest([p.id, p.issue, p.reference])),
+        ]);
         return {
-          ...describeWork(outcomes.filter(inChannel), previousPublication),
+          ...description,
+          work,
+          pulls,
+          dependencies,
+          versioned,
+          sourceVersion: digest([work, pulls, currentDecisions]),
+          decisions: currentDecisions,
           ...(!shared.length && policy.mode === "scoped"
             ? {
                 headline: "No shared briefing is available.",
@@ -341,7 +501,8 @@ export function channelStatusSources(tx: SourceTx, member: Member, fleet: string
           audienceVersion,
           actions: personal
             .filter(inChannel)
-            .map(({ id, reference, title, createdAt, urgent, kind }) => ({
+            .map(({ id, reference, title, createdAt, urgent, kind, shipId: origin }) => ({
+              shipId: origin,
               id,
               reference,
               title,

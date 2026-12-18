@@ -2633,10 +2633,12 @@ See the [document attachment change record](docs/changes/office-attachment-reade
 
 ### Channel status
 
-The Channels client can read one current briefing for Starbase and one for
-each registered ship. The API builds these from structured issue state in
-the same database snapshot as the requesting reader’s live decisions.
-It never stores message text or a separate briefing per person.
+Captains maintain one shared briefing per ship during their normal work.
+The rear admiral owns Starbase. Read the current position, changes and next
+step in that briefing, alongside the signed-in reader's live requests. The
+API does not read chat transcripts. Only publish text safe for everyone
+in the channel. Keep personal requests, credentials and private evidence
+out of the shared text.
 
 Human readers need observer access or higher for the fleet, through a
 personal grant or the all-members observer setting, as well as project
@@ -2663,17 +2665,109 @@ and excludes those older revisions from history.
   on the rear admiral's request checks immediately without moving the next
   scheduled tick. A changed interval takes effect after that tick.
 
-The gateway renews each active channel every minute. A missing renewal for
-180 seconds makes coverage unverified. After 10 minutes without a renewal,
-the channel reports `enabled: false` so clients restore the transcript and
-its notification policy even if a gateway was switched off abruptly.
-Keep live requests separate from
-the saved text and never infer an all-clear from a pending or unverified
-briefing. The server verifies the active assignment and reads the outcome
-fingerprint on each reconciliation. A repeat with unchanged inputs renews
-the lease without publishing another revision. Changes to ship work publish
-at the next check. Starbase batches changes until its next due time. After
-an outage one successful check covers missed intervals.
+#### Publish during an existing turn
+
+For a renewal, supply the optional `expectedOfficerId`, `expectedFleetId`
+and `expectedShipId` together. Use null for the Starbase ship. If the
+assignment has changed, the API returns 409 without renewing the channel.
+These renewals, turn starts and briefing writes return the committed
+`baseRevision`, `audienceVersion` and `workVersion` for the next operation.
+
+Starting a turn or changing only private requests never publishes a
+briefing, renews the lease or advances the Starbase schedule. Until a
+briefing is published the public revision stays null.
+
+Before handling a new turn, read the channel and send `"beginTurn": true`
+along with its top-level `baseRevision`, `audienceVersion` and `workVersion` on a separate
+reconciliation. Include a top-level UUID `operationId` to replay the same
+turn start after a lost response. Ignore a superseded turn start (409). This invalidates the previous confirmation and advances
+the write version without posting a message or replacing a current
+briefing. Read the channel. Use the top-level `baseRevision` exactly as
+returned, including null for an initial publication. Include the owning
+officer’s opaque `audienceVersion` and `workVersion` from that read inside the briefing,
+especially before retrying a queued write. A stale base returns 409. Read again and reconcile the latest requests before retrying.
+
+Send a `briefing` object on the same reconciliation endpoint when work
+changes or the turn finishes. Include the rear admiral's interval on
+every Starbase request. For example, a captain might submit the following
+after retrieving the current revision, assigned issue and recipient.
+
+```json
+{
+  "briefing": {
+    "baseRevision": 3,
+    "audienceVersion": "copy-from-the-signed-read",
+    "workVersion": "copy-from-the-same-read",
+    "headline": "The release candidate passed its checks.",
+    "body": "The remaining dependency is the change review.",
+    "nextStep": "Publish after approval.",
+    "confirmed": true,
+    "issueReferences": ["DEMO-7"],
+    "actions": [
+      {
+        "id": "30dfa7fc-0b55-4df1-9661-b94e3d51810e",
+        "kind": "review",
+        "reference": "example/app#27",
+        "assigneeId": "278b2f6d-5137-4af3-b419-43508fecd973",
+        "reviewerLogin": "example-reviewer",
+        "title": "Review the release candidate."
+      }
+    ]
+  }
+}
+```
+
+Keep URLs and pull request identifiers out of the prose. Use structured
+request targets instead. The headline, body and next step together may contain up to 60 words
+and 480 Unicode code points. The headline is required. Cite only work
+assigned to the channel and shared with its audience. Use an empty
+`issueReferences` list for work outside the tracker. If readers cannot
+share the routed projects, the API refuses officer-authored prose.
+Do not retry with text from a narrower project. To deliver an action
+without publishing shared prose, send empty strings for all three fields
+and `"confirmed": false`. Private requests do not create public revisions.
+
+- Reuse each request UUID for edits. An edit cannot change its recipient,
+  kind, target or reviewer. Omitting a request keeps it open. Supply up
+  to 32 references, 32 open actions and 32 resolution IDs.
+- Decisions come directly from Subspace. Use `question` or `approval`
+  with a cited issue key or the literal `channel`. Add their IDs to
+  `briefing.resolve` when the work turn confirms resolution.
+- Use `merge` and `review` independently for a synced pull request
+  actively linked to a cited issue. Closing or merging it clears both.
+  Subscribe the signed GitHub webhook to pull request reviews and supply
+  `reviewerLogin` for automatic review clearance. Only a matching approval
+  on the current head counts. Without a reviewer login the officer must
+  explicitly resolve the review. The GitHub poller checks the current
+  head and refreshes approval evidence for active requests. After three
+  minutes without verification, an unmerged closure or matching approval
+  becomes uncertain and the request returns. Replaying a closure event
+  cannot extend its verification period. A merge is final.
+- The owning officer can read their registered actions. The recipient
+  sees the same action on the ship and Starbase, with one stable reader
+  ID and the originating `shipId`. Acknowledgement does not resolve it.
+  After reactivation, only the original officer in the same assignment
+  can manage the request, using a fresh signed read.
+
+The gateway renews each active channel every minute without invoking a
+model. A renewal cannot confirm a briefing. After 180 seconds without
+renewal the channel is unverified. After 10 minutes `enabled` is false.
+Preserve known requests on a failed check. Only indicate that nothing
+is needed when coverage is current, `confirmed` is true and the reader
+has no actions. Older responses and generated fallback summaries do not
+establish confirmation. A changed source invalidates the confirmation
+until the officer updates the briefing. The scheduled Starbase roll-up
+uses the shared ship briefings available at its cut-off and preserves valid
+admiral prose. Requests bypass the schedule. The recipient retains access
+to unresolved requests during a vacancy. A replacement officer does not
+inherit the previous officer's personal requests. Historical text is
+withheld on source or audience revocation. An hourly cleanup replaces
+history older than 30 days with content-free revision markers.
+
+Apply both the matching schema migration and the API update before
+enabling the officer workflow. Roll back by disabling the workflow
+first. Keep the additive migration in place and use a compatible reader
+until pending actions have been reconciled.
 
 ### Initiative daily updates
 

@@ -1,0 +1,83 @@
+import { sql } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import { onBackend } from "../db/selected";
+import { postgresRows, sqliteRows } from "./fleet-reads/queries";
+
+export const GitSha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u));
+
+// A comment does not supersede a verdict. A dismissal wins ties even when
+// the webhook delivery is replayed. Keep evidence scoped to the exact head.
+export function recordReview(
+  org: string,
+  repository: string,
+  number: number,
+  review: {
+    id: number;
+    commit_id: string;
+    user: { login: string };
+    state: string;
+    submitted_at: { epochMilliseconds: number };
+  },
+  polledAt?: number,
+) {
+  const state = review.state.toLowerCase();
+  if (!["approved", "changes_requested", "dismissed"].includes(state)) return Effect.void;
+  const at = new Date(review.submitted_at.epochMilliseconds).toISOString();
+  const id = String(review.id).padStart(20, "0");
+  const observed = polledAt ?? Math.min(Date.now(), review.submitted_at.epochMilliseconds);
+  const statement = sql`insert into github_pull_reviews
+   (organisation_id,repository,number,login,head_sha,verdict,submitted_at,review_id,observed_at)
+   values (${org},${repository},${number},${review.user.login.toLowerCase()},${review.commit_id},${state},${at},${id},${observed})
+   on conflict(organisation_id,repository,number,login,head_sha) do update set
+    observed_at=excluded.observed_at,verdict=excluded.verdict, submitted_at=excluded.submitted_at, review_id=excluded.review_id
+   where (excluded.submitted_at,excluded.review_id) > (github_pull_reviews.submitted_at,github_pull_reviews.review_id)
+     or (excluded.review_id=github_pull_reviews.review_id and excluded.verdict='dismissed')
+     or (${polledAt !== undefined ? 1 : 0}=1 and excluded.review_id=github_pull_reviews.review_id and excluded.verdict=github_pull_reviews.verdict and excluded.observed_at>github_pull_reviews.observed_at)
+   returning review_id`;
+  return onBackend({
+    postgres: (db) => postgresRows(db)(statement),
+    sqlite: ({ db }) => sqliteRows(db)(statement),
+  }).pipe(Effect.asVoid);
+}
+
+// Only poll a PR when a saved request still has its original active binding.
+// One lookup per PR covers requests from every ship and the fleet channel.
+export function watchedPulls(org: string, repository: string) {
+  const query = (postgres: boolean) => sql`
+  with requests as (
+    select ${postgres ? sql`entry->>'issueId'` : sql`entry.value->>'issueId'`} as issue_id,
+           lower(${postgres ? sql`entry->>'reference'` : sql`entry.value->>'reference'`}) as ref,
+           ${postgres ? sql`entry->>'reviewerLogin'` : sql`entry.value->>'reviewerLogin'`} as reviewer
+    from channel_requests s,${postgres ? sql`jsonb_array_elements(coalesce(s.requests::jsonb->'actions',s.requests::jsonb)) entry` : sql`json_each(coalesce(json_extract(s.requests,'$.actions'),s.requests)) entry`}
+    where s.organisation_id=${org})
+  select p.number, max(case when r.reviewer is not null then 1 else 0 end) as reviews
+  from github_pull_requests p join issue_pull_request_links l on l.organisation_id=p.organisation_id and l.pull_request_id=p.id and l.active
+  join issues i on i.organisation_id=p.organisation_id and i.id=l.issue_id and i.archived_at is null
+  join project_repositories m on m.organisation_id=p.organisation_id and m.project_id=i.project_id and m.repository=p.repository
+  join requests r on r.issue_id=cast(i.id as text) and r.ref=p.repository||'#'||p.number
+  where p.organisation_id=${org} and p.repository=${repository} and p.state<>'merged'
+  group by p.number`;
+  type Target = { number: number; reviews: number };
+  return onBackend({
+    postgres: (db) => postgresRows(db)<Target>(query(true)),
+    sqlite: ({ db }) => sqliteRows(db)<Target>(query(false)),
+  });
+}
+
+// A complete page set that no longer contains an approval cannot extend its
+// validity. Never undo evidence received after this poll began.
+export function expireMissingReviews(
+  org: string,
+  repository: string,
+  number: number,
+  head: string,
+  started: number,
+) {
+  const query = sql`update github_pull_reviews set observed_at=0
+ where organisation_id=${org} and repository=${repository} and number=${number}
+ and head_sha=${head} and verdict='approved' and observed_at<${started} returning review_id`;
+  return onBackend({
+    postgres: (db) => postgresRows(db)(query),
+    sqlite: ({ db }) => sqliteRows(db)(query),
+  }).pipe(Effect.asVoid);
+}

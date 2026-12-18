@@ -57,6 +57,8 @@ test("the signed status contract supports a fleet and its ships on the main list
       const path = `/api/v1/fleets/${identity.fleetId}/channel-status`;
       return {
         path,
+        read: async (shipId: string) =>
+          api.call(`${path}?shipId=${shipId}`, await agentToken(key, audience)),
         check: async (body: object) =>
           api.call(`${path}/reconcile`, await agentToken(key, audience), "POST", body),
       };
@@ -89,13 +91,96 @@ test("the signed status contract supports a fleet and its ships on the main list
     expect(items).toHaveLength(2);
     const ship = items.find((row) => row.shipId)?.shipId;
     expect(ship).toBeTruthy();
+    expect(await (await api.call(`${path}?shipId=${ship}`, human)).json()).toMatchObject({
+      current: null,
+      confirmed: false,
+    });
+    expect(await (await captain.check({})).json()).toMatchObject({ revision: 2, changed: true });
     const view = await api.call(`${path}?shipId=${ship}&before=1`, human);
-    expect(await view.json()).toMatchObject({
+    const humanView = await view.json();
+    expect(humanView).not.toHaveProperty("audienceVersion");
+    expect(humanView).toMatchObject({
       shipId: ship,
       enabled: true,
-      current: { revision: 1 },
+      current: { revision: 2, generated: true },
+      confirmed: false,
+      baseRevision: null,
+      issueReferences: [],
       history: [],
       nextBefore: null,
+    });
+    const officerView = (await (await captain.read(ship!)).json()) as {
+      audienceVersion: string;
+      workVersion: string;
+    };
+    expect(officerView.audienceVersion).toBeString();
+    const briefing = {
+      audienceVersion: officerView.audienceVersion,
+      workVersion: officerView.workVersion,
+      baseRevision: 2,
+      headline: "Ready for review.",
+      body: "All checks passed.",
+      nextStep: "Open the change.",
+      confirmed: true,
+      issueReferences: [],
+    };
+    expect((await captain.check({ briefing: { ...briefing, shipId: ship } })).status).toBe(400);
+    expect((await captain.check({ briefing, beginTurn: true })).status).toBe(400);
+    expect(
+      (await captain.check({ briefing: { ...briefing, audienceVersion: "other" } })).status,
+    ).toBe(409);
+    expect((await captain.check({ briefing })).status).toBe(200);
+    expect(await (await api.call(`${path}?shipId=${ship}`, human)).json()).toMatchObject({
+      baseRevision: null,
+      current: { headline: briefing.headline, generated: false },
+      confirmed: true,
+    });
+    const start = {
+      beginTurn: true,
+      operationId: crypto.randomUUID(),
+      baseRevision: 3,
+      workVersion: ((await (await captain.read(ship!)).json()) as typeof officerView).workVersion,
+      audienceVersion: officerView.audienceVersion,
+    };
+    expect((await captain.check({ ...start, audienceVersion: "other" })).status).toBe(409);
+    expect((await captain.check({ expectedOfficerId: crypto.randomUUID() })).status).toBe(400);
+    const receipt = await captain.check(start);
+    expect(receipt.status).toBe(200);
+    const committed = (await receipt.json()) as {
+      baseRevision: number;
+      workVersion: string;
+      audienceVersion: string;
+    };
+    expect(await (await captain.check(start)).json()).toEqual(committed);
+    expect(await (await captain.read(ship!)).json()).toMatchObject({
+      baseRevision: committed.baseRevision,
+      workVersion: committed.workVersion,
+      audienceVersion: committed.audienceVersion,
+    });
+    expect((await captain.check({ ...start, operationId: crypto.randomUUID() })).status).toBe(409);
+    expect((await captain.check({ briefing })).status).toBe(409);
+    expect(await (await api.call(`${path}?shipId=${ship}`, human)).json()).toMatchObject({
+      baseRevision: null,
+      current: { revision: 3 },
+      confirmed: false,
+    });
+    expect(
+      (
+        await captain.check({
+          briefing: {
+            ...briefing,
+            baseRevision: 4,
+            workVersion: ((await (await captain.read(ship!)).json()) as typeof officerView)
+              .workVersion,
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await captain.check(start)).status).toBe(409);
+    expect(await (await api.call(`${path}?shipId=${ship}`, human)).json()).toMatchObject({
+      baseRevision: null,
+      current: { revision: 3 },
+      confirmed: true,
     });
   } finally {
     await server?.close();

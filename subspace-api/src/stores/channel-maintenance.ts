@@ -1,0 +1,322 @@
+import { sql } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import { digest, type SourceTx } from "../channel-status-sources";
+import { problem } from "../problems";
+import { Line, Paragraph, Uuid } from "../validation";
+import { postgresRows, sqliteRows } from "./fleet-reads/queries";
+
+const limit = Schema.isMaxLength(32);
+const inputAction = Schema.Struct({
+  id: Uuid,
+  kind: Schema.Literals(["question", "approval", "merge", "review"]),
+  title: Line(200),
+  reference: Line(256),
+  assigneeId: Uuid,
+  urgent: Schema.optional(Schema.Boolean),
+  reviewerLogin: Schema.optional(
+    Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/u)),
+  ),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+
+export const OfficerBriefing = Schema.Struct({
+  audienceVersion: Line(128),
+  workVersion: Line(128),
+  baseRevision: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+  headline: Paragraph(960),
+  body: Paragraph(960),
+  nextStep: Paragraph(960),
+  confirmed: Schema.Boolean,
+  issueReferences: Schema.Array(Line(120)).check(limit),
+  actions: Schema.optional(Schema.Array(inputAction).check(limit)),
+  resolve: Schema.optional(Schema.Array(Uuid).check(limit)),
+}).annotate({ identifier: "OfficerBriefing", parseOptions: { onExcessProperty: "error" } });
+
+export type Publication = typeof OfficerBriefing.Type;
+type Ask = typeof inputAction.Type;
+export type SavedAsk = Ask & {
+  origin: string;
+  issueId: string | null;
+  createdAt: string;
+  issue: string | null;
+};
+export type Maintenance = {
+  request: string;
+  authored: boolean;
+  confirmedAt: number | null;
+  issueReferences: readonly string[];
+  dependencies: readonly string[];
+  observed: string;
+  citations?: readonly [string, string][];
+  batch?: { through: number; summary: string };
+  receipt?: {
+    baseRevision?: number;
+    workVersion?: string;
+    audienceVersion?: string;
+    changed: boolean;
+    revision: number;
+    nextDueAt: string | null;
+  };
+};
+type Task = { id: string; projectId: string; reference: string };
+type Pull = {
+  head: string | null;
+  failure: string | null;
+  closedExpired: number;
+  approvalExpired: number;
+  issue: string;
+  reference: string;
+  state: string;
+  login: string | null;
+  verdict: string | null;
+};
+const isPull = (a: Ask) => a.kind === "merge" || a.kind === "review";
+const isClosed = (p: Pull, a: Ask) =>
+  p.state !== "open" ||
+  (a.kind === "review" &&
+    a.reviewerLogin !== undefined &&
+    p.login === a.reviewerLogin.toLowerCase() &&
+    p.verdict === "approved");
+const key = (a: Ask) => a.reference.toLowerCase();
+
+export function fits({
+  headline,
+  body,
+  nextStep,
+}: {
+  headline: string;
+  body: string;
+  nextStep: string;
+}) {
+  const text = [headline, body, nextStep].filter(Boolean).join(" ");
+  return (
+    text.isWellFormed() && Array.from(text).length <= 480 && text.trim().split(/\s+/u).length <= 60
+  );
+}
+
+// A missing binding cannot establish clearance. Redact the target and mark
+// the recipient's coverage uncertain until the original binding returns.
+export function disposition(a: SavedAsk, pulls: readonly Pull[]) {
+  if (!isPull(a)) return "open";
+  const links = pulls.filter((p) => p.issue === a.issue && p.reference === key(a));
+  if (!links.length) return "unverified";
+  // A verified merge is irreversible. Still require the current binding above.
+  if (links.some((p) => p.state === "merged")) return "satisfied";
+  if (
+    links.some(
+      (p) =>
+        p.failure ||
+        p.closedExpired ||
+        (p.state === "open" &&
+          a.kind === "review" &&
+          a.reviewerLogin &&
+          (!p.head || (p.login === a.reviewerLogin.toLowerCase() && p.approvalExpired))),
+    )
+  )
+    return "uncertain";
+  return links.some((p) => isClosed(p, a)) ? "satisfied" : "open";
+}
+
+export type RequestLedger = {
+  actions: SavedAsk[];
+  cursor?: {
+    request: string;
+    receipt: {
+      baseRevision: number;
+      workVersion: string;
+      audienceVersion: string;
+      changed: false;
+      revision: number | null;
+      nextDueAt: string | null;
+    };
+  };
+};
+
+function decodeLedger(value: string): RequestLedger {
+  const saved = JSON.parse(value) as SavedAsk[] | RequestLedger;
+  return Array.isArray(saved) ? { actions: saved } : saved;
+}
+
+export function storeRequests(
+  tx: SourceTx,
+  org: string,
+  fleet: string,
+  ship: string | null,
+  ledger: RequestLedger,
+) {
+  const query = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+  return query(sql`insert into channel_requests(organisation_id,fleet_id,ship_id,channel_key,requests)
+    values (${org},${fleet},${ship},${ship ?? "starbase"},${JSON.stringify(ledger)})
+    on conflict(organisation_id,fleet_id,channel_key) do update set requests=excluded.requests returning channel_key`);
+}
+
+export function savedRequests(tx: SourceTx, org: string, fleet: string) {
+  const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+  return read<{ key: string; requests: string }>(
+    sql`select channel_key as key,requests from channel_requests where organisation_id=${org} and fleet_id=${fleet}`,
+  ).pipe(Effect.map((rows) => new Map(rows.map((r) => [r.key, decodeLedger(r.requests)]))));
+}
+
+const invalid = () =>
+  Effect.fail(problem(400, "Check the briefing, assigned work, request targets and recipients."));
+export const conflict = () =>
+  Effect.fail(problem(409, "The briefing has changed. Read the channel before publishing again."));
+
+export function prepare(
+  tx: SourceTx,
+  {
+    org,
+    fleet,
+    readers,
+    origin,
+    decisions,
+    work,
+  }: {
+    org: string;
+    fleet: string;
+    origin: string;
+    decisions: readonly { identifier: string }[];
+    readers: Map<string, Set<string>> | null;
+    work: readonly Task[];
+  },
+  input: Publication,
+  saved: readonly SavedAsk[],
+  pulls: readonly Pull[],
+  revision: number,
+  now: number,
+) {
+  return Effect.gen(function* () {
+    const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+    const references = new Set(input.issueReferences);
+    const prose = [input.headline, input.body, input.nextStep].join(" ");
+    const decisionKeys = prose.match(/\bD-\d+-[A-Z][A-Z0-9]*\b/gu) ?? [];
+    const cited =
+      prose.replace(/\bD-\d+-[A-Z][A-Z0-9]*\b/gu, "").match(/\b[A-Z][A-Z0-9]{0,20}-[1-9]\d*\b/gu) ??
+      [];
+    if (
+      !fits(input) ||
+      decisionKeys.some((k) => !decisions.some((d) => d.identifier === k)) ||
+      // Target details belong in checked, recipient-scoped fields. Prose
+      // must not introduce a second route around repository authorisation.
+      [
+        input.headline,
+        input.body,
+        input.nextStep,
+        ...(input.actions ?? []).map((a) => a.title),
+      ].some((line) => /https?:\/\/|\/pull\/|[A-Za-z0-9._-]+#[0-9]+/iu.test(line)) ||
+      (!input.headline.trim() &&
+        (input.confirmed ||
+          input.headline ||
+          input.body ||
+          input.nextStep ||
+          !(input.actions?.length || input.resolve?.length))) ||
+      references.size !== input.issueReferences.length ||
+      cited.some((ref) => !references.has(ref)) ||
+      input.issueReferences.some((ref) => !work.some((i) => i.reference === ref))
+    )
+      return yield* invalid();
+    const updates = input.actions ?? [];
+    const resolve = (input.resolve ?? []).map((id) => id.toLowerCase());
+    const ids = [...updates.map((a) => a.id.toLowerCase()), ...resolve];
+    if (new Set(ids).size !== ids.length) return yield* invalid();
+    const recipients = [...new Set(updates.map((a) => a.assigneeId.toLowerCase()))];
+    const restricted = new Map<string, Set<string>>();
+    if (recipients.length) {
+      const users = yield* read<{
+        id: string;
+        admin: number;
+      }>(sql`select u.id,case when u.role='admin' and coalesce(u.token_role,'admin')='admin' then 1 else 0 end as admin from users u
+     left join fleet_access f on f.fleet_id=${fleet}
+     left join fleet_access_grants g on g.fleet_id=${fleet} and g.user_id=u.id and g.organisation_id=u.organisation_id
+     where u.organisation_id=${org} and u.active and u.agent_rank is null
+       and (f.all_members_observer or g.role is not null)
+       and u.id in (${sql.join(
+         recipients.map((id) => sql`${id}`),
+         sql`,`,
+       )})`);
+      if (
+        users.length !== recipients.length ||
+        users.some((u) => readers && !u.admin && !readers.has(u.id))
+      )
+        return yield* invalid();
+      if (readers)
+        for (const user of users) {
+          const projects = readers.get(user.id);
+          if (!user.admin && projects) restricted.set(user.id, projects);
+        }
+    }
+    if (
+      updates.some(
+        (a) =>
+          isPull(a) &&
+          (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+#[1-9]\d{0,9}$/u.test(a.reference) ||
+            Number(a.reference.split("#")[1]) > 2147483647),
+      )
+    )
+      return yield* invalid();
+    // A closure can be reversed and an approval can expire. Only a merge is final.
+    const actions = new Map(
+      saved
+        .filter(
+          (a) =>
+            !isPull(a) ||
+            !pulls.some(
+              (p) => p.issue === a.issue && p.reference === key(a) && p.state === "merged",
+            ),
+        )
+        .map((a) => [a.id, a]),
+    );
+    for (const id of resolve) {
+      const old = actions.get(id);
+      if (!old || old.origin !== origin || old.kind === "merge" || old.reviewerLogin)
+        return yield* invalid();
+      actions.delete(id);
+    }
+    for (const action of updates) {
+      const id = action.id.toLowerCase();
+      const assigneeId = action.assigneeId.toLowerCase();
+      const previous = actions.get(id);
+      if (
+        previous &&
+        (previous.origin !== origin ||
+          previous.kind !== action.kind ||
+          previous.assigneeId !== assigneeId ||
+          previous.reference !== action.reference ||
+          previous.reviewerLogin !== action.reviewerLogin)
+      )
+        return yield* conflict();
+      if (action.reviewerLogin !== undefined && action.kind !== "review") return yield* invalid();
+      let issue: string | null = action.reference === "channel" ? null : action.reference;
+      if (isPull(action)) {
+        const links = pulls.filter((p) => p.reference === key(action) && references.has(p.issue));
+        const link = links.find((p) => !previous || p.issue === previous.issue);
+        if (!link || links.some((p) => p.failure || isClosed(p, action))) return yield* invalid();
+        issue = link.issue;
+      } else if (issue !== null && !references.has(issue)) return yield* invalid();
+      const allowed = restricted.get(assigneeId);
+      if (issue && allowed && !work.some((t) => t.reference === issue && allowed.has(t.projectId)))
+        return yield* invalid();
+      actions.set(id, {
+        ...action,
+        id,
+        assigneeId,
+        origin,
+        issue,
+        issueId: issue ? work.find((i) => i.reference === issue)!.id : null,
+        createdAt: previous?.createdAt ?? new Date(now).toISOString(),
+      });
+    }
+    if (
+      [...actions.values()].filter(
+        (a) => a.origin === origin && disposition(a, pulls) !== "satisfied",
+      ).length > 32
+    )
+      return yield* invalid();
+    return {
+      request: digest(input),
+      authored: true,
+      confirmedAt: input.confirmed ? revision : null,
+      issueReferences: input.issueReferences,
+      actions: [...actions.values()],
+    };
+  });
+}

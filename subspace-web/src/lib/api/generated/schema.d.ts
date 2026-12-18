@@ -4779,6 +4779,29 @@ export interface components {
             updatedAt: string;
             version: number;
         };
+        OfficerBriefing: {
+            audienceVersion: string;
+            workVersion: string;
+            baseRevision: number | null;
+            headline: string;
+            body: string;
+            nextStep: string;
+            confirmed: boolean;
+            issueReferences: string[];
+            actions?: {
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                kind: "question" | "approval" | "merge" | "review";
+                title: string;
+                reference: string;
+                /** Format: uuid */
+                assigneeId: string;
+                urgent?: boolean | null;
+                reviewerLogin?: string | null;
+            }[] | null;
+            resolve?: string[] | null;
+        };
         ChannelBriefing: {
             revision: number;
             author: string;
@@ -4791,6 +4814,9 @@ export interface components {
         };
         ChannelAction: {
             id: string;
+            shipId: string | null;
+            assigneeId?: string | null;
+            reviewerLogin?: string | null;
             kind: string;
             reference: string;
             title: string;
@@ -5289,6 +5315,11 @@ export interface operations {
                         items: {
                             shipId: string | null;
                             enabled: boolean;
+                            confirmed: boolean;
+                            audienceVersion?: string | null;
+                            workVersion?: string | null;
+                            baseRevision: number | null;
+                            issueReferences: string[];
                             /** @enum {string} */
                             freshness: "current" | "pending" | "stale" | "unverified" | "empty";
                             current: components["schemas"]["ChannelBriefing"] | null;
@@ -5394,6 +5425,11 @@ export interface operations {
                     "application/json": {
                         shipId: string | null;
                         enabled: boolean;
+                        confirmed: boolean;
+                        audienceVersion?: string | null;
+                        workVersion?: string | null;
+                        baseRevision: number | null;
+                        issueReferences: string[];
                         /** @enum {string} */
                         freshness: "current" | "pending" | "stale" | "unverified" | "empty";
                         current: components["schemas"]["ChannelBriefing"] | null;
@@ -5490,6 +5526,15 @@ export interface operations {
             content: {
                 "application/json": {
                     refresh?: boolean | null;
+                    beginTurn?: boolean | null;
+                    operationId?: string | null;
+                    expectedOfficerId?: string | null;
+                    expectedFleetId?: string | null;
+                    expectedShipId?: string | null;
+                    baseRevision?: number | null;
+                    audienceVersion?: string | null;
+                    workVersion?: string | null;
+                    briefing?: components["schemas"]["OfficerBriefing"] | null;
                     intervalMinutes?: number | null;
                 };
             };
@@ -5503,6 +5548,9 @@ export interface operations {
                 content: {
                     "application/json": {
                         changed: boolean;
+                        baseRevision?: number | null;
+                        workVersion?: string | null;
+                        audienceVersion?: string | null;
                         revision: number | null;
                         nextDueAt: string | null;
                     };

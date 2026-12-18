@@ -42,6 +42,10 @@ describe("GitHub App integration", () => {
           { headers: first ? { Link: '<https://api.github.com/example>; rel="next"' } : {} },
         );
       }
+      if (url.pathname === "/repos/example/limited/pulls")
+        return Response.json({ message: "secondary rate limit" }, { status: 403 });
+      if (url.pathname === "/repos/example/private/pulls")
+        return Response.json({ message: "forbidden" }, { status: 403 });
       expect(url.pathname).toBe("/repos/example/project/pulls");
       expect(url.searchParams.get("sort")).toBe("updated");
       return Response.json([{ number: Number(url.searchParams.get("page")) }], {
@@ -74,6 +78,8 @@ describe("GitHub App integration", () => {
       "/installation/repositories",
       "/installation/repositories",
     ]);
+    await expect(client.pulls("example/limited", 1, signal)).rejects.toThrow("githubRateLimited");
+    await expect(client.pulls("example/private", 1, signal)).rejects.toThrow("githubHttp403");
   });
 
   test("all integration credentials require an internal organisation binding", () => {

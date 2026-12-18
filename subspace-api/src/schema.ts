@@ -1497,6 +1497,8 @@ export const pullRequests = pgTable(
     state: text({ enum: ["open", "closed", "merged"] }).notNull(),
     isDraft: boolean("is_draft").notNull(),
     headBranch: text("head_branch").notNull(),
+    headSha: text("head_sha"),
+    closureVerifiedAt: bigint("closure_verified_at", { mode: "number" }),
     baseBranch: text("base_branch").notNull(),
     mergedAt: timestamp("merged_at", { withTimezone: true }),
     closedAt: timestamp("closed_at", { withTimezone: true }),
@@ -1507,6 +1509,22 @@ export const pullRequests = pgTable(
     unique().on(table.organisationId, table.id),
     unique().on(table.organisationId, table.repository, table.number),
   ],
+);
+
+export const pullReviews = pgTable(
+  "github_pull_reviews",
+  {
+    organisationId: organisationId(),
+    repository: text().notNull(),
+    number: integer().notNull(),
+    login: text().notNull(),
+    headSha: text("head_sha").notNull(),
+    verdict: text().notNull(),
+    observedAt: bigint("observed_at", { mode: "number" }).notNull(),
+    submittedAt: text("submitted_at").notNull(),
+    reviewId: text("review_id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.organisationId, t.repository, t.number, t.login, t.headSha] })],
 );
 
 export const pullRequestLinks = pgTable(
@@ -1600,6 +1618,16 @@ export const githubDeploymentStatuses = pgTable(
     }),
     index().on(table.organisationId, table.repository, table.occurredAt),
   ],
+);
+
+export const githubPollFailures = pgTable(
+  "github_poll_failures",
+  {
+    organisationId: organisationId(),
+    repository: text().notNull(),
+    failure: text().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.organisationId, table.repository] })],
 );
 
 export const githubPollCheckpoints = pgTable(
@@ -2133,6 +2161,36 @@ export const cycleResults = pgTable(
   ],
 );
 
+export const channelAssignments = pgTable("channel_assignments", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  generation: integer().notNull(),
+});
+
+export const channelRequests = pgTable(
+  "channel_requests",
+  {
+    organisationId: organisationId(),
+    fleetId: uuid("fleet_id").notNull(),
+    shipId: uuid("ship_id"),
+    channelKey: text("channel_key").notNull(),
+    requests: text().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.fleetId, t.channelKey] }),
+
+    foreignKey({
+      columns: [t.organisationId, t.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId, t.shipId],
+      foreignColumns: [ships.organisationId, ships.fleetId, ships.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const channelStatuses = pgTable(
   "channel_statuses",
   {
@@ -2149,6 +2207,8 @@ export const channelStatuses = pgTable(
     headline: text().notNull(),
     body: text().notNull(),
     nextStep: text("next_step").notNull(),
+    maintenance: text(),
+    writeRevision: integer("write_revision"),
     publishedAt: bigint("published_at", { mode: "number" }).notNull(),
     checkedAt: bigint("checked_at", { mode: "number" }).notNull(),
     nextDueAt: bigint("next_due_at", { mode: "number" }),

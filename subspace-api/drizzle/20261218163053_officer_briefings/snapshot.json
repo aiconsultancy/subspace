@@ -1,0 +1,894 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0bb8d611-6583-434f-a01b-5a80b234e098",
+  "prevIds": [
+    "20c236ab-a488-413f-90ea-5f043b3056af"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_assignments"
+      ],
+      "writes": [
+        "s|tbl|public.channel_assignments",
+        "n|tbl|public.channel_assignments",
+        "e|tbl|public.channel_assignments",
+        "n|rel|public.channel_assignments",
+        "n|type|public.channel_assignments",
+        "n|rel|public.channel_assignments_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_requests"
+      ],
+      "writes": [
+        "s|tbl|public.channel_requests",
+        "n|tbl|public.channel_requests",
+        "e|tbl|public.channel_requests",
+        "n|rel|public.channel_requests",
+        "n|type|public.channel_requests",
+        "n|rel|public.channel_requests_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "github_poll_failures"
+      ],
+      "writes": [
+        "s|tbl|public.github_poll_failures",
+        "n|tbl|public.github_poll_failures",
+        "e|tbl|public.github_poll_failures",
+        "n|rel|public.github_poll_failures",
+        "n|type|public.github_poll_failures",
+        "n|rel|public.github_poll_failures_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "github_pull_reviews"
+      ],
+      "writes": [
+        "s|tbl|public.github_pull_reviews",
+        "n|tbl|public.github_pull_reviews",
+        "e|tbl|public.github_pull_reviews",
+        "n|rel|public.github_pull_reviews",
+        "n|type|public.github_pull_reviews",
+        "n|rel|public.github_pull_reviews_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "channel_statuses",
+        "maintenance"
+      ],
+      "writes": [
+        "s|col|public.channel_statuses.maintenance",
+        "n|col|public.channel_statuses.maintenance",
+        "e|col|public.channel_statuses.maintenance"
+      ],
+      "reads": [
+        "n|tbl|public.channel_statuses",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "channel_statuses",
+        "write_revision"
+      ],
+      "writes": [
+        "s|col|public.channel_statuses.write_revision",
+        "n|col|public.channel_statuses.write_revision",
+        "e|col|public.channel_statuses.write_revision"
+      ],
+      "reads": [
+        "n|tbl|public.channel_statuses",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "github_pull_requests",
+        "head_sha"
+      ],
+      "writes": [
+        "s|col|public.github_pull_requests.head_sha",
+        "n|col|public.github_pull_requests.head_sha",
+        "e|col|public.github_pull_requests.head_sha"
+      ],
+      "reads": [
+        "n|tbl|public.github_pull_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "github_pull_requests",
+        "closure_verified_at"
+      ],
+      "writes": [
+        "s|col|public.github_pull_requests.closure_verified_at",
+        "n|col|public.github_pull_requests.closure_verified_at",
+        "e|col|public.github_pull_requests.closure_verified_at"
+      ],
+      "reads": [
+        "n|tbl|public.github_pull_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_assignments"
+      ],
+      "writes": [
+        "s|fk|public.channel_assignments.channel_assignments_user_id_users_id_fkey",
+        "n|fk|public.channel_assignments.channel_assignments_user_id_users_id_fkey",
+        "e|fk|public.channel_assignments.channel_assignments_user_id_users_id_fkey",
+        "n|con|public.channel_assignments.channel_assignments_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channel_assignments",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.channel_assignments.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_requests"
+      ],
+      "writes": [
+        "s|fk|public.channel_requests.channel_requests_organisation_id_organisations_id_fkey",
+        "n|fk|public.channel_requests.channel_requests_organisation_id_organisations_id_fkey",
+        "e|fk|public.channel_requests.channel_requests_organisation_id_organisations_id_fkey",
+        "n|con|public.channel_requests.channel_requests_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channel_requests",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.channel_requests.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_requests"
+      ],
+      "writes": [
+        "s|fk|public.channel_requests.channel_requests_t5H3HMq2oE3L_fkey",
+        "n|fk|public.channel_requests.channel_requests_t5H3HMq2oE3L_fkey",
+        "e|fk|public.channel_requests.channel_requests_t5H3HMq2oE3L_fkey",
+        "n|con|public.channel_requests.channel_requests_t5H3HMq2oE3L_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channel_requests",
+        "n|sch|public",
+        "n|tbl|public.fleets",
+        "n|sch|public",
+        "n|col|public.channel_requests.organisation_id",
+        "n|col|public.channel_requests.fleet_id",
+        "n|col|public.fleets.organisation_id",
+        "n|col|public.fleets.id",
+        "e|uniqueness|public.fleets.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_requests"
+      ],
+      "writes": [
+        "s|fk|public.channel_requests.channel_requests_xJSOkpE4zoIL_fkey",
+        "n|fk|public.channel_requests.channel_requests_xJSOkpE4zoIL_fkey",
+        "e|fk|public.channel_requests.channel_requests_xJSOkpE4zoIL_fkey",
+        "n|con|public.channel_requests.channel_requests_xJSOkpE4zoIL_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channel_requests",
+        "n|sch|public",
+        "n|tbl|public.ships",
+        "n|sch|public",
+        "n|col|public.channel_requests.organisation_id",
+        "n|col|public.channel_requests.fleet_id",
+        "n|col|public.channel_requests.ship_id",
+        "n|col|public.ships.organisation_id",
+        "n|col|public.ships.fleet_id",
+        "n|col|public.ships.id",
+        "e|uniqueness|public.ships.fleet_id.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "github_poll_failures"
+      ],
+      "writes": [
+        "s|fk|public.github_poll_failures.github_poll_failures_organisation_id_organisations_id_fkey",
+        "n|fk|public.github_poll_failures.github_poll_failures_organisation_id_organisations_id_fkey",
+        "e|fk|public.github_poll_failures.github_poll_failures_organisation_id_organisations_id_fkey",
+        "n|con|public.github_poll_failures.github_poll_failures_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.github_poll_failures",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.github_poll_failures.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "github_pull_reviews"
+      ],
+      "writes": [
+        "s|fk|public.github_pull_reviews.github_pull_reviews_organisation_id_organisations_id_fkey",
+        "n|fk|public.github_pull_reviews.github_pull_reviews_organisation_id_organisations_id_fkey",
+        "e|fk|public.github_pull_reviews.github_pull_reviews_organisation_id_organisations_id_fkey",
+        "n|con|public.github_pull_reviews.github_pull_reviews_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.github_pull_reviews",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.github_pull_reviews.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "channel_assignments",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "channel_requests",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "github_poll_failures",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "github_pull_reviews",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_assignments",
+        "name": "user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_assignments",
+        "name": "generation",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_requests",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_requests",
+        "name": "fleet_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_requests",
+        "name": "ship_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_requests",
+        "name": "channel_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_requests",
+        "name": "requests",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "maintenance",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_statuses",
+        "name": "write_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_poll_failures",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_poll_failures",
+        "name": "repository",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_poll_failures",
+        "name": "failure",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_requests",
+        "name": "head_sha",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_requests",
+        "name": "closure_verified_at",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "repository",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "login",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "head_sha",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "verdict",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "observed_at",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "submitted_at",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "review_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_assignments",
+        "name": "channel_assignments_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_requests",
+        "name": "channel_requests_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_requests",
+        "name": "channel_requests_t5H3HMq2oE3L_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "fleet_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "fleets",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_requests",
+        "name": "channel_requests_xJSOkpE4zoIL_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "fleet_id",
+          "ship_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "ships",
+        "columnsTo": [
+          "organisation_id",
+          "fleet_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_poll_failures",
+        "name": "github_poll_failures_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "github_pull_reviews_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_requests",
+        "name": "channel_requests_pkey",
+        "columns": [
+          "organisation_id",
+          "fleet_id",
+          "channel_key"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_poll_failures",
+        "name": "github_poll_failures_pkey",
+        "columns": [
+          "organisation_id",
+          "repository"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_reviews",
+        "name": "github_pull_reviews_pkey",
+        "columns": [
+          "organisation_id",
+          "repository",
+          "number",
+          "login",
+          "head_sha"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_assignments",
+        "name": "channel_assignments_pkey",
+        "columns": [
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}
