@@ -415,6 +415,10 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
         "Update the issue.\n  Escalate only if action is needed."
         if quiet else "Report progress\n  or a blocker in command without private details."
     )
+    values["missedCheck"] = (
+        "On a missed check-in, inspect the issue and the current briefing. Do not request a routine report. "
+        if quiet else 'On a missed check-in, ask the captain for execution evidence and outstanding\nresults. '
+    )
     if quiet:
         values["dispatch"] += "\n\n## Channel status\n\n" + (
             "You own Starbase. Maintain the fleet briefing in your existing work. "

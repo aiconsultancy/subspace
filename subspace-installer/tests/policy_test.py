@@ -2427,6 +2427,10 @@ class AgentDispatchTests(unittest.TestCase):
                 self.assertIn("workVersion", text)
                 self.assertIn("You own Starbase" if person["role"] == "rear_admiral" else
                               "You own the ship briefing", text)
+            if person["role"] == "rear_admiral":
+                skill = docs["skills"]["fleet-rear-admiral"]
+                self.assertIn("inspect the issue and the current briefing", skill)
+                self.assertNotIn("ask the captain for execution evidence", skill)
             if person["role"] == "captain":
                 self.assertIn("Record the result and pull requests on the issue.", docs["instructions"])
                 skill = docs["skills"]["fleet-captain"]
