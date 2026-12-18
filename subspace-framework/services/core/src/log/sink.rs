@@ -16,6 +16,8 @@ use super::{BUFFER_RECORDS, LEVEL_ENV, Level, Record};
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// How many local dates with writes are kept, including the active date.
 pub const DEFAULT_MAX_FILES: usize = 5;
+/// Initial capacity of the reusable JSON line scratch buffer.
+const INITIAL_LINE_CAPACITY: usize = 256;
 
 /// Where and how much to log.
 #[derive(Debug, Clone)]
@@ -43,6 +45,7 @@ impl Config {
 struct Writer {
     config: Config,
     log: RunDayLog,
+    line_buf: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -84,7 +87,11 @@ pub fn init(config: Config) -> Result<(), String> {
     let mut sink = sink()
         .lock()
         .map_err(|_| "the log sink is poisoned".to_owned())?;
-    sink.writer = Some(Writer { config, log });
+    sink.writer = Some(Writer {
+        config,
+        log,
+        line_buf: Vec::with_capacity(INITIAL_LINE_CAPACITY),
+    });
     Ok(())
 }
 
@@ -151,11 +158,12 @@ pub(super) fn emit(level: Level, target: String, message: String, fields: Vec<(S
 /// One JSON line, rolling over first when the date's chunk is full. A write that fails
 /// is dropped: logging must never take the app down.
 fn write(writer: &mut Writer, record: &Record) {
-    let Ok(mut line) = serde_json::to_string(record) else {
+    writer.line_buf.clear();
+    if serde_json::to_writer(&mut writer.line_buf, record).is_err() {
         return;
-    };
-    line.push('\n');
-    _ = writer.log.append(line.as_bytes());
+    }
+    writer.line_buf.push(b'\n');
+    _ = writer.log.append(&writer.line_buf);
 }
 
 fn live_path(config: &Config) -> PathBuf {
@@ -192,6 +200,7 @@ mod tests {
         let mut writer = Writer {
             config: config.clone(),
             log: RunDayLog::open(&live_path(&config), Limits::new(150, 2)).unwrap(),
+            line_buf: Vec::new(),
         };
         for seq in 1..=12 {
             write(&mut writer, &record(seq, "a message that is long enough"));
@@ -215,6 +224,7 @@ mod tests {
         let mut writer = Writer {
             config: config.clone(),
             log: RunDayLog::open(&live_path(&config), Limits::new(150, 5)).unwrap(),
+            line_buf: Vec::new(),
         };
         write(&mut writer, &record(1, &"x".repeat(200)));
         assert_eq!(fs::metadata(live_path(&config)).unwrap().len(), 0);
@@ -226,11 +236,11 @@ mod tests {
         let config = Config::new(dir.path().to_owned(), "selected-product", Level::Info);
         let actual = live_path(&config);
         let log = RunDayLog::open(&actual, Limits::new(1, 5)).unwrap();
-        let previous = super::sink()
-            .lock()
-            .unwrap()
-            .writer
-            .replace(Writer { config, log });
+        let previous = super::sink().lock().unwrap().writer.replace(Writer {
+            config,
+            log,
+            line_buf: Vec::new(),
+        });
         assert_eq!(super::path(), Some(actual.clone()));
         super::emit(
             Level::Info,

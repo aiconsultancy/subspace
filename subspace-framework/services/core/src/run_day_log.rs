@@ -7,7 +7,8 @@ mod marker;
 mod migration;
 mod retention;
 
-use std::io;
+use std::fs::File;
+use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -43,13 +44,21 @@ impl Default for Limits {
     }
 }
 
+struct OpenHandles {
+    date: NaiveDate,
+    dated: BufWriter<File>,
+    live: BufWriter<File>,
+}
+
 /// One writer, externally synchronized when shared between recorders.
 pub struct RunDayLog {
     live: PathBuf,
     limits: Limits,
     clock: Arc<dyn Fn() -> NaiveDate + Send + Sync>,
+    lock_file: Arc<File>,
     active: Option<NaiveDate>,
     generation: Option<String>,
+    handles: Option<OpenHandles>,
 }
 
 impl RunDayLog {
@@ -64,7 +73,8 @@ impl RunDayLog {
         clock: Arc<dyn Fn() -> NaiveDate + Send + Sync>,
     ) -> io::Result<Self> {
         files::prepare(live_path, limits.max_bytes)?;
-        let _guard = lock::acquire(live_path)?;
+        let lock_file = Arc::new(lock::open_lock_file(live_path)?);
+        let _guard = lock::hold(Arc::clone(&lock_file))?;
         migration::once(live_path, limits);
         retention::prune(live_path, limits.max_dates, None)?;
         files::bound_existing(live_path, limits.max_bytes)?;
@@ -72,8 +82,10 @@ impl RunDayLog {
             live: live_path.to_path_buf(),
             limits,
             clock,
+            lock_file,
             active: None,
             generation: None,
+            handles: None,
         })
     }
 
@@ -81,39 +93,75 @@ impl RunDayLog {
     /// A filesystem failure drops this write; it never enables unbounded appends.
     pub fn append(&mut self, complete_line: &[u8]) -> io::Result<()> {
         validate_line(complete_line, self.limits.max_bytes)?;
-        let _guard = lock::acquire(&self.live)?;
+        let _guard = lock::hold(Arc::clone(&self.lock_file))?;
         let date = (self.clock)();
         let dated = retention::dated_path(&self.live, date);
-        files::regular(&dated)?;
-        retention::prune(&self.live, self.limits.max_dates, Some(date))?;
+        self.rotate_day_if_needed(date, &dated)?;
         self.prepare_chunk(date, &dated, complete_line.len() as u64)?;
-        files::append(&dated, complete_line, self.limits.max_bytes)?;
-        files::append(&self.live, complete_line, self.limits.max_bytes)
+        self.write_line(date, &dated, complete_line)
     }
 
     pub fn live_path(&self) -> &Path {
         &self.live
     }
 
+    fn rotate_day_if_needed(&mut self, date: NaiveDate, dated: &Path) -> io::Result<()> {
+        if self.active == Some(date) {
+            return Ok(());
+        }
+        self.handles = None;
+        files::regular(dated)?;
+        retention::prune(&self.live, self.limits.max_dates, Some(date))
+    }
+
     fn prepare_chunk(&mut self, date: NaiveDate, dated: &Path, bytes: u64) -> io::Result<()> {
-        let size = files::size(dated)?;
-        let rollover = exceeds_chunk(size, bytes, self.limits.max_bytes);
-        truncate_if_full(dated, rollover)?;
+        let (live_size, dated_size) = self.current_sizes(date, dated)?;
+        let rollover = exceeds_chunk(dated_size, bytes, self.limits.max_bytes);
         let current = generation(&self.live)?;
         let state = ChunkState {
             date,
             generation: current,
-            sizes: (files::size(&self.live)?, files::size(dated)?),
+            sizes: (live_size, dated_size),
             rollover,
         };
-        self.restore_if_changed(state, dated)
+        if !state.needs_restore(self.active, self.generation.as_deref()) {
+            return Ok(());
+        }
+        self.handles = None;
+        truncate_if_full(dated, rollover)?;
+        self.restore(state.date, dated)
     }
 
-    fn restore_if_changed(&mut self, state: ChunkState, dated: &Path) -> io::Result<()> {
-        if state.needs_restore(self.active, self.generation.as_deref()) {
-            self.restore(state.date, dated)?;
+    fn current_sizes(&self, date: NaiveDate, dated: &Path) -> io::Result<(u64, u64)> {
+        if let Some(handles) = &self.handles
+            && handles.date == date
+        {
+            let live_size = handles.live.get_ref().metadata()?.len();
+            let dated_size = handles.dated.get_ref().metadata()?.len();
+            return Ok((live_size, dated_size));
         }
-        Ok(())
+        Ok((files::size(&self.live)?, files::size(dated)?))
+    }
+
+    fn write_line(&mut self, date: NaiveDate, dated: &Path, line: &[u8]) -> io::Result<()> {
+        if self.handles.as_ref().is_none_or(|open| open.date != date) {
+            self.handles = Some(OpenHandles {
+                date,
+                dated: BufWriter::new(files::open_private(dated)?),
+                live: BufWriter::new(files::open_private(&self.live)?),
+            });
+        }
+        let Some(handles) = self.handles.as_mut() else {
+            return Err(io::Error::other("log handles unavailable"));
+        };
+        let result = files::append_buffered(&mut handles.dated, dated, line, self.limits.max_bytes)
+            .and_then(|()| {
+                files::append_buffered(&mut handles.live, &self.live, line, self.limits.max_bytes)
+            });
+        if result.is_err() {
+            self.handles = None;
+        }
+        result
     }
 
     fn restore(&mut self, date: NaiveDate, dated: &Path) -> io::Result<()> {

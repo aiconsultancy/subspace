@@ -1,7 +1,7 @@
 //! Regular-file IO. Live truncation deliberately uses a writable Windows handle.
 
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -93,13 +93,17 @@ pub(super) fn replace(path: &Path, chunk: &[u8]) -> io::Result<()> {
     file.flush()
 }
 
-pub(super) fn append(path: &Path, line: &[u8], limit: u64) -> io::Result<()> {
-    let mut file = open_private(path)?;
-    let before = file.metadata()?.len();
+pub(super) fn append_buffered(
+    writer: &mut BufWriter<File>,
+    path: &Path,
+    line: &[u8],
+    limit: u64,
+) -> io::Result<()> {
+    let before = writer.get_ref().metadata()?.len();
     if before > limit.saturating_sub(line.len() as u64) {
         return Err(io::Error::other("log chunk could not be bounded"));
     }
-    if let Err(error) = file.write_all(line).and_then(|()| file.flush()) {
+    if let Err(error) = writer.write_all(line).and_then(|()| writer.flush()) {
         let _ = OpenOptions::new()
             .write(true)
             .open(path)
