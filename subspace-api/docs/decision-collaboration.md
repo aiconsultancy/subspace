@@ -3,6 +3,15 @@
 Decision paths accept a UUID or a full identifier such as `D-00042-ACME`.
 The examples below use the `/api/v1` prefix.
 
+## Alternative answers
+
+A person can accept a choice-based proposal with a non-blank `customAnswer`
+instead of `selectedOptionId`. Send the current version and up to 2,000
+UTF-16 code units. Only direct responses support this field. Document and
+design approvals require their original options. Changing or reopening
+the decision replaces or clears the answer and records the previous value
+in the answer history. The same visibility rules as answer notes apply.
+
 ## Change an answer
 
 Use `PUT /api/v1/decisions/{id}/status` for the first answer to a proposal.

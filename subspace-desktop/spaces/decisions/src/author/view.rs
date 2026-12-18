@@ -81,6 +81,7 @@ fn review_fields(
 ) -> AnyElement {
     let sending = matches!(editor.phase, Phase::Sending);
     let label = match review {
+        DecisionReview::Custom(_) => "Alternative answer",
         DecisionReview::RequestChanges(_) => "Requested changes",
         DecisionReview::Withdraw(_) => "Reason for withdrawal",
         _ => "Comment (optional)",
@@ -163,6 +164,12 @@ fn review_words(review: &DecisionReview) -> (&'static str, &'static str, IconNam
             IconName::Check,
             Intent::Accept,
         ),
+        DecisionReview::Custom(_) => (
+            "Alternative answer",
+            "Confirm answer",
+            IconName::Check,
+            Intent::Accept,
+        ),
         DecisionReview::Withdraw(_) => (
             "Withdraw proposal",
             "Confirm withdrawal",
@@ -198,6 +205,7 @@ fn review_prompt(title: &str, review: &DecisionReview) -> AnyElement {
         DecisionReview::Choose { label, .. } | DecisionReview::ChooseWithNotes { label, .. } => {
             format!("Select “{label}” for “{title}”?")
         }
+        DecisionReview::Custom(_) => format!("What is your answer to “{title}”?"),
         DecisionReview::Withdraw(_) => format!("Withdraw “{title}” and close its approval links?"),
         DecisionReview::Reassign(_) => format!("Who can answer “{title}”?"),
         DecisionReview::RequestChanges(_) => format!("What needs to change in “{title}”?"),

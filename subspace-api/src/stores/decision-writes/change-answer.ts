@@ -85,11 +85,12 @@ export function changeAnswerWith(
 
     const resolution: Pick<
       Partial<DecisionRecord>,
-      "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices"
+      "customAnswer" | "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices"
     > = status === "proposed"
       ? {}
       : yield* resolveChoice({ ...prior, choices }, { ...input, status }, false, now);
     const nextChoices = resolution.choices ?? choices;
+    const customAnswer = resolution.customAnswer ?? null;
     const selectedOptionId = resolution.selectedOptionId ?? null;
     const answerNotes = resolution.answerNotes ?? null;
 
@@ -103,6 +104,7 @@ export function changeAnswerWith(
       ...statusFields(status, actor.id),
       choices: nextChoices,
       selectedOptionId,
+      customAnswer,
       answerNotes,
       answerProvenance:
         status === "proposed"
@@ -121,10 +123,12 @@ export function changeAnswerWith(
       fromStatus,
       fromOptionId: prior.selectedOptionId,
       fromOptionLabel: labelFor(prior.choices, prior.selectedOptionId),
+      fromCustomAnswer: prior.customAnswer,
       fromAnswerNotes: prior.answerNotes,
       toStatus: status,
       toOptionId: selectedOptionId,
       toOptionLabel: labelFor(nextChoices, selectedOptionId),
+      toCustomAnswer: customAnswer,
       toAnswerNotes: answerNotes,
       reason,
       changedByUserId: actor.id,
@@ -134,6 +138,7 @@ export function changeAnswerWith(
     const changedFields = ["answerChange"];
     if (fromStatus !== status) changedFields.push("status");
     if (prior.selectedOptionId !== selectedOptionId) changedFields.push("selectedOptionId");
+    if (prior.customAnswer !== customAnswer) changedFields.push("customAnswer");
     if (prior.answerNotes !== answerNotes) changedFields.push("answerNotes");
     const updated = yield* saveRevision(store, actor, id, changedFields);
     yield* auditDecision(store, updated, "decision.answer-changed", {

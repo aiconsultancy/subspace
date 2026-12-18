@@ -106,6 +106,8 @@ pub struct DecisionDetail {
     pub alternatives: String,
     pub choices: Option<DecisionChoices>,
     pub selected_option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_answer: Option<String>,
     pub answer_notes: Option<String>,
     pub chat_expires_at: Option<chrono::DateTime<chrono::Utc>>,
     pub chat_answer_source: Option<DecisionChatSource>,

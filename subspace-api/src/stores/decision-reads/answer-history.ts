@@ -21,10 +21,12 @@ export type AnswerHistoryRow = Pick<
   | "fromStatus"
   | "fromOptionId"
   | "fromOptionLabel"
+  | "fromCustomAnswer"
   | "fromAnswerNotes"
   | "toStatus"
   | "toOptionId"
   | "toOptionLabel"
+  | "toCustomAnswer"
   | "toAnswerNotes"
   | "reason"
   | "changedByUserId"
@@ -42,12 +44,14 @@ function historyItem(change: AnswerHistoryRow, exposed: boolean, notes: boolean)
       status: change.fromStatus,
       selectedOptionId: exposed ? change.fromOptionId : null,
       optionLabel: exposed ? change.fromOptionLabel : null,
+      customAnswer: notes && exposed ? change.fromCustomAnswer : null,
       answerNotes: notes ? change.fromAnswerNotes : null,
     },
     to: {
       status: change.toStatus,
       selectedOptionId: exposed ? change.toOptionId : null,
       optionLabel: exposed ? change.toOptionLabel : null,
+      customAnswer: notes && exposed ? change.toCustomAnswer : null,
       answerNotes: notes ? change.toAnswerNotes : null,
     },
     reason: change.reason,
@@ -85,9 +89,9 @@ export function decisionDetailWith<E>(
     const detail = yield* decisionViewWith(access, row, links, related, exposed);
     const rows = yield* read(sql`
       select c.id, c.from_status as "fromStatus", c.from_option_id as "fromOptionId",
-        c.from_option_label as "fromOptionLabel", c.from_answer_notes as "fromAnswerNotes",
+        c.from_option_label as "fromOptionLabel", c.from_custom_answer as "fromCustomAnswer", c.from_answer_notes as "fromAnswerNotes",
         c.to_status as "toStatus", c.to_option_id as "toOptionId", c.to_option_label as "toOptionLabel",
-        c.to_answer_notes as "toAnswerNotes", c.reason, c.changed_by_user_id as "changedByUserId",
+        c.to_custom_answer as "toCustomAnswer", c.to_answer_notes as "toAnswerNotes", c.reason, c.changed_by_user_id as "changedByUserId",
         c.changed_at as "changedAt", u.display_name as "displayName", u.active, u.agent_rank as "agentRank"
       from decision_answer_changes c join users u
         on u.organisation_id = c.organisation_id and u.id = c.changed_by_user_id

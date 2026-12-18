@@ -127,6 +127,7 @@ pub(super) struct AnswerForm {
     /// for a fresh look.
     status: DecisionStatus,
     option: Option<String>,
+    custom_answer: Option<String>,
     _picked: Subscription,
 }
 
@@ -149,6 +150,7 @@ impl AnswerForm {
             revision: super::draft::paragraph("", "What needs to change", window, cx),
             status: detail.status,
             option: detail.selected_option_id.clone(),
+            custom_answer: detail.custom_answer.clone(),
             _picked: picked,
         }
     }
@@ -176,7 +178,9 @@ impl AnswerForm {
 
     /// Whether `detail` still has the answer the dialog was opened on.
     pub(super) fn still_fits(&self, detail: &DecisionDetail) -> bool {
-        detail.status == self.status && detail.selected_option_id == self.option
+        detail.status == self.status
+            && detail.selected_option_id == self.option
+            && detail.custom_answer == self.custom_answer
     }
 }
 

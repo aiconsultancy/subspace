@@ -236,6 +236,7 @@ fn the_answer_bar_only_appears_for_an_actionable_current_proposal(cx: &mut TestA
     });
     render(cx);
     assert!(has(cx, "decision-confirm-option"));
+    assert!(has(cx, "decision-custom-answer"));
     assert!(has(cx, "decision-reject-options"));
     board.update(cx, |board, cx| {
         board.page.as_mut().unwrap().state = crate::page::PageState::Loading;
@@ -243,5 +244,6 @@ fn the_answer_bar_only_appears_for_an_actionable_current_proposal(cx: &mut TestA
     });
     render(cx);
     assert!(!has(cx, "decision-confirm-option"));
+    assert!(!has(cx, "decision-custom-answer"));
     assert!(!has(cx, "decision-reject-options"));
 }

@@ -32516,6 +32516,10 @@
                       }
                     ]
                   },
+                  "customAnswer": {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
                   "selectedOptionId": {
                     "anyOf": [
                       {
@@ -32739,6 +32743,10 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "customAnswer": {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
                   "selectedOptionId": {
                     "anyOf": [
                       {
@@ -33749,6 +33757,19 @@
                               "type": "string",
                               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
                               "format": "uuid"
+                            },
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "customAnswer": {
+                          "anyOf": [
+                            {
+                              "type": "string"
                             },
                             {
                               "type": "null"
@@ -59273,6 +59294,19 @@
               }
             ]
           },
+          "customAnswer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "answerNotes": {
             "anyOf": [
               {
@@ -59719,6 +59753,19 @@
                         }
                       ]
                     },
+                    "customAnswer": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "answerNotes": {
                       "anyOf": [
                         {
@@ -59763,6 +59810,19 @@
                       "anyOf": [
                         {
                           "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "customAnswer": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
                         },
                         {
                           "type": "null"
@@ -60280,6 +60340,19 @@
                 "type": "string",
                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
                 "format": "uuid"
+              },
+              {
+                "type": "null"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "customAnswer": {
+            "anyOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"

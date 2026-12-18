@@ -77,6 +77,7 @@ function row(id: string, actor: Member, status: Row["decision"]["status"] = "pro
       choices: null,
       approvalProgress: null,
       selectedOptionId: null,
+      customAnswer: null,
       answerNotes: null,
       assigneeId: null,
       primaryIssueId: null,

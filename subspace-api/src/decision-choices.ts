@@ -53,6 +53,7 @@ export const ChatAnswerSource = Schema.Struct({
 });
 
 export const ChoiceResolutionFields = {
+  customAnswer: Schema.optionalKey(Paragraph(notesLimit)),
   selectedOptionId: Schema.optional(OptionId),
   chatAnswerSource: Schema.optional(ChatAnswerSource),
   revisionNotes: Schema.optional(Paragraph(notesLimit)),
@@ -79,6 +80,7 @@ export function validateChoices(choices: typeof DecisionChoices.Type) {
 type Resolution = {
   status: "accepted" | "rejected";
   version?: number | undefined;
+  customAnswer?: string | undefined;
   selectedOptionId?: string | undefined;
   chatAnswerSource?: typeof ChatAnswerSource.Type | undefined;
   revisionNotes?: string | undefined;
@@ -101,7 +103,12 @@ export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: b
       return yield* Effect.fail(problem(400, "This answer doesn't take notes."));
     const notes = answerNotes?.trim() || null;
     if (!choices) {
-      if (selectedOptionId || chatAnswerSource || revisionNotes !== undefined)
+      if (
+        answer.customAnswer !== undefined ||
+        selectedOptionId ||
+        chatAnswerSource ||
+        revisionNotes !== undefined
+      )
         return yield* Effect.fail(problem(400, "This decision does not have selectable options."));
       return { answerNotes: notes };
     }
@@ -116,6 +123,22 @@ export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: b
     )
       return yield* Effect.fail(problem(409, "Answer this question in Decisions.", version));
     const approval = approvalTarget(choices);
+    if (answer.customAnswer !== undefined) {
+      const customAnswer = answer.customAnswer.trim();
+      if (
+        approval ||
+        status !== "accepted" ||
+        selectedOptionId !== undefined ||
+        chatAnswerSource ||
+        revisionNotes !== undefined ||
+        !customAnswer ||
+        answer.customAnswer.length > notesLimit
+      )
+        return yield* Effect.fail(
+          problem(400, "Give one alternative answer on a choice-based decision."),
+        );
+      return { customAnswer, selectedOptionId: null, chatAnswerSource: null, answerNotes: notes };
+    }
     if (approval) {
       if (status === "rejected" && selectedOptionId === requestDesignChanges) {
         const feedback = revisionNotes?.trim();

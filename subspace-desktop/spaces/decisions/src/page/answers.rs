@@ -119,7 +119,12 @@ fn text(id: String, value: &str) -> AnyElement {
 
 /// An answer in words: "Accepted “Relay first”", "Rejected", "Proposed".
 pub(crate) fn answer_words(answer: &DecisionAnswer) -> String {
-    match (answer.status, answer.option_label.as_deref()) {
+    let label = answer
+        .custom_answer
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or(answer.option_label.as_deref());
+    match (answer.status, label) {
         (DecisionStatus::Accepted, Some(label)) => format!("Accepted “{label}”"),
         (DecisionStatus::Accepted, None) => "Accepted".to_owned(),
         (DecisionStatus::Rejected, _) => "Rejected".to_owned(),
@@ -136,6 +141,19 @@ mod tests {
 
     fn answer(status: &str, label: Option<&str>) -> DecisionAnswer {
         serde_json::from_value(json!({"status": status, "optionLabel": label})).unwrap()
+    }
+
+    #[test]
+    fn history_preserves_custom_answers_without_treating_comments_as_answers() {
+        let custom: DecisionAnswer = serde_json::from_value(json!({
+            "status":"accepted","customAnswer":"Use both routes","answerNotes":"For this quarter"
+        }))
+        .unwrap();
+        assert_eq!(answer_words(&custom), "Accepted “Use both routes”");
+        assert_eq!(
+            serde_json::to_value(custom).unwrap()["customAnswer"],
+            "Use both routes"
+        );
     }
 
     #[test]

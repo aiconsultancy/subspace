@@ -185,7 +185,10 @@ function changeDecisionAs(
         ? yield* resolveAnswerProvenance(actor, change.route)
         : null;
     let resolution: Partial<
-      Pick<DecisionRecord, "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices">
+      Pick<
+        DecisionRecord,
+        "customAnswer" | "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices"
+      >
     > =
       input.status !== undefined && input.status !== "withdrawn"
         ? yield* resolveChoice(
@@ -315,15 +318,16 @@ function changeDecisionAs(
       chatAnswerWindowMinutes,
       !!(fields.choices ?? prior.choices),
     );
-    const attribution = resolution.selectedOptionId
-      ? {
-          madeByType: "human" as const,
-          madeByUserId: member.id,
-          madeByAgentName: null,
-          madeByAgentRank: null,
-          madeByAgentModel: null,
-        }
-      : {};
+    const attribution =
+      resolution.customAnswer || resolution.selectedOptionId
+        ? {
+            madeByType: "human" as const,
+            madeByUserId: member.id,
+            madeByAgentName: null,
+            madeByAgentRank: null,
+            madeByAgentModel: null,
+          }
+        : {};
     const changedFields = Object.keys(input).filter(
       (key) =>
         key !== "version" &&
@@ -332,7 +336,7 @@ function changeDecisionAs(
     );
     if (vote && !status) changedFields.splice(0, changedFields.length, "approvalProgress");
     if (vote && status) changedFields.push("approvalProgress");
-    if (resolution.selectedOptionId) changedFields.push("madeBy");
+    if (resolution.customAnswer || resolution.selectedOptionId) changedFields.push("madeBy");
     if (primaryIssueId !== undefined && !requestedPrimaryIssueId)
       changedFields.push("primaryIssueId");
     if (defaultAssigneeId) changedFields.push("assigneeId");

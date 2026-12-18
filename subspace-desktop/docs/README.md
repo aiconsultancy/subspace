@@ -195,6 +195,8 @@ shared quick-start fragments live in `subspace/includes/`.
 - [Decision assignment and comments](changes/decision-assignment/README.md)
   records decision assignment, responses and withdrawal.
 
+- [Other answer](changes/alternative-answers/README.md) covers alternatives on choice decisions.
+
 - [Decision answer changes, comments and mentions](changes/decision-answer-changes-and-comments/README.md)
   records Change answer, the page's answer changes and comments, and
   @mention completion in Decisions and Issues.

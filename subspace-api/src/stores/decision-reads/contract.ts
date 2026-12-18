@@ -231,6 +231,7 @@ export function decisionDto(
     alternatives: record.alternatives,
     choices: exposeApproval ? record.choices : null,
     selectedOptionId: exposeApproval ? record.selectedOptionId : null,
+    customAnswer: exposeApproval ? record.customAnswer : null,
     answerNotes: exposeApproval ? record.answerNotes : null,
     answerProvenance: exposeApproval ? record.answerProvenance : null,
     chatExpiresAt: dateTimeOrNull(record.chatExpiresAt),
@@ -260,6 +261,7 @@ export const mayReadAnswerNotes = (
 /** A decision without the person's answer comment, or the evidence quoting it, for a fleet agent. */
 const withoutAnswerComment = (decision: DecisionDto): DecisionDto => ({
   ...decision,
+  customAnswer: null,
   answerNotes: null,
   answerProvenance: decision.answerProvenance && withQuotedEvidenceNull(decision.answerProvenance),
 });
@@ -492,6 +494,7 @@ function redactRevision(
     requiredApprover: canReadApproval ? saved.requiredApprover : null,
     approvalProgress: canReadApproval ? (saved.approvalProgress ?? null) : null,
     selectedOptionId: canReadApproval ? saved.selectedOptionId : null,
+    customAnswer: canReadApproval ? (saved.customAnswer ?? null) : null,
     answerNotes: canReadApproval ? (saved.answerNotes ?? null) : null,
     answerProvenance: canReadApproval ? (saved.answerProvenance ?? null) : null,
     supersedes,

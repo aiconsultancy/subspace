@@ -838,6 +838,25 @@ const postgresHarness: Harness = (use) =>
   withPostgres((db) => seedPostgres(db).pipe(Effect.andThen(use(postgresBackend(db), []))));
 
 function contract(harness: Harness) {
+  test("stores an alternative as the answer without selecting a predefined option", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const captain = yield* b.member(ids.captain);
+        const choice = yield* b.create(captain, notesProposal);
+        yield* b.change(owner, choice.id, {
+          status: "accepted",
+          customAnswer: "  Combine both routes  ",
+          version: choice.version,
+        });
+        expect(yield* b.decision(choice.id)).toMatchObject({
+          status: "accepted",
+          selectedOptionId: null,
+          customAnswer: "Combine both routes",
+        });
+      }),
+    ));
+
   test("write lookups share canonical decision references and ordered issue links", () =>
     harness((b) =>
       Effect.gen(function* () {
