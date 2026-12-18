@@ -4,6 +4,7 @@ use crate::conversation::{Conversation, ConversationEvent};
 use crate::hub::briefings::{Route, Scope};
 mod detail;
 mod history;
+mod requests;
 mod sheet;
 mod sources;
 use detail::detail;
@@ -51,9 +52,18 @@ fn channel_glyph(route: &Route, universe: FleetUniverse) -> IconName {
 }
 
 impl Conversation {
+    fn open_status(&mut self, cx: &mut Context<Self>) {
+        self.brief = Panel::default();
+        // The officer may have published while the reader was in Messages.
+        // Use the hub's coalesced read even when no issue changed.
+        if self.hub.read(cx).briefing(&self.buffer, cx).is_some() {
+            self.hub.update(cx, |hub, _| hub.briefings.source_changed());
+        }
+    }
+
     pub(crate) fn focus_changed(&mut self, changed: bool, active: bool, cx: &mut Context<Self>) {
         if changed && active {
-            self.brief = Panel::default();
+            self.open_status(cx);
             cx.notify();
         }
         if self.find_active != active {
@@ -131,9 +141,7 @@ impl Conversation {
                 self.focus_composer(window, cx);
             }
             2 => self.history(None, cx),
-            _ => {
-                self.brief = Panel::default();
-            }
+            _ => self.open_status(cx),
         }
         cx.emit(ConversationEvent::ViewChanged);
         cx.notify();
@@ -190,13 +198,17 @@ impl Conversation {
     }
 
     fn ask(&mut self, revision: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let prefix = revision.map_or_else(
+            || "/ask ".to_owned(),
+            |v| format!("/ask Regarding status revision {v}, "),
+        );
+        self.prepare_question(prefix, window, cx);
+    }
+
+    fn prepare_question(&mut self, prefix: String, window: &mut Window, cx: &mut Context<Self>) {
         self.show_messages(cx);
         self.draft.entity.update(cx, |input, cx| {
             if input.text(cx).is_empty() {
-                let prefix = revision.map_or_else(
-                    || "/ask ".to_owned(),
-                    |v| format!("/ask Regarding status revision {v}, "),
-                );
                 input.set_text(&prefix, window, cx);
             }
             input.focus(window, cx);

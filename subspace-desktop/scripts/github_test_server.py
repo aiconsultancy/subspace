@@ -32,6 +32,7 @@ pending polls), and DELETE /applications/<id>/grant revokes nothing.
 """
 
 import argparse
+import os
 import hashlib
 import json
 import re
@@ -243,7 +244,7 @@ def common(item, kind):
         "number": item["number"],
         "title": item["title"],
         "url": item_url(item, kind),
-        "state": "OPEN",
+        "state": item.get("state", "OPEN"),
         "createdAt": ago(**item["created"]),
         "updatedAt": ago(**item["updated"]),
         "repository": {"nameWithOwner": item["repo"]},
@@ -353,6 +354,10 @@ def search(query, variables):
 
 def find_item(owner, name, number):
     repo = f"{owner}/{name}".lower()
+    marker = os.environ.get("CAPTURE_OVERLAY_MERGED")
+    if marker and repo == "example/navigation" and number == 86:
+        return dict(PRS[0], repo=repo, number=number, head="route-overlay",
+                    title="Fix the route overlay", state="MERGED" if os.path.exists(marker) else "OPEN"), "PR"
     for pr in PRS:
         if pr["repo"] == repo and pr["number"] == number:
             return pr, "PR"
@@ -1166,6 +1171,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Location", safe_location)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def do_PUT(self):
+        marker = os.environ.get("CAPTURE_OVERLAY_MERGED")
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if not marker or self.path != "/repos/example/navigation/pulls/86/merge":
+            self.reply(404, {"message": "Not Found"})
+            return
+        if json.loads(body or b"{}").get("sha") != f"{86:040x}":
+            self.reply(409, {"message": "Head changed"})
+            return
+        with open(marker, "ab"):
+            pass
+        self.reply(200, {"merged": True})
 
     def do_DELETE(self):
         url = urlparse(self.path)

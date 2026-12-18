@@ -4,16 +4,42 @@ use gpui_kit::{App, Context};
 use subspace_api_client::channel_status::Action;
 use subspace_client_irc::{BufferKey, DECISION_QUESTION_TAG, Line, PROGRESS_TAG};
 
+use crate::markup::{PrRef, Ref};
 use crate::{Irc, comms::Summary, hub::Hub};
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Request {
     pub fleet: String,
     pub action: Action,
     pub unread: bool,
 }
 
+/// Use the same typed destination in Comms and on the channel. Never open
+/// a URL supplied as the title or reference of a request.
+pub(crate) fn reference(action: &Action) -> Option<Ref> {
+    match action.kind.as_str() {
+        "decision" => Some(Ref::Decision(action.reference.clone())),
+        "merge" | "review" => PrRef::from_key(&action.reference).map(Ref::PullRequest),
+        "issue" | "question" | "approval" if action.reference != "channel" => {
+            Some(Ref::Issue(action.reference.clone()))
+        }
+        _ => None,
+    }
+}
+
 impl Request {
+    fn reply(&self, board: &Irc, buffer: BufferKey, cx: &mut Context<Irc>) {
+        let request = self.clone();
+        crate::dock::with_window(board, cx, move |board, window, cx| {
+            let Some(host) = board.dock.open.get(&buffer) else {
+                return;
+            };
+            host.entity.update(cx, |conversation, cx| {
+                conversation.reply_to_request(&request, window, cx);
+            });
+        });
+    }
+
     pub(crate) fn open(&self, board: &mut Irc, cx: &mut Context<Irc>) {
         let Some(hub) = board.hub.clone() else { return };
         if !hub
@@ -24,17 +50,20 @@ impl Request {
         {
             return;
         }
-        let buffer = hub
-            .read(cx)
-            .request_buffer(&self.fleet, &self.action.id, cx);
-        match self.action.kind.as_str() {
-            "decision" if crate::decision_references::available(hub.read(cx), cx) => {
-                crate::decision_references::open(board, &self.action.reference, buffer.as_ref(), cx)
+        let buffer = hub.read(cx).request_buffer(&self.fleet, &self.action, cx);
+        match reference(&self.action) {
+            Some(Ref::Decision(id)) if crate::decision_references::available(hub.read(cx), cx) => {
+                crate::decision_references::open(board, &id, buffer.as_ref(), cx)
             }
-            "issue" => crate::issues::open(&self.action.reference, buffer.as_ref(), cx),
+            Some(Ref::Issue(id)) => crate::issues::open(&id, buffer.as_ref(), cx),
+            Some(Ref::PullRequest(pr)) => {
+                crate::pull_requests::open_from(&pr, buffer.as_ref(), cx);
+            }
             _ => {
-                if let Some(buffer) = buffer {
-                    crate::view::reveal(board, &buffer, cx);
+                let Some(buffer) = buffer else { return };
+                crate::view::reveal(board, &buffer, cx);
+                if self.action.reference == "channel" {
+                    self.reply(board, buffer, cx);
                 }
                 return;
             }

@@ -26,6 +26,7 @@ pub(crate) fn attach(hub: &Entity<Hub>, cx: &mut App) {
 }
 
 fn changed(hub: &mut Hub, cx: &mut Context<Hub>) {
+    hub.briefings.source_changed();
     hub.issues.start_round();
     refresh_scope(hub, cx);
     cx.notify();

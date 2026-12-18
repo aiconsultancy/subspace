@@ -1,3 +1,4 @@
+mod refresh;
 mod ui;
 
 use serde_json::json;
@@ -163,11 +164,22 @@ fn command_suppresses_only_questions_already_delivered_by_this_fleet() {
 fn only_complete_coverage_can_say_nothing_is_needed() {
     let mut status = fixture(None);
     assert_eq!(coverage(false, &status), Coverage::Unverified);
+    assert_eq!(coverage(true, &status), Coverage::Unconfirmed);
+    status.confirmed = true;
+    assert_eq!(coverage(true, &status), Coverage::Unconfirmed);
+    status.current.as_mut().unwrap().generated = false;
+    assert_eq!(coverage(true, &status), Coverage::Current);
+    status.current.as_mut().unwrap().author = " ".into();
+    assert_eq!(coverage(true, &status), Coverage::Unconfirmed);
     status.current.as_mut().unwrap().phase = "unavailable".into();
     assert_eq!(coverage(true, &status), Coverage::Unverified);
     status.current = None;
     assert_eq!(coverage(true, &status), Coverage::Empty);
     let clear = Some("Nothing needed from you");
+    assert_ne!(attention(Coverage::Unconfirmed, 0), clear);
+    let mut legacy = fixture(None);
+    legacy.current.as_mut().unwrap().generated = false;
+    assert_eq!(coverage(true, &legacy), Coverage::Unconfirmed);
     assert_eq!(attention(Coverage::Current, 0), clear);
     assert_eq!(attention(Coverage::Current, 1), None);
     let mut status = fixture(None);
@@ -220,4 +232,58 @@ fn older_pages_survive_network_errors_but_never_refusals_or_a_changed_head() {
     assert_eq!(history_page(Ok(next), previous), None);
     first.enabled = false;
     assert_eq!(history_page(Ok(first), None), None);
+}
+
+#[test]
+fn decision_resolution_keeps_the_independent_merge_visible() {
+    use crate::{hub::attention::reference, markup::Ref};
+    let mut feed = Feed::default();
+    let mut ship = fixture(Some("s-lark"));
+    ship.confirmed = true;
+    ship.current.as_mut().unwrap().generated = false;
+    let mut pr = ship.actions[0].clone();
+    pr.id = "b".into();
+    pr.ship_id = ship.ship_id.clone();
+    pr.kind = "merge".into();
+    pr.reference = "demo/map#86".into();
+    pr.title = "Merge the fix".into();
+    ship.actions.push(pr.clone());
+    let update = |s: &ChannelStatus| {
+        let mut base = fixture(None);
+        base.actions.clone_from(&s.actions);
+        [("fleet".into(), Ok(vec![base, s.clone()]))].into()
+    };
+    assert!(feed.apply(update(&ship)));
+    assert_eq!(feed.actions().len(), 2);
+    ship.actions.remove(0);
+    assert!(feed.apply(update(&ship)));
+    assert_eq!(feed.actions(), [("fleet", &pr)]);
+    assert!(matches!(reference(&pr),Some(Ref::PullRequest(p)) if p.key=="demo/map#86"));
+    assert_eq!(attention(coverage(true, &ship), ship.actions.len()), None);
+    ship.actions.clear();
+    assert!(feed.apply(update(&ship)));
+    assert!(feed.actions().is_empty());
+    assert_eq!(
+        attention(coverage(true, &ship), 0),
+        Some("Nothing needed from you")
+    );
+    assert!(!feed.apply(update(&ship)));
+}
+
+#[test]
+fn manual_requests_use_their_real_source_and_never_arbitrary_urls() {
+    use crate::{hub::attention::reference, markup::Ref};
+    let mut a = fixture(None).actions.remove(0);
+    for kind in ["approval", "question"] {
+        a.kind = kind.into();
+        a.reference = "DEMO-4".into();
+        assert_eq!(reference(&a), Some(Ref::Issue("DEMO-4".into())));
+        a.reference = "channel".into();
+        assert_eq!(reference(&a), None);
+    }
+    a.kind = "review".into();
+    a.reference = "demo/map#7".into();
+    assert!(matches!(reference(&a), Some(Ref::PullRequest(_))));
+    a.reference = "https://invalid.example".into();
+    assert_eq!(reference(&a), None);
 }

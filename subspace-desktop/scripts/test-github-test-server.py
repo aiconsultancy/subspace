@@ -1,5 +1,8 @@
 """Offline contract checks for the Sign in with GitHub part of the GitHub fixture."""
 import json
+import os
+import tempfile
+from unittest.mock import patch
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -23,6 +26,23 @@ class SignInFixtureTests(unittest.TestCase):
         cls.base = f"http://127.0.0.1:{cls.server.server_port}"
         github_test_server.BASE_URL = cls.base
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    def test_channel_merge_targets_the_correct_head(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, CAPTURE_OVERLAY_MERGED=folder + "/merged"):
+            def status():
+                return github_test_server.find_item("example", "navigation", 86)[0]["state"]
+            self.assertEqual(status(), "OPEN")
+            def merge(sha):
+                request = Request(self.base + "/repos/example/navigation/pulls/86/merge",
+                                  data=json.dumps({"sha": sha}).encode(), method="PUT")
+                with urlopen(request) as response:
+                    return json.load(response)["merged"]
+            with self.assertRaises(HTTPError) as error:
+                merge("0" * 40)
+            self.assertEqual(error.exception.code, 409)
+            self.assertEqual(status(), "OPEN")
+            self.assertTrue(merge(f"{86:040x}"))
+            self.assertEqual(status(), "MERGED")
 
     @classmethod
     def tearDownClass(cls):

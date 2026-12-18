@@ -47,6 +47,7 @@ use crate::transcript::{self, Claim, Row, RowContext, Scroller};
 pub(crate) enum ConversationEvent {
     /// A `#channel` or member reference was chosen.
     Open(Ref),
+    OpenRequest(Box<crate::hub::attention::Request>),
     /// Focus moved into the conversation, such as its composer.
     Focused,
     ViewChanged,

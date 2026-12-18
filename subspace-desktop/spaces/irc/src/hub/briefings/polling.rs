@@ -25,6 +25,7 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
     if feed.fetch.is_some() {
         return;
     }
+    feed.refresh_requested = false;
     feed.fetch = Some(cx.spawn(async move |this, cx| {
         let result = poll_fleets(&this, &scope, cx).await;
         _ = this.update(cx, |hub, cx| {

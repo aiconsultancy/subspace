@@ -177,6 +177,9 @@ server_address() {
     test -n "$address" || { echo "fixture server did not start:" >&2; cat "$1" >&2; return 1; }
     printf '%s\n' "$address"
 }
+if [[ "${CAPTURE_CHANNEL_STATUS:-0}" == 1 ]]; then
+    export CAPTURE_OVERLAY_MERGED="$fixture/overlay-merged"
+fi
 python3 -u "$root/scripts/github_test_server.py" --port 0 --runs-delay "${CAPTURE_RUNS_DELAY:-0}" \
     --item-delay "${CAPTURE_ITEM_DELAY:-0}" \
     >"$fixture/github.log" 2>&1 &

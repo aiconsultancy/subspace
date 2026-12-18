@@ -306,7 +306,7 @@ and the fixture before each capture.
 
 Set `CAPTURE_MANAGED_IRC=1 CAPTURE_CHANNEL_STATUS=1` for a loopback
 connection with a single selected initiative, current and historical
-briefings on Aurora's shared channel and Lark, and one shared decision.
+briefings on Aurora's shared channel and Lark, a merge request and a decision.
 Set `CAPTURE_STATE='{"app.fleet-universe":"movies"}'` to see the movie
 terminology. The other keys are `space` and `business`.
 

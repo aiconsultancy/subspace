@@ -2,25 +2,17 @@
 use crate::{
     fleet::Rank,
     hub::briefings::{Coverage, Route},
-    markup::Ref,
 };
 use chrono::{DateTime, Local};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{App, Div, FontWeight, ParentElement as _, Styled as _, div};
-use subspace_api_client::channel_status::{Action, Briefing};
+use subspace_api_client::channel_status::Briefing;
 use subspace_framework::dashboard::{Tokens, avatar::FleetUniverse};
 use subspace_framework::dashboard::{avatar, badge::Pill};
-pub(super) fn reference(item: &Action) -> Option<Ref> {
-    match item.kind.as_str() {
-        "decision" => Some(Ref::Decision(item.reference.clone())),
-        "issue" => Some(Ref::Issue(item.reference.clone())),
-        _ => None,
-    }
-}
-
 pub(crate) fn attention(freshness: Coverage, count: usize) -> Option<&'static str> {
     match freshness {
         Coverage::Current => (count == 0).then_some("Nothing needed from you"),
+        Coverage::Unconfirmed => Some("Awaiting confirmation"),
         Coverage::Pending => Some("Updates pending"),
         Coverage::Empty => Some("No status yet"),
         Coverage::Stale => Some("Status overdue"),
