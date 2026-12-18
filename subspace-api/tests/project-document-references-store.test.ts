@@ -452,6 +452,25 @@ function cases(run: Run) {
       }),
     ));
 
+  test("searches visible document titles literally before paging and binds the cursor to the search", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        yield* create(b, "web", "Release 100% A");
+        yield* create(b, "web", "Release 100% B");
+        yield* create(b, "web", "Release 1000");
+        yield* create(b, "other", "Release 100% C");
+        const search = (q: string, cursor?: string) =>
+          listProjectDocumentsWith(b.store, b.members.lead, "WEB", { q, limit: 1, cursor }, false);
+        const first = yield* search("ease 100%");
+        expect(first.items.map((row) => row.title)).toEqual(["Release 100% A"]);
+        const cursor = first.nextCursor ?? undefined;
+        const second = yield* search("ease 100%", cursor);
+        expect(second.items.map((row) => row.title)).toEqual(["Release 100% B"]);
+        expect(second.nextCursor).toBeNull();
+        expect(yield* Effect.flip(search("Release", cursor))).toMatchObject({ status: 400 });
+      }),
+    ));
+
   test("pages titles case-insensitively, breaks ties by ID and refuses a cursor from another listing", () =>
     run((b) =>
       Effect.gen(function* () {

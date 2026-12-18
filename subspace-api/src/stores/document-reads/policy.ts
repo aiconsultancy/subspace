@@ -137,3 +137,34 @@ export function listRevisionsWith(
     };
   });
 }
+
+export function listProjectIssueDocumentsWith(
+  store: DocumentReadStore,
+  organisationId: string,
+  reference: string,
+  query: RevisionListQuery & { readonly q?: string },
+) {
+  return Effect.gen(function* () {
+    const { projectId, rows } = yield* store.projectDocuments(reference);
+    const search = query.q?.trim().toLowerCase() ?? "";
+    const filtered = rows.filter(({ doc, rev, issueReference }) =>
+      [rev.title, doc.type, doc.reference, issueReference, doc.subtype].some((value) =>
+        value?.toLowerCase().includes(search),
+      ),
+    );
+    const result = yield* page(
+      filtered.sort(byKey(documentKey)),
+      { org: organisationId, issueDocumentsFor: projectId, search },
+      (row: (typeof rows)[number]) => documentKey(row),
+      query.limit,
+      query.cursor,
+    );
+    return {
+      ...result,
+      items: result.items.map((row) => ({
+        ...documentMetadataDto(row),
+        issueReference: row.issueReference,
+      })),
+    };
+  });
+}

@@ -1,4 +1,5 @@
-import { and, inArray } from "drizzle-orm";
+import { readProjectSqlite } from "../../projects";
+import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -56,6 +57,37 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
         documents()
           .where(query.document(reference, visible(policy)))
           .pipe(Effect.map(([row]) => row)),
+      ),
+    projectDocuments: (reference) =>
+      scoped((policy) =>
+        Effect.gen(function* () {
+          const { project } = yield* readProjectSqlite(db, member, reference);
+          const rows = yield* db
+            .select({
+              doc: sqlite.issueDocuments,
+              rev: query.documentMetadata,
+              author: sqlite.users,
+              issueReference: sqlite.issues.identifier,
+            })
+            .from(sqlite.issueDocuments)
+            .innerJoin(
+              sqlite.issues,
+              and(
+                eq(sqlite.issues.id, sqlite.issueDocuments.issueId),
+                eq(sqlite.issues.organisationId, sqlite.issueDocuments.organisationId),
+              ),
+            )
+            .innerJoin(sqlite.documentRevisions, query.currentRevisionJoin)
+            .innerJoin(sqlite.users, query.authorJoin)
+            .where(
+              and(
+                eq(sqlite.issueDocuments.organisationId, organisation),
+                eq(sqlite.issues.projectId, project.id),
+                visible(policy),
+              ),
+            );
+          return { projectId: project.id, rows };
+        }),
       ),
     issueDocuments: (issueReference, filter) =>
       scoped((policy) =>

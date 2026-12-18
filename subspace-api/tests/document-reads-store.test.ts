@@ -13,6 +13,7 @@ import { documentReadStorePostgres } from "../src/stores/document-reads/postgres
 import {
   docDto,
   listDocumentsWith,
+  listProjectIssueDocumentsWith,
   listRevisionsWith,
   requireDocument,
   requireRevision,
@@ -730,6 +731,40 @@ function cases(run: Harness) {
           status: 404,
           detail: "Issue not found.",
         });
+      }),
+    ));
+
+  test("the catalogue searches current readable revisions and binds cursors to filters", () =>
+    run((engine) =>
+      Effect.gen(function* () {
+        yield* engine.seed();
+        const reads = engine.reads(ids.home);
+        const first = yield* listProjectIssueDocumentsWith(reads, ids.home, "NAV", { limit: 1 });
+        expect(first.items).toHaveLength(1);
+        expect(first.nextCursor).toBeTruthy();
+        const search = yield* listProjectIssueDocumentsWith(reads, ids.home, "NAV", {
+          q: " sPeC v3 ",
+        });
+        expect(search.items).toHaveLength(1);
+        expect(search.items[0]).toMatchObject({
+          title: "Spec v3",
+          revision: 3,
+          issueReference: "NAV-7",
+        });
+        expect(search.items[0]?.content).toBeUndefined();
+        expect(
+          yield* Effect.flip(
+            listProjectIssueDocumentsWith(reads, ids.home, "NAV", {
+              q: "spec",
+              cursor: first.nextCursor!,
+            }),
+          ),
+        ).toMatchObject({ status: 400 });
+        yield* engine.scope();
+        const editor = yield* engine.readsAs(ids.editor);
+        expect(
+          yield* Effect.flip(listProjectIssueDocumentsWith(editor, ids.home, "NAV", {})),
+        ).toMatchObject({ status: 404 });
       }),
     ));
 

@@ -13,6 +13,7 @@ import type { DocumentReadStore } from "./stores/document-reads/contract";
 import {
   docDto,
   listDocumentsWith,
+  listProjectIssueDocumentsWith,
   listRevisionsWith,
   requireDocument,
   requireRevision,
@@ -182,6 +183,12 @@ export function changeDocument(
 const params = { reference: Ref };
 export const documentGroup = HttpApiGroup.make("documents")
   .add(
+    HttpApiEndpoint.get("projectIssues", "/projects/:reference/issue-documents", {
+      params,
+      query: { ...PageQuery, q: Schema.optional(Line(200)) },
+      success: pageOf(Schema.Struct({ ...Metadata.fields, issueReference: Ref })),
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.get("list", "/issues/:reference/documents", {
       params,
       query: DocumentQuery,
@@ -235,6 +242,15 @@ export const documentHandlers = (
   handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof documentGroup>,
 ) =>
   handlers
+    .handle("projectIssues", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          withDocumentReads(member, (store) =>
+            listProjectIssueDocumentsWith(store, member.organisationId, params.reference, query),
+          ),
+        ),
+      ),
+    )
     .handle("list", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) => listDocuments(member, params.reference, query)),

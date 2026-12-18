@@ -94,7 +94,8 @@ impl Projects {
         }
         let origin = self
             .milestone_place()
-            .or_else(|| self.evidence_place(Some(issue)));
+            .or_else(|| self.evidence_place(Some(issue)))
+            .or_else(|| self.catalogue_place());
         let scope = contracts::request(Self::ID, &CurrentScope, cx)
             .ok()
             .flatten();

@@ -344,6 +344,10 @@ the file already added) and
 `subspace_delete_project_attachment`. See the
 [project attachments change record](docs/changes/project-attachments/README.md).
 
+Use `q` on `GET /api/v1/projects/{project}/documents` or its `/candidates`
+list to find a literal phrase in the current title. Keep the same search
+when following a cursor. Start again without a cursor if the search changes.
+
 `GET /api/v1/projects/{project}/documents/recent` returns the ten documents
 linked to the project with the newest current revisions. Each summary includes
 `lastEditedAt`, the timestamp of that revision. Adding a reference to a

@@ -35,7 +35,7 @@ export const CandidateList = Schema.Struct({ ...List.fields, ...pageOf(Candidate
 export const RecentDocuments = Schema.Struct({
   items: Schema.Array(Schema.Struct({ ...Summary.fields, lastEditedAt: Timestamp })),
 });
-export const ListQuery = Schema.Struct(PageQuery);
+export const ListQuery = Schema.Struct({ ...PageQuery, q: Schema.optional(Line(200)) });
 export const NewDocument = Schema.Struct({
   title: Summary.fields.title,
   content: ProjectDocument.fields.content,

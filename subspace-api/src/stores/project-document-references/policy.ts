@@ -64,11 +64,11 @@ export function listProjectDocumentsWith(
     Effect.gen(function* () {
       const { project } = yield* reads.project(reference);
       const policy = yield* reads.scope();
-      const rows = yield* reads.listed(project.id, candidates, policy);
+      const rows = yield* reads.listed(project.id, candidates, policy, query.q);
       const key = (row: ListedDocument) => `${row.title.toLowerCase()}:${row.document.id}`;
       const entries = yield* page(
         rows.sort(byKey(key)),
-        { org: member.organisationId, project: project.id, candidates },
+        { org: member.organisationId, project: project.id, candidates, q: query.q },
         key,
         query.limit,
         query.cursor,

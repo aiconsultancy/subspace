@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
+import { postgresLiteralSearch } from "../../db/literal-search";
 import type { Database } from "../../db";
 import type * as postgres from "../../schema";
 import type { Member } from "../../identity";
@@ -52,10 +53,15 @@ function readsPostgres(db: Db, member: Member): ProjectDocumentReads {
   return {
     scope: () => postgresInitiativeAuthorisation(db).scoped(member),
     project: (reference) => readProject(db, member, reference),
-    listed: (projectId, candidates, policy) =>
+    listed: (projectId, candidates, policy, search) =>
       documentRows({ title: revisions.title, linkedDocumentId: links.documentId })
         .leftJoin(links, query.linkJoin(projectId))
-        .where(query.listed(candidates, sourceScope(member, policy))),
+        .where(
+          and(
+            query.listed(candidates, sourceScope(member, policy)),
+            search ? postgresLiteralSearch(search)(revisions.title) : undefined,
+          ),
+        ),
     read: (projectId, documentId, policy) =>
       documentRows({ title: revisions.title, content: revisions.content })
         .innerJoin(links, query.linkJoin(projectId))

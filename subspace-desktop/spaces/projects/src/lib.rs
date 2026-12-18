@@ -242,11 +242,16 @@ impl Dashboard for Projects {
     }
 
     fn return_location(&self, _: &App) -> Option<ReturnLocation> {
-        self.milestone_place().or_else(|| self.evidence_place(None))
+        self.milestone_place()
+            .or_else(|| self.evidence_place(None))
+            .or_else(|| self.catalogue_place())
     }
 
     fn return_to(&mut self, key: &str, _: &mut Window, cx: &mut Context<Self>) -> bool {
         match key.split_once(':') {
+            Some(("catalogue", _)) => self
+                .catalogue_place()
+                .is_some_and(|place| place.key.as_ref() == key),
             Some(("evidence", _)) => self.return_to_evidence(key, cx),
             _ => self.return_to_milestone(key, cx),
         }

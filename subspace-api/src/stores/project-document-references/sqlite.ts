@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
+import { sqliteRawLiteralSearch } from "../../db/literal-search";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
@@ -49,10 +50,15 @@ function readsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentRead
   return {
     scope: () => sqliteInitiativeAuthorisation(tx).scoped(member),
     project: (reference) => readProjectSqlite(tx, member, reference),
-    listed: (projectId, candidates, policy) =>
+    listed: (projectId, candidates, policy, search) =>
       documentRows({ title: revisions.title, linkedDocumentId: links.documentId })
         .leftJoin(links, query.linkJoin(canonical(projectId)))
-        .where(query.listed(candidates, sourceScope(member, policy))),
+        .where(
+          and(
+            query.listed(candidates, sourceScope(member, policy)),
+            search ? sqliteRawLiteralSearch(search)(revisions.title) : undefined,
+          ),
+        ),
     read: (projectId, documentId, policy) =>
       documentRows({ title: revisions.title, content: revisions.content })
         .innerJoin(links, query.linkJoin(canonical(projectId)))

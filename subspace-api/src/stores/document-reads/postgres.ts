@@ -1,4 +1,5 @@
-import { and, inArray } from "drizzle-orm";
+import { readProject } from "../../projects";
+import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
@@ -7,7 +8,7 @@ import {
   readableProjectIds,
   type InitiativePolicy,
 } from "../../initiative-policy";
-import { documentRevisions, issueDocuments, users } from "../../schema";
+import { documentRevisions, issueDocuments, issues, users } from "../../schema";
 import {
   lookupReadableIssuePostgres,
   postgresInitiativeAuthorisation,
@@ -51,6 +52,37 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
         documents()
           .where(query.document(reference, visible(policy)))
           .pipe(Effect.map(([row]) => row)),
+      ),
+    projectDocuments: (reference) =>
+      scoped((policy) =>
+        Effect.gen(function* () {
+          const { project } = yield* readProject(db, member, reference);
+          const rows = yield* db
+            .select({
+              doc: issueDocuments,
+              rev: query.documentMetadata,
+              author: users,
+              issueReference: issues.identifier,
+            })
+            .from(issueDocuments)
+            .innerJoin(
+              issues,
+              and(
+                eq(issues.id, issueDocuments.issueId),
+                eq(issues.organisationId, issueDocuments.organisationId),
+              ),
+            )
+            .innerJoin(documentRevisions, query.currentRevisionJoin)
+            .innerJoin(users, query.authorJoin)
+            .where(
+              and(
+                eq(issueDocuments.organisationId, organisationId),
+                eq(issues.projectId, project.id),
+                visible(policy),
+              ),
+            );
+          return { projectId: project.id, rows };
+        }),
       ),
     issueDocuments: (issueReference, filter) =>
       scoped((policy) =>

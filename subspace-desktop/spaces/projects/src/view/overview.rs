@@ -236,6 +236,7 @@ fn recent_row(
     tokens: &Tokens,
     cx: &Context<Projects>,
 ) -> impl IntoElement {
+    let number = row.revision_number;
     let id = row.id.clone();
     let edited = row.last_edited_at.map(|date| {
         date.with_timezone(&chrono::Local)
@@ -280,7 +281,7 @@ fn recent_row(
     .h_auto()
     .py_1()
     .disabled(busy)
-    .on_click(cx.listener(move |this, _, _, cx| this.open_project_document(id.clone(), cx)))
+    .on_click(cx.listener(move |this, _, _, cx| this.open_project_document(id.clone(), number, cx)))
 }
 
 fn section(title: &'static str, body: AnyElement, tokens: &Tokens) -> Div {
