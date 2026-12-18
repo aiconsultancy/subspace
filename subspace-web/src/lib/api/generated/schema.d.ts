@@ -3753,6 +3753,7 @@ export interface components {
                 kind: "human" | "agent";
             } | null;
             primaryIssueId?: string | null;
+            customAnswer?: string | null;
             answerNotes: string | null;
             answerProvenance?: components["schemas"]["DecisionAnswerProvenance"] | null;
             decidedOn: string;
@@ -3832,6 +3833,7 @@ export interface components {
                     status: "accepted" | "rejected" | "proposed";
                     selectedOptionId: string | null;
                     optionLabel: string | null;
+                    customAnswer?: string | null;
                     answerNotes: string | null;
                 };
                 to: {
@@ -3839,6 +3841,7 @@ export interface components {
                     status: "accepted" | "rejected" | "proposed";
                     selectedOptionId: string | null;
                     optionLabel: string | null;
+                    customAnswer?: string | null;
                     answerNotes: string | null;
                 };
                 reason: string;
@@ -3914,6 +3917,7 @@ export interface components {
                 kind: "human" | "agent";
             } | null;
             primaryIssueId?: string | null;
+            customAnswer?: string | null;
             answerNotes: string | null;
             answerProvenance?: components["schemas"]["DecisionAnswerProvenance"] | null;
             decidedOn: string;
@@ -19759,6 +19763,7 @@ export interface operations {
                     /** @enum {string} */
                     status: "accepted" | "rejected" | "withdrawn";
                     withdrawalReason?: string | null;
+                    customAnswer?: string;
                     selectedOptionId?: string | null;
                     chatAnswerSource?: {
                         /** @enum {string} */
@@ -19869,6 +19874,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    customAnswer?: string;
                     selectedOptionId?: string | null;
                     chatAnswerSource?: {
                         /** @enum {string} */
@@ -20205,6 +20211,7 @@ export interface operations {
                                 kind: "human" | "agent";
                             } | null;
                             primaryIssueId?: string | null;
+                            customAnswer?: string | null;
                             answerNotes: string | null;
                             answerProvenance?: components["schemas"]["DecisionAnswerProvenance"] | null;
                             decidedOn: string;

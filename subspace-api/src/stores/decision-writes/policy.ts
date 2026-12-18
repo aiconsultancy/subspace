@@ -104,6 +104,13 @@ function changeDecisionAs(
       !slackRelay
     )
       return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
+    if (
+      "customAnswer" in input &&
+      input.customAnswer !== undefined &&
+      change.route &&
+      change.route.channel !== "decisions"
+    )
+      return yield* Effect.fail(problem(403, "Submit alternative answers directly in Decisions."));
     let status = "status" in input ? input.status : undefined;
     let progress: ApprovalProgress | null = null;
     const approval = approvalTarget(prior.choices);

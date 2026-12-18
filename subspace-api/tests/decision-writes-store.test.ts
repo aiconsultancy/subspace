@@ -844,6 +844,16 @@ function contract(harness: Harness) {
         const owner = yield* b.member(ids.owner);
         const captain = yield* b.member(ids.captain);
         const choice = yield* b.create(captain, notesProposal);
+        expect(
+          yield* Effect.flip(
+            b.change(
+              yield* b.member(ids.owner, "mcp"),
+              choice.id,
+              { status: "accepted", customAnswer: "Alternative", version: choice.version },
+              { channel: "mcpAgent", onBehalf: { agentModel: "Fixture 1" } },
+            ),
+          ),
+        ).toMatchObject({ status: 403 });
         yield* b.change(owner, choice.id, {
           status: "accepted",
           customAnswer: "  Combine both routes  ",
