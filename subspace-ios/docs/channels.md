@@ -160,10 +160,13 @@ Shutdown releases the provider.
 ## The app over the core
 
 `CoreChannelsService` is the production `ChannelsService`. It registers a
-`ChannelsObserver` that merges callbacks on the delivery thread, so the main
-actor applies the latest union of changes once. It keeps one line window per
-conversation, by opaque buffer ID; `ChannelBuffer.id` is that ID as a string,
-so a selection survives a display-name change. A `reload` or `state_changed`
+`ChannelsObserver` that merges callbacks on the delivery thread, and runs all
+synchronous Rust FFI reads (`snapshot`, `lines` and buffer actions),
+presentation mapping and snapshot diffing on a background actor off
+`@MainActor`, hopping to `@MainActor` only to publish a changed
+`ChannelSnapshot`. It keeps one presented line window per conversation, by
+opaque buffer ID; `ChannelBuffer.id` is that ID as a string, so a selection
+survives a display-name change. A `reload` or `state_changed`
 refetches the snapshot and drops the windows of conversations that are gone. A
 buffer change with `reset` or `changed_in_place` refetches that window: its
 newest lines, then older pages until it holds as many as the reader asked for.

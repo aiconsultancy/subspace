@@ -5,12 +5,12 @@ import XCTest
 final class CoreChannelsServiceTests: XCTestCase {
     private typealias F = ChannelsFixture
 
-    private func make(_ lines: [Int64] = [1, 2, 3]) -> (CoreChannelsService, FakeChannelsCore) {
+    private func make(_ lines: [Int64] = [1, 2, 3]) async -> (CoreChannelsService, FakeChannelsCore) {
         let core = FakeChannelsCore()
         core.state = F.state([F.buffer(7, .channel(name: "#general"), unread: 2, mentions: 1), F.buffer(9, .query(nick: "bea"))])
         core.held = [7: lines.map { F.line($0) }, 9: []]
         let service = CoreChannelsService(client: core)
-        service.apply(F.reload)
+        await service.apply(F.reload)
         return (service, core)
     }
 
@@ -18,8 +18,8 @@ final class CoreChannelsServiceTests: XCTestCase {
         service.snapshot.networks.flatMap(\.buffers).first { $0.id == id }?.lines.map(\.id) ?? []
     }
 
-    func testReloadPresentsNetworksAndConversationsByOpaqueID() throws {
-        let (service, core) = make()
+    func testReloadPresentsNetworksAndConversationsByOpaqueID() async throws {
+        let (service, core) = await make()
         XCTAssertNotNil(core.observer, "the service registers for changes")
         let network = try XCTUnwrap(service.snapshot.networks.first)
         XCTAssertEqual(network.name, "Aurora")
@@ -36,33 +36,33 @@ final class CoreChannelsServiceTests: XCTestCase {
         XCTAssertEqual(line.runs.map(\.text), ["line 1"])
     }
 
-    func testNewLinesCatchUpAfterTheNewestHeldLineOnceEachInOrder() {
-        let (service, core) = make()
+    func testNewLinesCatchUpAfterTheNewestHeldLineOnceEachInOrder() async {
+        let (service, core) = await make()
         core.held[7]?.append(contentsOf: [F.line(4), F.line(5)])
         core.clearCalls()
-        service.apply(F.change(7, newest: 5))
+        await service.apply(F.change(7, newest: 5))
         XCTAssertEqual(core.calls, ["after 7 3"], "no window refetch without a flag")
         XCTAssertEqual(seqs(service), ["1", "2", "3", "4", "5"])
         // A repeated change adds nothing.
-        service.apply(F.change(7, newest: 5))
+        await service.apply(F.change(7, newest: 5))
         XCTAssertEqual(seqs(service), ["1", "2", "3", "4", "5"])
     }
 
-    func testCatchUpPagesThroughAMissedBacklogInOrder() {
-        let (service, core) = make()
+    func testCatchUpPagesThroughAMissedBacklogInOrder() async {
+        let (service, core) = await make()
         core.held[7]?.append(contentsOf: (4...253).map { F.line($0) })
-        service.apply(F.change(7, newest: 253))
+        await service.apply(F.change(7, newest: 253))
         XCTAssertEqual(seqs(service), (1...253).map(String.init))
     }
 
-    func testCatchUpPastTheWindowLimitStillShowsTheNewestLine() {
-        let (service, core) = make()
+    func testCatchUpPastTheWindowLimitStillShowsTheNewestLine() async {
+        let (service, core) = await make()
         core.held[7]?.append(contentsOf: (4...1_990).map { F.line($0) })
-        service.apply(F.change(7, newest: 1_990))
+        await service.apply(F.change(7, newest: 1_990))
         XCTAssertEqual(seqs(service).count, 1_990)
         // More than a page arrives while the window is close to its limit.
         core.held[7]?.append(contentsOf: (1_991...2_150).map { F.line($0) })
-        service.apply(F.change(7, newest: 2_150))
+        await service.apply(F.change(7, newest: 2_150))
         let shown = seqs(service)
         XCTAssertEqual(shown.last, "2150")
         XCTAssertEqual(Set(shown).count, shown.count, "each line once")
@@ -70,45 +70,59 @@ final class CoreChannelsServiceTests: XCTestCase {
         XCTAssertEqual(shown, shown.sorted { Int($0)! < Int($1)! }, "in order")
     }
 
-    func testResetRefetchesTheWindowInsteadOfCatchingUp() {
-        let (service, core) = make()
+    func testResetRefetchesTheWindowInsteadOfCatchingUp() async {
+        let (service, core) = await make()
         // History was inserted before the held lines, as a reconnect's backfill does.
         core.held[7] = [F.line(-2), F.line(-1)] + (core.held[7] ?? []) + [F.line(4)]
         core.clearCalls()
-        service.apply(F.change(7, newest: 4, reset: true))
+        await service.apply(F.change(7, newest: 4, reset: true))
         XCTAssertFalse(core.calls.contains { $0.hasPrefix("after") })
         XCTAssertEqual(seqs(service), ["-2", "-1", "1", "2", "3", "4"])
     }
 
-    func testChangedInPlaceRefetchesTheWindow() throws {
-        let (service, core) = make()
+    func testChangedInPlaceRefetchesTheWindow() async throws {
+        let (service, core) = await make()
         var reacted = F.line(2)
         reacted.reactions = [IrcReactionSummary(reaction: "👍", count: 2, mine: true, stopsAgent: false, reactors: [])]
         core.held[7]?[1] = reacted
         core.clearCalls()
-        service.apply(F.change(7, newest: 3, inPlace: true))
-        XCTAssertTrue(core.calls.contains { $0.hasPrefix("newest 7") })
+        await service.apply(F.change(7, newest: 3, inPlace: true))
+        XCTAssertEqual(core.calls, ["newest 7 200"], "only the affected buffer refetches, without a snapshot call")
         let line = try XCTUnwrap(service.snapshot.networks[0].buffers[0].lines.first { $0.id == "2" })
         XCTAssertEqual(line.reactions, [ChannelReaction(emoji: "👍", count: 2, selected: true)])
     }
 
-    func testALostAnchorRefetchesTheWindow() {
-        let (service, core) = make()
+    func testSnapshotAndWindowReadsNeverRunOnMainThread() async {
+        let (service, core) = await make()
+        XCTAssertTrue(core.calls.contains("snapshot"))
+        XCTAssertTrue(core.calls.contains("newest 7 200"))
+        XCTAssertTrue(
+            core.mainThreadCalls.isEmpty,
+            "FFI snapshot and line reads must run off MainActor, saw: \(core.mainThreadCalls)"
+        )
+        core.clearCalls()
+        core.held[7]?.append(F.line(4))
+        await service.apply(F.change(7, newest: 4))
+        XCTAssertTrue(core.mainThreadCalls.isEmpty)
+    }
+
+    func testALostAnchorRefetchesTheWindow() async {
+        let (service, core) = await make()
         core.held[7]?.append(F.line(4))
         core.missingAnchors = [3]
-        service.apply(F.change(7, newest: 4))
+        await service.apply(F.change(7, newest: 4))
         XCTAssertEqual(seqs(service), ["1", "2", "3", "4"])
     }
 
-    func testReconnectKeepsEveryLineOnceWithoutLossOrRepeats() {
-        let (service, core) = make()
+    func testReconnectKeepsEveryLineOnceWithoutLossOrRepeats() async {
+        let (service, core) = await make()
         core.state = F.state(core.state.buffers, status: .reconnecting(attempt: 1, delaySecs: 1, error: "offline"))
-        service.apply(ChannelsChange(reload: false, stateChanged: true, buffers: []))
+        await service.apply(ChannelsChange(reload: false, stateChanged: true, buffers: []))
         XCTAssertEqual(service.snapshot.networks[0].status, .reconnecting)
         // The server replays the lines missed, some the app already holds.
         core.held[7]? += [F.line(4), F.line(5)]
         core.state = F.state(core.state.buffers)
-        service.apply(ChannelsChange(
+        await service.apply(ChannelsChange(
             reload: false, stateChanged: true,
             buffers: [IrcBufferChange(bufferId: 7, newestSeq: 5, reset: false, changedInPlace: false)]
         ))
@@ -116,15 +130,15 @@ final class CoreChannelsServiceTests: XCTestCase {
         XCTAssertEqual(seqs(service), ["1", "2", "3", "4", "5"])
     }
 
-    func testAConversationGoneFromTheStateIsDropped() {
-        let (service, core) = make()
+    func testAConversationGoneFromTheStateIsDropped() async {
+        let (service, core) = await make()
         core.state = F.state([core.state.buffers[1]])
-        service.apply(ChannelsChange(reload: false, stateChanged: true, buffers: []))
+        await service.apply(ChannelsChange(reload: false, stateChanged: true, buffers: []))
         XCTAssertEqual(service.snapshot.networks[0].buffers.map(\.id), ["9"])
     }
 
     func testLoadOlderShowsHeldLinesFirstThenAsksTheServer() async throws {
-        let (service, core) = make(Array(1...250))
+        let (service, core) = await make(Array(1...250))
         XCTAssertEqual(seqs(service).count, CoreChannelsService.initialWindow)
         core.clearCalls()
         try await service.loadOlder(in: "7")
@@ -135,7 +149,7 @@ final class CoreChannelsServiceTests: XCTestCase {
     }
 
     func testSendOutcomesMapAndUseTheOpaqueID() async throws {
-        let (service, core) = make()
+        let (service, core) = await make()
         let sent = try await service.send("hello", to: "7", replyTo: "m1")
         XCTAssertEqual(sent, .sent)
         XCTAssertTrue(core.calls.contains("send 7 hello m1"))
@@ -152,7 +166,7 @@ final class CoreChannelsServiceTests: XCTestCase {
     }
 
     func testActionsReachTheCoreWithTheBufferID() async throws {
-        let (service, core) = make()
+        let (service, core) = await make()
         core.clearCalls()
         try await service.addReaction("👍", messageID: "m1", in: "7")
         try await service.removeReaction("👍", messageID: "m1", in: "7")
@@ -166,7 +180,7 @@ final class CoreChannelsServiceTests: XCTestCase {
     }
 
     func testObserverCallbacksReachSubscribers() async throws {
-        let (service, core) = make()
+        let (service, core) = await make()
         var stream = service.snapshots().makeAsyncIterator()
         _ = await stream.next()
         core.held[7]?.append(F.line(4))

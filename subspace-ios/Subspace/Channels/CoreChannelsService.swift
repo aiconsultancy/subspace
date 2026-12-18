@@ -22,23 +22,25 @@ final class CoreChannelsService: ChannelsService {
     static let maxWindow = 2_000
 
     private let client: any ChannelsClientProtocol
+    private let worker: CoreChannelsWorker
     private let forwarder: ChangeForwarder
     private var changes: Task<Void, Never>?
-    private var core = ChannelsSnapshot(networks: [], buffers: [])
-    private var windows: [UInt64: [IrcTranscriptLine]] = [:]
-    private var presented: [UInt64: [ChannelLine]] = [:]
-    private var limits: [UInt64: Int] = [:]
     private var observers: [UUID: AsyncStream<ChannelSnapshot>.Continuation] = [:]
     private(set) var snapshot = ChannelSnapshot(networks: [])
 
     init(client: any ChannelsClientProtocol) {
         self.client = client
+        let worker = CoreChannelsWorker(client: client)
+        self.worker = worker
         let (signals, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         forwarder = ChangeForwarder(signal: signal)
-        changes = Task { @MainActor [weak self, forwarder] in
+        changes = Task.detached { [weak self, forwarder, worker] in
             for await _ in signals {
-                guard let self, let change = forwarder.take() else { continue }
-                self.apply(change)
+                guard let change = forwarder.take() else { continue }
+                let next = await worker.apply(change)
+                if let next {
+                    await self?.publish(next)
+                }
             }
         }
         // Registering delivers a reload, which fetches the first state.
@@ -68,18 +70,88 @@ final class CoreChannelsService: ChannelsService {
 
     // MARK: Changes
 
-    func apply(_ change: ChannelsChange) {
+    func apply(_ change: ChannelsChange) async {
+        if let next = await worker.apply(change) {
+            publish(next)
+        }
+    }
+
+    private func publish(_ next: ChannelSnapshot) {
+        snapshot = next
+        for observer in observers.values { observer.yield(next) }
+    }
+
+    // MARK: Actions
+
+    func send(_ text: String, to bufferID: String, replyTo: String?) async throws -> ChannelSendOutcome {
+        let id = try await worker.bufferID(for: bufferID)
+        switch try await client.sendMessage(buffer: id, text: text, replyTo: replyTo) {
+        case .sent: return .sent
+        case .failed: return .failed
+        case .uncertain: return .uncertain
+        }
+    }
+
+    func addReaction(_ emoji: String, messageID: String, in bufferID: String) async throws {
+        try await worker.addReaction(emoji, messageID: messageID, in: bufferID)
+    }
+
+    func removeReaction(_ emoji: String, messageID: String, in bufferID: String) async throws {
+        try await worker.removeReaction(emoji, messageID: messageID, in: bufferID)
+    }
+
+    func join(_ name: String, on networkID: String) async throws {
+        try await worker.join(name, on: networkID)
+    }
+
+    func openQuery(_ nick: String, on networkID: String) async throws {
+        try await worker.openQuery(nick, on: networkID)
+    }
+
+    func part(_ bufferID: String) async throws {
+        try await worker.part(bufferID)
+    }
+
+    /// Shows older lines the core already holds; when it holds none, asks
+    /// the server's history, whose arrival refetches the larger window.
+    func loadOlder(in bufferID: String) async throws {
+        if let next = try await worker.loadOlder(in: bufferID) {
+            publish(next)
+        }
+    }
+
+    func markRead(_ bufferID: String) async throws {
+        try await worker.markRead(bufferID)
+    }
+}
+
+/// Runs all synchronous Rust FFI reads, line window management, presentation
+/// mapping and snapshot diffing off `@MainActor` so UI frames never block on
+/// the core's mutex or UniFFI serialisation.
+private actor CoreChannelsWorker {
+    private let client: any ChannelsClientProtocol
+    private var core = ChannelsSnapshot(networks: [], buffers: [])
+    private var presented: [UInt64: [ChannelLine]] = [:]
+    private var lastSeq: [UInt64: Int64] = [:]
+    private var limits: [UInt64: Int] = [:]
+    private var lastSnapshot = ChannelSnapshot(networks: [])
+
+    init(client: any ChannelsClientProtocol) {
+        self.client = client
+    }
+
+    func apply(_ change: ChannelsChange) -> ChannelSnapshot? {
         var known = Set(core.buffers.map(\.id))
         let unknownBuffer = change.buffers.contains { !known.contains($0.bufferId) }
         if change.reload || change.stateChanged || unknownBuffer {
             core = client.snapshot()
             known = Set(core.buffers.map(\.id))
-            for id in Set(windows.keys).subtracting(known) { forget(id) }
+            for id in Set(presented.keys).subtracting(known) { forget(id) }
         }
         if change.reload {
             for buffer in core.buffers { refetch(buffer.id) }
         } else {
-            for buffer in core.buffers where windows[buffer.id] == nil { refetch(buffer.id) }
+            for buffer in core.buffers where presented[buffer.id] == nil { refetch(buffer.id) }
             for buffer in change.buffers where known.contains(buffer.bufferId) {
                 if buffer.reset || buffer.changedInPlace {
                     refetch(buffer.bufferId)
@@ -88,24 +160,71 @@ final class CoreChannelsService: ChannelsService {
                 }
             }
         }
-        publish()
+        return nextSnapshotIfChanged()
+    }
+
+    func loadOlder(in bufferID: String) throws -> ChannelSnapshot? {
+        let id = try bufferIDValue(for: bufferID)
+        let held = presented[id]?.count ?? 0
+        limits[id] = min(max(limits[id, default: CoreChannelsService.initialWindow], held) + CoreChannelsService.page, CoreChannelsService.maxWindow)
+        refetch(id)
+        if presented[id]?.count ?? 0 <= held {
+            try client.loadHistory(buffer: id, limit: UInt16(CoreChannelsService.page))
+        }
+        return nextSnapshotIfChanged()
+    }
+
+    func bufferID(for bufferID: String) throws -> UInt64 {
+        try bufferIDValue(for: bufferID)
+    }
+
+    func addReaction(_ emoji: String, messageID: String, in bufferID: String) throws {
+        try client.react(buffer: try bufferIDValue(for: bufferID), msgid: messageID, reaction: emoji)
+    }
+
+    func removeReaction(_ emoji: String, messageID: String, in bufferID: String) throws {
+        try client.unreact(buffer: try bufferIDValue(for: bufferID), msgid: messageID, reaction: emoji)
+    }
+
+    func join(_ name: String, on networkID: String) throws {
+        try client.joinChannel(networkId: networkID, channel: name, key: nil)
+    }
+
+    func openQuery(_ nick: String, on networkID: String) throws {
+        try client.openQuery(networkId: networkID, nick: nick)
+    }
+
+    func part(_ bufferID: String) throws {
+        try client.partChannel(buffer: try bufferIDValue(for: bufferID), reason: "")
+    }
+
+    func markRead(_ bufferID: String) throws {
+        try client.markRead(buffer: try bufferIDValue(for: bufferID))
+    }
+
+    private func bufferIDValue(for bufferID: String) throws -> UInt64 {
+        guard let id = UInt64(bufferID), core.buffers.contains(where: { $0.id == id }) else {
+            throw CoreChannelsServiceError.unknownConversation
+        }
+        return id
     }
 
     /// Fetches the conversation's window again: its newest lines, then older
     /// pages until it holds as many as the reader has asked for.
     private func refetch(_ id: UInt64) {
-        let limit = limits[id, default: Self.initialWindow]
+        let limit = limits[id, default: CoreChannelsService.initialWindow]
         do {
-            var window = try client.lines(buffer: id, anchor: .newest, limit: UInt32(min(limit, Self.maxCall)))
+            var window = try client.lines(buffer: id, anchor: .newest, limit: UInt32(min(limit, CoreChannelsService.maxCall)))
             while window.count < limit, let first = window.first {
                 let older = try client.lines(
                     buffer: id, anchor: .before(seq: first.seq),
-                    limit: UInt32(min(limit - window.count, Self.maxCall))
+                    limit: UInt32(min(limit - window.count, CoreChannelsService.maxCall))
                 )
                 if older.isEmpty { break }
                 window.insert(contentsOf: older, at: 0)
             }
-            store(window, for: id)
+            let trimmed = window.suffix(CoreChannelsService.maxWindow)
+            store(trimmed.map(ChannelLine.init(core:)), lastSeq: trimmed.last?.seq, for: id)
         } catch {
             forget(id)
         }
@@ -114,20 +233,22 @@ final class CoreChannelsService: ChannelsService {
     /// Appends the lines after the newest held one. A held anchor that the
     /// core no longer has means the window moved, so it is fetched again.
     private func catchUp(_ id: UInt64, to newest: Int64?) {
-        guard var window = windows[id], let last = window.last?.seq else {
+        guard var lines = presented[id], let last = lastSeq[id] else {
             refetch(id)
             return
         }
         guard newest != last else { return }
-        var seen = Set(window.map(\.seq))
+        var seen = Set(lines.compactMap { Int64($0.id) })
         var anchor = last
         do {
             while true {
-                let page = try client.lines(buffer: id, anchor: .after(seq: anchor), limit: UInt32(Self.page))
-                for line in page where seen.insert(line.seq).inserted { window.append(line) }
-                guard page.count == Self.page, let next = page.last?.seq else { break }
+                let page = try client.lines(buffer: id, anchor: .after(seq: anchor), limit: UInt32(CoreChannelsService.page))
+                for line in page where seen.insert(line.seq).inserted {
+                    lines.append(ChannelLine(core: line))
+                }
+                guard page.count == CoreChannelsService.page, let next = page.last?.seq else { break }
                 anchor = next
-                if window.count > Self.maxWindow {
+                if lines.count > CoreChannelsService.maxWindow {
                     // Stopping here would leave out the newest lines;
                     // fetch the window from the newest line backwards.
                     refetch(id)
@@ -138,91 +259,38 @@ final class CoreChannelsService: ChannelsService {
             refetch(id)
             return
         }
-        store(window, for: id)
+        let trimmed = Array(lines.suffix(CoreChannelsService.maxWindow))
+        store(trimmed, lastSeq: trimmed.last.flatMap { Int64($0.id) }, for: id)
     }
 
-    private func store(_ window: [IrcTranscriptLine], for id: UInt64) {
-        let window = Array(window.suffix(Self.maxWindow))
-        windows[id] = window
-        limits[id] = max(limits[id, default: Self.initialWindow], window.count)
-        presented[id] = window.map(ChannelLine.init(core:))
+    private func store(_ lines: [ChannelLine], lastSeq newest: Int64?, for id: UInt64) {
+        presented[id] = lines
+        lastSeq[id] = newest
+        limits[id] = max(limits[id, default: CoreChannelsService.initialWindow], lines.count)
     }
 
     private func forget(_ id: UInt64) {
-        windows.removeValue(forKey: id)
         presented.removeValue(forKey: id)
+        lastSeq.removeValue(forKey: id)
         limits.removeValue(forKey: id)
     }
 
-    private func publish() {
+    private func nextSnapshotIfChanged() -> ChannelSnapshot? {
+        let buffersByNetwork = Dictionary(grouping: core.buffers, by: \.key.networkId)
         let next = ChannelSnapshot(networks: core.networks.map { network in
-            ChannelNetwork(
+            let states = buffersByNetwork[network.id] ?? []
+            return ChannelNetwork(
                 id: network.id,
                 name: network.name,
-                buffers: core.buffers.filter { $0.key.networkId == network.id }.map { state in
+                buffers: states.map { state in
                     ChannelBuffer(core: state, lines: presented[state.id] ?? [], networkName: network.name)
                 },
                 status: ChannelConnectionStatus(core: network.status)
             )
         })
-        guard next != snapshot else { return }
-        snapshot = next
-        for observer in observers.values { observer.yield(next) }
-    }
-
-    // MARK: Actions
-
-    private func buffer(_ bufferID: String) throws -> UInt64 {
-        guard let id = UInt64(bufferID), core.buffers.contains(where: { $0.id == id }) else {
-            throw CoreChannelsServiceError.unknownConversation
-        }
-        return id
-    }
-
-    func send(_ text: String, to bufferID: String, replyTo: String?) async throws -> ChannelSendOutcome {
-        let id = try buffer(bufferID)
-        switch try await client.sendMessage(buffer: id, text: text, replyTo: replyTo) {
-        case .sent: return .sent
-        case .failed: return .failed
-        case .uncertain: return .uncertain
-        }
-    }
-
-    func addReaction(_ emoji: String, messageID: String, in bufferID: String) async throws {
-        try client.react(buffer: try buffer(bufferID), msgid: messageID, reaction: emoji)
-    }
-
-    func removeReaction(_ emoji: String, messageID: String, in bufferID: String) async throws {
-        try client.unreact(buffer: try buffer(bufferID), msgid: messageID, reaction: emoji)
-    }
-
-    func join(_ name: String, on networkID: String) async throws {
-        try client.joinChannel(networkId: networkID, channel: name, key: nil)
-    }
-
-    func openQuery(_ nick: String, on networkID: String) async throws {
-        try client.openQuery(networkId: networkID, nick: nick)
-    }
-
-    func part(_ bufferID: String) async throws {
-        try client.partChannel(buffer: try buffer(bufferID), reason: "")
-    }
-
-    /// Shows older lines the core already holds; when it holds none, asks
-    /// the server's history, whose arrival refetches the larger window.
-    func loadOlder(in bufferID: String) async throws {
-        let id = try buffer(bufferID)
-        let held = windows[id]?.count ?? 0
-        limits[id] = min(max(limits[id, default: Self.initialWindow], held) + Self.page, Self.maxWindow)
-        refetch(id)
-        if windows[id]?.count ?? 0 <= held {
-            try client.loadHistory(buffer: id, limit: UInt16(Self.page))
-        }
-        publish()
-    }
-
-    func markRead(_ bufferID: String) async throws {
-        try client.markRead(buffer: try buffer(bufferID))
+        guard next != lastSnapshot else { return nil }
+        lastSnapshot = next
+        return next
     }
 }
 

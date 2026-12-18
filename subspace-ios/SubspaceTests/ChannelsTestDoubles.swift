@@ -11,16 +11,24 @@ final class FakeChannelsCore: ChannelsClientProtocol, @unchecked Sendable {
     /// Anchors whose `after` page fails, as a folded or dropped anchor does.
     var missingAnchors: Set<Int64> = []
     private(set) var calls: [String] = []
+    private(set) var mainThreadCalls: [String] = []
     private(set) var observer: (any ChannelsObserver)?
     private(set) var provider: (any IrcCredentialProvider)?
     private(set) var configured: [IrcNetworkConfig] = []
 
     private func record(_ call: String) {
-        lock.withLock { calls.append(call) }
+        let onMain = Thread.isMainThread
+        lock.withLock {
+            calls.append(call)
+            if onMain { mainThreadCalls.append(call) }
+        }
     }
 
     func clearCalls() {
-        lock.withLock { calls.removeAll() }
+        lock.withLock {
+            calls.removeAll()
+            mainThreadCalls.removeAll()
+        }
     }
 
     func configureNetworks(configs: [IrcNetworkConfig], highlights: [String]) throws {
@@ -71,7 +79,10 @@ final class FakeChannelsCore: ChannelsClientProtocol, @unchecked Sendable {
     func setCredentialProvider(provider: (any IrcCredentialProvider)?) { self.provider = provider }
     func setObserver(observer: (any ChannelsObserver)?) { self.observer = observer }
     func shutdown() { record("shutdown") }
-    func snapshot() -> ChannelsSnapshot { state }
+    func snapshot() -> ChannelsSnapshot {
+        record("snapshot")
+        return state
+    }
 }
 
 enum ChannelsFixture {
