@@ -262,3 +262,25 @@ fn people_filters_combine_roles_and_clear_them_independently(cx: &mut TestAppCon
     assert!(!params.iter().any(|(key, _)| key == "assignee"));
     assert!(params.contains(&("owner".into(), "none".into())));
 }
+
+#[gpui_kit::test]
+fn trackers_returns_to_the_previous_type_with_other_choices_intact(cx: &mut TestAppContext) {
+    let (board, cx) = listed(cx);
+    board.update(cx, |board, _| {
+        board.filters.pick("type:issue");
+        board.filters.pick("priority:2");
+        board.filters.pick("owner:me");
+    });
+    click(cx, "issues-trackers");
+    assert!(parameters(&board, cx).contains(&("type".into(), "tracker".into())));
+    board.update(cx, |board, cx| {
+        board.set_list_project(crate::model::ProjectScope::AllProjects);
+        board.set_tab(crate::model::Tab::Backlog, cx);
+    });
+    render(cx);
+    click(cx, "issues-trackers");
+    let params = parameters(&board, cx);
+    assert!(params.contains(&("type".into(), "issue".into())));
+    assert!(params.contains(&("owner".into(), "me".into())));
+    assert!(params.contains(&("priority".into(), "2".into())));
+}

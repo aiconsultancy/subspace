@@ -176,6 +176,7 @@ fn apply(issues: &mut Issues, values: &[String], cx: &mut Context<Issues>) {
         }
         filters.pick(value);
     }
+    issues.filter_menu_state.kind_before_trackers = None;
     issues.filters = filters;
     issues.rescope(cx);
 }

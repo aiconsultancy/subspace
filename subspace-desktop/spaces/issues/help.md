@@ -179,6 +179,7 @@ toolbar.
 | **Search issues** | Searches the current view after a short typing pause. If a filter hides a match, the list offers an action such as **Show all issues** or **Clear filters**. The action keeps your search. An exact identifier takes precedence over text matches. |
 | Initiatives | Choose from your Subspace initiative memberships in the navigator, or the initiative picker while the navigator is hidden. One initiative is selected at a time, the same in Channels: the one you last chose, or your first. |
 | Projects | Choose an active project in the current initiative in the navigator, or the project picker while the navigator is hidden. Once your initiatives are read, Issues lists the selected initiative's projects only; before then, or while they cannot be read or the API does not list them, it lists every project and **All projects**. |
+| **Trackers** | Show only trackers in the current search. **Back to issues** restores the previous type filter. |
 | **Owner or assignee** / **People** | My issues includes both roles for **Me**. In other views, select one or more assignees and owners. An issue must match one selection in each active role. Select a person again to remove them or clear a role with **All assignees** or **All owners**. Services without owners show **Assignee**. |
 | **Priority** | Select priorities from **No priority** to **Low**, or clear with **Any priority**. |
 | **Filters** | Filter by status, type or due date, include archived issues, or switch **Compact view** on or off. |

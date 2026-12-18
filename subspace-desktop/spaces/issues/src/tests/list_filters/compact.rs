@@ -154,9 +154,18 @@ fn saved_people_restore_by_id_and_agents_are_only_assignees(cx: &mut TestAppCont
     let (board, cx) = board_with_hub(&fixture, cx);
     settle_board(&board, cx, |board| board.listing.content().is_some());
     render(cx);
+    let fixed = |board: &crate::Issues| {
+        crate::filter_menu::FilterMenu::Assignee
+            .options(board)
+            .into_iter()
+            .map(|option| option.value)
+            .collect::<Vec<_>>()
+    };
+    let original = board.read_with(cx, |board, _| fixed(board));
     click(cx, "issues-assignee-button");
     settle_board(&board, cx, |board| board.filter_menu_state.people.is_some());
     board.read_with(cx, |board, _| {
+        assert!(fixed(board).starts_with(&original));
         let options = crate::filter_menu::all(board);
         let available = |id: &str| options.iter().any(|o| o.value.as_str() == id);
         assert!(available("owner:fixture-human"));
