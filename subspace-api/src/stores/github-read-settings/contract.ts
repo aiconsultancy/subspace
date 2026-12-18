@@ -40,6 +40,18 @@ export type RepositoryMapping = {
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
+export type DeploymentStatusCursor = {
+  readonly occurredAt: Date;
+  readonly repository: string;
+  readonly deploymentId: string;
+  readonly statusId: string;
+};
+
+export type DeploymentStatusPage = {
+  readonly after?: DeploymentStatusCursor;
+  readonly limit?: number;
+};
+
 /** The reads of one request. PostgreSQL runs them directly; SQLite runs them in one snapshot. */
 export type GithubReadReads = {
   /** The caller's scope; `null` for administrators and for organisations that do not scope initiatives. */
@@ -63,6 +75,7 @@ export type GithubReadReads = {
   readonly deploymentStatuses: (
     organisationId: string,
     projectId: string,
+    page?: DeploymentStatusPage,
   ) => Query<DeploymentStatusRow[]>;
   /** The project's repositories in repository order. */
   readonly repositories: (organisationId: string, projectId: string) => Query<RepositoryMapping[]>;

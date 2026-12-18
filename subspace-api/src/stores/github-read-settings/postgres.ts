@@ -26,13 +26,16 @@ import { repositoryEdits } from "./repository-edits";
 
 const versionCas = projectVersionCas(projects, sql`now()`);
 
-const query = githubProjectQueries({
-  projectRepositories,
-  projects,
-  pullRequestLinks,
-  pullRequests,
-  githubDeploymentStatuses,
-});
+const query = githubProjectQueries(
+  {
+    projectRepositories,
+    projects,
+    pullRequestLinks,
+    pullRequests,
+    githubDeploymentStatuses,
+  },
+  sql`date_trunc('milliseconds', ${githubDeploymentStatuses.occurredAt})`,
+);
 
 function readsPostgres(db: EffectPgDatabase): GithubReadReads {
   return {
@@ -46,13 +49,17 @@ function readsPostgres(db: EffectPgDatabase): GithubReadReads {
         .from(pullRequestLinks)
         .innerJoin(pullRequests, query.pullJoin(organisationId))
         .where(query.pulls(organisationId, issue, includeInactive, scoped)),
-    deploymentStatuses: (organisationId, projectId) =>
-      db
+    deploymentStatuses: (organisationId, projectId, page) => {
+      const base = db
         .select({ status: githubDeploymentStatuses })
         .from(githubDeploymentStatuses)
         .innerJoin(projectRepositories, query.deploymentJoin(organisationId, projectId))
-        .where(eq(githubDeploymentStatuses.organisationId, organisationId))
-        .pipe(Effect.map((rows) => rows.map(({ status }) => status))),
+        .where(query.deploymentWhere(organisationId, page?.after))
+        .orderBy(...query.deploymentOrder);
+      return (page?.limit === undefined ? base : base.limit(page.limit)).pipe(
+        Effect.map((rows) => rows.map(({ status }) => status)),
+      );
+    },
     repositories: (organisationId, projectId) =>
       db
         .select({

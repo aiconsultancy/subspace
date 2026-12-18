@@ -1,5 +1,5 @@
 import { type AnswerHistoryRow, decisionDetailWith } from "./answer-history";
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
@@ -31,11 +31,13 @@ import {
   decisionNotFound,
   decisionViewWith,
   groupDecisionLinks,
-  pageRevisions,
+  readRevisionCursor,
   relatedDecisionIds,
   requireNotWaiting,
   revisionDetailWith,
   revisionHistory,
+  revisionPage,
+  syntheticRevision,
   type SearchPlan,
 } from "./contract";
 
@@ -323,8 +325,37 @@ export function listRevisionsPostgres(
 ) {
   return Effect.gen(function* () {
     const access = yield* loadAccess(db, member);
-    const { current, rows } = yield* revisionsPostgres(db, member, access, id);
-    return yield* pageRevisions(member, current, rows, query);
+    const { row, links, related } = yield* currentDecisionProjection(db, member, access, id);
+    const current = yield* decisionViewWith(access, row, links, related);
+    const afterNumber = yield* readRevisionCursor(member, current.id, query.cursor);
+    const limit = query.limit ?? 50;
+    const baseWhere = queries(member).revisions(current.id);
+    const rows = yield* db
+      .select({
+        id: decisionRevisions.id,
+        number: decisionRevisions.number,
+        savedAt: decisionRevisions.savedAt,
+        changedFields: decisionRevisions.changedFields,
+        savedBy: decisionRevisions.savedBy,
+      })
+      .from(decisionRevisions)
+      .where(
+        afterNumber === undefined
+          ? baseWhere
+          : and(baseWhere, lt(decisionRevisions.number, afterNumber)),
+      )
+      .orderBy(desc(decisionRevisions.number))
+      .limit(limit + 1);
+    if (rows.length > 0) return revisionPage(member, current.id, rows, limit);
+    if (afterNumber === undefined || current.revisionNumber < afterNumber) {
+      const [anySaved] = yield* db
+        .select({ id: decisionRevisions.id })
+        .from(decisionRevisions)
+        .where(baseWhere)
+        .limit(1);
+      if (!anySaved) return revisionPage(member, current.id, [syntheticRevision(current)], limit);
+    }
+    return revisionPage(member, current.id, [], limit);
   });
 }
 

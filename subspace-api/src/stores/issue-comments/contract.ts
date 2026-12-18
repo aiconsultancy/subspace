@@ -2,6 +2,7 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { Member } from "../../identity";
 import type { mediaDescriptor } from "../../issue-media";
+import type { InboxCursorAnchor } from "../../paging";
 import type { problem } from "../../problems";
 import type { comments, decisions, issueActivity, issues, users } from "../../schema";
 import type { AuditFields } from "../audit/contract";
@@ -59,7 +60,10 @@ export type IssueCommentReadStore = {
     body: string | null | undefined,
     strict: boolean,
   ) => Effect.Effect<readonly CommentMedia[], EffectDrizzleQueryError | MediaProblem>;
-  readonly timeline: (issueId: string) => Query<readonly CommentTimelineEntry[]>;
+  readonly timeline: (
+    issueId: string,
+    page?: { readonly after?: InboxCursorAnchor; readonly limit?: number },
+  ) => Query<readonly CommentTimelineEntry[]>;
   readonly visibleTimelineData: (
     projectId: string,
     entries: readonly CommentTimelineEntry[],

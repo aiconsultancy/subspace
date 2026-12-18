@@ -33,14 +33,17 @@ export function readsSqlite(tx: SqliteTransaction): GithubReadReads {
         .from(sqlite.pullRequestLinks)
         .innerJoin(sqlite.pullRequests, query.pullJoin(organisationId))
         .where(query.pulls(organisationId, issue, includeInactive, scoped)),
-    deploymentStatuses: (organisationId, projectId) => {
+    deploymentStatuses: (organisationId, projectId, page) => {
       const organisation = canonical(organisationId);
-      return tx
+      const base = tx
         .select({ status: sqlite.githubDeploymentStatuses })
         .from(sqlite.githubDeploymentStatuses)
         .innerJoin(sqlite.projectRepositories, query.deploymentJoin(organisation, projectId))
-        .where(eq(sqlite.githubDeploymentStatuses.organisationId, organisation))
-        .pipe(Effect.map((rows) => rows.map(({ status }) => status)));
+        .where(query.deploymentWhere(organisation, page?.after))
+        .orderBy(...query.deploymentOrder);
+      return (page?.limit === undefined ? base : base.limit(page.limit)).pipe(
+        Effect.map((rows) => rows.map(({ status }) => status)),
+      );
     },
     repositories: (organisationId, projectId) =>
       tx

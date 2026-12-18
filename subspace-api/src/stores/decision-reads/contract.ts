@@ -2,8 +2,8 @@ import type { AnswerChangeItem } from "./answer-history";
 import { Effect } from "effect";
 import { withQuotedEvidenceNull } from "../../decision-provenance";
 import { type Member, memberKind } from "../../identity";
-import { page } from "../../paging";
-import { validationProblem } from "../../problems";
+import { cursorAfter, cursorAnchor } from "../../paging";
+import { problem, validationProblem } from "../../problems";
 import type { decisions, projects } from "../../schema";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
 import {
@@ -419,7 +419,12 @@ export function decisionCounts(
   return counts;
 }
 
-export function revisionItem(row: RevisionRecord): RevisionItem {
+export type RevisionSummaryRow = Pick<
+  RevisionRecord,
+  "id" | "number" | "savedAt" | "changedFields" | "savedBy"
+>;
+
+export function revisionItem(row: RevisionSummaryRow): RevisionItem {
   return {
     id: row.id,
     number: row.number,
@@ -429,41 +434,55 @@ export function revisionItem(row: RevisionRecord): RevisionItem {
   };
 }
 
+export function syntheticRevision(current: DecisionDto): RevisionRecord {
+  return {
+    id: current.id,
+    number: current.revisionNumber,
+    savedAt: new Date(current.updatedAt),
+    savedBy: current.recordedBy,
+    snapshot: current,
+    changedFields: [],
+  };
+}
+
 /** Saved revisions in ascending order, or the current decision as the only revision when none were saved. */
 export function revisionHistory(
   current: DecisionDto,
   rows: readonly RevisionRecord[],
 ): readonly RevisionRecord[] {
-  if (rows.length) return rows;
-  return [
-    {
-      id: current.id,
-      number: current.revisionNumber,
-      savedAt: new Date(current.updatedAt),
-      savedBy: current.recordedBy,
-      snapshot: current,
-      changedFields: [],
-    },
-  ];
+  return rows.length ? rows : [syntheticRevision(current)];
 }
 
-export function pageRevisions(
+const revisionScope = (scope: DecisionScope, decisionId: string) => ({
+  org: scope.organisationId,
+  decisionId,
+});
+
+const revisionKey = (number: number) => String(2147483647 - number).padStart(10, "0");
+
+export function readRevisionCursor(scope: DecisionScope, decisionId: string, cursor?: string) {
+  return Effect.flatMap(cursorAnchor(revisionScope(scope, decisionId), cursor), (anchor) => {
+    if (anchor === undefined) return Effect.succeed(undefined);
+    if (/^\d{10}$/u.test(anchor)) return Effect.succeed(2147483647 - Number(anchor));
+    return Effect.fail(problem(400, "The cursor is invalid for these filters."));
+  });
+}
+
+export function revisionPage(
   scope: DecisionScope,
-  current: { readonly id: string },
-  rows: readonly RevisionRecord[],
-  query: { readonly limit?: number; readonly cursor?: string },
+  decisionId: string,
+  rows: readonly RevisionSummaryRow[],
+  limit = 50,
 ) {
-  const key = (row: RevisionRecord) => String(2147483647 - row.number).padStart(10, "0");
-  return Effect.map(
-    page(
-      [...rows].reverse(),
-      { org: scope.organisationId, decisionId: current.id },
-      key,
-      query.limit,
-      query.cursor,
-    ),
-    (result) => ({ ...result, items: result.items.map(revisionItem) }),
-  );
+  const items = rows.slice(0, limit);
+  const last = items.at(-1);
+  return {
+    items: items.map(revisionItem),
+    nextCursor:
+      last !== undefined && rows.length > limit
+        ? cursorAfter(revisionScope(scope, decisionId), revisionKey(last.number))
+        : null,
+  };
 }
 
 /**

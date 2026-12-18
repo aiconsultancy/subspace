@@ -9,7 +9,7 @@ import type {
   ResolveComment,
 } from "../../issue-contract";
 import { validatedMentionsWith } from "../../mentions";
-import { byKey, cursorAfter, page } from "../../paging";
+import { byKey, cursorAfter, encodeInboxCursor, page, readInboxCursor } from "../../paging";
 import { problem } from "../../problems";
 import { person } from "../../projects";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
@@ -20,7 +20,6 @@ import { activityDto } from "../issue-summary/summary";
 import type {
   CommentRecord,
   CommentRow,
-  CommentTimelineEntry,
   CommentUpdate,
   IssueCommentReadStore,
   IssueCommentStore,
@@ -40,9 +39,6 @@ export type CommentQuery = {
 
 export const commentKey = ({ comment }: Pick<CommentRecord, "comment">) =>
   `${dateTime(comment.createdAt)}:${comment.id}`;
-
-const timelineKey = ({ event }: CommentTimelineEntry) =>
-  `${String(Number.MAX_SAFE_INTEGER - event.createdAt.valueOf()).padStart(16, "0")}:${event.id}`;
 
 function requireIssue(store: Pick<IssueCommentReadStore, "issueByReference">, reference: string) {
   return Effect.gen(function* () {
@@ -218,15 +214,17 @@ export function issueTimelineWith(
 ) {
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
-    const rows = yield* store.timeline(issue.id);
-    const result = yield* page(
-      [...rows].sort(byKey(timelineKey)),
-      { org: member.organisationId, timeline: issue.id },
-      timelineKey,
-      query.limit,
-      query.cursor,
-    );
-    const data = yield* store.visibleTimelineData(issue.projectId, result.items);
+    const scope = { org: member.organisationId, timeline: issue.id };
+    const after = yield* readInboxCursor(scope, query.cursor);
+    const limit = query.limit ?? 50;
+    const rows = yield* store.timeline(issue.id, { after, limit: limit + 1 });
+    const pagedItems = rows.slice(0, limit);
+    const last = pagedItems.at(-1);
+    const nextCursor =
+      last !== undefined && rows.length > limit
+        ? encodeInboxCursor(scope, { createdAt: last.event.createdAt, id: last.event.id })
+        : null;
+    const data = yield* store.visibleTimelineData(issue.projectId, pagedItems);
     const ids = [
       ...new Set(
         data.flatMap(({ decisionId }) =>
@@ -235,7 +233,7 @@ export function issueTimelineWith(
       ),
     ];
     const decisions = ids.length ? yield* store.decisionRefs(ids) : [];
-    const items = yield* Effect.forEach(result.items, ({ event, actor }, index) =>
+    const items = yield* Effect.forEach(pagedItems, ({ event, actor }, index) =>
       Effect.gen(function* () {
         const commentId = event.data.commentId;
         const [row] =
@@ -253,7 +251,7 @@ export function issueTimelineWith(
         };
       }),
     );
-    return { ...result, items, references: { decisions } };
+    return { nextCursor, items, references: { decisions } };
   });
 }
 

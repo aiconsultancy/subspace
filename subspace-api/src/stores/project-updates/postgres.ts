@@ -9,19 +9,27 @@ import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { ProjectUpdateStore } from "./contract";
 import { projectUpdateEditValues, projectUpdateQueries } from "./query";
 
-const query = projectUpdateQueries(projectUpdates, projects, users);
+const query = projectUpdateQueries(
+  projectUpdates,
+  projects,
+  users,
+  sql`date_trunc('milliseconds', ${projectUpdates.createdAt})`,
+);
 
 export function projectUpdatesPostgres(db: EffectPgDatabase): ProjectUpdateStore {
   return {
     ...projectAccessPostgres(db),
     projectLookup: (organisation, reference, policy) =>
       lookupProjectPostgres(db, organisation, reference, policy),
-    updates: (organisationId, projectId) =>
-      db
+    updates: (organisationId, projectId, page) => {
+      const base = db
         .select({ row: projectUpdates, author: users })
         .from(projectUpdates)
         .innerJoin(users, query.authorJoin(organisationId))
-        .where(query.scope(organisationId, projectId)),
+        .where(query.listWhere(organisationId, projectId, page))
+        .orderBy(...query.order);
+      return page?.limit === undefined ? base : base.limit(page.limit);
+    },
     mentionPeople: (member, ids) => mentionPeople(db, member, ids),
     insert: (organisationId, projectId, authorId, fields) =>
       db

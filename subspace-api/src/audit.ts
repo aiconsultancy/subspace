@@ -10,7 +10,7 @@ import {
   waitingForInitiative,
 } from "./stores/initiative-access/policy";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { byKey, page } from "./paging";
+import { encodeInboxCursor, readInboxCursor } from "./paging";
 import { endpointErrors, problem } from "./problems";
 import {
   type AuditActor,
@@ -97,6 +97,19 @@ export function listAuditWith(
     const policy = yield* store.scope(member);
     const projectId = project ? yield* readAuditProject(store, member, policy, project) : undefined;
     if (!projectId && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+    const scope = {
+      org: member.organisationId,
+      member: member.id,
+      projectId,
+      entityType: input.entityType,
+      entityId: input.entityId,
+      action: input.action,
+      actorId: input.actorId,
+      from: input.from?.epochMilliseconds,
+      to: input.to?.epochMilliseconds,
+    };
+    const after = yield* readInboxCursor(scope, input.cursor);
+    const limit = input.limit ?? 50;
     const rows = yield* store.select({
       organisationId: member.organisationId,
       agentVisibleOnly: Boolean(member.agentRank),
@@ -109,8 +122,10 @@ export function listAuditWith(
       actorId: actorId?.toLowerCase(),
       from: from ? new Date(from.epochMilliseconds) : undefined,
       to: to ? new Date(to.epochMilliseconds) : undefined,
+      after,
+      limit: limit + 1,
     } satisfies AuditFilter);
-    return yield* auditPage(store, member, policy, rows, input, projectId);
+    return yield* auditPage(store, member, policy, rows, scope, limit);
   });
 }
 
@@ -134,33 +149,25 @@ function auditPage(
   member: AuditActor,
   policy: InitiativePolicy | null,
   rows: readonly AuditRow[],
-  input: typeof AuditQuery.Type,
-  projectId?: string,
+  scope: object,
+  limit: number,
 ) {
   return Effect.gen(function* () {
-    const key = (row: AuditRow) =>
-      `${String(Number.MAX_SAFE_INTEGER - row.occurredAt.valueOf()).padStart(16, "0")}:${row.id}`;
-    const scope = {
-      org: member.organisationId,
-      member: member.id,
-      projectId,
-      entityType: input.entityType,
-      entityId: input.entityId,
-      action: input.action,
-      actorId: input.actorId,
-      from: input.from?.epochMilliseconds,
-      to: input.to?.epochMilliseconds,
-    };
-    const result = yield* page([...rows].sort(byKey(key)), scope, key, input.limit, input.cursor);
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    const nextCursor =
+      last !== undefined && rows.length > limit
+        ? encodeInboxCursor(scope, { createdAt: last.occurredAt, id: last.id })
+        : null;
     const changes = yield* scopeWorkReferencesWith(
       store.workReferences,
       member,
       policy,
-      result.items.map(({ changes, projectId }) => ({ data: changes, projectId })),
+      items.map(({ changes, projectId }) => ({ data: changes, projectId })),
     );
     return {
-      ...result,
-      items: result.items.map((row, index) => {
+      nextCursor,
+      items: items.map((row, index) => {
         const attribution = row.changes.relayedCrew;
         const crew = Schema.is(RelayedCrew)(attribution) ? attribution : null;
         return {

@@ -1,0 +1,424 @@
+import { describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { listAuditWith } from "../src/audit";
+import { openSqlite } from "../src/db/sqlite";
+import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
+import * as sqlite from "../src/db/sqlite-schema";
+import type { Member } from "../src/identity";
+import { sqliteAuditStore } from "../src/stores/audit/sqlite";
+import { listDeploymentStatusesWith } from "../src/stores/github-read-settings/policy";
+import { githubReadSettingsSqlite } from "../src/stores/github-read-settings/sqlite";
+import { issueTimelineWith } from "../src/stores/issue-comments/policy";
+import { sqliteIssueCommentReadStore } from "../src/stores/issue-comments/sqlite";
+import { listProjectUpdatesWith } from "../src/stores/project-updates/policy";
+import { projectUpdatesSqlite } from "../src/stores/project-updates/sqlite";
+import { isolatedSqliteDatabase } from "./local-sqlite";
+
+const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+
+const ORG = uuid(0x1001);
+const USER = uuid(0x1002);
+const PROJECT = uuid(0x1003);
+const STATE = uuid(0x1004);
+const ISSUE = uuid(0x1005);
+
+const loadMember = (db: Parameters<typeof sqliteAuditStore>[0]) =>
+  db
+    .select()
+    .from(sqlite.users)
+    .where(eq(sqlite.users.id, USER))
+    .pipe(Effect.map(([row]): Member => ({ ...row!, source: "rest" })));
+
+async function withSeededDb<T>(use: (path: string) => Promise<T>) {
+  const { path, drop } = await isolatedSqliteDatabase();
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* openSqlite(path);
+          yield* db.insert(sqlite.organisations).values({
+            id: ORG,
+            provider: "workos",
+            externalId: ORG,
+          });
+          yield* db.insert(sqlite.users).values({
+            id: USER,
+            organisationId: ORG,
+            subject: "alice",
+            email: "alice@example.com",
+            displayName: "Alice",
+            role: "admin",
+          });
+          yield* db.insert(sqlite.projects).values({
+            id: PROJECT,
+            organisationId: ORG,
+            key: "KEY",
+            name: "Keyset",
+            leadId: USER,
+            createdByUserId: USER,
+            defaultStateId: STATE,
+          });
+          yield* db.insert(sqlite.states).values({
+            id: STATE,
+            organisationId: ORG,
+            projectId: PROJECT,
+            ...workflowStateNameValues({ name: "Todo" }),
+            type: "unstarted",
+            position: 1,
+          });
+          yield* db.insert(sqlite.issues).values({
+            id: ISSUE,
+            organisationId: ORG,
+            projectId: PROJECT,
+            number: 1,
+            identifier: "KEY-1",
+            ...issueTextValues({ title: "Keyset issue", summary: "Summary" }),
+            stateId: STATE,
+            createdById: USER,
+          });
+          yield* db.insert(sqlite.projectRepositories).values({
+            organisationId: ORG,
+            projectId: PROJECT,
+            repository: "acme/app",
+          });
+        }),
+      ),
+    );
+    return await use(path);
+  } finally {
+    await drop();
+  }
+}
+
+describe("SQL keyset pagination", () => {
+  test("audit list bounds SQL fetches to limit + 1, breaks ties by ID, and rejects mismatched cursor scope", async () => {
+    await withSeededDb(async (path) => {
+      const tNew = new Date("2026-06-01T12:00:00.000Z");
+      const tTie = new Date("2026-06-01T11:00:00.000Z");
+      const ids = [uuid(0x2001), uuid(0x2002), uuid(0x2003), uuid(0x2004)];
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            yield* db.insert(sqlite.auditLogs).values([
+              {
+                id: ids[0]!,
+                organisationId: ORG,
+                occurredAt: tNew,
+                action: "issue.created",
+                actorType: "human",
+                actorId: USER,
+                actorDisplayName: "Alice",
+                source: "rest",
+                entityType: "Issue",
+                entityId: ISSUE,
+                projectId: PROJECT,
+                summary: "Newest",
+                changes: {},
+              },
+              {
+                id: ids[2]!,
+                organisationId: ORG,
+                occurredAt: tTie,
+                action: "issue.updated",
+                actorType: "human",
+                actorId: USER,
+                actorDisplayName: "Alice",
+                source: "rest",
+                entityType: "Issue",
+                entityId: ISSUE,
+                projectId: PROJECT,
+                summary: "Tie B",
+                changes: {},
+              },
+              {
+                id: ids[1]!,
+                organisationId: ORG,
+                occurredAt: tTie,
+                action: "issue.updated",
+                actorType: "human",
+                actorId: USER,
+                actorDisplayName: "Alice",
+                source: "rest",
+                entityType: "Issue",
+                entityId: ISSUE,
+                projectId: PROJECT,
+                summary: "Tie A",
+                changes: {},
+              },
+              {
+                id: ids[3]!,
+                organisationId: ORG,
+                occurredAt: tTie,
+                action: "issue.updated",
+                actorType: "human",
+                actorId: USER,
+                actorDisplayName: "Alice",
+                source: "rest",
+                entityType: "Issue",
+                entityId: ISSUE,
+                projectId: PROJECT,
+                summary: "Tie C",
+                changes: {},
+              },
+            ]);
+            const member = yield* loadMember(db);
+            const base = sqliteAuditStore(db);
+            const fetchedCounts: number[] = [];
+            const requestedLimits: (number | undefined)[] = [];
+            const spy = {
+              ...base,
+              select: (filter: Parameters<typeof base.select>[0]) => {
+                requestedLimits.push(filter.limit);
+                return base.select(filter).pipe(
+                  Effect.tap((rows) =>
+                    Effect.sync(() => {
+                      fetchedCounts.push(rows.length);
+                    }),
+                  ),
+                );
+              },
+            };
+
+            const page1 = yield* listAuditWith(spy, member, { limit: 2 });
+            expect(page1.items.map((r) => r.id)).toEqual([ids[0]!, ids[1]!]);
+            expect(page1.nextCursor).not.toBeNull();
+
+            const page2 = yield* listAuditWith(spy, member, {
+              limit: 2,
+              cursor: page1.nextCursor!,
+            });
+            expect(page2.items.map((r) => r.id)).toEqual([ids[2]!, ids[3]!]);
+            expect(page2.nextCursor).toBeNull();
+            expect(requestedLimits).toEqual([3, 3]);
+            expect(fetchedCounts).toEqual([3, 2]);
+
+            const wrongScope = yield* Effect.flip(
+              listAuditWith(spy, member, {
+                limit: 2,
+                entityType: "Project",
+                cursor: page1.nextCursor!,
+              }),
+            );
+            expect(wrongScope).toMatchObject({ status: 400 });
+          }),
+        ),
+      );
+    });
+  });
+
+  test("issue timeline bounds SQL fetches to limit + 1 and breaks timestamp ties by ID", async () => {
+    await withSeededDb(async (path) => {
+      const tTie = new Date("2026-06-01T10:00:00.000Z");
+      const ids = [uuid(0x3001), uuid(0x3002), uuid(0x3003)];
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            yield* db.insert(sqlite.issueActivity).values(
+              ids.map((id) => ({
+                id,
+                organisationId: ORG,
+                issueId: ISSUE,
+                actorId: USER,
+                source: "rest" as const,
+                kind: "issue.changed",
+                data: {},
+                createdAt: tTie,
+              })),
+            );
+            const member = yield* loadMember(db);
+            const limits: (number | undefined)[] = [];
+            yield* db.transaction((tx) =>
+              Effect.gen(function* () {
+                const base = sqliteIssueCommentReadStore(tx, member);
+                const spy = {
+                  ...base,
+                  timeline: (issueId: string, page?: Parameters<typeof base.timeline>[1]) => {
+                    limits.push(page?.limit);
+                    return base.timeline(issueId, page);
+                  },
+                };
+                const first = yield* issueTimelineWith(spy, member, "KEY-1", { limit: 2 });
+                expect(first.items.map((i) => i.id)).toEqual([ids[0]!, ids[1]!]);
+                expect(first.nextCursor).not.toBeNull();
+                const second = yield* issueTimelineWith(spy, member, "KEY-1", {
+                  limit: 2,
+                  cursor: first.nextCursor!,
+                });
+                expect(second.items.map((i) => i.id)).toEqual([ids[2]!]);
+                expect(second.nextCursor).toBeNull();
+                expect(limits).toEqual([3, 3]);
+              }),
+            );
+          }),
+        ),
+      );
+    });
+  });
+
+  test("project updates preserve previousHealth across page boundaries and bound SQL fetches", async () => {
+    await withSeededDb(async (path) => {
+      const ids = [uuid(0x4001), uuid(0x4002), uuid(0x4003)];
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            yield* db.insert(sqlite.projectUpdates).values([
+              {
+                id: ids[0]!,
+                organisationId: ORG,
+                projectId: PROJECT,
+                authorId: USER,
+                body: "Newest",
+                health: "onTrack",
+                createdAt: new Date("2026-06-03T00:00:00.000Z"),
+                updatedAt: new Date("2026-06-03T00:00:00.000Z"),
+              },
+              {
+                id: ids[1]!,
+                organisationId: ORG,
+                projectId: PROJECT,
+                authorId: USER,
+                body: "Middle",
+                health: "atRisk",
+                createdAt: new Date("2026-06-02T00:00:00.000Z"),
+                updatedAt: new Date("2026-06-02T00:00:00.000Z"),
+              },
+              {
+                id: ids[2]!,
+                organisationId: ORG,
+                projectId: PROJECT,
+                authorId: USER,
+                body: "Oldest",
+                health: "offTrack",
+                createdAt: new Date("2026-06-01T00:00:00.000Z"),
+                updatedAt: new Date("2026-06-01T00:00:00.000Z"),
+              },
+            ]);
+            const member = yield* loadMember(db);
+            const limits: (number | undefined)[] = [];
+            yield* db.transaction((tx) =>
+              Effect.gen(function* () {
+                const base = projectUpdatesSqlite(tx);
+                const spy = {
+                  ...base,
+                  updates: (
+                    org: string,
+                    projectId: string,
+                    page?: Parameters<typeof base.updates>[2],
+                  ) => {
+                    limits.push(page?.limit);
+                    return base.updates(org, projectId, page);
+                  },
+                };
+                const page1 = yield* listProjectUpdatesWith(spy, member, "KEY", { limit: 1 });
+                expect(page1.items.map((u) => [u.id, u.previousHealth])).toEqual([
+                  [ids[0]!, "atRisk"],
+                ]);
+                expect(page1.nextCursor).not.toBeNull();
+
+                const page2 = yield* listProjectUpdatesWith(spy, member, "KEY", {
+                  limit: 1,
+                  cursor: page1.nextCursor!,
+                });
+                expect(page2.items.map((u) => [u.id, u.previousHealth])).toEqual([
+                  [ids[1]!, "offTrack"],
+                ]);
+                expect(page2.nextCursor).not.toBeNull();
+
+                const single = yield* listProjectUpdatesWith(spy, member, "KEY", {
+                  updateId: ids[1]!,
+                });
+                expect(single.items.map((u) => [u.id, u.previousHealth])).toEqual([
+                  [ids[1]!, "offTrack"],
+                ]);
+                expect(single.nextCursor).toBeNull();
+                expect(limits).toEqual([2, 2, 1, 1]);
+              }),
+            );
+          }),
+        ),
+      );
+    });
+  });
+
+  test("deployment statuses bound SQL fetches and preserve lexicographical tie-breaking", async () => {
+    await withSeededDb(async (path) => {
+      const tTie = new Date("2026-06-01T12:00:00.000Z");
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            const member = yield* loadMember(db);
+            yield* db.insert(sqlite.githubDeploymentStatuses).values([
+              {
+                organisationId: ORG,
+                repository: "acme/app",
+                deploymentId: 2,
+                statusId: 10,
+                environment: "prod",
+                state: "success",
+                sha: "0".repeat(40),
+                occurredAt: tTie,
+              },
+              {
+                organisationId: ORG,
+                repository: "acme/app",
+                deploymentId: 10,
+                statusId: 2,
+                environment: "prod",
+                state: "success",
+                sha: "0".repeat(40),
+                occurredAt: tTie,
+              },
+              {
+                organisationId: ORG,
+                repository: "acme/app",
+                deploymentId: 10,
+                statusId: 10,
+                environment: "prod",
+                state: "success",
+                sha: "0".repeat(40),
+                occurredAt: tTie,
+              },
+            ]);
+            const store = githubReadSettingsSqlite(db);
+            const limits: (number | undefined)[] = [];
+            const spyStore = {
+              ...store,
+              reads: <A, E>(
+                work: (
+                  reads: Parameters<Parameters<typeof store.reads>[0]>[0],
+                ) => Effect.Effect<A, E>,
+              ) =>
+                store.reads((reads) =>
+                  work({
+                    ...reads,
+                    deploymentStatuses: (org, projectId, page) => {
+                      limits.push(page?.limit);
+                      return reads.deploymentStatuses(org, projectId, page);
+                    },
+                  }),
+                ),
+            };
+            const p1 = yield* listDeploymentStatusesWith(spyStore, member, "KEY", { limit: 2 });
+            expect(p1.items.map((s) => `${s.deploymentId}:${s.statusId}`)).toEqual([
+              "10:10",
+              "10:2",
+            ]);
+            expect(p1.nextCursor).not.toBeNull();
+            const p2 = yield* listDeploymentStatusesWith(spyStore, member, "KEY", {
+              limit: 2,
+              cursor: p1.nextCursor!,
+            });
+            expect(p2.items.map((s) => `${s.deploymentId}:${s.statusId}`)).toEqual(["2:10"]);
+            expect(p2.nextCursor).toBeNull();
+            expect(limits).toEqual([3, 3]);
+          }),
+        ),
+      );
+    });
+  });
+});

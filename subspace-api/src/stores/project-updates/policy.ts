@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { Member } from "../../identity";
 import { markdownMentions, mentionStatuses, validatedMentionsWith } from "../../mentions";
-import { byKey, page } from "../../paging";
+import { encodeInboxCursor, readInboxCursor } from "../../paging";
 import { problem } from "../../problems";
 import { person } from "../../projects";
 import { readProjectForWriteWith, readProjectWith } from "../project-access/policy";
@@ -26,15 +26,6 @@ export type ProjectUpdateWrite =
       };
     }
   | { readonly id: string; readonly remove: number };
-
-const updateKey = (row: UpdateRow) =>
-  `${String(Number.MAX_SAFE_INTEGER - row.createdAt.valueOf()).padStart(16, "0")}:${row.id}`;
-
-function newestFirst(store: ProjectUpdateReads, member: Member, projectId: string) {
-  return Effect.map(store.updates(member.organisationId, projectId), (rows) =>
-    [...rows].sort(byKey(({ row }) => updateKey(row))),
-  );
-}
 
 /** Run inside the caller's write lock, so the project and its updates do not change under it. */
 function writableProject(store: ProjectUpdateReads, member: Member, reference: string) {
@@ -100,29 +91,53 @@ export function listProjectUpdatesWith(
 ) {
   return Effect.gen(function* () {
     const { project } = yield* readProjectWith(store, member, reference);
-    const rows = yield* newestFirst(store, member, project.id);
-    const ordered = query.updateId ? rows.filter(({ row }) => row.id === query.updateId) : rows;
-    const previous = new Map(
-      rows.map(({ row }, index) => [row.id, rows[index + 1]?.row.health ?? null]),
-    );
-    const result = yield* page(
-      ordered,
-      { org: member.organisationId, projectUpdates: project.id, updateId: query.updateId },
-      ({ row }) => updateKey(row),
-      query.limit ?? 20,
-      query.cursor,
-    );
+    const scope = {
+      org: member.organisationId,
+      projectUpdates: project.id,
+      updateId: query.updateId,
+    };
+    const after = yield* readInboxCursor(scope, query.cursor);
+    const limit = query.limit ?? 20;
+    const includeContent = query.includeContent !== false;
+    if (query.updateId) {
+      const [entry] = yield* store.updates(member.organisationId, project.id, {
+        updateId: query.updateId,
+        after,
+        limit: 1,
+      });
+      if (!entry) return { items: [], nextCursor: null };
+      const [older] = yield* store.updates(member.organisationId, project.id, {
+        after: { createdAt: entry.row.createdAt, id: entry.row.id },
+        limit: 1,
+      });
+      return {
+        nextCursor: null,
+        items: [
+          yield* updateDto(
+            store,
+            member,
+            entry.row,
+            entry.author,
+            older?.row.health ?? null,
+            includeContent,
+          ),
+        ],
+      };
+    }
+    const rows = yield* store.updates(member.organisationId, project.id, {
+      after,
+      limit: limit + 1,
+    });
+    const pageRows = rows.slice(0, limit);
+    const last = pageRows.at(-1);
+    const nextCursor =
+      last !== undefined && rows.length > limit
+        ? encodeInboxCursor(scope, { createdAt: last.row.createdAt, id: last.row.id })
+        : null;
     return {
-      ...result,
-      items: yield* Effect.forEach(result.items, ({ row, author }) =>
-        updateDto(
-          store,
-          member,
-          row,
-          author,
-          previous.get(row.id) ?? null,
-          query.includeContent !== false,
-        ),
+      nextCursor,
+      items: yield* Effect.forEach(pageRows, ({ row, author }, index) =>
+        updateDto(store, member, row, author, rows[index + 1]?.row.health ?? null, includeContent),
       ),
     };
   });
@@ -138,9 +153,10 @@ export function changeProjectUpdateWith(
   return Effect.gen(function* () {
     const org = member.organisationId;
     const { project, actor } = yield* writableProject(store, member, reference);
-    const rows = yield* newestFirst(store, member, project.id);
-    const index = "id" in input ? rows.findIndex(({ row }) => row.id === input.id) : -1;
-    const before = rows[index];
+    const before =
+      "id" in input
+        ? (yield* store.updates(org, project.id, { updateId: input.id, limit: 1 }))[0]
+        : undefined;
     if ("id" in input) {
       if (!before) return yield* Effect.fail(problem(404, "Project update not found."));
       if (
@@ -156,9 +172,17 @@ export function changeProjectUpdateWith(
           problem(409, "The project update version is stale.", before.row.version),
         );
     }
+    const [latest] = yield* store.updates(org, project.id, { limit: 1 });
+    const isLatest = before ? latest?.row.id === before.row.id : true;
+    const previousHealth = before
+      ? ((yield* store.updates(org, project.id, {
+          after: { createdAt: before.row.createdAt, id: before.row.id },
+          limit: 1,
+        }))[0]?.row.health ?? null)
+      : (latest?.row.health ?? null);
     if ("remove" in input) {
       yield* store.remove(org, project.id, input.id);
-      if (!index) yield* store.setProjectHealth(org, project.id, rows[1]?.row.health ?? null);
+      if (isLatest) yield* store.setProjectHealth(org, project.id, previousHealth);
       yield* planningAudit(store, member, project.id, "projectUpdateDeleted", input.id);
       return {
         update: yield* updateDto(store, member, before!.row, before!.author, null, true),
@@ -169,7 +193,6 @@ export function changeProjectUpdateWith(
     const fields = "create" in input ? input.create : input.edit;
     const text = fields.body?.trim() ?? before?.row.body;
     const health = fields.health ?? before?.row.health;
-    const previousHealth = rows[index + 1]?.row.health ?? null;
     if (before && text === before.row.body && health === before.row.health)
       return {
         update: yield* updateDto(store, member, before.row, before.author, previousHealth, true),
@@ -186,7 +209,7 @@ export function changeProjectUpdateWith(
             version: before!.row.version + 1,
           });
     if (!row) return yield* Effect.fail(problem(500, "The update could not be saved."));
-    if (index <= 0) yield* store.setProjectHealth(org, project.id, row.health);
+    if (isLatest) yield* store.setProjectHealth(org, project.id, row.health);
     yield* planningAudit(
       store,
       member,
