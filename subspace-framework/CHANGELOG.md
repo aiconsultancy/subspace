@@ -4,6 +4,14 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.22.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.21.0...subspace-framework-v0.22.0) (2026-12-18)
+
+
+### Features
+
+* **issues:** preview and reply to comments from the inbox ([59d1e4d](https://github.com/aiconsultancy/subspace/commit/59d1e4db96726e20513125cd30a905990b37411d))
+* **issues:** preview and reply to comments from the inbox ([66271dd](https://github.com/aiconsultancy/subspace/commit/66271ddef42b033d355d871c1981d5c8523fa84c))
+
 ## [0.21.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.20.0...subspace-framework-v0.21.0) (2026-12-13)
 
 
