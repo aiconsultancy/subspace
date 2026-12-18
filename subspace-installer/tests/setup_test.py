@@ -754,6 +754,21 @@ class SetupInputsTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
+    def test_setup_preserves_subspace_permissions_on_rebuild(self):
+        api = {"url": "https://subspace.example.com", "enrolment": True}
+        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"]
+        answers, members, config, _, _ = self.generate(args, api)
+        answers.update(irc="remote", ircHost="irc.example.test", ircPort=6697)
+        config["irc"].pop("allowedAccounts")
+        config["irc"]["permissionSource"] = "subspace"
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
+        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, api)
+        self.assertEqual(rebuilt["irc"]["permissionSource"], "subspace")
+        self.assertNotIn("allowedAccounts", rebuilt["irc"])
+        standalone = fleet_setup.fleet_config({**answers, "irc": "local"}, members, "a" * 40)
+        self.assertIn("allowedAccounts", standalone["irc"])
+        self.assertNotIn("permissionSource", standalone["irc"])
+
     def test_monitoring_reuses_private_credentials_for_an_installed_watch(self):
         watch = {"source": {"type": "sentry", "tokenEnv": "STARGATE_MONITOR_SENTRY"}}
         values = {"STARGATE_MONITOR_SENTRY": "fixture-token"}

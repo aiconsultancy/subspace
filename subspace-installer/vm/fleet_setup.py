@@ -1469,6 +1469,10 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     if "fleetAudit" in answers:
         config["irc"]["fleetAudit"] = answers["fleetAudit"]
     previous = read_json(INPUTS / "fleet.json", {})
+    previous_irc = previous.get("irc", {})
+    if config["irc"]["mode"] == "remote" and isinstance(previous_irc, dict) and "permissionSource" in previous_irc:
+        config["irc"]["permissionSource"] = previous_irc["permissionSource"]
+        config["irc"].pop("allowedAccounts")
     if endpoints := answers.get("agentEgress", previous.get("agentEgress", [])):
         config["agentEgress"] = endpoints
     if answers.get("captainPeerMessages", previous.get("captainPeerMessages", False)):

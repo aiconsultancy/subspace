@@ -460,6 +460,54 @@ class AgentEgressTests(unittest.TestCase):
 
 
 class FleetPolicyTests(unittest.TestCase):
+    def test_subspace_permissions_replace_local_irc_and_teams_lists(self):
+        config = example_config()
+        config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
+        config["stargate"] = {"ref": runtime.SUBSPACE_AGENTS_COMMIT}
+        config["irc"].update(mode="remote", host="irc.example.test", permissionSource="subspace")
+        config["irc"].pop("compose", None)
+        with self.assertRaisesRegex(Invalid, "combined with irc.allowedAccounts"):
+            validate(config, officer_secrets(), check_files=False)
+        config["irc"].pop("allowedAccounts")
+        config["irc"]["advertise"] = {"host": "other.example.test", "port": 6697, "tls": True}
+        with self.assertRaisesRegex(Invalid, "IRC endpoints to match"):
+            validate(config, officer_secrets(), check_files=False)
+        config["irc"].pop("advertise")
+        channel = "fixture-conversation"
+        teams = {
+            "botClientId": "11111111-2222-4333-8444-555555555555",
+            "tenantId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            "channels": [channel],
+            "projectChatAccess": {
+                "baseUrl": "https://subspace.example.com/api/v1/project-chat",
+                "signingKeyPath": "/etc/example-fleet/key.pem",
+                "managedIdentity": {"clientId": "aaaa0000-bbbb-4ccc-8ddd-eeeeeeeeeeee", "resource": "api://fixture"},
+                "routes": [{"conversation": channel, "id": "11110000-2222-4333-8444-555555555555",
+                            "generation": "99990000-8888-4777-8666-555555555555"}],
+            },
+        }
+        config["stakeholders"] = {"teams": {**teams, "users": [teams["tenantId"]]}}
+        with self.assertRaisesRegex(Invalid, "do not use a local user list"):
+            validate(config, officer_secrets(), check_files=False)
+        config["stakeholders"]["teams"] = teams
+        route = teams["projectChatAccess"]["routes"][0]
+        generation = route.pop("generation")
+        with self.assertRaisesRegex(Invalid, "route is missing a required field"):
+            validate(config, officer_secrets(), check_files=False)
+        route["generation"] = generation
+        cfg = validate(config, officer_secrets(), check_files=False)
+        rear = cfg["members"][0]
+        registration = runtime.irc_officer(cfg, rear, {"backend": {"directory": "/work"}})
+        self.assertEqual(registration["fleetPolicy"]["permissionSource"], "subspace")
+        self.assertTrue({"humanAccounts", "agentAccounts"}.isdisjoint(registration["fleetPolicy"]))
+        self.assertNotIn("peerCaptains", registration["access"])
+        with patch.object(runtime, "directory"):
+            settings, _ = runtime.stakeholder_settings(cfg, {}, {}, runtime.GATEWAY, Path("/fleet/data"), {})
+        [registration] = settings["teams"]
+        self.assertTrue(registration["access"]["projectOnly"])
+        self.assertEqual(registration["access"]["users"], [])
+        self.assertEqual(registration["projectChatAccess"], teams["projectChatAccess"])
+
     def test_cloudflare_previews_need_https_and_a_credential_path_without_a_local_port(self):
         config = example_config()
         config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}
