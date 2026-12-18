@@ -218,6 +218,31 @@ pub struct CoreIssueDetail {
     pub comments: Vec<CoreIssueComment>,
 }
 
+const MAX_CACHED_GROUPS: usize = 256;
+
+fn cache_group_descriptors(
+    cache: &crate::services::GroupDescriptorCache,
+    project: &Option<String>,
+    groups: &[model::IssueGroup],
+) {
+    let Ok(mut guard) = cache.lock() else {
+        return;
+    };
+    if guard.len().saturating_add(groups.len()) > MAX_CACHED_GROUPS {
+        guard.clear();
+    }
+    for group in groups {
+        let mut descriptor = group.clone();
+        descriptor.items.clear();
+        descriptor.next_cursor = None;
+        descriptor.count = 0;
+        guard.insert(
+            (project.clone(), group_key(&descriptor).to_owned()),
+            descriptor,
+        );
+    }
+}
+
 #[uniffi::export]
 impl IssuesClient {
     pub async fn list_issues(
@@ -226,10 +251,15 @@ impl IssuesClient {
         cancellation: Arc<Cancellation>,
     ) -> Result<Vec<CoreIssueGroup>, ServiceError> {
         let client = Arc::clone(&self.client);
+        let cached_groups = Arc::clone(&self.cached_groups);
         run_blocking(cancellation, move || {
+            let project = filters.project.clone();
             Ok(client
                 .issue_groups(&filters.query())
-                .map(|groups| groups.groups.into_iter().map(Into::into).collect())
+                .map(|groups| {
+                    cache_group_descriptors(&cached_groups, &project, &groups.groups);
+                    groups.groups.into_iter().map(Into::into).collect()
+                })
                 .map_err(service_error))
         })
         .await
@@ -244,21 +274,36 @@ impl IssuesClient {
         cancellation: Arc<Cancellation>,
     ) -> Result<CoreIssuePage, ServiceError> {
         let client = Arc::clone(&self.client);
+        let cached_groups = Arc::clone(&self.cached_groups);
         let pending = Arc::clone(&cancellation);
         run_blocking(cancellation, move || {
             Ok((|| {
                 let query = filters.query();
-                let groups = client.issue_groups(&query).map_err(service_error)?;
-                let group = groups
-                    .groups
-                    .iter()
-                    .find(|group| self::group_key(group) == group_key)
-                    .ok_or(ServiceError::NotFound)?;
+                let cached = cached_groups.lock().ok().and_then(|guard| {
+                    guard
+                        .get(&(filters.project.clone(), group_key.clone()))
+                        .cloned()
+                });
+                let group = match cached {
+                    Some(group) => group,
+                    None => {
+                        let groups = client.issue_groups(&query).map_err(service_error)?;
+                        cache_group_descriptors(&cached_groups, &filters.project, &groups.groups);
+                        let Some(found) = groups
+                            .groups
+                            .into_iter()
+                            .find(|group| self::group_key(group) == group_key)
+                        else {
+                            return Err(ServiceError::NotFound);
+                        };
+                        found
+                    }
+                };
                 if pending.cancelled.load(Ordering::SeqCst) {
                     return Err(ServiceError::Unknown);
                 }
                 let page = client
-                    .issue_group_page(&query, group, cursor.as_deref())
+                    .issue_group_page(&query, &group, cursor.as_deref())
                     .map_err(service_error)?;
                 Ok(CoreIssuePage {
                     group_key,

@@ -50,6 +50,7 @@ async fn client(reply: &'static [u8]) -> (IssuesClient, Arc<Mutex<Vec<Vec<u8>>>>
     (
         IssuesClient {
             client: Arc::new(client),
+            cached_groups: Arc::new(Mutex::new(HashMap::new())),
             logins: Mutex::new(HashMap::new()),
         },
         captured,
@@ -146,7 +147,11 @@ async fn lists_and_loads_a_group_continuation() {
     assert!(page.items.is_empty());
     assert!(page.next_cursor.is_none());
     let requests = captured.lock().unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests.len(),
+        2,
+        "pagination must reuse cached group descriptor without refetching issue_groups"
+    );
     let mut ids = std::collections::HashSet::new();
     for request in requests.iter() {
         let request = std::str::from_utf8(request).unwrap();
@@ -173,12 +178,41 @@ async fn lists_and_loads_a_group_continuation() {
         .unwrap();
     assert!(first.contains("assignee=me"));
     assert!(first.contains("stateType=started"));
-    let continuation = std::str::from_utf8(&requests[2])
+    let continuation = std::str::from_utf8(&requests[1])
         .unwrap()
         .lines()
         .next()
         .unwrap();
     assert!(continuation.contains("cursor=next"));
+}
+
+#[tokio::test]
+async fn cold_issue_page_fetches_groups_once_then_reuses_descriptor() {
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[{\"stateId\":null,\"stateType\":\"started\",\"count\":2,\"items\":[],\"nextCursor\":\"next\"}],\"items\":[],\"nextCursor\":null}";
+    let (client, captured) = client(response).await;
+    // Cold call without prior list_issues falls back to fetching groups once.
+    client
+        .issue_page(
+            filters(),
+            "started".into(),
+            Some("page-1".into()),
+            Cancellation::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(captured.lock().unwrap().len(), 2);
+
+    // Subsequent page for the same group reuses the cached descriptor (1 request).
+    client
+        .issue_page(
+            filters(),
+            "started".into(),
+            Some("page-2".into()),
+            Cancellation::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(captured.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -252,6 +286,7 @@ async fn an_unreachable_api_is_offline_without_losing_the_identity() {
     .unwrap();
     let client = IssuesClient {
         client: Arc::new(client),
+        cached_groups: Arc::new(Mutex::new(HashMap::new())),
         logins: Mutex::new(HashMap::new()),
     };
     assert!(matches!(
