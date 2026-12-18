@@ -450,6 +450,9 @@ const rollbackError = () =>
 function fakeApp(answer: () => Promise<boolean>) {
   const calls: string[][] = [];
   const client: AppClient = {
+    async requestEvidence() {
+      throw new Error("No active requests.");
+    },
     installedRepositories: async (repositories) => {
       calls.push([...repositories]);
       return answer();

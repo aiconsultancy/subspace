@@ -21,15 +21,20 @@ export type PullFields = {
   readonly state: PullState;
   readonly isDraft: boolean;
   readonly headBranch: string;
+  readonly headSha: string | null;
   readonly baseBranch: string;
   readonly mergedAt: Date | null;
   readonly closedAt: Date | null;
   readonly githubUpdatedAt: Date;
+  readonly closureVerifiedAt: number | null;
   readonly lastObservedAt: Date;
 };
 
 /** The stored pull request that ranking compares and the upsert returns. */
 export type StoredPull = {
+  readonly closureVerifiedAt: number | null;
+  readonly lastObservedAt: Date;
+  readonly headSha: string | null;
   readonly id: string;
   readonly state: PullState;
   readonly title: string;

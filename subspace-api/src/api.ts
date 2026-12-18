@@ -1,3 +1,4 @@
+import { purgeChannelHistory } from "./stores/channel-status";
 import {
   channelStatusEndpoints,
   channelStatus,
@@ -1029,6 +1030,7 @@ function routes(
     HttpRouter.provideRequest(Layer.effect(McpViews, loadViews(options.mcpApps))),
   );
   const jobs = Layer.mergeAll(
+    cleanupJob(purgeChannelHistory, "1 hour", "The briefing history cleanup could not complete."),
     cleanupJob(purgeUploads, "1 minute", "The upload cleanup could not complete."),
     cleanupJob(purgeAgentTokenIds, "1 minute", "The agent token cleanup could not complete."),
     Layer.effectDiscard(pollGitHub(options.github)),

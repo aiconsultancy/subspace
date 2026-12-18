@@ -201,11 +201,15 @@ function sqliteDeploymentStore(db: SqliteDatabase): GithubDeploymentStore {
 export function sqlitePullRecorder(
   activity: SqliteIssueActivity,
 ): GithubPullRecorder<unknown, never> {
-  return (organisationId, { repository, pull }) => {
+  return (organisationId, { repository, pull, polledAt }) => {
     const org = canonical(organisationId);
     return activity.withIssueActivity((tx, append) =>
-      observePullWith(sqliteGithubEventStore(tx, org, append), repository.toLowerCase(), pull, () =>
-        extractLinks(pull),
+      observePullWith(
+        sqliteGithubEventStore(tx, org, append),
+        repository.toLowerCase(),
+        pull,
+        () => extractLinks(pull),
+        polledAt,
       ),
     );
   };

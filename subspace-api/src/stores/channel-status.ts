@@ -1,6 +1,17 @@
 import { sql } from "drizzle-orm";
 import { Effect } from "effect";
-import { channelStatusSources, type SourceTx } from "../channel-status-sources";
+import {
+  conflict,
+  fits,
+  prepare,
+  disposition,
+  savedRequests,
+  type Maintenance,
+  type Publication,
+} from "./channel-maintenance";
+import { digest, channelStatusSources, type SourceTx } from "../channel-status-sources";
+import { onBackend } from "../db/selected";
+import type { Reconciliation } from "../channel-status";
 import type { Member } from "../identity";
 import { problem } from "../problems";
 import { postgresRows, sqliteRows } from "./fleet-reads/queries";
@@ -12,6 +23,8 @@ const retention = 30 * 24 * 60 * minute;
 const pageSize = 20;
 type Stored = {
   revision: number;
+  writeRevision: number | null;
+  maintenance: string | null;
   author: string;
   authorId: string;
   publishedAt: string | number;
@@ -25,20 +38,49 @@ type Stored = {
   phase: string;
 };
 
-const columns = sql`s.revision, s.author, s.author_id as "authorId", s.published_at as "publishedAt",
+const columns = sql`s.revision, s.write_revision as "writeRevision", s.maintenance, s.author, s.author_id as "authorId", s.published_at as "publishedAt",
   s.checked_at as "checkedAt", s.next_due_at as "nextDueAt", s.audience_version as "audienceVersion",
   s.fingerprint, s.headline, s.body, s.next_step as "nextStep", s.phase`;
 
-const briefing = (s: Stored) => ({
-  revision: s.revision,
-  author: s.author,
-  updatedAt: new Date(Number(s.publishedAt)).toISOString(),
-  headline: s.headline,
-  body: s.body,
-  nextStep: s.nextStep,
-  phase: s.phase,
-  generated: true,
-});
+const meta = (s: Stored): Maintenance | null => (s.maintenance ? JSON.parse(s.maintenance) : null);
+const version = (s: Stored) => s.writeRevision ?? s.revision;
+// Keep each part of a full-length admiral message and the scheduled batch
+// represented. Leave room for separators and mark shortened text explicitly.
+function excerpt(text: string, words: number, characters: number) {
+  const units = Array.from(text.trim().split(/\s+/u).slice(0, words).join(" "));
+  return units.length > characters || text.trim().split(/\s+/u).length > words
+    ? units
+        .slice(0, characters - 1)
+        .join("")
+        .trimEnd() + "…"
+    : units.join("");
+}
+
+function briefing(s: Stored, own = false) {
+  const state = meta(s);
+  const text = { headline: s.headline, body: s.body, nextStep: s.nextStep };
+  // A signed officer edits only their own words. Readers see the batch
+  // alongside it, within the same briefing budget.
+  if (!own && state?.authored && state.batch?.summary) {
+    const body = [s.body, state.batch.summary].filter(Boolean).join(" ");
+    if (fits({ ...text, body })) text.body = body;
+    else {
+      text.headline = excerpt(s.headline, 15, 115);
+      text.body = [excerpt(s.body, 12, 95), excerpt(state.batch.summary, 18, 145)]
+        .filter(Boolean)
+        .join(" ");
+      text.nextStep = excerpt(s.nextStep, 15, 115);
+    }
+  }
+  return {
+    revision: s.revision,
+    author: s.author,
+    updatedAt: new Date(Number(s.publishedAt)).toISOString(),
+    ...text,
+    phase: s.phase,
+    generated: !state?.authored,
+  };
+}
 
 const scope = (org: string, fleet: string, key: string) => sql`
   s.organisation_id = ${org} and s.fleet_id = ${fleet} and s.channel_key = ${key}`;
@@ -74,16 +116,16 @@ function placements(tx: SourceTx, org: string, fleet: string) {
 
 const missing = () => Effect.fail(problem(404, "Channel unavailable."));
 
-function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
+function officerMap(assignments: readonly { shipId: string | null; authorId: string | null }[]) {
+  const officers = new Map<string | null, string | null>();
+  for (const { shipId, authorId } of assignments) {
+    officers.set(shipId, officers.has(shipId) ? null : authorId);
+  }
+  return officers;
+}
+
+function currentHeads(tx: SourceTx, org: string, fleet: string, through?: number) {
   return Effect.gen(function* () {
-    const org = member.organisationId;
-    const assignments = yield* placements(tx, org, fleet);
-    if (!assignments.length) return yield* missing();
-    const officers = new Map<string | null, string | null>();
-    for (const { shipId, authorId } of assignments) {
-      officers.set(shipId, officers.has(shipId) ? null : authorId);
-    }
-    const source = yield* channelStatusSources(tx, member, fleet);
     // One descending primary-key lookup per registered channel, independent of history length.
     const latest = yield* rows(tx)<Stored & { key: string }>(sql`
       with channels as (
@@ -94,28 +136,181 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
       select c.key, ${columns} from channels c join channel_statuses s
       on s.organisation_id = ${org} and s.fleet_id = ${fleet} and s.channel_key = c.key and
       s.revision = (select max(h.revision) from channel_statuses h
-        where h.organisation_id = ${org} and h.fleet_id = ${fleet} and h.channel_key = c.key)`);
-    const heads = new Map(latest.map((x) => [x.key, x]));
+        where h.organisation_id = ${org} and h.fleet_id = ${fleet} and h.channel_key = c.key ${through === undefined ? sql`` : sql`and h.published_at<=${through}`})`);
+    return new Map(latest.map((x) => [x.key, x]));
+  });
+}
+
+type Facts = {
+  audienceVersion: string;
+  fingerprint: string;
+  dependencies: Set<string>;
+  versioned: Map<string, string>;
+  sourceVersion: string;
+};
+function valid(row: Stored, facts: Facts) {
+  return (
+    row.audienceVersion === facts.audienceVersion &&
+    (meta(row)?.citations?.every(([id, version]) => facts.versioned.get(id) === version) ?? true) &&
+    (meta(row)?.dependencies.every((key) => facts.dependencies.has(key)) ?? true)
+  );
+}
+function observed(facts: Facts) {
+  return digest([facts.sourceVersion, facts.fingerprint]);
+}
+function workVersion(facts: Facts, officer: string, current?: Stored | number) {
+  return digest([
+    officer,
+    observed(facts),
+    typeof current === "number" ? current : current ? version(current) : null,
+  ]);
+}
+
+// Include only current officers with the same shared audience. A heartbeat and
+// independent personal actions are not changes to the officer's narrative.
+function aggregate(
+  heads: Map<string, Stored>,
+  officers: Map<string | null, string | null>,
+  factsFor: (ship: string) => Facts,
+) {
+  const result = [];
+  for (const [key, row] of heads) {
+    if (key === "starbase") continue;
+    const source = factsFor(key);
+    if (
+      officers.get(key) !== row.authorId ||
+      !valid(row, source) ||
+      row.fingerprint !== source.fingerprint ||
+      !meta(row)?.authored
+    )
+      continue;
+    result.push({
+      key,
+      revision: row.revision,
+      citations: meta(row)?.citations ?? [],
+      headline: row.headline,
+      body: row.body,
+      nextStep: row.nextStep,
+    });
+  }
+  return result.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+function withShips<
+  T extends { fingerprint: string; headline: string; body: string; nextStep: string },
+>(facts: T, ships: ReturnType<typeof aggregate>) {
+  if (!ships.length) return facts;
+  const fingerprint = digest([facts.fingerprint, ships]);
+  const first = ships[0]!;
+  const summary = { headline: first.headline, body: "", nextStep: first.nextStep };
+  for (const ship of ships.slice(1)) {
+    const body = [summary.body, ship.headline].filter(Boolean).join(" ");
+    if (fits({ ...summary, body })) summary.body = body;
+    else return { ...facts, fingerprint, body: `${ships.length} ship briefings available.` };
+  }
+  return { ...facts, ...summary, fingerprint };
+}
+
+function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
+  return Effect.gen(function* () {
+    const org = member.organisationId;
+    const assignments = yield* placements(tx, org, fleet);
+    if (!assignments.length) return yield* missing();
+    const officers = officerMap(assignments);
+    const saved = yield* savedRequests(tx, org, fleet);
+    const issueIds = [
+      ...new Set([...saved.values()].flat().flatMap((a) => (a.issueId ? [a.issueId] : []))),
+    ];
+    const source = yield* channelStatusSources(tx, member, fleet, issueIds);
+    const heads = yield* currentHeads(tx, org, fleet);
+    const uncertain = new Set<string | null>();
+
+    const actions = Array.from(officers, ([shipId, officer]) => {
+      return (saved.get(keyOf(shipId)) ?? []).flatMap((a) => {
+        const addressed = member.agentRank
+          ? member.id === officer &&
+            a.origin === source.assignment(member.id) &&
+            member.keyCredential?.scopes.includes("api")
+          : member.id === a.assigneeId;
+        if (!addressed) return [];
+        const status =
+          a.issue && !source.bindings.some((w) => w.id === a.issueId && w.reference === a.issue)
+            ? "unverified"
+            : disposition(a, source.linked);
+        if (status === "unverified" || status === "uncertain") {
+          uncertain.add(shipId);
+          uncertain.add(null);
+        }
+        return status === "open" || status === "uncertain" ? [{ ...a, shipId }] : [];
+      });
+    })
+      .flat()
+      .map(
+        ({ id, shipId, kind, reference, title, assigneeId, urgent, createdAt, reviewerLogin }) => ({
+          id: member.agentRank ? id : `request:${shipId ?? "starbase"}:${id}`,
+          shipId,
+          kind,
+          reference,
+          title,
+          urgent: urgent ?? false,
+          createdAt,
+          reviewerLogin,
+          ...(member.agentRank ? { assigneeId } : {}),
+        }),
+      );
+    const rollup = aggregate(heads, officers, source.forShip);
     const items = Array.from(officers, ([shipId, officer]) => {
       const current = heads.get(keyOf(shipId));
-      const facts = source.forShip(shipId);
-      const visible =
-        current &&
-        current.authorId === officer &&
-        current.audienceVersion === facts.audienceVersion;
+      const facts =
+        shipId === null ? withShips(source.forShip(null), rollup) : source.forShip(shipId);
+      const visible = current && current.authorId === officer && valid(current, facts);
+      const info = visible ? meta(current) : null;
+      const coverage = !current
+        ? "empty"
+        : visible &&
+            !uncertain.has(shipId) &&
+            !facts.pulls.some((p) => p.failure) &&
+            facts.phase !== "unavailable"
+          ? freshness(current, facts.fingerprint, now)
+          : "unverified";
       return {
         shipId,
+        confirmed: !!(
+          visible &&
+          coverage === "current" &&
+          info?.authored &&
+          info.observed === observed(facts) &&
+          info.confirmedAt === version(current)
+        ),
+        ...(member.id === officer && member.keyCredential?.scopes.includes("api")
+          ? {
+              audienceVersion: source.writeAudience,
+              workVersion: workVersion(facts, officer, current),
+              baseRevision: visible ? version(current) : null,
+            }
+          : { baseRevision: null }),
+        issueReferences: info?.issueReferences ?? [],
         enabled: !!visible && now - Number(current.checkedAt) < 10 * minute,
-        current: visible ? briefing(current) : null,
-        freshness: !current
-          ? ("empty" as const)
-          : visible && facts.phase !== "unavailable"
-            ? freshness(current, facts.fingerprint, now)
-            : ("unverified" as const),
-        actions: facts.actions,
+        current: visible ? briefing(current, member.id === officer) : null,
+        freshness: coverage,
+        actions: [
+          ...facts.actions,
+          ...actions.filter((a) => a.shipId === shipId || shipId === null),
+        ].sort(
+          (a, b) =>
+            Number(b.urgent) - Number(a.urgent) ||
+            a.createdAt.localeCompare(b.createdAt) ||
+            a.id.localeCompare(b.id),
+        ),
       } as const;
     });
-    return { items, source };
+    const complete = items.every((item) => item.shipId === null || item.confirmed);
+    return {
+      items: items.map((item) =>
+        item.shipId === null && !complete ? { ...item, confirmed: false } : item,
+      ),
+      source,
+    };
   });
 }
 
@@ -135,18 +330,22 @@ export function readChannel(
     const { items, source } = yield* snapshot(tx, member, fleet, now);
     const item = items.find((row) => row.shipId === ship);
     if (!item) return yield* missing();
-    const history = !item.current
+    const facts = source.forShip(ship);
+    const candidates = !item.current
       ? []
       : yield* rows(tx)<Stored>(sql`
       select ${columns} from channel_statuses s where ${scope(member.organisationId, fleet, keyOf(ship))}
-        and s.audience_version = ${source.forShip(ship).audienceVersion}
+        and s.audience_version = ${facts.audienceVersion}
         and s.revision < ${Math.min(before ?? item.current.revision, item.current.revision)}
         and s.published_at > ${now - retention}
       order by s.revision desc limit ${pageSize + 1}`);
     return {
       ...item,
-      history: history.slice(0, pageSize).map(briefing),
-      nextBefore: history.length > pageSize ? history[pageSize - 1]!.revision : null,
+      history: candidates
+        .slice(0, pageSize)
+        .filter((row) => valid(row, facts))
+        .map((row) => briefing(row)),
+      nextBefore: candidates.length > pageSize ? candidates[pageSize - 1]!.revision : null,
     };
   });
 }
@@ -161,18 +360,32 @@ export function deadline(now: number, previous: number | null, minutes: number) 
 
 export function fitBriefing(source: { headline: string; body: string; nextStep: string }) {
   const { headline, body, nextStep } = source;
-  const text = [headline, body, nextStep].filter(Boolean).join(" ");
-  if (Array.from(text).length <= 480 && text.trim().split(/\s+/u).length <= 60) {
+  if (fits(source)) {
     return { headline, body, nextStep };
   }
   return { headline: "Work updated.", body: "", nextStep: "Open details for the latest outcome." };
+}
+
+function sameBriefing(
+  prior: Stored,
+  metadata: Maintenance | null,
+  write: Publication,
+  next: Maintenance,
+) {
+  return (
+    metadata?.authored &&
+    write.headline === prior.headline &&
+    write.body === prior.body &&
+    write.nextStep === prior.nextStep &&
+    digest(next.issueReferences) === digest(metadata.issueReferences)
+  );
 }
 
 const denied = () =>
   Effect.fail(problem(403, "A signed request from the assigned officer is required."));
 
 /**
- * The write input is a request to check, never text or a client cursor. All inputs are read in
+ * Heartbeats never author or confirm captain text. All inputs are read in
  * the same snapshot. The revision key fences concurrent inserts and the cursor is content-based,
  * so a retry after an uncertain response cannot produce a duplicate briefing.
  */
@@ -180,8 +393,19 @@ export function reconcile(
   tx: SourceTx,
   member: Member,
   fleet: string,
-  interval?: number,
-  refresh = false,
+  {
+    intervalMinutes: interval,
+    refresh = false,
+    briefing: input,
+    beginTurn = false,
+    expectedOfficerId,
+    expectedFleetId,
+    expectedShipId,
+    operationId,
+    baseRevision,
+    audienceVersion,
+    workVersion: expectedWork,
+  }: Reconciliation,
 ) {
   return Effect.gen(function* () {
     if (
@@ -197,6 +421,21 @@ export function reconcile(
     ) {
       return yield* denied();
     }
+    if (
+      beginTurn
+        ? input || refresh || baseRevision === undefined || !audienceVersion || !expectedWork
+        : operationId !== undefined ||
+          baseRevision !== undefined ||
+          audienceVersion !== undefined ||
+          expectedWork !== undefined
+    )
+      return yield* Effect.fail(problem(400, "Begin the turn separately."));
+    const conditioned =
+      expectedOfficerId !== undefined ||
+      expectedFleetId !== undefined ||
+      expectedShipId !== undefined;
+    if (conditioned && (!expectedOfficerId || !expectedFleetId || expectedShipId === undefined))
+      return yield* Effect.fail(problem(400, "Supply all three assignment fields together."));
     const ship = member.agentShipId;
     const org = member.organisationId;
     const key = keyOf(ship);
@@ -207,40 +446,222 @@ export function reconcile(
         sql`select id from users where organisation_id = ${org} and id = ${member.id} for update`,
       );
     }
-    const assigned = (yield* placements(tx, org, fleet)).filter((row) => row.shipId === ship);
-    if (assigned.length !== 1 || assigned[0]?.authorId !== member.id) return yield* denied();
+    // The bearer check predates this transaction. Serialise with key
+    // revocation as well as changes to the officer's placement.
+    const [credential] = yield* query(sql`select id from agent_credentials
+      where organisation_id=${org} and user_id=${member.id}
+      and id=${member.keyCredential.id} and revoked_at is null
+      and ${tx.backend === "postgres" ? sql`'api'=any(scopes) for update` : sql`exists(select 1 from json_each(scopes) where value='api')`}`);
+    if (!credential) return yield* denied();
+    const officers = officerMap(yield* placements(tx, org, fleet));
+    if (
+      conditioned &&
+      (expectedOfficerId?.toLowerCase() !== member.id ||
+        expectedFleetId?.toLowerCase() !== fleet ||
+        (expectedShipId?.toLowerCase() ?? null) !== ship ||
+        officers.get(ship) !== member.id)
+    )
+      return yield* conflict();
+    if (officers.get(ship) !== member.id) return yield* denied();
     const [prior] = yield* query<Stored>(sql`select ${columns} from channel_statuses s
       where ${scope(org, fleet, key)} order by s.revision desc limit 1`);
     const now = Date.now();
     const oldDue = prior?.nextDueAt == null ? null : Number(prior.nextDueAt);
-    const nextDue = interval === undefined ? null : deadline(now, oldDue, interval);
-    const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();
-    const source = (yield* channelStatusSources(tx, member, fleet)).forShip(
-      ship,
-      prior ? Number(prior.publishedAt) : undefined,
-    );
+
+    const sources = yield* channelStatusSources(tx, member, fleet);
+    const facts = sources.forShip(ship, prior ? Number(prior.publishedAt) : undefined);
+    const due = refresh || oldDue === null || now >= oldDue;
+    // A delayed tick cannot consume a ship publication after its cut-off.
+    // The officer's own turn and explicit refresh always use the live view.
+    const cutoff =
+      ship === null && !input && !beginTurn && !refresh && oldDue !== null && due && interval
+        ? deadline(now, oldDue, interval) - interval * minute
+        : undefined;
+    const ships =
+      ship === null
+        ? aggregate(yield* currentHeads(tx, org, fleet, cutoff), officers, sources.forShip)
+        : [];
+    const source = withShips(facts, ships);
+    const batch =
+      ship === null
+        ? {
+            through: cutoff ?? now,
+            summary: ships.length ? [source.headline, source.body].filter(Boolean).join(" ") : "",
+          }
+        : undefined;
+    const visible = prior && prior.authorId === member.id && valid(prior, source);
+    const metadata = visible ? meta(prior) : null;
+    const previous = prior ? version(prior) : 0;
+    const base = visible ? previous : null;
+    const token = workVersion(source, member.id, prior);
+    const turnRequest = operationId
+      ? digest([
+          "turn",
+          operationId,
+          member.id,
+          interval,
+          baseRevision,
+          audienceVersion,
+          expectedWork,
+          observed(source),
+        ])
+      : "";
+    if (
+      turnRequest &&
+      metadata?.receipt &&
+      metadata.request === turnRequest &&
+      audienceVersion === sources.writeAudience
+    )
+      return metadata.receipt;
+    if (
+      beginTurn &&
+      (baseRevision !== base || audienceVersion !== sources.writeAudience || expectedWork !== token)
+    )
+      return yield* conflict();
+    if (input) {
+      if (input.audienceVersion !== sources.writeAudience) return yield* conflict();
+      if (metadata?.receipt && metadata.request === digest(input)) return metadata.receipt;
+      if (input.baseRevision !== base || input.workVersion !== token) return yield* conflict();
+    }
+    if (input?.headline && (!sources.complete || facts.phase === "unavailable"))
+      return yield* Effect.fail(problem(403, "A shared audience is required to publish."));
+    const write = input;
+    const actionsOnly = write?.headline === "";
+    let next: Maintenance | null = null;
+    if (write) {
+      const saved = (yield* savedRequests(tx, org, fleet)).get(key) ?? [];
+      const { actions, ...prepared } = yield* prepare(
+        tx,
+        {
+          org,
+          fleet,
+          readers: sources.readers,
+          origin: sources.assignment(member.id),
+          decisions: source.decisions,
+          work: source.work,
+        },
+        write,
+        saved,
+        source.pulls,
+        previous + 1,
+        now,
+      );
+      yield* query(sql`insert into channel_requests(organisation_id,fleet_id,ship_id,channel_key,requests)
+        values (${org},${fleet},${ship},${key},${JSON.stringify(actions)})
+        on conflict(organisation_id,fleet_id,channel_key) do update set requests=excluded.requests returning channel_key`);
+      const prose = [write.headline, write.body, write.nextStep].join(" ");
+      const citations = [...source.versioned].filter(([key]) => prose.includes(key));
+      next = {
+        ...prepared,
+        observed: observed(source),
+        dependencies: [...source.dependencies],
+        citations,
+      };
+      if (actionsOnly) {
+        next.batch = metadata?.batch;
+        next.citations = metadata?.citations;
+        next.authored = !!metadata?.authored;
+        next.issueReferences = metadata?.issueReferences ?? [];
+        next.dependencies = metadata?.dependencies ?? next.dependencies;
+      }
+    }
+    // Reconfirming the same content advances only the write version. A lease
+    // check must never replace a captain's statement with a generated baseline.
+    const material = source.fingerprint !== prior?.fingerprint;
     const changed =
-      !prior ||
-      prior.authorId !== member.id ||
-      prior.audienceVersion !== source.audienceVersion ||
-      (source.fingerprint !== prior.fingerprint && (refresh || oldDue === null || now >= oldDue));
+      !visible ||
+      (write && next
+        ? !actionsOnly && (material || !sameBriefing(prior, metadata, write, next))
+        : material && due && (!metadata?.authored || ship === null));
     const revision = (prior?.revision ?? 0) + (changed ? 1 : 0);
+    const writeRevision = previous + Number(changed || beginTurn || !!write);
+    // A private request edit does not satisfy a due narrative refresh.
+    const nextDue =
+      interval === undefined
+        ? null
+        : actionsOnly && material && !changed
+          ? oldDue
+          : deadline(now, oldDue, interval);
+    const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();
+    // A scheduled batch can cover an older cut-off than the work visible
+    // to the next officer edit. Issue the same write tokens as a live GET.
+    const live =
+      conditioned && cutoff !== undefined
+        ? withShips(
+            facts,
+            aggregate(yield* currentHeads(tx, org, fleet), officers, sources.forShip),
+          )
+        : source;
+    const receipt = {
+      changed,
+      revision,
+      nextDueAt,
+      ...(conditioned || beginTurn || input
+        ? {
+            baseRevision: writeRevision,
+            workVersion: workVersion(live, member.id, writeRevision),
+            audienceVersion: sources.writeAudience,
+          }
+        : {}),
+    };
+    if (next) {
+      next.receipt = receipt;
+      if (!actionsOnly) next.batch = material || !metadata?.batch ? batch : metadata.batch;
+      if (!changed) next.citations = metadata?.citations;
+    }
     if (changed) {
-      const text = fitBriefing(source);
+      const preserve = visible && metadata?.authored && !write && ship === null;
+      const text = write && !actionsOnly ? write : preserve ? prior : fitBriefing(source);
+      const state: Maintenance = next ?? {
+        authored: !!preserve,
+        request: turnRequest,
+        receipt: turnRequest ? receipt : undefined,
+        issueReferences: preserve ? metadata.issueReferences : [],
+        confirmedAt: null,
+        observed: observed(source),
+        dependencies: [...source.dependencies],
+      };
+      state.batch = batch;
+      state.citations = [
+        ...new Map([
+          ...(preserve ? (metadata.citations ?? []) : (state.citations ?? [])),
+          ...ships.flatMap((ship) => ship.citations),
+        ]),
+      ];
       yield* query(sql`insert into channel_statuses
         (organisation_id, fleet_id, ship_id, channel_key, revision, author_id, author, published_at,
-         checked_at, next_due_at, audience_version, fingerprint, phase, headline, body, next_step)
+         checked_at, next_due_at, audience_version, fingerprint, phase, headline, body, next_step, write_revision, maintenance)
         values (${org},${fleet},${ship},${key},${revision},${member.id},${member.displayName},${now},
          ${now},${nextDue},${source.audienceVersion},${source.fingerprint},${source.phase},
-         ${text.headline},${text.body},${text.nextStep}) returning revision`);
+         ${text.headline},${text.body},${text.nextStep},${writeRevision},${state ? JSON.stringify(state) : null}) returning revision`);
     } else {
-      yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue}
+      const current =
+        beginTurn && metadata
+          ? {
+              ...metadata,
+              request: turnRequest,
+              receipt: turnRequest ? receipt : undefined,
+              confirmedAt: null,
+            }
+          : next;
+      yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue},write_revision=${writeRevision},
+        maintenance=${current ? JSON.stringify(current) : prior.maintenance}
         where organisation_id=${org} and fleet_id=${fleet} and channel_key=${key}
         and revision=${revision} returning revision`);
     }
-    yield* query(sql`delete from channel_statuses where organisation_id=${org} and fleet_id=${fleet}
-        and channel_key=${key} and revision < ${revision} and published_at <= ${now - retention}
-        returning revision`);
-    return { changed, revision, nextDueAt };
+    return receipt;
   });
 }
+
+// Preserve revision and timestamps as content-free tombstones. The current
+// record and outstanding requests are independent of historical retention.
+export const purgeChannelHistory = Effect.suspend(() => {
+  const statement = sql`update channel_statuses as s set author='',headline='',body='',next_step='',maintenance=null,phase='',fingerprint='',audience_version='',write_revision=null
+ where s.published_at<=${Date.now() - retention} and s.audience_version<>''
+ and exists(select 1 from channel_statuses h where h.organisation_id=s.organisation_id and h.fleet_id=s.fleet_id and h.channel_key=s.channel_key and h.revision>s.revision)
+ returning revision`;
+  return onBackend({
+    postgres: (db) => postgresRows(db)(statement),
+    sqlite: ({ db }) => sqliteRows(db)(statement),
+  }).pipe(Effect.asVoid);
+});

@@ -3,6 +3,7 @@ import { Context, Effect, Option, Redacted, Schema } from "effect";
 import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import type { Database } from "./db";
+import { recordReview, GitSha } from "./stores/pull-reviews";
 import { onBackend } from "./db/selected";
 import { listFleetCheckouts } from "./fleet-checkouts";
 import { fleetRepositories } from "./fleet-repositories";
@@ -105,7 +106,7 @@ const PullObservation = Schema.Struct({
   title: Schema.String.check(Schema.isMaxLength(300)),
   body: Schema.NullOr(Schema.String.check(Schema.isMaxLength(100_000))),
   user: Schema.NullOr(Schema.Struct({ login: Line(80) })),
-  head: Schema.Struct({ ref: Line(1024) }),
+  head: Schema.Struct({ ref: Line(1024), sha: Schema.optional(GitSha) }),
   base: Schema.Struct({ ref: Line(1024) }),
   state: Schema.Literals(["open", "closed"]),
   draft: Schema.Boolean,
@@ -122,6 +123,24 @@ const Webhook = Schema.Struct({
   repository: Schema.Struct({ full_name: Repo }),
   pull_request: PullObservation,
 });
+const ReviewObservation = Schema.Struct({
+  id: GitHubId,
+  commit_id: GitSha,
+  user: Schema.Struct({ login: Line(80) }),
+  state: Line(80),
+  submitted_at: Schema.DateTimeUtcFromString,
+});
+export const decodeReviewObservation = Schema.decodeUnknownOption(ReviewObservation);
+const decodeReview = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      installation: Installation,
+      repository: Schema.Struct({ full_name: Repo }),
+      pull_request: Schema.Struct({ number: GitHubId }),
+      review: ReviewObservation,
+    }),
+  ),
+);
 export const decodePull = Schema.decodeUnknownOption(PullObservation);
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Webhook));
 
@@ -213,7 +232,12 @@ export function extractLinks(pr: Pick<typeof PullObservation.Type, "title" | "bo
   return links;
 }
 
-export function recordPullRequest(db: Db, event: typeof Webhook.Type, organisationId: string) {
+export function recordPullRequest(
+  db: Db,
+  event: typeof Webhook.Type,
+  organisationId: string,
+  polledAt?: number,
+) {
   return db.transaction((tx) =>
     Effect.gen(function* () {
       const repository = event.repository.full_name.toLowerCase();
@@ -223,6 +247,7 @@ export function recordPullRequest(db: Db, event: typeof Webhook.Type, organisati
         repository,
         event.pull_request,
         () => extractLinks(event.pull_request),
+        polledAt,
       );
     }),
   );
@@ -502,6 +527,22 @@ export const githubEventHandlers = (
               problem(403, "Webhook installation does not match this integration."),
             );
           yield* recordPullRequestEvent(event.value, organisationId);
+        }
+        if (type === "pull_request_review") {
+          const event = decodeReview(body);
+          if (Option.isNone(event))
+            return yield* Effect.fail(problem(400, "Invalid pull request review."));
+          if (installationId && String(event.value.installation?.id) !== installationId)
+            return yield* Effect.fail(
+              problem(403, "Webhook installation does not match this integration."),
+            );
+          const { repository, pull_request, review } = event.value;
+          yield* recordReview(
+            organisationId,
+            repository.full_name.toLowerCase(),
+            pull_request.number,
+            review,
+          );
         }
         if (type === "deployment_status") {
           const event = decodeDeploymentBody(body);

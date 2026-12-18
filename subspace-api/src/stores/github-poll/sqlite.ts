@@ -30,6 +30,8 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
         .from(sqlite.githubPollCheckpoints)
         .where(queries.checkpoint(organisationId, repository))
         .pipe(Effect.map(([previous]) => previous?.observedThrough ?? null)),
+    recordCoverage: (org, repository, available) =>
+      db.run(queries.recordCoverage(org, repository, available)).pipe(Effect.asVoid),
     advanceCheckpoint: (organisationId, repository, observedThrough) =>
       db
         .run(queries.advanceCheckpoint(organisationId, repository, observedThrough))

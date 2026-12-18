@@ -1761,6 +1761,8 @@ export const pullRequests = sqliteTable(
     state: text({ enum: pullRequestStates }).notNull(),
     isDraft: bool("is_draft").notNull(),
     headBranch: text("head_branch").notNull(),
+    headSha: text("head_sha"),
+    closureVerifiedAt: integer("closure_verified_at"),
     baseBranch: text("base_branch").notNull(),
     mergedAt: timestamp("merged_at"),
     closedAt: timestamp("closed_at"),
@@ -1774,6 +1776,25 @@ export const pullRequests = sqliteTable(
     unique().on(t.organisationId, t.repository, t.number),
     enumCheck("github_pull_requests", t.state, pullRequestStates),
     boolCheck("github_pull_requests", t.isDraft),
+  ],
+);
+
+export const pullReviews = sqliteTable(
+  "github_pull_reviews",
+  {
+    organisationId: organisationId(),
+    repository: text().notNull(),
+    number: integer().notNull(),
+    login: text().notNull(),
+    headSha: text("head_sha").notNull(),
+    verdict: text().notNull(),
+    observedAt: integer("observed_at").notNull(),
+    submittedAt: text("submitted_at").notNull(),
+    reviewId: text("review_id").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("github_pull_reviews", t.organisationId),
+    primaryKey({ columns: [t.organisationId, t.repository, t.number, t.login, t.headSha] }),
   ],
 );
 
@@ -1879,6 +1900,19 @@ export const githubDeploymentStatuses = sqliteTable(
       t.repository,
       t.occurredAt,
     ),
+  ],
+);
+
+export const githubPollFailures = sqliteTable(
+  "github_poll_failures",
+  {
+    organisationId: organisationId(),
+    repository: text().notNull(),
+    failure: text().notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("github_poll_failures", t.organisationId),
+    primaryKey({ columns: [t.organisationId, t.repository] }),
   ],
 );
 
@@ -2492,6 +2526,40 @@ export const issueViews = sqliteTable(
   ],
 );
 
+export const channelAssignments = sqliteTable(
+  "channel_assignments",
+  {
+    userId: uuid("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    generation: integer().notNull(),
+  },
+  (t) => [...canonicalUuids("channel_assignments", t.userId)],
+);
+
+export const channelRequests = sqliteTable(
+  "channel_requests",
+  {
+    organisationId: organisationId(),
+    fleetId: uuid("fleet_id").notNull(),
+    shipId: uuid("ship_id"),
+    channelKey: text("channel_key").notNull(),
+    requests: text().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.fleetId, t.channelKey] }),
+    ...canonicalUuids("channel_requests", t.organisationId, t.fleetId, t.shipId),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId, t.shipId],
+      foreignColumns: [ships.organisationId, ships.fleetId, ships.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const channelStatuses = sqliteTable(
   "channel_statuses",
   {
@@ -2508,6 +2576,8 @@ export const channelStatuses = sqliteTable(
     headline: text().notNull(),
     body: text().notNull(),
     nextStep: text("next_step").notNull(),
+    maintenance: text(),
+    writeRevision: integer("write_revision"),
     publishedAt: integer("published_at").notNull(),
     checkedAt: integer("checked_at").notNull(),
     nextDueAt: integer("next_due_at"),

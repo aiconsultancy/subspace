@@ -4,6 +4,7 @@ import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import type { Member } from "./identity";
 import { endpointErrors } from "./problems";
+import { OfficerBriefing } from "./stores/channel-maintenance";
 import { Timestamp, Uuid } from "./validation";
 import { readChannel, readFleet, reconcile } from "./stores/channel-status";
 
@@ -22,6 +23,9 @@ const briefing = Schema.Struct({
 }).annotate({ identifier: "ChannelBriefing" });
 const action = Schema.Struct({
   id: Schema.String,
+  shipId: Schema.NullOr(Uuid),
+  assigneeId: Schema.optional(Uuid),
+  reviewerLogin: Schema.optional(Schema.String),
   kind: Schema.String,
   reference: Schema.String,
   title: Schema.String,
@@ -31,6 +35,11 @@ const action = Schema.Struct({
 const fields = {
   shipId: Schema.NullOr(Uuid),
   enabled: Schema.Boolean,
+  confirmed: Schema.Boolean,
+  audienceVersion: Schema.optional(Schema.String),
+  workVersion: Schema.optional(Schema.String),
+  baseRevision: Schema.NullOr(revision),
+  issueReferences: Schema.Array(Schema.String),
   freshness: Schema.Literals(["current", "pending", "stale", "unverified", "empty"]),
   current: Schema.NullOr(briefing),
   actions: Schema.Array(action),
@@ -38,11 +47,21 @@ const fields = {
 const query = Schema.Struct({ shipId: Schema.optional(Uuid), before: Schema.optional(revision) });
 const payload = Schema.Struct({
   refresh: Schema.optional(Schema.Boolean),
+  beginTurn: Schema.optional(Schema.Boolean),
+  operationId: Schema.optional(Uuid),
+  expectedOfficerId: Schema.optional(Uuid),
+  expectedFleetId: Schema.optional(Uuid),
+  expectedShipId: Schema.optional(Schema.NullOr(Uuid)),
+  baseRevision: Schema.optional(Schema.NullOr(revision)),
+  audienceVersion: Schema.optional(Schema.String),
+  workVersion: Schema.optional(Schema.String),
+  briefing: Schema.optional(OfficerBriefing),
   intervalMinutes: Schema.optional(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1440 })),
   ),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 
+export type Reconciliation = typeof payload.Type;
 export const channelStatusEndpoints = [
   HttpApiEndpoint.get("channelStatuses", `${path}es`, {
     params,
@@ -64,6 +83,9 @@ export const channelStatusEndpoints = [
     payload,
     success: Schema.Struct({
       changed: Schema.Boolean,
+      baseRevision: Schema.optional(revision),
+      workVersion: Schema.optional(Schema.String),
+      audienceVersion: Schema.optional(Schema.String),
       revision: Schema.NullOr(revision),
       nextDueAt: Schema.NullOr(Timestamp),
     }),
@@ -120,21 +142,11 @@ export function reconcileChannelStatus(member: Member, fleet: string, input: typ
   return onBackend({
     postgres: (db) =>
       db
-        .transaction(
-          (tx) =>
-            reconcile(
-              { backend: "postgres", db: tx },
-              member,
-              id,
-              input.intervalMinutes,
-              input.refresh,
-            ),
-          { isolationLevel: "repeatable read" },
-        )
+        .transaction((tx) => reconcile({ backend: "postgres", db: tx }, member, id, input), {
+          isolationLevel: "repeatable read",
+        })
         .pipe(Effect.retry({ times: 2, while: conflicts })),
     sqlite: ({ db }) =>
-      db.transaction((tx) =>
-        reconcile({ backend: "sqlite", db: tx }, member, id, input.intervalMinutes, input.refresh),
-      ),
+      db.transaction((tx) => reconcile({ backend: "sqlite", db: tx }, member, id, input)),
   });
 }

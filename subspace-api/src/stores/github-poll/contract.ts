@@ -12,6 +12,7 @@ export type GithubPullObservation = Parameters<typeof recordPullRequest>[1]["pul
 
 /** One decoded pull request and the repository whose page it came from. */
 export type GithubPull = {
+  readonly polledAt?: number;
   readonly repository: string;
   readonly pull: GithubPullObservation;
 };
@@ -35,6 +36,11 @@ export type GithubPollStore = {
   ) => Effect.Effect<InitiativePolicy | null, InitiativeFailure>;
   readonly mappedRepositories: (organisationId: string) => Query<readonly string[]>;
   readonly checkpoint: (organisationId: string, repository: string) => Query<Date | null>;
+  readonly recordCoverage: (
+    organisationId: string,
+    repository: string,
+    available: "ok" | "denied" | "offline",
+  ) => Query<void>;
   readonly advanceCheckpoint: (
     organisationId: string,
     repository: string,
