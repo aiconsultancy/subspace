@@ -1599,6 +1599,10 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     elif answers.get("apiUrl"):
         # A hosted API: the officers enrol through Stargate, and this VM keeps no administrator token.
         config["api"] = {"url": answers["apiUrl"], "enrolment": True}
+    previous_api = previous.get("api") or {}
+    if ((config.get("api") or {}).get("enrolment") and previous_api.get("enrolment")
+            and "channelStatus" in previous_api):
+        config["api"].setdefault("channelStatus", previous_api["channelStatus"])
     # Keep hand-set timings and omit unsupported feature keys when their effective value is off.
     dispatch = previous.get("agentDispatch") if isinstance(previous.get("agentDispatch"), dict) else {}
     dispatch = {key: value for key, value in dispatch.items() if key != "decisionOutcomeDms"}

@@ -2372,18 +2372,65 @@ class AgentDispatchTests(unittest.TestCase):
         del self.secrets["apiToken"]
         cfg = validate(self.config, self.secrets)
         settings = runtime.subspace_agents_settings(cfg, Path("/example"))
-        self.assertEqual(settings["channelStatus"], {"intervalMinutes": 240})
+        self.assertEqual(settings["channelStatus"], {"intervalMinutes": 240, "fleet": cfg["slug"]})
+        for person, officer in zip(cfg["members"], settings["officers"]):
+            self.assertIn(person["id"], officer["statusRegistrations"])
+        extra = {**cfg, "members": [cfg["members"][0], {**cfg["members"][1], "slack": {"enabled": True}}],
+                 "integrations": {"slack": {"enabled": True}, "teams": {"enabled": True}}}
+        rear, ship = runtime.subspace_agents_settings(extra, Path("/example"))["officers"]
+        self.assertIn("fleet-stakeholder-slack", rear["statusRegistrations"])
+        self.assertIn("fleet-stakeholder-teams", rear["statusRegistrations"])
+        self.assertIn(runtime.slack_bot_id(extra["members"][1]["id"]), ship["statusRegistrations"])
         self.assertTrue(all(person["socketPath"] for person in settings["officers"]))
         self.assertIsNone(cfg["agentDispatch"])
         # Stop at the status probe before unrelated officer tools can fetch their manifest.
         with patch.object(runtime, "check_stargate_source", side_effect=Invalid("fixture source probe")) as check:
             with self.assertRaisesRegex(Invalid, "fixture source probe"):
                 runtime.require_officer_tool_sources(cfg)
-        self.assertEqual(check.call_args.kwargs["marker"], "channelStatus: Schema.optional(")
+        mixed = {**self.config, "captains": list(self.config["captains"])}
+        mixed["captains"][0] = {**mixed["captains"][0], "harness": {"type": "claude-sdk", "family": "claude"},
+                                "crew": {"claude": {"count": 0}, "codex": {"count": 0}}}
+        with self.assertRaisesRegex(Invalid, "shared OpenCode gateway"):
+            validate(mixed, self.secrets)
+        marker = check.call_args.kwargs["marker"]
+        self.assertEqual(marker, "channelStatus: Schema.optional(subspaceAgentsChannelStatus)")
+        self.assertIn('briefing --socket "$socket" "$@"', runtime.subspace_request_script(cfg))
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            schema = source / "src/config/settings-schema.ts"
+            schema.parent.mkdir(parents=True)
+            schema.write_text("channelStatus: Schema.optional(Schema.String)")
+            for path, required in check.call_args.kwargs["also"]:
+                file = source / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(file.read_text() + "\n" + required if file.exists() else required)
+            def probe():
+                runtime.check_stargate_source(source, "", "", check.call_args.args[3], "unsupported", True,
+                                              **check.call_args.kwargs)
+            with self.assertRaisesRegex(Invalid, "unsupported"):
+                probe()
+            schema.write_text(schema.read_text() + "\n" + marker)
+            probe()
+            file.unlink()
+            with self.assertRaisesRegex(Invalid, "unsupported"):
+                probe()
         self.assertTrue(check.call_args.kwargs["pinned"])
         for person in cfg["members"]:
             docs = roles.role_documents(cfg, person, None, Path("/example"))
             self.assertIn("Do not send routine progress reports", docs["instructions"])
+            for text in [docs["instructions"], docs["claudePrompt"]]:
+                self.assertIn("subspace-request briefing --input -", text)
+                self.assertIn("promised timed replies", text)
+                self.assertIn("without a tracker issue", text)
+                self.assertIn("On delivery failure", text)
+                self.assertIn("baseRevision", text)
+                self.assertIn("workVersion", text)
+                self.assertIn("You own Starbase" if person["role"] == "rear_admiral" else
+                              "You own the ship briefing", text)
+            if person["role"] == "rear_admiral":
+                skill = docs["skills"]["fleet-rear-admiral"]
+                self.assertIn("inspect the issue and the current briefing", skill)
+                self.assertNotIn("ask the captain for execution evidence", skill)
             if person["role"] == "captain":
                 self.assertIn("Record the result and pull requests on the issue.", docs["instructions"])
                 skill = docs["skills"]["fleet-captain"]
@@ -2397,10 +2444,14 @@ class AgentDispatchTests(unittest.TestCase):
         api["channelStatus"] = {"intervalMinutes": 120}
         cfg = validate(self.config, self.secrets)
         self.assertEqual(runtime.subspace_agents_settings(cfg, Path("/example"))["channelStatus"],
-                         {"intervalMinutes": 120})
+                         {"intervalMinutes": 120, "fleet": cfg["slug"]})
         del api["channelStatus"]
         cfg = validate(self.config, self.secrets)
         self.assertNotIn("channelStatus", runtime.subspace_agents_settings(cfg, Path("/example")))
+        self.assertNotIn("briefing --socket", runtime.subspace_request_script(cfg))
+        for person in cfg["members"]:
+            docs = roles.role_documents(cfg, person, None, Path("/example"))
+            self.assertNotIn("subspace-request briefing", docs["instructions"])
 
     def test_initiative_morning_summary_uses_the_rear_admiral_signing_socket(self):
         summary = {"scope": "initiative", "timezone": "Europe/London"}

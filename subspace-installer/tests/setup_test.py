@@ -2622,6 +2622,20 @@ class AgentDispatchSetupTests(unittest.TestCase):
             fleet_setup.compose("up", "--detach")
         self.assertEqual(run.call_args.kwargs["env"]["AGENT_TOKEN_AUDIENCE"], fleet_setup.local_api_origin())
 
+    def test_signed_setup_rerun_keeps_the_briefing_interval_only_while_enrolled(self):
+        answers, rear, captains = answers_for(self.argv)
+        members = fleet_setup.roster(answers, rear, captains)
+        for settings in ({}, {"intervalMinutes": 90}):
+            previous = {"api": {**self.api, "enrolment": True, "channelStatus": settings}}
+            fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", previous)
+            local = fleet_setup.fleet_config(answers, members, "a" * 40, {**self.api, "enrolment": True})
+            self.assertEqual(local["api"]["channelStatus"], settings)
+            hosted = fleet_setup.fleet_config({**answers, "apiUrl": "https://api.example.com", "api": False},
+                                              members, "a" * 40)
+            self.assertEqual(hosted["api"]["channelStatus"], settings)
+            unsigned = fleet_setup.fleet_config(answers, members, "a" * 40, self.api)
+            self.assertNotIn("channelStatus", unsigned["api"])
+
     def test_decision_dms_default_for_new_compatible_signed_fleets(self):
         bundle = fleet_setup.INPUTS / "payload"
         signed = {**self.api, "enrolment": True}
