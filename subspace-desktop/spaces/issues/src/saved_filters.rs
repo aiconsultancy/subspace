@@ -13,7 +13,7 @@ use crate::Issues;
 use crate::model::{ProjectScope, Tab};
 
 mod options;
-use options::{hint, options};
+use options::{directory_ready, hint, needs_directory, refresh, rows};
 
 const ANCHOR: &str = "issues-saved-filters";
 const LABEL: &str = "Saved issue filters";
@@ -38,7 +38,7 @@ fn scope(issues: &Issues) -> Option<String> {
 
 /// A sign-out or a new initiative can arrive while a picker is open.
 pub(crate) fn dismiss_stale(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) {
-    if issues.saved_filter_scope.is_none() {
+    if issues.filter_menu_state.saved_scope.is_none() {
         return;
     }
     if issues
@@ -46,9 +46,9 @@ pub(crate) fn dismiss_stale(issues: &mut Issues, window: &mut Window, cx: &mut C
         .as_ref()
         .is_none_or(|menu| menu.read(cx).label().as_str() != LABEL)
     {
-        issues.saved_filter_scope = None;
-    } else if issues.saved_filter_scope != scope(issues) {
-        issues.saved_filter_scope = None;
+        issues.filter_menu_state.saved_scope = None;
+    } else if issues.filter_menu_state.saved_scope != scope(issues) {
+        issues.filter_menu_state.saved_scope = None;
         issues.menu_anchors.dismiss(window, cx);
     }
 }
@@ -67,45 +67,40 @@ pub(crate) fn open(issues: &mut Issues, window: &mut Window, cx: &mut Context<Is
         return;
     };
     let saved = read(&key, cx);
-    let choices = current(issues);
-    let contents = MenuContents::new(
-        LABEL,
-        "Find or name a filter",
-        options(&saved, &choices, ""),
-    )
-    .owner_filtered(true);
+    issues.filter_menu_state.saved_query.clear();
+    let wait = needs_directory(issues, &saved);
+    let contents = MenuContents::new(LABEL, "Find or name a filter", rows(issues, &saved))
+        .owner_filtered(true);
     let anchor = issues.menu_anchors.anchor(ANCHOR, cx);
     let Some(menu) = issues.menu_anchors.open(anchor, contents, window, cx) else {
         return;
     };
-    menu.update(cx, |menu, cx| {
-        menu.set_note(hint(&saved, "").map(Into::into), cx)
-    });
-    issues.saved_filter_scope = Some(key.clone());
+    refresh(issues, &menu, &saved, cx);
+    issues.filter_menu_state.saved_scope = Some(key.clone());
     cx.subscribe(&menu, move |board, entity, event: &MenuEvent, cx| {
         if board.menu.as_ref() != Some(&entity) {
             return;
         }
         match event {
             MenuEvent::Query(query) => {
-                let items = options(&saved, &choices, query.trim());
-                entity.update(cx, |menu, cx| {
-                    menu.set_options(items, cx);
-                    menu.set_note(hint(&saved, query.trim()).map(Into::into), cx);
-                });
+                board.filter_menu_state.saved_query = query.trim().to_owned();
+                refresh(board, &entity, &saved, cx);
                 return;
             }
             MenuEvent::Pick(value) if scope(board).as_ref() == Some(&key) => {
-                pick(board, &key, value, &choices, cx);
+                pick(board, &key, value, &current(board), cx);
             }
             _ => {}
         }
-        board.saved_filter_scope = None;
+        board.filter_menu_state.saved_scope = None;
         board.menu = None;
         cx.notify();
     })
     .detach();
-    issues.menu = Some(menu);
+    issues.menu = Some(menu.clone());
+    if wait {
+        crate::filter_menu::people::load(issues, menu, directory_ready, cx);
+    }
     cx.notify();
 }
 
@@ -131,6 +126,21 @@ fn pick(issues: &mut Issues, key: &str, value: &str, choices: &[String], cx: &mu
             return;
         }
         "save" if hint(&saved, name).is_none() && !saved.contains_key(name) => {
+            let selected = issues.filters.assignees.len() + issues.filters.owners.len();
+            let available = choices
+                .iter()
+                .filter(|choice| {
+                    choice.split_once(':').is_some_and(|(key, value)| {
+                        matches!(key, "assignee" | "owner") && !value.is_empty()
+                    })
+                })
+                .count();
+            if available != selected {
+                cx.emit(DashboardEvent::Toast(Toast::info(
+                    "Some people are unavailable. Check the people filter before saving.",
+                )));
+                return;
+            }
             saved.insert(name.to_owned(), choices.to_vec());
         }
         "remove" => {
@@ -159,6 +169,9 @@ fn apply(issues: &mut Issues, values: &[String], cx: &mut Context<Issues>) {
             cx.emit(DashboardEvent::Toast(Toast::info(
                 "A saved option is no longer available. Check the filters.",
             )));
+            return;
+        }
+        if crate::filter_menu::people::exceeds_limit(&filters, value, cx) {
             return;
         }
         filters.pick(value);

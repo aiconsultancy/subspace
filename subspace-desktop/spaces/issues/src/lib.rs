@@ -98,7 +98,7 @@ pub struct Issues {
     tab: Tab,
     project: ProjectScope,
     sub_issues: SubIssues,
-    saved_filter_scope: Option<String>,
+    filter_menu_state: filter_menu::State,
     filters: subspace_issues_core::filters::Filters,
     search: Entity<InputState>,
     /// The search text the list was asked for.

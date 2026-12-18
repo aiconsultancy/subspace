@@ -38,9 +38,12 @@ fn assignee_menu_applies_and_clears_a_filter(cx: &mut TestAppContext) {
     let (board, cx) = listed(cx);
     click(cx, "issues-assignee-button");
     pick(cx, "No assignee");
+    assert!(has(cx, "menu"));
+    press(cx, "escape");
     assert!(parameters(&board, cx).contains(&("assignee".into(), "none".into())));
     click(cx, "issues-assignee-button");
     pick(cx, "All assignees");
+    press(cx, "escape");
     assert!(
         !parameters(&board, cx)
             .iter()
@@ -180,10 +183,7 @@ fn my_issues_filters_do_not_leak_into_other_tabs(cx: &mut TestAppContext) {
                 .any(|(key, _)| key == "assignee" || key == "includeOwned"),
             "My issues supplies its own personal filter"
         );
-        assert_eq!(
-            cx.update(|_, cx| board.read(cx).filters.assignee.clone()),
-            None
-        );
+        assert_eq!(cx.update(|_, cx| board.read(cx).filters.assignees.len()), 0);
     }
 }
 
@@ -241,4 +241,24 @@ fn empty_filtered_lists_describe_the_filters(cx: &mut TestAppContext) {
             "No active issues"
         );
     });
+}
+
+#[gpui_kit::test]
+fn people_filters_combine_roles_and_clear_them_independently(cx: &mut TestAppContext) {
+    let (board, cx) = listed(cx);
+    for label in ["Me", "No assignee", "No owner"] {
+        click(cx, "issues-assignee-button");
+        pick(cx, label);
+        assert!(has(cx, "menu"));
+        press(cx, "escape");
+    }
+    let params = parameters(&board, cx);
+    assert!(params.contains(&("assignee".into(), "me".into())));
+    assert!(params.contains(&("assignee".into(), "none".into())));
+    assert!(params.contains(&("owner".into(), "none".into())));
+    click(cx, "issues-assignee-button");
+    pick(cx, "All assignees");
+    let params = parameters(&board, cx);
+    assert!(!params.iter().any(|(key, _)| key == "assignee"));
+    assert!(params.contains(&("owner".into(), "none".into())));
 }

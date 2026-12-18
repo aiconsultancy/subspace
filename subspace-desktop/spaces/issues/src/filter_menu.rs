@@ -2,6 +2,8 @@
 //! Assignee and Priority are named by their labels alone; Filters wears the
 //! funnel glyph.
 
+pub(crate) mod people;
+
 use gpui_kit::{AnyElement, Context, Window};
 use subspace_framework::dashboard::action::{filter_button, menu_button};
 use subspace_framework::dashboard::menu::{MenuContents, MenuEvent, MenuOption};
@@ -14,6 +16,14 @@ pub(crate) const COMPACT: &str = "issues.compact";
 const CHILDREN: &str = "children";
 const ALL_ASSIGNEES: &str = "assignee:";
 const ALL_ASSIGNEES_LABEL: &str = "All assignees";
+
+#[derive(Default)]
+pub(crate) struct State {
+    opened: Option<(gpui_kit::EntityId, people::Scope)>,
+    pub(crate) people: Option<people::Directory>,
+    pub(crate) saved_scope: Option<String>,
+    pub(crate) saved_query: String,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum FilterMenu {
@@ -29,6 +39,9 @@ impl FilterMenu {
                 if tab == Tab::MyIssues && subspace_api_client::capabilities().issue_owners =>
             {
                 ("issues-assignee-button", "Owner or assignee", None)
+            }
+            Self::Assignee if subspace_api_client::capabilities().issue_owners => {
+                ("issues-assignee-button", "People", None)
             }
             Self::Assignee => ("issues-assignee-button", "Assignee", None),
             Self::Priority => ("issues-priority-button", "Priority", None),
@@ -69,7 +82,11 @@ impl FilterMenu {
 pub(crate) fn button(menu: FilterMenu, issues: &Issues, cx: &mut Context<Issues>) -> AnyElement {
     let (id, label, icon) = menu.facts(issues.tab);
     let active = match menu {
-        FilterMenu::Assignee => issues.tab == Tab::MyIssues || issues.filters.assignee.is_some(),
+        FilterMenu::Assignee => {
+            issues.tab == Tab::MyIssues
+                || !issues.filters.assignees.is_empty()
+                || !issues.filters.owners.is_empty()
+        }
         FilterMenu::Priority => !issues.filters.priorities.is_empty(),
         FilterMenu::More if issues.layout.compact => {
             subspace_issues_core::filters::is_active(&issues.filters)
@@ -96,13 +113,18 @@ pub(crate) fn open(
         menu
     };
     let (id, label, _) = menu.facts(issues.tab);
-    let kept = !matches!(menu, FilterMenu::Assignee);
+    let kept = people::kept(menu, issues.tab);
     let contents = MenuContents::new(label, "Find an option", menu.options(issues)).keep_open(kept);
     let anchor = issues.menu_anchors.anchor(id, cx);
     let Some(entity) = issues.menu_anchors.open(anchor, contents, window, cx) else {
         return;
     };
+    let opened = people::scope(issues);
+    issues.filter_menu_state.opened = Some((entity.entity_id(), opened.clone()));
     cx.subscribe(&entity, move |this, entity, event: &MenuEvent, cx| {
+        if this.menu.as_ref() != Some(&entity) || opened != people::scope(this) {
+            return;
+        }
         match event {
             MenuEvent::Pick(value) => {
                 pick(this, value, cx);
@@ -119,7 +141,18 @@ pub(crate) fn open(
         cx.notify();
     })
     .detach();
-    issues.menu = Some(entity);
+    issues.menu = Some(entity.clone());
+    if matches!(menu, FilterMenu::Assignee) || issues.layout.compact {
+        people::load(
+            issues,
+            entity,
+            move |board, entity, cx| {
+                let items = menu.options(board);
+                entity.update(cx, |menu, cx| menu.set_options(items, cx));
+            },
+            cx,
+        );
+    }
     cx.notify();
 }
 
@@ -137,6 +170,9 @@ fn pick(issues: &mut Issues, value: &str, cx: &mut Context<Issues>) {
     } else if issues.tab == Tab::MyIssues && value == ALL_ASSIGNEES {
         issues.set_tab(Tab::All, cx);
     } else {
+        if !people::allowed(issues, value, cx) {
+            return;
+        }
         issues.filters.pick(value);
         issues.rescope(cx);
     }
@@ -146,7 +182,9 @@ fn pick(issues: &mut Issues, value: &str, cx: &mut Context<Issues>) {
 pub(crate) fn all(issues: &Issues) -> Vec<MenuOption> {
     let mut options = assignees(issues);
     for option in &mut options {
-        option.section = Some(FilterMenu::Assignee.facts(issues.tab).1.into());
+        option
+            .section
+            .get_or_insert_with(|| FilterMenu::Assignee.facts(issues.tab).1.into());
     }
     options.extend(priorities(issues).into_iter().map(|option| MenuOption {
         section: Some("Priority".into()),
@@ -163,17 +201,7 @@ fn assignees(issues: &Issues) -> Vec<MenuOption> {
             MenuOption::new(ALL_ASSIGNEES, ALL_ASSIGNEES_LABEL),
         ];
     }
-    [
-        ("", ALL_ASSIGNEES_LABEL),
-        ("me", "Me"),
-        ("none", "No assignee"),
-    ]
-    .into_iter()
-    .map(|(value, label)| {
-        MenuOption::new(format!("assignee:{value}"), label)
-            .checked(issues.filters.assignee.as_deref().unwrap_or_default() == value)
-    })
-    .collect()
+    people::options(issues)
 }
 
 fn priorities(issues: &Issues) -> Vec<MenuOption> {

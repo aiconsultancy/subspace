@@ -6,7 +6,8 @@ pub const MAX_PRIORITY: u8 = 4;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
-    pub assignee: Option<String>,
+    pub assignees: Vec<String>,
+    pub owners: Vec<String>,
     pub priorities: Vec<u8>,
     pub states: Vec<String>,
     pub state_types: Vec<String>,
@@ -22,7 +23,14 @@ pub fn is_active(filters: &Filters) -> bool {
 impl Filters {
     pub fn apply(&self, query: ListQuery) -> ListQuery {
         query
-            .assignee(self.assignee.as_deref())
+            .people(
+                &self
+                    .assignees
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                &self.owners.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
             .priorities(&self.priorities)
             .states(&self.states.iter().map(String::as_str).collect::<Vec<_>>())
             .state_types(
@@ -53,7 +61,8 @@ impl Filters {
     pub fn pick(&mut self, value: &str) {
         let (key, value) = value.split_once(':').unwrap_or((value, ""));
         match key {
-            "assignee" => self.assignee = optional(value),
+            "assignee" => person(&mut self.assignees, value),
+            "owner" => person(&mut self.owners, value),
             "priority" => {
                 if let Ok(priority @ 0..=MAX_PRIORITY) = value.parse::<u8>() {
                     toggle(&mut self.priorities, priority);
@@ -68,6 +77,14 @@ impl Filters {
             "archived" => self.archived = !self.archived,
             _ => {}
         }
+    }
+}
+
+fn person(values: &mut Vec<String>, value: &str) {
+    if value.is_empty() {
+        values.clear();
+    } else {
+        toggle(values, value.to_owned());
     }
 }
 

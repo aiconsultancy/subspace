@@ -32,10 +32,18 @@ pub struct ListQuery {
 
 // qual:allow(dry, boilerplate) reason: "Three native builders keep the list scope private without a derive dependency."
 impl ListQuery {
+    pub const MAX_PEOPLE: usize = filters::MAX_VALUES;
     /// Me or no assignee. Invalid values are refused when the query is used.
     // qual:api — consumed by the slice 5 board toolbar.
     pub fn assignee(mut self, value: Option<&str>) -> Self {
-        self.toolbar.assignee = value.map(str::to_owned);
+        self.toolbar.assignees = value.map(str::to_owned).into_iter().collect();
+        self
+    }
+
+    /// Match any selected assignee and any selected owner. An empty set leaves that role open.
+    pub fn people(mut self, assignees: &[&str], owners: &[&str]) -> Self {
+        self.toolbar.assignees = filters::canonical(assignees);
+        self.toolbar.owners = filters::canonical(owners);
         self
     }
     /// Subspace API priorities: 0 none, 1 urgent, 2 high, 3 medium, 4 low.

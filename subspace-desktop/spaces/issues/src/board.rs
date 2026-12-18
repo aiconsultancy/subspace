@@ -59,7 +59,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         initiative_id,
         tab: saved_tab(cx),
         sub_issues: saved_sub_issues(cx),
-        saved_filter_scope: None,
+        filter_menu_state: Default::default(),
         filters: Default::default(),
         search,
         query: String::new(),
@@ -180,7 +180,8 @@ impl Issues {
         }
         self.filters.clear_status();
         if self.tab == Tab::MyIssues || tab == Tab::MyIssues {
-            self.filters.assignee = None;
+            self.filters.assignees.clear();
+            self.filters.owners.clear();
         }
         self.tab = tab;
         prefs::set(cx, TAB_PREF, tab.key());

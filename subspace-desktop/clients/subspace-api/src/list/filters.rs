@@ -12,13 +12,14 @@ const STATE_TYPES: &[&str] = &[
     "canceled",
     "duplicate",
 ];
-const MAX_VALUES: usize = 50;
+pub(super) const MAX_VALUES: usize = 50;
 const MAX_PRIORITY: u8 = 4;
-const MAX_ASSIGNEE_BYTES: usize = 256;
+const MAX_PERSON_BYTES: usize = 256;
 
 #[derive(Clone, PartialEq, Eq, Default)]
 pub(super) struct Toolbar {
-    pub assignee: Option<String>,
+    pub assignees: Vec<String>,
+    pub owners: Vec<String>,
     pub priorities: Vec<u8>,
     pub states: Vec<String>,
     pub state_types: Vec<String>,
@@ -43,11 +44,12 @@ impl Toolbar {
             parameters.extend(MY_ISSUES.map(|(key, value)| (key.into(), value.into())));
         } else {
             parameters.extend(
-                self.assignee
-                    .as_ref()
+                self.assignees
+                    .iter()
                     .map(|v| ("assignee".into(), v.clone())),
             );
         }
+        parameters.extend(self.owners.iter().map(|v| ("owner".into(), v.clone())));
         parameters.extend(
             self.priorities
                 .iter()
@@ -64,20 +66,26 @@ impl Toolbar {
     }
 
     fn validate(&self, tab: ListTab, project: bool) -> Result<(), Error> {
-        let invalid = self.assignee.as_deref().is_some_and(|v| {
-            v.is_empty()
-                || v.len() > MAX_ASSIGNEE_BYTES
-                || !v
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        }) || (tab == ListTab::MyIssues && self.assignee.as_deref() == Some("none"))
-            || self.invalid_values()
-            || self.invalid_states(project);
+        let invalid =
+            self.invalid_people(tab) || self.invalid_values() || self.invalid_states(project);
         if invalid {
             Err(Error::InvalidRequest)
         } else {
             Ok(())
         }
+    }
+
+    fn invalid_people(&self, tab: ListTab) -> bool {
+        self.assignees.len() > MAX_VALUES
+            || self.owners.len() > MAX_VALUES
+            || self.assignees.iter().chain(&self.owners).any(|v| {
+                v.is_empty()
+                    || v.len() > MAX_PERSON_BYTES
+                    || !v
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            })
+            || (tab == ListTab::MyIssues && self.assignees.iter().any(|id| id != "me"))
     }
 
     fn invalid_states(&self, project: bool) -> bool {
@@ -129,7 +137,8 @@ impl Toolbar {
 impl std::fmt::Debug for Toolbar {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Toolbar")
-            .field("assignee", &self.assignee)
+            .field("assignee_count", &self.assignees.len())
+            .field("owner_count", &self.owners.len())
             .field("priorities", &self.priorities)
             .field("state_count", &self.states.len())
             .field("state_type_count", &self.state_types.len())
