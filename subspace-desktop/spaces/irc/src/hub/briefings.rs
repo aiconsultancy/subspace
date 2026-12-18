@@ -333,7 +333,7 @@ impl Feed {
         &self,
         roster: &Roster,
         nick: &str,
-        fleet: &str,
+        channel: &str,
         sent: chrono::DateTime<chrono::Utc>,
     ) -> bool {
         let Some(agent) = roster.agent(nick) else {
@@ -342,12 +342,14 @@ impl Feed {
         if agent.rank == crate::fleet::Rank::Crew {
             return false;
         }
-        let key = Route {
-            fleet: fleet.into(),
-            ship: agent.ship_id.clone(),
+        let Some(key) = route(roster, channel) else {
+            return false;
         };
+        if key.ship != agent.ship_id {
+            return false;
+        }
         self.item(&key)
-            .filter(|s| coverage(!self.failed_reads.contains(fleet), s) == Coverage::Current)
+            .filter(|s| coverage(!self.failed_reads.contains(&key.fleet), s) == Coverage::Current)
             .and_then(|s| s.current.as_ref())
             .and_then(|b| b.updated_at.parse::<chrono::DateTime<chrono::Utc>>().ok())
             .is_some_and(|updated| sent < updated)

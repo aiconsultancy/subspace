@@ -61,6 +61,9 @@ fn one_request_survives_five_hundred_officer_mentions(cx: &mut gpui_kit::TestApp
         assert_eq!(h.channel_attention(&room, cx), Some((0, false)));
         assert_eq!(audit::comms_unread(h, cx), (1, false));
         assert_eq!(audit::attention_count(h, cx), 1);
+        let mut elsewhere = line(500);
+        elsewhere.buffer = channel("#aurora-starbase");
+        assert!(!h.silent_line(&elsewhere, cx));
         let mut unsigned = line(500);
         unsigned.account = None;
         assert!(!h.silent_line(&unsigned, cx));

@@ -176,8 +176,6 @@ impl Hub {
             return self.briefings.represents_decision(&fleet.id, id);
         }
         line.client_tags.contains_key(PROGRESS_TAG)
-            || self
-                .briefings
-                .supersedes(&roster, nick, &fleet.id, line.time)
+            || self.briefings.supersedes(&roster, nick, name, line.time)
     }
 }
