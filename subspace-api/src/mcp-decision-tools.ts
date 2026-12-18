@@ -66,7 +66,7 @@ export const decisionTools = {
     (member, { decisionId, ...input }) => createDecisionComment(member, decisionId, input),
   ),
   subspace_get_recorded_decision_response: tool(
-    "Read the private response to a decision you recorded as a fleet officer: the person's comment, and the answer's full provenance, whose evidence can quote them. Other MCP decision reads leave out the comment and that evidence.",
+    "Read the private response to a decision you recorded as a fleet officer: the person's alternative answer, comment and full answer provenance, whose evidence can quote them. Other MCP decision reads leave out the alternative answer, comment and evidence.",
     true,
     Schema.Struct(decision),
     (member, { decisionId }) =>
@@ -81,6 +81,7 @@ export const decisionTools = {
           identifier: record.identifier,
           status: record.status,
           selectedOptionId: record.selectedOptionId,
+          customAnswer: record.customAnswer ?? null,
           answerNotes: record.answerNotes,
           answerProvenance: record.answerProvenance ?? null,
         };

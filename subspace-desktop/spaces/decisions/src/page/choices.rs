@@ -228,7 +228,10 @@ fn answer_buttons(
                     board.review_displayed(&approval_id, version, review.clone(), window, cx)
                 })),
         )
-        .child(alternative_answer(alternative_id, version, cx))
+        .children(
+            (subspace_api_client::backend() == subspace_api_client::Backend::Subspace)
+                .then(|| alternative_answer(alternative_id, version, cx)),
+        )
         .child(
             action_button(
                 "decision-reject-options",
