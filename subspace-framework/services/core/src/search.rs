@@ -5,9 +5,20 @@
 //! prefix. No network and no dependency on the UI.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use unicode_normalization::UnicodeNormalization as _;
+
+#[path = "search/postings.rs"]
+mod postings;
+
+use postings::{
+    NumberEntry, Posting, TermPostings, apply_coverage_and_numbers, build_numbers, build_postings,
+    build_raw_index, extract_id_query, rank_hits,
+};
+
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 
 const K1: f64 = 1.2;
 const B: f64 = 0.75;
@@ -94,60 +105,30 @@ pub struct Hit {
     pub score: f64,
 }
 
-struct Indexed {
-    terms: [HashMap<String, u32>; FIELD_COUNT],
-    lengths: [usize; FIELD_COUNT],
-}
-
 /// The index over a fixed set of documents. Build it again when they change.
 pub struct SearchIndex {
+    revision: u64,
     docs: Vec<SearchDoc>,
-    indexed: Vec<Indexed>,
-    average: [f64; FIELD_COUNT],
-    frequency: [HashMap<String, u32>; FIELD_COUNT],
-    vocabulary: BTreeSet<String>,
+    postings: Vec<TermPostings>,
+    numbers: Vec<NumberEntry>,
 }
 
 impl SearchIndex {
     pub fn new(docs: Vec<SearchDoc>) -> Self {
-        let indexed: Vec<Indexed> = docs
-            .iter()
-            .map(|doc| {
-                let tokens = doc.fields().map(tokenize);
-                Indexed {
-                    lengths: [tokens[0].len(), tokens[1].len(), tokens[2].len()],
-                    terms: tokens.map(|tokens| {
-                        let mut counts = HashMap::new();
-                        for token in tokens {
-                            *counts.entry(token).or_insert(0) += 1;
-                        }
-                        counts
-                    }),
-                }
-            })
-            .collect();
-
-        let mut average = [1.0; FIELD_COUNT];
-        let mut frequency: [HashMap<String, u32>; FIELD_COUNT] = Default::default();
-        let mut vocabulary = BTreeSet::new();
-        for field in 0..FIELD_COUNT {
-            let total: usize = indexed.iter().map(|doc| doc.lengths[field]).sum();
-            let mean = total as f64 / indexed.len().max(1) as f64;
-            average[field] = if mean > 0.0 { mean } else { 1.0 };
-            for doc in &indexed {
-                for term in doc.terms[field].keys() {
-                    *frequency[field].entry(term.clone()).or_insert(0) += 1;
-                    vocabulary.insert(term.clone());
-                }
-            }
-        }
+        let raw = build_raw_index(&docs);
+        let postings = build_postings(&raw, docs.len());
+        let numbers = build_numbers(&docs);
         Self {
+            revision: NEXT_REVISION.fetch_add(1, AtomicOrdering::Relaxed),
             docs,
-            indexed,
-            average,
-            frequency,
-            vocabulary,
+            postings,
+            numbers,
         }
+    }
+
+    /// Monotonic identifier for this index instance, used for query memoisation.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn docs(&self) -> &[SearchDoc] {
@@ -158,84 +139,31 @@ impl SearchIndex {
         self.docs.is_empty()
     }
 
-    fn idf(&self, field: usize, term: &str) -> f64 {
-        let n = f64::from(self.frequency[field].get(term).copied().unwrap_or(0));
-        let count = self.docs.len() as f64;
-        (1.0 + (count - n + IDF_SMOOTHING) / (n + IDF_SMOOTHING)).ln()
-    }
-
-    fn term_score(&self, doc: &Indexed, term: &str) -> f64 {
-        let mut score = 0.0;
-        for (field, weight) in FIELD_WEIGHTS.iter().enumerate() {
-            let Some(&tf) = doc.terms[field].get(term) else {
-                continue;
-            };
-            let tf = f64::from(tf);
-            let norm = tf + K1 * (1.0 - B + B * doc.lengths[field] as f64 / self.average[field]);
-            score += weight * self.idf(field, term) * (tf * (K1 + 1.0)) / norm;
-        }
-        score
-    }
-
     /// A query word stands for itself, or (the last word while typing, or a
     /// word that is no term) for the terms it prefixes.
-    fn expand(&self, word: &str, is_last: bool) -> Vec<String> {
-        let exact = self.vocabulary.contains(word);
-        if exact && !is_last {
-            return vec![word.to_string()];
+    fn expand(&self, word: &str, is_last: bool) -> &[TermPostings] {
+        let exact = self
+            .postings
+            .binary_search_by(|entry| entry.term.as_str().cmp(word))
+            .ok();
+        if let Some(pos) = exact
+            && !is_last
+        {
+            return &self.postings[pos..=pos];
         }
-        let prefixed: Vec<String> = self
-            .vocabulary
-            .range(word.to_string()..)
-            .take_while(|term| term.starts_with(word))
-            .cloned()
-            .collect();
-        match (prefixed.is_empty(), exact) {
-            (false, _) => prefixed,
-            (true, true) => vec![word.to_string()],
-            (true, false) => Vec::new(),
+        let start = self
+            .postings
+            .partition_point(|entry| entry.term.as_str() < word);
+        let len = self.postings[start..]
+            .iter()
+            .take_while(|entry| entry.term.starts_with(word))
+            .count();
+        if len > 0 {
+            return &self.postings[start..start + len];
         }
-    }
-
-    fn score_document(
-        &self,
-        index: usize,
-        expansions: &[Vec<String>],
-        word_count: usize,
-        id_query: Option<&str>,
-    ) -> Option<Hit> {
-        let doc = &self.indexed[index];
-        let mut score = 0.0;
-        let mut matched = 0usize;
-        for terms in expansions {
-            // The best expansion per word, so one prefix cannot add up many terms.
-            let best = terms
-                .iter()
-                .map(|term| self.term_score(doc, term))
-                .fold(0.0, f64::max);
-            matched += usize::from(best > 0.0);
-            score += best;
-        }
-        score *= (matched as f64 / word_count as f64).powi(2);
-        score += self.number_bonus(index, id_query);
-        (score > 0.0).then_some(Hit { index, score })
-    }
-
-    fn number_bonus(&self, index: usize, id_query: Option<&str>) -> f64 {
-        let Some(id) = id_query else {
-            return 0.0;
-        };
-        let Some(number) = self.docs[index].number else {
-            return 0.0;
-        };
-        let number = number.to_string();
-        if !number.starts_with(id) {
-            return 0.0;
-        }
-        if number == id {
-            EXACT_NUMBER_BONUS
-        } else {
-            PREFIX_NUMBER_BONUS
+        match exact {
+            Some(pos) => &self.postings[pos..=pos],
+            None => &[],
         }
     }
 
@@ -246,29 +174,43 @@ impl SearchIndex {
             return Vec::new();
         }
         let last_is_prefix = !query.ends_with(char::is_whitespace);
-        let expansions: Vec<Vec<String>> = words
-            .iter()
-            .enumerate()
-            .map(|(i, word)| self.expand(word, last_is_prefix && i == words.len() - 1))
-            .collect();
-        let trimmed = query.trim();
-        let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
-        let id_query =
-            (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits);
+        let mut totals = self.accumulate_word_scores(&words, last_is_prefix);
+        apply_coverage_and_numbers(
+            &mut totals,
+            words.len(),
+            extract_id_query(query),
+            &self.numbers,
+        );
+        rank_hits(&self.docs, totals, limit)
+    }
 
-        let mut hits: Vec<Hit> = self
-            .indexed
-            .iter()
-            .enumerate()
-            .filter_map(|(index, _)| self.score_document(index, &expansions, words.len(), id_query))
-            .collect();
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| natural_cmp(&self.docs[a.index].id, &self.docs[b.index].id))
-        });
-        hits.truncate(limit);
-        hits
+    fn accumulate_word_scores(
+        &self,
+        words: &[String],
+        last_is_prefix: bool,
+    ) -> HashMap<usize, (f64, usize)> {
+        let mut totals: HashMap<usize, (f64, usize)> = HashMap::new();
+        let mut word_best: HashMap<usize, f64> = HashMap::new();
+        for (i, word) in words.iter().enumerate() {
+            let slice = self.expand(word, last_is_prefix && i == words.len() - 1);
+            word_best.clear();
+            for entry in slice {
+                for &Posting { doc, score } in &entry.postings {
+                    word_best
+                        .entry(doc)
+                        .and_modify(|best| *best = best.max(score))
+                        .or_insert(score);
+                }
+            }
+            for (&doc, &best) in &word_best {
+                if best > 0.0 {
+                    let slot = totals.entry(doc).or_insert((0.0, 0));
+                    slot.0 += best;
+                    slot.1 += 1;
+                }
+            }
+        }
+        totals
     }
 }
 
@@ -413,5 +355,33 @@ mod tests {
         use std::cmp::Ordering::Less;
         assert_eq!(natural_cmp("item-9", "item-10"), Less);
         assert_eq!(natural_cmp("a", "B"), Less);
+    }
+
+    #[test]
+    fn inverted_postings_match_bm25f_exact_prefix_and_revision_semantics() {
+        let first = index();
+        let second = SearchIndex::new(first.docs()[..3].to_vec());
+        assert_ne!(first.revision(), second.revision());
+        assert!(second.revision() > first.revision());
+
+        let prefix_hits = first.search("onbo", 10);
+        let exact_hits = first.search("onboarding ", 10);
+        assert_eq!(prefix_hits.len(), exact_hits.len());
+        for (a, b) in prefix_hits.iter().zip(&exact_hits) {
+            assert_eq!(a.index, b.index);
+            assert!((a.score - b.score).abs() < 1e-12);
+        }
+
+        // Exact term with trailing space does not expand to longer prefixed terms.
+        let with_plural = SearchIndex::new(vec![
+            SearchDoc::new("1", "job"),
+            SearchDoc::new("2", "jobs"),
+        ]);
+        assert_eq!(ids(&with_plural, "job "), ["1"]);
+        assert_eq!(ids(&with_plural, "job"), ["1", "2"]);
+
+        // Removing the fourth document drops its match from the rebuilt index.
+        assert_eq!(ids(&first, "lint"), ["1259313"]);
+        assert!(ids(&second, "lint").is_empty());
     }
 }

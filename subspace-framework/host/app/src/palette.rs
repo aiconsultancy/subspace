@@ -15,6 +15,7 @@ use subspace_dashboard::{
 pub const RECENT_COMMANDS_KEY: &str = "palette.commands.recent";
 
 /// One line of the palette.
+#[derive(Clone)]
 pub enum Entry {
     Command(PaletteCommand),
     /// An item of the dashboard's search: its document id and its row.
@@ -23,6 +24,7 @@ pub enum Entry {
 }
 
 /// A titled run of entries.
+#[derive(Clone)]
 pub struct Section {
     pub title: SharedString,
     pub entries: Vec<Entry>,
@@ -41,10 +43,15 @@ pub struct Request<'a> {
 
 /// What the palette lists for the request's query.
 pub fn sections(request: &Request<'_>) -> Vec<Section> {
+    sections_with_items(request, None)
+}
+
+/// Like [`sections`], reusing a precomputed item section when supplied.
+pub fn sections_with_items(request: &Request<'_>, cached_items: Option<Section>) -> Vec<Section> {
     let query = request.query.trim();
     match request.sub {
         Some(sub) => vec![sub_section(sub, query)],
-        None => list_sections(request, query),
+        None => list_sections(request, query, cached_items),
     }
 }
 
@@ -65,13 +72,19 @@ fn sub_section(sub: &SubList, query: &str) -> Section {
 }
 
 /// The commands, then the items, with the empty sections dropped.
-fn list_sections(request: &Request<'_>, query: &str) -> Vec<Section> {
+fn list_sections(
+    request: &Request<'_>,
+    query: &str,
+    cached_items: Option<Section>,
+) -> Vec<Section> {
     let commands = (request.mode == PaletteMode::Commands)
         .then(|| command_section(request.commands, query, request.recent_commands))
         .into_iter();
-    let items = request
-        .search
-        .map(|search| item_section(search, query, request.recent));
+    let items = cached_items.or_else(|| {
+        request
+            .search
+            .map(|search| item_section(search, query, request.recent))
+    });
     commands
         .chain(items)
         .filter(|section| !section.entries.is_empty())
@@ -121,7 +134,7 @@ pub fn command_recent_key(command: &PaletteCommand) -> &str {
 }
 
 /// Before the user types, the dashboard's recent items; after, the matches.
-fn item_section(search: &Search, query: &str, recent: &[String]) -> Section {
+pub fn item_section(search: &Search, query: &str, recent: &[String]) -> Section {
     let entries: Vec<Entry> = if query.is_empty() {
         recent
             .iter()
