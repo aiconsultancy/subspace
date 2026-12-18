@@ -15,6 +15,12 @@ fn reconnect_waits_for_a_new_snapshot_without_losing_questions() {
     feed.resync("fleet");
     assert!(!feed.covered("fleet", &ship));
     assert_eq!(feed.actions().len(), 1);
+    feed.reconnected.insert("fleet".into());
+    let mut stale = ship.clone();
+    stale.actions[0].id = "already-resolved".into();
+    assert!(feed.apply([("fleet".into(), Ok(vec![stale]))].into()));
+    assert_eq!(feed.actions()[0].1.id, ship.actions[0].id);
+    assert!(!feed.covered("fleet", &ship));
     assert!(feed.apply(update()));
     assert!(feed.covered("fleet", &ship));
 }

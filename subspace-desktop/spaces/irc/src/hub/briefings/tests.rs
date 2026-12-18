@@ -1,3 +1,4 @@
+mod notifications;
 mod refresh;
 mod ui;
 

@@ -240,7 +240,10 @@ impl Feed {
         self.items.remove(fleet).is_some()
     }
 
-    fn apply(&mut self, reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> bool {
+    fn apply(&mut self, mut reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> bool {
+        // A pre-reconnect result cannot introduce requests or announcements.
+        // Honour access refusals, but retain the previous view on stale success.
+        reads.retain(|fleet, result| result.is_err() || !self.reconnected.contains(fleet));
         let failed = reads
             .iter()
             .filter(|(_, read)| read.is_err())
@@ -249,7 +252,14 @@ impl Feed {
         let changed = self.failed_reads != failed;
         self.failed_reads = failed;
         self.record_success(&reads);
-        let result = refresh(&self.items, reads);
+        let mut result = refresh(&self.items, reads);
+        for fleet in &self.reconnected {
+            if !self.failed_reads.contains(fleet)
+                && let Some(previous) = self.items.get(fleet)
+            {
+                result.insert(fleet.clone(), previous.clone());
+            }
+        }
         self.confirmed.retain(|fleet, _| result.contains_key(fleet));
         let installed = self.install(result);
         if !self.reconnected.is_empty() {
@@ -315,6 +325,32 @@ impl Feed {
         key.fleet == fleet
             && key.ship == agent.ship_id
             && self.item(&key).is_some_and(|s| self.covered(fleet, s))
+    }
+
+    /// Legacy officer roots predate typed progress. Only a newer confirmed
+    /// briefing from that same channel can replace their attention signal.
+    pub(super) fn supersedes(
+        &self,
+        roster: &Roster,
+        nick: &str,
+        fleet: &str,
+        sent: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        let Some(agent) = roster.agent(nick) else {
+            return false;
+        };
+        if agent.rank == crate::fleet::Rank::Crew {
+            return false;
+        }
+        let key = Route {
+            fleet: fleet.into(),
+            ship: agent.ship_id.clone(),
+        };
+        self.item(&key)
+            .filter(|s| coverage(!self.failed_reads.contains(fleet), s) == Coverage::Current)
+            .and_then(|s| s.current.as_ref())
+            .and_then(|b| b.updated_at.parse::<chrono::DateTime<chrono::Utc>>().ok())
+            .is_some_and(|updated| sent < updated)
     }
 
     pub(super) fn represents_decision(&self, fleet: &str, reference: &str) -> bool {

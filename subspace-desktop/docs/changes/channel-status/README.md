@@ -52,8 +52,10 @@ only this reader’s local session. An escalation is unread again. The
 source service controls resolution. On active channels and Command,
 verified progress and copies of decisions already shown to this reader
 stay in Messages. This applies to progress only when the author’s own ship
-or shared channel has an enabled, verified status. Mentions and direct
-replies still reach Comms, even on tagged updates. Messages shows its unread
+or shared channel has an enabled, verified status. A mention on a verified progress or decision copy
+adds no alert. A newer confirmed briefing supersedes older officer roots.
+Keep direct replies, human mentions, result notices and newer unclassified
+messages visible. Messages shows its unread
 count separately. Unverified delivery restores normal attention handling.
 
 Request notifications open Comms. Mention notifications open Messages.

@@ -189,7 +189,11 @@ Up to three requests appear together. Use **View all** for longer lists.
 Open a decision, issue or pull request to act on it. For a channel question,
 use **Reply** in the originating channel. Check the draft before sending it.
 Reading the request does not approve it. A request shared across channels
-appears once in **Comms**.
+appears once in **Comms**. Verified progress and copies of that decision
+do not add extra badges, even when they mention you. A newer confirmed
+briefing also retires older top-level officer messages from attention.
+Direct replies, human mentions and newer unclassified requests stay visible.
+The conversation remains available in **Messages**.
 
 **Messages** returns to the transcript and its composer. **Ask** prepares
 a question about the current revision when the composer is empty. Review the

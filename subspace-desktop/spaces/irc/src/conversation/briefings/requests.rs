@@ -64,7 +64,7 @@ fn destination(
     cx: &Context<Conversation>,
 ) -> Option<Destination> {
     let hub = conversation.hub.read(cx);
-    if item.reference == "channel" && matches!(item.kind.as_str(), "question" | "approval") {
+    if crate::hub::attention::channel_reply(item) {
         if key.ship == item.ship_id {
             crate::compose::ask::agent(&conversation.roster, &conversation.buffer)?;
             return Some(Destination::Reply);

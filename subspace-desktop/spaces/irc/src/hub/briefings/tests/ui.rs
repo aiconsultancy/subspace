@@ -3,9 +3,7 @@ use super::{FleetUniverse, fixture};
 use crate::hub::briefings::Scope;
 
 #[gpui_kit::test]
-fn visibility_follows_availability_and_tagged_direct_questions_stay_visible(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn verified_copies_follow_coverage_and_keep_direct_replies(cx: &mut gpui_kit::TestAppContext) {
     use crate::{
         fixtures::{channel, message},
         tests::initiatives::fleet::{ship, signed},
@@ -48,14 +46,14 @@ fn visibility_follows_availability_and_tagged_direct_questions_stay_visible(
         assert!(hub.silent_line(&line, cx));
         line.text = "Review the rocket launch".into();
         assert!(!line.highlight);
-        assert!(!hub.silent_line(&line, cx));
+        assert!(hub.silent_line(&line, cx));
         line.text = "A decision".into();
         line.highlight = true;
-        assert!(!hub.silent_line(&line, cx));
+        assert!(hub.silent_line(&line, cx));
         line.client_tags.clear();
         line.client_tags
             .insert(PROGRESS_TAG.into(), "working".into());
-        assert!(!hub.silent_line(&line, cx));
+        assert!(hub.silent_line(&line, cx));
         line.highlight = false;
         line.reply_to = Some("message".into());
         assert!(!hub.silent_line(&line, cx));
@@ -242,8 +240,9 @@ fn returning_to_status_requests_fresh_actions_without_sending_a_message(
 ) {
     use crate::{fixtures::channel, tests::initiatives::fleet::ship};
     let (board, hub, cx) = ship(cx);
-    let room = channel("#aurora-lark");
-    let front = board.read_with(cx, |b, _| b.dock.open[&room].entity.clone());
+    let front = board.read_with(cx, |b, _| {
+        b.dock.open[&channel("#aurora-lark")].entity.clone()
+    });
     let before = hub.update(cx, |h, cx| {
         h.briefings.scope = Scope::read(h, cx);
         h.briefings
