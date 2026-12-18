@@ -382,6 +382,22 @@ class IncidentMonitoringTests(unittest.TestCase):
             [self.watch], {"STARGATE_MONITOR_SENTRY": "fixture-token"},
         ), {"STARGATE_MONITOR_SENTRY": "fixture-token"})
 
+    def test_incident_dispatch_uses_the_same_registered_fleet_as_dispatch(self):
+        api = {"enrolment": True, "channelStatus": {"fleet": "registered-fleet"}}
+        dispatch = {"enabled": True}
+        watches = runtime.incident_monitoring_config([{**self.watch, "mode": "dispatch"}], api, dispatch)
+        cfg = {
+            "slug": "example-fleet", "api": api, "agentDispatch": dispatch,
+            "members": [{"id": "example-rear"}], "stargate": {"repo": "repo", "ref": "revision"},
+            "incidentMonitoring": watches,
+        }
+        with patch.object(runtime, "require_incident_monitoring_source"):
+            [rendered] = runtime.incident_monitoring_settings(cfg)
+            self.assertEqual(rendered["subspace"]["fleet"], "registered-fleet")
+            dispatch["fleet"] = "dispatch-fleet"
+            [rendered] = runtime.incident_monitoring_settings(cfg)
+            self.assertEqual(rendered["subspace"]["fleet"], "dispatch-fleet")
+
     def test_filing_rejects_a_project_key_in_place_of_its_uuid(self):
         watch = {**self.watch, "subspace": {"projectId": "WEB", "tracker": "WEB-1"}}
         with self.assertRaisesRegex(Invalid, "monitoring project UUID"):

@@ -873,6 +873,11 @@ def require_incident_monitoring_source(repo, ref, installed_only=False):
     )
 
 
+def registered_fleet(cfg):
+    status = (cfg.get("api") or {}).get("channelStatus") or {}
+    return (cfg.get("agentDispatch") or {}).get("fleet", status.get("fleet", cfg["slug"]))
+
+
 def incident_monitoring_settings(cfg):
     watches = cfg.get("incidentMonitoring", [])
     if not watches:
@@ -880,8 +885,9 @@ def incident_monitoring_settings(cfg):
     source = cfg["stargate"]
     require_incident_monitoring_source(source["repo"], source["ref"], installed_only=True)
     rear = cfg["members"][0]["id"]
+    fleet = registered_fleet(cfg)
     return [
-        {**watch, "subspace": {**watch["subspace"], "fleet": cfg["slug"], "api": {"socketPath": str(agent_socket(rear))}}}
+        {**watch, "subspace": {**watch["subspace"], "fleet": fleet, "api": {"socketPath": str(agent_socket(rear))}}}
         if watch["mode"] != "observe" else watch
         for watch in watches
     ]
@@ -4963,9 +4969,8 @@ def agent_dispatch_settings(cfg):
     api = {"socketPath": str(agent_socket(rear["id"]))} if signed else {
         "baseUrl": cfg["api"]["url"], "tokenEnv": DISPATCH_TOKEN_ENV,
     }
-    status = (cfg.get("api") or {}).get("channelStatus") or {}
     block = {
-        "enabled": dispatch["enabled"], "fleet": dispatch.get("fleet", status.get("fleet", cfg["slug"])),
+        "enabled": dispatch["enabled"], "fleet": registered_fleet(cfg),
         "api": api,
         "messaging": {"type": "irc", "registration": rear["id"], "channel": cfg["irc"]["commandChannel"]},
         "captainAccounts": accounts,
