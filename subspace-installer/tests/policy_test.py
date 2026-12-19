@@ -4434,6 +4434,9 @@ class EngineerTests(unittest.TestCase):
                 "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.SUBSPACE_REPO, "ref": "1" * 40})
             self.assertEqual(settings["deploymentRepository"], str(root / "STATE" / "engineer" / "deployment"))
             self.assertEqual(settings["deploymentRepositoryUrl"], url)
+            # Every component's ref is a full SHA, which the Engineer's own service requires.
+            import engineer
+            self.assertEqual(engineer.load_config(root / "ETC" / "engineer.json")["components"], settings["components"])
             # The record is descriptive: what is not valid is unknown, with one warning, and the install goes on.
             for record, origin, warned in (
                     ({"repo": None, "commit": None}, {"repo": None, "ref": None}, False),
