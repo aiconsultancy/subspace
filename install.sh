@@ -529,6 +529,7 @@ remote_connect() {
 # Payload --------------------------------------------------------------------
 
 payload_source() {
+    local LC_ALL=C
     local commit=$1 commit_json=null origin repo=null dirty=null changes
     shift
     if [ -n "$commit" ]; then

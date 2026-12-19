@@ -5363,7 +5363,6 @@ class HostInstallerTests(unittest.TestCase):
             fake = work / "bin/ssh.exe"
             fake.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
             fake.chmod(0o755)
-            # Off Windows, the script's ACL helper cannot run; nothing else on this path needs Windows.
             posix_install_ps1(Path(fleet_setup.HERE).parents[1] / "install.ps1", work / "install.ps1")
             environment = {**os.environ, "PATH": f"{work / 'bin'}:{os.environ['PATH']}", "SUBSPACE_HOME": str(work / "home")}
             config = str(work / "home/targets/example/ssh_config")
@@ -5783,7 +5782,6 @@ class DesktopAgentsViewTests(unittest.TestCase):
                 ssh.write_text("#!/bin/sh\nexit 1\n")
                 ssh.chmod(0o755)
                 environment["PATH"] = f"{root}:{environment['PATH']}"
-                # Only Windows can run the real ACL helper. Run the rest of install.ps1 unchanged.
                 posix_install_ps1(installer / "install.ps1", root / "install.ps1")
                 commands.append(["pwsh", "-NoProfile", "-File", str(root / "install.ps1")])
 
