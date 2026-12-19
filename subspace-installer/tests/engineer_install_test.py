@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -183,6 +184,19 @@ class SettingsTests(unittest.TestCase):
             loaded = engineer.load_config(path)
         self.assertEqual((loaded.interval, loaded.irc.account, loaded.checkout),
                          (300, "example-engineer", Path(settings["components"]["subspace"]["checkout"])))
+        # The Engineer watches its daily timer, but never repairs its own service or the check the timer starts.
+        own = engineer_install.unit_files(home, Path("/etc/subspace-fleet/engineer.json"), runtime.APP)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "engineer.json"
+            path.write_text(json.dumps({**settings, "units": ["subspace-fleet-gateway.service", *own]}))
+            loaded = engineer.load_config(path)
+        self.assertEqual(loaded.units, ("subspace-fleet-gateway.service", "subspace-fleet-engineer-daily.timer"))
+        self.assertIn("subspace-fleet-engineer-daily.service", own)
+
+    def test_the_installer_does_not_load_the_engineer_service(self):
+        lib = Path(__file__).resolve().parents[1] / "lib"
+        subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, '.'); import engineer_install; "
+                        "sys.exit('engineer' in sys.modules)"], cwd=lib, check=True)
 
     def test_retiring_the_engineers_units_marks_the_install_for_a_systemd_reload(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -323,8 +337,10 @@ class PrepareTests(unittest.TestCase):
                         patch.object(runtime, "readable_without_credentials", return_value=True), \
                         patch.object(runtime, "require_officer_tool_sources"), \
                         patch.object(engineer_install, "SUDOERS", sudoers), \
+                        patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
                         patch.object(engineer_install, "SUDO", (str(work / "absent-sudo"),)), \
                         contextlib.redirect_stdout(io.StringIO()) as output:
+                    (work / "sudoers.d").mkdir()
                     prepare = ["prepare", *inputs, str(work / "stage"), directory, "false"]
                     plan = ["plan", *inputs, directory, "false", "no-systemd"]
                     runtime.main(prepare)

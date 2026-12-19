@@ -7,9 +7,8 @@ import re
 import secrets
 import subprocess
 
-from engineer import BOOTSTRAP_CHECKOUT, SUDO
-from engineer_model import ENGINEER_SERVICE
-from toolchains import require
+from engineer_model import BOOTSTRAP_CHECKOUT, DAILY_CHECK, ENGINEER_SERVICE, SUDO
+from fleet_validate import require
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
@@ -84,7 +83,7 @@ def grant_sudo(write):
 def unit_files(home, config, app):
     """{unit: text} for the Engineer's service and daily check. The service depends on no other fleet unit and has
     no sandbox that would stop sudo, so it runs whatever else has failed."""
-    daily = ENGINEER_SERVICE.removesuffix(".service") + "-daily"
+    daily = DAILY_CHECK.removesuffix(".service")
     command = f"/usr/bin/python3 {app}/lib/engineer.py {{}} --config {config}"
     common = [f"User={USER}", f"WorkingDirectory={home}", "UMask=0077",
               "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
