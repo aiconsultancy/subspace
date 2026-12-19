@@ -266,9 +266,9 @@ def irc_password(value, irc, label):
         string(value, label, 256)
 
 
-def dedicated_irc_account(value, role, irc, agents, others=()):
+def dedicated_irc_account(value, role, expression, irc, agents, others=()):
     """A service account's IRC account, which no officer, allowed person, IRC operator or other service uses."""
-    name = pattern(value, ERGO_ACCOUNT, f"{role} IRC account")
+    name = pattern(value, expression, f"{role} IRC account")
     reserved = {*irc["allowedAccounts"], *(person["account"] for person in agents), *others}
     if irc["mode"] == "local":
         reserved.add(irc["compose"]["operator"])
@@ -1330,8 +1330,7 @@ def engineer_config(value, irc, agents, medical):
     if not boolean(value.get("enabled", False)):
         return None
     require("account" in value, "engineer.account is required when the Chief Engineer is on.")
-    pattern(value["account"], ENGINEER_IRC_ACCOUNT.pattern, "engineer IRC account")
-    account_name = dedicated_irc_account(value["account"], "engineer", irc, agents,
+    account_name = dedicated_irc_account(value["account"], "engineer", ENGINEER_IRC_ACCOUNT, irc, agents,
                                          [medical["account"]] if medical else [])
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
@@ -1363,7 +1362,7 @@ def medical_config(value, irc, agents):
         tag = pattern(value["http5xxTag"], r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,31}", "Sentry HTTP status tag")
     interval = value.get("intervalSeconds", 10800)
     require(type(interval) is int and 300 <= interval <= 86400, "Medical intervalSeconds must be between 300 and 86400.")
-    account_name = dedicated_irc_account(value["account"], "medical", irc, agents)
+    account_name = dedicated_irc_account(value["account"], "medical", ERGO_ACCOUNT, irc, agents)
     target = None
     room = irc["starbaseChannel"]
     if "target" in value:
@@ -2260,10 +2259,10 @@ def extra_sources(cfg, directory, partial=False):
         # Each service's credentials, and whether the directory may be left out: the Engineer's IRC password can be
         # generated (engineer_install.credentials).
         services = (("medical", (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD), False), ("engineer", (ENGINEER_IRC_PASSWORD,), True))
-        for service, paths, optional in services:
+        for service, paths, generated in services:
             if not cfg[service]:
                 continue
-            optional = partial or optional
+            optional = partial or generated
             with private_directory(service, root) as service_dir:
                 require(optional or service_dir is not None, f"Supply credentials in the {service} secrets directory.")
                 if service_dir is not None:
@@ -4929,20 +4928,24 @@ def engineer_units(cfg, extra, others):
 
 
 def engineer_identity_ok():
-    """Whether ss-fleet-engineer, if it exists, is still this fleet's account; read-only, unlike account()."""
+    """Whether ss-fleet-engineer, if it exists, is still this fleet's account, or None if unreadable; read-only."""
     try:
         current = pwd.getpwnam(engineer_install.USER)
     except KeyError:
         return True
-    return account_matches(engineer_install.USER, STATE / "engineer", current)
+    try:
+        return account_matches(engineer_install.USER, STATE / "engineer", current)
+    except PermissionError:
+        return None
 
 
-def medical_units(cfg, credentials, after):
+def medical_units(cfg, extra, after):
     path = ETC / "medical.json"
     medical = cfg["medical"]
     if medical is None:
         path.unlink(missing_ok=True)
         return []
+    credentials = extra["medical"]
     irc = service_irc(cfg, medical["account"], medical["channel"], credentials[MEDICAL_IRC_PASSWORD[-1]])
     settings = {key: medical[key] for key in ("baseUrl", "permalinkHost", "organisation", "projects", "environment", "http5xxTag")}
     settings.update(irc=irc, token=credentials[SENTRY_TOKEN[-1]],
@@ -5222,25 +5225,25 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def engineer_sudo_gate(cfg, *, revoke):
-    """The Engineer's sudo rule before anything else changes. An ss-fleet-engineer that is no longer this fleet's
-    account, as when someone else deleted and made it again, is refused; with revoke its rule goes first, as the rule
-    names the account. With revoke and the Engineer off, the rule goes. plan passes revoke=False and changes
-    nothing."""
-    if cfg["engineer"] and not engineer_identity_ok():
-        if revoke:
-            engineer_install.revoke_sudo()
-            raise Invalid(f"Linux user {engineer_install.USER} is outside this fleet, so its sudo rule was removed. "
-                          "Resolve the account collision.")
-        raise Invalid(f"Linux user {engineer_install.USER} is outside this fleet. Resolve the account collision.")
-    if revoke and not cfg["engineer"]:
+def refuse_foreign_engineer(*, revoke):
+    """Refuse an ss-fleet-engineer that is not this fleet's account, removing its rule first with revoke. False if its
+    registration cannot be read, which only a run with revoke refuses."""
+    ok = engineer_identity_ok()
+    if ok is False and revoke:
         engineer_install.revoke_sudo()
+        raise Invalid(f"Linux user {engineer_install.USER} is outside this fleet, so its sudo rule was removed. "
+                      "Resolve the account collision.")
+    require(ok is not False, f"Linux user {engineer_install.USER} is outside this fleet. Resolve the account collision.")
+    require(ok is not None or not revoke, f"Cannot read the registration of Linux user {engineer_install.USER}.")
+    return ok is not None
 
 
 def render(cfg, extra, prune=False, *, install=True):
-    engineer_sudo_gate(cfg, revoke=True)
     if engineer := cfg["engineer"]:
+        refuse_foreign_engineer(revoke=True)
         engineer_install.check_sudo()
+    else:
+        engineer_install.revoke_sudo()
     render_fleet(cfg, extra, prune, install=install)
     if engineer:
         engineer_install.grant_sudo(write)
@@ -5397,7 +5400,7 @@ def render_fleet(cfg, extra, prune, *, install):
         units.append(local_unit)
         after.append(local_unit)
         medical_after.append(local_unit)
-    units.extend(medical_units(cfg, extra.get("medical", {}), medical_after))
+    units.extend(medical_units(cfg, extra, medical_after))
     groups = {}
     rear = cfg["members"][0]
     default_group = "gateway" if gateway_account(rear)[0] == GATEWAY else "gateway-opencode"
@@ -5544,14 +5547,14 @@ def render_fleet(cfg, extra, prune, *, install):
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
     units.extend(engineer_units(cfg, extra, units))
-    retire_units(units, previous_units, replaced)
+    retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
 
 
-def retire_units(units, previous_units, replaced):
+def retire_units(units, unit_file, previous_units, replaced):
     """Record the units kept and retired. A retired unit leaves the units file, whose write marks the install
     pending, so install.sh reloads systemd after deleting it."""
-    unit_file, retired_path = ETC / "units", ETC / "retired-units"
+    retired_path = ETC / "retired-units"
     retired = set(retired_path.read_text().splitlines()) if retired_path.exists() else set()
     removed = (retired | set(previous_units) | set(replaced)) - set(units)
     if removed:
@@ -5790,9 +5793,10 @@ def main(args):
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
         if verb != "render" and cfg["engineer"]:
-            engineer_sudo_gate(cfg, revoke=verb == "prepare")
-            if engineer_install.SUDOERS.exists():
-                engineer_install.check_sudoers()
+            real = verb == "prepare"
+            account_read = refuse_foreign_engineer(revoke=real)
+            if not (engineer_install.preflight(sudo_required=real) and account_read):
+                print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")

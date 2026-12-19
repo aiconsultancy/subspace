@@ -58,6 +58,18 @@ def check_sudoers():
     rule()
 
 
+def preflight(*, sudo_required):
+    """check_sudoers() if /etc/sudoers exists (render checks a new one). False if it cannot be read, which a real run,
+    with sudo_required, refuses."""
+    if not SUDOERS.exists():
+        return True
+    if not (os.access(SUDOERS, os.R_OK) and os.access(SUDOERS_D, os.R_OK | os.X_OK)):
+        require(not sudo_required, f"Cannot read {SUDOERS} and {SUDOERS_D} to check the Chief Engineer's rule.")
+        return False
+    check_sudoers()
+    return True
+
+
 def check_sudo():
     for program in (VISUDO, SUDO[0]):
         require(os.access(program, os.X_OK), f"The Chief Engineer needs sudo: {program} is not executable.")
