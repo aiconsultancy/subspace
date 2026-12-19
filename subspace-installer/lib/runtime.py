@@ -66,6 +66,7 @@ MEDICAL_IRC_PASSWORD = ("medical", "irc-password")
 # The Chief Engineer: one root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 ENGINEER = "ss-fleet-engineer"
 ENGINEER_IRC_PASSWORD = ("engineer", "irc-password")
+SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
 VISUDO = "/usr/sbin/visudo"
 ENGINEER_SUDO_RULE = f"{ENGINEER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
@@ -267,6 +268,24 @@ def ergo_password(value):
         and not any(char.isspace() for char in value),
         "Ergo passwords must fit 72 bytes and avoid whitespace, a leading colon and the value '*'.",
     )
+
+
+def irc_password(value, irc, label):
+    """A service account's IRC password: Ergo's rules for local IRC, any short string for a remote server."""
+    if irc["mode"] == "local":
+        ergo_password(value)
+    else:
+        string(value, label, 256)
+
+
+def dedicated_irc_account(value, role, irc, agents, expression=ERGO_ACCOUNT, others=()):
+    """A service account's IRC account, which no officer, allowed person, IRC operator or other service uses."""
+    name = pattern(value, expression, f"{role} IRC account")
+    reserved = {*irc["allowedAccounts"], *(person["account"] for person in agents), *others}
+    if irc["mode"] == "local":
+        reserved.add(irc["compose"]["operator"])
+    require(name not in {account.lower() for account in reserved}, f"Use a dedicated {role} IRC account.")
+    return name
 
 
 def port(value):
@@ -1350,11 +1369,7 @@ def medical_config(value, irc, agents):
         tag = pattern(value["http5xxTag"], r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,31}", "Sentry HTTP status tag")
     interval = value.get("intervalSeconds", 10800)
     require(type(interval) is int and 300 <= interval <= 86400, "Medical intervalSeconds must be between 300 and 86400.")
-    account_name = pattern(value["account"], ERGO_ACCOUNT, "medical IRC account")
-    reserved = {*irc["allowedAccounts"], *(person["account"] for person in agents)}
-    if irc["mode"] == "local":
-        reserved.add(irc["compose"]["operator"])
-    require(account_name not in {name.lower() for name in reserved}, "Use a dedicated medical IRC account.")
+    account_name = dedicated_irc_account(value["account"], "medical", irc, agents)
     target = None
     room = irc["starbaseChannel"]
     if "target" in value:
@@ -1376,13 +1391,8 @@ def engineer_config(value, irc, agents, medical):
         return None
     fields(value, "engineer", allowed, ["account"])
     # The Engineer's reports name it by this account, which its service checks as a fleet slug: no underscore.
-    account_name = pattern(value["account"], r"[a-z][a-z0-9-]{0,31}", "engineer IRC account")
-    reserved = {*irc["allowedAccounts"], *(person["account"] for person in agents)}
-    if medical:
-        reserved.add(medical["account"])
-    if irc["mode"] == "local":
-        reserved.add(irc["compose"]["operator"])
-    require(account_name not in {name.lower() for name in reserved}, "Use a dedicated engineer IRC account.")
+    account_name = dedicated_irc_account(value["account"], "engineer", irc, agents, r"[a-z][a-z0-9-]{0,31}",
+                                         [medical["account"]] if medical else [])
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400,
             "Engineer checkIntervalSeconds must be between 60 and 86400.")
@@ -2168,7 +2178,9 @@ def mark_install_pending():
         (STATE / "pending").touch()
 
 
-def write(path, content, mode=0o600, group="root", *, pending=True, durable=False):
+def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
+    """Atomically install a root-owned file, unchanged if it already matches. The temporary file has a dotted name,
+    which include directories such as sudoers.d skip; check, if given, vets it before it replaces path."""
     gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
     if path.exists() and not path.is_symlink():
         info = path.stat()
@@ -2176,7 +2188,8 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
             return
     if pending:
         mark_install_pending()
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as stream:
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False,
+                                     encoding="utf-8") as stream:
         temp = Path(stream.name)
         try:
             os.fchmod(stream.fileno(), mode)
@@ -2186,6 +2199,8 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
                 stream.flush()
                 os.fsync(stream.fileno())
             stream.close()
+            if check:
+                check(temp)
             os.replace(temp, path)
             if durable:
                 descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -2195,6 +2210,28 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
                     os.close(descriptor)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def visudo(path):
+    checked = subprocess.run([VISUDO, "-c", "-q", "-f", str(path)], check=False,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    require(checked.returncode == 0, "visudo refused the Chief Engineer's sudoers rule.")
+
+
+def engineer_sudo(enabled):
+    """Grant or revoke the Engineer's own sudoers drop-in, which grants nobody else anything. sudo reads it at each
+    use, so neither needs a service restart."""
+    path = SUDOERS_D / ENGINEER
+    if enabled:
+        sudoers = SUDOERS.read_text() if SUDOERS.is_file() else ""
+        require(re.search(rf"(?m)^[@#]includedir[ \t]+{re.escape(str(SUDOERS_D))}/?[ \t]*$", sudoers),
+                f"The Chief Engineer needs {SUDOERS} to include {SUDOERS_D} (@includedir {SUDOERS_D}).")
+        write(path, ENGINEER_SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except IsADirectoryError:
+        raise Invalid(f"{path} is a directory, not the Chief Engineer's sudoers rule. Remove it.") from None
 
 
 def run(*args, user=None, quiet=False):
@@ -2356,25 +2393,17 @@ def extra_snapshot(cfg, directory, previous, prune):
                 medical[key] = files[path].decode("utf-8").removesuffix("\n").removesuffix("\r")
             require(key in medical, f"Supply {key} in the medical secrets directory.")
         pattern(medical[SENTRY_TOKEN[-1]], r"[a-zA-Z0-9._~+/=-]{1,512}", "Sentry bearer token")
-        password = medical[MEDICAL_IRC_PASSWORD[-1]]
-        if cfg["irc"]["mode"] == "local":
-            ergo_password(password)
-        else:
-            string(password, "medical IRC password", 256)
+        irc_password(medical[MEDICAL_IRC_PASSWORD[-1]], cfg["irc"], "medical IRC password")
     # A generated password stays while the Engineer is on, pruned or not, so its IRC account keeps signing in.
     engineer = {} if prune and not cfg["engineer"] else previous.get("engineer", {}).copy()
     if cfg["engineer"]:
         key = ENGINEER_IRC_PASSWORD[-1]
         if ENGINEER_IRC_PASSWORD in files:
             engineer[key] = files[ENGINEER_IRC_PASSWORD].decode("utf-8").removesuffix("\n").removesuffix("\r")
-        local = cfg["irc"]["mode"] == "local"
-        if local and key not in engineer:
+        if cfg["irc"]["mode"] == "local" and key not in engineer:
             engineer[key] = secrets.token_urlsafe(32)
         require(key in engineer, f"Supply {key} in the engineer secrets directory.")
-        if local:
-            ergo_password(engineer[key])
-        else:
-            string(engineer[key], "engineer IRC password", 256)
+        irc_password(engineer[key], cfg["irc"], "engineer IRC password")
     active = {person["id"] for person in cfg["members"]}
     cloud = {agent: entries.copy() for agent, entries in previous.get("cloud", {}).items() if not prune or agent not in active}
     for parts, contents in files.items():
@@ -4938,47 +4967,11 @@ def medical_units(cfg, credentials, after):
     return [service, timer]
 
 
-def engineer_sudoers(enabled):
-    """Install or remove the Engineer's own sudoers drop-in, which grants nobody else anything.
-
-    The candidate is checked with visudo under a dotted name, which sudo's includedir skips, then renamed into place,
-    so sudo never reads a partial or invalid rule."""
-    path = SUDOERS_D / ENGINEER
-    if not enabled:
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            return
-        mark_install_pending()
-        return
-    try:
-        info = path.lstat()
-        if (stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (0, 0) and stat.S_IMODE(info.st_mode) == 0o440
-                and path.read_text() == ENGINEER_SUDO_RULE):
-            return
-    except FileNotFoundError:
-        pass
-    require(SUDOERS_D.is_dir(), f"Install sudo: the Chief Engineer needs {SUDOERS_D}.")
-    with tempfile.NamedTemporaryFile(mode="w", dir=SUDOERS_D, prefix=f".{ENGINEER}.", delete=False) as stream:
-        temp = Path(stream.name)
-        try:
-            os.fchmod(stream.fileno(), 0o440)
-            os.fchown(stream.fileno(), 0, 0)
-            stream.write(ENGINEER_SUDO_RULE)
-            stream.close()
-            checked = subprocess.run([VISUDO, "-c", "-q", "-f", str(temp)], check=False,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            require(checked.returncode == 0, "visudo refused the Chief Engineer's sudoers rule.")
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
-    mark_install_pending()
-
-
 def payload_source():
     """The setup payload's own record of its Git source, as far as it is valid: descriptive only, so a missing,
     unreadable or invalid record, or an origin the Engineer cannot use (such as an SSH URL), is unknown, with a
-    warning, and never stops an install. A null field is a payload from outside a Git checkout."""
+    warning, and never stops an install. A null field is a payload from outside a Git checkout. The result's ref is
+    the record's commit, as in the other components."""
     path = SETUP_PAYLOAD / "source.json"
     origin = {"repo": None, "ref": None}
     if not path.exists():
@@ -5012,13 +5005,12 @@ def engineer_units(cfg, credentials, units):
     path = ETC / "engineer.json"
     engineer = cfg["engineer"]
     if engineer is None:
-        engineer_sudoers(False)
+        # render revoked the sudo rule before anything else.
         path.unlink(missing_ok=True)
         return []
     password = credentials.get(ENGINEER_IRC_PASSWORD[-1])
     require(password is not None, "Run the installer with its secrets to turn on the Chief Engineer.")
     home = account(ENGINEER, STATE / "engineer")
-    engineer_sudoers(True)
     irc = {key: cfg["irc"][key] for key in ("host", "port", "tls")}
     if "caFile" in cfg["irc"]:
         irc["caFile"] = str(ETC / "irc-ca.pem")
@@ -5064,6 +5056,8 @@ def engineer_units(cfg, credentials, units):
         "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
         "[Install]", "WantedBy=timers.target", "",
     ]), 0o644)
+    # Last: sudo only once the settings and units it serves are in place.
+    engineer_sudo(True)
     return [service, f"{daily}.service", f"{daily}.timer"]
 
 
@@ -5324,6 +5318,9 @@ IPAddressAllow=localhost
 
 
 def render(cfg, extra, prune=False, *, install=True):
+    if not cfg["engineer"]:
+        # First, before anything that can fail: a fleet without the Engineer keeps no root-equivalent account.
+        engineer_sudo(False)
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -5627,6 +5624,8 @@ def render(cfg, extra, prune=False, *, install=True):
     retired = set(retired_path.read_text().splitlines()) if retired_path.exists() else set()
     removed = (retired | set(previous_units) | set(replaced)) - set(units)
     if removed:
+        # install.sh deletes the retired unit files, after which systemd must reload.
+        mark_install_pending()
         write(retired_path, "".join(f"{unit}\n" for unit in sorted(removed)))
     else:
         retired_path.unlink(missing_ok=True)
