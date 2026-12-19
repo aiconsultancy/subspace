@@ -44,8 +44,7 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import absolute, channel, host, port, require
-from toolchains import Invalid
+from fleet_validate import Invalid, absolute, channel, host, port, require
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -294,7 +293,7 @@ def url(value, label, loopback_http=False, paths=None, websocket=False):
         f"Invalid {label}. Use a secure URL without credentials, queries or fragments.",
     )
     if parts.port is not None:
-        port(parts.port)
+        port(parts.port, f"{label} port")
     return value
 
 
@@ -572,7 +571,7 @@ def rear_root(cfg):
 
 def listener(value, label, default_port, allow_bind=False):
     value = fields(value, label, "port bind" if allow_bind else "port")
-    return {"port": port(value.get("port", default_port)), "bind": ip(value.get("bind", LOOPBACK))}
+    return {"port": port(value.get("port", default_port), f"{label}.port"), "bind": ip(value.get("bind", LOOPBACK))}
 
 
 def irc_config(value, slug, check_files, plain=False, *, signed_api=False):
@@ -581,8 +580,8 @@ def irc_config(value, slug, check_files, plain=False, *, signed_api=False):
     tls = boolean(value.get("tls", mode == "remote"))
     require(mode == "local" or tls, "Remote IRC requires TLS.")
     auth = irc_auth(value, mode, tls)
-    server_host = host(value.get("host", LOOPBACK if mode == "local" else None))
-    server_port = port(value.get("port", 6697 if tls else 6667))
+    server_host = host(value.get("host", LOOPBACK if mode == "local" else None), "irc.host")
+    server_port = port(value.get("port", 6697 if tls else 6667), "irc.port")
     if mode == "local":
         require(server_host == LOOPBACK, "Local fleet members use loopback IRC.")
     allowed = value.get("allowedAccounts", [])
@@ -632,14 +631,15 @@ def irc_config(value, slug, check_files, plain=False, *, signed_api=False):
         channels = compose.get("channels", [])
         require(isinstance(channels, list), "IRC compose channels must be an array.")
         irc["compose"].update(
-            tlsBind=bind, tlsPort=port(compose.get("tlsPort", 6697)),
+            tlsBind=bind, tlsPort=port(compose.get("tlsPort", 6697), "irc.compose.tlsPort"),
             serverName=server_name, operator=pattern(compose["operator"], ERGO_ACCOUNT, "Ergo operator account"),
-            channels=[channel(name) for name in channels],
+            channels=[channel(name, "irc.compose.channels entry") for name in channels],
             history=history_config(compose.get("history", {})),
         )
     if "advertise" in value:
         advertised = fields(value["advertise"], "irc.advertise", "host port tls websocketUrl", ["host", "port", "tls"])
-        irc["advertise"] = {"host": host(advertised["host"]), "port": port(advertised["port"]), "tls": boolean(advertised["tls"])}
+        irc["advertise"] = {"host": host(advertised["host"], "irc.advertise.host"),
+                            "port": port(advertised["port"], "irc.advertise.port"), "tls": boolean(advertised["tls"])}
         require(not permissions_from_api or all(irc["advertise"][key] == irc[key] for key in ("host", "port", "tls")),
                 "Subspace IRC permissions require the registered and gateway IRC endpoints to match.")
         if "websocketUrl" in advertised:
@@ -666,7 +666,8 @@ def history_config(value):
         return {"database": "sqlite"}
     require("host" in value, "PostgreSQL IRC history needs a host.")
     history = {
-        "database": "postgresql", "host": host(value["host"]), "port": port(value.get("port", 5432)),
+        "database": "postgresql", "host": host(value["host"], "irc.compose.history.host"),
+        "port": port(value.get("port", 5432), "irc.compose.history.port"),
         "user": pattern(value.get("user", "ergo"), r"[A-Za-z0-9_]{1,63}", "IRC history user"),
         "name": pattern(value.get("name", "ergo_history"), r"[A-Za-z0-9_]{1,63}", "IRC history database name"),
         "sslMode": pattern(value.get("sslMode", "disable"), r"disable|require|verify-ca|verify-full", "IRC history sslMode"),
@@ -685,7 +686,7 @@ def api_config(value):
     ids = [pattern(item, UUID, "initiative UUID").lower() for item in initiatives]
     cfg = {"url": base if base.endswith("/api") else f"{base}/api", "initiatives": list(dict.fromkeys(ids))}
     if "vmHost" in value:
-        cfg["vmHost"] = host(value["vmHost"])
+        cfg["vmHost"] = host(value["vmHost"], "api.vmHost")
     if value.get("enrolment") is not None:
         require(type(value["enrolment"]) is bool, "api.enrolment must be true or false.")
     if value.get("enrolment"):
@@ -1303,8 +1304,8 @@ def medical_config(value, irc, agents):
         return None
     fields(value, "medical", allowed, ["organisation", "projects", "account"])
     base = url(value.get("baseUrl", "https://sentry.io"), "Sentry base URL", True, ("", "/")).rstrip("/")
-    host(urlsplit(base).hostname)
-    permalink_host = host(value["permalinkHost"]) if "permalinkHost" in value else None
+    host(urlsplit(base).hostname, "medical.baseUrl host")
+    permalink_host = host(value["permalinkHost"], "medical.permalinkHost") if "permalinkHost" in value else None
     slug = r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
     organisation = pattern(value["organisation"], slug, "Sentry organisation slug")
     projects = value["projects"]
@@ -1327,7 +1328,7 @@ def medical_config(value, irc, agents):
         target = next((person for person in agents if person["id"] == value["target"]), None)
         require(target is not None, "Medical target must be a captain or rear-admiral ID.")
         room = target["channel"]
-    room = channel(value.get("channel", room))
+    room = channel(value.get("channel", room), "medical.channel")
     require(target is None or room == target["channel"], "Use the medical target's own channel.")
     return {"baseUrl": base, "permalinkHost": permalink_host, "organisation": organisation, "projects": projects,
             "environment": string(value["environment"], "Sentry environment", 64) if "environment" in value else "",
@@ -1729,7 +1730,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             require(person["channel"] == room, not_standard(slug, label, person["channel"], room, plain))
     channels = standard_channels.standard(slug, captain_ids, plain)
     for name in channels:
-        channel(name)
+        channel(name, "standard IRC channel")
     # Stargate joins at most 20 channels per registration, and the rear admiral joins every standard one.
     require(len(channels) <= 20, f"Use at most 18 captains: the rear admiral joins Starbase, {irc['commandChannel']} "
             "and every ship channel, and Stargate joins at most 20 channels.")
@@ -1803,11 +1804,12 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(not accounts.intersection(name.lower() for name in irc["allowedAccounts"]), "Human and fleet SASL accounts must differ.")
     dashboard = listener(cfg.get("dashboard", {}), "dashboard", 8070, True)
     view_options = fields(cfg.get("agentsview", {}), "agentsview", "enabled port embed historyPort")
-    view = {"enabled": boolean(view_options.get("enabled", True)), "port": port(view_options.get("port", 8080))}
+    view = {"enabled": boolean(view_options.get("enabled", True)),
+            "port": port(view_options.get("port", 8080), "agentsview.port")}
     if "embed" in view_options:
         view["embed"] = boolean(view_options["embed"])
     proxy = fields(cfg.get("proxy", {}), "proxy", "port requestRetries")
-    proxy_port = port(proxy.get("port", 8317))
+    proxy_port = port(proxy.get("port", 8317), "proxy.port")
     retries = proxy.get("requestRetries", 2)
     require(type(retries) is int and 0 <= retries <= 10, "Proxy requestRetries must be between 0 and 10.")
     stargate = fields(cfg.get("stargate", {}), "stargate", "repo ref api")
@@ -1821,7 +1823,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             # Exact serialised origins, or Stargate's whole-label * patterns, such as subspace://*.
             pattern(origin, r"[a-z][a-z0-9+.-]*://[a-z0-9*](?:[a-z0-9*.-]*[a-z0-9*])?(?::[0-9]{1,5})?",
                     "Fleet API CORS origin")
-        stargate_api = {"port": port(options.get("port", STARGATE_API_PORT)), "corsOrigins": origins}
+        stargate_api = {"port": port(options.get("port", STARGATE_API_PORT), "stargate.api.port"), "corsOrigins": origins}
     listeners = [dashboard["port"], proxy_port]
     if view["enabled"]:
         listeners.append(view["port"])
@@ -1834,7 +1836,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
                       hint="The fleet's web server serves previews on a private name itself: declare a previews "
                       "site in sites (installer README, 'Operator sites').")
     previews = {**previews, "enabled": boolean(previews.get("enabled", True)) and bool(cfg["captains"]),
-                "port": port(previews.get("port", mockups.PORT))}
+                "port": port(previews.get("port", mockups.PORT), "mockupPreviews.port")}
     if "url" in previews:
         try:
             previews["url"] = mockups.origin(previews["url"])
@@ -1856,7 +1858,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
                 "Expected a root-owned Cloudflare publisher JSON credentials file.")
     officer_web = officer_code.config(cfg.get("officerCode"), check_files)
     # Every fleet service's loopback port, on or off, by the service keys web.UPSTREAMS and the firewall use.
-    history_port = port(view_options.get("historyPort", agentsview.READER_PORT))
+    history_port = port(view_options.get("historyPort", agentsview.READER_PORT), "agentsview.historyPort")
     ports = {"dashboard": dashboard["port"], "proxy": proxy_port, "agentsview": view["port"],
              "agentsview-history": history_port, "previews": previews["port"],
              "stargate-api": stargate_api["port"] if stargate_api else STARGATE_API_PORT,
@@ -3934,7 +3936,7 @@ def agent_egress(values):
             continue
         try:
             name, port = network.endpoint(value)
-            entries.append((host(name), port))
+            entries.append((host(name, "agentEgress host"), port))
         except (Invalid, ValueError):
             raise Invalid("Invalid agent egress destination. Use HOST:PORT or [IPv6]:PORT.") from None
     return list(dict.fromkeys(entries))

@@ -4,6 +4,7 @@
 # the Chief Engineer checks a bootstrap against; dispatch.py ships them all to a VM.
 install.sh - -
 lib/payload.list - -
+lib/payload.py lib/payload.py 0644
 lib/releases.tsv - -
 lib/runtime.py lib/runtime.py 0755
 lib/agentsview.py lib/agentsview.py 0755

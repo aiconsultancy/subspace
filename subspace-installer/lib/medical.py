@@ -197,10 +197,6 @@ def parse_issue(config, row, status, cutoff):
         raise PollError("Sentry returned invalid issue data.") from None
 
 
-def irc_connection(config):
-    return connection(config, "Medical ship")
-
-
 def prepare_receipts(db):
     db.execute("PRAGMA busy_timeout = 5000")
     db.execute("""
@@ -292,7 +288,7 @@ def report(db, config, state_key, pending, outage, retry_at, healthy):
         return 0
     room = config["irc"]["channel"]
     count = len(pending)
-    with irc_connection(config["irc"]) as irc:
+    with connection(config["irc"], "Medical ship") as irc:
         if outage == "pending":
             irc.announce(room, POLL_FAILED)
             outage = "reported"

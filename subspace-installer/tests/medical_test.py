@@ -74,10 +74,11 @@ class MedicalTest(TestCase):
                        "irc": {"channel": "#test"}, "target": "example-officer"}
         self.now = time() - 60
         self.messages = []
-        self.enterContext(patch.object(medical, "irc_connection", self.connect))
+        self.enterContext(patch.object(medical, "connection", self.connect))
 
     @contextmanager
-    def connect(self, config):
+    def connect(self, config, realname):
+        self.assertEqual(realname, "Medical ship")
         self.assertEqual(config["channel"], "#test")
         yield self
 
@@ -334,7 +335,7 @@ class ConfigTest(TestCase):
             medical_config({**opts, "http5xxTag": "http] :500"}, irc, [])
         parsed = medical_config({**opts, "permalinkHost": "Issues.Example.COM"}, irc, [])
         self.assertEqual(parsed["permalinkHost"], "issues.example.com")
-        with self.assertRaisesRegex(Invalid, "host must be a host name"):
+        with self.assertRaisesRegex(Invalid, r"medical\.permalinkHost must be a host name\."):
             medical_config({**opts, "permalinkHost": "https://issues.example.com"}, irc, [])
         with self.assertRaisesRegex(Invalid, "medical member ID is reserved"):
             member({"id": "medical", "name": "Medical Captain", "account": "member-account"})

@@ -13,13 +13,16 @@ class InputError(ValueError):
     """A setting or installed input has the wrong shape. The message names the field, never its value."""
 
 
+Invalid = InputError  # The installer's name for the same validation error.
+
+
 def require(condition, message="Invalid input."):
     if not condition:
         raise InputError(message)
 
 
 def port(value, label="port"):
-    require(type(value) is int and 1 <= value <= 65535, f"{label} must be a port number from 1 to 65535")
+    require(type(value) is int and 1 <= value <= 65535, f"{label} must be a port number from 1 to 65535.")
     return value
 
 
@@ -30,14 +33,14 @@ def absolute(value, label="path"):
 
 
 def channel(value, label="IRC channel"):
-    require(isinstance(value, str) and CHANNEL.fullmatch(value), f"{label} must be a channel")
+    require(isinstance(value, str) and CHANNEL.fullmatch(value), f"{label} must be a channel.")
     return value
 
 
 def host(value, label="host"):
     """An IP address, normalised, or a host name in lower case whose IDNA form has labels of 1 to 63 letters,
     digits or hyphens, at most 253 characters in all."""
-    require(isinstance(value, str) and value and value == value.strip(), f"{label} must be a host name")
+    require(isinstance(value, str) and value and value == value.strip(), f"{label} must be a host name.")
     try:
         return str(ipaddress.ip_address(value))
     except ValueError:
@@ -47,5 +50,5 @@ def host(value, label="host"):
     except UnicodeError:
         name = ""
     require(0 < len(name) <= 253 and all(LABEL.fullmatch(part) for part in name.split(".")),
-            f"{label} must be a host name")
+            f"{label} must be a host name.")
     return name

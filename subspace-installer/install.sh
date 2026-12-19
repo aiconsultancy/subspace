@@ -142,35 +142,31 @@ install_file() {
 
 # The installed payload's sources, relative to $here: lib/payload.list's, and the API skill when it is present. An
 # unattended repair checks a bootstrap against lib/installer-payload.sha256 before reusing that bootstrap.
-payload_sources() {
-    local file _
-    while read -r file _; do
-        [[ -z $file || $file == '#'* ]] || printf '%s\n' "$file"
+payload_rows() {
+    local file destination mode
+    while read -r file destination mode; do
+        [[ -z $file || $file == '#'* ]] || printf '%s %s %s\n' "$file" "$destination" "$mode"
     done < "$here/lib/payload.list"
+    # The generic Subspace API skill that officers with the API's agent listener receive (lib/roles.py).
     if [[ -f $api_skill ]]; then
-        realpath --relative-to="$here" -- "$api_skill"
+        printf '%s\n' '../agent-skills/opencode/subspace-tracker/SKILL.md lib/agent-skills/subspace-tracker/SKILL.md 0644'
     fi
 }
 
 install_payload_files() {
     local file destination mode
     while read -r file destination mode; do
-        [[ -z $file || $file == '#'* || $destination == - ]] && continue
+        [[ $destination == - ]] && continue
         install -d -m 0755 "$(dirname -- "$app/$destination")"
         install_file "$here/$file" "$app/$destination" "$mode"
-    done < "$here/lib/payload.list"
-    # The generic Subspace API skill that officers with the API's agent listener receive (lib/roles.py).
-    if [[ -f $api_skill ]]; then
-        install -d -m 0755 "$app/lib/agent-skills/subspace-tracker"
-        install_file "$api_skill" "$app/lib/agent-skills/subspace-tracker/SKILL.md" 0644
-    fi
+    done < <(payload_rows)
 }
 
 # The manifest only describes the payload, so a new manifest alone, as from a change to install.sh or the pins,
 # restarts nothing: it is replaced without marking the install pending.
 install_payload_manifest() {
     local -a sources
-    mapfile -t sources < <(payload_sources)
+    mapfile -t sources < <(payload_rows | cut -d ' ' -f1)
     (cd "$here" && sha256sum -- "${sources[@]}") > "$scratch/installer-payload.sha256"
     if ! cmp -s -- "$scratch/installer-payload.sha256" "$app/lib/installer-payload.sha256"; then
         install -m 0644 -- "$scratch/installer-payload.sha256" "$app/lib/installer-payload.sha256.tmp"

@@ -53,7 +53,7 @@ def prepare(db):
         raise ValueError("Unsupported Engineer journal schema")
 
 
-def report_line(run, fault, outcome, after, scan, channel, next_step, repair_error=None, unverified=()):
+def report_line(run, fault, outcome: Outcome, after, scan, channel, next_step, repair_error=None, unverified=()):
     """The run's report: target, what was seen and why, what was done and how it ended, the checks that passed,
     the impact and next_step, within one IRC line to channel. unverified names checks the pass could not make."""
     label = {Action.REAPPLY: "installer reapply", Action.ESCALATE: "novel fault"}.get(fault.action, fault.action.value)
@@ -62,7 +62,7 @@ def report_line(run, fault, outcome, after, scan, channel, next_step, repair_err
     passed = ", ".join(name for name, ok in scan.endpoints.items() if ok)[:PASSED_LIMIT]
     detail = "; ".join(part for part in (fault.cause, repair_error) if part)
     summary = (f"Engineer #{run}: {fault.key[:TARGET_LIMIT]} {fault.observed}; {detail[:DETAIL_LIMIT]}; {label}: "
-               f"{Outcome(outcome).value} ({after}); passed: {passed or 'no endpoint checks'}; impact: {impact}")
+               f"{outcome.value} ({after}); passed: {passed or 'no endpoint checks'}; impact: {impact}")
     suffix = f"; next: {next_step}."
     limit = LINE_LIMIT - len(f"PRIVMSG {channel} :\r\n") - len(suffix)
     return summary[:limit] + suffix
@@ -100,10 +100,10 @@ class Journal:
                             (fault.key, fault.action.value, attempts + 1, self.now() + delay, started))
         return run
 
-    def settle(self, run, fault, outcome, verification, after, attempts=None, report=None):
+    def settle(self, run, fault, outcome: Outcome, verification, after, attempts=None, report=None):
         """Finish run. With attempts, set its ladder row's retry time and count; without, as for a run a crash
         interrupted, keep them but wait at least until after. A restored target leaves the rest of its ladder."""
-        target, action, outcome = fault.key, fault.action.value, Outcome(outcome)
+        target, action = fault.key, fault.action.value
         with self.db:
             self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
                             (outcome.value, json.dumps(verification), run))
