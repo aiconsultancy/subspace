@@ -45,8 +45,7 @@ pub(crate) fn ensure(board: &mut SessionFlow, cx: &mut Context<SessionFlow>) {
         .live
         .data
         .as_ref()
-        .and_then(|fleet| fleet.find_session(&node_id))
-        .cloned()
+        .and_then(|fleet| fleet.find_session_arc(&node_id))
     else {
         board.live.activity_watch = None;
         return;

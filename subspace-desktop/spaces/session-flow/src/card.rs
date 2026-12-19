@@ -2,6 +2,8 @@
 //! Captains, and Crew; slim single-line mini nodes for sub-agents and nested
 //! sub-sessions).
 
+use std::sync::Arc;
+
 use gpui_flow::FlowNode;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
@@ -62,9 +64,13 @@ pub(crate) fn render_session_card(
         .into_any_element()
 }
 
-fn lookup_session(id: &str, weak: &WeakEntity<SessionFlow>, cx: &App) -> Option<SessionRecord> {
+fn lookup_session(
+    id: &str,
+    weak: &WeakEntity<SessionFlow>,
+    cx: &App,
+) -> Option<Arc<SessionRecord>> {
     weak.upgrade()
-        .and_then(|board| board.read(cx).active_fleet().find_session(id).cloned())
+        .and_then(|board| board.read(cx).active_fleet().find_session_arc(id))
 }
 
 /// Slim single-line mini node body for sub-agents (inset rail) and nested

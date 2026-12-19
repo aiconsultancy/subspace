@@ -38,6 +38,7 @@ pub(crate) struct LiveFleetState {
     pub refused_access: Option<(String, FleetAccess)>,
     pub loaded_flow_key: Option<(String, AgeFilter, u64)>,
     pub unsupported_fleet: Option<String>,
+    pub last_snapshot_revision: Option<(String, u64)>,
     pub transcript_generation: u64,
     pub transcript_task: Option<Task<()>>,
     pub transcript_cache: HashMap<String, CachedSessionDetails>,
@@ -61,6 +62,7 @@ impl LiveFleetState {
             refused_access: None,
             loaded_flow_key: None,
             unsupported_fleet: None,
+            last_snapshot_revision: None,
             transcript_generation: 0,
             transcript_task: None,
             transcript_cache: HashMap::new(),
@@ -75,6 +77,7 @@ impl LiveFleetState {
         self.refused_access = None;
         self.loaded_flow_key = None;
         self.unsupported_fleet = None;
+        self.last_snapshot_revision = None;
         self.clear_details_and_watch();
         self.banner = None;
     }
@@ -97,6 +100,12 @@ impl LiveFleetState {
         self.refused_access
             .as_ref()
             .is_some_and(|(id, refused)| id == fleet_id && refused == access)
+    }
+
+    pub(crate) fn matches_snapshot_revision(&self, fleet_id: &str, revision: u64) -> bool {
+        self.last_snapshot_revision
+            .as_ref()
+            .is_some_and(|(id, rev)| id == fleet_id && *rev == revision)
     }
 
     pub(crate) fn has_live_session_activity(&self) -> bool {

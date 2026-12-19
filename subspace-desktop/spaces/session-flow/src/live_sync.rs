@@ -6,7 +6,7 @@ use subspace_client_fleet::{FleetAccess, FleetApi, FleetClient, FleetState};
 
 use crate::SessionFlow;
 use crate::live::fleet_state_banner;
-use crate::live_fetch::{apply_topology_fallback, start_flow_fetch};
+use crate::live_fetch::{maybe_apply_topology_fallback, start_flow_fetch};
 use crate::live_snapshot::empty_live_fleet;
 use crate::live_state::{LiveFleetEntry, is_auth_denied, reconcile_live_access, reset_live_views};
 use crate::live_watch;
@@ -64,6 +64,7 @@ pub(crate) fn reload(board: &mut SessionFlow, cx: &mut Context<SessionFlow>) {
     board.live.refused_access = None;
     board.live.loaded_flow_key = None;
     board.live.unsupported_fleet = None;
+    board.live.last_snapshot_revision = None;
     board.live.transcript_cache.clear();
     sync_active_live_fleet(board, &fleet_id, &api, cx);
 }
@@ -113,7 +114,7 @@ fn sync_active_live_fleet(
         .unwrap_or_else(|| fleet_id.to_owned());
     let state = fleets.state(fleet_id);
     let supports_flow = fleets.supports_session_flow(fleet_id);
-    let snapshot = fleets.snapshot(fleet_id);
+    let feed_rev = fleets.revision();
     let conn_rev = fleets.connection_revision(fleet_id);
     let raw_access = fleets.client_with_access(fleet_id).ok();
     let refused_now = raw_access
@@ -136,18 +137,16 @@ fn sync_active_live_fleet(
     } else if !refused_now {
         board.live.banner = None;
     }
-    let has_overview = snapshot
-        .as_ref()
-        .and_then(|snap| snap.overview.as_ref())
-        .is_some();
 
-    if has_overview && supports_flow && board.live.unsupported_fleet.as_deref() == Some(fleet_id) {
-        board.live.unsupported_fleet = None;
-        board.live.loaded_flow_key = None;
-    }
-
-    if client_access.is_some() && has_overview && !supports_flow {
-        apply_topology_fallback(board, fleet_id, &fleet_name, snapshot.as_ref(), cx);
+    if supports_flow {
+        board.live.last_snapshot_revision = None;
+        if board.live.unsupported_fleet.as_deref() == Some(fleet_id) {
+            board.live.unsupported_fleet = None;
+            board.live.loaded_flow_key = None;
+        }
+    } else if client_access.is_some()
+        && maybe_apply_topology_fallback(board, (fleet_id, &fleet_name, feed_rev), api, cx)
+    {
         return;
     }
 

@@ -2,6 +2,8 @@
 //! into Session Flow's domain model when a connected Stargate gateway does not
 //! enable `api.sessionFlow`.
 
+use std::sync::Arc;
+
 use subspace_client_fleet::FleetSnapshot;
 use subspace_client_fleet::model::{Activity, CrewMember, FleetOverview, Ship, ShipDetail};
 
@@ -64,39 +66,39 @@ pub(crate) fn from_fleet_snapshot(
     }
 
     let conversations = live_conversations(&overview.name, &sessions, participants, edges);
-    FleetData {
-        source: FleetSource::LiveFleet {
+    FleetData::new(
+        FleetSource::LiveFleet {
             fleet_id: fleet_id.to_owned(),
         },
-        fleet_name: fleet_name.to_owned(),
-        source_note: note.to_owned(),
+        fleet_name.to_owned(),
+        note.to_owned(),
         sessions,
         conversations,
-    }
+    )
 }
 
 pub(crate) fn empty_live_fleet(fleet_id: &str, fleet_name: &str, note: &str) -> FleetData {
-    FleetData {
-        source: FleetSource::LiveFleet {
+    FleetData::new(
+        FleetSource::LiveFleet {
             fleet_id: fleet_id.to_owned(),
         },
-        fleet_name: fleet_name.to_owned(),
-        source_note: note.to_owned(),
-        sessions: Vec::new(),
-        conversations: Vec::new(),
-    }
+        fleet_name.to_owned(),
+        note.to_owned(),
+        Vec::new(),
+        Vec::new(),
+    )
 }
 
 struct LiveBuilder<'a> {
-    sessions: &'a mut Vec<SessionRecord>,
+    sessions: &'a mut Vec<Arc<SessionRecord>>,
     participants: &'a mut Vec<String>,
     edges: &'a mut Vec<ConversationEdge>,
 }
 
-fn admiral_session(overview: &FleetOverview) -> Option<SessionRecord> {
+fn admiral_session(overview: &FleetOverview) -> Option<Arc<SessionRecord>> {
     let admiral = overview.admiral.as_ref()?;
     let status = map_activity(admiral.activity);
-    Some(SessionRecord {
+    Some(Arc::new(SessionRecord {
         id: format!("live-admiral-{}", admiral.id),
         session_id: admiral.id.clone(),
         agent_id: Some(admiral.id.clone()),
@@ -119,7 +121,7 @@ fn admiral_session(overview: &FleetOverview) -> Option<SessionRecord> {
         stream_supported: false,
         turns: fallback_turn(&admiral.name, "Rear Admiral live overview"),
         subagents: Vec::new(),
-    })
+    }))
 }
 
 fn append_ship(
@@ -139,7 +141,7 @@ fn append_ship(
         .clone()
         .unwrap_or_else(|| format!("{} · {}", ship.captain.transport, cap_status.label()));
 
-    out.sessions.push(SessionRecord {
+    out.sessions.push(Arc::new(SessionRecord {
         id: cap_id.clone(),
         session_id: ship.captain.id.clone(),
         agent_id: Some(ship.captain.id.clone()),
@@ -163,7 +165,7 @@ fn append_ship(
         stream_supported: false,
         turns: fallback_turn(&ship.captain.name, "Live captain status"),
         subagents: Vec::new(),
-    });
+    }));
     out.participants.push(cap_id.clone());
 
     if let Some(admiral) = admiral_id {
@@ -192,7 +194,7 @@ fn append_live_crew(detail: &ShipDetail, cap_id: &str, out: &mut LiveBuilder<'_>
             .unwrap_or_else(|| status.label().to_owned());
         let subagents = live_subagents(member, &detail.ship.name, &crew_id);
 
-        out.sessions.push(SessionRecord {
+        out.sessions.push(Arc::new(SessionRecord {
             id: crew_id.clone(),
             session_id: member.id.clone(),
             agent_id: Some(detail.ship.captain.id.clone()),
@@ -215,7 +217,7 @@ fn append_live_crew(detail: &ShipDetail, cap_id: &str, out: &mut LiveBuilder<'_>
             stream_supported: false,
             turns: fallback_turn(&member.name, &task_summary),
             subagents,
-        });
+        }));
         out.participants.push(crew_id.clone());
         out.edges.push(ConversationEdge {
             id: format!("live-edge-{cap_id}-{crew_id}"),
@@ -228,47 +230,53 @@ fn append_live_crew(detail: &ShipDetail, cap_id: &str, out: &mut LiveBuilder<'_>
     }
 }
 
-fn live_subagents(member: &CrewMember, ship_name: &str, parent_id: &str) -> Vec<SessionRecord> {
+fn live_subagents(
+    member: &CrewMember,
+    ship_name: &str,
+    parent_id: &str,
+) -> Vec<Arc<SessionRecord>> {
     member
         .subagents
         .iter()
-        .map(|sub| SessionRecord {
-            id: format!("live-sub-{parent_id}-{}", sub.id),
-            session_id: sub.id.clone(),
-            agent_id: None,
-            member: Some(member.id.clone()),
-            agent_name: if sub.title.is_empty() {
-                sub.id.clone()
-            } else {
-                sub.title.clone()
-            },
-            ship_name: Some(ship_name.to_owned()),
-            role: AgentRole::Subagent,
-            parent_id: Some(parent_id.to_owned()),
-            thread_id: Some(LIVE_CONVERSATION_ID.to_owned()),
-            backend: member.backend.clone(),
-            model: member
-                .model
-                .clone()
-                .unwrap_or_else(|| "inherited".to_owned()),
-            source: LIVE_SOURCE.to_owned(),
-            status: SessionStatus::Active,
-            summary: "Child sub-agent session reported by Stargate".to_owned(),
-            age_minutes: LIVE_AGE_MINUTES,
-            diffs_supported: false,
-            stream_supported: false,
-            turns: fallback_turn(
-                &sub.title,
-                "Enable api.sessionFlow on Stargate for full child transcripts",
-            ),
-            subagents: Vec::new(),
+        .map(|sub| {
+            Arc::new(SessionRecord {
+                id: format!("live-sub-{parent_id}-{}", sub.id),
+                session_id: sub.id.clone(),
+                agent_id: None,
+                member: Some(member.id.clone()),
+                agent_name: if sub.title.is_empty() {
+                    sub.id.clone()
+                } else {
+                    sub.title.clone()
+                },
+                ship_name: Some(ship_name.to_owned()),
+                role: AgentRole::Subagent,
+                parent_id: Some(parent_id.to_owned()),
+                thread_id: Some(LIVE_CONVERSATION_ID.to_owned()),
+                backend: member.backend.clone(),
+                model: member
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| "inherited".to_owned()),
+                source: LIVE_SOURCE.to_owned(),
+                status: SessionStatus::Active,
+                summary: "Child sub-agent session reported by Stargate".to_owned(),
+                age_minutes: LIVE_AGE_MINUTES,
+                diffs_supported: false,
+                stream_supported: false,
+                turns: fallback_turn(
+                    &sub.title,
+                    "Enable api.sessionFlow on Stargate for full child transcripts",
+                ),
+                subagents: Vec::new(),
+            })
         })
         .collect()
 }
 
 fn live_conversations(
     overview_name: &str,
-    sessions: &[SessionRecord],
+    sessions: &[Arc<SessionRecord>],
     participants: Vec<String>,
     edges: Vec<ConversationEdge>,
 ) -> Vec<ConversationThread> {

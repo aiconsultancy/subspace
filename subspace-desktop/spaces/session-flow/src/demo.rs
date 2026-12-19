@@ -1,6 +1,8 @@
 //! Fictional Aurora Fleet dataset assembly, live stream tick producer, and
 //! template materialiser for demo session records (with recursive sub-agents and sub-sessions).
 
+use std::sync::Arc;
+
 use crate::model::{AgentRole, FleetSource, SessionStatus};
 use crate::records::{FleetData, SessionRecord, TranscriptItem, TranscriptTurn};
 use crate::{demo_conversations, demo_crew_api, demo_crew_desktop, demo_officers};
@@ -154,17 +156,17 @@ pub(crate) fn aurora_demo_fleet() -> FleetData {
         .chain(demo_crew_desktop::DESKTOP_CREW.iter())
         .map(materialize_session)
         .collect();
-    FleetData {
-        source: FleetSource::Demo,
-        fleet_name: "Aurora Demo Fleet".to_owned(),
-        source_note: "Fixture OpenCode SQLite + Stargate stream".to_owned(),
+    FleetData::new(
+        FleetSource::Demo,
+        "Aurora Demo Fleet".to_owned(),
+        "Fixture OpenCode SQLite + Stargate stream".to_owned(),
         sessions,
-        conversations: demo_conversations::demo_conversations(),
-    }
+        demo_conversations::demo_conversations(),
+    )
 }
 
-fn materialize_session(tpl: &SessionTemplate) -> SessionRecord {
-    SessionRecord {
+fn materialize_session(tpl: &SessionTemplate) -> Arc<SessionRecord> {
+    Arc::new(SessionRecord {
         id: tpl.id.to_owned(),
         session_id: tpl.session_id.to_owned(),
         agent_id: None,
@@ -184,7 +186,7 @@ fn materialize_session(tpl: &SessionTemplate) -> SessionRecord {
         stream_supported: false,
         turns: tpl.turns.iter().map(materialize_turn).collect(),
         subagents: tpl.subagents.iter().map(materialize_session).collect(),
-    }
+    })
 }
 
 fn materialize_turn(tpl: &TurnTemplate) -> TranscriptTurn {

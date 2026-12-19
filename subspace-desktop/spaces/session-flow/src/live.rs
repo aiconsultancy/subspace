@@ -2,6 +2,7 @@
 //! `FleetState` status banners into Session Flow's UI model.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use subspace_client_fleet::session_flow::{
@@ -86,15 +87,15 @@ pub(crate) fn from_session_flow(
     } else {
         graph.fleet_name
     };
-    FleetData {
-        source: FleetSource::LiveFleet {
+    FleetData::new(
+        FleetSource::LiveFleet {
             fleet_id: fleet_id.to_owned(),
         },
-        fleet_name: display_name,
-        source_note: "Stargate Session Flow".to_owned(),
+        display_name,
+        "Stargate Session Flow".to_owned(),
         sessions,
         conversations,
-    }
+    )
 }
 
 /// Actionable banner for non-ready or degraded [`FleetState`] values.
@@ -184,7 +185,7 @@ fn project_node(
     unique_threads: &HashMap<String, Option<String>>,
     inherited_member: Option<&str>,
     now_ms: i64,
-) -> SessionRecord {
+) -> Arc<SessionRecord> {
     let role = map_flow_role(node.role, node.depth);
     let status = map_flow_status(node.status);
     let age_minutes = age_minutes_from_ms(node.updated_at.or(node.created_at), now_ms);
@@ -215,7 +216,7 @@ fn project_node(
         .map(|child| project_node(child, unique_threads, member.as_deref(), now_ms))
         .collect();
 
-    SessionRecord {
+    Arc::new(SessionRecord {
         id: node.id,
         session_id,
         agent_id,
@@ -235,7 +236,7 @@ fn project_node(
         stream_supported: node.stream_supported,
         turns: Vec::new(),
         subagents,
-    }
+    })
 }
 
 fn project_thread(thread: SessionFlowThread, now_ms: i64) -> ConversationThread {

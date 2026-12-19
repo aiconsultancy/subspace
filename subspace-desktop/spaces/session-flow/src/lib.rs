@@ -11,6 +11,7 @@ mod demo_conversations;
 mod demo_crew_api;
 mod demo_crew_desktop;
 mod demo_officers;
+mod diff_runs;
 mod docks;
 mod inspector;
 mod inspector_rows;
@@ -46,6 +47,7 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -111,9 +113,9 @@ impl SessionFlow {
         }
     }
 
-    pub(crate) fn selected_session(&self) -> Option<&SessionRecord> {
+    pub(crate) fn selected_session_arc(&self) -> Option<Arc<SessionRecord>> {
         let id = self.view.selected_id.as_deref()?;
-        self.active_fleet().find_session(id)
+        self.active_fleet().find_session_arc(id)
     }
 
     pub(crate) fn is_subagents_root(&self, id: &str) -> bool {

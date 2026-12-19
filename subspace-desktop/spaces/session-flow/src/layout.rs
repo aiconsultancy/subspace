@@ -2,6 +2,7 @@
 //! slim sub-agent nodes, and distinct nested sub-session nodes), and walking.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use gpui_flow::{Accent, CardStyle, CornerCurve, FlowEdge, FlowNode, HandleDef, HandlePosition};
 
@@ -160,7 +161,7 @@ pub(crate) fn build_fleet_graph(
 }
 
 fn append_hierarchy_edges(
-    sessions: &[SessionRecord],
+    sessions: &[Arc<SessionRecord>],
     visible_ids: &BTreeSet<String>,
     raw_edges: &mut Vec<ConversationEdge>,
 ) {
@@ -288,6 +289,7 @@ fn visible_sessions<'a>(
 ) -> Vec<&'a SessionRecord> {
     data.sessions
         .iter()
+        .map(Arc::as_ref)
         .filter(|session| visible_ids.contains(&session.id))
         .collect()
 }

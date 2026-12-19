@@ -1,10 +1,10 @@
 //! Background `GET /api/v1/session-flow` fetch lifecycle, topology fallback,
 //! and pending external thread resolution.
 
-use gpui_kit::{AppContext as _, Context};
+use gpui_kit::{AppContext as _, Context, Entity};
 use subspace_client_fleet::navigation::OpenSessionFlowThread;
 use subspace_client_fleet::session_flow::SessionFlowGraph;
-use subspace_client_fleet::{Error, FleetAccess, FleetClient, FleetSnapshot};
+use subspace_client_fleet::{Error, FleetAccess, FleetApi, FleetClient, FleetSnapshot};
 
 use crate::SessionFlow;
 use crate::live::{age_to_wire, from_session_flow, now_epoch_ms};
@@ -23,6 +23,28 @@ struct FlowFetchTarget {
     access: FleetAccess,
     fleet_id: String,
     fleet_name: String,
+}
+
+pub(crate) fn maybe_apply_topology_fallback(
+    board: &mut SessionFlow,
+    (fleet_id, fleet_name, feed_rev): (&str, &str, u64),
+    api: &Entity<FleetApi>,
+    cx: &mut Context<SessionFlow>,
+) -> bool {
+    if board.live.matches_snapshot_revision(fleet_id, feed_rev) {
+        return board.live.unsupported_fleet.as_deref() == Some(fleet_id);
+    }
+    board.live.last_snapshot_revision = Some((fleet_id.to_owned(), feed_rev));
+    let snapshot = api.read(cx).snapshot(fleet_id);
+    let has_overview = snapshot
+        .as_ref()
+        .and_then(|snap| snap.overview.as_ref())
+        .is_some();
+    if !has_overview {
+        return false;
+    }
+    apply_topology_fallback(board, fleet_id, fleet_name, snapshot.as_ref(), cx);
+    true
 }
 
 pub(crate) fn apply_topology_fallback(

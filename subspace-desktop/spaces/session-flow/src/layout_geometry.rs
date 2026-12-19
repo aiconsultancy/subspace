@@ -110,7 +110,7 @@ fn collect_mini_arena<'a>(
             };
             forest.nodes.push(MeasuredMini {
                 parent_id: parent.id.as_str(),
-                session: child,
+                session: child.as_ref(),
                 child_indices: Vec::new(),
                 own_width,
                 subtree_width: own_width,
