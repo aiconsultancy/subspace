@@ -63,6 +63,15 @@ REPOS = "ss-fleet-repos"
 MEDICAL = "ss-fleet-medical"
 SENTRY_TOKEN = ("medical", "sentry-auth-token")
 MEDICAL_IRC_PASSWORD = ("medical", "irc-password")
+# The Chief Engineer: one root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
+ENGINEER = "ss-fleet-engineer"
+ENGINEER_IRC_PASSWORD = ("engineer", "irc-password")
+SUDOERS_D = Path("/etc/sudoers.d")
+VISUDO = "/usr/sbin/visudo"
+ENGINEER_SUDO_RULE = f"{ENGINEER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
+# Where guided setup (vm/fleet_setup.py) keeps the fleet's answers, and the payload it installs from.
+SETUP_INPUTS = Path("/root/fleet")
+SETUP_PAYLOAD = Path("/opt/subspace/bootstrap")
 # IRC sign-in with certificates (SASL EXTERNAL, irc.auth "certificate"): one owner-only PEM bundle per officer,
 # a certificate and its private key, owned by the gateway user that serves the officer. Stargate reads it
 # as clientPemFile. An operator may supply one as <secrets-dir>/<officer-id>/irc-client.pem.
@@ -324,9 +333,12 @@ def shared_fleet_dispatch_ref(release, ref):
     return SHARED_FLEET_DISPATCH_REF if version <= LAST_LEGACY_DISPATCH_RELEASE else ref
 
 
+GIT_URL = r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+"
+
+
 def source(value, label, repo, ref=None):
     value = fields(value, label, "repo ref")
-    repo = pattern(value.get("repo", repo), r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+", f"{label} Git URL")
+    repo = pattern(value.get("repo", repo), GIT_URL, f"{label} Git URL")
     ref = pattern(value.get("ref", ref), r"[0-9a-f]{40}", f"{label} full commit SHA")
     return {"repo": repo, "ref": ref}
 
@@ -337,7 +349,8 @@ def member(value):
     value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling serviceTokenClientId sessionRoot slack memory", ["id", "name"])
     pattern(value["id"], r"[a-z][a-z0-9-]{0,19}", "member ID")
     require(not value["id"].startswith("fleet-"), "Member IDs cannot start with fleet-.")
-    require(value["id"] != SENTRY_TOKEN[0], "The medical member ID is reserved for integration credentials.")
+    require(value["id"] not in {SENTRY_TOKEN[0], ENGINEER_IRC_PASSWORD[0]},
+            f"The {value['id']} member ID is reserved for integration credentials.")
     require(value["id"] not in {"all", "captain"}, "The member IDs all and captain are reserved for crew messaging.")
     string(value["name"], "member name")
     # An officer's IRC account: its ID in a fleet with plain names, where it may be left out (validate()).
@@ -1355,6 +1368,32 @@ def medical_config(value, irc, agents):
             "http5xxTag": tag, "intervalSeconds": interval, "channel": room, "account": account_name, "target": target}
 
 
+def engineer_config(value, irc, agents, medical):
+    """The Chief Engineer's settings, or None while it is off (the default)."""
+    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository"
+    value = fields(value, "engineer", allowed)
+    if not boolean(value.get("enabled", False)):
+        return None
+    fields(value, "engineer", allowed, ["account"])
+    # The Engineer's reports name it by this account, which its service checks as a fleet slug: no underscore.
+    account_name = pattern(value["account"], r"[a-z][a-z0-9-]{0,31}", "engineer IRC account")
+    reserved = {*irc["allowedAccounts"], *(person["account"] for person in agents)}
+    if medical:
+        reserved.add(medical["account"])
+    if irc["mode"] == "local":
+        reserved.add(irc["compose"]["operator"])
+    require(account_name not in {name.lower() for name in reserved}, "Use a dedicated engineer IRC account.")
+    interval = value.get("checkIntervalSeconds", 300)
+    require(type(interval) is int and 60 <= interval <= 86400,
+            "Engineer checkIntervalSeconds must be between 60 and 86400.")
+    model = value.get("model", f"{PROVIDERS['claude']}/{OFFICER_DEFAULTS['captain']['model']}")
+    repository = value.get("deploymentRepository")
+    return {"account": account_name, "channel": channel(value.get("channel", irc["starbaseChannel"])),
+            "checkIntervalSeconds": interval, "model": pattern(model, MODEL, "engineer model"),
+            "deploymentRepository": None if repository is None else pattern(
+                repository, GIT_URL, "engineer deploymentRepository Git URL")}
+
+
 def history_password(irc, private):
     postgres = irc["mode"] == "local" and irc["compose"]["history"]["database"] == "postgresql"
     secret = private.get("ircHistoryPassword")
@@ -1725,7 +1764,7 @@ def require_reply_dispatch(dispatch, audit_channel):
 
 
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
-    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites loopbackGateway impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
+    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical engineer irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites loopbackGateway impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
     slug = pattern(cfg["slug"], r"[a-z0-9][a-z0-9-]{0,34}", "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
     naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
@@ -1974,6 +2013,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     medical = medical_config(cfg.get("medical", {}), irc, agents)
     require(not (irc.get("permissionSource") == "subspace" and medical and medical["target"]),
             "Medical IRC messages require standalone permissions for their service account.")
+    engineer = engineer_config(cfg.get("engineer", {}), irc, agents, medical)
     required = {person["account"] for person in agents}
     operator_password = private.get("ircOperatorPassword")
     permitted = required
@@ -2085,7 +2125,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     tools = toolchain_config(cfg.get("toolchains", {}))
     return {
         "slug": slug, "name": string(cfg["name"], "fleet name"), "officerNames": naming, "members": agents, "irc": irc,
-        "medical": medical,
+        "medical": medical, "engineer": engineer,
         "agentEgress": agent_egress(cfg.get("agentEgress", [])),
         "repositories": repositories,
         "fleetCheckout": checkout,
@@ -2236,6 +2276,13 @@ def extra_sources(cfg, directory, partial=False):
                         contents = private_file(path[-1], optional=partial, dir_fd=medical_dir)
                         if contents is not None:
                             files[path] = contents
+        if cfg["engineer"]:
+            # Optional: a local Ergo account's password is generated (extra_snapshot); a remote one is supplied.
+            with private_directory(ENGINEER_IRC_PASSWORD[0], root) as engineer_dir:
+                if engineer_dir is not None:
+                    contents = private_file(ENGINEER_IRC_PASSWORD[-1], optional=True, dir_fd=engineer_dir)
+                    if contents is not None:
+                        files[ENGINEER_IRC_PASSWORD] = contents
     return files
 
 
@@ -2314,12 +2361,26 @@ def extra_snapshot(cfg, directory, previous, prune):
             ergo_password(password)
         else:
             string(password, "medical IRC password", 256)
+    # A generated password stays while the Engineer is on, pruned or not, so its IRC account keeps signing in.
+    engineer = {} if prune and not cfg["engineer"] else previous.get("engineer", {}).copy()
+    if cfg["engineer"]:
+        key = ENGINEER_IRC_PASSWORD[-1]
+        if ENGINEER_IRC_PASSWORD in files:
+            engineer[key] = files[ENGINEER_IRC_PASSWORD].decode("utf-8").removesuffix("\n").removesuffix("\r")
+        local = cfg["irc"]["mode"] == "local"
+        if local and key not in engineer:
+            engineer[key] = secrets.token_urlsafe(32)
+        require(key in engineer, f"Supply {key} in the engineer secrets directory.")
+        if local:
+            ergo_password(engineer[key])
+        else:
+            string(engineer[key], "engineer IRC password", 256)
     active = {person["id"] for person in cfg["members"]}
     cloud = {agent: entries.copy() for agent, entries in previous.get("cloud", {}).items() if not prune or agent not in active}
     for parts, contents in files.items():
         if len(parts) == 3:
             cloud.setdefault(parts[0], {})[parts[2]] = base64.b64encode(contents).decode("ascii")
-    return {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical}
+    return {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical, "engineer": engineer}
 
 
 def directory(path, mode, owner="root", group=None):
@@ -4750,8 +4811,11 @@ def render_irc(cfg, extra):
     passwords = cfg["passwords"].copy()
     channels = set(local["channels"]) | set(cfg["irc"]["channels"])
     if medical := cfg["medical"]:
-        passwords[medical["account"]] = extra[MEDICAL_IRC_PASSWORD[-1]]
+        passwords[medical["account"]] = extra.get("medical", {})[MEDICAL_IRC_PASSWORD[-1]]
         channels.add(medical["channel"])
+    if engineer := cfg["engineer"]:
+        passwords[engineer["account"]] = extra.get("engineer", {})[ENGINEER_IRC_PASSWORD[-1]]
+        channels.add(engineer["channel"])
     entries = [{"name": name, "password": password} for name, password in sorted(passwords.items())]
     if cfg["irc"]["auth"] == "certificate":
         for person in cfg["members"]:
@@ -4872,6 +4936,112 @@ def medical_units(cfg, credentials, after):
         "AccuracySec=1s", "", "[Install]", "WantedBy=timers.target", "",
     ]), 0o644)
     return [service, timer]
+
+
+def engineer_sudoers(enabled):
+    """Install or remove the Engineer's own sudoers drop-in, which grants nobody else anything.
+
+    The candidate is checked with visudo under a dotted name, which sudo's includedir skips, then renamed into place,
+    so sudo never reads a partial or invalid rule."""
+    path = SUDOERS_D / ENGINEER
+    if not enabled:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return
+        mark_install_pending()
+        return
+    try:
+        info = path.lstat()
+        if (stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (0, 0) and stat.S_IMODE(info.st_mode) == 0o440
+                and path.read_text() == ENGINEER_SUDO_RULE):
+            return
+    except FileNotFoundError:
+        pass
+    require(SUDOERS_D.is_dir(), f"Install sudo: the Chief Engineer needs {SUDOERS_D}.")
+    with tempfile.NamedTemporaryFile(mode="w", dir=SUDOERS_D, prefix=f".{ENGINEER}.", delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            os.fchmod(stream.fileno(), 0o440)
+            os.fchown(stream.fileno(), 0, 0)
+            stream.write(ENGINEER_SUDO_RULE)
+            stream.close()
+            checked = subprocess.run([VISUDO, "-c", "-q", "-f", str(temp)], check=False,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            require(checked.returncode == 0, "visudo refused the Chief Engineer's sudoers rule.")
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+    mark_install_pending()
+
+
+def engineer_units(cfg, credentials, units):
+    """The Chief Engineer's account, sudo rule, settings and units; nothing, and no sudo rule, while it is off.
+
+    Its service depends on no other fleet unit and keeps no sandbox that would stop sudo, so it starts at boot and
+    keeps running whatever else on the VM has failed. Its account and state stay when it is turned off."""
+    path = ETC / "engineer.json"
+    engineer = cfg["engineer"]
+    if engineer is None:
+        engineer_sudoers(False)
+        path.unlink(missing_ok=True)
+        return []
+    password = credentials.get(ENGINEER_IRC_PASSWORD[-1])
+    require(password is not None, "Run the installer with its secrets to turn on the Chief Engineer.")
+    home = account(ENGINEER, STATE / "engineer")
+    engineer_sudoers(True)
+    irc = {key: cfg["irc"][key] for key in ("host", "port", "tls")}
+    if "caFile" in cfg["irc"]:
+        irc["caFile"] = str(ETC / "irc-ca.pem")
+    irc.update(account=engineer["account"], channel=engineer["channel"], password=password)
+    stargate = cfg["stargate"]
+    # The payload's own record of its source, when setup wrote one; otherwise its revision is unknown.
+    payload = SETUP_PAYLOAD / "source.json"
+    origin = {"repo": None, "ref": None}
+    if payload.is_file():
+        record = read_json(payload)
+        require(isinstance(record, dict), f"{payload} must be an object.")
+        origin = source({"repo": record.get("repo"), "ref": record.get("commit")}, "setup payload source", None)
+    components = {
+        "subspace": {"checkout": str(SETUP_PAYLOAD), **origin},
+        "stargate": {"checkout": str(stargate_checkout(stargate["ref"])), "repo": stargate["repo"],
+                     "ref": stargate["ref"]},
+    }
+    if cfg["irc"]["mode"] == "local":
+        compose = cfg["irc"]["compose"]
+        components["irc"] = {"checkout": str(APP / "src" / f"irc-{compose['ref']}"), "repo": compose["repo"],
+                             "ref": compose["ref"]}
+    repository = engineer["deploymentRepository"]
+    service, daily = f"{PREFIX}engineer.service", f"{PREFIX}engineer-daily"
+    command = f"/usr/bin/python3 {APP}/lib/engineer.py {{}} --config {path}"
+    settings = {
+        "fleet": cfg["slug"], "stateDir": str(home), "fleetConfig": str(ETC / "fleet.json"),
+        # Guided setup's answers, there only on a fleet it set up.
+        "setupInputs": str(SETUP_INPUTS),
+        # The Engineer clones the deployment repository here itself.
+        "deploymentRepository": str(home / "deployment") if repository else None,
+        "deploymentRepositoryUrl": repository, "components": components,
+        "units": [*units, service, f"{daily}.service", f"{daily}.timer"],
+        "irc": irc, "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": engineer["model"],
+    }
+    write(path, json_text(settings), 0o640, ENGINEER)
+    common = [f"User={ENGINEER}", f"WorkingDirectory={home}", "UMask=0077",
+              "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+    write(SYSTEMD / service, "\n".join([
+        "[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
+        "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
+        f"ExecStart={command.format('run')}", "", "[Install]", "WantedBy=multi-user.target", "",
+    ]), 0o644)
+    write(SYSTEMD / f"{daily}.service", "\n".join([
+        "[Unit]", "Description=Subspace Chief Engineer daily check", "",
+        "[Service]", "Type=oneshot", *common, f"ExecStart={command.format('check')}", "",
+    ]), 0o644)
+    write(SYSTEMD / f"{daily}.timer", "\n".join([
+        "[Unit]", "Description=Subspace Chief Engineer daily check", "",
+        "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
+        "[Install]", "WantedBy=timers.target", "",
+    ]), 0o644)
+    return [service, f"{daily}.service", f"{daily}.timer"]
 
 
 def slack_participant_ports(agents):
@@ -5277,7 +5447,7 @@ def render(cfg, extra, prune=False, *, install=True):
     if cfg["irc"]["auth"] == "certificate":
         irc_certificates(cfg)
     if cfg["irc"]["mode"] == "local":
-        local_unit = render_irc(cfg, extra.get("medical", {}))
+        local_unit = render_irc(cfg, extra)
         units.append(local_unit)
         after.append(local_unit)
         medical_after.append(local_unit)
@@ -5427,6 +5597,8 @@ def render(cfg, extra, prune=False, *, install=True):
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
+    # Last, so its settings name every other unit this render keeps.
+    units.extend(engineer_units(cfg, extra.get("engineer", {}), units))
 
     retired_path = ETC / "retired-units"
     retired = set(retired_path.read_text().splitlines()) if retired_path.exists() else set()

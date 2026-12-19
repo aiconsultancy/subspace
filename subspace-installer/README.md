@@ -3096,6 +3096,48 @@ Use
 and `sudo journalctl --namespace=subspace-fleet -u subspace-fleet-medical.service`
 to inspect the result.
 
+## Chief Engineer
+
+The Chief Engineer is a supervised service that keeps its fleet VM running,
+including when Stargate, IRC or the API is down. It is off by default.
+Every `checkIntervalSeconds` it checks the fleet's units and endpoints. It
+restarts an enabled service, or starts an enabled timer, that has stopped
+or failed. It reapplies the installer, with the installed inputs, when a
+unit is missing or invalid, a setting has changed or a restart did not
+restore the service. If reapplying does not restore it either, it records a
+novel fault. It reports each repair to its IRC channel and queues the
+reports while IRC is down. It uses no model yet and does not yet take
+requests from operators or prepare updates: those come in later releases.
+
+Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
+`channel` defaults to Starbase. `checkIntervalSeconds` accepts 60 to
+86,400 seconds and defaults to 300. `model` records the model it will use,
+`claude-proxy/claude-opus-5-5` by default. `deploymentRepository`
+optionally names the HTTPS Git URL of the fleet's deployment repository,
+which the Engineer will work from. To add the Engineer to a running fleet,
+add the section to `fleet.json` and run the installer or `subspace-setup`
+again. Neither rebuilds the fleet.
+
+Local Ergo seeds the account and channel and the installer generates its
+password. On remote IRC, register the account, grant it the channel and
+put its password in `<secrets-dir>/engineer/irc-password` (mode `0600`).
+The `engineer` member ID is reserved.
+
+The installer creates the `ss-fleet-engineer` account with its state in
+`/var/lib/subspace-fleet/engineer`, which stays when the Engineer is turned
+off. **The account has general, passwordless sudo on the VM and is
+root-equivalent.** The rule is `/etc/sudoers.d/ss-fleet-engineer`, mode
+`0440`, which `visudo` checks before the installer puts it in place.
+Turning the Engineer off removes it, and no other account gains sudo. The
+[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) checks that
+the rule is unchanged and is present only while the Engineer is on.
+`/etc/subspace-fleet/engineer.json` tells the Engineer about the fleet: the
+sources of its components, its units and its IRC sign-in.
+`subspace-fleet-engineer.service` starts at boot, restarts whenever it
+stops and depends on no other fleet service.
+`subspace-fleet-engineer-daily.timer` runs the same check once a day, even if
+the service has stopped.
+
 ## Crew quota
 
 Set `usage.reportChannel` to a Slack channel that the rear admiral can post
@@ -3511,6 +3553,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). Optional `prekRepositories` and `mbxMinFreeGiB` control [build preparation and recovery](#build-preparation-and-recovery). |
 | `memory` | Optional. The engines' [memory and task limits](#memory-limits-and-swap): `max`, `high`, `swapMax` and `tasksMax` for every officer, and in `captain` and `rearAdmiral` blocks for a role; sizes such as `24G`, `none` or `0` for no limit (`swapMax: 0` is no swap), or `auto` for the installer's own value. Without them the installer sizes each engine from the VM's memory and the fleet. `swap` is `auto` (the default: a swap file when the VM has none), a size, or `none` to leave swap alone. `localApi: true` says the Subspace API and its PostgreSQL run on this VM, so the sizing leaves them their room; `subspace-setup` sets it whenever it runs the API here. |
 | `medical` | Optional [medical ship](#medical-ship) Sentry polling and IRC alerts. |
+| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model` and `deploymentRepository`. |
 | `usage` | Optional [crew quota](#crew-quota) notices, with a Slack `reportChannel` and provider selection. The rear admiral posts them through `stakeholders.slack` or its own Slack bot, so one of them is required. |
 | `api` | Optional `url` (origin or ending in `/api`), `vmHost`, `fleetApiUrl` (where a desktop reaches the Fleet API, when not through the SSH tunnel; needs `stargate.api`; see [Subspace API registration](#subspace-api-registration)) `initiatives` (array of UUIDs) and `agentUrl` (the API's agent listener on this VM's loopback, such as `http://127.0.0.1:3001`; see [The API's agent listener](#the-apis-agent-listener)), or `enrolment: true` for [a hosted Subspace API](#a-hosted-subspace-api), which excludes `agentUrl` and `apiToken`. HTTPS required except on loopback. The matching `apiToken` needs organisation administrator permissions. With it, the [registration's naming rules](#subspace-api-registration) apply to the rear admiral's name, ship names and accounts. |
 | `agentDispatch` | Optional [agent dispatch](#agent-dispatch): `enabled` (default `false`), `pollIntervalSeconds` (120), `answerTimeoutSeconds` (300) and `retryLadderSeconds` (`[3600, 10800, 21600, 43200]`). On, it needs `api`, a captain with crew, an OpenCode rear admiral and `rearAdmiralApiToken`. |
@@ -3545,6 +3588,7 @@ row is on.
 | `<member-id>/slack-app-token`, `<member-id>/slack-bot-token` | An officer's own [Slack bot](#slack-for-officers), or the rear admiral's `stakeholders.slack` | Root-only `/etc/subspace-fleet/extra-secrets.json`; the gateway gets them as `SLACK_APP_TOKEN_<ID>` and `SLACK_BOT_TOKEN_<ID>` (`SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` for `stakeholders.slack`) |
 | `<member-id>/irc-client.pem` | An officer's existing IRC certificate and key, with `irc.auth` `certificate` ([IRC sign-in](#irc-sign-in)); without it the VM generates one | `/etc/subspace-fleet/irc-certs/<member-id>.pem`, owned by the gateway user that serves the officer |
 | `medical/sentry-auth-token`, `medical/irc-password` | The [medical ship](#medical-ship) | Root-only files that systemd gives its service |
+| `engineer/irc-password` | The [Chief Engineer](#chief-engineer) on remote IRC | Root-only `/etc/subspace-fleet/extra-secrets.json`, and `/etc/subspace-fleet/engineer.json` for its account |
 | `proxy-management-key` | [Crew quota](#crew-quota) notices and direct polling for the [usage guard](#usage-guard) | The supplied key is cached in root-only `/etc/subspace-fleet/extra-secrets.json`. Direct pollers read it from `quota-management-key` in the gateway's home. Snapshot mode uses a separate installer-generated `/etc/subspace-fleet/quota-management-key`, owned by the proxy user with mode `0600`. |
 | `sites/<file>` | The certificates, keys and read-gateway tokens that [operator sites](#operator-sites) name | Root-only `/etc/subspace-fleet/sites/<file>`; the web server gets copies of the certificates and keys, and each token as a file it reads per request |
 | `subspace-enrolment-token` | [A hosted Subspace API](#a-hosted-subspace-api) (`api.enrolment`): the fleet's `senr1.` enrolment token | Root-only `/etc/subspace-fleet/extra-secrets.json`, and the gateway user's `/var/lib/subspace-fleet/gateway/subspace-enrolment-token` (mode `0600`) |

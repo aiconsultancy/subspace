@@ -1251,6 +1251,14 @@ class SetupInputsTests(unittest.TestCase):
         upgraded = self.rerun(answers, config)
         self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40)["sharedBuildCapacity"], "flock")
 
+    def test_upgrade_keeps_the_chief_engineer(self):
+        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Pavo", "--no-demo"]
+        answers, members, config, _, _ = self.generate(argv)
+        self.assertNotIn("engineer", config)
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        upgraded = self.rerun(answers, config)
+        self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40)["engineer"], config["engineer"])
+
     def test_captain_delegate_policy_grants_pull_requests_and_leaves_coding_to_crew(self):
         args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                 "--no-demo", "--repositories", "https://github.com/example/project.git", "--captain-tools", "delegate",

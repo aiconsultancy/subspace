@@ -4242,5 +4242,200 @@ class IrcCertificateTests(unittest.TestCase):
             self.assertEqual(archive.extractfile(member).read().decode(), supplied)
 
 
+class EngineerTests(unittest.TestCase):
+    """The Chief Engineer's account, sudo rule, settings and units (SUB-173)."""
+
+    def enabled(self, **settings):
+        config = example_config()
+        config["engineer"] = {"enabled": True, "account": "example-engineer", **settings}
+        return validate(config, officer_secrets(), check_files=False)
+
+    def test_off_by_default_and_validated_when_on(self):
+        self.assertIsNone(validate(example_config(), officer_secrets(), check_files=False)["engineer"])
+        self.assertEqual(self.enabled()["engineer"], {
+            "account": "example-engineer", "channel": "#example-fleet-starbase", "checkIntervalSeconds": 300,
+            "model": "claude-proxy/claude-opus-5-5", "deploymentRepository": None})
+        self.assertEqual(self.enabled(checkIntervalSeconds=60, model="openai-proxy/gpt-6.2-sol#high",
+                                      channel="#example-fleet-ouzel")["engineer"]["checkIntervalSeconds"], 60)
+        for settings, message in (
+                ({"account": "example-ouzel"}, "dedicated engineer IRC account"),
+                ({"account": "operator"}, "dedicated engineer IRC account"),
+                ({"account": "example-medical"}, "dedicated engineer IRC account"),
+                ({"account": "bad account"}, "engineer IRC account"),
+                ({"account": "example_engineer"}, "engineer IRC account"),
+                ({"checkIntervalSeconds": 59}, "between 60 and 86400"),
+                ({"checkIntervalSeconds": 86401}, "between 60 and 86400"),
+                ({"checkIntervalSeconds": "300"}, "between 60 and 86400"),
+                ({"model": "bad model"}, "engineer model"),
+                ({"channel": "starbase"}, ""),
+                ({"deploymentRepository": "git@example.com:example/deployment.git"}, "deploymentRepository Git URL"),
+                ({"deploymentRepository": "https://user@example.com/example/deployment.git"},
+                 "deploymentRepository Git URL"),
+                ({"sudo": "limited"}, "unknown field: sudo")):
+            with self.subTest(settings=settings), self.assertRaisesRegex(Invalid, message):
+                config = example_config()
+                config["medical"]["enabled"] = True
+                config["engineer"] = {"enabled": True, "account": "example-engineer", **settings}
+                validate(config, officer_secrets(), check_files=False)
+        config = example_config()
+        config["engineer"] = {"enabled": True}
+        with self.assertRaisesRegex(Invalid, "missing a required field"):
+            validate(config, officer_secrets(), check_files=False)
+        config = example_config()
+        config["captains"][0]["id"] = "engineer"
+        with self.assertRaisesRegex(Invalid, "engineer member ID is reserved"):
+            validate(config, officer_secrets(), check_files=False)
+
+    def test_a_local_password_is_generated_and_kept_and_a_remote_one_is_supplied(self):
+        cfg = self.enabled()
+        with self.assertRaisesRegex(Invalid, "Supply irc-password in the engineer secrets directory"):
+            runtime.extra_snapshot(cfg, None, {}, False)
+        cfg["irc"] = {**cfg["irc"], "mode": "local", "compose": {"operator": "ircop"}}
+        first = runtime.extra_snapshot(cfg, None, {}, False)["engineer"]
+        self.assertEqual(runtime.extra_snapshot(cfg, None, {"engineer": first}, True)["engineer"], first)
+        self.assertEqual(runtime.extra_snapshot({**cfg, "engineer": None}, None, {"engineer": first}, True)["engineer"], {})
+
+    def render(self, root, cfg, units=("subspace-fleet-gateway.service",), payload=None):
+        def write(path, content, mode=0o600, group="root", **_options):
+            path.write_text(content)
+            path.chmod(mode)
+            written[path.name] = (content, mode, group)
+
+        def as_root(path):
+            # The fixture's files are the test user's, as the installer's are root's.
+            info = os.stat(path, follow_symlinks=False)
+            return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink, 0, 0, *info[6:10]))
+
+        written = {}
+        with contextlib.ExitStack() as stack:
+            for name in ("ETC", "SYSTEMD", "STATE", "SUDOERS_D"):
+                (root / name).mkdir(exist_ok=True)
+                stack.enter_context(patch.object(runtime, name, root / name))
+            stack.enter_context(patch.object(runtime, "SETUP_INPUTS", root / "missing"))
+            stack.enter_context(patch.object(runtime, "SETUP_PAYLOAD", root / "bootstrap"))
+            if payload is not None:
+                (root / "bootstrap").mkdir(exist_ok=True)
+                (root / "bootstrap" / "source.json").write_text(json.dumps(payload))
+            stack.enter_context(patch.object(runtime, "write", write))
+            stack.enter_context(patch.object(runtime, "mark_install_pending", lambda: None))
+            stack.enter_context(patch.object(runtime, "account", lambda _user, home: home.mkdir(exist_ok=True) or home))
+            stack.enter_context(patch.object(runtime.os, "fchown", lambda *_args: None))
+            stack.enter_context(patch.object(Path, "lstat", as_root))
+            rendered = runtime.engineer_units(cfg, {"irc-password": "fixture-engineer-password"}, list(units))
+        return rendered, written
+
+    @unittest.skipUnless(os.access(runtime.VISUDO, os.X_OK), "needs visudo")
+    def test_enabling_renders_units_settings_and_only_the_engineers_sudo_rule_and_disabling_removes_them(self):
+        cfg = self.enabled()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            units, written = self.render(root, cfg)
+            daily = ["subspace-fleet-engineer-daily.service", "subspace-fleet-engineer-daily.timer"]
+            self.assertEqual(units, ["subspace-fleet-engineer.service", *daily])
+            # Only its own drop-in, validated and in place, naming only its own account.
+            self.assertEqual(os.listdir(root / "SUDOERS_D"), ["ss-fleet-engineer"])
+            rule = root / "SUDOERS_D" / "ss-fleet-engineer"
+            self.assertEqual(rule.read_text(), "ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n")
+            self.assertEqual(stat.S_IMODE(rule.stat().st_mode), 0o440)
+            service = written["subspace-fleet-engineer.service"][0]
+            self.assertIn("ExecStart=/usr/bin/python3 /opt/subspace-fleet/lib/engineer.py run "
+                          "--config /etc/subspace-fleet/engineer.json", service.replace(str(root / "ETC"), "/etc/subspace-fleet"))
+            for line in ("User=ss-fleet-engineer", "Restart=always", "WantedBy=multi-user.target", "StartLimitIntervalSec=0"):
+                self.assertIn(line, service.splitlines())
+            for unit in (service, written["subspace-fleet-engineer-daily.service"][0]):
+                # Nothing that waits for or stops with another fleet service, nor a sandbox that would stop sudo.
+                self.assertNotRegex(unit, r"(?m)^(After|Requires|BindsTo|PartOf|Requisite|Wants)=")
+                self.assertNotRegex(unit, r"NoNewPrivileges|CapabilityBoundingSet|RestrictSUIDSGID|ProtectSystem|"
+                                          r"PrivateDevices|SystemCallFilter|LogNamespace")
+            self.assertIn("engineer.py check --config", written["subspace-fleet-engineer-daily.service"][0])
+            timer = written["subspace-fleet-engineer-daily.timer"][0].splitlines()
+            self.assertTrue({"OnCalendar=daily", "Persistent=true", "WantedBy=timers.target"} <= set(timer))
+            text, mode, group = written["engineer.json"]
+            self.assertEqual((mode, group), (0o640, "ss-fleet-engineer"))
+            settings = json.loads(text)
+            self.assertEqual(sorted(settings), sorted(["fleet", "stateDir", "fleetConfig", "setupInputs",
+                                                       "deploymentRepository", "deploymentRepositoryUrl",
+                                                       "components", "units", "irc",
+                                                       "checkIntervalSeconds", "model"]))
+            self.assertEqual(settings["units"], ["subspace-fleet-gateway.service", *units])
+            self.assertEqual(settings["stateDir"], str(root / "STATE" / "engineer"))
+            self.assertEqual(settings["components"]["stargate"]["ref"], cfg["stargate"]["ref"])
+            # Remote IRC, no payload record and no deployment repository: unknown, not guessed.
+            self.assertEqual(settings["components"]["subspace"],
+                             {"checkout": str(root / "bootstrap"), "repo": None, "ref": None})
+            self.assertNotIn("irc", settings["components"])
+            self.assertEqual((settings["deploymentRepository"], settings["deploymentRepositoryUrl"]), (None, None))
+            self.assertEqual(settings["irc"], {"host": "irc.example.com", "port": 6697, "tls": True,
+                                               "account": "example-engineer", "channel": "#example-fleet-starbase",
+                                               "password": "fixture-engineer-password"})
+            self.assertEqual((settings["checkIntervalSeconds"], settings["model"], settings["setupInputs"]),
+                             (300, "claude-proxy/claude-opus-5-5", str(root / "missing")))
+            # The Engineer's own service accepts the settings and leaves its own service to systemd.
+            import engineer
+            loaded = engineer.load_config(root / "ETC" / "engineer.json")
+            self.assertEqual(loaded["skippedUnits"], [])
+            self.assertNotIn("subspace-fleet-engineer.service", loaded["units"])
+            # A re-run leaves the rule as it was and renders the same units and settings.
+            before = rule.stat().st_ino
+            (root / "STATE" / "engineer" / "journal").write_text("kept\n")
+            self.assertEqual(self.render(root, cfg)[0], units)
+            self.assertEqual(rule.stat().st_ino, before)
+            self.assertEqual(os.listdir(root / "SUDOERS_D"), ["ss-fleet-engineer"])
+            # Off: no rule, settings or units; its state stays.
+            units, _ = self.render(root, {**cfg, "engineer": None})
+            self.assertEqual(units, [])
+            self.assertEqual(os.listdir(root / "SUDOERS_D"), [])
+            self.assertFalse((root / "ETC" / "engineer.json").exists())
+            self.assertEqual((root / "STATE" / "engineer" / "journal").read_text(), "kept\n")
+
+    @unittest.skipUnless(os.access(runtime.VISUDO, os.X_OK), "needs visudo")
+    def test_settings_name_each_components_source_and_the_deployment_repository(self):
+        url = "https://git.example.com/example/deployment.git"
+        config = example_config()
+        config["engineer"] = {"enabled": True, "account": "example-engineer", "deploymentRepository": url}
+        config["irc"] = {"mode": "local", "allowedAccounts": ["operator"], "auth": "password",
+                         "compose": {"operator": "ircop", "ref": "1" * 40}}
+        cfg = validate(config, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"},
+                       check_files=False)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            payload = {"repo": "https://git.example.com/example/subspace.git", "commit": "2" * 40}
+            _, written = self.render(root, cfg, payload=payload)
+            settings = json.loads(written["engineer.json"][0])
+            self.assertEqual(settings["components"]["subspace"], {
+                "checkout": str(root / "bootstrap"), "repo": payload["repo"], "ref": payload["commit"]})
+            self.assertEqual(settings["components"]["irc"], {
+                "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.SUBSPACE_REPO, "ref": "1" * 40})
+            self.assertEqual(settings["deploymentRepository"], str(root / "STATE" / "engineer" / "deployment"))
+            self.assertEqual(settings["deploymentRepositoryUrl"], url)
+            with self.assertRaisesRegex(Invalid, "setup payload source"):
+                self.render(root, cfg, payload={"repo": payload["repo"], "commit": "main"})
+
+    def test_a_rule_visudo_refuses_is_never_installed(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(runtime, "VISUDO", "/bin/false"):
+            root = Path(folder)
+            with self.assertRaisesRegex(Invalid, "visudo refused"):
+                self.render(root, self.enabled())
+            self.assertEqual(os.listdir(root / "SUDOERS_D"), [])
+
+    def test_no_officer_gains_sudo_and_local_irc_seeds_the_engineer(self):
+        config = example_config()
+        config["engineer"] = {"enabled": True, "account": "example-engineer", "channel": "#example-fleet-repairs"}
+        config["irc"] = {"mode": "local", "allowedAccounts": ["operator"], "auth": "password",
+                         "compose": {"operator": "ircop", "ref": "0" * 40}}
+        cfg = validate(config, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"},
+                       check_files=False)
+        for person in cfg["members"]:
+            grants = json.dumps(runtime.harness_permissions(cfg, person))
+            self.assertNotIn("sudo", grants)
+        written = {}
+        with patch.object(runtime, "write", lambda path, content, *_a, **_k: written.__setitem__(path.name, content)), \
+                patch.object(runtime, "directory", lambda *_args: None):
+            runtime.render_irc(cfg, {"engineer": {"irc-password": "fixture-engineer-password"}})
+        self.assertIn({"name": "example-engineer", "password": "fixture-engineer-password"},
+                      json.loads(written["accounts.json"]))
+        self.assertIn({"name": "#example-fleet-repairs"}, json.loads(written["channels.json"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1494,7 +1494,7 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
         if model:
             crew["model"] = model
     # Keep anything the operator added by hand, such as private repositories, GitHub Apps or stakeholders.
-    for key in ("harness", "stakeholders", "usage", "medical", "maintenance",
+    for key in ("harness", "stakeholders", "usage", "medical", "engineer", "maintenance",
                 "githubPolicy", "dashboard", "proxy", "agentsview", "screenshots", "memory", "officerCode",
                 "sites", "fleetCheckout", "sharedBuildCapacity"):
         if key in previous:

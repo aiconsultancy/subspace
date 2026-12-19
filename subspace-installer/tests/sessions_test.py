@@ -396,7 +396,7 @@ class InstalledFleet(unittest.TestCase):
             real_durable(path, text)
 
         for name, value in (("ETC", self.etc), ("STATE", self.state), ("SYSTEMD", self.systemd),
-                            ("SESSIONS", self.etc / "sessions")):
+                            ("SESSIONS", self.etc / "sessions"), ("SUDOERS_D", root / "sudoers.d")):
             self.start(patch.object(runtime, name, value))
         # A non-enrolled render removes stale launchers and agent socket rules.
         # Redirect both APP and the paths computed from it at import time.
