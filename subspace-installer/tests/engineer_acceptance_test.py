@@ -3,7 +3,6 @@
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import shutil
 import signal
@@ -18,6 +17,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import engineer_acceptance as acceptance  # noqa: E402
+import engineer_journal  # noqa: E402
 from engineer_test import FakeFleet, Inbox  # noqa: E402
 
 GATEWAY = "subspace-fleet-gateway.service"
@@ -37,6 +37,7 @@ class FakeVM:
         self.polls, self.repair_after, self.nft_delete_code, self.officer_code = 0, 2, 0, 0
         self.nft_install_code, self.nft_batches, self.start_code = 0, [], 0
         self.getent_code, self.unit_list_code, self.sudo_code = 0, 0, 0
+        self.manifest_ok = True  # the installer tree matches the installed payload's manifest
         self.inbox = Inbox()
         self.fleet = FakeFleet(self.inbox)
         self.fleet.units = [GATEWAY]
@@ -45,13 +46,13 @@ class FakeVM:
 
     def engineer(self):
         self.inbox.up = not self.blocked
-        self.fleet.works = dict.fromkeys(acceptance.engineer.Action, self.repair_works)
+        self.fleet.works = dict.fromkeys(acceptance.model.Action, self.repair_works)
         self.fleet.faults.clear()
         if self.blocked:
-            self.fleet.faults["IRC"] = acceptance.engineer.Fault("IRC", "unreachable", "request did not succeed")
+            self.fleet.faults["IRC"] = acceptance.model.Fault("IRC", "unreachable", "request did not succeed")
         if not self.gateway_up:
-            self.fleet.faults[GATEWAY] = acceptance.engineer.Fault(
-                GATEWAY, "inactive", "service stopped", acceptance.engineer.Action.RESTART)
+            self.fleet.faults[GATEWAY] = acceptance.model.Fault(
+                GATEWAY, "inactive", "service stopped", acceptance.model.Action.RESTART)
         config = acceptance.engineer.load_config(self.test.config_path)
         with contextlib.closing(sqlite3.connect(self.test.db)) as db:
             job = acceptance.engineer.Engineer(db, self.fleet, config, self.inbox.connect, self.test.clock, lambda _: None)
@@ -118,6 +119,12 @@ class FakeVM:
             return done(self.getent_code, "root:x:0:\nss-fleet-repos:x:990:ss-atlas\n")
         if name == "sudo":
             return done(self.sudo_code, f"User {args[-1]} may run: nothing\n")
+        if name == "stat":  # the installer tree and every directory above it: root's, writable by root alone
+            return done(0, "".join("0 41ed\n" for arg in args[1:] if arg.startswith("/")))
+        if name == "find":
+            return done(0, "")
+        if name == "env" and "/usr/bin/sha256sum" in args:
+            return done(int(not self.manifest_ok))
         if name == "systemd-run":
             with sqlite3.connect(self.test.db) as db:
                 db.execute("INSERT INTO status VALUES ('reinstalled', '1')")
@@ -131,15 +138,16 @@ class AcceptanceDryRun(unittest.TestCase):
         root = Path(self.temp.name)
         self.now = 1_000_000.0
         app, etc, state = root / "app", root / "etc", root / "engineer"
-        patcher = patch.multiple(acceptance.probes, APP=app, ETC=etc)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for module in (acceptance.model, acceptance.probes, acceptance.engineer):  # each imports APP and ETC
+            patcher = patch.multiple(module, APP=app, ETC=etc)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.app = app
         for path in (app / "lib", etc, state):
             path.mkdir(parents=True)
         self.db = state / "engineer.sqlite3"
         with contextlib.closing(sqlite3.connect(self.db)) as db:
-            acceptance.engineer.prepare(db)
+            engineer_journal.prepare(db)
         self.settings = etc / "stargate.json"
         self.gateway_data = root / "gateway-data"
         self.settings.write_text(json.dumps({"dashboard": True, "dataDirectory": str(self.gateway_data)}))
@@ -375,6 +383,13 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertEqual(before["sudo"], after["sudo"])
         self.assertIn("systemd-run", text)
         self.assertIn("getent group", text)
+
+    def test_reinstall_never_runs_an_installer_that_differs_from_the_installed_payload(self):
+        self.vm.manifest_ok = False
+        status, outcome, text = self.run_scenario("reinstall", "--yes")
+        self.assertEqual((status, outcome), (1, "failed: the installer did not complete"))
+        self.assertIn("installer reapply: failed (installer checkout does not match the installed payload)", text)
+        self.assertFalse(any("systemd-run" in call for call in self.vm.calls))
 
     def test_reinstall_fails_before_reapply_when_getent_fails(self):
         self.vm.getent_code = 2

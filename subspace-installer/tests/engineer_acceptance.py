@@ -41,13 +41,13 @@ LIB = Path("/opt/subspace-fleet/lib") if __name__ == "__main__" else Path(__file
 sys.path.insert(0, str(LIB))
 import engineer  # noqa: E402
 import engineer_install  # noqa: E402
+import engineer_model as model  # noqa: E402
 import engineer_probes as probes  # noqa: E402
 
 
 NFT_TABLE = "engineer_acceptance"
 ENGINEER_ACCOUNT = engineer_install.USER
-# The service name rendered by engineer_install.units using runtime.PREFIX.
-ENGINEER_UNIT = "subspace-fleet-engineer.service"
+ENGINEER_UNIT = model.ENGINEER_SERVICE
 # journald's message IDs for a unit that finished starting and for a new login session.
 UNIT_STARTED = "39f53479d3a045ac8e11786248231fbf"
 SESSION_STARTED = "8d45620c1a4348dbb17410da57c60c66"
@@ -135,7 +135,7 @@ class Harness:
                  poll=15):
         self.scenario, self.minutes, self.keep, self.paths = scenario, minutes, set(keep), paths
         self.clock, self.sleep, self.poll = clock, sleep, poll
-        self.config = engineer.load_config(probes.ETC / "engineer.json")
+        self.config = engineer.load_config(model.ETC / "engineer.json")
         self.database = self.config.state_dir / "engineer.sqlite3"
         paths.out.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -220,9 +220,9 @@ class Harness:
         return self.systemctl("is-active", "--quiet", "--", unit).returncode == 0
 
     def gateway_restored(self, t0, officer_ok):
-        restored = self.rows("SELECT id FROM runs WHERE target=? AND started>=? AND outcome='restored'",
-                             probes.GATEWAY, t0)
-        return [label for label, ok in (("gateway active", self.active(probes.GATEWAY)),
+        restored = self.rows("SELECT id FROM runs WHERE target=? AND started>=? AND outcome=?",
+                             model.GATEWAY, t0, model.Outcome.RESTORED.value)
+        return [label for label, ok in (("gateway active", self.active(model.GATEWAY)),
                                         ("dashboard endpoint", self.probes.gateway().ok),
                                         ("officer request", officer_ok()), ("restored run", restored),
                                         ("fresh health pass", self.last_pass().get("at", 0) >= t0)) if not ok]
@@ -245,9 +245,9 @@ class Harness:
             self.failure(error, prefix="cleanup: ")
 
     def start_gateway(self):
-        if self.active(probes.GATEWAY):
+        if self.active(model.GATEWAY):
             return
-        if self.systemctl("start", "--", probes.GATEWAY, timeout=90).returncode:
+        if self.systemctl("start", "--", model.GATEWAY, timeout=90).returncode:
             raise Failure("could not start the gateway during cleanup")
         self.log("cleaned up: started the gateway")
 
@@ -256,7 +256,7 @@ class Harness:
         # Leave the restart until scenario cleanup: settings_restricted may still need to restore the file.
         with defer_interrupts():
             self.undo.callback(self.clean_up, self.start_gateway)
-            stopped = self.systemctl("stop", "--", probes.GATEWAY, timeout=60, capture=True)
+            stopped = self.systemctl("stop", "--", model.GATEWAY, timeout=60, capture=True)
         if self.record("stop-gateway.out", stopped).returncode:
             raise Failure("could not stop the gateway")
         yield
@@ -281,10 +281,10 @@ class Harness:
 
     def break_gateway(self):
         officer_ok = self.officer_check()
-        settings = probes.ETC / "stargate.json"
+        settings = model.ETC / "stargate.json"
         before = mode_owner(settings)
         self.log(f"settings before: mode {before[0]:o}, owner {before[1]}:{before[2]}")
-        self.record("gateway-before.out", self.unit_state(probes.GATEWAY))
+        self.record("gateway-before.out", self.unit_state(model.GATEWAY))
 
         def check():
             unmet = self.gateway_restored(self.t0, officer_ok)
@@ -350,7 +350,7 @@ class Harness:
         after = self.snapshot()
         # The final redaction handles account names in both keys and values, retaining the Engineer's account.
         (self.out / "reinstall.json").write_text(json.dumps({"before": before, "after": after}, indent=1))
-        problems = [] if repair.status is probes.RepairStatus.APPLIED else ["the installer did not complete"]
+        problems = [] if repair.status is model.RepairStatus.APPLIED else ["the installer did not complete"]
         problems += [f"the sudoers drop-in is missing {phase}" for phase, snap in (("before", before), ("after", after))
                      if snap["sudoers"] is None]
         problems += [f"duplicate {key}" for key in ("users", "units") if len(set(after[key])) != len(after[key])]
@@ -407,7 +407,7 @@ class Harness:
         def queued():
             rows = self.rows("SELECT reports.run FROM reports JOIN runs ON runs.id=reports.run WHERE "
                              "runs.target=? AND runs.started>=? AND reports.state='queued' ORDER BY reports.run LIMIT 1",
-                             probes.GATEWAY, self.t0)
+                             model.GATEWAY, self.t0)
             return ([], rows[0]["run"]) if rows else (["queued gateway report"], None)
 
         with self.irc_blocked(), self.gateway_stopped():
@@ -426,11 +426,11 @@ class Harness:
         self.log(f"report {report_id} queued, then sent, with no report left uncertain")
 
     def inventory(self):
-        script = probes.APP / "lib/engineer_inventory.py"
+        script = model.APP / "lib/engineer_inventory.py"
         if not script.is_file():
             raise Skipped("engineer_inventory.py is not installed")
         result = self.record("inventory.json", self.run("runuser", "-u", ENGINEER_ACCOUNT, "--", sys.executable, script,
-                             "--config", probes.ETC / "engineer.json", timeout=600, capture=True))
+                             "--config", model.ETC / "engineer.json", timeout=600, capture=True))
         if result.returncode:
             raise Failure("engineer_inventory.py failed")
         self.log("inventory saved")
@@ -471,7 +471,7 @@ class Harness:
             finally:
                 captures = [self.engineer_record]
                 if self.scenario in GATEWAY_SCENARIOS:
-                    captures.append(lambda: self.record("gateway-after.out", self.unit_state(probes.GATEWAY)))
+                    captures.append(lambda: self.record("gateway-after.out", self.unit_state(model.GATEWAY)))
                 for capture in captures:
                     try:
                         capture()
