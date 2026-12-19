@@ -98,6 +98,12 @@ class CredentialTests(unittest.TestCase):
         return runtime.extra_snapshot(cfg, directory, {"engineer": previous} if previous is not None else {},
                                       prune)["engineer"]
 
+    def test_a_password_that_is_not_text_is_refused_by_its_file_name(self):
+        self.supply("x")
+        (self.secrets / "engineer/irc-password").write_bytes(b"\xff\n")
+        with self.assertRaisesRegex(Invalid, r"^engineer/irc-password is not UTF-8 text\.$"):
+            self.snapshot(self.remote, None, directory=self.secrets)
+
     def test_a_local_password_is_generated_and_kept_and_a_remote_one_is_supplied(self):
         with self.assertRaisesRegex(Invalid, "Supply irc-password in the engineer secrets directory"):
             self.snapshot(self.remote, None)
@@ -153,11 +159,13 @@ class SettingsTests(unittest.TestCase):
         home = Path("/var/lib/subspace-fleet/engineer")
         irc = runtime.service_irc(cfg, "example-engineer", "#example-fleet-starbase", "fixture-engineer-password")
         with tempfile.TemporaryDirectory() as folder, \
-                patch.object(engineer_install, "BOOTSTRAP_CHECKOUT", Path(folder)):
+                patch.object(engineer_install.engineer_model, "BOOTSTRAP_CHECKOUT", Path(folder)):
             payload = {"repo": "https://git.example.com/example/subspace.git", "commit": "2" * 40}
             (Path(folder) / "source.json").write_text(json.dumps(payload))
-            settings = engineer_install.settings(cfg, home, irc, ["subspace-fleet-gateway.service"], runtime.ETC,
-                                                 runtime.APP, Path("/opt/subspace-fleet/src/stargate-x"), runtime.payload_source())
+            settings = engineer_install.settings(cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"],
+                                                 etc=runtime.ETC, app=runtime.APP,
+                                                 stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"),
+                                                 origin=runtime.payload_source())
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
             # The record is descriptive: what is not valid is unknown, with one warning, and the install goes on.
@@ -291,17 +299,33 @@ class SudoTests(unittest.TestCase):
         self.drop_ins.symlink_to(real, target_is_directory=True)
         cfg = enabled()
         with patch.object(runtime, "STATE", self.root):
-            # The registered account, the same UID and home: this fleet's.
-            with patch.object(runtime.pwd, "getpwnam", lambda _user: SimpleNamespace(pw_uid=990, pw_dir=home)):
-                self.assertTrue(runtime.engineer_identity_ok())
-            # Deleted and made again by someone else, with another UID: the rule names it, so it goes first.
+            # The registered account, the same UID and home, or none yet, passes; the symlinked drop-in directory
+            # is what stops these renders.
+            for account in (lambda _user: SimpleNamespace(pw_uid=990, pw_dir=home), KeyError("ss-fleet-engineer")):
+                with patch.object(runtime.pwd, "getpwnam", side_effect=account), \
+                        self.assertRaisesRegex(Invalid, "needs the directory"):
+                    runtime.render(cfg, {})
+            # Deleted and made again by someone else, with another UID: a dry run refuses it and changes nothing; a
+            # real run removes the rule first, as it names the account.
             with patch.object(runtime.pwd, "getpwnam", lambda _user: SimpleNamespace(pw_uid=1234, pw_dir=home)):
-                self.assertFalse(runtime.engineer_identity_ok())
+                with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
+                    runtime.engineer_preflight(real=False)
+                self.assertTrue(self.rule.exists())
                 with self.assertRaisesRegex(Invalid, "outside this fleet, so its sudo rule was removed"):
                     runtime.render(cfg, {})
             self.assertFalse(self.rule.exists())
-            with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError("ss-fleet-engineer")):
-                self.assertTrue(runtime.engineer_identity_ok(), "not created yet: account() makes it later")
+
+    def test_only_an_unreadable_sudoers_path_is_left_to_the_real_run(self):
+        self.drop_ins.rmdir()
+        for real in (False, True):
+            with self.subTest(real=real), self.assertRaisesRegex(Invalid, "needs the directory"):
+                engineer_install.preflight(real=real)
+        self.drop_ins.mkdir()
+        self.assertFalse(engineer_install.preflight(real=False))
+        with patch.object(engineer_install.os, "access", lambda path, _mode: path != self.drop_ins):
+            self.assertTrue(engineer_install.preflight(real=False))
+            with self.assertRaisesRegex(Invalid, "Cannot read"):
+                engineer_install.preflight(real=True)
 
     def test_a_render_without_the_engineer_revokes_its_sudo_before_anything_can_fail(self):
         self.rule.write_text(RULE)
@@ -350,7 +374,7 @@ class PrepareTests(unittest.TestCase):
                     if on:
                         sudoers.touch()
                         for argv in (prepare, plan):
-                            with patch.object(runtime, "engineer_identity_ok", return_value=True), \
+                            with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError("ss-fleet-engineer")), \
                                     patch.object(engineer_install, "check_sudoers", side_effect=Invalid("fixture sudoers")), \
                                     self.assertRaisesRegex(Invalid, "fixture sudoers"):
                                 runtime.main(argv)
