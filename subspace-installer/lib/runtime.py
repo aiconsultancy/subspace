@@ -72,6 +72,11 @@ VISUDO = "/usr/sbin/visudo"
 ENGINEER_SUDO_RULE = f"{ENGINEER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 # Where guided setup (vm/fleet_setup.py) keeps the fleet's answers, and the payload it installs from.
 SETUP_INPUTS = Path("/root/fleet")
+# The Engineer's model access and local request path: a root-only copy of the proxy client key, which systemd gives
+# its service as a credential, and the directory where it makes its request socket, made again at every boot.
+ENGINEER_PROXY_KEY = "engineer-proxy-key"
+ENGINEER_SOCKETS = Path("/run/subspace-fleet-engineer")
+ENGINEER_TMPFILES = Path("/etc/tmpfiles.d/subspace-fleet-engineer.conf")
 SETUP_PAYLOAD = Path("/opt/subspace/bootstrap")
 # IRC sign-in with certificates (SASL EXTERNAL, irc.auth "certificate"): one owner-only PEM bundle per officer,
 # a certificate and its private key, owned by the gateway user that serves the officer. Stargate reads it
@@ -1385,7 +1390,7 @@ def medical_config(value, irc, agents):
 
 def engineer_config(value, irc, agents, medical):
     """The Chief Engineer's settings, or None while it is off (the default)."""
-    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository"
+    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts"
     value = fields(value, "engineer", allowed)
     if not boolean(value.get("enabled", False)):
         return None
@@ -1396,10 +1401,26 @@ def engineer_config(value, irc, agents, medical):
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400,
             "Engineer checkIntervalSeconds must be between 60 and 86400.")
-    model = value.get("model", f"{PROVIDERS['claude']}/{OFFICER_DEFAULTS['captain']['model']}")
+    model = pattern(value.get("model", f"{PROVIDERS['claude']}/{OFFICER_DEFAULTS['captain']['model']}"), MODEL,
+                    "engineer model")
+    # Model repair goes through the fleet's own proxy, so the model is one of its providers' models.
+    provider, _, name = model.partition("#")[0].partition("/")
+    require(provider in PROVIDERS.values() and name, "The engineer model must be claude-proxy/<model> or "
+            "openai-proxy/<model>, with an optional #effort.")
+    # The IRC accounts whose requests the Engineer takes; none turns IRC requests off.
+    requesters = value.get("requestAccounts", [])
+    require(isinstance(requesters, list) and len(requesters) <= 50, "engineer.requestAccounts must list up to 50 "
+            "IRC accounts.")
+    requesters = [pattern(name, ERGO_ACCOUNT, "engineer request account") for name in requesters]
+    require(len(set(requesters)) == len(requesters), "engineer.requestAccounts must be unique.")
+    services = {person["account"].lower() for person in agents} | {account_name}
+    if medical:
+        services.add(medical["account"])
+    require(not services & set(requesters), "engineer.requestAccounts must name people, not fleet officers or "
+            "service accounts.")
     repository = value.get("deploymentRepository")
     return {"account": account_name, "channel": channel(value.get("channel", irc["starbaseChannel"])),
-            "checkIntervalSeconds": interval, "model": pattern(model, MODEL, "engineer model"),
+            "checkIntervalSeconds": interval, "model": model, "requestAccounts": requesters,
             "deploymentRepository": None if repository is None else pattern(
                 repository, GIT_URL, "engineer deploymentRepository Git URL")}
 
@@ -2473,6 +2494,9 @@ def provision_accounts(cfg):
         account(VIEW_READER, STATE / "view-reader")
     if web.enabled(cfg):
         account(web.USER, STATE / "web")
+    if cfg["engineer"]:
+        # Before the firewall renders, which lets it reach the model proxy.
+        account(ENGINEER, STATE / "engineer")
 
 
 def serve_unit(name, description, command, user, after=(), env=None, user_paths=(), post_start=None, *,
@@ -4131,6 +4155,9 @@ def render_firewall(cfg, engines, collector_uid=None):
         service_clients["proxy"] = participant_uids
     if collector_uid is not None:
         service_clients.setdefault("proxy", set()).add(collector_uid)
+    if cfg.get("engineer"):
+        # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
+        service_clients.setdefault("proxy", set()).add(pwd.getpwnam(ENGINEER).pw_uid)
     # The web server reaches only the fleet services its sites name that this firewall guards.
     for service in web.services(cfg["sites"]):
         if service in ports:
@@ -4997,6 +5024,32 @@ def payload_source():
     return origin
 
 
+def engineer_operator_uids(cfg):
+    """Who may make local requests of the Engineer: root and the fleet's operators, as the kernel names them."""
+    try:
+        return sorted({0, *(pwd.getpwnam(user).pw_uid for user in cfg["operators"])})
+    except KeyError:
+        raise Invalid("Every operatorUsers entry must name an existing Linux account.") from None
+
+
+def model_access(cfg, model):
+    """The Engineer's model settings, its proxy key and its request socket directory.
+
+    The OpenCode template names only the fleet's proxy provider for its model, with the key from the environment:
+    no agents, MCP servers or plugins. The key is a root-only file that systemd gives the service as the proxy-key
+    credential, rewritten with each render, so it follows the installed key. The socket directory is root's, with
+    group ss-fleet-engineer and mode 0731: the Engineer's group may create and remove its socket there (wx) and
+    nobody may list it, while others may only pass through (x) to connect to the known socket, which the Engineer
+    makes connectable and authorises by SO_PEERCRED."""
+    provider, _, name = model.partition("#")[0].partition("/")
+    family = next(key for key, value in PROVIDERS.items() if value == provider)
+    template = {"model": model, "providers": {provider: model_provider(cfg, family, [name])}}
+    write(ETC / "engineer-opencode.json", json_text(template), 0o640, ENGINEER)
+    write(ETC / ENGINEER_PROXY_KEY, cfg["proxy"]["key"] + "\n", 0o600)
+    directory(ENGINEER_SOCKETS, 0o731, "root", ENGINEER)
+    write(ENGINEER_TMPFILES, f"d {ENGINEER_SOCKETS} 0731 root {ENGINEER} -\n", 0o644)
+
+
 def engineer_units(cfg, credentials, units):
     """The Chief Engineer's account, sudo rule, settings and units; nothing, and no sudo rule, while it is off.
 
@@ -5006,7 +5059,8 @@ def engineer_units(cfg, credentials, units):
     engineer = cfg["engineer"]
     if engineer is None:
         # render revoked the sudo rule before anything else.
-        path.unlink(missing_ok=True)
+        for stale in (path, ETC / "engineer-opencode.json", ETC / ENGINEER_PROXY_KEY, ENGINEER_TMPFILES):
+            stale.unlink(missing_ok=True)
         return []
     password = credentials.get(ENGINEER_IRC_PASSWORD[-1])
     require(password is not None, "Run the installer with its secrets to turn on the Chief Engineer.")
@@ -5038,10 +5092,14 @@ def engineer_units(cfg, credentials, units):
         "deploymentRepositoryUrl": repository, "components": components,
         "units": [*units, service, f"{daily}.service", f"{daily}.timer"],
         "irc": irc, "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": engineer["model"],
+        "modelProxyPort": cfg["proxy"]["port"], "requestAccounts": engineer["requestAccounts"],
+        "requestOperatorUids": engineer_operator_uids(cfg),
     }
     write(path, json_text(settings), 0o640, ENGINEER)
+    model_access(cfg, engineer["model"])
     common = [f"User={ENGINEER}", f"WorkingDirectory={home}", "UMask=0077",
-              "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+              "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+              f"LoadCredential=proxy-key:{ETC / ENGINEER_PROXY_KEY}"]
     write(SYSTEMD / service, "\n".join([
         "[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
         "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",

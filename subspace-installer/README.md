@@ -3106,13 +3106,17 @@ or failed. It reapplies the installer, with the installed inputs, when a
 unit is missing or invalid, a setting has changed or a restart did not
 restore the service. If reapplying does not restore it either, it records a
 novel fault. It reports each repair to its IRC channel and queues the
-reports while IRC is down. It uses no model yet and does not yet take
-requests from operators or prepare updates: those come in later releases.
+reports while IRC is down. The installer provides the model access and
+request path described below, which the Engineer's model runner, in a
+following SUB-173 change, uses for model repairs and operator requests.
+Model repair is inactive until that runner lands. Preparing updates comes
+in a later release.
 
 Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` accepts 60 to
 86,400 seconds and defaults to 300. `model` records the model it will use,
-`claude-proxy/claude-opus-5-5` by default. `deploymentRepository`
+`claude-proxy/claude-opus-5-5` by default, and must be a `claude-proxy/` or
+`openai-proxy/` model with an optional `#effort`. `deploymentRepository`
 optionally names the HTTPS Git URL of the fleet's deployment repository,
 which the Engineer will work from. To add the Engineer to a running fleet,
 add the section to `fleet.json` and run the installer or `subspace-setup`
@@ -3122,6 +3126,23 @@ Local Ergo seeds the account and channel and the installer generates its
 password. On remote IRC, register the account, grant it the channel and
 put its password in `<secrets-dir>/engineer/irc-password` (mode `0600`).
 The `engineer` member ID is reserved.
+
+`requestAccounts` lists the IRC accounts of the people whose requests the
+Engineer takes in its channel. It is empty by default, which turns IRC
+requests off. It cannot name an officer, the medical ship or the Engineer.
+On the VM, root and the `operatorUsers` can also make requests through the
+Engineer's socket in `/run/subspace-fleet-engineer/`. The directory is made
+again at every boot. Only the Engineer can create its socket there, and the
+Engineer checks the caller's Linux user on each connection.
+
+When a repair needs a model, the Engineer uses the fleet's existing model
+proxy and provider, as the officers do. Its firewall rule lets it reach the
+proxy and no other fleet service. systemd gives its service the fleet's
+proxy client key as a credential, from root-only
+`/etc/subspace-fleet/engineer-proxy-key`, which each install rewrites from
+the installed key. `/etc/subspace-fleet/engineer-opencode.json` holds its
+model and the proxy provider settings, and names no agents, MCP servers or
+plugins.
 
 The installer creates the `ss-fleet-engineer` account with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is turned
@@ -3557,7 +3578,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). Optional `prekRepositories` and `mbxMinFreeGiB` control [build preparation and recovery](#build-preparation-and-recovery). |
 | `memory` | Optional. The engines' [memory and task limits](#memory-limits-and-swap): `max`, `high`, `swapMax` and `tasksMax` for every officer, and in `captain` and `rearAdmiral` blocks for a role; sizes such as `24G`, `none` or `0` for no limit (`swapMax: 0` is no swap), or `auto` for the installer's own value. Without them the installer sizes each engine from the VM's memory and the fleet. `swap` is `auto` (the default: a swap file when the VM has none), a size, or `none` to leave swap alone. `localApi: true` says the Subspace API and its PostgreSQL run on this VM, so the sizing leaves them their room; `subspace-setup` sets it whenever it runs the API here. |
 | `medical` | Optional [medical ship](#medical-ship) Sentry polling and IRC alerts. |
-| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model` and `deploymentRepository`. |
+| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts` and `deploymentRepository`. |
 | `usage` | Optional [crew quota](#crew-quota) notices, with a Slack `reportChannel` and provider selection. The rear admiral posts them through `stakeholders.slack` or its own Slack bot, so one of them is required. |
 | `api` | Optional `url` (origin or ending in `/api`), `vmHost`, `fleetApiUrl` (where a desktop reaches the Fleet API, when not through the SSH tunnel; needs `stargate.api`; see [Subspace API registration](#subspace-api-registration)) `initiatives` (array of UUIDs) and `agentUrl` (the API's agent listener on this VM's loopback, such as `http://127.0.0.1:3001`; see [The API's agent listener](#the-apis-agent-listener)), or `enrolment: true` for [a hosted Subspace API](#a-hosted-subspace-api), which excludes `agentUrl` and `apiToken`. HTTPS required except on loopback. The matching `apiToken` needs organisation administrator permissions. With it, the [registration's naming rules](#subspace-api-registration) apply to the rear admiral's name, ship names and accounts. |
 | `agentDispatch` | Optional [agent dispatch](#agent-dispatch): `enabled` (default `false`), `pollIntervalSeconds` (120), `answerTimeoutSeconds` (300) and `retryLadderSeconds` (`[3600, 10800, 21600, 43200]`). On, it needs `api`, a captain with crew, an OpenCode rear admiral and `rearAdmiralApiToken`. |
