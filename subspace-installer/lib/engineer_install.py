@@ -65,8 +65,8 @@ def check_sudoers():
 
 
 def preflight(*, real):
-    """check_sudoers() if /etc/sudoers exists (render checks a new one). True, deferred, when a path exists but cannot
-    be read, which a real run refuses."""
+    """Check sudoers now if /etc/sudoers exists (render checks one sudo installs later). Return True when a path
+    exists but can't be read, deferring the check to the real run, which refuses instead."""
     if not SUDOERS.exists():
         return False
     if not os.access(SUDOERS, os.R_OK) or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK):

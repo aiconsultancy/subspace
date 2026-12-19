@@ -4343,12 +4343,13 @@ class PayloadInstallTests(unittest.TestCase):
 
     def test_an_incomplete_payload_stops_before_plan_prepare_or_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        dry, real = (match.start() for match in re.finditer(r"\brows=\$\(payload_rows\)", script))
+        dry = script.index("payload_rows >/dev/null")
+        real = script.index("rows=$(payload_rows)")
         self.assertLess(script.index("Install python3 to validate a dry run"), dry)
         self.assertLess(dry, script.index('python3 "$runtime" "${plan[@]}"'))
-        for package in ("python3", "git", "openssl"):
-            self.assertLess(script.index(f"ensure_packages {package}\n"), real)
-        for later in ('"$runtime" prepare', '|| revoke_engineer_sudo', 'install_payload_files "$rows"'):
+        self.assertLess(script.index("ensure_packages python3\n"), real)
+        for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$runtime" prepare',
+                      '|| revoke_engineer_sudo', 'install_payload_files "$rows"'):
             self.assertLess(real, script.index(later), later)
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
@@ -4381,6 +4382,22 @@ class PayloadInstallTests(unittest.TestCase):
                                     env={**os.environ, "PATH": str(bin_)}, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertEqual(result.stderr, "subspace-fleet: Install python3 to validate a dry run.\n")
+
+    def test_existing_sudo_executable_does_not_install_the_sudo_package(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        block = re.search(r'^if \[\[ -e \$scratch/engineer-sudo.*\n    ensure_packages sudo\nfi$', script, re.M).group()
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            (scratch / "engineer-sudo").touch()
+            sudo = scratch / "sudo"
+            sudo.touch()
+            program = 'ensure_packages() { printf "install %s\\n" "$@"; }\n' + block.replace('/usr/bin/sudo', '"$scratch/sudo"')
+            for mode, expected in ((0o755, ""), (0o644, "install sudo\n")):
+                with self.subTest(mode=mode):
+                    sudo.chmod(mode)
+                    result = subprocess.run(["bash", "-euc", program], env={**os.environ, "scratch": folder},
+                                            capture_output=True, text=True, check=True)
+                    self.assertEqual(result.stdout, expected)
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]
