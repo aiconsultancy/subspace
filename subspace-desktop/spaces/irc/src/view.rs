@@ -343,11 +343,13 @@ impl ListDashboard for Irc {
         if self.listed.contains_key(&row.key) {
             return rows::listed_accessible_label(row);
         }
-        let base = match self
-            .buffer_state(&row.key, cx)
-            .filter(|_| !row.trailing.is_empty())
+        let base = match (!row.trailing.is_empty())
+            .then(|| self.buffer_counts(&row.key, cx))
+            .flatten()
         {
-            Some(buffer) => rows::accessible_label(&row.title, &buffer),
+            Some((unread, highlights)) => {
+                rows::accessible_label_counts(&row.title, unread, highlights)
+            }
             None => row.title.clone(),
         };
         let mark = navigator::spoken_mark(self, &row.key, cx);

@@ -569,10 +569,11 @@ impl Irc {
         });
     }
 
-    /// A row's buffer state, copied out of the hub for list hooks.
-    fn buffer_state(&self, key: &str, cx: &App) -> Option<state::Buffer> {
+    /// A row's unread and mention counts, borrowed from the hub for list hooks.
+    fn buffer_counts(&self, key: &str, cx: &App) -> Option<(usize, usize)> {
         let buffer = self.buffers.get(key)?;
-        self.hub.as_ref()?.read(cx).state.buffer(buffer).cloned()
+        let buffer = self.hub.as_ref()?.read(cx).state.buffer(buffer)?;
+        Some((buffer.unread, buffer.highlights))
     }
 
     /// The network's display name as last synced, else its id.

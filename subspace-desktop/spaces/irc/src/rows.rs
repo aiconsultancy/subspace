@@ -393,8 +393,18 @@ pub(crate) fn listed_accessible_label(row: &Row) -> SharedString {
 }
 
 /// The row's spoken name, with its unread state.
+#[cfg(test)]
 pub(crate) fn accessible_label(title: &str, buffer: &Buffer) -> SharedString {
-    match (buffer.unread, buffer.highlights) {
+    accessible_label_counts(title, buffer.unread, buffer.highlights)
+}
+
+/// Formats a row's spoken name from its unread and mention counts.
+pub(crate) fn accessible_label_counts(
+    title: &str,
+    unread: usize,
+    highlights: usize,
+) -> SharedString {
+    match (unread, highlights) {
         (0, _) => title.to_owned().into(),
         (unread, 0) => format!("{title}, {unread} unread").into(),
         (unread, mentions) => format!("{title}, {unread} unread, {mentions} mentioning you").into(),
