@@ -164,9 +164,9 @@ impl Issues {
 
     pub(crate) fn close_detail(&mut self, cx: &mut Context<Self>) {
         self.back.closed();
-        self.document = None;
+        self.clear_document(cx);
         self.authoring.clear();
-        self.media.close_issue();
+        self.media.close_issue(cx);
         self.decision = None;
         let was_open = self.issue_view.snapshot.is_some();
         self.retire_issue_evidence_visit(cx);

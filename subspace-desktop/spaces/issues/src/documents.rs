@@ -155,6 +155,9 @@ impl Issues {
                 }
             });
         });
+        if let Some(mut previous) = self.document.take() {
+            previous.evidence.clear(cx);
+        }
         self.document = Some(Reader {
             target,
             origin,
@@ -166,11 +169,20 @@ impl Issues {
     }
 
     pub(crate) fn close_document(&mut self, cx: &mut Context<Self>) {
-        let origin = self.document.take().and_then(|reader| reader.origin);
+        let origin = self.document.take().and_then(|mut reader| {
+            reader.evidence.clear(cx);
+            reader.origin
+        });
         if let Some(origin) = origin {
             cx.emit(DashboardEvent::Return(origin));
         }
         cx.notify();
+    }
+
+    pub(crate) fn clear_document(&mut self, cx: &mut gpui_kit::App) {
+        if let Some(mut reader) = self.document.take() {
+            reader.evidence.clear(cx);
+        }
     }
 }
 

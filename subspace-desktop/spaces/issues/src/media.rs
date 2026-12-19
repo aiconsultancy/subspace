@@ -10,7 +10,7 @@ pub(crate) mod view;
 mod viewer;
 
 use crate::Issues;
-use gpui_kit::{Context, FocusHandle, RenderImage, ScrollAnchor};
+use gpui_kit::{App, Context, FocusHandle, RenderImage, ScrollAnchor};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -55,6 +55,9 @@ enum Preview {
 
 pub(crate) struct MediaView {
     cache: cache::Cache<PreviewKey, Preview>,
+    /// Keys whose cached `Preview::Ready` holds a full-resolution decode
+    /// rather than a downscaled tile thumbnail.
+    full_res: HashSet<PreviewKey>,
     tasks: PreviewRequests<PreviewKey>,
     scope: Option<ScopeGeneration>,
     issue: String,
@@ -71,6 +74,7 @@ impl Default for MediaView {
     fn default() -> Self {
         Self {
             cache: cache::Cache::new(MEMORY_LIMIT, Preview::Evicted),
+            full_res: HashSet::new(),
             tasks: PreviewRequests::default(),
             scope: None,
             issue: String::new(),
@@ -111,11 +115,14 @@ impl MediaView {
     pub(crate) fn retain_evidence_previews<'a>(
         &mut self,
         media: impl Iterator<Item = &'a IssueMedia>,
+        cx: &mut App,
     ) {
         let current: HashSet<_> = media.map(key).collect();
         let keep = |id: &PreviewKey| id.owner == PreviewOwner::Issue || current.contains(id);
         self.tasks.retain(keep);
-        self.cache.retain(|id, _, _| keep(id));
+        self.full_res.retain(keep);
+        let dropped = self.cache.retain(|id, _, _| keep(id));
+        retire_previews(dropped, cx);
     }
 
     /// Whether the attachment panel is open beside the issue page.
@@ -123,18 +130,26 @@ impl MediaView {
         self.text.is_some()
     }
 
-    fn open_issue(&mut self, issue: &str) {
-        self.close_issue();
+    fn open_issue(&mut self, issue: &str, cx: &mut App) {
+        self.close_issue(cx);
         self.issue = issue.into();
-        self.cache.open(issue);
-        self.cache
+        let dropped = self.cache.open(issue);
+        retire_previews(dropped, cx);
+        let evicted = self
+            .cache
             .retain(|_, owner, preview| owner != issue || !matches!(preview, Preview::Evicted));
+        retire_previews(evicted, cx);
+        self.full_res
+            .retain(|id| matches!(self.cache.get(id), Some(Preview::Ready(_))));
     }
 
-    pub(crate) fn close_issue(&mut self) {
+    pub(crate) fn close_issue(&mut self, cx: &mut App) {
         self.removed_attachments_open = false;
         for id in self.tasks.keys() {
-            self.cache.remove(id);
+            if let Some(removed) = self.cache.remove(id) {
+                self.full_res.remove(id);
+                retire_previews(std::iter::once(removed), cx);
+            }
         }
         self.tasks.clear();
         self.viewer = None;
@@ -146,13 +161,14 @@ impl MediaView {
         self.revision = None;
     }
 
-    fn follow_revision(&mut self, issue: &str, revision: u64) {
+    fn follow_revision(&mut self, issue: &str, revision: u64, cx: &mut App) {
         if self.revision == Some(revision) {
             return;
         }
-        self.cache.retain(|_, owner, preview| {
+        let dropped = self.cache.retain(|_, owner, preview| {
             owner != issue || !matches!(preview, Preview::Failed | Preview::Loading)
         });
+        retire_previews(dropped, cx);
         self.tasks.clear();
         self.revision = Some(revision);
     }
@@ -160,10 +176,21 @@ impl MediaView {
     pub(crate) fn is_open(&self) -> bool {
         self.viewer.is_some()
     }
-    pub(crate) fn clear(&mut self) {
-        self.close_issue();
-        self.cache.clear();
+    pub(crate) fn clear(&mut self, cx: &mut App) {
+        self.close_issue(cx);
+        let dropped = self.cache.clear();
+        self.full_res.clear();
+        retire_previews(dropped, cx);
         self.scope = None;
+    }
+}
+
+fn retire_previews(previews: impl IntoIterator<Item = Preview>, cx: &mut App) {
+    for preview in previews {
+        if let Preview::Ready(image) = preview {
+            // Drop the atlas entry once the updating window has returned to the App.
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
     }
 }
 
@@ -177,15 +204,15 @@ impl Issues {
                     | subspace_api_client::hub::ReadError::Forbidden
             ) | subspace_api_client::hub::HubStatus::Stopped
         ) {
-            self.media.clear();
+            self.media.clear(cx);
             return;
         }
         if self.media.scope != Some(snapshot.generation()) {
-            self.media.clear();
+            self.media.clear(cx);
         }
         self.media.scope = Some(snapshot.generation());
         let Some(issue) = snapshot.issue() else {
-            self.media.close_issue();
+            self.media.close_issue(cx);
             return;
         };
         if !matches!(
@@ -194,14 +221,14 @@ impl Issues {
                 | IssueStatus::Loading
                 | IssueStatus::Error(subspace_api_client::hub::ReadError::Network)
         ) {
-            self.media.clear();
+            self.media.clear(cx);
             return;
         }
         if self.media.issue != issue.identifier() {
-            self.media.open_issue(issue.identifier());
+            self.media.open_issue(issue.identifier(), cx);
         }
         self.media
-            .follow_revision(issue.identifier(), snapshot.issue_revision());
+            .follow_revision(issue.identifier(), snapshot.issue_revision(), cx);
         if *issue.status() == IssueStatus::Loaded {
             self.read_image_anchor();
             self.media_anchors(snapshot, cx);
@@ -213,8 +240,8 @@ impl Issues {
         }
     }
 
-    pub(crate) fn clear_evidence_previews(&mut self) {
-        self.media.retain_evidence_previews(std::iter::empty());
+    pub(crate) fn clear_evidence_previews(&mut self, cx: &mut App) {
+        self.media.retain_evidence_previews(std::iter::empty(), cx);
     }
 
     fn evidence_tile_focus(&mut self, cx: &Context<Self>) {
