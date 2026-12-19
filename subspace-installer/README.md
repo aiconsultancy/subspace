@@ -3135,6 +3135,19 @@ Engineer's socket in `/run/subspace-fleet-engineer/`. The directory is made
 again at every boot. Only the Engineer can create its socket there, and the
 Engineer checks the caller's Linux user on each connection.
 
+Run these commands on the VM as root or as a configured `operatorUsers`
+account. They do not need IRC, Stargate or the Subspace API:
+
+```sh
+/opt/subspace-fleet/lib/engineer.py request 'Why is example-captain offline?'
+/opt/subspace-fleet/lib/engineer.py request-status 1
+```
+
+Use the returned request number in place of `1`. If admission is unconfirmed,
+retry with the same text and the `--request-id` UUID printed by the client.
+The Engineer returns the original request number if it already queued it.
+Do not include credentials in a request.
+
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
 proxy and no other fleet service. systemd gives its service the fleet's

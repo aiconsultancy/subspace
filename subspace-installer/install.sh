@@ -491,7 +491,7 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-programs=(runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py engineer.py engineer_probes.py engineer_jobs.py sessions.py standard_channels.py fleet_records.py toolchains.py build_health.py screenshots.py memory.py mockups.py officer_code.py web.py crew_mapping.py fleet_checkout.py)
+programs=(runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py engineer.py engineer_probes.py engineer_jobs.py engineer_requests.py sessions.py standard_channels.py fleet_records.py toolchains.py build_health.py screenshots.py memory.py mockups.py officer_code.py web.py crew_mapping.py fleet_checkout.py)
 for program in "${programs[@]}"; do
     install_file "$here/lib/$program" "$app/lib/$program" 0755
 done

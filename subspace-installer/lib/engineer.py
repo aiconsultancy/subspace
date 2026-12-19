@@ -18,6 +18,7 @@ import time
 
 from medical import PollError, irc_connection
 import engineer_jobs as jobs
+import engineer_requests as requests
 from engineer_probes import (APP, ETC, GATEWAY, PROXY, REAPPLY, SELF, SLUG, UNIT, Fault, Probe, Probes,
                              fleet_input, gateway_list, irc_reachable, live_units)
 
@@ -472,9 +473,18 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep, worker=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("verb", choices=("run", "check", "status", "model-worker"))
+    parser.add_argument("verb", choices=("run", "check", "status", "model-worker", "request", "request-status"))
+    parser.add_argument("argument", nargs="?", help="request text or request number for request-status")
+    parser.add_argument("--request-id", help="reuse this UUID when retrying an unconfirmed request")
     parser.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
+    if args.verb in {"request", "request-status"}:
+        if args.argument is None or args.verb == "request-status" and args.request_id is not None:
+            parser.error("Expected request text or a request-status number")
+        requests.client(args.verb, args.argument, args.request_id)
+        return
+    if args.argument is not None or args.request_id is not None:
+        parser.error("Request arguments are only valid for local requests")
     os.umask(0o077)
     config = load_config(args.config)
     directory = Path(config["stateDir"])
@@ -506,7 +516,8 @@ def main():
             signal.signal(signal.SIGTERM, stop)
             worker = subprocess.Popen([sys.executable, __file__, "model-worker", "--config", str(args.config)])
             try:
-                run_passes(engineer, lock, worker=worker)
+                with requests.background(database, config.get("requestOperatorUids", [])):
+                    run_passes(engineer, lock, worker=worker)
             finally:
                 worker.terminate()
                 worker.wait()
