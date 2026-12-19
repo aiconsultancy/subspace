@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -16,6 +17,7 @@ import sys
 import time
 
 from medical import PollError, irc_connection
+import engineer_jobs as jobs
 from engineer_probes import (APP, ETC, GATEWAY, PROXY, REAPPLY, SELF, SLUG, UNIT, Fault, Probe, Probes,
                              fleet_input, gateway_list, irc_reachable, live_units)
 
@@ -255,7 +257,8 @@ def migrate(db):
 
 def report_line(run, fault, outcome, after, checks, channel, repair_error=None):
     label = {"reapply": "installer reapply", "escalate": "novel fault"}.get(fault.action, fault.action)
-    next_step = {"restored": "monitor", "observed": "check dependency", "deferred": "retry after installer exits"}
+    next_step = {"restored": "monitor", "observed": "check dependency", "deferred": "retry after installer exits",
+                 "cleared": "monitor", "retry scheduled": "wait for next attempt", "held": "operator inspection"}
     impact = ", ".join(name for name, ok in checks.items() if not ok)[:65] or "none observed"
     if fault.key == GATEWAY and "officer request" not in checks:
         impact += "; officer request unverified"
@@ -273,6 +276,7 @@ class Engineer:
     def __init__(self, db, fleet, connect=irc_connection, clock=time.time, sleep=time.sleep):
         self.db, self.fleet, self.connect, self.clock, self.sleep = db, fleet, connect, clock, sleep
         prepare(db)
+        jobs.prepare(db)
 
     def start(self, fault):
         return self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) "
@@ -311,6 +315,7 @@ class Engineer:
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
+        jobs.enqueue_fault(self.db, fault.key)
 
     def next_fault(self, fault):
         if fault.action not in {"restart", "reapply", "reload"}:
@@ -331,6 +336,8 @@ class Engineer:
         row = self.db.execute("SELECT attempts FROM retry WHERE target=? AND action=?", (target, action)).fetchone()
         attempts = row[0] if row else 0
         observe = action in {"observe", "escalate"}
+        if not observe and jobs.conflicts(self.db, fault):
+            return faults, checks
         if action == "reapply":
             # One reinstall can cover several broken units. Do not retry it under a new unit name.
             if self.db.execute("SELECT 1 FROM retry WHERE action='reapply' AND target<>? AND after>?",
@@ -398,8 +405,10 @@ class Engineer:
                 faults, checks = self.attempt(self.next_fault(faults[key]), faults, checks)
         with self.db:
             for target, action, after in self.db.execute("SELECT target, action, after FROM retry").fetchall():
-                if target not in faults and int(self.clock()) >= after:
+                if target not in faults and (int(self.clock()) >= after or action in {"observe", "escalate"}
+                                             and checks.get(target) is True):
                     self.db.execute("DELETE FROM retry WHERE target=? AND action=?", (target, action))
+            jobs.retire(self.db, faults, checks)
             self.db.execute("INSERT OR REPLACE INTO status VALUES ('lastPass', ?)",
                             (json.dumps({"at": int(self.clock()), "checks": checks, "faults": list(faults)}),))
         if checks.get("IRC"):
@@ -432,8 +441,10 @@ def load_config(path):
     return config
 
 
-def run_passes(engineer, lock, once=False, sleep=time.sleep):
+def run_passes(engineer, lock, once=False, sleep=time.sleep, worker=None):
     while True:
+        if worker is not None and worker.poll() is not None:
+            sys.exit("Engineer model worker stopped; restarting supervision.")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -461,7 +472,7 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("verb", choices=("run", "check", "status"))
+    parser.add_argument("verb", choices=("run", "check", "status", "model-worker"))
     parser.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
     args = parser.parse_args()
     os.umask(0o077)
@@ -483,7 +494,22 @@ def main():
         return
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
-        run_passes(Engineer(db, Fleet(config)), lock, once=args.verb == "check")
+        engineer = Engineer(db, Fleet(config))
+        if args.verb == "model-worker":
+            jobs.work_forever(engineer, lock, directory, report_line)
+        elif args.verb == "check":
+            run_passes(engineer, lock, once=True)
+        else:
+            def stop(*_):
+                raise SystemExit(0)
+
+            signal.signal(signal.SIGTERM, stop)
+            worker = subprocess.Popen([sys.executable, __file__, "model-worker", "--config", str(args.config)])
+            try:
+                run_passes(engineer, lock, worker=worker)
+            finally:
+                worker.terminate()
+                worker.wait()
 
 
 if __name__ == "__main__":
