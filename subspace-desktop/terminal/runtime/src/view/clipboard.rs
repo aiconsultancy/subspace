@@ -51,6 +51,13 @@ pub(crate) fn copy(view: &TerminalView, cx: &mut App) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PasteOutcome {
+    Sent,
+    RetryLater,
+    Failed,
+}
+
 /// Send the system clipboard to the program, asking first when the paste
 /// could run a command (REQ-22).
 pub(crate) fn paste(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
@@ -60,15 +67,18 @@ pub(crate) fn paste(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
     if confirms(view, &text) {
         view.pending_paste = Some(text);
     } else {
-        send(view, &text);
+        let _ = send(view, &text);
     }
     cx.notify();
 }
 
-/// Send the paste the user confirmed (REQ-22).
+/// Send the paste the user confirmed (REQ-22), retaining it for retry if the
+/// bounded input queue is temporarily full.
 pub(crate) fn send_pending(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
-    if let Some(text) = view.pending_paste.take() {
-        send(view, &text);
+    if let Some(text) = view.pending_paste.take()
+        && send(view, &text) == PasteOutcome::RetryLater
+    {
+        view.pending_paste = Some(text);
     }
     cx.notify();
 }
@@ -87,10 +97,14 @@ pub(crate) fn offers_menu(view: &TerminalView) -> bool {
 
 /// Carry pending clipboard writes, query replies, and finished copy-on-select
 /// results between the session and GPUI's clipboard (REQ-23, REQ-24).
-pub(crate) fn exchange(view: &TerminalView, cx: &mut App) {
+///
+/// Returns `true` when sending a reply recorded a new failure that requires a
+/// repaint.
+pub(crate) fn exchange(view: &TerminalView, cx: &mut App) -> bool {
     apply_writes(view, cx);
-    send_replies(view);
+    let reply_failed = send_replies(view);
     copy_on_select(view, cx);
+    reply_failed
 }
 
 /// Whether this paste has to be confirmed first (REQ-22).
@@ -112,12 +126,29 @@ fn bracketed(state: &TerminalState) -> bool {
 }
 
 /// Write one paste to the program, bracketed when it asked for that mode.
-fn send(view: &TerminalView, text: &str) {
+fn send(view: &TerminalView, text: &str) -> PasteOutcome {
     let mut state = view.state.borrow_mut();
     let encoded = clipboard::encode_paste(text, bracketed(&state));
     match encoded {
-        Ok(bytes) => state.failure = state.session.write(&bytes).err(),
-        Err(error) => state.failure = Some(error),
+        Ok(bytes) => match state.session.write_checked(&bytes) {
+            Ok(()) => {
+                state.failure = None;
+                PasteOutcome::Sent
+            }
+            Err(failure) => {
+                let outcome = if failure.temporary {
+                    PasteOutcome::RetryLater
+                } else {
+                    PasteOutcome::Failed
+                };
+                state.failure = Some(failure.error);
+                outcome
+            }
+        },
+        Err(error) => {
+            state.failure = Some(error);
+            PasteOutcome::Failed
+        }
     }
 }
 
@@ -135,13 +166,19 @@ fn apply_writes(view: &TerminalView, cx: &mut App) {
 
 /// Send the program the replies libghostty wrote for it, which a clipboard
 /// read and every other query produce (REQ-24).
-fn send_replies(view: &TerminalView) {
+fn send_replies(view: &TerminalView) -> bool {
     let mut state = view.state.borrow_mut();
     let replies = state.clipboard.borrow_mut().take_replies();
     if replies.is_empty() {
-        return;
+        return false;
     }
-    state.failure = state.session.write(&replies).err();
+    match state.session.write_reply(&replies) {
+        Ok(()) => false,
+        Err(error) => {
+            state.failure = Some(error);
+            true
+        }
+    }
 }
 
 /// Copy a finished selection to the clipboards `copy-on-select` names
@@ -196,6 +233,11 @@ pub(crate) fn confirmation(view: &TerminalView, cx: &mut Context<TerminalView>) 
                 .text_color(tokens.muted)
                 .child(preview),
         )
+        .children(view.failure().map(|message| {
+            div()
+                .text_color(tokens.red)
+                .child(SharedString::from(message))
+        }))
         .child(buttons(cx));
     dialog::backdrop(&tokens, body)
 }

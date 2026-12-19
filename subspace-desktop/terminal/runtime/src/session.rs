@@ -18,6 +18,8 @@
 // qual:allow(coupling, max_instability=0.86) reason: "The session is the crate's one orchestrator: it depends on the command, grid, exit, launch, environment and error modules, and only the crate root depends on it. Every dependency points at a leaf module, which is the direction the stable-dependencies principle asks for."
 
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -30,7 +32,7 @@ use crate::environment::{Probe, SystemProbe};
 use crate::error::{SessionError, emulator_error, input_error, pseudo_terminal_error};
 use crate::exit::{SessionExit, exit_marker};
 use crate::grid::SessionSize;
-use crate::launch::{self, SessionWriter, Started, Update};
+use crate::launch::{self, SessionWriter, Started, Update, WriteError};
 use crate::program::ProgramName;
 
 /// How many batches one [`Session::drain`] applies. A session that produces
@@ -73,6 +75,20 @@ impl Drained {
     }
 }
 
+/// Result detail for an input write, distinguishing a temporary full-queue
+/// refusal from permanent session or I/O failures.
+pub(crate) struct SessionWriteError {
+    pub(crate) error: SessionError,
+    pub(crate) temporary: bool,
+}
+
+/// Active writer thread handle, or a closed slot preserving any unreported
+/// asynchronous worker failure until the view drains it.
+enum WriterSlot {
+    Active(SessionWriter),
+    Closed(Option<String>),
+}
+
 /// A shell on a pseudo-terminal, with the emulator that holds its screen.
 pub struct Session {
     id: TerminalId,
@@ -81,7 +97,7 @@ pub struct Session {
     /// and the input encoders live in this crate and read it directly.
     pub(crate) terminal: Terminal<'static, 'static>,
     master: Option<Box<dyn MasterPty + Send>>,
-    writer: Option<SessionWriter>,
+    writer: WriterSlot,
     output: Option<Receiver<Update>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
@@ -118,12 +134,35 @@ impl Session {
         size: SessionSize,
         probe: &dyn Probe,
         output_capacity: usize,
+        blocked_sends: Option<Arc<AtomicUsize>>,
     ) -> Result<Self, SessionError> {
         let plan = command::resolve(options, probe);
         let size = size.clamped();
         let program = plan.program.name();
-        let started = launch::start_with_output_capacity(&plan, size, &program, output_capacity)?;
+        let started = launch::start_with_output_capacity(
+            &plan,
+            size,
+            &program,
+            output_capacity,
+            blocked_sends,
+        )?;
         Ok(Self::new(program, started, size))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_test_writer(
+        &mut self,
+        sink: Box<dyn std::io::Write + Send>,
+        max_bytes: usize,
+    ) -> Result<(), SessionError> {
+        let writer = SessionWriter::spawn_with_limits(sink, max_bytes, max_bytes)?;
+        self.writer = WriterSlot::Active(writer);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_pseudo_terminal_for_test(&mut self) {
+        self.close_pseudo_terminal();
     }
 
     /// Assemble a session from a started program.
@@ -133,7 +172,7 @@ impl Session {
             program,
             terminal: started.terminal,
             master: Some(started.master),
-            writer: Some(started.writer),
+            writer: WriterSlot::Active(started.writer),
             output: Some(started.output),
             killer: started.killer,
             pid: started.pid,
@@ -200,20 +239,45 @@ impl Session {
 
     /// Send input to the program without blocking the foreground thread.
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), SessionError> {
-        let program = self.program.clone();
-        let writer = self
-            .writer
-            .as_ref()
-            .ok_or_else(|| input_error(&program, "the session has closed"))?;
-        writer
-            .write(bytes)
-            .map_err(|message| input_error(&program, &message))
+        self.write_checked(bytes).map_err(|failure| failure.error)
+    }
+
+    /// Send user input and distinguish a temporary full-queue rejection from
+    /// permanent failures so interactive paste flows can retain text for retry.
+    pub(crate) fn write_checked(&mut self, bytes: &[u8]) -> Result<(), SessionWriteError> {
+        self.map_write_result(match &self.writer {
+            WriterSlot::Active(writer) => writer.write(bytes),
+            WriterSlot::Closed(_) => Err(WriteError::Failed("the session has closed".to_owned())),
+        })
+    }
+
+    /// Send an emulator control reply using the dedicated control headroom.
+    pub(crate) fn write_reply(&mut self, bytes: &[u8]) -> Result<(), SessionError> {
+        self.map_write_result(match &self.writer {
+            WriterSlot::Active(writer) => writer.write_reply(bytes),
+            WriterSlot::Closed(_) => Err(WriteError::Failed("the session has closed".to_owned())),
+        })
+        .map_err(|failure| failure.error)
+    }
+
+    fn map_write_result(&self, result: Result<(), WriteError>) -> Result<(), SessionWriteError> {
+        result.map_err(|err| SessionWriteError {
+            temporary: err.is_temporary(),
+            error: input_error(&self.program, err.message()),
+        })
     }
 
     /// Surface an asynchronous error recorded by the dedicated PTY writer thread.
-    pub(crate) fn take_write_error(&self) -> Option<SessionError> {
-        let message = self.writer.as_ref()?.take_error()?;
+    pub(crate) fn take_write_error(&mut self) -> Option<SessionError> {
+        let message = self.take_raw_write_error()?;
         Some(input_error(&self.program, &message))
+    }
+
+    fn take_raw_write_error(&mut self) -> Option<String> {
+        match &mut self.writer {
+            WriterSlot::Active(writer) => writer.take_error(),
+            WriterSlot::Closed(error) => error.take(),
+        }
     }
 
     /// Tell the program and the emulator about a new grid.
@@ -304,9 +368,11 @@ impl Session {
         self.end_program();
     }
 
-    /// Drop every handle on the pseudo-terminal.
+    /// Drop every handle on the pseudo-terminal, keeping any unreported
+    /// asynchronous writer failure available until the next view drain.
     fn close_pseudo_terminal(&mut self) {
-        drop(self.writer.take());
+        let unreported = self.take_raw_write_error();
+        self.writer = WriterSlot::Closed(unreported);
         if let Some(master) = self.master.take() {
             close_master(master);
         }
@@ -809,54 +875,105 @@ mod tests {
 
         #[test]
         fn large_paste_into_echoing_pty_does_not_deadlock() {
-            // Use a tiny 2-slot output queue so echoed output is guaranteed to
-            // fill the channel on every platform regardless of PTY read size.
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+            use std::time::{Duration, Instant};
+
+            let blocked_sends = Arc::new(AtomicUsize::new(0));
             let mut session = Session::start_with_output_capacity(
                 &command_options("/bin/cat"),
                 crate::grid::SessionSize::default(),
                 &Fake::default(),
                 2,
+                Some(Arc::clone(&blocked_sends)),
             )
             .expect("session with bounded output capacity should start");
+            let payload = large_paste_payload();
+
+            let write_done = Arc::new(AtomicBool::new(false));
+            let timed_out = Arc::new(AtomicBool::new(false));
+            let watchdog =
+                spawn_write_watchdog(session.pid, Arc::clone(&write_done), Arc::clone(&timed_out));
+            let write_started = Instant::now();
+            let write_result = session.write(&payload);
+            write_done.store(true, Ordering::SeqCst);
+            watchdog.join().expect("watchdog thread should finish");
+            assert!(
+                !timed_out.load(Ordering::SeqCst),
+                "Session::write deadlocked past the watchdog timeout"
+            );
+            write_result.expect("large paste must queue without blocking the foreground thread");
+            assert!(write_started.elapsed() < Duration::from_secs(2));
+
+            let fill_deadline = Instant::now() + Duration::from_secs(5);
+            while blocked_sends.load(Ordering::SeqCst) == 0 && Instant::now() < fill_deadline {
+                std::thread::sleep(crate::session::tests::POLL);
+            }
+            assert!(
+                blocked_sends.load(Ordering::SeqCst) > 0,
+                "echoed paste must saturate the 2-slot output queue before draining"
+            );
+            assert!(
+                drain_until_text(&mut session, "PASTE_DONE_SENTINEL", Duration::from_secs(20)),
+                "echoed sentinel must arrive after draining a large paste"
+            );
+        }
+
+        fn large_paste_payload() -> Vec<u8> {
             let line = format!("{}\n", "x".repeat(256));
             let mut payload = Vec::with_capacity(line.len() * 1_024 + 32);
             for _ in 0..1_024 {
                 payload.extend_from_slice(line.as_bytes());
             }
             payload.extend_from_slice(b"PASTE_DONE_SENTINEL\n");
+            payload
+        }
 
-            let write_started = std::time::Instant::now();
-            session
-                .write(&payload)
-                .expect("large paste must queue without blocking the foreground thread");
-            assert!(
-                write_started.elapsed() < std::time::Duration::from_secs(2),
-                "Session::write must return promptly instead of blocking on a full output queue"
-            );
-
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            let mut batches = 0usize;
-            let mut arrived = false;
+        fn drain_until_text(
+            session: &mut Session,
+            needle: &str,
+            timeout: std::time::Duration,
+        ) -> bool {
+            let deadline = std::time::Instant::now() + timeout;
             while std::time::Instant::now() < deadline {
                 let pending = session.take_pending_updates();
                 if !pending.is_empty() {
-                    batches += pending.len();
                     let _ = session.apply_updates(pending);
                 }
-                if screen(&session).contains("PASTE_DONE_SENTINEL") {
-                    arrived = true;
-                    break;
+                if screen(session).contains(needle) {
+                    return true;
                 }
                 std::thread::sleep(crate::session::tests::POLL);
             }
-            assert!(
-                batches > 2,
-                "paste must saturate the 2-slot output queue (saw {batches} batches)"
-            );
-            assert!(
-                arrived,
-                "echoed sentinel must arrive after draining a large paste"
-            );
+            false
+        }
+
+        fn spawn_write_watchdog(
+            pid: Option<u32>,
+            write_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            timed_out: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        ) -> std::thread::JoinHandle<()> {
+            use std::sync::atomic::Ordering;
+            use std::time::{Duration, Instant};
+
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !write_done.load(Ordering::SeqCst) {
+                    if Instant::now() >= deadline {
+                        timed_out.store(true, Ordering::SeqCst);
+                        if let Some(raw) = pid.and_then(|value| i32::try_from(value).ok())
+                            && let Some(group) = rustix::process::Pid::from_raw(raw)
+                        {
+                            let _ = rustix::process::kill_process_group(
+                                group,
+                                rustix::process::Signal::KILL,
+                            );
+                        }
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
         }
     }
 

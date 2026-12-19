@@ -31,6 +31,7 @@ use crate::view::TerminalView;
 mod clipboard;
 mod input;
 mod pointer;
+mod writer;
 
 /// A session that reads from its pseudo-terminal and writes nothing, so the
 /// screen stays as the test drew it.

@@ -11,12 +11,45 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::error::{SessionError, reader_error};
 
 /// Maximum bytes held in a session's pending PTY write queue (including the
-/// batch currently being written to the PTY).
+/// batch currently being written to the PTY). A single write into an empty queue
+/// is still accepted so a large paste on an idle session is not silently lost.
 pub(crate) const MAX_QUEUED_WRITE_BYTES: usize = 8 * 1024 * 1024;
 
+/// Dedicated bounded headroom for small emulator control replies (such as DSR
+/// or OSC 52 responses) so a large paste in flight cannot starve them.
+pub(crate) const CONTROL_REPLY_HEADROOM_BYTES: usize = 64 * 1024;
+
+/// Why a non-blocking PTY write could not be queued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WriteError {
+    /// The bounded queue has no remaining budget for another write right now.
+    QueueFull,
+    /// The session closed or its writer thread recorded an I/O failure.
+    Failed(String),
+}
+
+impl WriteError {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::QueueFull => "terminal input queue is full",
+            Self::Failed(message) => message,
+        }
+    }
+
+    pub(crate) fn is_temporary(&self) -> bool {
+        matches!(self, Self::QueueFull)
+    }
+}
+
+struct QueuedBatch {
+    bytes: Vec<u8>,
+    control: bool,
+}
+
 struct WriterQueue {
-    pending: VecDeque<Vec<u8>>,
+    pending: VecDeque<QueuedBatch>,
     queued_bytes: usize,
+    control_bytes: usize,
     closed: bool,
     error: Option<String>,
     reported: bool,
@@ -27,6 +60,7 @@ impl WriterQueue {
         Self {
             pending: VecDeque::new(),
             queued_bytes: 0,
+            control_bytes: 0,
             closed: false,
             error: None,
             reported: false,
@@ -38,18 +72,20 @@ impl WriterQueue {
 pub(crate) struct SessionWriter {
     state: Arc<(Mutex<WriterQueue>, Condvar)>,
     max_bytes: usize,
+    control_max_bytes: usize,
 }
 
 impl SessionWriter {
-    /// Start the session's dedicated writer thread with the default byte bound.
+    /// Start the session's dedicated writer thread with the default byte bounds.
     pub(crate) fn spawn(writer: Box<dyn Write + Send>) -> Result<Self, SessionError> {
-        Self::spawn_with_limit(writer, MAX_QUEUED_WRITE_BYTES)
+        Self::spawn_with_limits(writer, MAX_QUEUED_WRITE_BYTES, CONTROL_REPLY_HEADROOM_BYTES)
     }
 
-    /// Start the dedicated writer thread with an explicit pending byte bound.
-    pub(crate) fn spawn_with_limit(
+    /// Start the dedicated writer thread with explicit pending byte bounds.
+    pub(crate) fn spawn_with_limits(
         writer: Box<dyn Write + Send>,
         max_bytes: usize,
+        control_max_bytes: usize,
     ) -> Result<Self, SessionError> {
         let state = Arc::new((Mutex::new(WriterQueue::new()), Condvar::new()));
         let worker_state = Arc::clone(&state);
@@ -57,30 +93,66 @@ impl SessionWriter {
             .name("subspace-terminal-writer".to_owned())
             .spawn(move || write_until_closed(writer, &worker_state))
             .map_err(|err| reader_error(&err))?;
-        Ok(Self { state, max_bytes })
+        Ok(Self {
+            state,
+            max_bytes,
+            control_max_bytes,
+        })
     }
 
-    /// Queue bytes to be written to the PTY in strict FIFO order without blocking.
-    pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), String> {
+    /// Queue user input to be written to the PTY in strict FIFO order without blocking.
+    pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), WriteError> {
+        self.enqueue(bytes, false)
+    }
+
+    /// Queue an emulator control reply using its dedicated bounded headroom.
+    pub(crate) fn write_reply(&self, bytes: &[u8]) -> Result<(), WriteError> {
+        self.enqueue(bytes, true)
+    }
+
+    fn enqueue(&self, bytes: &[u8], control: bool) -> Result<(), WriteError> {
         let Ok(mut queue) = self.state.0.lock() else {
-            return Err("the session writer lock is unavailable".to_owned());
+            return Err(WriteError::Failed(
+                "the session writer lock is unavailable".to_owned(),
+            ));
         };
         if let Some(message) = queue.error.clone() {
-            queue.reported = true;
-            return Err(message);
+            return Err(WriteError::Failed(message));
         }
         if queue.closed {
-            return Err("the session has closed".to_owned());
+            return Err(WriteError::Failed("the session has closed".to_owned()));
         }
         if bytes.is_empty() {
             return Ok(());
         }
-        if queue.queued_bytes.saturating_add(bytes.len()) > self.max_bytes {
-            return Err("terminal input queue is full".to_owned());
-        }
-        queue.queued_bytes = queue.queued_bytes.saturating_add(bytes.len());
-        queue.pending.push_back(bytes.to_vec());
+        self.reserve_budget(&mut queue, bytes.len(), control)?;
+        queue.pending.push_back(QueuedBatch {
+            bytes: bytes.to_vec(),
+            control,
+        });
         self.state.1.notify_one();
+        Ok(())
+    }
+
+    fn reserve_budget(
+        &self,
+        queue: &mut WriterQueue,
+        len: usize,
+        control: bool,
+    ) -> Result<(), WriteError> {
+        if control {
+            let next = queue.control_bytes.saturating_add(len);
+            if next > self.control_max_bytes {
+                return Err(WriteError::QueueFull);
+            }
+            queue.control_bytes = next;
+            return Ok(());
+        }
+        let next = queue.queued_bytes.saturating_add(len);
+        if queue.queued_bytes > 0 && next > self.max_bytes {
+            return Err(WriteError::QueueFull);
+        }
+        queue.queued_bytes = next;
         Ok(())
     }
 
@@ -99,6 +171,9 @@ impl SessionWriter {
 impl Drop for SessionWriter {
     fn drop(&mut self) {
         if let Ok(mut queue) = self.state.0.lock() {
+            queue.pending.clear();
+            queue.queued_bytes = 0;
+            queue.control_bytes = 0;
             queue.closed = true;
             self.state.1.notify_one();
         }
@@ -106,18 +181,21 @@ impl Drop for SessionWriter {
 }
 
 fn write_until_closed(mut writer: Box<dyn Write + Send>, state: &(Mutex<WriterQueue>, Condvar)) {
-    while let Some(bytes) = pop_next(state) {
-        let result = writer.write_all(&bytes).and_then(|()| writer.flush());
-        if !finish_batch(state, bytes.len(), result) {
+    while let Some(batch) = pop_next(state) {
+        let result = writer.write_all(&batch.bytes).and_then(|()| writer.flush());
+        if !finish_batch(state, batch.bytes.len(), batch.control, result) {
             break;
         }
     }
 }
 
-fn pop_next(state: &(Mutex<WriterQueue>, Condvar)) -> Option<Vec<u8>> {
+fn pop_next(state: &(Mutex<WriterQueue>, Condvar)) -> Option<QueuedBatch> {
     let mut queue = state.0.lock().ok()?;
     while queue.pending.is_empty() && !queue.closed {
         queue = state.1.wait(queue).ok()?;
+    }
+    if queue.closed {
+        return None;
     }
     queue.pending.pop_front()
 }
@@ -125,6 +203,7 @@ fn pop_next(state: &(Mutex<WriterQueue>, Condvar)) -> Option<Vec<u8>> {
 fn finish_batch(
     state: &(Mutex<WriterQueue>, Condvar),
     len: usize,
+    control: bool,
     result: std::io::Result<()>,
 ) -> bool {
     let Ok(mut queue) = state.0.lock() else {
@@ -132,12 +211,17 @@ fn finish_batch(
     };
     match result {
         Ok(()) => {
-            queue.queued_bytes = queue.queued_bytes.saturating_sub(len);
+            if control {
+                queue.control_bytes = queue.control_bytes.saturating_sub(len);
+            } else {
+                queue.queued_bytes = queue.queued_bytes.saturating_sub(len);
+            }
             true
         }
         Err(error) => {
             queue.pending.clear();
             queue.queued_bytes = 0;
+            queue.control_bytes = 0;
             queue.error = Some(error.to_string());
             queue.closed = true;
             false
@@ -151,12 +235,68 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
-    use super::SessionWriter;
+    use super::{SessionWriter, WriteError};
 
     struct BlockingWriter {
         gate: Arc<(Mutex<bool>, Condvar)>,
         entered: Arc<(Mutex<bool>, Condvar)>,
         written: Arc<Mutex<Vec<u8>>>,
+        dropped: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl BlockingWriter {
+        fn new() -> (Self, WriterHandles) {
+            let gate = Arc::new((Mutex::new(false), Condvar::new()));
+            let entered = Arc::new((Mutex::new(false), Condvar::new()));
+            let written = Arc::new(Mutex::new(Vec::new()));
+            let dropped = Arc::new((Mutex::new(false), Condvar::new()));
+            let sink = Self {
+                gate: Arc::clone(&gate),
+                entered: Arc::clone(&entered),
+                written: Arc::clone(&written),
+                dropped: Arc::clone(&dropped),
+            };
+            (
+                sink,
+                WriterHandles {
+                    gate,
+                    entered,
+                    written,
+                    dropped,
+                },
+            )
+        }
+    }
+
+    struct WriterHandles {
+        gate: Arc<(Mutex<bool>, Condvar)>,
+        entered: Arc<(Mutex<bool>, Condvar)>,
+        written: Arc<Mutex<Vec<u8>>>,
+        dropped: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    fn wait_flag(flag: &(Mutex<bool>, Condvar)) {
+        let mut guard = flag.0.lock().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !*guard {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for writer flag");
+            let (next, _) = flag.1.wait_timeout(guard, remaining).unwrap();
+            guard = next;
+        }
+    }
+
+    fn set_flag(flag: &(Mutex<bool>, Condvar)) {
+        *flag.0.lock().unwrap() = true;
+        flag.1.notify_all();
+    }
+
+    fn wait_written(written: &Mutex<Vec<u8>>, expected: &[u8]) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && written.lock().unwrap().as_slice() != expected {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(written.lock().unwrap().as_slice(), expected);
     }
 
     impl Write for BlockingWriter {
@@ -178,6 +318,15 @@ mod tests {
         }
     }
 
+    impl Drop for BlockingWriter {
+        fn drop(&mut self) {
+            if let Ok(mut gone) = self.dropped.0.lock() {
+                *gone = true;
+                self.dropped.1.notify_all();
+            }
+        }
+    }
+
     struct FailingWriter;
 
     impl Write for FailingWriter {
@@ -191,62 +340,89 @@ mod tests {
     }
 
     #[test]
-    fn writer_rejects_writes_past_byte_limit_without_blocking() {
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let written = Arc::new(Mutex::new(Vec::new()));
-        let sink = BlockingWriter {
-            gate: Arc::clone(&gate),
-            entered: Arc::clone(&entered),
-            written: Arc::clone(&written),
-        };
-        let writer = SessionWriter::spawn_with_limit(Box::new(sink), 16).unwrap();
+    fn writer_rejects_writes_past_byte_limit_without_blocking_and_frees_capacity() {
+        let (sink, handles) = BlockingWriter::new();
+        let writer = SessionWriter::spawn_with_limits(Box::new(sink), 16, 16).unwrap();
 
         writer.write(b"0123456789").unwrap();
-        let mut started = entered.0.lock().unwrap();
-        while !*started {
-            started = entered.1.wait(started).unwrap();
-        }
-        drop(started);
+        wait_flag(&handles.entered);
 
         // 10 bytes are in flight; adding 7 more exceeds the 16-byte cap immediately.
-        let err = writer.write(b"1234567").unwrap_err();
-        assert!(err.contains("full"), "expected full-queue error, got {err}");
+        assert_eq!(writer.write(b"1234567"), Err(WriteError::QueueFull));
 
-        // Unblocking the writer drains the in-flight batch and allows new writes again.
-        *gate.0.lock().unwrap() = true;
-        gate.1.notify_all();
+        // Unblocking frees the 10-byte batch so the exact 7-byte write now fits.
+        set_flag(&handles.gate);
         let deadline = Instant::now() + Duration::from_secs(2);
+        let mut accepted = false;
         while Instant::now() < deadline {
-            if writer.write(b"ok").is_ok() {
+            if writer.write(b"1234567").is_ok() {
+                accepted = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(accepted, "7-byte retry must succeed once capacity is freed");
+        wait_written(&handles.written, b"01234567891234567");
         drop(writer);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline && written.lock().unwrap().as_slice() != b"0123456789ok" {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(written.lock().unwrap().as_slice(), b"0123456789ok");
+        wait_flag(&handles.dropped);
     }
 
     #[test]
-    fn writer_failure_surfaces_via_take_error_without_another_write() {
-        let writer = SessionWriter::spawn_with_limit(Box::new(FailingWriter), 64).unwrap();
+    fn writer_accepts_single_oversized_write_when_idle_and_reserves_control_headroom() {
+        let (sink, handles) = BlockingWriter::new();
+        let writer = SessionWriter::spawn_with_limits(Box::new(sink), 16, 16).unwrap();
+
+        // Empty queue accepts a single write larger than max_bytes.
+        writer.write(b"0123456789abcdefghij").unwrap();
+        wait_flag(&handles.entered);
+
+        // Additional normal writes are rejected while that oversized batch is in flight.
+        assert_eq!(writer.write(b"x"), Err(WriteError::QueueFull));
+
+        // Small emulator control replies still get through in strict FIFO order.
+        writer.write_reply(b"\x1b[1;1R").unwrap();
+        set_flag(&handles.gate);
+        wait_written(&handles.written, b"0123456789abcdefghij\x1b[1;1R");
+        drop(writer);
+        wait_flag(&handles.dropped);
+    }
+
+    #[test]
+    fn dropping_writer_discards_unsent_pending_batches() {
+        let (sink, handles) = BlockingWriter::new();
+        let writer = SessionWriter::spawn_with_limits(Box::new(sink), 64, 16).unwrap();
+
+        writer.write(b"first").unwrap();
+        wait_flag(&handles.entered);
+        writer.write(b"never-sent").unwrap();
+
+        // Closing the session drops the handle before batch 2 starts.
+        drop(writer);
+        set_flag(&handles.gate);
+        wait_flag(&handles.dropped);
+        assert_eq!(handles.written.lock().unwrap().as_slice(), b"first");
+    }
+
+    #[test]
+    fn write_error_stays_available_for_take_error_after_failed_write() {
+        let writer = SessionWriter::spawn_with_limits(Box::new(FailingWriter), 64, 16).unwrap();
         writer.write(b"paste").unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(2);
-        let mut surfaced = None;
+        let mut write_failed = false;
         while Instant::now() < deadline {
-            if let Some(error) = writer.take_error() {
-                surfaced = Some(error);
+            if let Err(WriteError::Failed(msg)) = writer.write(b"mouse") {
+                assert!(msg.contains("broken pty pipe"), "{msg}");
+                write_failed = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let message =
-            surfaced.expect("asynchronous writer failure must surface without another write");
+        assert!(write_failed, "subsequent write must see the worker failure");
+
+        let message = writer
+            .take_error()
+            .expect("a failed write must not swallow the unreported error for take_error");
         assert!(message.contains("broken pty pipe"), "{message}");
         assert!(
             writer.take_error().is_none(),

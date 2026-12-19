@@ -54,6 +54,7 @@ use crate::style::TerminalStyle;
 use crate::typing;
 
 pub(crate) mod clipboard;
+mod failure;
 mod keys;
 
 /// The key context of a focused session.
@@ -190,13 +191,13 @@ impl TerminalView {
 
     /// Apply the session's output, exchange what the program and GPUI's
     /// clipboard owe each other, and repaint once (REQ-09, REQ-24).
-    fn drain(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn drain(&mut self, cx: &mut Context<Self>) {
         let changed = self
             .state
             .borrow_mut()
             .drain_with_clipboard(|| cx.read_from_clipboard().and_then(|item| item.text()));
-        clipboard::exchange(self, cx);
-        if changed {
+        let reply_failed = clipboard::exchange(self, cx);
+        if changed || reply_failed {
             cx.notify();
         }
     }
@@ -275,6 +276,7 @@ impl Render for TerminalView {
         let offers_menu = clipboard::offers_menu(self);
         let session = div()
             .id("subspace-terminal-session")
+            .relative()
             .key_context(key_context(cx.platform_info().os))
             .track_focus(&self.focus)
             .size_full()
@@ -287,6 +289,7 @@ impl Render for TerminalView {
             }))
             .child(element)
             .children(self.pre_edit(cx))
+            .children(failure::banner(self, cx))
             .children(self.paste_confirmation(cx));
         with_menu(session, offers_menu)
     }

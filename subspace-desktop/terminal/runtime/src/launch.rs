@@ -7,10 +7,12 @@ mod writer;
 
 use std::io::Read;
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 
-pub(crate) use writer::SessionWriter;
+pub(crate) use writer::{SessionWriter, WriteError};
 
 use libghostty_vt::Terminal;
 use portable_pty::{
@@ -72,7 +74,7 @@ pub(crate) fn start(
     size: SessionSize,
     program: &ProgramName,
 ) -> Result<Started, SessionError> {
-    start_with_capacity(plan, size, program, OUTPUT_CHANNEL_CAPACITY)
+    start_with_capacity(plan, size, program, OUTPUT_CHANNEL_CAPACITY, None)
 }
 
 #[cfg(test)]
@@ -81,25 +83,33 @@ pub(crate) fn start_with_output_capacity(
     size: SessionSize,
     program: &ProgramName,
     output_capacity: usize,
+    blocked_sends: Option<Arc<AtomicUsize>>,
 ) -> Result<Started, SessionError> {
-    start_with_capacity(plan, size, program, output_capacity)
+    start_with_capacity(plan, size, program, output_capacity, blocked_sends)
 }
+
+#[cfg(not(test))]
+type BlockedCounter = Option<()>;
+
+#[cfg(test)]
+type BlockedCounter = Option<Arc<AtomicUsize>>;
 
 fn start_with_capacity(
     plan: &Launch,
     size: SessionSize,
     program: &ProgramName,
     output_capacity: usize,
+    blocked_sends: BlockedCounter,
 ) -> Result<Started, SessionError> {
     let terminal = create_terminal(size, plan.scrollback_limit_bytes)?;
     let PtyPair { slave, master } = open_pty(size)?;
-    // Take the writer and start the writer thread BEFORE spawning the child so
-    // a thread-spawn failure never leaves an orphan child running.
+    // Take the writer and start its thread before spawning the child so writer
+    // startup failure cannot leave an orphan child running.
     let raw_writer = master.take_writer().map_err(pseudo_terminal_error)?;
     let writer = SessionWriter::spawn(raw_writer)?;
     let child = spawn_child(slave.as_ref(), command::build_command(plan), program)?;
     drop(slave);
-    let reader = start_reader(master.as_ref(), child, output_capacity)?;
+    let reader = start_reader(master.as_ref(), child, output_capacity, blocked_sends)?;
     Ok(Started {
         terminal,
         master,
@@ -167,6 +177,7 @@ fn start_reader(
     master: &dyn MasterPty,
     child: Box<dyn Child + Send + Sync>,
     output_capacity: usize,
+    blocked_sends: BlockedCounter,
 ) -> Result<Reader, SessionError> {
     let reader = master.try_clone_reader().map_err(pseudo_terminal_error)?;
     let killer = child.clone_killer();
@@ -174,7 +185,7 @@ fn start_reader(
     let exited = Arc::new(AtomicBool::new(false));
     let (sender, output) = mpsc::sync_channel(output_capacity);
     let status = spawn_waiter_thread(child, Arc::clone(&exited))?;
-    spawn_reader_thread(reader, status, sender)?;
+    spawn_reader_thread(reader, status, sender, blocked_sends)?;
     Ok(Reader {
         output,
         killer,
@@ -212,21 +223,38 @@ fn spawn_reader_thread(
     reader: Box<dyn Read + Send>,
     status: Receiver<SessionExit>,
     sender: SyncSender<Update>,
+    blocked_sends: BlockedCounter,
 ) -> Result<(), SessionError> {
     std::thread::Builder::new()
         .name("subspace-terminal-reader".to_owned())
-        .spawn(move || read_until_exit(reader, &status, &sender))
+        .spawn(move || read_until_exit(reader, &status, &sender, blocked_sends.as_ref()))
         .map(|_handle| ())
         .map_err(|error| reader_error(&error))
 }
 
 /// Read batches until the stream ends, then send the program's exit.
+#[cfg(not(test))]
 fn read_until_exit(
     mut reader: Box<dyn Read + Send>,
     status: &Receiver<SessionExit>,
     sender: &SyncSender<Update>,
+    _blocked_sends: Option<&()>,
 ) {
     if !send_output(reader.as_mut(), sender) {
+        return;
+    }
+    let exit = status.recv().unwrap_or(SessionExit::Code(-1));
+    let _ = sender.send(Update::Exit(exit));
+}
+
+#[cfg(test)]
+fn read_until_exit(
+    mut reader: Box<dyn Read + Send>,
+    status: &Receiver<SessionExit>,
+    sender: &SyncSender<Update>,
+    blocked_sends: Option<&Arc<AtomicUsize>>,
+) {
+    if !send_output_counting(reader.as_mut(), sender, blocked_sends.map(Arc::as_ref)) {
         return;
     }
     let exit = status.recv().unwrap_or(SessionExit::Code(-1));
@@ -240,6 +268,7 @@ fn read_until_exit(
 ///
 /// Never `vt/io::to_reader`: this owns its buffer and sends only the bytes the
 /// read filled (libghostty-rs issue 102).
+#[cfg(not(test))]
 fn send_output(reader: &mut dyn Read, sender: &SyncSender<Update>) -> bool {
     let mut buffer = [0u8; READ_BUFFER_BYTES];
     loop {
@@ -251,6 +280,42 @@ fn send_output(reader: &mut dyn Read, sender: &SyncSender<Update>) -> bool {
                     .is_err()
                 {
                     return false;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => (),
+            Err(_) => return true,
+        }
+    }
+}
+
+#[cfg(test)]
+fn send_output(reader: &mut dyn Read, sender: &SyncSender<Update>) -> bool {
+    send_output_counting(reader, sender, None)
+}
+
+#[cfg(test)]
+fn send_output_counting(
+    reader: &mut dyn Read,
+    sender: &SyncSender<Update>,
+    blocked_sends: Option<&AtomicUsize>,
+) -> bool {
+    let mut buffer = [0u8; READ_BUFFER_BYTES];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return true,
+            Ok(count) => {
+                let update = Update::Output(buffer[..count].to_vec());
+                match sender.try_send(update) {
+                    Ok(()) => (),
+                    Err(mpsc::TrySendError::Full(update)) => {
+                        if let Some(counter) = blocked_sends {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                        }
+                        if sender.send(update).is_err() {
+                            return false;
+                        }
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => return false,
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => (),

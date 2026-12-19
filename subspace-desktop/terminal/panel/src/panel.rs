@@ -172,15 +172,12 @@ impl DockPanel for TerminalPanel {
         cx.notify();
     }
 
-    fn status(&self, _cx: &App) -> Option<SharedString> {
-        (!self.warnings.is_empty()).then(|| {
-            self.warnings
-                .iter()
-                .map(|warning| format!("⚠ {warning}"))
-                .collect::<Vec<_>>()
-                .join(" · ")
-                .into()
-        })
+    fn status(&self, cx: &App) -> Option<SharedString> {
+        let failure = self
+            .selected_tab()
+            .and_then(|tab| tab.view.as_ref())
+            .and_then(|view| view.read(cx).failure());
+        crate::view::status_line(&self.warnings, failure)
     }
 
     fn quit_warnings(&self, cx: &App) -> Vec<SharedString> {
