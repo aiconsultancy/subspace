@@ -92,3 +92,27 @@ fn replaced_lockfile_reopens_and_returning_writer_prunes_recreated_date() {
     writer_a.append(b"{\"w\":\"a3\"}\n").unwrap();
     assert_eq!(fixture.dates(), ["2026-01-01"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn cached_handles_restore_owner_only_permissions_after_chmod() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::new(256, 2);
+    let mut writer = fixture.open();
+    writer.append(b"{\"n\":1}\n").unwrap();
+
+    let dated = fixture.dated("2026-01-01");
+    fs::set_permissions(&dated, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&fixture.live, fs::Permissions::from_mode(0o644)).unwrap();
+
+    writer.append(b"{\"n\":2}\n").unwrap();
+    assert_eq!(
+        fs::metadata(&dated).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(&fixture.live).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}

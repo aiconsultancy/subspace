@@ -46,6 +46,7 @@ impl Default for Limits {
 
 struct OpenHandles {
     date: NaiveDate,
+    #[cfg(unix)]
     dated: File,
     live: File,
 }
@@ -152,8 +153,14 @@ impl RunDayLog {
         if handles.date != date {
             return Ok(false);
         }
-        Ok(files::matches_path(&handles.live, &self.live)?
-            && files::matches_path(&handles.dated, dated)?)
+        #[cfg(unix)]
+        let dated_ok = files::matches_path(&handles.dated, dated)?;
+        #[cfg(not(unix))]
+        let dated_ok = {
+            let _ = dated;
+            true
+        };
+        Ok(dated_ok && files::matches_path(&handles.live, &self.live)?)
     }
 
     fn current_sizes(&self, date: NaiveDate, dated: &Path) -> io::Result<(u64, u64)> {
@@ -161,7 +168,10 @@ impl RunDayLog {
             && handles.date == date
         {
             let live_size = handles.live.metadata()?.len();
+            #[cfg(unix)]
             let dated_size = handles.dated.metadata()?.len();
+            #[cfg(not(unix))]
+            let dated_size = files::size(dated)?;
             return Ok((live_size, dated_size));
         }
         Ok((files::size(&self.live)?, files::size(dated)?))
@@ -171,6 +181,7 @@ impl RunDayLog {
         if self.handles.as_ref().is_none_or(|open| open.date != date) {
             self.handles = Some(OpenHandles {
                 date,
+                #[cfg(unix)]
                 dated: files::open_private(dated)?,
                 live: files::open_private(&self.live)?,
             });
@@ -178,10 +189,19 @@ impl RunDayLog {
         let Some(handles) = self.handles.as_mut() else {
             return Err(io::Error::other("log handles unavailable"));
         };
-        let result = files::append_handle(dated, &mut handles.dated, line, self.limits.max_bytes)
-            .and_then(|()| {
-                files::append_handle(&self.live, &mut handles.live, line, self.limits.max_bytes)
-            });
+        #[cfg(unix)]
+        let dated_result =
+            files::append_handle(dated, &mut handles.dated, line, self.limits.max_bytes);
+        #[cfg(not(unix))]
+        let dated_result = {
+            // Keep dated handles short-lived on Windows so an idle writer never
+            // pins a deleted dated file in delete-pending state across clear/prune.
+            let mut dated_file = files::open_private(dated)?;
+            files::append_handle(dated, &mut dated_file, line, self.limits.max_bytes)
+        };
+        let result = dated_result.and_then(|()| {
+            files::append_handle(&self.live, &mut handles.live, line, self.limits.max_bytes)
+        });
         if result.is_err() {
             self.handles = None;
         }

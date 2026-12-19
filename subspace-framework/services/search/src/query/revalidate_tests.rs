@@ -251,3 +251,56 @@ fn metadata_write_advances_revision_and_related_locks_boards_atomically() {
             .is_empty()
     );
 }
+
+#[test]
+fn independent_service_cannot_clear_alpha_while_revalidation_waits_on_beta() {
+    let (dir, service_a, alpha, beta) = setup_two_boards();
+    let service_b = Service::open(
+        dir.path().join("search"),
+        "app".into(),
+        vec!["alpha".into(), "beta".into()],
+    )
+    .unwrap();
+    let a_doc = doc("a-1", "shared term");
+    let b_doc = doc("b-1", "shared term");
+    service_a
+        .upsert(&alpha, std::slice::from_ref(&a_doc))
+        .unwrap();
+    service_a
+        .upsert(&beta, std::slice::from_ref(&b_doc))
+        .unwrap();
+    let snapshots = BTreeMap::from([
+        (
+            "alpha".into(),
+            board_snapshot(&service_a, "alpha", a_doc.refreshed_at),
+        ),
+        (
+            "beta".into(),
+            board_snapshot(&service_a, "beta", b_doc.refreshed_at),
+        ),
+    ]);
+    let hits = vec![make_hit(&alpha, a_doc), make_hit(&beta, b_doc)];
+
+    let mut beta_guard = service_b.lock_store("beta").unwrap();
+    let beta_tx = beta_guard
+        .connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
+        .unwrap();
+    let rev_service = service_a.clone();
+    let rev_handle = std::thread::spawn(move || {
+        revalidate_with_revisions(&rev_service, &hits, &snapshots, false)
+    });
+    wait_locked(&service_a, "beta");
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let clear_service = service_b.clone();
+    let clear_handle = std::thread::spawn(move || {
+        clear_service.clear("alpha").unwrap();
+        let _ = done_tx.send(());
+    });
+    assert!(done_rx.recv_timeout(Duration::from_millis(60)).is_err());
+    drop(beta_tx);
+    drop(beta_guard);
+    assert_eq!(rev_handle.join().unwrap().unwrap().len(), 2);
+    clear_handle.join().unwrap();
+}

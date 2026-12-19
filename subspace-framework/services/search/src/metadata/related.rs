@@ -45,10 +45,9 @@ pub(crate) fn related(
     for board in &query.boards {
         crate::service::require_board(stores, board)?;
     }
-    let mut last_items = Vec::new();
     for _ in 0..MAX_RULE_RETRIES {
         let rules_before = snapshot_rules(rules_lock)?;
-        let locked = lock_candidate_stores(stores, &query.boards, &rules_before)?;
+        let locked = lock_candidate_stores(stores, &query.boards, Some(&rules_before))?;
         let rules_locked = snapshot_rules(rules_lock)?;
         if rules_locked.version != rules_before.version {
             continue;
@@ -58,16 +57,14 @@ pub(crate) fn related(
         if rules_after.version == rules_locked.version {
             return Ok(items.into_iter().take(query.limit).collect());
         }
-        last_items = items;
     }
-    let final_rules = snapshot_rules(rules_lock)?;
-    Ok(last_items
-        .into_iter()
-        .filter(|item| {
-            !crate::hidden::hides(&final_rules, &item.hit.target.scope, &item.hit.document)
-        })
-        .take(query.limit)
-        .collect())
+    // Fallback under continuous rule churn: lock every requested store first
+    // (preserving global store -> rules lock order), then hold the rules read
+    // guard across collection so visibility and store snapshots stay atomic.
+    let locked = lock_candidate_stores(stores, &query.boards, None)?;
+    let rules = rules_lock.read().map_err(storage_error)?;
+    let items = collect_locked(&locked, &rules, reference, query)?;
+    Ok(items.into_iter().take(query.limit).collect())
 }
 
 fn snapshot_rules(rules_lock: &RwLock<Rules>) -> Result<Rules, String> {
@@ -83,12 +80,27 @@ fn collect_locked(
     let shown = |item: &RelatedItem| {
         !crate::hidden::hides(rules, &item.hit.target.scope, &item.hit.document)
     };
-    let mut items = Vec::new();
+    let mut snapshots = Vec::new();
     for (board, store) in locked {
         if !rules.includes(board) {
             continue;
         }
-        items.extend(board_related(store, &shown, reference, query)?);
+        let tx = store
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let selected = database::selected(&tx)?;
+        snapshots.push((tx, selected));
+    }
+    let mut items = Vec::new();
+    for (tx, (active, _)) in &snapshots {
+        items.extend(board_related(
+            tx,
+            active.as_deref(),
+            &shown,
+            reference,
+            query,
+        )?);
         if items.len() >= query.limit {
             break;
         }
@@ -99,11 +111,14 @@ fn collect_locked(
 fn lock_candidate_stores<'a>(
     stores: &'a BTreeMap<String, Mutex<database::Store>>,
     boards: &[String],
-    rules: &Rules,
+    rules: Option<&Rules>,
 ) -> Result<Vec<(&'a str, MutexGuard<'a, database::Store>)>, String> {
     stores
         .iter()
-        .filter(|(board, _)| rules.includes(board) && (boards.is_empty() || boards.contains(board)))
+        .filter(|(board, _)| {
+            rules.is_none_or(|rules| rules.includes(board))
+                && (boards.is_empty() || boards.contains(board))
+        })
         .map(|(board, store_lock)| {
             let guard = store_lock.lock().map_err(storage_error)?;
             Ok((board.as_str(), guard))
@@ -112,18 +127,18 @@ fn lock_candidate_stores<'a>(
 }
 
 fn board_related(
-    store: &database::Store,
+    connection: &rusqlite::Connection,
+    active: Option<&str>,
     shown: &dyn Fn(&RelatedItem) -> bool,
     reference: &ReferenceIdentity,
     query: &RelatedQuery,
 ) -> Result<Vec<RelatedItem>, String> {
-    let policy = database::policy(&store.connection)?;
-    let (active, _) = database::selected(&store.connection)?;
+    let policy = database::policy(connection)?;
     let Some(scope_key) = active.filter(|_| policy.enabled) else {
         return Ok(Vec::new());
     };
-    let scope: Scope = serde_json::from_str(&scope_key).map_err(storage_error)?;
-    let mut statement = store.connection.prepare(
+    let scope: Scope = serde_json::from_str(scope_key).map_err(storage_error)?;
+    let mut statement = connection.prepare(
         "SELECT d.id,d.json,r.relation_type,r.exact,r.evidence,r.confidence FROM \"references\" r JOIN documents d ON d.scope=r.scope AND d.id=r.document_id WHERE r.scope=?1 AND r.identity=?2 AND d.refreshed>=?3 AND d.refreshed<=?4 ORDER BY d.refreshed DESC,d.id",
     ).map_err(storage_error)?;
     let rows = statement

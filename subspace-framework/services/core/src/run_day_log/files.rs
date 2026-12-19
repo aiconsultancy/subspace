@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 const PRIVATE_MODE: u32 = 0o600;
+#[cfg(unix)]
+const MODE_BITS: u32 = 0o777;
 
 pub(super) fn directory(path: &Path) -> io::Result<&Path> {
     path.parent()
@@ -97,13 +99,17 @@ pub(super) fn matches_path(file: &File, path: &Path) -> io::Result<bool> {
     let Some(path_meta) = regular(path)? else {
         return Ok(false);
     };
+    if !crate::private_file::is_owner_only(path)? {
+        return Ok(false);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
         let handle_meta = file.metadata()?;
         Ok(handle_meta.nlink() > 0
             && handle_meta.dev() == path_meta.dev()
-            && handle_meta.ino() == path_meta.ino())
+            && handle_meta.ino() == path_meta.ino()
+            && (handle_meta.mode() & MODE_BITS) == PRIVATE_MODE)
     }
     #[cfg(windows)]
     {

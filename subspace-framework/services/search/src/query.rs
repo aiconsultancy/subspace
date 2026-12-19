@@ -66,13 +66,14 @@ fn candidates(
     }
     let mut hits = Vec::new();
     let mut snapshots = BTreeMap::new();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut remaining = Duration::from_secs(2);
     for (board, store_lock) in service.inner.stores.iter().filter(|(board, _)| {
         rules.includes(board) && (query.boards.is_empty() || query.boards.contains(board))
     }) {
         let mut store = store_lock.lock().map_err(storage_error)?;
         let observed = store.revision.observed();
-        let deadline = crate::deadline::Deadline::install(&mut store, deadline)?;
+        let sql_started = Instant::now();
+        let deadline = crate::deadline::Deadline::install(&mut store, sql_started + remaining)?;
         let snapshot = deadline
             .store()
             .connection
@@ -82,6 +83,7 @@ fn candidates(
         let hidden = rules.hidden.get(board.as_str());
         let (board_hits, earliest_expiry, latest_refreshed) =
             find(&snapshot, expression, filters, hidden)?;
+        remaining = remaining.saturating_sub(sql_started.elapsed());
         snapshots.insert(
             board.clone(),
             BoardSnapshot {

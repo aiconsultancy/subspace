@@ -69,9 +69,10 @@ pub(super) fn revalidate_with_revisions(
     Ok(collect_kept(hits, &keep))
 }
 
-/// Acquires every remaining board's store lock together in deterministic
-/// `BTreeMap` board order so multi-board SQL revalidation cannot interleave
-/// with a clear on an already-validated board.
+/// Acquires every remaining board's store lock and SQLite read snapshot
+/// together in deterministic `BTreeMap` board order so neither same-service
+/// nor independent-connection writes can commit a clear on an already-validated
+/// board while a later board is still being checked.
 fn keep_sql_validated_atomically(
     service: &Service,
     mut batches: Vec<PendingBoard<'_>>,
@@ -83,8 +84,18 @@ fn keep_sql_validated_atomically(
     for batch in &batches {
         locked.push((batch, service.lock_store(batch.board)?));
     }
+    let mut snapshots = Vec::with_capacity(locked.len());
     for (batch, store) in &locked {
-        if let Some(refreshed) = revalidate_locked_batch(store, batch, hits)? {
+        let observed = store.revision.observed();
+        let tx = store
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let generation = database::selected(&tx)?.1;
+        snapshots.push((batch, observed, generation, tx));
+    }
+    for (batch, observed, generation, tx) in &snapshots {
+        if let Some(refreshed) = validate_in_transaction(tx, batch, hits, *observed, *generation)? {
             mark_kept(&[refreshed], keep);
         }
     }
@@ -167,10 +178,21 @@ fn revalidate_locked_batch<'a>(
         .connection
         .unchecked_transaction()
         .map_err(storage_error)?;
-    if database::selected(&snapshot)?.1 != batch.state.generation {
+    let generation = database::selected(&snapshot)?.1;
+    validate_in_transaction(&snapshot, batch, hits, observed, generation)
+}
+
+fn validate_in_transaction<'a>(
+    snapshot: &rusqlite::Transaction<'_>,
+    batch: &PendingBoard<'a>,
+    hits: &[Hit],
+    observed: u64,
+    generation: i64,
+) -> Result<Option<PendingBoard<'a>>, String> {
+    if generation != batch.state.generation {
         return Ok(None);
     }
-    let policy = database::policy(&snapshot)?;
+    let policy = database::policy(snapshot)?;
     let Some(first_index) = batch.indices.first().copied() else {
         return Ok(None);
     };
@@ -180,7 +202,7 @@ fn revalidate_locked_batch<'a>(
         .iter()
         .map(|&index| hits[index].target.id.as_str())
         .collect();
-    let current_docs = database::read_batch(&snapshot, scope, &ids)?;
+    let current_docs = database::read_batch(snapshot, scope, &ids)?;
     let retention_secs = i64::from(policy.retention_days).saturating_mul(SECONDS_PER_DAY);
     let mut earliest_expiry = i64::MAX;
     let mut latest_refreshed = i64::MIN;

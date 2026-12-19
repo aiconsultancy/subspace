@@ -310,26 +310,41 @@ impl Service {
 
     pub fn sources(&self) -> Result<Vec<SourceStatus>, String> {
         const MAX_SOURCES_RETRIES: usize = 4;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut statuses = Vec::new();
         for _ in 0..MAX_SOURCES_RETRIES {
             let initial_rules = self.rules()?;
-            statuses = self.collect_sources(&initial_rules, deadline)?;
+            let statuses = self.collect_sources(&initial_rules)?;
             let final_rules = self.rules()?;
             if final_rules.version == initial_rules.version {
                 return Ok(statuses);
             }
         }
-        let final_rules = self.rules()?;
-        statuses.retain(|status| final_rules.includes(&status.board));
+        // Fallback under continuous rule churn: acquire all stores in BTreeMap
+        // order before taking the rules read guard so active boards and store
+        // status reads form one consistent snapshot.
+        let mut locked = Vec::with_capacity(self.inner.stores.len());
+        for (board, store_lock) in &self.inner.stores {
+            locked.push((board, store_lock.lock().map_err(storage_error)?));
+        }
+        let rules = self.inner.rules.read().map_err(storage_error)?;
+        let mut remaining = std::time::Duration::from_secs(2);
+        let mut statuses = Vec::new();
+        for (board, mut store) in locked {
+            if !rules.includes(board) {
+                continue;
+            }
+            let started = std::time::Instant::now();
+            statuses.push(crate::sources::source(
+                board,
+                &mut store,
+                started + remaining,
+            )?);
+            remaining = remaining.saturating_sub(started.elapsed());
+        }
         Ok(statuses)
     }
 
-    fn collect_sources(
-        &self,
-        rules: &crate::hidden::Rules,
-        deadline: std::time::Instant,
-    ) -> Result<Vec<SourceStatus>, String> {
+    fn collect_sources(&self, rules: &crate::hidden::Rules) -> Result<Vec<SourceStatus>, String> {
+        let mut remaining = std::time::Duration::from_secs(2);
         let mut statuses = Vec::new();
         for (board, store_lock) in &self.inner.stores {
             if !rules.includes(board) {
@@ -339,7 +354,13 @@ impl Service {
             if !self.rules()?.includes(board) {
                 continue;
             }
-            statuses.push(crate::sources::source(board, &mut store, deadline)?);
+            let started = std::time::Instant::now();
+            statuses.push(crate::sources::source(
+                board,
+                &mut store,
+                started + remaining,
+            )?);
+            remaining = remaining.saturating_sub(started.elapsed());
         }
         Ok(statuses)
     }
