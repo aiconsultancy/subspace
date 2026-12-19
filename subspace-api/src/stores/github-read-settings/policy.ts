@@ -290,12 +290,27 @@ export function listPullRequestsWith(
   );
 }
 
+const DEPLOYMENT_CURSOR_PATTERN =
+  /^(\d{16}):([A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}):([1-9]\d{0,15}):([1-9]\d{0,15})$/u;
+
+function isSafeGitHubId(value: string) {
+  const numeric = Number(value);
+  return Number.isSafeInteger(numeric) && numeric >= 1;
+}
+
 function readDeploymentStatusCursor(scope: object, cursor?: string) {
   return Effect.flatMap(cursorAnchor(scope, cursor), (anchor) => {
     if (anchor === undefined) return Effect.succeed(undefined);
     const [, time, repository, deploymentId, statusId] =
-      /^(\d{16}):([^:]+):([^:]+):([^:]+)$/u.exec(anchor) ?? [];
-    if (time && repository && deploymentId && statusId) {
+      DEPLOYMENT_CURSOR_PATTERN.exec(anchor) ?? [];
+    if (
+      time &&
+      repository &&
+      deploymentId &&
+      statusId &&
+      isSafeGitHubId(deploymentId) &&
+      isSafeGitHubId(statusId)
+    ) {
       const occurredAt = decodeDescendingTimestamp(time);
       if (occurredAt) return Effect.succeed({ occurredAt, repository, deploymentId, statusId });
     }

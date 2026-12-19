@@ -616,16 +616,42 @@ describe("SQL keyset pagination", () => {
               ),
             ).toEqual({ createdAt: maxDate, id: ISSUE });
 
-            // 2. Endpoint keyset readers fail with 400 before binding out-of-range dates to SQL.
-            const auditBad = cursorAfter({ org: ORG, hidden: [] }, `9999999999999999:${ISSUE}`);
+            // 2. Endpoint keyset readers accept valid anchors for matching scopes and fail with 400
+            // before binding out-of-range dates or malformed deployment suffixes to SQL.
+            const validTimeKey = String(
+              BigInt(Number.MAX_SAFE_INTEGER) - BigInt(Date.parse("2026-01-01T00:00:00.000Z")),
+            ).padStart(16, "0");
+
+            const auditScope = {
+              org: ORG,
+              member: member.id,
+              projectId: undefined,
+              entityType: undefined,
+              entityId: undefined,
+              action: undefined,
+              actorId: undefined,
+              from: undefined,
+              to: undefined,
+            };
+            const auditGood = cursorAfter(auditScope, `${validTimeKey}:${ISSUE}`);
+            const auditBad = cursorAfter(auditScope, `9999999999999999:${ISSUE}`);
+            expect(
+              (yield* listAuditWith(sqliteAuditStore(db), member, { cursor: auditGood })).items,
+            ).toEqual([]);
             expect(
               yield* Effect.flip(listAuditWith(sqliteAuditStore(db), member, { cursor: auditBad })),
             ).toMatchObject({ status: 400 });
 
-            const timelineBad = cursorAfter(
-              { org: ORG, timeline: ISSUE },
-              `9999999999999999:${ISSUE}`,
-            );
+            const timelineScope = { org: ORG, timeline: ISSUE };
+            const timelineGood = cursorAfter(timelineScope, `${validTimeKey}:${ISSUE}`);
+            const timelineBad = cursorAfter(timelineScope, `9999999999999999:${ISSUE}`);
+            expect(
+              (yield* db.transaction((tx) =>
+                issueTimelineWith(sqliteIssueCommentReadStore(tx, member), member, "KEY-1", {
+                  cursor: timelineGood,
+                }),
+              )).items,
+            ).toEqual([]);
             expect(
               yield* Effect.flip(
                 db.transaction((tx) =>
@@ -636,10 +662,20 @@ describe("SQL keyset pagination", () => {
               ),
             ).toMatchObject({ status: 400 });
 
-            const updatesBad = cursorAfter(
-              { org: ORG, project: PROJECT },
-              `9999999999999999:${ISSUE}`,
-            );
+            const updatesScope = {
+              org: ORG,
+              projectUpdates: PROJECT,
+              updateId: undefined,
+            };
+            const updatesGood = cursorAfter(updatesScope, `${validTimeKey}:${ISSUE}`);
+            const updatesBad = cursorAfter(updatesScope, `9999999999999999:${ISSUE}`);
+            expect(
+              (yield* db.transaction((tx) =>
+                listProjectUpdatesWith(projectUpdatesSqlite(tx), member, "KEY", {
+                  cursor: updatesGood,
+                }),
+              )).items,
+            ).toEqual([]);
             expect(
               yield* Effect.flip(
                 db.transaction((tx) =>
@@ -650,17 +686,29 @@ describe("SQL keyset pagination", () => {
               ),
             ).toMatchObject({ status: 400 });
 
-            const deployBad = cursorAfter(
-              { org: ORG, deployments: PROJECT },
-              "9999999999999999:acme/app:1:1",
-            );
+            const deployScope = { org: ORG, deployments: PROJECT };
+            const deployGood = cursorAfter(deployScope, `${validTimeKey}:acme/app:1:1`);
             expect(
-              yield* Effect.flip(
-                listDeploymentStatusesWith(githubReadSettingsSqlite(db), member, "KEY", {
-                  cursor: deployBad,
-                }),
-              ),
-            ).toMatchObject({ status: 400 });
+              (yield* listDeploymentStatusesWith(githubReadSettingsSqlite(db), member, "KEY", {
+                cursor: deployGood,
+              })).items,
+            ).toEqual([]);
+            for (const malformed of [
+              "9999999999999999:acme/app:1:1",
+              `${validTimeKey}:acme/app\0:1:1`,
+              `${validTimeKey}:invalid-repo:1:1`,
+              `${validTimeKey}:acme/app:abc:1`,
+              `${validTimeKey}:acme/app:1:9007199254740992`,
+            ]) {
+              const deployBad = cursorAfter(deployScope, malformed);
+              expect(
+                yield* Effect.flip(
+                  listDeploymentStatusesWith(githubReadSettingsSqlite(db), member, "KEY", {
+                    cursor: deployBad,
+                  }),
+                ),
+              ).toMatchObject({ status: 400 });
+            }
 
             // 3. readRevisionCursor enforces PostgreSQL int4 range [-2147483648, 2147483647].
             const revScope = { org: ORG, decisionId: ISSUE };

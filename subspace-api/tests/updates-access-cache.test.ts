@@ -481,7 +481,7 @@ describe("SSE subscriber access caching", () => {
                       parentIdentifier: null,
                     }),
                   });
-                  // Notice without parentProjectId forces real visibleIssueOnBackend fallback with refreshed isAdmin=false.
+                  // Notice for issue with hidden parent triggers real visibleIssueOnBackend lookup with refreshed isAdmin=false.
                   Queue.offerUnsafe(queue, {
                     event: "issueChanged",
                     projectId: VISIBLE_PROJECT,
@@ -915,16 +915,29 @@ describe("SSE subscriber access caching", () => {
                 position: 1,
               },
             ]);
-            yield* db.insert(sqlite.issues).values({
-              id: ISSUE_ID,
-              organisationId: ORG,
-              projectId: VISIBLE_PROJECT,
-              identifier: "VIS-1",
-              number: 1,
-              ...issueTextValues({ title: "Movable issue", summary: "" }),
-              stateId: VIS_STATE,
-              createdById: USER,
-            });
+            const STAY_ISSUE_ID = "00000000-0000-4000-8000-000000000099";
+            yield* db.insert(sqlite.issues).values([
+              {
+                id: ISSUE_ID,
+                organisationId: ORG,
+                projectId: VISIBLE_PROJECT,
+                identifier: "VIS-1",
+                number: 1,
+                ...issueTextValues({ title: "Movable issue", summary: "" }),
+                stateId: VIS_STATE,
+                createdById: USER,
+              },
+              {
+                id: STAY_ISSUE_ID,
+                organisationId: ORG,
+                projectId: VISIBLE_PROJECT,
+                identifier: "VIS-2",
+                number: 2,
+                ...issueTextValues({ title: "Still-visible issue", summary: "" }),
+                stateId: VIS_STATE,
+                createdById: USER,
+              },
+            ]);
 
             const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
             const subscriber: StreamSubscriber = {
@@ -981,7 +994,9 @@ describe("SSE subscriber access caching", () => {
               Effect.gen(function* () {
                 received.push(event);
                 if (received.length === 1) {
-                  // 2. Move the issue out of VISIBLE_PROJECT; queued update is dropped cleanly.
+                  // 2. Move ISSUE_ID out of VISIBLE_PROJECT without any external write; its update
+                  // is dropped solely by visibleIssueOnBackend placement revalidation while the
+                  // subsequent update for STAY_ISSUE_ID is still delivered on the same cached access.
                   yield* db
                     .update(sqlite.issues)
                     .set({ projectId: HIDDEN_PROJECT, stateId: HID_STATE })
@@ -990,13 +1005,26 @@ describe("SSE subscriber access caching", () => {
                     event: "issueChanged",
                     projectId: VISIBLE_PROJECT,
                     data: issueChange({
+                      issueId: ISSUE_ID,
                       version: 3,
                       identifier: "VIS-MOVED",
                       parentIdentifier: null,
                     }),
                   });
-                  // 3. External CLI deactivation advances PRAGMA data_version and is detected inside
-                  // visibleIssueOnBackend's own snapshot without a separate post-lookup DB read.
+                  Queue.offerUnsafe(queue, {
+                    event: "issueChanged",
+                    projectId: VISIBLE_PROJECT,
+                    data: issueChange({
+                      issueId: STAY_ISSUE_ID,
+                      version: 4,
+                      identifier: "VIS-STILL-VISIBLE",
+                      parentIdentifier: null,
+                    }),
+                  });
+                } else if (received.length === 2) {
+                  // 3. Only after VIS-STILL-VISIBLE arrives (proving VIS-MOVED was suppressed by
+                  // placement, not queue clearing), commit an external CLI deactivation and verify
+                  // visibleIssueOnBackend detects PRAGMA data_version inside its own snapshot.
                   const external = yield* openSqlite(path);
                   yield* external
                     .update(sqlite.users)
@@ -1007,7 +1035,8 @@ describe("SSE subscriber access caching", () => {
                     event: "issueChanged",
                     projectId: VISIBLE_PROJECT,
                     data: issueChange({
-                      version: 4,
+                      issueId: STAY_ISSUE_ID,
+                      version: 5,
                       identifier: "VIS-AFTER-DEACTIVATE",
                       parentIdentifier: null,
                     }),
@@ -1022,12 +1051,13 @@ describe("SSE subscriber access caching", () => {
       );
 
       // The only standalone version read comes from handleRefresh's mock resolveAccess (which does
-      // not attach externalVersion like real sqliteStreamAccess does); neither the delivered event
+      // not attach externalVersion like real sqliteStreamAccess does); neither the delivered events
       // nor the suppressed moved event nor the detected external deactivation did any post-lookup read.
       expect(result.standaloneVersionReads).toBe(1);
-      expect(result.received).toHaveLength(2);
+      expect(result.received).toHaveLength(3);
       expect(result.received[0]).toContain('"version":2');
-      expect(result.received[1]).toBe("event: accessChanged\ndata: null\n\n");
+      expect(result.received[1]).toContain("VIS-STILL-VISIBLE");
+      expect(result.received[2]).toBe("event: accessChanged\ndata: null\n\n");
       expect(result.received.join("")).not.toContain("VIS-MOVED");
       expect(result.received.join("")).not.toContain("VIS-AFTER-DEACTIVATE");
     } finally {
