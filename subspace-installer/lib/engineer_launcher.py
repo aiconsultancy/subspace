@@ -90,12 +90,14 @@ def classify(output, code) -> ModelStatus | Completed:
 
 def project_config_conflict(home):
     """Refuse project or managed config, including paths the child cannot inspect."""
+    for path in (parent / name for parent in (home, *home.parents) for name in PROJECT_FILES):
+        try:
+            path.lstat()
+        except OSError as error:
+            if isinstance(error, FileNotFoundError):
+                continue
+        return True  # A present or unreadable project file counts as a conflict.
     try:
-        for parent in (home, *home.parents):
-            for name in PROJECT_FILES:
-                with suppress(FileNotFoundError):
-                    (parent / name).lstat()
-                    return True
         return any(Path("/etc/opencode").iterdir())
     except (FileNotFoundError, NotADirectoryError):
         return False
@@ -171,13 +173,13 @@ def write_receipt(private, result):
 
 
 def publish_attempt(private, context):
-    if private.exists():
-        return False
     # Leave recent drafts alone in case another publisher is still writing one.
-    for stale in private.parent.glob(f".{private.name}-*"):
+    for stale in private.parent.glob(".*-*"):
         with suppress(FileNotFoundError):
             if time.time() - stale.lstat().st_mtime > DRAFT_MAX_AGE_SECONDS:
                 shutil.rmtree(stale, ignore_errors=True)
+    if private.exists():
+        return False
     with TemporaryDirectory(prefix=f".{private.name}-", dir=private.parent) as stage:
         draft = Path(stage)
         (draft / "home").mkdir(mode=0o700)
@@ -211,11 +213,11 @@ def recover(private):
 
 def model_run(settings, state_dir, context, job_id, root, *, run=command, sleep=time.sleep):
     """Launch once; on a repeat call wait for the existing unit and recover its receipt. The worker retires the directory."""
-    private = attempt_path(state_dir.resolve(), job_id)
+    private = attempt_path(state_dir, job_id)
     private.parent.mkdir(mode=0o700, exist_ok=True)
     unit = f"subspace-fleet-engineer-attempt-{job_id}.service"
     if publish_attempt(private, context):
-        transient(root, unit, (sys.executable, __file__, str(private), str(settings)),
+        transient(root, unit, (sys.executable, str(Path(__file__).resolve()), str(private.absolute()), str(settings.resolve())),
                   f"User={ENGINEER_USER}", "UMask=0077", f"RuntimeMaxSec={RUNTIME_SECONDS}",
                   "TimeoutStopSec=5", "StandardOutput=null")
     wait_for_unit(unit, run, sleep)

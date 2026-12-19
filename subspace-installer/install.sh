@@ -111,7 +111,7 @@ if "$dry_run"; then
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
-        rows=$(payload_rows)
+        payload_rows >/dev/null
         plan=(plan "$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
@@ -214,7 +214,7 @@ uninstall() {
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
     revoke_engineer_sudo
-    rm -f -- "$etc/engineer.json"
+    rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 -B "$here/vm/private_network.py" "${ingress_cleanup[@]}"
@@ -468,6 +468,8 @@ start_services() {
 if ! command -v python3 >/dev/null; then
     ensure_packages python3
 fi
+# Refuse an incomplete payload before prepare or any fleet write.
+rows=$(payload_rows)
 if ! command -v git >/dev/null; then
     ensure_packages git
 fi
@@ -475,7 +477,6 @@ fi
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
-rows=$(payload_rows)
 python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
 [[ -e $scratch/engineer-sudo ]] || revoke_engineer_sudo
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
@@ -487,7 +488,7 @@ install_file "$scratch/extra-secrets.json" "$etc/extra-secrets.json" 0600
 mapfile -t source < "$scratch/sources"
 ensure_packages ca-certificates curl git openssh-client tmux unzip zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
 # The Chief Engineer's sudoers rule needs sudo, which a minimal image can leave out; only a fleet with it gets sudo.
-if [[ -e $scratch/engineer-sudo ]]; then
+if [[ -e $scratch/engineer-sudo && ! -x /usr/bin/sudo ]]; then
     ensure_packages sudo
 fi
 # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.

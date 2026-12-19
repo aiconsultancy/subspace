@@ -1118,7 +1118,7 @@ esac
             (root / "bin" / "python3").write_text("#!/bin/sh\nexit 0\n")
             (root / "bin" / "python3").chmod(0o755)
             for path in (root / "sudoers.d" / "ss-fleet-engineer", root / "etc" / "engineer.json",
-                         root / "sudoers.d" / "90-other"):
+                         root / "etc" / "engineer-opencode.json", root / "sudoers.d" / "90-other"):
                 path.write_text("fixture\n")
             program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
                                   "no_systemd=true", revoke.replace("/etc/sudoers.d", str(root / "sudoers.d")),

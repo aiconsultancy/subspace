@@ -988,6 +988,7 @@ HARNESS_HINTS = {
     "no-effort": "The {backend} harness cannot set a reasoning effort for the {family} family. Remove harness effort.",
 }
 # The Engineer's provider/model selector is OpenCode-only; both supported providers offer efforts.
+# parse_model_ref splits the effort off at #, so the variant refusal cannot occur here.
 PROVIDER_HINTS = {
     "id": "{label} ID",
     "family": (f"The {{label}} {{provider}}/{{model}} names the wrong provider: Claude models (claude-*) go through "
@@ -5937,6 +5938,9 @@ def main(args):
         accounts = proxy_accounts()
         unserved = unserved_officers(cfg, accounts)
         require(not unserved, unserved_message(unserved, accounts))
+        if verb == "plan":
+            state = f"on — {engineer_model.ENGINEER_USER} gets passwordless sudo (root-equivalent)" if cfg["engineer"] else "off"
+            print(f"Chief Engineer: {state}.")
         if cfg["engineer"] and not os.access(engineer_install.SUDO[0], os.X_OK):
             print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
         if verb == "prepare":
@@ -5966,7 +5970,7 @@ def main(args):
             if not cfg["impeccable"] or len(cfg["members"]) == 1:
                 (stage / "skip-impeccable").touch()
             if cfg["engineer"]:
-                # install.sh installs sudo for the Engineer's rule: on most images it is there already.
+                # install.sh keeps the rule and installs sudo only if its executable is missing.
                 (stage / "engineer-sudo").touch()
             sources = [cfg["stargate"]["repo"], cfg["stargate"]["ref"], cfg["irc"]["mode"]]
             if cfg["irc"]["mode"] == "local":
@@ -5985,10 +5989,6 @@ def main(args):
             print(f"Fleet {cfg['slug']} has {len(cfg['members']) - 1} captains, {count} crew and one rear admiral. "
                   f"IRC mode is {cfg['irc']['mode']}. Crew run as their captain and have no IRC accounts.")
             print(officer_models_line(cfg))
-            if cfg["engineer"]:
-                print(f"Chief Engineer: on — {engineer_model.ENGINEER_USER} gets passwordless sudo (root-equivalent).")
-            else:
-                print("Chief Engineer: off.")
             print(f"AgentsView: {'on' if cfg['agentsview']['enabled'] else 'off'}.")
             if cfg["usageGuard"]["enabled"] and saved_config and "usageGuard" not in saved_config:
                 print("This upgrade enables the usage guard. Pass --no-usage-guard in guided setup to keep it off.")
