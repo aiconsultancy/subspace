@@ -103,9 +103,13 @@ fn cached_handles_restore_owner_only_permissions_after_chmod() {
     writer.append(b"{\"n\":1}\n").unwrap();
 
     let dated = fixture.dated("2026-01-01");
+    let lock_path = fixture.live.with_file_name("app.log.run-day-v1.lock");
     fs::set_permissions(&dated, fs::Permissions::from_mode(0o644)).unwrap();
     fs::set_permissions(&fixture.live, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o644)).unwrap();
 
+    // Widening lockfile permissions must never cause hold_verified to retry-loop,
+    // and cached data handles must restore 0o600 on the next append.
     writer.append(b"{\"n\":2}\n").unwrap();
     assert_eq!(
         fs::metadata(&dated).unwrap().permissions().mode() & 0o777,

@@ -57,16 +57,20 @@ fn make_hit(scope: &Scope, document: Document) -> Hit {
     }
 }
 
+fn open_two_boards(path: std::path::PathBuf) -> Service {
+    Service::open(path, "app".into(), vec!["alpha".into(), "beta".into()]).unwrap()
+}
+
+fn upsert_one(service: &Service, scope: &Scope, document: &Document) {
+    service
+        .upsert(scope, std::slice::from_ref(document))
+        .unwrap();
+}
+
 fn setup_two_boards() -> (tempfile::TempDir, Service, Scope, Scope) {
     let dir = tempfile::tempdir().unwrap();
-    let service = Service::open(
-        dir.path().join("search"),
-        "app".into(),
-        vec!["alpha".into(), "beta".into()],
-    )
-    .unwrap();
-    let alpha = scope("alpha");
-    let beta = scope("beta");
+    let service = open_two_boards(dir.path().join("search"));
+    let (alpha, beta) = (scope("alpha"), scope("beta"));
     let enabled = Policy {
         enabled: true,
         ..Policy::default()
@@ -111,9 +115,7 @@ fn revalidate_without_revisions_returns_sql_validated_hits_and_drops_stale_ones(
 fn revalidate_keeps_sql_validated_hits_when_writer_flag_stays_set() {
     let (_dir, service, alpha, _) = setup_two_boards();
     let kept_doc = doc("a-1", "survives active writer");
-    service
-        .upsert(&alpha, std::slice::from_ref(&kept_doc))
-        .unwrap();
+    upsert_one(&service, &alpha, &kept_doc);
     let snapshots = BTreeMap::from([(
         "alpha".into(),
         board_snapshot(&service, "alpha", kept_doc.refreshed_at),
@@ -121,8 +123,9 @@ fn revalidate_keeps_sql_validated_hits_when_writer_flag_stays_set() {
     let revision = service.revision("alpha").unwrap();
     let _stuck_writer = crate::revision::Mutation::begin(revision);
 
-    let hits = vec![make_hit(&alpha, kept_doc)];
-    let validated = revalidate_with_revisions(&service, &hits, &snapshots, true).unwrap();
+    let validated =
+        revalidate_with_revisions(&service, &[make_hit(&alpha, kept_doc)], &snapshots, true)
+            .unwrap();
     assert_eq!(validated.len(), 1);
     assert_eq!(validated[0].target.id, "a-1");
 }
@@ -130,12 +133,9 @@ fn revalidate_keeps_sql_validated_hits_when_writer_flag_stays_set() {
 #[test]
 fn multi_board_revalidation_drops_board_cleared_while_another_board_rechecks() {
     let (_dir, service, alpha, beta) = setup_two_boards();
-    let a_doc = doc("a-1", "alpha item");
-    let b_doc = doc("b-1", "beta item");
-    service
-        .upsert(&alpha, std::slice::from_ref(&a_doc))
-        .unwrap();
-    service.upsert(&beta, std::slice::from_ref(&b_doc)).unwrap();
+    let (a_doc, b_doc) = (doc("a-1", "alpha item"), doc("b-1", "beta item"));
+    upsert_one(&service, &alpha, &a_doc);
+    upsert_one(&service, &beta, &b_doc);
     let mut b_snap = board_snapshot(&service, "beta", b_doc.refreshed_at);
     b_snap.observed = b_snap.observed.wrapping_sub(1);
     let snapshots = BTreeMap::from([
@@ -165,19 +165,16 @@ fn multi_board_revalidation_drops_board_cleared_while_another_board_rechecks() {
 fn sources_and_read_recheck_board_visibility_after_store_lock() {
     let (_dir, service, alpha, _) = setup_two_boards();
     let a_doc = doc("a-1", "hidden while blocked");
-    service
-        .upsert(&alpha, std::slice::from_ref(&a_doc))
-        .unwrap();
+    upsert_one(&service, &alpha, &a_doc);
     let target = Target {
         scope: alpha,
         id: "a-1".into(),
     };
 
     let held_alpha = service.lock_store("alpha").unwrap();
-    let src_service = service.clone();
+    let (src_service, read_service, read_target) =
+        (service.clone(), service.clone(), target.clone());
     let src_handle = std::thread::spawn(move || src_service.sources());
-    let read_service = service.clone();
-    let read_target = target.clone();
     let read_handle = std::thread::spawn(move || read_service.read(&read_target));
     std::thread::sleep(Duration::from_millis(25));
     service
@@ -255,20 +252,10 @@ fn metadata_write_advances_revision_and_related_locks_boards_atomically() {
 #[test]
 fn independent_service_cannot_clear_alpha_while_revalidation_waits_on_beta() {
     let (dir, service_a, alpha, beta) = setup_two_boards();
-    let service_b = Service::open(
-        dir.path().join("search"),
-        "app".into(),
-        vec!["alpha".into(), "beta".into()],
-    )
-    .unwrap();
-    let a_doc = doc("a-1", "shared term");
-    let b_doc = doc("b-1", "shared term");
-    service_a
-        .upsert(&alpha, std::slice::from_ref(&a_doc))
-        .unwrap();
-    service_a
-        .upsert(&beta, std::slice::from_ref(&b_doc))
-        .unwrap();
+    let service_b = open_two_boards(dir.path().join("search"));
+    let (a_doc, b_doc) = (doc("a-1", "shared term"), doc("b-1", "shared term"));
+    upsert_one(&service_a, &alpha, &a_doc);
+    upsert_one(&service_a, &beta, &b_doc);
     let snapshots = BTreeMap::from([
         (
             "alpha".into(),
@@ -290,7 +277,7 @@ fn independent_service_cannot_clear_alpha_while_revalidation_waits_on_beta() {
     let rev_handle = std::thread::spawn(move || {
         revalidate_with_revisions(&rev_service, &hits, &snapshots, false)
     });
-    wait_locked(&service_a, "beta");
+    wait_alpha_sql_shared_lock(&service_b);
 
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let clear_service = service_b.clone();
@@ -298,9 +285,35 @@ fn independent_service_cannot_clear_alpha_while_revalidation_waits_on_beta() {
         clear_service.clear("alpha").unwrap();
         let _ = done_tx.send(());
     });
+    wait_locked(&service_b, "alpha");
     assert!(done_rx.recv_timeout(Duration::from_millis(60)).is_err());
     drop(beta_tx);
     drop(beta_guard);
     assert_eq!(rev_handle.join().unwrap().unwrap().len(), 2);
     clear_handle.join().unwrap();
+}
+
+fn wait_alpha_sql_shared_lock(service_b: &Service) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let mut guard = service_b.lock_store("alpha").unwrap();
+        guard.connection.busy_timeout(Duration::ZERO).unwrap();
+        let acquired_exclusive = guard
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
+            .is_ok();
+        guard
+            .connection
+            .busy_timeout(Duration::from_secs(2))
+            .unwrap();
+        drop(guard);
+        if !acquired_exclusive {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "revalidation must acquire alpha's SQLite shared snapshot while waiting on beta"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }

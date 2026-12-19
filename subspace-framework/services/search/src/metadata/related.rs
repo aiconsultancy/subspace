@@ -47,7 +47,7 @@ pub(crate) fn related(
     }
     for _ in 0..MAX_RULE_RETRIES {
         let rules_before = snapshot_rules(rules_lock)?;
-        let locked = lock_candidate_stores(stores, &query.boards, Some(&rules_before))?;
+        let locked = lock_candidate_stores(stores, &query.boards, &rules_before)?;
         let rules_locked = snapshot_rules(rules_lock)?;
         if rules_locked.version != rules_before.version {
             continue;
@@ -58,13 +58,9 @@ pub(crate) fn related(
             return Ok(items.into_iter().take(query.limit).collect());
         }
     }
-    // Fallback under continuous rule churn: lock every requested store first
-    // (preserving global store -> rules lock order), then hold the rules read
-    // guard across collection so visibility and store snapshots stay atomic.
-    let locked = lock_candidate_stores(stores, &query.boards, None)?;
-    let rules = rules_lock.read().map_err(storage_error)?;
-    let items = collect_locked(&locked, &rules, reference, query)?;
-    Ok(items.into_iter().take(query.limit).collect())
+    // Never invoke caller-supplied visibility callbacks while holding rules_lock;
+    // surface a retryable error instead of silently returning empty results.
+    Err("Search visibility rules changed during related-items lookup; retry".into())
 }
 
 fn snapshot_rules(rules_lock: &RwLock<Rules>) -> Result<Rules, String> {
@@ -111,14 +107,11 @@ fn collect_locked(
 fn lock_candidate_stores<'a>(
     stores: &'a BTreeMap<String, Mutex<database::Store>>,
     boards: &[String],
-    rules: Option<&Rules>,
+    rules: &Rules,
 ) -> Result<Vec<(&'a str, MutexGuard<'a, database::Store>)>, String> {
     stores
         .iter()
-        .filter(|(board, _)| {
-            rules.is_none_or(|rules| rules.includes(board))
-                && (boards.is_empty() || boards.contains(board))
-        })
+        .filter(|(board, _)| rules.includes(board) && (boards.is_empty() || boards.contains(board)))
         .map(|(board, store_lock)| {
             let guard = store_lock.lock().map_err(storage_error)?;
             Ok((board.as_str(), guard))

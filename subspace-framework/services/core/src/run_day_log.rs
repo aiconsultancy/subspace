@@ -178,7 +178,8 @@ impl RunDayLog {
     }
 
     fn write_line(&mut self, date: NaiveDate, dated: &Path, line: &[u8]) -> io::Result<()> {
-        if self.handles.as_ref().is_none_or(|open| open.date != date) {
+        let reopened = self.handles.as_ref().is_none_or(|open| open.date != date);
+        if reopened {
             self.handles = Some(OpenHandles {
                 date,
                 #[cfg(unix)]
@@ -189,6 +190,11 @@ impl RunDayLog {
         let Some(handles) = self.handles.as_mut() else {
             return Err(io::Error::other("log handles unavailable"));
         };
+        if !reopened {
+            #[cfg(unix)]
+            files::repair_permissions(&handles.dated, dated)?;
+            files::repair_permissions(&handles.live, &self.live)?;
+        }
         #[cfg(unix)]
         let dated_result =
             files::append_handle(dated, &mut handles.dated, line, self.limits.max_bytes);

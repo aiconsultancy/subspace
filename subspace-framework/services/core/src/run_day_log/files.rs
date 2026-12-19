@@ -99,17 +99,13 @@ pub(super) fn matches_path(file: &File, path: &Path) -> io::Result<bool> {
     let Some(path_meta) = regular(path)? else {
         return Ok(false);
     };
-    if !crate::private_file::is_owner_only(path)? {
-        return Ok(false);
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
         let handle_meta = file.metadata()?;
         Ok(handle_meta.nlink() > 0
             && handle_meta.dev() == path_meta.dev()
-            && handle_meta.ino() == path_meta.ino()
-            && (handle_meta.mode() & MODE_BITS) == PRIVATE_MODE)
+            && handle_meta.ino() == path_meta.ino())
     }
     #[cfg(windows)]
     {
@@ -123,6 +119,27 @@ pub(super) fn matches_path(file: &File, path: &Path) -> io::Result<bool> {
     {
         let _ = (file, path_meta);
         Ok(false)
+    }
+}
+
+/// Re-applies owner-only permissions when an existing handle's permissions
+/// drifted, without treating owner mismatch or no-op filesystems as replacement.
+pub(super) fn repair_permissions(file: &File, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (file.metadata()?.mode() & MODE_BITS) != PRIVATE_MODE {
+            crate::private_file::set_owner_only(path)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        if !crate::private_file::is_owner_only(path)? {
+            crate::private_file::set_owner_only(path)?;
+        }
+        Ok(())
     }
 }
 
