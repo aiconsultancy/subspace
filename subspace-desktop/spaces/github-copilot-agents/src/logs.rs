@@ -5,10 +5,10 @@
 //! ([`subspace_framework::client_github::copilot_agent_sessions`]). It is loaded only when the user
 //! asks for it, kept for one session at a time, and shown as Markdown.
 
-use gpui_kit::App;
+use gpui_kit::{App, AppContext as _, SharedString};
 use serde::{Deserialize, Serialize};
 use subspace_framework::client_github::copilot_agent_sessions::{LogEntry, SessionLog};
-use subspace_framework::dashboard::{PaletteCommand, Section, full_text, prefs};
+use subspace_framework::dashboard::{PaletteCommand, Section, full_text, prefs, rich};
 
 use crate::dates;
 use crate::keys::ShowLog;
@@ -37,12 +37,31 @@ const MAX_COLLAPSED: usize = 160;
 pub(crate) const UNAVAILABLE: &str = "Log unavailable.";
 pub(crate) const HEADING: &str = "Session log";
 
-/// Where a loaded log stands.
+/// Where a loaded log stands. Ready logs cache both the raw Markdown and the
+/// pre-sanitised Markdown so rendering does not regenerate or re-scan them on
+/// every frame.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum LogState {
     Loading,
-    Ready(SessionLog),
+    Ready {
+        log: SessionLog,
+        markdown: SharedString,
+        prepared: SharedString,
+    },
     Unavailable,
+}
+
+impl LogState {
+    /// Builds a ready log state, formatting and preparing its Markdown once.
+    pub(crate) fn ready(log: SessionLog) -> Self {
+        let markdown = log_markdown(&log);
+        let prepared = rich::prepare_markdown(&markdown);
+        Self::Ready {
+            log,
+            markdown: markdown.into(),
+            prepared: prepared.into(),
+        }
+    }
 }
 
 /// The session log the panel shows. A load for another row or another session
@@ -96,6 +115,18 @@ pub(crate) fn encode(key: &str, log: &SessionLog) -> Option<String> {
     encode_entries(key, log, prefs::read_cache(CACHE_FILE).as_deref())
 }
 
+/// Encodes and writes one freshly fetched session log to the on-disk cache off
+/// the UI thread.
+pub(crate) fn persist_cache(key: String, log: SessionLog, cx: &mut gpui_kit::App) {
+    cx.spawn(async move |cx| {
+        let text = cx.background_spawn(async move { encode(&key, &log) }).await;
+        if let Some(text) = text {
+            _ = cx.update(|cx| prefs::write_cache(CACHE_FILE, text, cx));
+        }
+    })
+    .detach();
+}
+
 /// The tenant of this Space's search scopes. Earlier builds named the
 /// scope by login under the tenant `github`, and one of them indexed a log
 /// under whichever account held the credential afterwards; with another
@@ -140,6 +171,15 @@ fn decode_entries(text: &str) -> Vec<CachedLog> {
 }
 
 fn encode_entries(key: &str, log: &SessionLog, previous: Option<&str>) -> Option<String> {
+    encode_entries_bounded(key, log, previous, MAX_CACHE_BYTES)
+}
+
+fn encode_entries_bounded(
+    key: &str,
+    log: &SessionLog,
+    previous: Option<&str>,
+    max_bytes: usize,
+) -> Option<String> {
     let mut entries = decode_entries(previous.unwrap_or_default());
     entries.retain(|entry| entry.key != key);
     entries.insert(
@@ -150,10 +190,28 @@ fn encode_entries(key: &str, log: &SessionLog, previous: Option<&str>) -> Option
         },
     );
     entries.truncate(MAX_CACHED_LOGS);
-    while serde_json::to_vec(&entries).ok()?.len() > MAX_CACHE_BYTES && entries.len() > 1 {
-        entries.pop();
+    let mut encoded = Vec::with_capacity(entries.len());
+    let mut total_bytes: usize = 2; // '[' and ']'
+    for (index, entry) in entries.iter().enumerate() {
+        let item = serde_json::to_string(entry).ok()?;
+        total_bytes += item.len() + usize::from(index > 0);
+        encoded.push(item);
     }
-    serde_json::to_string(&entries).ok()
+    while total_bytes > max_bytes && encoded.len() > 1 {
+        if let Some(removed) = encoded.pop() {
+            total_bytes -= removed.len() + 1;
+        }
+    }
+    let mut out = String::with_capacity(total_bytes);
+    out.push('[');
+    for (index, item) in encoded.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(item);
+    }
+    out.push(']');
+    Some(out)
 }
 
 /// Whether the session log feature is on. It is, unless it was turned off.
@@ -274,8 +332,19 @@ pub(crate) fn log_section(open: &OpenLog, task_key: &str) -> Option<Section> {
     Some(match &open.state {
         LogState::Loading => Section::text(HEADING, "Loading the session log\u{2026}"),
         LogState::Unavailable => Section::text(HEADING, UNAVAILABLE),
-        LogState::Ready(log) => Section::markdown(HEADING, log_markdown(log)),
+        LogState::Ready { markdown, .. } => Section::markdown(HEADING, markdown.clone()),
     })
+}
+
+/// The pre-sanitised Markdown body when `open` holds a ready log for `task_key`.
+pub(crate) fn prepared_log_markdown(open: &OpenLog, task_key: &str) -> Option<SharedString> {
+    if open.task_key != task_key {
+        return None;
+    }
+    match &open.state {
+        LogState::Ready { prepared, .. } => Some(prepared.clone()),
+        LogState::Loading | LogState::Unavailable => None,
+    }
 }
 
 #[cfg(test)]
@@ -368,7 +437,7 @@ mod tests {
                 text: "README.md\nsrc\nmany\nmore\nlines\n".into(),
             },
         ];
-        let section = log_section(&open(LogState::Ready(log(entries, false))), "cloud:t1").unwrap();
+        let section = log_section(&open(LogState::ready(log(entries, false))), "cloud:t1").unwrap();
         let text = body(&section);
         assert_eq!(section.heading, HEADING);
         assert!(text.contains("**User**  fix it"));
@@ -393,10 +462,10 @@ mod tests {
             }],
             true,
         );
-        let text = body(&log_section(&open(LogState::Ready(cut)), "cloud:t1").unwrap());
+        let text = body(&log_section(&open(LogState::ready(cut)), "cloud:t1").unwrap());
         assert!(text.contains("cut at 2 MB"));
         let empty =
-            body(&log_section(&open(LogState::Ready(log(Vec::new(), false))), "cloud:t1").unwrap());
+            body(&log_section(&open(LogState::ready(log(Vec::new(), false))), "cloud:t1").unwrap());
         assert_eq!(empty, "This session logged nothing.");
     }
 
@@ -408,7 +477,7 @@ mod tests {
             })
             .collect();
         let text =
-            body(&log_section(&open(LogState::Ready(log(entries, false))), "cloud:t1").unwrap());
+            body(&log_section(&open(LogState::ready(log(entries, false))), "cloud:t1").unwrap());
         assert!(text.contains("5 more entries are not shown."));
     }
 
@@ -488,5 +557,69 @@ mod tests {
         assert!(document.body.contains("find the cache bug"));
         assert_eq!(document.id, "s1");
         assert_eq!(document.navigation, r#"["cloud:t1","s1"]"#);
+    }
+
+    #[test]
+    fn encode_entries_enforces_byte_budget_and_matches_serde_json_output() {
+        let mut previous = None;
+        for index in 0..4 {
+            let entry = log(
+                vec![LogEntry::User {
+                    text: format!("entry-{index}-{}", "x".repeat(60)),
+                }],
+                false,
+            );
+            previous = super::encode_entries_bounded(
+                &format!("k{index}"),
+                &entry,
+                previous.as_deref(),
+                260,
+            );
+        }
+        let encoded = previous.expect("encoded cache");
+        assert!(
+            encoded.len() <= 260,
+            "encoded length {} must stay within byte budget",
+            encoded.len()
+        );
+        let decoded = super::decode_entries(&encoded);
+        assert_eq!(decoded[0].key, "k3");
+        assert_eq!(encoded, serde_json::to_string(&decoded).unwrap());
+
+        // Even when a single entry exceeds the budget, it is still kept.
+        let oversized = log(
+            vec![LogEntry::User {
+                text: "y".repeat(400),
+            }],
+            false,
+        );
+        let single = super::encode_entries_bounded("big", &oversized, Some(&encoded), 260).unwrap();
+        let single_decoded = super::decode_entries(&single);
+        assert_eq!(single_decoded.len(), 1);
+        assert_eq!(single_decoded[0].key, "big");
+    }
+
+    #[test]
+    fn ready_log_reuses_cached_markdown_and_prepared_markdown_across_reads() {
+        let open = open(LogState::ready(log(
+            vec![LogEntry::Assistant {
+                created: None,
+                text: "Hello <world> ".repeat(10),
+            }],
+            false,
+        )));
+        let first_section = log_section(&open, "cloud:t1").unwrap();
+        let second_section = log_section(&open, "cloud:t1").unwrap();
+        let (Body::Markdown(first), Body::Markdown(second)) =
+            (&first_section.body, &second_section.body)
+        else {
+            panic!("expected markdown sections");
+        };
+        assert_eq!(first.as_ptr(), second.as_ptr());
+
+        let first_prepared = super::prepared_log_markdown(&open, "cloud:t1").unwrap();
+        let second_prepared = super::prepared_log_markdown(&open, "cloud:t1").unwrap();
+        assert_eq!(first_prepared.as_ptr(), second_prepared.as_ptr());
+        assert!(!first_prepared.is_empty());
     }
 }
