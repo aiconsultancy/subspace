@@ -4927,18 +4927,6 @@ def engineer_units(cfg, extra, others):
     return list(files)
 
 
-def engineer_identity_ok():
-    """Whether ss-fleet-engineer, if it exists, is still this fleet's account, or None if unreadable; read-only."""
-    try:
-        current = pwd.getpwnam(engineer_install.USER)
-    except KeyError:
-        return True
-    try:
-        return account_matches(engineer_install.USER, STATE / "engineer", current)
-    except PermissionError:
-        return None
-
-
 def medical_units(cfg, extra, after):
     path = ETC / "medical.json"
     medical = cfg["medical"]
@@ -5225,22 +5213,29 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def refuse_foreign_engineer(*, revoke):
-    """Refuse an ss-fleet-engineer that is not this fleet's account, removing its rule first with revoke. False if its
-    registration cannot be read, which only a run with revoke refuses."""
-    ok = engineer_identity_ok()
-    if ok is False and revoke:
-        engineer_install.revoke_sudo()
-        raise Invalid(f"Linux user {engineer_install.USER} is outside this fleet, so its sudo rule was removed. "
-                      "Resolve the account collision.")
-    require(ok is not False, f"Linux user {engineer_install.USER} is outside this fleet. Resolve the account collision.")
-    require(ok is not None or not revoke, f"Cannot read the registration of Linux user {engineer_install.USER}.")
-    return ok is not None
+def engineer_preflight(*, real):
+    """Refuse an ss-fleet-engineer that is not this fleet's account, removing its rule first in a real run, and check
+    an existing /etc/sudoers. True, deferred, when either cannot be read, which only a real run refuses."""
+    user = engineer_install.USER
+    try:
+        ours = account_matches(user, STATE / "engineer", pwd.getpwnam(user))
+    except KeyError:
+        ours = True  # Not made yet: provision_accounts makes it.
+    except PermissionError:
+        require(not real, f"Cannot read the registration of Linux user {user}.")
+        ours = None
+    if ours is False:
+        if real:
+            engineer_install.revoke_sudo()
+            raise Invalid(f"Linux user {user} is outside this fleet, so its sudo rule was removed. Resolve the "
+                          "account collision.")
+        raise Invalid(f"Linux user {user} is outside this fleet. Resolve the account collision.")
+    return engineer_install.preflight(real=real) or ours is None
 
 
 def render(cfg, extra, prune=False, *, install=True):
     if engineer := cfg["engineer"]:
-        refuse_foreign_engineer(revoke=True)
+        engineer_preflight(real=True)
         engineer_install.check_sudo()
     else:
         engineer_install.revoke_sudo()
@@ -5792,11 +5787,8 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
-        if verb != "render" and cfg["engineer"]:
-            real = verb == "prepare"
-            account_read = refuse_foreign_engineer(revoke=real)
-            if not (engineer_install.preflight(sudo_required=real) and account_read):
-                print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
+        if verb != "render" and cfg["engineer"] and engineer_preflight(real=verb == "prepare"):
+            print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")

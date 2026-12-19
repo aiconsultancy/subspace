@@ -58,16 +58,16 @@ def check_sudoers():
     rule()
 
 
-def preflight(*, sudo_required):
-    """check_sudoers() if /etc/sudoers exists (render checks a new one). False if it cannot be read, which a real run,
-    with sudo_required, refuses."""
+def preflight(*, real):
+    """check_sudoers() if /etc/sudoers exists (render checks a new one). True, deferred, when a path exists but cannot
+    be read, which a real run refuses."""
     if not SUDOERS.exists():
-        return True
-    if not (os.access(SUDOERS, os.R_OK) and os.access(SUDOERS_D, os.R_OK | os.X_OK)):
-        require(not sudo_required, f"Cannot read {SUDOERS} and {SUDOERS_D} to check the Chief Engineer's rule.")
         return False
+    if not os.access(SUDOERS, os.R_OK) or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK):
+        require(not real, f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
+        return True
     check_sudoers()
-    return True
+    return False
 
 
 def check_sudo():
