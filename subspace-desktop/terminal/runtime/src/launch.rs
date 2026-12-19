@@ -4,9 +4,9 @@
 // qual:allow(coupling, max_instability=0.84) reason: "Starting a session draws the command, the grid, the program name, the exit mapping and the error type together, and only the session module depends on it. Every dependency points at a leaf module."
 
 use std::io::{Read, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
 
 use libghostty_vt::Terminal;
 use portable_pty::{
@@ -44,14 +44,56 @@ struct Reader {
     exited: Arc<AtomicBool>,
 }
 
+/// Non-blocking handle to a session's dedicated PTY writer thread.
+///
+/// Keeping PTY writes off the foreground thread prevents an AB-BA deadlock when
+/// a large paste echoes back and fills the bounded output channel while the
+/// foreground would otherwise be blocked inside `write_all`.
+pub(crate) struct SessionWriter {
+    sender: Sender<Vec<u8>>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl SessionWriter {
+    /// Start the session's dedicated writer thread.
+    pub(crate) fn spawn(writer: Box<dyn Write + Send>) -> Result<Self, SessionError> {
+        let (sender, receiver) = mpsc::channel();
+        let error = Arc::new(Mutex::new(None));
+        let recorded = Arc::clone(&error);
+        std::thread::Builder::new()
+            .name("subspace-terminal-writer".to_owned())
+            .spawn(move || write_until_closed(writer, &receiver, &recorded))
+            .map_err(|err| reader_error(&err))?;
+        Ok(Self { sender, error })
+    }
+
+    /// Queue bytes to be written to the PTY in strict FIFO order.
+    pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        if let Some(message) = self.last_error() {
+            return Err(message);
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.sender.send(bytes.to_vec()).map_err(|_| {
+            self.last_error()
+                .unwrap_or_else(|| "the session has closed".to_owned())
+        })
+    }
+
+    fn last_error(&self) -> Option<String> {
+        self.error.lock().ok().and_then(|guard| guard.clone())
+    }
+}
+
 /// Everything a started program leaves behind for its session.
 pub(crate) struct Started {
     /// The emulator, which holds the screen and the scrollback.
     pub(crate) terminal: Terminal<'static, 'static>,
     /// The control end of the pseudo-terminal.
     pub(crate) master: Box<dyn MasterPty + Send>,
-    /// The input end of the pseudo-terminal.
-    pub(crate) writer: Box<dyn Write + Send>,
+    /// The input end of the pseudo-terminal, driven by its writer thread.
+    pub(crate) writer: SessionWriter,
     /// The batches the reader thread sends.
     pub(crate) output: Receiver<Update>,
     /// Ends the program when a hangup does not.
@@ -62,7 +104,7 @@ pub(crate) struct Started {
     pub(crate) exited: Arc<AtomicBool>,
 }
 
-/// Open the pseudo-terminal, start the program and start its reader thread.
+/// Open the pseudo-terminal, start the program and start its reader and writer threads.
 pub(crate) fn start(
     plan: &Launch,
     size: SessionSize,
@@ -73,7 +115,8 @@ pub(crate) fn start(
     let child = spawn_child(slave.as_ref(), command::build_command(plan), program)?;
     drop(slave);
     let reader = start_reader(master.as_ref(), child)?;
-    let writer = master.take_writer().map_err(pseudo_terminal_error)?;
+    let raw_writer = master.take_writer().map_err(pseudo_terminal_error)?;
+    let writer = SessionWriter::spawn(raw_writer)?;
     Ok(Started {
         terminal,
         master,
@@ -228,6 +271,22 @@ fn send_output(reader: &mut dyn Read, sender: &SyncSender<Update>) -> bool {
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => (),
             Err(_) => return true,
+        }
+    }
+}
+
+/// Write queued input batches in order until the session closes or fails.
+fn write_until_closed(
+    mut writer: Box<dyn Write + Send>,
+    receiver: &Receiver<Vec<u8>>,
+    recorded_error: &Mutex<Option<String>>,
+) {
+    while let Ok(bytes) = receiver.recv() {
+        if let Err(error) = writer.write_all(&bytes).and_then(|()| writer.flush()) {
+            if let Ok(mut guard) = recorded_error.lock() {
+                *guard = Some(error.to_string());
+            }
+            break;
         }
     }
 }

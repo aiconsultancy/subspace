@@ -17,7 +17,6 @@
 
 // qual:allow(coupling, max_instability=0.86) reason: "The session is the crate's one orchestrator: it depends on the command, grid, exit, launch, environment and error modules, and only the crate root depends on it. Every dependency points at a leaf module, which is the direction the stable-dependencies principle asks for."
 
-use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -31,7 +30,7 @@ use crate::environment::{Probe, SystemProbe};
 use crate::error::{SessionError, emulator_error, input_error, pseudo_terminal_error};
 use crate::exit::{SessionExit, exit_marker};
 use crate::grid::SessionSize;
-use crate::launch::{self, Started, Update};
+use crate::launch::{self, SessionWriter, Started, Update};
 use crate::program::ProgramName;
 
 /// How many batches one [`Session::drain`] applies. A session that produces
@@ -82,7 +81,7 @@ pub struct Session {
     /// and the input encoders live in this crate and read it directly.
     pub(crate) terminal: Terminal<'static, 'static>,
     master: Option<Box<dyn MasterPty + Send>>,
-    writer: Option<Box<dyn Write + Send>>,
+    writer: Option<SessionWriter>,
     output: Option<Receiver<Update>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
@@ -185,14 +184,16 @@ impl Session {
         }
     }
 
-    /// Send input to the program.
+    /// Send input to the program without blocking the foreground thread.
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), SessionError> {
         let program = self.program.clone();
         let writer = self
             .writer
-            .as_mut()
+            .as_ref()
             .ok_or_else(|| input_error(&program, "the session has closed"))?;
-        write_all(writer.as_mut(), bytes).map_err(|message| input_error(&program, &message))
+        writer
+            .write(bytes)
+            .map_err(|message| input_error(&program, &message))
     }
 
     /// Tell the program and the emulator about a new grid.
@@ -385,14 +386,6 @@ fn wait_for_exit(exited: &AtomicBool, grace: Duration) -> bool {
         std::thread::sleep(SHUTDOWN_POLL);
     }
     exited.load(Ordering::SeqCst)
-}
-
-/// Write every byte, reporting the operating system message.
-fn write_all(writer: &mut dyn Write, bytes: &[u8]) -> Result<(), String> {
-    writer
-        .write_all(bytes)
-        .and_then(|()| writer.flush())
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -791,6 +784,38 @@ mod tests {
             assert!(
                 wait_until(|| process_name(pid).is_none()),
                 "the shell should be gone once the session is dropped"
+            );
+        }
+
+        #[test]
+        fn large_paste_into_echoing_pty_does_not_deadlock() {
+            let mut session = start(&command_options("/bin/cat"), &Fake::default());
+            // Send > 256 KiB in 256-byte newline-delimited lines (under canonical
+            // PTY MAX_CANON per line, yet > 256 PTY read chunks when echoed) so
+            // input writes and output draining must flow concurrently without deadlock.
+            let line = format!("{}\n", "x".repeat(256));
+            let mut payload = Vec::with_capacity(line.len() * 1_024 + 32);
+            for _ in 0..1_024 {
+                payload.extend_from_slice(line.as_bytes());
+            }
+            payload.extend_from_slice(b"PASTE_DONE_SENTINEL\n");
+            session
+                .write(&payload)
+                .expect("large paste must queue without blocking the foreground thread");
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut arrived = false;
+            while std::time::Instant::now() < deadline {
+                while session.drain_output().changed() {}
+                if screen(&session).contains("PASTE_DONE_SENTINEL") {
+                    arrived = true;
+                    break;
+                }
+                std::thread::sleep(crate::session::tests::POLL);
+            }
+            assert!(
+                arrived,
+                "echoed sentinel must arrive after draining a large paste"
             );
         }
     }
