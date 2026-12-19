@@ -53,29 +53,16 @@ where
 
 pub(super) fn repository(client: &Client, login: &str, repo: &str) -> RepoResult {
     // Keep releases before tags so a newly published release is never paired
-    // with an earlier tag snapshot, while running independent reads in parallel.
-    let (runs, environments, (releases_page, tags_page)) = std::thread::scope(|scope| {
+    // with an earlier tag snapshot, while running independent reads in parallel
+    // and skipping tags if the releases read fails.
+    let (runs, environments, releases_and_tags) = std::thread::scope(|scope| {
         let environments = scope.spawn(|| client.actions_environments(login, repo));
-        let releases_and_tags = scope.spawn(|| {
-            let releases_page = client
-                .actions_releases(login, repo)
-                .map_err(|error| error.to_string());
-            let tags_page = client
-                .actions_tags(login, repo)
-                .map_err(|error| error.to_string());
-            (releases_page, tags_page)
-        });
+        let releases_and_tags = scope.spawn(|| fetch_releases_and_tags(client, login, repo));
         let runs = client.actions_runs(login, repo, &RunFilters::default());
-        let releases_and_tags = releases_and_tags.join().unwrap_or_else(|_| {
-            (
-                Err("Failed to join releases fetch".into()),
-                Err("Failed to join tags fetch".into()),
-            )
-        });
         (
             runs,
             join_fetch(environments, "environments"),
-            releases_and_tags,
+            join_fetch(releases_and_tags, "releases"),
         )
     });
     let known = runs
@@ -83,7 +70,7 @@ pub(super) fn repository(client: &Client, login: &str, repo: &str) -> RepoResult
         .map(|page| page.items.as_slice())
         .unwrap_or_default();
     let deployments = deployments(client, login, repo, environments, known);
-    let releases = map_releases(repo, releases_page, tags_page, known);
+    let releases = map_releases(repo, releases_and_tags, known);
     let runs = map_runs(repo, runs);
     RepoResult {
         repo: repo.into(),
@@ -91,6 +78,20 @@ pub(super) fn repository(client: &Client, login: &str, repo: &str) -> RepoResult
         deployments,
         releases,
     }
+}
+
+fn fetch_releases_and_tags(
+    client: &Client,
+    login: &str,
+    repo: &str,
+) -> Result<(Page<Release>, Page<TagRef>), String> {
+    let releases = client
+        .actions_releases(login, repo)
+        .map_err(|error| error.to_string())?;
+    let tags = client
+        .actions_tags(login, repo)
+        .map_err(|error| error.to_string())?;
+    Ok((releases, tags))
 }
 
 fn join_fetch<T, E: std::fmt::Display>(
@@ -177,12 +178,10 @@ pub(super) fn approvals(
 
 fn map_releases(
     repo: &str,
-    releases: Result<Page<Release>, String>,
-    tags: Result<Page<TagRef>, String>,
+    releases_and_tags: Result<(Page<Release>, Page<TagRef>), String>,
     runs: &[WorkflowRun],
 ) -> Result<Vec<Record>, String> {
-    let releases = releases?;
-    let tags = tags?;
+    let (releases, tags) = releases_and_tags?;
     let mut records = releases
         .items
         .iter()
@@ -225,7 +224,43 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use super::map_bounded;
+    use subspace_framework::client_github::Client;
+    use subspace_framework::client_test_support::{Mock, Request};
+
+    use super::{map_bounded, repository};
+
+    #[test]
+    fn repository_skips_tags_fetch_when_releases_fail() {
+        let mock = Mock::new(|request: &Request| {
+            if request.path.contains("/releases") {
+                return (500, r#"{"message":"releases unavailable"}"#.into());
+            }
+            if request.path.contains("/actions/runs") {
+                return (200, r#"{"workflow_runs":[]}"#.into());
+            }
+            if request.path.contains("/environments") {
+                return (200, r#"{"environments":[]}"#.into());
+            }
+            (200, "[]".into())
+        });
+        let mut config = subspace_framework::core::config::Config::default();
+        config.github.token = Some(subspace_framework::core::Secret::new(
+            "test-only-nonworking",
+        ));
+        let credentials = subspace_framework::agent_tools::test_support::credentials(&config);
+        let client = Client::new(credentials).with_api_url(mock.base_url());
+
+        let result = repository(&client, "ann", "ann/app");
+        assert!(result.runs.is_ok());
+        assert!(result.deployments.is_ok());
+        assert!(result.releases.is_err());
+        let paths: Vec<String> = mock.requests().into_iter().map(|req| req.path).collect();
+        assert!(paths.iter().any(|path| path.contains("/releases")));
+        assert!(
+            !paths.iter().any(|path| path.contains("/tags")),
+            "tags must not be fetched when releases already failed; saw {paths:?}"
+        );
+    }
 
     #[test]
     fn map_bounded_preserves_order_and_respects_concurrency_limit() {

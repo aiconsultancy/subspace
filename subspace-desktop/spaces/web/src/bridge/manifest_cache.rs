@@ -87,7 +87,9 @@ struct ManifestStamp {
 #[cfg(unix)]
 impl ManifestStamp {
     fn capture(root: &Path) -> Option<Self> {
-        let root_link = FileStamp::from_metadata(&fs::symlink_metadata(root).ok()?);
+        let link_meta = fs::symlink_metadata(root).ok()?;
+        let root_is_symlink = link_meta.file_type().is_symlink();
+        let root_link = FileStamp::from_metadata(&link_meta);
         let root_target = FileStamp::from_metadata(&fs::metadata(root).ok()?);
         let canonical_root = fs::canonicalize(root).ok()?;
         let canonical_dir = FileStamp::from_metadata(&fs::metadata(&canonical_root).ok()?);
@@ -98,17 +100,13 @@ impl ManifestStamp {
         let file_link = FileStamp::from_metadata(&fs::symlink_metadata(&manifest_path).ok()?);
         let file_target = FileStamp::from_metadata(&fs::metadata(&manifest_path).ok()?);
         file_target.modified?;
-        // Re-check the configured root after reading manifest metadata so the
-        // stamp cannot combine canonical_root from one directory with metadata
-        // from another.
-        let root_link_after = FileStamp::from_metadata(&fs::symlink_metadata(root).ok()?);
-        let root_target_after = FileStamp::from_metadata(&fs::metadata(root).ok()?);
-        let canonical_after = fs::canonicalize(root).ok()?;
-        if root_link_after != root_link
-            || root_target_after.dev != root_target.dev
-            || root_target_after.ino != root_target.ino
-            || canonical_after != canonical_root
-        {
+        if !root_unchanged(
+            root,
+            root_is_symlink,
+            &root_link,
+            &root_target,
+            &canonical_root,
+        ) {
             return None;
         }
         Some(Self {
@@ -127,13 +125,46 @@ impl ManifestStamp {
             && self.root_link.is_stable(now)
     }
 
-    fn matches_opened(&self, opened: &OpenedManifest) -> bool {
+    fn matches_directory(&self, opened: &OpenedManifest) -> bool {
         self.canonical_root == opened.canonical_root
             && self.root_target.dev == opened.dir_before.dev
             && self.root_target.ino == opened.dir_before.ino
+    }
+
+    fn matches_opened(&self, opened: &OpenedManifest) -> bool {
+        self.matches_directory(opened)
             && self.file_target == opened.fd_before
             && opened.fd_before == opened.fd_after
     }
+}
+
+#[cfg(unix)]
+fn root_unchanged(
+    root: &Path,
+    root_is_symlink: bool,
+    root_link: &FileStamp,
+    root_target: &FileStamp,
+    canonical_root: &Path,
+) -> bool {
+    let (Ok(link_meta), Ok(target_meta), Ok(canonical_after)) = (
+        fs::symlink_metadata(root),
+        fs::metadata(root),
+        fs::canonicalize(root),
+    ) else {
+        return false;
+    };
+    let link_after = FileStamp::from_metadata(&link_meta);
+    let target_after = FileStamp::from_metadata(&target_meta);
+    let link_ok = link_meta.file_type().is_symlink() == root_is_symlink
+        && if root_is_symlink {
+            link_after == *root_link
+        } else {
+            link_after.dev == root_link.dev && link_after.ino == root_link.ino
+        };
+    link_ok
+        && target_after.dev == root_target.dev
+        && target_after.ino == root_target.ino
+        && canonical_after == canonical_root
 }
 
 /// Caches the filesystem metadata stamp of an already-verified manifest on Unix
@@ -199,31 +230,44 @@ impl ManifestCache {
         mut after_read: impl FnMut(),
     ) -> bool {
         const MAX_ATTEMPTS: usize = 2;
+        let mut pinned_dir: Option<(PathBuf, u64, u64)> = None;
         for _ in 0..MAX_ATTEMPTS {
-            let Some(opened) = read_opened_manifest(root) else {
-                self.verified = None;
-                return self.revalidate_from_disk(root, expected_identity);
-            };
             #[cfg(test)]
             {
                 self.revalidations += 1;
+            }
+            let Some(opened) = read_opened_manifest(root) else {
+                self.verified = None;
+                return false;
+            };
+            let current_dir = opened.directory_key();
+            if *pinned_dir.get_or_insert_with(|| current_dir.clone()) != current_dir {
+                self.verified = None;
+                return false;
             }
             after_read();
             if !opened.matches_identity(expected_identity) {
                 self.verified = None;
                 return false;
             }
-            if let Some(after) =
-                ManifestStamp::capture(root).filter(|stamp| stamp.matches_opened(&opened))
-            {
+            let Some(after) = ManifestStamp::capture(root) else {
+                self.verified = None;
+                return false;
+            };
+            if after.matches_opened(&opened) {
                 self.verified = after.is_stable(now).then_some(after);
                 return true;
+            }
+            if !after.matches_directory(&opened) {
+                self.verified = None;
+                return false;
             }
         }
         self.verified = None;
         false
     }
 
+    #[cfg(not(unix))]
     fn revalidate_from_disk(&mut self, root: &Path, expected_identity: &str) -> bool {
         #[cfg(test)]
         {
@@ -251,6 +295,14 @@ struct OpenedManifest {
 
 #[cfg(unix)]
 impl OpenedManifest {
+    fn directory_key(&self) -> (PathBuf, u64, u64) {
+        (
+            self.canonical_root.clone(),
+            self.dir_before.dev,
+            self.dir_before.ino,
+        )
+    }
+
     fn matches_identity(&self, expected_identity: &str) -> bool {
         self.manifest.as_ref().is_some_and(|manifest| {
             manifest.identity_for_canonical(&self.canonical_root) == expected_identity
@@ -442,8 +494,8 @@ mod tests {
         let mut cache = ManifestCache::new();
         let stable_now = SystemTime::now() + Duration::from_secs(5);
 
-        // Swap the folder symlink to a sibling directory containing a hardlink to the
-        // exact same manifest file after the old fd was opened and read.
+        // Swap the folder symlink to a sibling directory with a different
+        // manifest after the old fd was opened and read.
         let mut swapped = false;
         let allowed = cache.revalidate_unix_with(&link, &identity, stable_now, || {
             if !swapped {
@@ -456,10 +508,71 @@ mod tests {
             !allowed,
             "current call must be rejected when folder changes during revalidation"
         );
+        assert_eq!(
+            cache.revalidations(),
+            1,
+            "directory swap must fail closed without retrying onto the replacement directory"
+        );
         assert!(
             cache.verified.is_none(),
             "stale stamp must not be cached after mid-revalidation swap"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_cache_rejects_same_path_directory_replacement_with_identical_manifest() {
+        let host = tempfile::tempdir().expect("host tempdir");
+        let app = host.path().join("app");
+        let moved = host.path().join("app-old");
+        fs::create_dir(&app).expect("create app");
+        write_manifest(&app, "Demo", "1.0.0");
+
+        let manifest = manifest::read(&app).expect("read").expect("manifest");
+        let identity = manifest.identity(&app);
+        let mut cache = ManifestCache::new();
+        let stable_now = SystemTime::now() + Duration::from_secs(5);
+
+        // Replace `app` in place at the exact same canonical path with a new
+        // directory containing a hardlink to the original manifest (same bytes,
+        // same file inode, different directory inode).
+        let mut replaced = false;
+        let allowed = cache.revalidate_unix_with(&app, &identity, stable_now, || {
+            if !replaced {
+                replaced = true;
+                fs::rename(&app, &moved).expect("move original dir");
+                fs::create_dir(&app).expect("create replacement dir");
+                fs::hard_link(moved.join(MANIFEST), app.join(MANIFEST)).expect("hardlink manifest");
+            }
+        });
+        assert!(
+            !allowed,
+            "same-path directory replacement must fail even with an identical hardlinked manifest"
+        );
+        assert_eq!(
+            cache.revalidations(),
+            1,
+            "directory replacement must not retry onto the replacement directory"
+        );
+        assert!(cache.verified.is_none());
+
+        // Also reject same-path directory replacement with a copied identical manifest.
+        let moved2 = host.path().join("app-old-2");
+        let mut replaced_copy = false;
+        let allowed_copy = cache.revalidate_unix_with(&app, &identity, stable_now, || {
+            if !replaced_copy {
+                replaced_copy = true;
+                fs::rename(&app, &moved2).expect("move dir");
+                fs::create_dir(&app).expect("create replacement dir");
+                write_manifest(&app, "Demo", "1.0.0");
+            }
+        });
+        assert!(
+            !allowed_copy,
+            "same-path directory replacement with copied identical manifest must not be accepted on retry"
+        );
+        assert_eq!(cache.revalidations(), 2);
+        assert!(cache.verified.is_none());
     }
 
     #[cfg(unix)]
