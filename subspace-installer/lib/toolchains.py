@@ -26,7 +26,7 @@ import stat
 import subprocess
 import sys
 
-from fleet_validate import InputError, require
+from fleet_validate import Invalid, require
 
 
 APP = Path("/opt/subspace-fleet")
@@ -112,10 +112,6 @@ PACKAGE = r"[a-z0-9][a-z0-9+.-]{0,98}[a-z0-9+.]"
 MAX_VERSIONS = 8
 MAX_PACKAGES = 200
 MAX_TOOLS = 100
-
-
-# The installer's one error type, which the Chief Engineer shares (fleet_validate.py).
-Invalid = InputError
 
 
 # Configuration -------------------------------------------------------------------------------------------------

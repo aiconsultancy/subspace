@@ -59,7 +59,7 @@ class ConfigTests(unittest.TestCase):
                 ({"checkIntervalSeconds": 86401}, "between 60 and 86400"),
                 ({"checkIntervalSeconds": "300"}, "between 60 and 86400"),
                 ({"model": "bad model"}, "engineer model"),
-                ({"channel": "starbase"}, r"^IRC channel must be a channel$"),
+                ({"channel": "starbase"}, r"^IRC channel must be a channel\.$"),
                 ({"deploymentRepository": "git@example.com:example/deployment.git"}, "deploymentRepository Git URL"),
                 ({"deploymentRepository": "https://user@example.com/example/deployment.git"},
                  "deploymentRepository Git URL"),
@@ -181,7 +181,8 @@ class SettingsTests(unittest.TestCase):
             path = Path(folder) / "engineer.json"
             path.write_text(json.dumps(settings))
             loaded = engineer.load_config(path)
-        self.assertEqual((loaded.interval, loaded.irc["account"], loaded.subspace["ref"]), (300, "example-engineer", "2" * 40))
+        self.assertEqual((loaded.interval, loaded.irc.account, loaded.checkout),
+                         (300, "example-engineer", Path(settings["components"]["subspace"]["checkout"])))
 
     def test_retiring_the_engineers_units_marks_the_install_for_a_systemd_reload(self):
         with tempfile.TemporaryDirectory() as folder:

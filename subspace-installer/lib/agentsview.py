@@ -9,7 +9,7 @@ import shutil
 import tempfile
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from toolchains import Invalid
+from fleet_validate import Invalid
 
 MCP = "session_history"
 SKILL = "fleet-session-history"

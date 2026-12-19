@@ -4,8 +4,8 @@
     journal.failed_actions(target)                actions whose last attempt left target unresolved
     journal.attempts(target, action)              tries of action on target in its current ladder
     journal.blocked(target, action)               target is backing off, or for a reapply, any target's reapply is
-    journal.begin(fault, attempts, delay)         record a started run and its ladder row; returns the run ID
-    journal.settle(run, fault, outcome, verification, after, attempts=None, report=None)
+    journal.begin(fault)                          record a started run; returns the run ID
+    journal.settle(run, fault, outcome, verification, report=None, *, recovered=False)
                                                   finish a run and its ladder row, and queue its report
     journal.recover()                             runs a crash left started, as (run, Fault); unconfirmed sends
                                                   become uncertain, never resent
@@ -20,7 +20,10 @@ A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, p
 action, how often it was tried, when it may be tried again and how the last try ended. Standard library only.
 """
 
+from contextlib import closing, contextmanager
 import json
+import sqlite3
+import time
 
 from engineer_model import Action, Fault, Outcome
 from irc_client import LINE_LIMIT
@@ -43,17 +46,17 @@ VERSION = 1
 TARGET_LIMIT, DETAIL_LIMIT, IMPACT_LIMIT, PASSED_LIMIT = 75, 140, 65, 75
 
 
-def prepare(db):
+def prepare(db, *, create=True):
     db.execute("PRAGMA busy_timeout = 5000")
     version, = db.execute("PRAGMA user_version").fetchone()
-    if version == 0:
+    if create and version == 0:
         db.executescript(SCHEMA + f"PRAGMA user_version={VERSION};")
         version, = db.execute("PRAGMA user_version").fetchone()
     if version != VERSION:
         raise ValueError("Unsupported Engineer journal schema")
 
 
-def report_line(run, fault, outcome, after, scan, channel, next_step, repair_error=None, unverified=()):
+def report_line(run, fault, outcome: Outcome, after, scan, channel, next_step, repair_error=None, unverified=()):
     """The run's report: target, what was seen and why, what was done and how it ended, the checks that passed,
     the impact and next_step, within one IRC line to channel. unverified names checks the pass could not make."""
     label = {Action.REAPPLY: "installer reapply", Action.ESCALATE: "novel fault"}.get(fault.action, fault.action.value)
@@ -62,16 +65,39 @@ def report_line(run, fault, outcome, after, scan, channel, next_step, repair_err
     passed = ", ".join(name for name, ok in scan.endpoints.items() if ok)[:PASSED_LIMIT]
     detail = "; ".join(part for part in (fault.cause, repair_error) if part)
     summary = (f"Engineer #{run}: {fault.key[:TARGET_LIMIT]} {fault.observed}; {detail[:DETAIL_LIMIT]}; {label}: "
-               f"{Outcome(outcome).value} ({after}); passed: {passed or 'no endpoint checks'}; impact: {impact}")
+               f"{outcome.value} ({after}); passed: {passed or 'no endpoint checks'}; impact: {impact}")
     suffix = f"; next: {next_step}."
     limit = LINE_LIMIT - len(f"PRIVMSG {channel} :\r\n") - len(suffix)
     return summary[:limit] + suffix
 
 
 class Journal:
-    def __init__(self, db, clock):
+    def __init__(self, db, clock=time.time, *, create=True):
         self.db, self.clock = db, clock
-        prepare(db)
+        prepare(db, create=create)
+
+    @classmethod
+    @contextmanager
+    def read_only(cls, path):
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+            yield cls(db, create=False)
+
+    @classmethod
+    def summary_at(cls, path):
+        if not path.exists():
+            return {"lastPass": None, "lastRun": None, "reports": {}}
+        with cls.read_only(path) as journal:
+            return journal.summary()
+
+    def summary(self):
+        cursor = self.db.cursor()
+        cursor.row_factory = sqlite3.Row
+        row = cursor.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        run = dict(row) if row is not None else None
+        if run is not None and run["verification"] is not None:
+            run["verification"] = json.loads(run["verification"])
+        return {"lastPass": self.status("lastPass"), "lastRun": run,
+                "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
     def now(self):
         return int(self.clock())
@@ -90,31 +116,37 @@ class Journal:
             "SELECT 1 FROM retry WHERE after>? AND (target=? OR (?='reapply' AND action='reapply'))",
             (self.now(), target, action)).fetchone() is not None
 
-    def begin(self, fault, attempts, delay):
+    def begin(self, fault):
         with self.db:
             started = Outcome.STARTED.value
             run = self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) "
                                   "VALUES (?, ?, ?, ?, ?, ?)", (fault.key, self.now(), fault.observed, fault.cause,
                                                                 fault.action.value, started)).lastrowid
-            self.db.execute("INSERT OR REPLACE INTO retry VALUES (?, ?, ?, ?, ?)",
-                            (fault.key, fault.action.value, attempts + 1, self.now() + delay, started))
         return run
 
-    def settle(self, run, fault, outcome, verification, after, attempts=None, report=None):
-        """Finish run. With attempts, set its ladder row's retry time and count; without, as for a run a crash
-        interrupted, keep them but wait at least until after. A restored target leaves the rest of its ladder."""
-        target, action, outcome = fault.key, fault.action.value, Outcome(outcome)
+    def settle(self, run, fault, outcome: Outcome, verification, report=None, *, recovered=False):
+        """Only a settled, non-deferred run charges an attempt. A restored target clears the rest of its ladder."""
+        target, action = fault.key, fault.action.value
         with self.db:
             self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
                             (outcome.value, json.dumps(verification), run))
             if report is not None:
                 self.queue_report(run, report)
-            if attempts is None:
-                self.db.execute("UPDATE retry SET outcome=?, after=max(after, ?) WHERE target=? AND action=?",
-                                (outcome.value, after, target, action))
+            if outcome is Outcome.DEFERRED:
+                self.db.execute("INSERT OR IGNORE INTO retry VALUES (?, ?, 0, ?, ?)",
+                                (target, action, self.now(), outcome.value))
+                return
+            attempts = self.attempts(target, action)
+            if recovered:
+                delay = 60
+            elif fault.action is Action.RELOAD and outcome is Outcome.UNRESOLVED:
+                delay = 0  # Systemd definitions were refreshed; a persistent fault can reapply next pass.
             else:
-                self.db.execute("UPDATE retry SET after=?, outcome=?, attempts=? WHERE target=? AND action=?",
-                                (after, outcome.value, attempts, target, action))
+                delay = min(3600, 60 * 2 ** min(attempts, 6))
+            self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
+                            ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,
+                            after=max(retry.after, excluded.after), outcome=excluded.outcome""",
+                            (target, action, attempts + 1, self.now() + delay, outcome.value))
             if outcome is Outcome.RESTORED:
                 self.db.execute("DELETE FROM retry WHERE target=? AND action<>?", (target, action))
 

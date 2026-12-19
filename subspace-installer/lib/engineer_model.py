@@ -97,12 +97,14 @@ class ScanResult:
     """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults."""
     units: dict
     endpoints: dict
-    config_ok: bool
+    config_ok: bool | None
     faults: dict
 
     def checks(self):
-        return {**self.units, **self.endpoints, CONFIG: self.config_ok}
+        return {**self.units, **self.endpoints, **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
 
     def covers(self, key):
         """Whether this pass looked at key, so a key it did not see is reported as not checked."""
-        return key in self.units or key in self.endpoints or key in self.faults or key == CONFIG
+        if key == CONFIG:
+            return self.config_ok is not None
+        return key in self.units or key in self.endpoints or key in self.faults

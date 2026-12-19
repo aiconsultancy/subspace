@@ -12,32 +12,13 @@ import sys
 import tarfile
 import tempfile
 
-from runtime import Invalid, app_keys, extra_sources, fields, pattern, read_json, require, validate
+from payload import payload_entries
+from fleet_validate import Invalid
+from runtime import app_keys, extra_sources, fields, pattern, read_json, require, validate
 from runtime import IRC_CLIENT_PEM, irc_bundles
 
 
 PACKAGE = Path(__file__).resolve().parents[1]
-PAYLOAD_MODES = {"-", "0644", "0755"}
-
-
-def payload_entries(text=None):
-    """(source, installed path, mode) for each entry of lib/payload.list. Like install.sh's read, it skips blank
-    lines and any whose first word starts with #, indented or not."""
-    text = (PACKAGE / "lib/payload.list").read_text() if text is None else text
-    entries = []
-    for number, line in enumerate(text.splitlines(), 1):
-        words = line.split()
-        if not words or words[0].startswith("#"):
-            continue
-        if len(words) != 3 or words[2] not in PAYLOAD_MODES or (words[1] == "-") != (words[2] == "-"):
-            raise ValueError(f"lib/payload.list line {number}: expected <source> <installed path> <mode>, with a mode "
-                             "of 0644 or 0755, or - - for a file the installer reads where it is.")
-        entries.append(tuple(words))
-    return entries
-
-
-# Every file of the installer's payload, as install.sh installs and lists them.
-FILES = tuple(source for source, _, _ in payload_entries())
 REMOTE = """
 set -eu
 umask 077
@@ -60,7 +41,7 @@ def bundle(row, base):
     secrets = base / row["secrets"]
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
-        for name in FILES:
+        for name, _, _ in payload_entries():
             add(archive, name, (PACKAGE / name).read_bytes(), 0o700)
         for source, name in ((config, "fleet.json"), (secrets, "secrets.json")):
             flags = os.O_NONBLOCK | os.O_NOFOLLOW
