@@ -7,21 +7,28 @@ import {
   useOnAccessChange,
 } from "@/integrations/live/hooks.ts";
 
-/** Window for coalescing a burst of SSE issue events into one invalidation. */
+/** Cooldown window for coalescing bursts of SSE issue events into batched invalidations. */
 const coalesceMs = 80;
 
 /**
  * Keeps a list current: a change in a watched project reads the rows and
  * counts again, keeping what is shown; an access change forgets them (the
  * skeleton shows again) after `onAccessChange` has run. Rapid bursts of
- * live events are coalesced into a single batched invalidation.
+ * live events are coalesced (leading microtask + trailing cooldown) into
+ * batched invalidations.
  */
 export function useListLive(
   projectKeys: readonly string[],
   onAccessChange: () => void,
 ) {
   const { queryClient } = useServices();
-  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const state = useRef({
+    mounted: true,
+    microtaskPending: false,
+    dirty: false,
+    cooldown: undefined as ReturnType<typeof setTimeout> | undefined,
+  });
 
   const invalidate = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: issueKeys.lists });
@@ -29,21 +36,54 @@ export function useListLive(
   }, [queryClient]);
 
   const clearPending = useCallback(() => {
-    if (pending.current !== undefined) {
-      clearTimeout(pending.current);
-      pending.current = undefined;
+    const current = state.current;
+
+    current.microtaskPending = false;
+    current.dirty = false;
+
+    if (current.cooldown !== undefined) {
+      clearTimeout(current.cooldown);
+      current.cooldown = undefined;
     }
   }, []);
 
-  useEffect(() => clearPending, [clearPending]);
+  useEffect(() => {
+    const current = state.current;
+
+    current.mounted = true;
+
+    return () => {
+      current.mounted = false;
+      clearPending();
+    };
+  }, [clearPending]);
 
   const scheduleRefresh = useCallback(() => {
-    if (pending.current !== undefined) return;
+    const current = state.current;
 
-    pending.current = setTimeout(() => {
-      pending.current = undefined;
+    if (current.cooldown !== undefined) {
+      current.dirty = true;
+
+      return;
+    }
+
+    if (current.microtaskPending) return;
+
+    current.microtaskPending = true;
+    queueMicrotask(() => {
+      if (!current.microtaskPending || !current.mounted) return;
+
+      current.microtaskPending = false;
       invalidate();
-    }, coalesceMs);
+      current.cooldown = setTimeout(() => {
+        current.cooldown = undefined;
+
+        if (current.dirty && current.mounted) {
+          current.dirty = false;
+          invalidate();
+        }
+      }, coalesceMs);
+    });
   }, [invalidate]);
 
   useLiveRefresh(projectKeys, scheduleRefresh);

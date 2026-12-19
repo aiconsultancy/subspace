@@ -17,11 +17,15 @@ import type { UpdateRequest, UpdateTransport } from "@/lib/live/transport.ts";
  * stays open until it is aborted or `end` closes it from the server's side.
  */
 function readyTransport() {
-  const streams: { request: UpdateRequest; end: () => void }[] = [];
+  const streams: {
+    request: UpdateRequest;
+    end: () => void;
+    fail: (error: unknown) => void;
+  }[] = [];
 
   const transport: UpdateTransport = {
     open: async (request) => {
-      const { promise, resolve } = Promise.withResolvers<undefined>();
+      const { promise, resolve, reject } = Promise.withResolvers<undefined>();
 
       request.signal.addEventListener("abort", () => {
         resolve(undefined);
@@ -31,6 +35,7 @@ function readyTransport() {
         end: () => {
           resolve(undefined);
         },
+        fail: reject,
       });
       await Promise.resolve();
       request.onEvent({ event: "ready", data: "null", id: null });
@@ -59,7 +64,7 @@ describe("services", () => {
     vi.useRealTimers();
   });
 
-  it("reconnects once when a stream ends, though identity reloads", async () => {
+  it("rotates cleanly without reloading identity when a stream ends", async () => {
     const { transport, streams } = readyTransport();
     const services = createTestServices({ transport });
 
@@ -76,9 +81,31 @@ describe("services", () => {
     expect(streams).toHaveLength(1);
     expect(services.live.getStatus()).toBe("live");
 
-    // The server ends it; the next one's `ready` reloads identity.
+    // Clean server-side rotation reconnects once without reloading identity.
     streams[0]?.end();
     await vi.advanceTimersByTimeAsync(0);
+
+    expect(streams).toHaveLength(2);
+    expect(streams[1]?.request.signal.aborted).toBe(false);
+    expect(loads).not.toHaveBeenCalled();
+  });
+
+  it("reconnects once after a stream failure, though identity reloads", async () => {
+    const { transport, streams } = readyTransport();
+    const services = createTestServices({ transport });
+
+    await signInAs(services, "contributor");
+    await services.queryClient.query(identityQuery(services.api));
+
+    const loads = countIdentityLoads();
+
+    vi.useFakeTimers();
+    services.live.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // A genuine failure reloads identity once on reconnect without looping.
+    streams[0]?.fail(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(1500);
     await vi.waitFor(() => {
       expect(loads).toHaveBeenCalledTimes(1);
     });

@@ -285,6 +285,9 @@ export class LiveUpdates {
 
     if (this.running) {
       this.failures = 0;
+
+      if (this.connectedBefore) this.missedWindow = true;
+
       this.schedule(keyChangeDebounceMs);
     }
   }
