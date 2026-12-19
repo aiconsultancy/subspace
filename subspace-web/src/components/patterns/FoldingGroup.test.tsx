@@ -15,19 +15,19 @@ describe("FoldingGroup", () => {
       </FoldingGroup>,
     );
 
-    const toggle = screen.getByRole("button", { name: "Completed" });
+    const summary = screen.getByText("Completed");
 
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector("details")).not.toHaveAttribute("open");
     expect(screen.queryByText("Completed item")).toBeNull();
     await expect(axe(container)).resolves.toHaveNoViolations();
 
-    await user.click(toggle);
+    await user.click(summary);
 
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(container.querySelector("details")).toHaveAttribute("open");
     expect(screen.getByText("Completed item")).toBeVisible();
   });
 
-  it("unmounts children again when closed and keeps aria-controls valid", async () => {
+  it("unmounts children again when closed", async () => {
     const user = userEvent.setup();
 
     const { container } = render(
@@ -36,16 +36,43 @@ describe("FoldingGroup", () => {
       </FoldingGroup>,
     );
 
-    const toggle = screen.getByRole("button", { name: "In progress" });
-    const controlsId = toggle.getAttribute("aria-controls");
+    const summary = screen.getByText("In progress");
 
-    expect(controlsId).not.toBeNull();
+    expect(container.querySelector("details")).toHaveAttribute("open");
     expect(screen.getByText("Active item")).toBeVisible();
 
-    await user.click(toggle);
+    await user.click(summary);
 
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector("details")).not.toHaveAttribute("open");
     expect(screen.queryByText("Active item")).toBeNull();
     await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("follows changes to initiallyOpen when the view fold policy changes", () => {
+    const { container, rerender } = render(
+      <FoldingGroup label="Completed" initiallyOpen={false}>
+        <p>Completed item</p>
+      </FoldingGroup>,
+    );
+
+    expect(screen.queryByText("Completed item")).toBeNull();
+
+    rerender(
+      <FoldingGroup label="Completed" initiallyOpen>
+        <p>Completed item</p>
+      </FoldingGroup>,
+    );
+
+    expect(container.querySelector("details")).toHaveAttribute("open");
+    expect(screen.getByText("Completed item")).toBeVisible();
+
+    rerender(
+      <FoldingGroup label="Completed" initiallyOpen={false}>
+        <p>Completed item</p>
+      </FoldingGroup>,
+    );
+
+    expect(container.querySelector("details")).not.toHaveAttribute("open");
+    expect(screen.queryByText("Completed item")).toBeNull();
   });
 });

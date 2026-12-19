@@ -7,7 +7,6 @@ import {
 } from "./mermaid-renderer.ts";
 
 interface RenderRequest {
-  readonly id: number;
   readonly source: string;
   readonly theme: string;
 }
@@ -29,12 +28,9 @@ function defaultReply(
   reply: (payload: unknown) => void,
 ) {
   reply({
-    id: request.id,
-    diagram: {
-      svg: `<svg><title>${request.theme}:${request.source}</title></svg>`,
-      title: `${request.theme}:${request.source}`,
-      description: "",
-    },
+    svg: `<svg><title>${request.theme}:${request.source}</title></svg>`,
+    title: `${request.theme}:${request.source}`,
+    description: "",
   });
 }
 
@@ -54,14 +50,18 @@ function installFakeSandbox(): FakeSandbox {
         const { port1, port2 } = new MessageChannel();
 
         ports.push(port1);
-        port1.addEventListener("message", (event: MessageEvent<unknown>) => {
-          const request = event.data as RenderRequest;
+        port1.addEventListener(
+          "message",
+          (event: MessageEvent<unknown>) => {
+            const request = event.data as RenderRequest;
 
-          requests.push(request);
-          handler(request, (payload) => {
-            port1.postMessage(payload);
-          });
-        });
+            requests.push(request);
+            handler(request, (payload) => {
+              port1.postMessage(payload);
+            });
+          },
+          { once: true },
+        );
         port1.start();
 
         queueMicrotask(() => {
@@ -126,7 +126,7 @@ describe("renderMermaid", () => {
     }
   });
 
-  it("reuses one warm sandboxed iframe across distinct diagrams and serves cache hits without re-rendering", async () => {
+  it("isolates each cache-miss diagram in its own fresh sandboxed iframe and serves cache hits without booting another", async () => {
     const controller = new AbortController();
 
     const first = await renderMermaid(
@@ -147,7 +147,7 @@ describe("renderMermaid", () => {
       controller.signal,
     );
 
-    expect(sandbox.frameCount()).toBe(1);
+    expect(sandbox.frameCount()).toBe(2);
     expect(sandbox.requests).toHaveLength(2);
     expect(first?.title).toBe("dark:graph TD\nA-->B");
     expect(second?.title).toBe("dark:graph TD\nB-->C");
@@ -169,7 +169,7 @@ describe("renderMermaid", () => {
       controller.signal,
     );
 
-    expect(sandbox.frameCount()).toBe(1);
+    expect(sandbox.frameCount()).toBe(2);
     expect(sandbox.requests).toHaveLength(2);
     expect(dark?.title).toBe("dark:graph TD\nA-->B");
     expect(light?.title).toBe("light:graph TD\nA-->B");
@@ -197,45 +197,68 @@ describe("renderMermaid", () => {
     expect(sandbox.requests).toHaveLength(MERMAID_CACHE_LIMIT + 2);
   });
 
-  it("destroys a mid-flight iframe on abort and boots a fresh one for the next render", async () => {
-    const firstController = new AbortController();
+  it("aborts an in-flight render immediately on clearMermaidCache without hanging or repopulating the cache", async () => {
+    const controller = new AbortController();
 
-    sandbox.setHandler(() => {
-      // Simulate a slow render that is aborted before replying.
-      firstController.abort();
+    const decodeStarted = Promise.withResolvers<void>();
+    const decodeRelease = Promise.withResolvers<void>();
+
+    Object.defineProperty(HTMLImageElement.prototype, "decode", {
+      configurable: true,
+      value: async () => {
+        decodeStarted.resolve();
+        await decodeRelease.promise;
+      },
     });
 
-    const aborted = await renderMermaid(
-      "graph TD\nA-->HANG",
+    const pending = renderMermaid(
+      "graph TD\nA-->SLOW",
       "dark",
-      firstController.signal,
+      controller.signal,
     );
 
-    expect(aborted).toBeNull();
-    expect(sandbox.frameCount()).toBe(1);
+    // Wait for image.decode() to start.
+    await decodeStarted.promise;
 
-    sandbox.setHandler(defaultReply);
+    // Sign-out / access reset while decode is in flight.
+    clearMermaidCache();
+    decodeRelease.resolve();
 
-    const recovered = await renderMermaid(
-      "graph TD\nA-->OK",
+    const result = await pending;
+
+    expect(result).toBeNull();
+
+    // Subsequent render must miss the cache (the stale decode must not have repopulated it).
+    Object.defineProperty(HTMLImageElement.prototype, "decode", {
+      configurable: true,
+      value: async () => undefined,
+    });
+
+    const afterReset = await renderMermaid(
+      "graph TD\nA-->SLOW",
+      "dark",
+      controller.signal,
+    );
+
+    expect(afterReset?.title).toBe("dark:graph TD\nA-->SLOW");
+    expect(sandbox.requests).toHaveLength(2);
+  });
+
+  it("aborts a hanging iframe immediately when clearMermaidCache is called", async () => {
+    sandbox.setHandler(() => {
+      // Never reply; clearMermaidCache must settle the render immediately.
+      queueMicrotask(() => {
+        clearMermaidCache();
+      });
+    });
+
+    const result = await renderMermaid(
+      "graph TD\nA-->HANG",
       "dark",
       new AbortController().signal,
     );
 
-    expect(sandbox.frameCount()).toBe(2);
-    expect(recovered?.title).toBe("dark:graph TD\nA-->OK");
-  });
-
-  it("clears cached diagrams and tears down the warm iframe on clearMermaidCache", async () => {
-    const controller = new AbortController();
-
-    await renderMermaid("graph TD\nA-->B", "dark", controller.signal);
-    expect(sandbox.frameCount()).toBe(1);
-
-    clearMermaidCache();
-
-    await renderMermaid("graph TD\nA-->B", "dark", controller.signal);
-    expect(sandbox.frameCount()).toBe(2);
-    expect(sandbox.requests).toHaveLength(2);
+    expect(result).toBeNull();
+    expect(document.body.querySelectorAll("iframe")).toHaveLength(0);
   });
 });

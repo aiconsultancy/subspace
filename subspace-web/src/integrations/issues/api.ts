@@ -343,18 +343,32 @@ async function mapWithConcurrency<T, R>(
   if (items.length === 0) return [];
 
   const results: R[] = Array.from({ length: items.length });
-  let nextIndex = 0;
+
+  const state: { nextIndex: number; failure: { error: unknown } | null } = {
+    nextIndex: 0,
+    failure: null,
+  };
 
   async function worker(): Promise<void> {
-    const current = nextIndex;
+    if (state.failure !== null) return;
+
+    const current = state.nextIndex;
 
     if (current >= items.length) return;
 
-    nextIndex += 1;
+    state.nextIndex += 1;
 
     const item = items[current];
 
-    if (item !== undefined) results[current] = await mapper(item);
+    if (item !== undefined) {
+      try {
+        results[current] = await mapper(item);
+      } catch (error) {
+        state.failure ??= { error };
+
+        return;
+      }
+    }
 
     await worker();
   }
@@ -362,6 +376,8 @@ async function mapWithConcurrency<T, R>(
   const workers = Math.min(limit, items.length);
 
   await Promise.all(Array.from({ length: workers }, async () => worker()));
+
+  if (state.failure !== null) throw state.failure.error;
 
   return results;
 }

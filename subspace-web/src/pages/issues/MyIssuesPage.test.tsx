@@ -77,7 +77,7 @@ describe("my issues", () => {
       expect.arrayContaining(["PLAT-7", "PLAT-4", "MOB-3"]),
     );
     expect(
-      screen.getByRole("button", { name: /^In progress/u }),
+      screen.getByText(/^In progress/u, { selector: "summary" }),
     ).toBeInTheDocument();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });

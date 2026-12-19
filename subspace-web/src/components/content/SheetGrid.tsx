@@ -97,6 +97,7 @@ function SheetGridContent({ name, sheet }: SheetGridProps) {
     count: rowCount,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
+    paddingStart: ROW_HEIGHT,
     overscan: ROW_OVERSCAN,
     initialRect: INITIAL_RECT,
   });
@@ -143,10 +144,10 @@ function SheetGridContent({ name, sheet }: SheetGridProps) {
           ))}
         </colgroup>
         <thead>
-          <tr aria-rowindex={1}>
+          <tr aria-rowindex={1} className="h-[23px]">
             <th
               scope="col"
-              className="sticky top-0 left-0 z-20 border-r border-b border-line bg-muted"
+              className="sticky top-0 left-0 z-20 h-[23px] border-r border-b border-line bg-muted leading-[18px]"
             >
               <span className="sr-only">Row</span>
             </th>
@@ -154,7 +155,7 @@ function SheetGridContent({ name, sheet }: SheetGridProps) {
               <th
                 key={column.label}
                 scope="col"
-                className="sticky top-0 z-10 border-r border-b border-line bg-muted px-1 py-0.5 text-center text-xs font-normal text-muted-foreground"
+                className="sticky top-0 z-10 h-[23px] border-r border-b border-line bg-muted px-1 py-0.5 text-center text-xs leading-[18px] font-normal text-muted-foreground"
               >
                 {column.label}
               </th>
@@ -173,10 +174,14 @@ function SheetGridContent({ name, sheet }: SheetGridProps) {
             </tr>
           ) : null}
           {visibleRows.map((row) => (
-            <tr key={row.number} aria-rowindex={row.number + 1}>
+            <tr
+              key={row.number}
+              aria-rowindex={row.number + 1}
+              className="h-[23px]"
+            >
               <th
                 scope="row"
-                className="sticky left-0 z-10 border-r border-b border-line bg-muted px-1 text-center text-xs font-normal text-muted-foreground tabular-nums"
+                className="sticky left-0 z-10 h-[23px] border-r border-b border-line bg-muted px-1 py-0.5 text-center text-xs leading-[18px] font-normal text-muted-foreground tabular-nums"
               >
                 {row.number}
               </th>
@@ -186,7 +191,7 @@ function SheetGridContent({ name, sheet }: SheetGridProps) {
                   rowSpan={cell.rowSpan}
                   colSpan={cell.colSpan}
                   className={cn(
-                    "h-[23px] overflow-hidden border-r border-b border-line px-1.5 py-0.5 text-ellipsis whitespace-nowrap",
+                    "h-[23px] overflow-hidden border-r border-b border-line px-1.5 py-0.5 leading-[18px] text-ellipsis whitespace-nowrap",
                     ALIGN[cell.align],
                     cell.bold && "font-semibold",
                   )}

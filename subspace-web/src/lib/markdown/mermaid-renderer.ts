@@ -2,6 +2,7 @@ import { isRecord } from "@/lib/is-record.ts";
 
 import {
   getCachedDiagram,
+  getMermaidCacheGeneration,
   mermaidCacheKey,
   putCachedDiagram,
   registerMermaidReset,
@@ -11,7 +12,11 @@ import { canRenderMermaid } from "./mermaid-source.ts";
 import type { DiagramImage, DiagramLabels } from "./mermaid-cache.ts";
 import type { ThemeName } from "@/lib/theme.ts";
 
-export { clearMermaidCache, MERMAID_CACHE_LIMIT } from "./mermaid-cache.ts";
+export {
+  clearMermaidCache,
+  MERMAID_CACHE_LIMIT,
+  MERMAID_CACHE_MAX_BYTES,
+} from "./mermaid-cache.ts";
 
 export type { DiagramImage } from "./mermaid-cache.ts";
 
@@ -21,11 +26,6 @@ const maxSvgLength = 2_000_000;
 
 interface DiagramSvg extends DiagramLabels {
   readonly svg: string;
-}
-
-interface WarmFrame {
-  readonly frame: HTMLIFrameElement;
-  readonly port: MessagePort;
 }
 
 function readDiagram(data: unknown): DiagramSvg | null {
@@ -46,34 +46,32 @@ function readDiagram(data: unknown): DiagramSvg | null {
 
 type FrameResult = DiagramSvg | "unavailable" | null;
 
-let warmFrame: WarmFrame | null = null;
-let nextRequestId = 0;
+let activeReset = new AbortController();
 
-function destroyFrame() {
-  if (warmFrame === null) return;
-
-  warmFrame.port.close();
-  warmFrame.frame.remove();
-  warmFrame = null;
+function abortActiveRenders() {
+  activeReset.abort();
+  activeReset = new AbortController();
 }
 
-registerMermaidReset(destroyFrame);
+registerMermaidReset(abortActiveRenders);
 
 function isAborted(signal: AbortSignal) {
   return signal.aborted;
 }
 
-async function bootFrame(
+/**
+ * Renders one diagram inside a dedicated opaque-origin sandboxed iframe so
+ * untrusted Mermaid input can never observe or forge any other diagram.
+ */
+async function requestSvg(
+  source: string,
+  theme: ThemeName,
   signal: AbortSignal,
-): Promise<WarmFrame | "aborted" | null> {
-  if (warmFrame?.frame.isConnected) return warmFrame;
+  resetSignal: AbortSignal,
+): Promise<FrameResult> {
+  if (signal.aborted || resetSignal.aborted) return null;
 
-  destroyFrame();
-
-  const { promise, resolve } = Promise.withResolvers<
-    WarmFrame | "aborted" | null
-  >();
-
+  const { promise, resolve } = Promise.withResolvers<FrameResult>();
   const frame = document.createElement("iframe");
 
   frame.setAttribute("sandbox", "allow-scripts");
@@ -82,92 +80,60 @@ async function bootFrame(
   frame.tabIndex = -1;
   frame.src = framePath;
 
+  let channelPort: MessagePort | null = null;
+  let booted = false;
+
   const timeout = setTimeout(() => {
-    cleanup();
-    frame.remove();
-    resolve(null);
+    finish(booted ? null : "unavailable");
   }, renderTimeout);
 
-  function cleanup() {
+  function finish(result: FrameResult) {
     clearTimeout(timeout);
-    globalThis.removeEventListener("message", ready);
-    signal.removeEventListener("abort", abort);
-  }
+    globalThis.removeEventListener("message", onReady);
+    signal.removeEventListener("abort", onAbort);
+    resetSignal.removeEventListener("abort", onAbort);
 
-  function abort() {
-    cleanup();
+    if (channelPort !== null) {
+      channelPort.removeEventListener("message", onReply);
+      channelPort.close();
+      channelPort = null;
+    }
+
     frame.remove();
-    resolve("aborted");
+    resolve(result);
   }
 
-  function ready(event: MessageEvent<unknown>) {
-    const offeredPort = event.ports[0];
+  function onAbort() {
+    finish(null);
+  }
+
+  function onReply({ data }: MessageEvent<unknown>) {
+    finish(readDiagram(data));
+  }
+
+  function onReady(event: MessageEvent<unknown>) {
+    const port = event.ports[0];
 
     if (
       event.source !== frame.contentWindow ||
       event.origin !== "null" ||
       event.data !== "mermaid-ready" ||
-      offeredPort === undefined
+      port === undefined
     )
       return;
 
-    cleanup();
-    offeredPort.start();
-    warmFrame = { frame, port: offeredPort };
-    resolve(warmFrame);
+    booted = true;
+    globalThis.removeEventListener("message", onReady);
+    channelPort = port;
+    port.addEventListener("message", onReply, { once: true });
+    port.start();
+    port.postMessage({ source, theme });
   }
 
-  signal.addEventListener("abort", abort, { once: true });
-  globalThis.addEventListener("message", ready);
+  signal.addEventListener("abort", onAbort, { once: true });
+  resetSignal.addEventListener("abort", onAbort, { once: true });
+  globalThis.addEventListener("message", onReady);
   document.body.append(frame);
-
-  return promise;
-}
-
-async function requestSvg(
-  source: string,
-  theme: ThemeName,
-  signal: AbortSignal,
-): Promise<FrameResult> {
-  const booted = await bootFrame(signal);
-
-  if (booted === "aborted") return null;
-
-  if (booted === null) return "unavailable";
-
-  const requestId = ++nextRequestId;
-  const { port } = booted;
-  const { promise, resolve } = Promise.withResolvers<FrameResult>();
-
-  const timeout = setTimeout(() => {
-    cleanup();
-    destroyFrame();
-    resolve(null);
-  }, renderTimeout);
-
-  function cleanup() {
-    clearTimeout(timeout);
-    port.removeEventListener("message", onReply);
-    signal.removeEventListener("abort", abort);
-  }
-
-  function abort() {
-    cleanup();
-    // Tear down a mid-flight iframe so the next render never receives a late reply.
-    destroyFrame();
-    resolve(null);
-  }
-
-  function onReply({ data }: MessageEvent<unknown>) {
-    if (!isRecord(data) || data["id"] !== requestId) return;
-
-    cleanup();
-    resolve(readDiagram(data["diagram"]));
-  }
-
-  signal.addEventListener("abort", abort, { once: true });
-  port.addEventListener("message", onReply);
-  port.postMessage({ id: requestId, source, theme });
 
   return promise;
 }
@@ -199,13 +165,20 @@ export async function renderMermaid(
   try {
     if (isAborted(signal) || queue.unavailable) return null;
 
+    const generation = getMermaidCacheGeneration();
+    const resetSignal = activeReset.signal;
     const queuedHit = getCachedDiagram(key);
 
     if (queuedHit !== undefined) return queuedHit;
 
-    const diagram = await requestSvg(trimmed, theme, signal);
+    const diagram = await requestSvg(trimmed, theme, signal, resetSignal);
 
-    signal.throwIfAborted();
+    if (
+      isAborted(signal) ||
+      isAborted(resetSignal) ||
+      generation !== getMermaidCacheGeneration()
+    )
+      return null;
 
     if (diagram === "unavailable") {
       queue.unavailable = true;
@@ -220,13 +193,20 @@ export async function renderMermaid(
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(diagram.svg)}`;
     await image.decode();
 
+    if (
+      isAborted(signal) ||
+      isAborted(resetSignal) ||
+      generation !== getMermaidCacheGeneration()
+    )
+      return null;
+
     const result: DiagramImage = {
       url: image.src,
       title: diagram.title,
       description: diagram.description,
     };
 
-    putCachedDiagram(key, result);
+    putCachedDiagram(key, result, generation);
 
     return result;
   } catch {

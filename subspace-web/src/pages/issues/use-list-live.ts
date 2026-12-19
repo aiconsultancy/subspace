@@ -53,10 +53,23 @@ export function useListLive(
     current.mounted = true;
 
     return () => {
+      const hadPending = current.dirty || current.microtaskPending;
+
       current.mounted = false;
       clearPending();
+
+      if (hadPending) {
+        void queryClient.invalidateQueries({
+          queryKey: issueKeys.lists,
+          refetchType: "none",
+        });
+        void queryClient.invalidateQueries({
+          queryKey: issueKeys.counts,
+          refetchType: "none",
+        });
+      }
     };
-  }, [clearPending]);
+  }, [clearPending, queryClient]);
 
   const scheduleRefresh = useCallback(() => {
     const current = state.current;

@@ -20,13 +20,13 @@ function content() {
 }
 
 function milestoneDisclosure() {
-  const button = content()
+  const summary = content()
     .getByText("M2 Sessions end to end")
-    .closest("button");
+    .closest("summary");
 
-  if (button === null) throw new Error("Missing milestone disclosure.");
+  if (summary === null) throw new Error("Missing milestone disclosure.");
 
-  return button;
+  return summary;
 }
 
 function pagedResponse(

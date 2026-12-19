@@ -36,11 +36,13 @@ function content() {
 }
 
 function disclosure(title: string) {
-  const button = content().getByText(title, { exact: true }).closest("button");
+  const summary = content()
+    .getByText(title, { exact: true })
+    .closest("summary");
 
-  if (button === null) throw new Error("Missing group disclosure.");
+  if (summary === null) throw new Error("Missing group disclosure.");
 
-  return button;
+  return summary;
 }
 
 function readOneEvidenceRowPerPage() {
