@@ -1,8 +1,10 @@
 """Offline existing-network setup, TLS, lockdown and audit checks."""
 
 from contextlib import ExitStack
+import grp
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shutil
@@ -973,7 +975,7 @@ else:
 
 class AuditTests(unittest.TestCase):
     def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
-              isolation="", key_vault=False, fleet_output=None, fleet_policy=None):
+              isolation="", key_vault=False, fleet_output=None, fleet_policy=None, sudoers=None, engineer=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -1030,14 +1032,24 @@ esac
                     (fleet / f"engine-{member}.json").write_text(json.dumps({"port": port}))
             if fleet_policy is not None:
                 (fleet / "firewall.nft").write_text(fleet_policy)
+            if engineer:
+                (fleet / "engineer.json").write_text("{}")
+            (root / "sudoers.d").mkdir()
+            for name, text in (sudoers or {}).items():
+                (root / "sudoers.d" / name).write_text(text)
+                (root / "sudoers.d" / name).chmod(0o440)
             program = (VM / "audit.sh").read_text().replace("export PATH=", f'export PATH="{bin_dir}":', 1)
             program = re.sub(r"^here=.*$", 'here="$AUDIT_VM"', program, flags=re.M)
             program = re.sub(r"^\(\( EUID == 0 \)\).*$", "", program, flags=re.M)
             # Use only fixtures, never live host files or firewall. The fixture owns its answers, not root.
             program = program.replace('/root/fleet', str(root)).replace('[[ $owner != root ]]',
                                                                          '[[ $owner != "$(id -un)" ]]')
-            for path in ("/etc/subspace-lockdown", "/etc/subspace-fleet", "/etc/subspace-private-network", "/root/irc"):
+            for path in ("/etc/subspace-lockdown", "/etc/subspace-fleet", "/etc/subspace-private-network", "/root/irc",
+                         "/etc/sudoers.d"):
                 program = program.replace(path, str(root / Path(path).name))
+            # The fixture's files are the test user's, as the installer's are root's.
+            program = program.replace("'root:root 440'", f"'{pwd.getpwuid(os.getuid()).pw_name}:"
+                                                         f"{grp.getgrgid(os.getgid()).gr_name} 440'")
             script = root / "audit.sh"
             script.write_text(program)
             return subprocess.run(["bash", str(script)], text=True, capture_output=True, env={
@@ -1048,6 +1060,22 @@ esac
                 "AUDIT_NEAR_EXPIRY": "yes" if near_expiry else "no",
                 "AUDIT_FLEET_OUTPUT": fleet_output or "",
             })
+
+    def test_only_the_chief_engineers_own_sudoers_rule_is_expected(self):
+        rule = "ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n"
+        expected = "PASS  The Chief Engineer has the passwordless sudo its role needs, from its own drop-in."
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True)
+        self.assertIn(expected, result.stdout)
+        # Without the drop-in there is nothing to report.
+        result = self.audit("", choice="", sudoers={"90-cloud-init-users": "ubuntu ALL=(ALL) NOPASSWD: ALL\n"})
+        self.assertNotIn("passwordless sudo", result.stdout)
+        # A changed rule fails; one left behind after the Engineer is turned off warns.
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": "ss-ouzel ALL=(ALL) NOPASSWD: ALL\n"},
+                            engineer=True)
+        self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer differs from the installer's rule\.")
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule})
+        self.assertRegex(result.stdout, r"WARN  \S+/ss-fleet-engineer grants passwordless sudo, but the Chief Engineer is off\.")
+        self.assertNotIn(expected, result.stdout)
 
     def test_metadata_requires_the_live_jump_and_every_endpoint_rule(self):
         isolation = network.isolation_rules([], metadata_users=[])

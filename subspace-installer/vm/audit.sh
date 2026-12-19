@@ -423,6 +423,20 @@ else
     warn 'Unattended security upgrades are off. Enable them: sudo apt-get install unattended-upgrades'
 fi
 
+# 9. The Chief Engineer's passwordless sudo: its own drop-in, exactly as the installer writes it, and only while it is on.
+engineer_sudoers=/etc/sudoers.d/ss-fleet-engineer
+engineer_rule='ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL'
+if [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
+    if [[ ! -f /etc/subspace-fleet/engineer.json ]]; then
+        warn "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off. Re-run the installer to remove it."
+    elif [[ ! -L $engineer_sudoers && $(stat -c '%U:%G %a' "$engineer_sudoers") == 'root:root 440' &&
+            $(cat "$engineer_sudoers") == "$engineer_rule" ]]; then
+        pass 'The Chief Engineer has the passwordless sudo its role needs, from its own drop-in.'
+    else
+        fail "$engineer_sudoers differs from the installer's rule. Re-run the installer to restore it."
+    fi
+fi
+
 if (( failures )); then
     printf '\n%d check(s) FAILED. Fix them before using this VM.\n' "$failures"
     exit 1
