@@ -87,6 +87,7 @@ struct IssueDetailView: View {
                 }
             }
         }
+        .environment(\.issueMarkdownCache, store.markdownCache)
         .task(id: id) {
             await store.open(id)
         }
@@ -387,7 +388,10 @@ struct IssueDetailView: View {
             } else if let description = detail.description,
                 !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             {
-                IssueMarkdownView(markdown: description)
+                IssueMarkdownView(
+                    markdown: description,
+                    cacheKey: .init(id: "description:\(detail.id)", revision: 0)
+                )
                     .accessibilityIdentifier("issueDetail.markdownDescription")
             } else {
                 Text("No description provided.")
@@ -418,26 +422,31 @@ struct IssueDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(detail.comments) { comment in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(comment.author.attribution)
-                                .font(.caption.weight(.semibold))
-                            Spacer()
-                            if let date = try? Date(comment.createdAt, strategy: .iso8601) {
-                                Text(date, format: .dateTime.day().month().year().hour().minute())
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(detail.comments) { comment in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(comment.author.attribution)
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                if let date = try? Date(comment.createdAt, strategy: .iso8601) {
+                                    Text(date, format: .dateTime.day().month().year().hour().minute())
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
+                            IssueMarkdownView(
+                                markdown: comment.body,
+                                cacheKey: .init(id: "comment:\(comment.id)", revision: comment.version)
+                            )
                         }
-                        IssueMarkdownView(markdown: comment.body)
+                        .padding(12)
+                        .background(
+                            Color(.secondarySystemBackground),
+                            in: RoundedRectangle(cornerRadius: 10)
+                        )
+                        .accessibilityIdentifier("issueDetail.comment.\(comment.id)")
                     }
-                    .padding(12)
-                    .background(
-                        Color(.secondarySystemBackground),
-                        in: RoundedRectangle(cornerRadius: 10)
-                    )
-                    .accessibilityIdentifier("issueDetail.comment.\(comment.id)")
                 }
             }
 

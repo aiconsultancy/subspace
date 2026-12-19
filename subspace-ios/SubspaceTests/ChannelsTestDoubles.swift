@@ -11,16 +11,24 @@ final class FakeChannelsCore: ChannelsClientProtocol, @unchecked Sendable {
     /// Anchors whose `after` page fails, as a folded or dropped anchor does.
     var missingAnchors: Set<Int64> = []
     private(set) var calls: [String] = []
+    private(set) var mainThreadCalls: [String] = []
     private(set) var observer: (any ChannelsObserver)?
     private(set) var provider: (any IrcCredentialProvider)?
     private(set) var configured: [IrcNetworkConfig] = []
 
     private func record(_ call: String) {
-        lock.withLock { calls.append(call) }
+        let onMain = Thread.isMainThread
+        lock.withLock {
+            calls.append(call)
+            if onMain { mainThreadCalls.append(call) }
+        }
     }
 
     func clearCalls() {
-        lock.withLock { calls.removeAll() }
+        lock.withLock {
+            calls.removeAll()
+            mainThreadCalls.removeAll()
+        }
     }
 
     func configureNetworks(configs: [IrcNetworkConfig], highlights: [String]) throws {
@@ -54,6 +62,18 @@ final class FakeChannelsCore: ChannelsClientProtocol, @unchecked Sendable {
 
     func loadHistory(buffer: UInt64, limit: UInt16) throws { record("history \(buffer)") }
     func markRead(buffer: UInt64) throws { record("read \(buffer)") }
+    func markReadThrough(buffer: UInt64, maxSeq: Int64?) throws {
+        if let maxSeq, let lines = held[buffer], !lines.isEmpty {
+            guard let index = lines.lastIndex(where: { $0.seq == maxSeq }),
+                  index == lines.index(before: lines.endIndex)
+            else { return }
+        }
+        record("read \(buffer)")
+    }
+    func members(buffer: UInt64) throws -> [IrcMember] {
+        record("members \(buffer)")
+        return []
+    }
     func openQuery(networkId: String, nick: String) throws { record("query \(networkId) \(nick)") }
     func partChannel(buffer: UInt64, reason: String) throws { record("part \(buffer)") }
     func react(buffer: UInt64, msgid: String, reaction: String) throws { record("react \(buffer) \(msgid) \(reaction)") }
@@ -67,7 +87,10 @@ final class FakeChannelsCore: ChannelsClientProtocol, @unchecked Sendable {
     func setCredentialProvider(provider: (any IrcCredentialProvider)?) { self.provider = provider }
     func setObserver(observer: (any ChannelsObserver)?) { self.observer = observer }
     func shutdown() { record("shutdown") }
-    func snapshot() -> ChannelsSnapshot { state }
+    func snapshot() -> ChannelsSnapshot {
+        record("snapshot")
+        return state
+    }
 }
 
 enum ChannelsFixture {
@@ -89,7 +112,7 @@ enum ChannelsFixture {
     static func buffer(_ id: UInt64, _ target: IrcTarget, unread: UInt64 = 0, mentions: UInt64 = 0) -> IrcBufferState {
         IrcBufferState(
             id: id, key: IrcBufferKey(networkId: network, target: target), topic: nil, joined: true,
-            unreadCount: unread, mentionCount: mentions, members: [], newestSeq: nil, historyState: .idle
+            unreadCount: unread, mentionCount: mentions, newestSeq: nil, historyState: .idle
         )
     }
 

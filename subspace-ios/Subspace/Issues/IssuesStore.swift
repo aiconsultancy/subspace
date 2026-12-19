@@ -43,6 +43,8 @@ struct IssuesSnapshot: Equatable, Sendable {
     /// When the list last loaded.
     fileprivate(set) var lastReadAt: Date?
     fileprivate(set) var details: [String: IssueDetail] = [:]
+    /// Issue IDs in least-recently-used to most-recently-used order for bounded cache eviction.
+    fileprivate(set) var detailOrder: [String] = []
     fileprivate(set) var openIssue: OpenIssue?
     fileprivate(set) var quickJump: QuickJump?
     fileprivate(set) var saving: Set<String> = []
@@ -75,12 +77,18 @@ struct IssuesSnapshot: Equatable, Sendable {
 @MainActor
 @Observable
 final class IssuesStore {
+    /// Default upper bound on cached `IssueDetail` values kept in memory.
+    static let defaultMaxCachedDetails = 64
+
     private(set) var snapshot = IssuesSnapshot()
 
     @ObservationIgnored private let service: any IssuesService
     /// The unsent text the detail, editor and create screens bind to.
     @ObservationIgnored let drafts: DraftStore
+    /// Store-owned Markdown block cache cleared and generation-fenced on refusal or teardown.
+    @ObservationIgnored let markdownCache = IssueMarkdownCache()
     @ObservationIgnored private let debounce: Duration
+    @ObservationIgnored private let maxCachedDetails: Int
     /// Only asks for the identity check: whether to end the session is decided there.
     @ObservationIgnored private let onRevoked: @MainActor () -> Void
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
@@ -91,17 +99,28 @@ final class IssuesStore {
     /// on in a scope it has left, and only the end cancels them.
     @ObservationIgnored private var writes: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var nextWrite = 0
+    /// Higher live versions seen while a write for a closed issue was in flight, so a stale
+    /// write response cannot repopulate the cache before the list reload lands.
+    @ObservationIgnored private var invalidatedWriteVersions: [String: Int64] = [:]
+    /// Group keys the user manually paged since the latest list load, so background
+    /// pagination reconciliation yields ownership of those groups.
+    @ObservationIgnored private var manualPageGroups: Set<String> = []
+    /// Intended expanded/paged state preserved across superseding same-scope
+    /// live reloads while background pagination reconciliation is in flight.
+    @ObservationIgnored private var activeReconciliationPlans: [String: PaginationPlan] = [:]
 
     init(
         service: any IssuesService,
         drafts: DraftStore,
         debounce: Duration = .milliseconds(250),
+        maxCachedDetails: Int = defaultMaxCachedDetails,
         onRevoked: @escaping @MainActor () -> Void = {},
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.service = service
         self.drafts = drafts
         self.debounce = debounce
+        self.maxCachedDetails = max(1, maxCachedDetails)
         self.onRevoked = onRevoked
         self.sleep = sleep
     }
@@ -112,31 +131,76 @@ final class IssuesStore {
         await startReload(debounced: debounced)?.value
     }
 
+    private struct PaginationPlan: Sendable {
+        let wasExpanded: Bool
+        let targetCount: Int
+    }
+
     @discardableResult
-    private func startReload(debounced: Bool = false) -> Task<Void, Never>? {
+    private func startReload(debounced: Bool = false, preservePagination: Bool = false) -> Task<Void, Never>? {
         guard scope != nil else { return nil }
         mutate { $0.listLoading = true }
         let tab = snapshot.tab
         let filters = snapshot.filters
+        let plans: [String: PaginationPlan]
+        if preservePagination {
+            var merged = activeReconciliationPlans
+            for group in snapshot.groups {
+                let targetCount = group.more == .loading ? group.rows.count + 1 : group.rows.count
+                let current = PaginationPlan(wasExpanded: group.more != .unread, targetCount: targetCount)
+                if let prior = merged[group.key] {
+                    merged[group.key] = PaginationPlan(
+                        wasExpanded: prior.wasExpanded || current.wasExpanded,
+                        targetCount: max(prior.targetCount, current.targetCount)
+                    )
+                } else {
+                    merged[group.key] = current
+                }
+            }
+            plans = merged
+            activeReconciliationPlans = merged
+        } else {
+            plans = [:]
+            activeReconciliationPlans.removeAll()
+        }
         let origin = scope
         let read = scope?.beginListRead()
         return start(.list, .account, debounce: debounced ? debounce : nil) { [weak self] service in
             let catalogue = try await service.catalogue()
             // Listen before the list is read, so no edit falls between the two.
             await self?.listen(to: catalogue, in: origin, read: read)
-            var filters = filters
-            if case .project(let key) = filters.projectScope, !catalogue.projects.contains(where: { $0.key == key }) {
-                filters.projectScope = .allProjects
+            var resolvedFilters = filters
+            if case .project(let key) = resolvedFilters.projectScope, !catalogue.projects.contains(where: { $0.key == key }) {
+                resolvedFilters.projectScope = .allProjects
             }
-            let list = try await service.listIssues(tab: tab, filters: filters)
-            return ListRead(catalogue: catalogue, filters: filters, list: list)
-        } apply: { state, read in
+            let list = try await service.listIssues(tab: tab, filters: resolvedFilters)
+            let reconciliationPlans = (preservePagination && resolvedFilters == filters) ? plans : [:]
+            return ListRead(
+                catalogue: catalogue,
+                tab: tab,
+                filters: resolvedFilters,
+                list: list,
+                plans: reconciliationPlans
+            )
+        } apply: { [weak self] state, read in
+            self?.manualPageGroups.removeAll()
+            self?.activeReconciliationPlans = read.plans
             state.catalogue = read.catalogue
             state.filters = read.filters
-            state.groups = read.list.groups
+            let merged = Self.mergeAndDeduplicate(
+                incoming: read.list.groups,
+                previous: state.rows,
+                details: state.details,
+                tab: read.tab,
+                filters: read.filters
+            )
+            state.groups = merged.groups
             state.listLoading = false
             state.lastReadAt = Date()
             state.phase = .ready
+            if merged.needsRevalidation {
+                self?.requestLiveReload()
+            }
             // Rows from before an access change stay until this list replaces them; details and
             // Quick Jump matches go with their project.
             let allowed = Set(read.catalogue.projects.map(\.id))
@@ -152,6 +216,148 @@ final class IssuesStore {
                 state.groups[index].more = .failed
             }
         }
+    }
+
+    /// Reconciles previously expanded/paged groups AFTER the fresh first page has
+    /// already been published, keeping the list responsive and cancelling cleanly
+    /// whenever a newer list load, scope swap, or manual page request supersedes it.
+    private func startReconcilePagination(
+        plans: [String: PaginationPlan],
+        tab: IssueListTab,
+        filters: IssueFilters,
+        origin: Scope
+    ) {
+        guard origin === scope else { return }
+        let token = origin.claim(.reconcilePagination)
+        let service = service
+        let groupKeys = snapshot.groups.map(\.key)
+        let task = Task { [weak self] in
+            defer {
+                if origin.finish(.reconcilePagination, token), origin === self?.scope, let self {
+                    for key in Array(self.activeReconciliationPlans.keys)
+                        where !self.manualPageGroups.contains(key)
+                    {
+                        self.activeReconciliationPlans.removeValue(forKey: key)
+                    }
+                }
+            }
+            let maxPagesPerGroup = 10
+            let maxTotalPages = 12
+            var totalPagesFetched = 0
+            for groupKey in groupKeys {
+                guard let self,
+                      !Task.isCancelled,
+                      origin === self.scope,
+                      origin.isCurrent(.reconcilePagination, token),
+                      totalPagesFetched < maxTotalPages,
+                      !self.manualPageGroups.contains(groupKey),
+                      let plan = plans[groupKey]
+                else { continue }
+                var pagesFetched = 0
+                do {
+                    if plan.wasExpanded,
+                       let group = self.snapshot.groups.first(where: { $0.key == groupKey }),
+                       group.more == .unread
+                    {
+                        let page = try await service.loadMoreIssues(IssuePageRequest(
+                            groupKey: group.key,
+                            stateId: group.stateId,
+                            stateKind: group.kind,
+                            cursor: nil,
+                            tab: tab,
+                            filters: filters
+                        ))
+                        guard !Task.isCancelled,
+                              origin === self.scope,
+                              origin.isCurrent(.reconcilePagination, token)
+                        else { return }
+                        if self.manualPageGroups.contains(groupKey) { continue }
+                        if self.applyReconciledPage(page, to: groupKey, replaces: true) {
+                            self.requestLiveReload()
+                        }
+                        pagesFetched += 1
+                        totalPagesFetched += 1
+                    }
+                    while pagesFetched < maxPagesPerGroup,
+                          totalPagesFetched < maxTotalPages,
+                          !Task.isCancelled,
+                          origin === self.scope,
+                          origin.isCurrent(.reconcilePagination, token),
+                          !self.manualPageGroups.contains(groupKey),
+                          let group = self.snapshot.groups.first(where: { $0.key == groupKey }),
+                          group.rows.count < plan.targetCount,
+                          group.more == .available,
+                          let cursor = group.nextCursor
+                    {
+                        let page = try await service.loadMoreIssues(IssuePageRequest(
+                            groupKey: group.key,
+                            stateId: group.stateId,
+                            stateKind: group.kind,
+                            cursor: cursor,
+                            tab: tab,
+                            filters: filters
+                        ))
+                        guard !Task.isCancelled,
+                              origin === self.scope,
+                              origin.isCurrent(.reconcilePagination, token)
+                        else { return }
+                        if self.manualPageGroups.contains(groupKey) { break }
+                        if self.applyReconciledPage(page, to: groupKey, replaces: false) {
+                            self.requestLiveReload()
+                        }
+                        pagesFetched += 1
+                        totalPagesFetched += 1
+                    }
+                } catch is CancellationError {
+                    return
+                } catch let error as IssueServiceError where error == .failure(.deviceRevoked) {
+                    if self.scope != nil { self.onRevoked() }
+                    return
+                } catch let error as IssueServiceError where error == .failure(.forbidden) {
+                    if origin === self.scope, origin.isCurrent(.reconcilePagination, token) {
+                        self.refuse()
+                    }
+                    return
+                } catch {
+                    guard !Task.isCancelled,
+                          origin === self.scope,
+                          origin.isCurrent(.reconcilePagination, token),
+                          !self.manualPageGroups.contains(groupKey)
+                    else { continue }
+                    self.mutate { state in
+                        if let index = state.groups.firstIndex(where: { $0.key == groupKey }) {
+                            state.groups[index].more = .failed
+                        }
+                    }
+                }
+            }
+        }
+        origin.hold(.reconcilePagination, task)
+    }
+
+    private func applyReconciledPage(
+        _ page: IssuePageResponse,
+        to groupKey: String,
+        replaces: Bool,
+        keepLoadingIfBelow: Int? = nil
+    ) -> Bool {
+        var needsRevalidation = false
+        mutate { state in
+            let result = Self.applyPage(
+                page,
+                to: groupKey,
+                replaces: replaces,
+                keepLoadingIfBelow: keepLoadingIfBelow,
+                groups: state.groups,
+                previousRows: state.rows,
+                details: state.details,
+                tab: state.tab,
+                filters: state.filters
+            )
+            state.groups = result.groups
+            needsRevalidation = result.needsRevalidation
+        }
+        return needsRevalidation
     }
 
     func select(tab: IssueListTab) async {
@@ -175,34 +381,77 @@ final class IssuesStore {
     }
 
     func loadMore(group key: String) async {
-        guard scope != nil, !snapshot.listLoading,
+        guard let origin = scope, !snapshot.listLoading,
               let index = snapshot.groups.firstIndex(where: { $0.key == key }),
               [.available, .unread, .failed].contains(snapshot.groups[index].more)
         else { return }
-        let group = snapshot.groups[index]
-        let replaces = group.more == .unread
+        let initialReplaces = snapshot.groups[index].more == .unread
+        let targetCount = activeReconciliationPlans[key]?.targetCount ?? 0
+        let effectiveTarget = max(targetCount, snapshot.groups[index].rows.count + 1)
+        let tab = snapshot.tab
+        let filters = snapshot.filters
+        manualPageGroups.insert(key)
+        activeReconciliationPlans[key] = PaginationPlan(wasExpanded: true, targetCount: effectiveTarget)
         mutate { $0.groups[index].more = .loading }
-        let request = IssuePageRequest(
-            groupKey: key, stateId: group.stateId, stateKind: group.kind,
-            cursor: group.nextCursor, tab: snapshot.tab, filters: snapshot.filters
-        )
-        await start(.page(key), .account) { service in
-            try await service.loadMoreIssues(request)
-        } apply: { state, page in
-            guard let index = state.groups.firstIndex(where: { $0.key == key }) else { return }
-            if replaces {
-                state.groups[index].rows = page.items
-            } else {
-                let seen = Set(state.groups[index].rows.map(\.id))
-                state.groups[index].rows += page.items.filter { !seen.contains($0.id) }
+        let token = origin.claim(.page(key))
+        let service = service
+        let task = Task { [weak self] in
+            defer {
+                if origin.finish(.page(key), token), origin === self?.scope {
+                    self?.manualPageGroups.remove(key)
+                    self?.activeReconciliationPlans.removeValue(forKey: key)
+                }
             }
-            state.groups[index].more = page.more
-            state.groups[index].nextCursor = page.nextCursor
-        } otherwise: { state, _ in
-            if let index = state.groups.firstIndex(where: { $0.key == key }) {
-                state.groups[index].more = .failed
+            guard let self else { return }
+            var replaces = initialReplaces
+            var pagesFetched = 0
+            let maxPagesPerGroup = 10
+            var hasMore = true
+            while pagesFetched < maxPagesPerGroup,
+                  !Task.isCancelled,
+                  origin === self.scope,
+                  origin.isCurrent(.page(key), token),
+                  let group = self.snapshot.groups.first(where: { $0.key == key }),
+                  pagesFetched == 0 || (group.rows.count < targetCount && hasMore)
+            {
+                let request = IssuePageRequest(
+                    groupKey: key, stateId: group.stateId, stateKind: group.kind,
+                    cursor: replaces ? nil : group.nextCursor, tab: tab, filters: filters
+                )
+                do {
+                    let page = try await service.loadMoreIssues(request)
+                    guard !Task.isCancelled, origin === self.scope, origin.isCurrent(.page(key), token) else { return }
+                    let keepTarget = (pagesFetched + 1 < maxPagesPerGroup && page.more == .available) ? targetCount : nil
+                    if self.applyReconciledPage(page, to: key, replaces: replaces, keepLoadingIfBelow: keepTarget) {
+                        self.requestLiveReload()
+                    }
+                    hasMore = page.more == .available
+                    replaces = false
+                    pagesFetched += 1
+                } catch let error as IssueServiceError where error == .failure(.deviceRevoked) {
+                    if self.scope != nil { self.onRevoked() }
+                    self.markManualPageFailed(key: key, origin: origin, token: token)
+                    return
+                } catch let error as IssueServiceError where error == .failure(.forbidden) {
+                    if origin === self.scope, origin.isCurrent(.page(key), token) { self.refuse() }
+                    return
+                } catch {
+                    self.markManualPageFailed(key: key, origin: origin, token: token)
+                    return
+                }
             }
-        }?.value
+        }
+        origin.hold(.page(key), task)
+        await task.value
+    }
+
+    private func markManualPageFailed(key: String, origin: Scope, token: Int) {
+        guard origin === scope, origin.isCurrent(.page(key), token) else { return }
+        mutate { state in
+            if let idx = state.groups.firstIndex(where: { $0.key == key }) {
+                state.groups[idx].more = .failed
+            }
+        }
     }
 
     func quickJump(_ query: String) async {
@@ -237,7 +486,10 @@ final class IssuesStore {
 
     func open(_ id: String) async {
         guard scope != nil else { return }
-        mutate { $0.openIssue = .init(id: id, status: $0.details[id] == nil ? .loading : .loaded) }
+        mutate {
+            $0.openIssue = .init(id: id, status: $0.details[id] == nil ? .loading : .loaded)
+            if $0.details[id] != nil { $0.touchDetail(id) }
+        }
         await startRead(id)?.value
     }
 
@@ -254,6 +506,9 @@ final class IssuesStore {
         guard let old = scope else { return [] }
         old.cancelReads()
         scope = Scope()
+        invalidatedWriteVersions.removeAll()
+        manualPageGroups.removeAll()
+        activeReconciliationPlans.removeAll()
         return refresh()
     }
 
@@ -314,7 +569,7 @@ final class IssuesStore {
             }
             guard !Task.isCancelled, let self, scope === self.scope else { return }
             scope.trailReload(nil)
-            startReload()
+            startReload(preservePagination: true)
         })
     }
 
@@ -373,9 +628,24 @@ final class IssuesStore {
             if case .project(let key) = snapshot.filters.projectScope, change.projectKey != key { return }
             guard max(snapshot.details[id]?.fields.version ?? .min, snapshot.row(id)?.version ?? .min) < change.version
             else { return }
-            if snapshot.shows(id) || snapshot.row(id) != nil { _ = startRead(id) }
-            // Not listed here: created elsewhere, or moved into this tab.
-            if snapshot.row(id) == nil { requestLiveReload() }
+            if snapshot.shows(id) {
+                _ = startRead(id)
+                // An open issue that is not listed here may have moved into this tab.
+                if snapshot.row(id) == nil { requestLiveReload() }
+            } else {
+                // Cancel any in-flight detail read so a stale response cannot repopulate the cache.
+                // Keep cached details that hold unsent edit or comment drafts so offline reopens
+                // never hide a member's draft.
+                origin.cancel(.detail(id))
+                if snapshot.saving.contains(id) || snapshot.commenting.contains(id) {
+                    invalidatedWriteVersions[id] = max(invalidatedWriteVersions[id] ?? .min, change.version)
+                }
+                let keepForDraft = drafts.protectedIssueIDs.contains(id)
+                if !keepForDraft, snapshot.details[id] != nil {
+                    mutate { $0.evictCachedDetail(id) }
+                }
+                requestLiveReload()
+            }
         }
     }
 
@@ -397,8 +667,13 @@ final class IssuesStore {
         scope = nil
         for write in writes.values { write.cancel() }
         writes.removeAll()
+        invalidatedWriteVersions.removeAll()
+        manualPageGroups.removeAll()
+        activeReconciliationPlans.removeAll()
         snapshot = IssuesSnapshot(phase: .ended)
         drafts.removeAll()
+        markdownCache.removeAll()
+        IssueMarkdownCache.shared.removeAll()
     }
 
     // MARK: Writes
@@ -444,13 +719,27 @@ final class IssuesStore {
         let confirm = Effect<IssueDetail>(confirmed: { [drafts] _ in drafts.confirmComment(id, submitted: text) }) { [drafts] in
             drafts.discard(id, unchangedSince: sent)
         }
+        let maxCachedDetails = maxCachedDetails
+        let drafts = drafts
         await start(.comment(id), .issue(id), effect: confirm) { service in
             try await service.addComment(IssueCommentCreateRequest(issueId: id, body: body))
-        } apply: { state, updated in
-            state.store(updated)
+        } apply: { [weak self] state, updated in
+            let floor = self?.invalidatedWriteVersions[id] ?? .min
+            if updated.fields.version >= floor {
+                state.store(updated, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
+            } else if !state.shows(id),
+                      !drafts.protectedIssueIDs.contains(id),
+                      let cached = state.details[id],
+                      cached.fields.version < floor
+            {
+                state.evictCachedDetail(id)
+            }
         } otherwise: { state, error in
             state.setNotice(id, error.writeMessage)
         }?.value
+        if !snapshot.saving.contains(id), !snapshot.commenting.contains(id) {
+            invalidatedWriteVersions.removeValue(forKey: id)
+        }
     }
 
     /// Creates an issue from the new-issue draft and opens it if its project is visible.
@@ -479,11 +768,13 @@ final class IssuesStore {
         }) { [drafts] in
             if drafts.newIssue == draft { drafts.newIssue = .init() }
         }
+        let maxCachedDetails = maxCachedDetails
+        let drafts = drafts
         await start(.create, .project, effect: confirm) { service in
             try await service.createIssue(IssueCreateRequest(projectId: projectId, title: title, description: description))
         } apply: { state, created in
             // The workspace decides whether to select it; the open issue stays the member's.
-            state.store(created)
+            state.store(created, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
         } otherwise: { state, error in
             state.createError = error.writeMessage
         }?.value
@@ -503,15 +794,31 @@ final class IssuesStore {
         }) { [drafts] in
             drafts.discard(id, unchangedSince: sent)
         }
+        let maxCachedDetails = maxCachedDetails
+        let drafts = drafts
         await start(.update(id), .issue(id), effect: confirm) { service in
             try await service.updateIssue(request)
-        } apply: { state, saved in
-            state.store(saved)
-        } otherwise: { state, error in
+        } apply: { [weak self] state, saved in
+            let floor = self?.invalidatedWriteVersions[id] ?? .min
+            if saved.fields.version >= floor {
+                state.store(saved, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
+            } else if !state.shows(id),
+                      !drafts.protectedIssueIDs.contains(id),
+                      let cached = state.details[id],
+                      cached.fields.version < floor
+            {
+                state.evictCachedDetail(id)
+            }
+        } otherwise: { [weak self] state, error in
             guard case .staleVersion(let latest) = error else { return state.setNotice(id, error.writeMessage) }
             state.setNotice(id, "This issue was updated elsewhere. Your unsent text is still here.")
-            if let latest { state.store(latest) }
+            if let latest, latest.fields.version >= (self?.invalidatedWriteVersions[id] ?? .min) {
+                state.store(latest, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
+            }
         }?.value
+        if !snapshot.saving.contains(id), !snapshot.commenting.contains(id) {
+            invalidatedWriteVersions.removeValue(forKey: id)
+        }
         // A confirmed state change can move the row to another group, or out of this tab.
         if let stateId = request.stateId, snapshot.details[id]?.fields.state.id == stateId {
             await reload()
@@ -529,8 +836,10 @@ final class IssuesStore {
 
     private struct ListRead: Sendable {
         let catalogue: IssueCatalogue
+        let tab: IssueListTab
         let filters: IssueFilters
         let list: IssueListResponse
+        let plans: [String: PaginationPlan]
     }
 
     /// What a write's answer does to the drafts. It belongs to the session, so it runs whichever
@@ -620,7 +929,17 @@ final class IssuesStore {
                 requestLiveReload()
             }
             // A new list may bring the scope's projects: follow their updates.
-            if key == .list { followLive() }
+            if key == .list {
+                followLive()
+                if let read = value as? ListRead, !read.plans.isEmpty {
+                    startReconcilePagination(
+                        plans: read.plans,
+                        tab: read.tab,
+                        filters: read.filters,
+                        origin: origin
+                    )
+                }
+            }
             // A detail older than its row was not cached: read the issue again, once per row version.
             if case .issue(let id) = level, let version = snapshot.rereadVersion(id) {
                 mutate { $0.rereads[id] = version }
@@ -642,10 +961,12 @@ final class IssuesStore {
     // MARK: Helpers
 
     private func startRead(_ id: String) -> Task<Void, Never>? {
-        start(.detail(id), .issue(id)) { service in
+        let maxCachedDetails = maxCachedDetails
+        let drafts = drafts
+        return start(.detail(id), .issue(id)) { service in
             try await service.readIssue(id: id)
         } apply: { state, detail in
-            state.store(detail)
+            state.store(detail, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
         } otherwise: { state, error in
             if state.openIssue?.id == id { state.openIssue?.status = .failed(error.readFailure) }
         }
@@ -655,6 +976,11 @@ final class IssuesStore {
     private func refuse() {
         scope?.cancelReads()
         scope = Scope()
+        invalidatedWriteVersions.removeAll()
+        manualPageGroups.removeAll()
+        activeReconciliationPlans.removeAll()
+        markdownCache.removeAll()
+        IssueMarkdownCache.shared.removeAll()
         snapshot = IssuesSnapshot(
             phase: .refused, tab: snapshot.tab, filters: snapshot.filters,
             saving: snapshot.saving, commenting: snapshot.commenting, isCreating: snapshot.isCreating,
@@ -679,6 +1005,7 @@ final class IssuesStore {
 /// list replaces the pages of the list it supersedes.
 private enum RequestKey: Hashable {
     case list
+    case reconcilePagination
     case page(String)
     case quickJump
     case detail(String)
@@ -694,13 +1021,14 @@ private enum RequestKey: Hashable {
     var isWrite: Bool {
         switch self {
         case .update, .comment, .create: true
-        case .list, .page, .quickJump, .detail: false
+        case .list, .reconcilePagination, .page, .quickJump, .detail: false
         }
     }
 
     func supersedes(_ other: RequestKey) -> Bool {
         if self == other { return true }
         if case .list = self, case .page = other { return true }
+        if case .list = self, case .reconcilePagination = other { return true }
         return false
     }
 }
@@ -724,6 +1052,10 @@ private final class Scope {
     /// Holds the task of the request `claim` has just made; it cannot have run yet.
     func hold(_ key: RequestKey, _ task: Task<Void, Never>) {
         tasks[key] = task
+    }
+
+    func isCurrent(_ key: RequestKey, _ token: Int) -> Bool {
+        tokens[key] == token
     }
 
     /// Whether `token` is still the latest request under `key`; if so the slot is released.
@@ -811,7 +1143,7 @@ private final class Scope {
 private extension IssuesSnapshot {
     /// Drops one issue the API no longer lets this device read.
     mutating func forget(_ id: String, because failure: IssueFailure) {
-        details[id] = nil
+        evictCachedDetail(id)
         for index in groups.indices {
             groups[index].rows.removeAll { $0.id == id }
         }
@@ -821,9 +1153,20 @@ private extension IssuesSnapshot {
         }
     }
 
+    mutating func evictCachedDetail(_ id: String) {
+        details[id] = nil
+        detailOrder.removeAll { $0 == id }
+        rereads[id] = nil
+    }
+
+    mutating func touchDetail(_ id: String) {
+        detailOrder.removeAll { $0 == id }
+        detailOrder.append(id)
+    }
+
     /// Caches a detail and shows it in its row and when open, unless the catalogue no longer
     /// shows its project or a newer version is cached or listed.
-    mutating func store(_ detail: IssueDetail) {
+    mutating func store(_ detail: IssueDetail, maxCachedDetails: Int, protectedIDs: Set<String> = []) {
         if let catalogue, !catalogue.projects.contains(where: { $0.id == detail.fields.projectId }) {
             if openIssue?.id == detail.id { openIssue = .init(id: detail.id, status: .unavailable(.forbidden)) }
             return
@@ -832,6 +1175,15 @@ private extension IssuesSnapshot {
         // An older detail waits for one reread of the row's version, then shows.
         if let row = row(detail.id), row.version > detail.fields.version, rereads[detail.id] != row.version { return }
         details[detail.id] = detail
+        touchDetail(detail.id)
+        while details.count > maxCachedDetails {
+            guard let evictIndex = detailOrder.firstIndex(where: { $0 != openIssue?.id && !protectedIDs.contains($0) }) else {
+                break
+            }
+            let evicted = detailOrder.remove(at: evictIndex)
+            details[evicted] = nil
+            rereads[evicted] = nil
+        }
         replaceRow(detail.fields)
         if openIssue?.id == detail.id { openIssue?.status = .loaded }
     }
@@ -841,19 +1193,16 @@ private extension IssuesSnapshot {
     }
 
     func shows(_ id: String) -> Bool {
-        if details[id] != nil { return true }
         guard let openIssue, openIssue.id == id else { return false }
         if case .unavailable = openIssue.status { return false }
         return true
     }
 
     /// The row version to reread the open issue for, when its detail is missing or older than
-    /// its row and that version has not been reread yet.
+    /// the row and that version has not been reread yet.
     func rereadVersion(_ id: String) -> Int64? {
-        guard openIssue?.id == id, let row = row(id), rereads[id] != row.version,
-              (details[id]?.fields.version ?? .min) < row.version
-        else { return nil }
-        return row.version
+        guard openIssue?.id == id, let row = row(id), rereads[id] != row.version else { return nil }
+        return (details[id]?.fields.version ?? .min) < row.version ? row.version : nil
     }
 
     mutating func finishWrite(_ key: RequestKey) {

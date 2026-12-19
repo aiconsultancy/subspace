@@ -35,6 +35,8 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     private var observesCancellation = false
 
     private var endsStreamsAtOnce = false
+    private var nextCommentResponse: IssueDetail?
+    private var snapshotPagesBeforeGate = false
 
     init(pageSize: Int = 1) {
         base = FakeIssuesService.sample(pageSize: pageSize)
@@ -138,9 +140,16 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
         return IssueListResponse(groups: groups, myIssuesCount: response.myIssuesCount)
     }
 
+    /// Captures page responses when `loadMoreIssues` is invoked rather than when released,
+    /// modelling a delayed server response carrying an older snapshot.
+    func setSnapshotPagesBeforeGate(_ value: Bool) { lock.withLock { snapshotPagesBeforeGate = value } }
+
     func loadMoreIssues(_ request: IssuePageRequest) async throws -> IssuePageResponse {
+        let preCaptured = lock.withLock { snapshotPagesBeforeGate }
+            ? try await base.loadMoreIssues(request)
+            : nil
         let hidden = try await gate("page")
-        let page = try await base.loadMoreIssues(request)
+        let page = if let preCaptured { preCaptured } else { try await base.loadMoreIssues(request) }
         return IssuePageResponse(
             groupKey: page.groupKey, items: visible(page.items, hidden), more: page.more, nextCursor: page.nextCursor
         )
@@ -170,10 +179,20 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
         return try await base.updateIssue(request)
     }
 
+    func setNextCommentResponse(_ detail: IssueDetail?) {
+        lock.withLock { nextCommentResponse = detail }
+    }
+
     func addComment(_ request: IssueCommentCreateRequest) async throws -> IssueDetail {
         let hidden = try await gate("comment")
         let current = try await base.readIssue(id: request.issueId)
         if hidden.contains(current.fields.projectId) { throw IssueServiceError.failure(.forbidden) }
+        if let fixed = lock.withLock({ () -> IssueDetail? in
+            defer { nextCommentResponse = nil }
+            return nextCommentResponse
+        }) {
+            return fixed
+        }
         return try await base.addComment(request)
     }
 

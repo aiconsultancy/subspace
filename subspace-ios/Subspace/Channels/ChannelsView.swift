@@ -130,7 +130,7 @@ private struct BufferRow: View {
     }
 }
 
-private struct TranscriptView: View {
+struct TranscriptView: View {
     let buffer: ChannelBuffer
     @Bindable var model: ChannelsViewModel
     var composerFocused: FocusState<Bool>.Binding
@@ -173,6 +173,7 @@ private struct TranscriptView: View {
     }
 
     var body: some View {
+        let replyAuthors = Self.replyAuthorIndex(in: buffer.lines)
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 0) {
@@ -187,7 +188,12 @@ private struct TranscriptView: View {
                             .disabled(model.loadingOlderBuffers.contains(buffer.id) || buffer.historyState == .loading)
                         }
                         ForEach(buffer.lines) { line in
-                            MessageRow(line: line, buffer: buffer, model: model)
+                            MessageRow(
+                                line: line,
+                                bufferID: buffer.id,
+                                replyParentAuthor: line.replyTo.flatMap { replyAuthors[$0] },
+                                model: model
+                            )
                                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minY } action: { minY in
                                     lineMoved(line.id, to: minY)
                                 }
@@ -319,6 +325,18 @@ private struct TranscriptView: View {
         return tracker.anchor
     }
 
+    static func replyAuthorIndex(in lines: [ChannelLine]) -> [String: String] {
+        guard lines.contains(where: { $0.replyTo != nil }) else { return [:] }
+        var index: [String: String] = [:]
+        index.reserveCapacity(lines.count)
+        for line in lines {
+            if let messageID = line.messageID, index[messageID] == nil {
+                index[messageID] = line.author
+            }
+        }
+        return index
+    }
+
     private func lineMoved(_ lineID: String, to minY: CGFloat) {
         tracker.lineMinY[lineID] = minY
         guard let anchor = activeAnchor(), anchor.lineID == lineID, phase == .idle else { return }
@@ -330,7 +348,8 @@ private struct TranscriptView: View {
 
 struct MessageRow: View {
     let line: ChannelLine
-    let buffer: ChannelBuffer
+    let bufferID: String
+    let replyParentAuthor: String?
     let model: ChannelsViewModel
 
     var body: some View {
@@ -339,8 +358,7 @@ struct MessageRow: View {
             Text(Self.attributedRuns(line.runs))
                 .textSelection(.enabled)
             if line.replyTo != nil {
-                let parent = Self.replyParent(of: line, in: buffer)
-                Text(parent.map { "Reply to \($0.author)" } ?? "Reply to an earlier message")
+                Text(replyParentAuthor.map { "Reply to \($0)" } ?? "Reply to an earlier message")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if line.messageID != nil {
@@ -352,7 +370,7 @@ struct MessageRow: View {
                 HStack {
                     ForEach(line.reactions) { reaction in
                         Button {
-                            Task { await model.react(reaction, messageID: line.messageID, bufferID: buffer.id) }
+                            Task { await model.react(reaction, messageID: line.messageID, bufferID: bufferID) }
                         } label: {
                             Text("\(reaction.emoji) \(reaction.count)")
                                 .font(.caption)

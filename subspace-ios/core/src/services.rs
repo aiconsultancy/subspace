@@ -5,7 +5,7 @@ use std::{
     time::Instant,
 };
 
-use subspace_api_client::{Client, Error};
+use subspace_api_client::{Client, Error, model};
 use subspace_client_route::{PrivateCa, Route};
 use subspace_irc_core::{
     endpoint::Endpoint,
@@ -88,10 +88,16 @@ pub(crate) fn api_origin(origin: &str) -> Result<String, IssuesSetupError> {
     Ok(url.origin().ascii_serialization())
 }
 
+/// Lightweight cached group descriptors so pagination (`issue_page`) reuses
+/// the group selector returned by `list_issues` without refetching all groups.
+pub(crate) type GroupDescriptorCache =
+    Arc<Mutex<HashMap<(Option<String>, String), model::IssueGroup>>>;
+
 /// One paired identity; it never owns the pairing invite.
 #[derive(uniffi::Object)]
 pub struct IssuesClient {
     pub(crate) client: Arc<Client>,
+    pub(crate) cached_groups: GroupDescriptorCache,
     logins: Mutex<HashMap<(String, u16), Arc<ServerLogin>>>,
 }
 
@@ -120,6 +126,7 @@ impl IssuesClient {
         .map_err(|_| IssuesSetupError::ClientRejected)?;
         Ok(Arc::new(Self {
             client: Arc::new(client),
+            cached_groups: Arc::new(Mutex::new(HashMap::new())),
             logins: Mutex::new(HashMap::new()),
         }))
     }
