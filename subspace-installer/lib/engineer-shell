@@ -1,4 +1,0 @@
-#!/bin/sh
-# Prevent accidental proxy-key output from shell diagnostics such as env.
-unset CLIPROXYAPI_API_KEY
-exec /bin/bash "$@"

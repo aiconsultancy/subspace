@@ -2,7 +2,6 @@
 """Exercise the durable worker's decisions, journal and coordination with health checks."""
 
 from contextlib import contextmanager
-from dataclasses import replace
 import json
 from pathlib import Path
 import sqlite3
@@ -15,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
-from engineer_launcher import ModelResult, attempt_path  # noqa: E402
+from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
 from engineer_lock import pass_lock  # noqa: E402
 from engineer_model import Action, Fault, GATEWAY, Job, JobState, LockState, ModelStatus, Outcome, ScanResult  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
@@ -32,7 +31,7 @@ class Fleet:
         irc = IrcSettings("irc.example.com", 6697, True, "example-engineer", "fixture-password", "#example-engineering")
         self.config = engineer.EngineerConfig(path, str(path / "fleet.json"), 15, irc,
                                               {"subspace": {"checkout": None, "ref": "a" * 40}},
-                                              (GATEWAY,), (), path / "engineer.json")
+                                              (GATEWAY,), ())
         self.action = Action.ESCALATE
         self.repairs = []
         self.active = False
@@ -51,15 +50,15 @@ class Fleet:
 
     def run(self, *args, **kwargs):
         assert "show" in args and args[-1].startswith("subspace-fleet-engineer-attempt-")
-        return subprocess.CompletedProcess(args, 0, "active\n" if self.active else "inactive\n")
+        return subprocess.CompletedProcess(args, 0, "ActiveState=" + ("active" if self.active else "inactive"))
 
     def repair(self, fault):
         self.repairs.append((fault.key, fault.action))
         (self.path / "healthy").touch()
         return engineer.Repair(engineer.RepairStatus.APPLIED)
 
-    def stays_up(self, unit, sleep):
-        return (self.path / "healthy").exists()
+    def verify(self, fault, repair):
+        return self.scan()
 
     def root(self, *args, **kwargs):
         assert "--output-fields=MESSAGE_ID,PRIORITY" in args
@@ -72,8 +71,6 @@ class JobsTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
         self.fleet = Fleet(self.path)
-        self.lock = (self.path / "model-claims.lock").open("a")
-        self.addCleanup(self.lock.close)
         self.calls = []
         self.now = 1000
         self.open_db()
@@ -88,7 +85,7 @@ class JobsTest(unittest.TestCase):
             yield
 
         self.engineer = engineer.Engineer(self.db, self.fleet, self.fleet.config, connect=disconnected,
-                                          clock=lambda: self.now, sleep=lambda _: None)
+                                          clock=lambda: self.now)
         self.journal = self.engineer.journal
 
     def rows(self, sql):
@@ -98,16 +95,13 @@ class JobsTest(unittest.TestCase):
         self.engineer.check()
 
     def worker(self, invoke):
-        return jobs.ModelWorker(self.journal, self.fleet, self.fleet.config, self.lock, invoke)
+        return jobs.ModelWorker(self.journal, self.fleet, self.fleet.config, self.path / "engineer.json", invoke)
 
-    def step(self, result=VERIFIED, *, repair=False):
+    def step(self, result=VERIFIED):
         def launch(settings, state, context, job, root):
             self.assertEqual((settings, state), (self.path / "engineer.json", self.path))
-            if context:
-                self.assertEqual(context["installedPins"], {"subspace": "a" * 40})
+            self.assertEqual(context["installedPins"], {"subspace": "a" * 40})
             self.calls.append((job, context.get("operatorRequest")))
-            if repair:
-                (self.path / "healthy").touch()
             return result
 
         self.worker(launch).step()
@@ -130,11 +124,9 @@ class JobsTest(unittest.TestCase):
     def test_worker_verifies_restoration_and_keeps_attempt_evidence_until_settlement(self):
         self.enqueue()
         private = attempt_path(self.path, 1)
-        interrupted_stage = private.with_name(".1-fixture1")
 
         def launch(*_):
             private.mkdir(parents=True)
-            interrupted_stage.mkdir()
             (private / "result.json").write_text('{"status":"verified","answer":null}')
             self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("running", 1)])
             (self.path / "healthy").touch()
@@ -144,7 +136,6 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT state FROM model_jobs"), [("done",)])
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='model'"), [("restored",)])
         self.assertFalse(private.exists())
-        self.assertFalse(interrupted_stage.exists())
 
     def test_request_survives_restart_and_keeps_its_answer_off_public_irc(self):
         first = self.journal.enqueue_request("request-1", "Why is this captain offline?", GATEWAY)
@@ -157,26 +148,18 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.journal.request_result(first, "request-")["result"], VERIFIED.answer)
         self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(0,)])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("answered",)])
+        self.assertNotIn(VERIFIED.answer, str(self.journal.summary()))
 
-    def test_prelaunch_scan_failure_requeues_without_counting_an_attempt(self):
+    def test_persistent_prelaunch_scan_failure_requeues_without_runs_reports_or_attempts(self):
         self.enqueue()
+        runs, reports = self.rows("SELECT * FROM runs"), self.rows("SELECT * FROM reports")
         with patch.object(self.fleet, "scan", side_effect=ValueError("fixture private input")):
-            self.step()
+            for delay in (300, 900, 3600, 3600):
+                self.step()
+                self.now += delay
+                self.assertEqual(self.rows("SELECT state, attempts, due FROM model_jobs"), [("queued", 0, self.now)])
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.rows("SELECT state, attempts, due FROM model_jobs"), [("queued", 0, 1060)])
-        self.assertNotIn("fixture private input", str(self.rows("SELECT message FROM reports")))
-
-    def test_health_pass_does_not_wait_for_a_worker_claim_lock(self):
-        self.enqueue()
-        before = self.journal.status("lastPass")["at"]
-        self.now += 1
-        with (self.path / "model-claims.lock").open("a") as claim, pass_lock(claim) as acquired, \
-                (self.path / "check.lock").open("a") as health:
-            self.assertTrue(acquired)
-            self.step()
-            engineer.run_passes(self.engineer, health, once=True)
-        self.assertEqual(self.calls, [])
-        self.assertGreater(self.journal.status("lastPass")["at"], before)
+        self.assertEqual((self.rows("SELECT * FROM runs"), self.rows("SELECT * FROM reports")), (runs, reports))
 
     def test_health_pass_retries_its_own_busy_lock_shortly(self):
         with (self.path / "check.lock").open("a") as health, (self.path / "check.lock").open("a") as other, pass_lock(other):
@@ -195,19 +178,44 @@ class JobsTest(unittest.TestCase):
         self.engineer.check()
         self.assertEqual(self.fleet.repairs, [])
         self.assertEqual(self.journal.status("lastPass")["skippedRepairs"], [GATEWAY])
+        self.assertEqual(self.rows("SELECT outcome FROM runs ORDER BY id DESC LIMIT 1"), [("model_conflict",)])
+        self.assertEqual(self.journal.attempts(GATEWAY, Action.RESTART.value), 0)
         self.fleet.active = False
         self.engineer.check()
         self.assertEqual(self.fleet.repairs, [(GATEWAY, Action.RESTART)])
 
-    def test_missing_model_settings_do_not_stop_health_repair(self):
+    def test_an_active_health_repair_prevents_a_model_claim(self):
         self.enqueue()
-        self.fleet.config = replace(self.fleet.config, model_settings=None)
-        self.worker(None).step()  # No launcher is reached without settings.
-        self.assertEqual(self.rows("SELECT state, result FROM model_jobs"), [("queued", "model unavailable")])
+        self.journal.begin(Fault(GATEWAY, "stopped", "fixture failed", Action.RESTART))
+        self.step()
+        self.assertFalse(self.calls)
+        self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("queued", 0)])
+
+    def test_activating_gateway_defers_and_can_escalate_again(self):
+        self.enqueue()
         self.now += 60
-        self.fleet.action = Action.RESTART
-        self.engineer.check()
-        self.assertEqual(self.fleet.repairs, [(GATEWAY, Action.RESTART)])
+        props = {"LoadState": "loaded", "ActiveState": "activating", "UnitFileState": "enabled"}
+        self.assertIsNone(engineer.classify(GATEWAY, props, self.now))
+        activating = ScanResult({GATEWAY: True}, {"gateway endpoint": False}, True, {})
+        with patch.object(self.fleet, "scan", return_value=activating):
+            self.step()
+            self.engineer.check()
+        self.assertEqual(self.rows("SELECT state, attempts, due FROM model_jobs"), [("queued", 0, 1120)])
+        self.assertEqual(self.rows("SELECT action FROM runs"), [("escalate",)])
+        self.assertEqual(self.calls, [])
+        self.now += 60
+        self.enqueue()
+        self.assertEqual(self.rows("SELECT action FROM runs"), [("escalate",), ("escalate",)])
+        self.step()
+        self.assertEqual(self.calls, [(1, None)])
+
+    def test_failed_prelaunch_discard_requeues_without_using_an_attempt(self):
+        self.enqueue()
+        with patch.object(jobs, "discard_attempt", return_value=False), patch.object(sys, "stderr"):
+            self.step()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.rows("SELECT state, attempts, due, started FROM model_jobs"), [("queued", 0, 1060, None)])
+        self.assertEqual(self.rows("SELECT action FROM runs"), [("escalate",)])
 
     def test_retire_closes_queued_fault_and_allows_next_episode(self):
         self.enqueue()
@@ -224,9 +232,11 @@ class JobsTest(unittest.TestCase):
         job = self.journal.claim(self.journal.due_job())
         private = attempt_path(self.path, job.id)
         private.mkdir(parents=True)
+        write_receipt(private, VERIFIED)
         self.now += 60
-        self.step(repair=True)
-        self.assertEqual(self.calls, [(job.id, None)])
+        (self.path / "healthy").touch()
+        self.step()
+        self.assertEqual(self.calls, [])
         self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("done", 1)])
 
     def test_interruption_without_attempt_directory_is_not_replayed(self):
@@ -236,6 +246,7 @@ class JobsTest(unittest.TestCase):
         self.step()
         self.assertEqual(self.calls, [])
         self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("held", 1)])
+        self.assertEqual(self.rows("SELECT started FROM runs WHERE action='model'"), [(self.now,)])
 
     def test_bad_postcheck_keeps_verified_request_answer(self):
         self.journal.enqueue_request("request-1", "Check this fixture")
@@ -250,13 +261,16 @@ class JobsTest(unittest.TestCase):
         down = self.fleet.scan()
         healthy = ScanResult({GATEWAY: True}, {"gateway endpoint": True}, True, {})
         for request, attempts, result, scan, expected in (
-            (None, 0, jobs.Skip.SCAN_FAILED, None, (JobState.QUEUED, 60, Outcome.BACKOFF)),
-            (None, 0, jobs.Skip.FAULT_ABSENT, healthy, (JobState.DONE, 0, Outcome.CLEARED)),
-            (None, 1, VERIFIED, healthy, (JobState.DONE, 0, Outcome.RESTORED)),
+            (None, 1, VERIFIED, healthy, (JobState.HELD, 0, Outcome.RESTORED)),
             (None, 1, VERIFIED, None, (JobState.HELD, 0, Outcome.UNRESOLVED)),
             (None, 1, PROVIDER_DOWN, down, (JobState.QUEUED, 300, Outcome.BACKOFF)),
+            (None, 2, PROVIDER_DOWN, down, (JobState.QUEUED, 900, Outcome.BACKOFF)),
+            (None, 3, PROVIDER_DOWN, down, (JobState.QUEUED, 3600, Outcome.BACKOFF)),
             (None, 4, PROVIDER_DOWN, down, (JobState.HELD, 0, Outcome.UNRESOLVED)),
             (None, 1, UNVERIFIED, down, (JobState.HELD, 0, Outcome.UNRESOLVED)),
+            (None, 1, jobs.Skip.INTERRUPTED, down, (JobState.HELD, 0, Outcome.UNRESOLVED)),
+            ("fixture request", 2, PROVIDER_DOWN, down, (JobState.QUEUED, 900, Outcome.BACKOFF)),
+            ("fixture request", 2, UNVERIFIED, down, (JobState.HELD, 0, Outcome.UNRESOLVED)),
             ("fixture request", 1, VERIFIED, None, (JobState.DONE, 0, Outcome.ANSWERED)),
         ):
             with self.subTest(request=request, attempts=attempts, result=result):

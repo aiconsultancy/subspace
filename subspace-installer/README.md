@@ -3141,24 +3141,22 @@ proxy and no other fleet service. The fleet's proxy client key is in
 a rotated key reaches the Engineer. `engineer.json` also names the
 environment variable its model profile reads the key from.
 `/etc/subspace-fleet/engineer-opencode.json` holds its model, provider
-settings and repair agent, with no key, MCP servers or plugins. The
-transient launcher keeps a per-job receipt under the Engineer's state
-directory for the runner to recover after a restart. systemd enforces the
-five-minute deadline with `RuntimeMaxSec`. The launcher refuses to
-run with managed OpenCode configuration in `/etc/opencode`, or with
-`.git`, `.opencode`, `.claude`, `opencode.json`, `opencode.jsonc`, `AGENTS.md`
-or `CLAUDE.md` in its working directory or any parent. A provider failure
-before any tools ran backs off for 5, 15 and 60 minutes, then holds. Active
-attempts are observed after a worker restart, not replayed. A health pass
-reports repairs it skips because they overlap a model attempt.
+settings and repair agent, with no key, MCP servers or plugins. The launcher
+keeps receipts for recovery; systemd enforces the deadline with `RuntimeMaxSec`.
+It refuses managed OpenCode config and project files in its directory or parents.
+A provider failure before any tools ran backs off for 5, 15 and 60 minutes,
+then holds. Active attempts are recovered, not replayed. Health status lists
+repairs skipped because they overlap a model attempt.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
 **The account has general, passwordless sudo on the VM and is
 root-equivalent.** Its firewall rule and file modes limit only what the
 Engineer does without sudo. The installer installs `sudo` if missing. Plan
-and prepare check the account and drop-in directory if `/etc/sudoers` exists;
-render checks again and grants the `visudo`-checked rule (mode `0440`) last.
+and prepare refuse an account that is not this fleet's and check an existing
+`/etc/sudoers`; a dry run without root leaves what it cannot read to the real
+run. Render checks again and grants the `visudo`-checked rule (mode `0440`)
+last.
 An install with the Engineer off removes its rule as soon as input
 preparation succeeds, before installing fleet packages or fetching checkouts.
 `install.sh uninstall` removes the rule first. The installer adds no account

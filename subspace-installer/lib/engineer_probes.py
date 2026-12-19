@@ -5,36 +5,17 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
-import subprocess
 from urllib.parse import urlsplit
 
-from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
-                            Fault)
-from fleet_validate import UNIT, account, mapping, member_id, port, require
+from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OBSERVED_UNITS, OFFICER_CHECK, PROXY, PROXY_CHECK,
+                            SELF, Action, Fault)
+from fleet_validate import PROXY_PORT, UNIT, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 
 
 INVALID_LOAD = {"not-found", "bad-setting", "error"}
 ENABLED = {"enabled", "enabled-runtime"}
 DISABLED = {"disabled", "masked", "masked-runtime"}
-ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading"}
-SYSTEMCTL = "/usr/bin/systemctl"
-
-
-def command(*args, timeout=8, capture=False, input=None):
-    try:
-        return subprocess.run(args, timeout=timeout, check=False, input=input, text=True,
-                              stdin=subprocess.DEVNULL if input is None else None,
-                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                              stderr=subprocess.PIPE if capture else subprocess.DEVNULL, errors="replace")
-    except (OSError, subprocess.TimeoutExpired):
-        return subprocess.CompletedProcess(args, 125, "")
-
-
-def unit_state(unit, run=command):
-    """The active state systemd reports, or None when the unprivileged query fails."""
-    result = run(SYSTEMCTL, "show", "--property=ActiveState", "--value", unit, capture=True)
-    return (result.stdout or "").strip() if result.returncode == 0 else None
 
 
 class Skip:
@@ -62,6 +43,8 @@ def classify(name, props, now):
     in seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not
     answer."""
     load, state = props.get("LoadState"), props.get("ActiveState")
+    if name in OBSERVED_UNITS:
+        return None if state == "active" else Fault(name, "not active", "observed service is not running")
     if state == "inactive" and (props.get("UnitFileState") in DISABLED or props.get("Type") == "oneshot"
                                 or load == "loaded" and props.get("UnitFileState") not in ENABLED):
         # Do not let a failed endpoint probe override an intentional stop either.
@@ -98,8 +81,13 @@ def web_url(value):
     require(parts.scheme in {"http", "https"} and parts.hostname and not (
         parts.username or parts.password or parts.query or parts.fragment))
     if parts.port is not None:
-        port(parts.port)
+        port(parts.port, "URL port")
     return value.rstrip("/")
+
+
+def health_input(value):
+    """An installed input's JSON object, whose problems are reported as the health input's, without detail."""
+    return mapping(value, "health input")
 
 
 def live_units(text):
@@ -117,22 +105,22 @@ class FleetInput:
 
 
 def fleet_input(text):
-    data = mapping(json.loads(text))
-    api = {} if data.get("api") is None else mapping(data["api"])
-    rear = mapping(data["rearAdmiral"])
-    officer = member_id(rear["id"], "rearAdmiral.id")
-    officer_account = account(rear.get("account", officer), "rearAdmiral.account")
+    data = health_input(json.loads(text))
+    api = {} if data.get("api") is None else health_input(data["api"])
+    rear = health_input(data["rearAdmiral"])
+    officer = fleet_member_id(rear["id"], "rearAdmiral.id")
+    officer_account = irc_account_name(rear.get("account", officer), "rearAdmiral.account")
     enrolled = api.get("enrolment", False)
     require(type(enrolled) is bool)
     agent_url = web_url(api["agentUrl"]) if "agentUrl" in api else None
     require(not agent_url or not enrolled and urlsplit(agent_url).hostname in {"localhost", "127.0.0.1", "::1"})
     return FleetInput(web_url(api["url"]).removesuffix("/api") if api else None,
                       agent_url, enrolled, officer, officer_account,
-                      port(mapping(data.get("proxy", {})).get("port", 8317)))
+                      port(health_input(data.get("proxy", {})).get("port", PROXY_PORT), "proxy.port"))
 
 
 def gateway_socket(text):
-    data = mapping(json.loads(text))
+    data = health_input(json.loads(text))
     require(data.get("dashboard") is True and isinstance(data.get("dataDirectory"), str))
     directory = Path(data["dataDirectory"])
     require(directory.is_absolute() and "\0" not in str(directory))
@@ -140,8 +128,8 @@ def gateway_socket(text):
 
 
 def proxy_credential(text):
-    data = mapping(json.loads(text))
-    keys = mapping(data["access"])["api-keys"]
+    data = health_input(json.loads(text))
+    keys = health_input(data["access"])["api-keys"]
     require(isinstance(keys, list) and keys and isinstance(keys[0], str) and re.fullmatch(r"[!-~]+", keys[0]))
     return keys[0]
 

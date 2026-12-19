@@ -1,10 +1,10 @@
 """The Chief Engineer's shared vocabulary: its units, the names of its checks, and the types of a pass and a repair.
 
-The service (engineer.py), its probes (engineer_probes.py) and its journal (engineer_journal.py) all use these, so
+The service (engineer.py), its probes, its journal and the installer's side (engineer_install.py) all use these, so
 none of them depends on another for them. Standard library only.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 import re
@@ -12,19 +12,23 @@ import re
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
+PROXY_KEY_ENV = "CLIPROXYAPI_API_KEY"
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
-MODEL_AGENT = "engineer"
-MODEL_STEPS = 8
-TOOL_OUTPUT = {"max_lines": 200, "max_bytes": 16384}
+DAILY_CHECK = "subspace-fleet-engineer-daily.service"
+# Guided setup's copy of the setup payload: the installer tree a reapply runs unless engineer.json names another.
+BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
+SUDO = ("/usr/bin/sudo", "-n")
 # The Engineer's IRC SASL account: an IRC account that is also a fleet slug, so lower case and no underscore.
 IRC_ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,31}")
-# Control units omitted from the scan. The model worker is observed, never repaired by the health loop.
-SELF = {ENGINEER_SERVICE, REAPPLY}
+# Control units omitted from scans; observed units are scanned but never repaired.
+SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY}
+OBSERVED_UNITS = {MODEL_WORKER}
+BAD_INPUT = (KeyError, TypeError, ValueError)
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
 INSTALLER = "installer locks"
@@ -52,8 +56,9 @@ class Action(str, Enum):
 
 # The systemctl verb for each action it carries out on a unit; reload reloads systemd's own definitions.
 SYSTEMCTL_VERBS = {Action.RELOAD: "daemon-reload", Action.RESTART: "restart", Action.START: "start"}
-# The next action once an action has failed to restore its target. A failed reapply escalates to a novel fault.
-NEXT_STEP = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.START: Action.REAPPLY,
+# The repair ladder: the next action once an action has failed to restore its target. A failed reapply escalates to a
+# novel fault.
+LADDER = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.START: Action.REAPPLY,
              Action.REAPPLY: Action.ESCALATE}
 # Actions that only record and report: nothing is changed on the VM.
 OBSERVED = {Action.OBSERVE, Action.ESCALATE}
@@ -77,13 +82,15 @@ class Outcome(str, Enum):
     ANSWERED = "answered"
     CLEARED = "cleared"
     BACKOFF = "backoff"
+    MODEL_CONFLICT = "model_conflict"
 
 
 # What a report says comes next after each outcome.
-NEXT_STEPS = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
+REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
               Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
               Outcome.DEFERRED: "retry after installer exits", Outcome.CLEARED: "monitor",
-              Outcome.ANSWERED: "read the request result", Outcome.BACKOFF: "retry after model backoff"}
+              Outcome.ANSWERED: "read the request result", Outcome.BACKOFF: "retry after model backoff",
+              Outcome.MODEL_CONFLICT: "retry after model attempt exits"}
 
 
 class JobState(str, Enum):
@@ -101,6 +108,7 @@ class Job:
     state: JobState
     attempts: int
     started: int | None
+    scan_failures: int = 0
 
     @classmethod
     def row(cls, cursor, values):
@@ -114,6 +122,7 @@ class Settlement:
     delay: int
     outcome: Outcome
     message: str
+    record_started: bool = True
 
 
 class RepairStatus(Enum):
@@ -123,13 +132,13 @@ class RepairStatus(Enum):
 
 
 class ModelStatus(str, Enum):
-    VERIFIED = "verified"
-    UNVERIFIED = "unverified"
-    UNAVAILABLE = "unavailable"
-    PROVIDER_UNAVAILABLE = "provider_unavailable"
-    SYSTEMD_FAILED = "systemd_failed"
-    CONFLICT = "conflict"
-    STOPPED = "stopped"
+    VERIFIED = "verified"  # The session ended normally and its exported model matches.
+    UNVERIFIED = "unverified"  # A receipt or model result could not be verified.
+    UNAVAILABLE = "unavailable"  # Required settings or credentials were unavailable before inference.
+    PROVIDER_UNAVAILABLE = "provider_unavailable"  # The provider failed before any output or tool use.
+    SYSTEMD_FAILED = "systemd_failed"  # Recovery proved no child claimed the attempt.
+    CONFLICT = "conflict"  # A conflicting project or managed configuration prevents isolation.
+    STOPPED = "stopped"  # The child claimed the attempt but left no receipt.
 
     @property
     def retryable(self):
@@ -159,6 +168,11 @@ class ScanResult:
 
     def checks(self):
         return {**self.units, **self.endpoints, **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
+
+    def with_fault(self, fault):
+        """This pass with fault found as well, its unit, if it watched one, unhealthy."""
+        units = {**self.units, fault.key: False} if fault.key in self.units else self.units
+        return replace(self, units=units, faults={**self.faults, fault.key: fault})
 
     def covers(self, key):
         """Whether this pass looked at key, so a key it did not see is reported as not checked."""

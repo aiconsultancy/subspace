@@ -1,13 +1,13 @@
-"""Separate advisory locks for health passes and short model queue transitions."""
+"""Prevent overlapping health passes without blocking the model worker."""
 
 from contextlib import contextmanager
 import fcntl
 
 
 @contextmanager
-def pass_lock(lock, *, wait=False):
+def pass_lock(lock):
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         yield False
         return

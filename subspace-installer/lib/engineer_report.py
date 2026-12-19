@@ -1,6 +1,6 @@
 """The Chief Engineer's report on a settled run: one bounded IRC line. Standard library only."""
 
-from engineer_model import DEPENDENT_CHECKS, NEXT_STEPS, Action, Outcome
+from engineer_model import DEPENDENT_CHECKS, REPORT_NEXT_STEP, Action, Outcome
 from irc_client import LINE_LIMIT
 
 # A report is one IRC line. These bound its variable fields, longest first, so the cause and next step survive.
@@ -24,4 +24,4 @@ def report_line(run, fault, outcome: Outcome, after, scan, channel, next_step, r
 
 def report(run, fault, outcome, after, scan, channel, reason=None):
     unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if check not in scan.endpoints]
-    return report_line(run, fault, outcome, after, scan, channel, NEXT_STEPS[outcome], reason, unverified)
+    return report_line(run, fault, outcome, after, scan, channel, REPORT_NEXT_STEP[outcome], reason, unverified)
