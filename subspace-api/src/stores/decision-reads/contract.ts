@@ -157,10 +157,10 @@ export function preloadDecisionListReads<
   });
 }
 
-export function decisionAccessWith(
+export function decisionAccessWith<R extends ApprovalReads>(
   member: DecisionScope,
   authorisation: ReturnType<typeof initiativeAuthorisation>,
-  reads: ApprovalReads,
+  reads: R,
 ) {
   return Effect.gen(function* () {
     const policy = yield* authorisation.scoped(member);
@@ -491,7 +491,7 @@ export function readRevisionCursor(scope: DecisionScope, decisionId: string, cur
   });
 }
 
-export function revisionPage(
+function revisionPage(
   scope: DecisionScope,
   decisionId: string,
   rows: readonly RevisionSummaryRow[],
@@ -506,6 +506,30 @@ export function revisionPage(
         ? cursorAfter(revisionScope(scope, decisionId), revisionKey(last.number))
         : null,
   };
+}
+
+export function paginateRevisionsWith<E, R>(
+  scope: DecisionScope,
+  current: DecisionDto,
+  query: { readonly limit?: number; readonly cursor?: string },
+  readPage: (
+    afterNumber: number | undefined,
+    limit: number,
+  ) => Effect.Effect<readonly RevisionSummaryRow[], E, R>,
+  hasSaved: () => Effect.Effect<boolean, E, R>,
+) {
+  return Effect.gen(function* () {
+    const afterNumber = yield* readRevisionCursor(scope, current.id, query.cursor);
+    const limit = query.limit ?? 50;
+    const rows = yield* readPage(afterNumber, limit + 1);
+    if (rows.length > 0) return revisionPage(scope, current.id, rows, limit);
+    if (afterNumber === undefined || current.revisionNumber < afterNumber) {
+      if (!(yield* hasSaved())) {
+        return revisionPage(scope, current.id, [syntheticRevision(current)], limit);
+      }
+    }
+    return revisionPage(scope, current.id, [], limit);
+  });
 }
 
 /**

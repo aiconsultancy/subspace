@@ -48,7 +48,7 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
         eq(issues.projectId, projectId),
         isNull(issues.archivedAt),
       ),
-    visible: (projectIds: SQL, issueIds: SQL) =>
-      and(inArray(documents.originalProjectId, projectIds), inArray(documents.issueId, issueIds)),
+    visible: (projectIds: SQL, issueVisible: SQL) =>
+      and(inArray(documents.originalProjectId, projectIds), issueVisible),
   };
 }

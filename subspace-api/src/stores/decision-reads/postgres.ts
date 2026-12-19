@@ -31,14 +31,12 @@ import {
   decisionNotFound,
   decisionViewWith,
   groupDecisionLinks,
+  paginateRevisionsWith,
   preloadDecisionListReads,
-  readRevisionCursor,
   relatedDecisionIds,
   requireNotWaiting,
   revisionDetailWith,
   revisionHistory,
-  revisionPage,
-  syntheticRevision,
   type SearchPlan,
 } from "./contract";
 
@@ -267,10 +265,7 @@ export function listDecisionsPostgres(db: Db, member: DecisionScope, query: Deci
           access.policy,
         );
         const related = yield* relatedSummaries(tx, member, items, access.policy);
-        yield* preloadDecisionListReads(
-          access.reads as ReturnType<typeof decisionApprovalReadsPostgres>,
-          items,
-        );
+        yield* preloadDecisionListReads(access.reads, items);
         const last = items.at(-1);
         return {
           items: yield* Effect.forEach(items, (row) =>
@@ -332,35 +327,36 @@ export function listRevisionsPostgres(
     const access = yield* loadAccess(db, member);
     const { row, links, related } = yield* currentDecisionProjection(db, member, access, id);
     const current = yield* decisionViewWith(access, row, links, related);
-    const afterNumber = yield* readRevisionCursor(member, current.id, query.cursor);
-    const limit = query.limit ?? 50;
     const baseWhere = queries(member).revisions(current.id);
-    const rows = yield* db
-      .select({
-        id: decisionRevisions.id,
-        number: decisionRevisions.number,
-        savedAt: decisionRevisions.savedAt,
-        changedFields: decisionRevisions.changedFields,
-        savedBy: decisionRevisions.savedBy,
-      })
-      .from(decisionRevisions)
-      .where(
-        afterNumber === undefined
-          ? baseWhere
-          : and(baseWhere, lt(decisionRevisions.number, afterNumber)),
-      )
-      .orderBy(desc(decisionRevisions.number))
-      .limit(limit + 1);
-    if (rows.length > 0) return revisionPage(member, current.id, rows, limit);
-    if (afterNumber === undefined || current.revisionNumber < afterNumber) {
-      const [anySaved] = yield* db
-        .select({ id: decisionRevisions.id })
-        .from(decisionRevisions)
-        .where(baseWhere)
-        .limit(1);
-      if (!anySaved) return revisionPage(member, current.id, [syntheticRevision(current)], limit);
-    }
-    return revisionPage(member, current.id, [], limit);
+    return yield* paginateRevisionsWith(
+      member,
+      current,
+      query,
+      (afterNumber, pageLimit) =>
+        db
+          .select({
+            id: decisionRevisions.id,
+            number: decisionRevisions.number,
+            savedAt: decisionRevisions.savedAt,
+            changedFields: decisionRevisions.changedFields,
+            savedBy: decisionRevisions.savedBy,
+          })
+          .from(decisionRevisions)
+          .where(
+            afterNumber === undefined
+              ? baseWhere
+              : and(baseWhere, lt(decisionRevisions.number, afterNumber)),
+          )
+          .orderBy(desc(decisionRevisions.number))
+          .limit(pageLimit),
+      () =>
+        db
+          .select({ id: decisionRevisions.id })
+          .from(decisionRevisions)
+          .where(baseWhere)
+          .limit(1)
+          .pipe(Effect.map(([found]) => Boolean(found))),
+    );
   });
 }
 

@@ -6,7 +6,7 @@ import { approvalCandidatesWith } from "../approval-approvers/policy";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { issueDocuments, issues, users } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import { readableIssueIdsSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
+import { readableIssueExistsSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
 import type { ApprovalDocument, ApprovalReads } from "./policy";
@@ -107,7 +107,7 @@ export function decisionApprovalReadsSqlite(
             target.scope(org, stored(ref)),
             target.visible(
               readableProjectIdsSqlite(member, policy),
-              readableIssueIdsSqlite(member, policy),
+              readableIssueExistsSqlite(member, policy, issueDocuments.issueId),
             ),
           ),
         )

@@ -5,7 +5,7 @@ import { approvalCandidateReadsPostgres } from "../approval-approvers/postgres";
 import { approvalCandidatesWith } from "../approval-approvers/policy";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
-import { readableIssueIds, readableProjectIds } from "../../initiative-policy";
+import { readableIssueExists, readableProjectIds } from "../../initiative-policy";
 import { issueDocuments, issues, users } from "../../schema";
 import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
@@ -94,7 +94,10 @@ export function decisionApprovalReadsPostgres(
         .where(
           and(
             target.scope(org, ref),
-            target.visible(readableProjectIds(member, policy), readableIssueIds(member, policy)),
+            target.visible(
+              readableProjectIds(member, policy),
+              readableIssueExists(member, policy, issueDocuments.issueId),
+            ),
           ),
         )
         .pipe(
