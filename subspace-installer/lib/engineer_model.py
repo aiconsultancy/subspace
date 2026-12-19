@@ -12,8 +12,8 @@ import re
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
-PROXY_KEY_ENV = "CLIPROXYAPI_API_KEY"
-MODEL_AGENT, MODEL_STEPS = "engineer", 8
+MODEL_AGENT = "engineer"
+MODEL_STEPS = 8
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
@@ -21,6 +21,7 @@ ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
+DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
 # Guided setup's copy of the setup payload: the installer tree a reapply runs unless engineer.json names another.
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 SUDO = ("/usr/bin/sudo", "-n")
@@ -33,6 +34,8 @@ BAD_INPUT = (KeyError, TypeError, ValueError)
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
 INSTALLER = "installer locks"
+# A failed check of those locks, with its own record, so it never silences a later report of a held lock.
+INSTALLER_CHECK = "installer lock check"
 GATEWAY_CHECK = "gateway endpoint"
 PROXY_CHECK = "model proxy"
 API_CHECK = "Subspace API"
@@ -40,7 +43,7 @@ OFFICER_CHECK = "officer request"
 IRC_CHECK = "IRC"
 # Endpoint checks whose failure is itself a fault to report.
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
-# Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
+# Checks a unit is restored only once they pass, too: its own endpoint, and for the gateway the officers' requests.
 DEPENDENT_CHECKS = {GATEWAY: (GATEWAY_CHECK, OFFICER_CHECK), PROXY: (PROXY_CHECK,)}
 
 
@@ -92,16 +95,23 @@ REPORT_NEXT_STEP = {Outcome.RESTORED: "monitor", Outcome.UNRESOLVED: "inspect af
                     Outcome.BACKOFF: "retry after model backoff"}
 
 
+class JobKind(str, Enum):
+    FAULT = "fault"  # an escalated fault, one open job per target
+    REQUEST = "request"  # an operator request, one per caller and request ID
+
+
 class JobState(str, Enum):
     QUEUED = "queued"
     RUNNING = "running"
     HELD = "held"
     DONE = "done"
+    FAILED = "failed"  # a request that cannot be answered; final, like DONE
 
 
 @dataclass(frozen=True)
 class Job:
     id: int
+    kind: JobKind
     target: str | None
     request: str | None
     state: JobState
@@ -109,14 +119,11 @@ class Job:
     started: int | None
     scan_failures: int = 0
 
-    @classmethod
-    def row(cls, cursor, values):
-        fields = dict(zip((column[0] for column in cursor.description), values))
-        return cls(**{**fields, "state": JobState(fields["state"])})
-
 
 @dataclass(frozen=True)
 class Settlement:
+    """A settled job: its next state and delay, the run's outcome, the cause (message), a request's answer, and
+    whether the model session was verified."""
     state: JobState
     delay: int
     outcome: Outcome
@@ -139,6 +146,7 @@ class ModelStatus(str, Enum):
     SYSTEMD_FAILED = "systemd_failed"  # Recovery proved no child claimed the attempt.
     CONFLICT = "conflict"  # A conflicting project or managed configuration prevents isolation.
     STOPPED = "stopped"  # The child claimed the attempt but left no receipt.
+    INTERRUPTED = "interrupted"  # An attempt that left nothing to recover; never replayed.
 
     @property
     def retryable(self):
@@ -181,5 +189,6 @@ class ScanResult:
         return key in self.units or key in self.endpoints or key in self.faults
 
     def restored(self, key):
+        """Whether key is restored: no fault, checked healthy, and none of its DEPENDENT_CHECKS failing."""
         return (key not in self.faults and self.checks().get(key) is True
                 and all(self.endpoints.get(check) is not False for check in DEPENDENT_CHECKS.get(key, ())))

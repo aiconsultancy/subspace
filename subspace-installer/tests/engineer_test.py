@@ -15,14 +15,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_report  # noqa: E402
-from engineer_model import MODEL_WORKER, PROXY_KEY_ENV, REPORT_NEXT_STEP  # noqa: E402
+from engineer_model import MODEL_WORKER, REPORT_NEXT_STEP  # noqa: E402
 import fleet_validate  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
 
 MODEL_SETTINGS = {"opencodeConfig": "/etc/example/engineer-opencode.json", "proxyKey": "fixture-proxy-key",
-                  "proxyKeyEnv": PROXY_KEY_ENV, "model": "example-proxy/example-model#medium",
+                  "model": "example-proxy/example-model#medium",
                   "sessionModel": {"providerID": "example-proxy", "id": "example-model", "variant": "medium"}}
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
@@ -479,7 +479,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.now += 60
         self.job.check()
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"),
-                         [(engineer.INSTALLER, "observe", "observed")])
+                         [(engineer.INSTALLER_CHECK, "observe", "observed")])
         self.assertEqual(len(self.inbox.messages), 1)
         self.assertNotIn(engineer.CONFIG, self.last_pass()["checks"])
         self.assertIn("could not check the installer locks", self.inbox.messages[0])
@@ -745,6 +745,18 @@ class EngineerTest(unittest.TestCase):
         self.assertNotIn("private error text", " ".join(self.inbox.messages))
         self.assertEqual(json.loads(self.rows("SELECT value FROM status")[0][0])["faults"], [])
 
+    def test_a_failed_lock_check_does_not_silence_a_later_held_lock(self):
+        held = self.fleet.installer_lock
+        self.fleet.installer_lock = lambda: engineer.LockState.UNKNOWN
+        self.passes(1000)
+        self.fleet.installer_lock, self.fleet.busy = held, True
+        self.passes(1060, 1060 + 31 * 60)
+        self.assertEqual(self.rows("SELECT target, outcome FROM runs"),
+                         [(engineer.INSTALLER_CHECK, "observed"), (engineer.INSTALLER, "observed")])
+        self.assertEqual(len(self.inbox.messages), 2)
+        self.assertIn("could not check the installer locks", self.inbox.messages[0])
+        self.assertIn("held for 31 min", self.inbox.messages[1])
+
     def test_a_lock_held_across_passes_stays_in_status_and_is_reported_once(self):
         self.fleet.faults[GATEWAY] = fault()
         self.fleet.busy = True
@@ -952,8 +964,7 @@ class LoadConfigTest(unittest.TestCase):
 
     def test_only_the_model_worker_requires_the_model_group(self):
         fields = {"opencodeConfig": "opencodeConfig must be an absolute path", "proxyKey": "proxyKey must be set",
-                  "proxyKeyEnv": "proxyKeyEnv must name the proxy key variable", "sessionModel": "sessionModel must be an object",
-                  "model": "model must match sessionModel"}
+                  "sessionModel": "sessionModel must be an object", "model": "model must match sessionModel"}
         with TemporaryDirectory() as folder, patch.object(engineer.os, "umask"):
             path = Path(folder) / "engineer.json"
             valid = {**self.config(), **MODEL_SETTINGS, "stateDir": str(Path(folder) / "engineer")}

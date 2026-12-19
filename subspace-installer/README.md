@@ -3125,7 +3125,7 @@ generated password is never used there. The `engineer` member ID is reserved.
 
 `requestAccounts` lists the IRC accounts that may send the Engineer
 requests once IRC intake is available. It is empty by default. It cannot
-name an officer, the medical ship or the Engineer.
+name an officer, the medical ship, the Engineer or the local IRC operator.
 With standalone IRC permissions, each must be in `irc.allowedAccounts`.
 Like IRC, both lists compare accounts without case.
 On the VM, the local intake will let root and `operatorUsers` submit requests
@@ -3138,8 +3138,7 @@ proxy and provider, as the officers do. Its firewall rule lets it reach the
 proxy and no other fleet service. The fleet's proxy client key is in
 `/etc/subspace-fleet/engineer.json` beside its IRC password (root's, mode
 `0640`, readable by the Engineer's group), and each install rewrites it, so
-a rotated key reaches the Engineer. `engineer.json` also names the
-environment variable its model profile reads the key from.
+a rotated key reaches the Engineer.
 `/etc/subspace-fleet/engineer-opencode.json` holds its model, provider
 settings and repair agent, with no key, MCP servers or plugins. The launcher
 keeps receipts for recovery; systemd enforces the deadline with `RuntimeMaxSec`.

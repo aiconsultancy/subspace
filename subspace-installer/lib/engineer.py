@@ -17,9 +17,10 @@ import time
 import engineer_jobs as jobs
 from engineer_journal import Journal
 from engineer_launcher import check_model_settings
-from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFIG, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT,
-                            IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SUDO,
-                            SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
+from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFIG, ETC, GATEWAY, INSTALLER,
+                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY,
+                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair,
+                            RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report
 from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, flags, show, transient, unit_state
@@ -244,6 +245,7 @@ class Engineer:
         remaining = scan.faults.get(target)
         not_checked = not scan.covers(target)
         deferred = repair is not None and repair.status is RepairStatus.BUSY
+        # One definition of restored, which the model job policy uses too.
         outcome = (Outcome.DEFERRED if deferred else Outcome.OBSERVED if fault.action in OBSERVED else
                    Outcome.RESTORED if scan.restored(target) else Outcome.UNRESOLVED)
         after = remaining.observed if remaining else "not checked" if not_checked else "responding"
@@ -258,8 +260,8 @@ class Engineer:
         for run, fault in self.journal.recover():
             outcome, after, verification = self.verdict(fault, scan)
             attempts = self.journal.attempts(fault.key, fault.action.value)
-            line = report(run, fault, outcome, after, scan, self.config.irc.channel)
-            self.journal.settle(run, fault, outcome, verification, report=line,
+            self.journal.settle(run, fault, outcome, verification,
+                                report=lambda run: report(run, fault, outcome, after, scan, self.config.irc.channel),
                                 retry_after=backoff(fault, outcome, attempts, recovered=True))
 
     def next_fault(self, fault):
@@ -294,9 +296,10 @@ class Engineer:
                 scan = self.fleet.verify(fault, repair)
         outcome, after, verification = self.verdict(fault, scan, repair)
         deferred = outcome is Outcome.DEFERRED
-        line = None if deferred else report(run, fault, outcome, after, scan, self.config.irc.channel,
-                                             repair.reason if repair else None)
-        self.journal.settle(run, fault, outcome, verification, report=line,
+        self.journal.settle(run, fault, outcome, verification,
+                            report=None if deferred else lambda run: report(
+                                run, fault, outcome, after, scan, self.config.irc.channel,
+                                repair.reason if repair else None),
                             retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
         return scan, outcome
 
@@ -345,7 +348,7 @@ class Engineer:
         lock = self.fleet.installer_lock()
         if lock is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
-            self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"))
+            self.observe_only(Fault(INSTALLER_CHECK, "failed", "could not check the installer locks"))
             return
         if lock is LockState.HELD or self.fleet.reapply_busy():
             self.defer()

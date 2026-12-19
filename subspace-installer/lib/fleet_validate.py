@@ -29,6 +29,14 @@ def require(condition, message="Invalid input."):
         raise Invalid(message)
 
 
+def secret_text(contents, label):
+    """A secret file's text without its final line break, refused, naming label, if it is not UTF-8."""
+    try:
+        return contents.decode("utf-8").removesuffix("\n").removesuffix("\r")
+    except UnicodeDecodeError:
+        raise Invalid(f"{label} is not UTF-8 text.") from None
+
+
 def mapping(value, label, message=None):
     require(isinstance(value, dict), message or f"{label} must be an object")
     return value

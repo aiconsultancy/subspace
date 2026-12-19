@@ -17,7 +17,8 @@ LIB = Path(__file__).resolve().parents[1] / "lib"
 sys.path.insert(0, str(LIB))
 import engineer_install  # noqa: E402
 import engineer_launcher as launcher  # noqa: E402
-from engineer_model import MODEL_AGENT, PROXY_KEY_ENV, ModelStatus  # noqa: E402
+from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS, ModelStatus  # noqa: E402
+from fleet_proxy import PROXY_KEY_ENV  # noqa: E402
 
 
 PINNED_CLI = Path("/opt/subspace-fleet/bin/opencode")
@@ -30,18 +31,18 @@ home = Path(os.environ["HOME"])
 fixture = home.parents[2]
 config = json.loads(Path(os.environ["OPENCODE_CONFIG"]).read_text())
 settings = json.loads((fixture / "engineer.json").read_text())
-key = os.environ.get(settings["proxyKeyEnv"])
+key = os.environ.get(PROXY_KEY_ENV)
 sid = "ses_example123"
 mode = (fixture / "behaviour").read_text()
 with (fixture / "calls").open("a") as calls:
     calls.write(json.dumps({"args": args, "hasKey": key is not None}) + "\n")
 assert str(home) in os.environ["OPENCODE_DB"] and (home.stat().st_mode & 0o077) == 0
 assert Path.cwd() == home and Path(os.environ["TMPDIR"]) == home
-assert config["agents"]["engineer"]["steps"] == 8
+assert config["agents"][config["default_agent"]]["steps"] == MODEL_STEPS
 assert config["mcp"] == {"servers": {}} and config["plugins"] == []
 assert "--standalone" in args
 if "run" in args:
-    assert args[args.index("--agent") + 1] == config["default_agent"]
+    assert "--agent" not in args and "--model" not in args
     assert key and key == settings["proxyKey"]
     assert key not in json.dumps(config)
     diagnostics = Path(args[args.index("--file") + 1])
@@ -84,18 +85,18 @@ class LauncherTest(unittest.TestCase):
         shutil.copyfile(LIB / self.shell.name, self.shell)
         self.shell.chmod(0o755)
         cli = app / "bin/opencode"
-        cli.write_text(f"#!{sys.executable}\n" + STUB)
+        cli.write_text(f"#!{sys.executable}\nPROXY_KEY_ENV = {PROXY_KEY_ENV!r}\nMODEL_STEPS = {MODEL_STEPS}\n" + STUB)
         cli.chmod(0o700)
         self.secret = "synthetic-example-provider-secret"
         template = self.state / "engineer-opencode.json"
         model = "openai-proxy/example-model#medium"
         template.write_text(json.dumps(engineer_install.model_profile({"model": model, "providers": {}}, app)))
         self.settings = self.state / "engineer.json"
-        self.settings.write_text(json.dumps({"opencodeConfig": str(template), "model": model, "proxyKey": self.secret,
-                                             "proxyKeyEnv": PROXY_KEY_ENV, "sessionModel": {
+        self.settings.write_text(json.dumps({"opencodeConfig": str(template), "proxyKey": self.secret, "sessionModel": {
                                                  "providerID": "openai-proxy", "id": "example-model", "variant": "medium"}}))
         self.transients = []
         self.active = False
+        self.systemctl_rc = 0
         self.context = {"operatorRequest": "Check the fixture service"}
 
     def run_child(self, args):
@@ -109,13 +110,13 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(args, ("/usr/bin/systemctl", "show", "--property=ActiveState,LoadState", "--",
                                 "subspace-fleet-engineer-attempt-4.service"))
         self.assertTrue(kwargs["capture"])
-        return (subprocess.CompletedProcess(args, 0, "ActiveState=active\nLoadState=loaded\n") if self.active else
-                subprocess.CompletedProcess(args, 1, "ActiveState=inactive\nLoadState=not-found\n"))
+        output = "ActiveState=active\nLoadState=loaded\n" if self.active else "ActiveState=inactive\nLoadState=not-found\n"
+        return subprocess.CompletedProcess(args, self.systemctl_rc, "" if self.systemctl_rc else output)
 
     def root(self, *args, **kwargs):
         self.transients.append(args)
         self.assertEqual(args[0], "/usr/bin/systemd-run")
-        self.assertIn("--property=User=ss-fleet-engineer", args)
+        self.assertIn(f"--property=User={ENGINEER_USER}", args)
         self.assertIn("--property=RuntimeMaxSec=300", args)
         self.assertIn("--property=LogNamespace=subspace-fleet", args)
         self.assertIn("--property=StandardError=journal", args)
@@ -211,6 +212,15 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(self.run_model().status, ModelStatus.UNVERIFIED)
         self.assertEqual(len(self.transients), 1)
 
+    def test_receipt_answers_require_verified_status_and_text(self):
+        private = launcher.attempt_path(self.state, 4)
+        private.mkdir(parents=True)
+        receipt = private / "result.json"
+        for status, answer in ((ModelStatus.VERIFIED, 42), (ModelStatus.SYSTEMD_FAILED, "fixture")):
+            with self.subTest(status=status, answer=answer):
+                receipt.write_text(json.dumps({"status": status, "answer": answer}))
+                self.assertEqual(launcher.read_receipt(private), launcher.ModelResult(ModelStatus.UNVERIFIED))
+
     def test_non_ascii_answer_uses_same_byte_limit_for_write_and_read(self):
         answer = self.run_model("unicode").answer
         self.assertTrue(answer.startswith("é界"))
@@ -234,6 +244,15 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(self.run_model(), result)
         self.assertEqual(len(self.transients), 1)
 
+    def test_failed_systemctl_query_does_not_claim_or_write_a_receipt(self):
+        self.systemctl_rc = 125
+        with self.assertRaisesRegex(OSError, "Could not confirm model unit stopped"):
+            self.run_model("launch-failed")
+        private = launcher.attempt_path(self.state, 4)
+        self.assertTrue(private.is_dir())
+        self.assertFalse((private / launcher.ATTEMPT_STARTED).exists())
+        self.assertIsNone(launcher.read_receipt(private))
+
     def test_a_started_unit_without_a_receipt_is_not_a_retryable_launch_failure(self):
         status = self.run_model("unit-timed-out").status
         self.assertEqual(status, ModelStatus.STOPPED)
@@ -252,7 +271,7 @@ class LauncherTest(unittest.TestCase):
         inference.assert_not_called()
         self.assertEqual(launcher.read_receipt(private), result)
 
-    def test_result_file_in_the_model_home_is_not_a_receipt(self):
+    def test_accidental_result_file_in_the_model_home_does_not_replace_the_receipt(self):
         result = self.run_model("home-result")
         private = launcher.attempt_path(self.state, 4)
         self.assertEqual((private / "home/result.json").read_text(), "not a launcher receipt")
@@ -263,10 +282,20 @@ class LauncherTest(unittest.TestCase):
         directory = launcher.attempt_path(self.state, 4)
         directory.mkdir(parents=True)
         stderr = StringIO()
-        with patch.object(launcher, "attempt", side_effect=RuntimeError(self.secret)), redirect_stderr(stderr):
+        with patch.object(launcher, "bounded", side_effect=RuntimeError(self.secret)), redirect_stderr(stderr):
             launcher.main(directory, self.settings)
         self.assertEqual(launcher.read_receipt(directory).status, ModelStatus.UNVERIFIED)
         self.assertNotIn(self.secret, stderr.getvalue())
+
+    def test_receipt_link_failure_logs_only_its_type(self):
+        directory = launcher.attempt_path(self.state, 4)
+        directory.mkdir(parents=True)
+        stderr = StringIO()
+        with (patch.object(launcher, "attempt", return_value=launcher.ModelResult(ModelStatus.UNVERIFIED)),
+              patch.object(launcher.os, "link", side_effect=OSError(self.secret)), redirect_stderr(stderr)):
+            launcher.main(directory, self.settings)
+        self.assertEqual(stderr.getvalue(), "Engineer model receipt could not be written (OSError).\n")
+        self.assertIsNone(launcher.read_receipt(directory))
 
     def test_invalid_context_does_not_publish_a_partial_attempt(self):
         self.context["notJson"] = object()
@@ -291,9 +320,6 @@ class LauncherTest(unittest.TestCase):
         self.settings.write_text(json.dumps({**settings, "proxyKey": ""}))
         self.assertEqual(self.run_model().status, ModelStatus.UNAVAILABLE)
         self.discard()
-        self.settings.write_text(json.dumps({**settings, "proxyKeyEnv": "OTHER_PROXY_KEY"}))
-        self.assertEqual(self.run_model().status, ModelStatus.UNAVAILABLE)
-        self.discard()
         self.settings.write_text(json.dumps(settings))
         (self.state / ".claude").mkdir()
         self.assertEqual(self.run_model().status, ModelStatus.CONFLICT)
@@ -313,7 +339,7 @@ class LauncherTest(unittest.TestCase):
                                     env=env, capture_output=True, timeout=15, check=False)
             self.assertEqual(result.returncode, 0)
             document, = [source["info"] for source in json.loads(result.stdout) if source.get("path") == str(profile)]
-            self.assertEqual(document["agents"]["engineer"]["steps"], 8)
+            self.assertEqual(document["agents"][MODEL_AGENT]["steps"], MODEL_STEPS)
             self.assertEqual(document["tool_output"], {"max_lines": 200, "max_bytes": 16384})
             self.assertEqual(document["shell"], str(self.shell))
             self.assertEqual(document["default_agent"], MODEL_AGENT)

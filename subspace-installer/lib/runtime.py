@@ -30,7 +30,8 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_install
-from engineer_model import PROXY_KEY_ENV, IRC_ACCOUNT as ENGINEER_IRC_ACCOUNT
+import engineer_model
+from fleet_proxy import PROXY_KEY_ENV
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -47,7 +48,7 @@ import sessions
 import standard_channels
 import toolchains
 from fleet_validate import (PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id, fleet_slug, host,
-                            irc_account_name, model_reference, port, require)
+                            irc_account_name, model_reference, port, require, secret_text)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -66,7 +67,6 @@ REPOS = "ss-fleet-repos"
 MEDICAL = "ss-fleet-medical"
 SENTRY_TOKEN = ("medical", "sentry-auth-token")
 MEDICAL_IRC_PASSWORD = ("medical", "irc-password")
-ENGINEER_IRC_PASSWORD = engineer_install.IRC_PASSWORD
 # IRC sign-in with certificates (SASL EXTERNAL, irc.auth "certificate"): one owner-only PEM bundle per officer,
 # a certificate and its private key, owned by the gateway user that serves the officer. Stargate reads it
 # as clientPemFile. An operator may supply one as <secrets-dir>/<officer-id>/irc-client.pem.
@@ -145,6 +145,8 @@ OFFICER_DEFAULTS = {
     "rear_admiral": {"family": "claude", "model": "claude-fable-5-2", "effort": "high"},
     "captain": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
 }
+# The Engineer repairs with a captain's default model unless engineer.model names another.
+ENGINEER_DEFAULT_MODEL = OFFICER_DEFAULTS["captain"]
 # OpenCode 2.3.2 compacts at the input window minus its default 15% reserve (at least 16,000).
 # An input window of 941,176 yields an 800,000-token ceiling for Opus and Sol.
 # Keep Fable's 750,000-token ceiling and the default reserve on shared engines.
@@ -355,7 +357,7 @@ def member(value):
     value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling serviceTokenClientId sessionRoot slack memory", ["id", "name"])
     fleet_member_id(value["id"], "member ID")
     require(not value["id"].startswith("fleet-"), "Member IDs cannot start with fleet-.")
-    require(value["id"] not in {SENTRY_TOKEN[0], ENGINEER_IRC_PASSWORD[0]},
+    require(value["id"] not in {SENTRY_TOKEN[0], engineer_install.IRC_PASSWORD[0]},
             f"The {value['id']} member ID is reserved for integration credentials.")
     require(value["id"] not in {"all", "captain"}, "The member IDs all and captain are reserved for crew messaging.")
     string(value["name"], "member name")
@@ -974,59 +976,50 @@ def permission_rules(rules, label):
     return rules
 
 
-def harness_hint(problem, backend, family, model, effort=None, offered=(), fits=None):
-    """An officer harness's wording for a model_choice problem: the model ID's label ("id"), a model of another
-    family ("family", fits), an OpenCode variant in the model ("variant") or an effort it lacks ("effort")."""
-    if problem == "id":
-        return "CLIProxyAPI model ID"
-    if problem == "family":
-        return (f"Harness model {model} does not belong to the {family} family: Claude models (claude-*) go through "
-                f"the claude family and any other through codex. Set harness family to {fits}, or leave it out.")
-    if problem == "variant":
-        return (f"Harness model {model} names an OpenCode variant: give the model ID alone and the reasoning effort "
-                "as harness effort.")
-    if offered:
-        return (f"Reasoning effort {effort!r} is not available for {model} with the {backend} harness, which offers "
-                f"{', '.join(offered)}.")
-    return f"The {backend} harness cannot set a reasoning effort for the {family} family. Remove harness effort."
+# model_choice's refusals, by problem, for an officer's harness and for a provider/model[#effort] reference such as
+# the Engineer's model. Each is formatted with backend, family, model, effort, label, provider (PROVIDERS[family]),
+# offered and, for "family", fits and fits_provider.
+HARNESS_HINTS = {
+    "id": "CLIProxyAPI model ID",
+    "family": ("Harness model {model} does not belong to the {family} family: Claude models (claude-*) go through "
+               "the claude family and any other through codex. Set harness family to {fits}, or leave it out."),
+    "variant": ("Harness model {model} names an OpenCode variant: give the model ID alone and the reasoning effort "
+                "as harness effort."),
+    "effort": ("Reasoning effort {effort!r} is not available for {model} with the {backend} harness, which offers "
+               "{offered}."),
+    "no-effort": "The {backend} harness cannot set a reasoning effort for the {family} family. Remove harness effort.",
+}
+PROVIDER_HINTS = {
+    "id": "{label} ID",
+    "family": (f"The {{label}} {{provider}}/{{model}} names the wrong provider: Claude models (claude-*) go through "
+               f"{PROVIDERS['claude']} and any other through {PROVIDERS['codex']}. Use {{fits_provider}}/{{model}}."),
+    "effort": ("Reasoning effort {effort!r} is not available for the {label} {provider}/{model}, which offers "
+               "{offered}."),
+    "no-effort": "The {label} {provider}/{model} takes no reasoning effort: remove #{effort}.",
+}
 
 
-def provider_hint(label):
-    """model_choice wording for an OpenCode provider/model[#effort] reference called label, such as the
-    Engineer's model: it names the provider prefix, not an officer's harness family."""
-    def hint(problem, backend, family, model, effort=None, offered=(), fits=None):
-        reference = f"{PROVIDERS.get(family, family)}/{model}"
-        if problem == "id":
-            return f"{label} ID"
-        if problem == "family":
-            return (f"The {label} {reference} names the wrong provider: Claude models (claude-*) go through "
-                    f"{PROVIDERS['claude']} and any other through {PROVIDERS['codex']}. Use {PROVIDERS[fits]}/{model}.")
-        if problem == "variant":
-            return f"The {label} {reference} names more than one #effort."
-        if offered:
-            return (f"Reasoning effort {effort!r} is not available for the {label} {reference}, which offers "
-                    f"{', '.join(offered)}.")
-        return f"The {label} {reference} takes no reasoning effort: remove #{effort}."
-    return hint
-
-
-def model_choice(backend, family, model, effort, hint=harness_hint):
-    """A family, model and reasoning effort that go together on this harness backend. hint words each refusal."""
+def model_choice(backend, family, model, effort, hints=HARNESS_HINTS, label=None):
+    """A family, model and reasoning effort that go together on this harness backend. hints words each refusal."""
     family = pattern(family, r"claude|codex", "model family")
 
     def why(problem, **facts):
-        return hint(problem, backend=backend, family=family, model=model, effort=effort, **facts)
+        return hints[problem].format(backend=backend, family=family, model=model, effort=effort, label=label,
+                                     provider=PROVIDERS[family], **facts)
 
     model = pattern(model, MODEL if backend == "opencode" else r"[a-zA-Z0-9][a-zA-Z0-9._:\[\]-]{0,127}", why("id"))
-    require(model_family(model) == family, why("family", fits=model_family(model)))
-    require("#" not in model, why("variant"))
+    if model_family(model) != family:
+        raise Invalid(why("family", fits=model_family(model), fits_provider=PROVIDERS[model_family(model)]))
+    if "#" in model:
+        raise Invalid(why("variant"))
     if effort is not None:
         offered = EFFORTS.get((backend, family), ())
         if backend == "opencode" and family == "claude":
             offered = claude_efforts(model)
         elif backend == "opencode" and model in CODEX_XHIGH_MODELS:
             offered = (*offered, "xhigh")
-        require(effort in offered, why("effort", offered=offered))
+        if effort not in offered:
+            raise Invalid(why("effort" if offered else "no-effort", offered=", ".join(offered)))
     return family, model, effort
 
 
@@ -1387,7 +1380,7 @@ def engineer_config(value, irc, agents, medical):
         return None
     require("account" in value, "engineer.account is required when the Chief Engineer is on.")
     medical_accounts = [medical["account"]] if medical else []
-    account_name = dedicated_irc_account(value["account"], "engineer", ENGINEER_IRC_ACCOUNT, irc, agents,
+    account_name = dedicated_irc_account(value["account"], "engineer", engineer_model.IRC_ACCOUNT.pattern, irc, agents,
                                          medical_accounts)
     accounts = irc_account_list(value.get("requestAccounts", []), "engineer request account")
     folded = {name.lower() for name in accounts}
@@ -1403,7 +1396,7 @@ def engineer_config(value, irc, agents, medical):
             "channel": channel(value.get("channel", irc["starbaseChannel"]), "engineer.channel"),
             "checkIntervalSeconds": interval,
             "model": parse_model_ref(value["model"], "engineer model") if "model" in value
-            else dict(OFFICER_DEFAULTS["captain"]),
+            else dict(ENGINEER_DEFAULT_MODEL),
             "requestAccounts": accounts,
             "deploymentRepository": None if repository is None else pattern(
                 repository, GIT_URL, "engineer deploymentRepository Git URL")}
@@ -2323,20 +2316,23 @@ def extra_sources(cfg, directory, partial=False):
             contents = private_file(ENROLMENT_TOKEN, optional=True, dir_fd=root)
             if contents is not None:
                 files[ENROLMENT_TOKEN,] = contents
-        # Each service's credentials, and whether the directory may be left out: the Engineer's IRC password can be
-        # generated (engineer_install.credentials).
-        services = (("medical", (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD), False), ("engineer", (ENGINEER_IRC_PASSWORD,), True))
-        for service, paths, generated in services:
-            if not cfg[service]:
-                continue
-            optional = partial or generated
-            with private_directory(service, root) as service_dir:
-                require(optional or service_dir is not None, f"Supply credentials in the {service} secrets directory.")
-                if service_dir is not None:
-                    for path in paths:
-                        contents = private_file(path[-1], optional=optional, dir_fd=service_dir)
-                        if contents is not None:
-                            files[path] = contents
+        if cfg["medical"]:
+            files.update(service_secrets(root, "medical", (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD), optional=partial))
+        if cfg["engineer"]:
+            # The Engineer's IRC password can be generated (engineer_install.credentials), so it is optional.
+            files.update(service_secrets(root, "engineer", (engineer_install.IRC_PASSWORD,), optional=True))
+    return files
+
+
+def service_secrets(root, service, paths, *, optional):
+    files = {}
+    with private_directory(service, root) as directory:
+        require(optional or directory is not None, f"Supply credentials in the {service} secrets directory.")
+        if directory is not None:
+            for path in paths:
+                contents = private_file(path[-1], optional=optional, dir_fd=directory)
+                if contents is not None:
+                    files[path] = contents
     return files
 
 
@@ -2407,13 +2403,14 @@ def extra_snapshot(cfg, directory, previous, prune):
         for path in (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD):
             key = path[-1]
             if path in files:
-                medical[key] = files[path].decode("utf-8").removesuffix("\n").removesuffix("\r")
+                medical[key] = secret_text(files[path], f"medical/{key}")
             require(key in medical, f"Supply {key} in the medical secrets directory.")
         pattern(medical[SENTRY_TOKEN[-1]], r"[a-zA-Z0-9._~+/=-]{1,512}", "Sentry bearer token")
         irc_password(medical[MEDICAL_IRC_PASSWORD[-1]], cfg["irc"], "medical IRC password")
-    engineer = engineer_install.credentials(cfg, files.get(ENGINEER_IRC_PASSWORD), previous.get("engineer", {}), prune)
+    password = engineer_install.IRC_PASSWORD
+    engineer = engineer_install.credentials(cfg, files.get(password), previous.get("engineer", {}), prune)
     if cfg["engineer"]:
-        irc_password(engineer[ENGINEER_IRC_PASSWORD[-1]], cfg["irc"], "engineer IRC password")
+        irc_password(engineer[password[-1]], cfg["irc"], "engineer IRC password")
     active = {person["id"] for person in cfg["members"]}
     cloud = {agent: entries.copy() for agent, entries in previous.get("cloud", {}).items() if not prune or agent not in active}
     for parts, contents in files.items():
@@ -2485,7 +2482,7 @@ def provision_accounts(cfg):
         account(web.USER, STATE / "web")
     if cfg["engineer"]:
         # Before the firewall renders, which lets it reach the model proxy.
-        account(engineer_install.USER, STATE / "engineer")
+        account(engineer_model.ENGINEER_USER, STATE / "engineer")
 
 
 def serve_unit(name, description, command, user, after=(), env=None, user_paths=(), post_start=None, *,
@@ -2668,7 +2665,7 @@ def parse_model_ref(text, label):
     model, variant, effort = selector.partition("#")
     family = next((family for family, candidate in PROVIDERS.items() if provider == candidate), None)
     require(slash and family, f"The {label} must name the {PROVIDERS['claude']} or {PROVIDERS['codex']} provider.")
-    family, model, effort = model_choice("opencode", family, model, effort if variant else None, provider_hint(label))
+    family, model, effort = model_choice("opencode", family, model, effort if variant else None, PROVIDER_HINTS, label)
     return {"family": family, "model": model, "effort": effort}
 
 
@@ -4106,8 +4103,8 @@ def operator_uids(cfg):
         raise Invalid("Every operatorUsers entry must name an existing Linux account.") from None
 
 
-def render_firewall(cfg, engines, collector_uid=None):
-    admins = operator_uids(cfg)
+def render_firewall(cfg, engines, admins, collector_uid=None):
+    """The fleet's firewall; admins are the operatorUsers' UIDs (operator_uids)."""
     service_ids = {int(path.read_text()) for path in (STATE / "identity").iterdir()}
     require(not admins & service_ids, "Fleet service UIDs cannot be operators.")
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
@@ -4161,9 +4158,12 @@ def render_firewall(cfg, engines, collector_uid=None):
             allowed.update(network.destinations(LOOPBACK, ports["previews"], uid))
     service_clients = {"previews": preview_clients} if preview_clients else {}
     participant_uids = slack_model_proxy_uids(cfg["members"], cfg["operators"])
-    # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
-    engineer_uid = pwd.getpwnam(engineer_install.USER).pw_uid if cfg["engineer"] else None
-    proxy_clients = participant_uids | {uid for uid in (collector_uid, engineer_uid) if uid is not None}
+    proxy_clients = set(participant_uids)
+    if collector_uid is not None:
+        proxy_clients.add(collector_uid)
+    if cfg["engineer"]:
+        # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
+        proxy_clients.add(pwd.getpwnam(engineer_model.ENGINEER_USER).pw_uid)
     if proxy_clients:
         service_clients["proxy"] = proxy_clients
     # The web server reaches only the fleet services its sites name that this firewall guards.
@@ -4878,7 +4878,7 @@ def render_irc(cfg, extra):
         passwords[medical["account"]] = extra["medical"][MEDICAL_IRC_PASSWORD[-1]]
         channels.add(medical["channel"])
     if engineer := cfg["engineer"]:
-        passwords[engineer["account"]] = extra["engineer"][ENGINEER_IRC_PASSWORD[-1]]
+        passwords[engineer["account"]] = extra["engineer"][engineer_install.IRC_PASSWORD[-1]]
         channels.add(engineer["channel"])
     entries = [{"name": name, "password": password} for name, password in sorted(passwords.items())]
     if cfg["irc"]["auth"] == "certificate":
@@ -4980,7 +4980,7 @@ def service_irc(cfg, account_name, room, password):
 
 def payload_source():
     """The host installer's descriptive Subspace source receipt; invalid fields do not stop the install."""
-    path = engineer_install.BOOTSTRAP_CHECKOUT / "source.json"
+    path = engineer_model.BOOTSTRAP_CHECKOUT / "source.json"
     origin = {"repo": None, "ref": None}
     try:
         record = json.loads(path.read_text())
@@ -5001,39 +5001,28 @@ def payload_source():
     return origin
 
 
-def engineer_units(cfg, extra, others):
+def engineer_units(cfg, extra, others, operators):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
     if not (engineer := cfg["engineer"]):
         for name in engineer_install.FILES:
             (ETC / f"{name}.json").unlink(missing_ok=True)
         return []
-    home = account(engineer_install.USER, STATE / "engineer")
+    home = account(engineer_model.ENGINEER_USER, STATE / "engineer")
     files = engineer_install.unit_files(home, ETC, APP)
-    irc = service_irc(cfg, engineer["account"], engineer["channel"], extra["engineer"][ENGINEER_IRC_PASSWORD[-1]])
+    irc = service_irc(cfg, engineer["account"], engineer["channel"],
+                      extra["engineer"][engineer_install.IRC_PASSWORD[-1]])
     choice = engineer["model"]
     profile = opencode_models(cfg, choice, {choice["family"]: [choice["model"]]})
     # Every install rewrites the proxy key here, so a rotated key reaches the Engineer.
     settings = engineer_install.settings(
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), origin=payload_source(), model=profile["model"],
-        session_model=session_model(choice), operators=operator_uids(cfg), proxy_key=cfg["proxy"]["key"])
-    save_settings(engineer_install.SETTINGS, settings, engineer_install.USER)
-    save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), engineer_install.USER)
+        session_model=session_model(choice), operators=operators)
+    save_settings(engineer_install.SETTINGS, settings, engineer_model.ENGINEER_USER)
+    save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), engineer_model.ENGINEER_USER)
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)
     return list(files)
-
-
-def engineer_identity_ok():
-    """Whether ss-fleet-engineer, if it exists, is still this fleet's account, or None if unreadable; read-only."""
-    try:
-        current = pwd.getpwnam(engineer_install.USER)
-    except KeyError:
-        return True
-    try:
-        return account_matches(engineer_install.USER, STATE / "engineer", current)
-    except PermissionError:
-        return None
 
 
 def medical_units(cfg, extra, after):
@@ -5322,22 +5311,29 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def refuse_foreign_engineer(*, revoke):
-    """Refuse an ss-fleet-engineer that is not this fleet's account, removing its rule first with revoke. False if its
-    registration cannot be read, which only a run with revoke refuses."""
-    ok = engineer_identity_ok()
-    if ok is False and revoke:
-        engineer_install.revoke_sudo()
-        raise Invalid(f"Linux user {engineer_install.USER} is outside this fleet, so its sudo rule was removed. "
-                      "Resolve the account collision.")
-    require(ok is not False, f"Linux user {engineer_install.USER} is outside this fleet. Resolve the account collision.")
-    require(ok is not None or not revoke, f"Cannot read the registration of Linux user {engineer_install.USER}.")
-    return ok is not None
+def engineer_preflight(*, real):
+    """Refuse an ss-fleet-engineer that is not this fleet's account, removing its rule first in a real run, and check
+    an existing /etc/sudoers. True, deferred, when either cannot be read, which only a real run refuses."""
+    user = engineer_model.ENGINEER_USER
+    try:
+        ours = account_matches(user, STATE / "engineer", pwd.getpwnam(user))
+    except KeyError:
+        ours = True  # Not made yet: provision_accounts makes it.
+    except PermissionError:
+        require(not real, f"Cannot read the registration of Linux user {user}.")
+        ours = None
+    if ours is False:
+        if real:
+            engineer_install.revoke_sudo()
+            raise Invalid(f"Linux user {user} is outside this fleet, so its sudo rule was removed. Resolve the "
+                          "account collision.")
+        raise Invalid(f"Linux user {user} is outside this fleet. Resolve the account collision.")
+    return engineer_install.preflight(real=real) or ours is None
 
 
 def render(cfg, extra, prune=False, *, install=True):
     if engineer := cfg["engineer"]:
-        refuse_foreign_engineer(revoke=True)
+        engineer_preflight(real=True)
         engineer_install.check_sudo()
     else:
         engineer_install.revoke_sudo()
@@ -5348,6 +5344,7 @@ def render(cfg, extra, prune=False, *, install=True):
 
 def render_fleet(cfg, extra, prune, *, install):
     check_crew_ids(cfg)
+    operators = operator_uids(cfg)  # Before anything is written: every operatorUsers entry must exist.
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5637,13 +5634,13 @@ def render_fleet(cfg, extra, prune, *, install):
         units.append(web_unit)
     # Checkout changes keep the installed listeners and network policy.
     if install:
-        units.insert(0, render_firewall(cfg, ports, collector_uid))
+        units.insert(0, render_firewall(cfg, ports, operators, collector_uid))
     else:
         units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, extra, units))
+    units.extend(engineer_units(cfg, extra, units, operators))
     retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
 
@@ -5889,11 +5886,8 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
-        if verb != "render" and cfg["engineer"]:
-            real = verb == "prepare"
-            account_read = refuse_foreign_engineer(revoke=real)
-            if not (engineer_install.preflight(sudo_required=real) and account_read):
-                print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
+        if verb != "render" and cfg["engineer"] and engineer_preflight(real=verb == "prepare"):
+            print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -6006,7 +6000,7 @@ def main(args):
                   f"IRC mode is {cfg['irc']['mode']}. Crew run as their captain and have no IRC accounts.")
             print(officer_models_line(cfg))
             if cfg["engineer"]:
-                print(f"Chief Engineer: on — {engineer_install.USER} gets passwordless sudo (root-equivalent).")
+                print(f"Chief Engineer: on — {engineer_model.ENGINEER_USER} gets passwordless sudo (root-equivalent).")
                 if not os.access(engineer_install.SUDO[0], os.X_OK):
                     print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
             else:
