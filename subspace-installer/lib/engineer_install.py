@@ -7,7 +7,8 @@ import re
 import secrets
 import subprocess
 
-from engineer_model import BOOTSTRAP_CHECKOUT, DAILY_CHECK, ENGINEER_SERVICE, ENGINEER_USER, PROXY_KEY_ENV, SUDO
+from engineer_model import BOOTSTRAP_CHECKOUT, DAILY_CHECK, ENGINEER_SERVICE, MODEL_AGENT, MODEL_STEPS, PROXY_KEY_ENV, SUDO
+from engineer_model import ENGINEER_USER as USER
 from fleet_validate import require
 
 IRC_PASSWORD = ("engineer", "irc-password")  # Optional file in the installer's secrets directory.
@@ -16,7 +17,6 @@ SETTINGS = "engineer"
 PROFILE = "engineer-opencode"
 FILES = (SETTINGS, PROFILE)
 RUNTIME_DIRECTORY = "subspace-fleet-engineer"
-MODEL_AGENT, MODEL_STEPS = "engineer", 8
 TOOL_OUTPUT = {"max_lines": 200, "max_bytes": 16384}
 MODEL_POLICY = (
     "Restore the current service on this fleet VM only. Diagnose with local read-only checks first; prefer "
@@ -29,7 +29,7 @@ MODEL_POLICY = (
 MODEL_PERMISSIONS = [{"action": "*", "resource": "*", "effect": "deny"}, *(
     {"action": name, "resource": "*", "effect": "allow"}
     for name in ("shell", "read", "glob", "grep", "edit", "external_directory"))]
-SUDO_RULE = f"{ENGINEER_USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
+SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
 VISUDO = "/usr/sbin/visudo"
@@ -58,7 +58,7 @@ def credentials(cfg, supplied, previous, prune):
 
 def rule():
     """The rule's path, refused if a directory holds it."""
-    path = SUDOERS_D / ENGINEER_USER
+    path = SUDOERS_D / USER
     require(path.is_symlink() or not path.is_dir(), f"{path} is a directory, not the Chief Engineer's rule.")
     return path
 
@@ -111,7 +111,7 @@ def unit_files(home, etc, app):
     no sandbox that would stop sudo, so it runs whatever else has failed."""
     daily = DAILY_CHECK.removesuffix(".service")
     command = f"/usr/bin/python3 {app}/lib/engineer.py {{}} --config {etc / f'{SETTINGS}.json'}"
-    common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
+    common = [f"User={USER}", f"WorkingDirectory={home}", "UMask=0077",
               "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
     return {
         ENGINEER_SERVICE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
@@ -131,10 +131,6 @@ def model_profile(profile, app):
             "agents": {MODEL_AGENT: {"mode": "primary", "model": profile["model"], "steps": MODEL_STEPS, "system": MODEL_POLICY}},
             "tool_output": TOOL_OUTPUT, "shell": str(app / "lib/engineer-shell"),
             "update": "disable", "snapshots": False, "formatter": False, "lsp": False}
-
-
-def model_shell():
-    return f'#!/bin/sh\nunset {PROXY_KEY_ENV}\nexec /bin/bash "$@"\n'
 
 
 def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, model, session_model, operators,
