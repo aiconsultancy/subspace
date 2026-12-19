@@ -126,8 +126,8 @@ final class CoreChannelsService: ChannelsService {
         }
     }
 
-    func markRead(_ bufferID: String) async throws {
-        let visibleSeq = snapshot.networks
+    func markRead(_ bufferID: String, throughSeq: Int64?) async throws {
+        let visibleSeq = throughSeq ?? snapshot.networks
             .flatMap(\.buffers)
             .first { $0.id == bufferID }?
             .lines.last

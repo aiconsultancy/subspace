@@ -193,6 +193,16 @@ final class CoreChannelsServiceTests: XCTestCase {
             core.calls.contains("read 7"),
             "markRead must not mark unseen lines read when the buffer has advanced"
         )
+
+        // Even after the service publishes line 4, an explicit throughSeq captured when line 3
+        // was rendered still prevents marking line 4 read unseen.
+        await service.apply(F.change(7, newest: 4))
+        core.clearCalls()
+        try await service.markRead("7", throughSeq: 3)
+        XCTAssertFalse(
+            core.calls.contains("read 7"),
+            "explicit rendered throughSeq must guard against a publish racing ahead of the task"
+        )
     }
 
     func testShutdownPreventsLaterPublishes() async {

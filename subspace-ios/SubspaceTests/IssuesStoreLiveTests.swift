@@ -294,7 +294,7 @@ final class IssuesStoreLiveTests: XCTestCase {
         pagedStore.end()
     }
 
-    func testClosedIssueLiveInvalidationCancelsInFlightReadAndProtectsDraftEdits() async throws {
+    func testClosedIssueLiveInvalidationCancelsInFlightReadAndProtectsDrafts() async throws {
         let other = try XCTUnwrap(store.snapshot.rows.first { $0.id != "issue-sub-101" })
         // Open other, leave its read pending, then switch back to issue-sub-101.
         let pendingOpen = Task { await store.open(other.id) }
@@ -304,21 +304,25 @@ final class IssuesStoreLiveTests: XCTestCase {
         await store.open("issue-sub-101")
         service.setPassThrough(false)
 
-        // Newer live event for other cancels the stale read and records version floor.
+        // Newer live event for other cancels the in-flight detail read and queues a list reload.
         service.send(.issueChanged(IssueChangedEvent(
             projectKey: other.projectKey,
             issueId: other.id,
             identifier: other.identifier,
             parentIdentifier: nil,
-            version: other.version + 5,
+            version: other.version + 1,
             action: "updated"
         )))
+        // Wait until receive(.issueChanged) has processed and started the trailing reload before
+        // releasing the stale detail response, proving cancellation drops it.
+        try await waitFor("list")
         service.release(pendingRead.id)
         await finish(pendingOpen)
         XCTAssertNil(
             store.snapshot.details[other.id],
             "stale in-flight detail read must not repopulate cache after live invalidation"
         )
+        await serve(until: { !self.store.snapshot.listLoading })
 
         // Now load other cleanly, begin an unsent edit draft, and verify live invalidation keeps it cached.
         service.setPassThrough(true)
@@ -332,12 +336,70 @@ final class IssuesStoreLiveTests: XCTestCase {
         service.setPassThrough(false)
 
         service.send(.issueChanged(change(detail, version: loaded.fields.version + 1)))
-        await eventually { self.store.snapshot.details[other.id] != nil }
+        try await waitFor("list")
+        await serve(until: { !self.store.snapshot.listLoading })
         XCTAssertNotNil(
             store.snapshot.details[other.id],
             "cached detail with an unsent edit draft must remain available offline"
         )
         XCTAssertEqual(store.edit(for: other.id)?.title, "My unsent offline draft")
+
+        // An unsent comment draft also protects a closed issue's cached detail from live eviction.
+        store.drafts.cancelEditing(other.id)
+        store.drafts.comments[other.id] = "My unsent offline comment"
+        service.send(.issueChanged(change(detail, version: loaded.fields.version + 2)))
+        try await waitFor("list")
+        await serve(until: { !self.store.snapshot.listLoading })
+        XCTAssertNotNil(
+            store.snapshot.details[other.id],
+            "cached detail with an unsent comment draft must remain available offline"
+        )
+    }
+
+    func testLiveReloadKeepsFreshListWhenOneGroupContinuationFails() async throws {
+        let pagedService = GatedIssuesService(pageSize: 1)
+        let pagedStore = IssuesStore(
+            service: pagedService,
+            drafts: DraftStore(),
+            debounce: .zero,
+            sleep: { _ in }
+        )
+        pagedService.setPassThrough(true)
+        await pagedStore.select(tab: .all)
+
+        let pagedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
+        await pagedStore.loadMore(group: pagedGroup.key)
+        XCTAssertGreaterThan(
+            pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count ?? 0,
+            1
+        )
+
+        pagedStore.setForeground(true)
+        await eventually { !pagedService.openSubscriptions.isEmpty }
+
+        // Fail continuation page requests while allowing catalogue + listIssues to succeed.
+        let target = try XCTUnwrap(pagedStore.snapshot.rows.first)
+        let edited = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: target.id, title: "Updated live"))
+        pagedService.setPassThrough(false)
+        pagedService.send(.issueChanged(change(edited, version: edited.fields.version)))
+        let sawPage = await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "list")
+            return pagedService.pending.contains { $0.kind == "page" }
+        }
+        XCTAssertTrue(sawPage, "live reload should attempt to refetch loaded continuation pages")
+        for pendingPage in pagedService.pending where pendingPage.kind == "page" {
+            pagedService.release(pendingPage.id, .fail(.failure(.offline)))
+        }
+        await eventually { !pagedStore.snapshot.listLoading }
+
+        XCTAssertEqual(pagedStore.snapshot.phase, .ready, "one failed continuation must not discard a fresh list")
+        XCTAssertTrue(
+            pagedStore.snapshot.rows.contains { $0.id == target.id && $0.title == "Updated live" }
+        )
+        let groupAfter = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == pagedGroup.key })
+        XCTAssertEqual(groupAfter.more, .failed, "only the failed group should become retryable")
+        pagedStore.end()
     }
 
     func testEndingTheStoreEndsItsSubscription() async throws {

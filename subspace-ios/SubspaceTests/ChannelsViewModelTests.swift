@@ -358,6 +358,22 @@ final class ChannelsViewModelTests: XCTestCase {
         XCTAssertEqual(service.readBuffers, [general])
     }
 
+    func testVisibleBottomPassesRenderedLineSeqToMarkRead() async {
+        var custom = FakeChannelsService.example
+        custom.networks[0].buffers[0].lines = [
+            ChannelLine(id: "41", author: "Member", runs: [ChannelRun(text: "Earlier")]),
+            ChannelLine(id: "42", author: "Member", runs: [ChannelRun(text: "Rendered latest")]),
+        ]
+        let service = RecordingChannelsService(initialSnapshot: custom)
+        let model = ChannelsViewModel(service: service)
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { model.selectedBuffer?.lines.last?.id == "42" }
+        model.transcriptBottomChanged(true, byUser: false)
+        await waitUntil { service.readBuffers.contains(self.general) }
+        XCTAssertEqual(service.readThroughSeqs[general] ?? nil, 42)
+    }
+
     func testVisibleBottomMarksSelectedConversationRead() async {
         let (service, model, observation) = await observedGeneral()
         defer { observation.cancel() }
@@ -497,15 +513,21 @@ final class ChannelsViewModelTests: XCTestCase {
 
 @MainActor
 private final class RecordingChannelsService: ChannelsService {
+    let initialSnapshot: ChannelSnapshot
     var messages: [String: String] = [:]
     var pending: [String: CheckedContinuation<Void, Never>] = [:]
     var replies: [String: String?] = [:]
     var pendingLoads: [String: CheckedContinuation<Void, Never>] = [:]
     var readBuffers: [String] = []
+    var readThroughSeqs: [String: Int64?] = [:]
+
+    init(initialSnapshot: ChannelSnapshot = FakeChannelsService.example) {
+        self.initialSnapshot = initialSnapshot
+    }
 
     func snapshots() -> AsyncStream<ChannelSnapshot> {
         AsyncStream { continuation in
-            continuation.yield(FakeChannelsService.example)
+            continuation.yield(initialSnapshot)
             continuation.finish()
         }
     }
@@ -515,7 +537,10 @@ private final class RecordingChannelsService: ChannelsService {
         await withCheckedContinuation { pending[bufferID] = $0 }
         return .sent
     }
-    func markRead(_ bufferID: String) async throws { readBuffers.append(bufferID) }
+    func markRead(_ bufferID: String, throughSeq: Int64?) async throws {
+        readBuffers.append(bufferID)
+        readThroughSeqs[bufferID] = throughSeq
+    }
     func addReaction(_ emoji: String, messageID: String, in bufferID: String) async throws {}
     func removeReaction(_ emoji: String, messageID: String, in bufferID: String) async throws {}
     func join(_ name: String, on networkID: String) async throws {}

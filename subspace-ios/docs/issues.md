@@ -83,8 +83,8 @@ paging, Quick Jump, the open issue and writes.
 - Nothing caches an issue whose project the catalogue no longer shows; an
   open one becomes unavailable rather than loading for ever. Cached issue
   details are bounded by an LRU cap (`defaultMaxCachedDetails = 64`), never
-  evicting the currently open issue, and are cleared when the account is
-  refused or the store ends.
+  evicting the currently open issue or issues with unsent edit or comment
+  drafts, and are cleared when the account is refused or the store ends.
 
 Writes go through the same gateway: saving an edit, the state and assignee
 quick changes, comments and creating an issue. A save sends only the fields
@@ -114,10 +114,14 @@ the edit changed, against the version the edit was made on.
   `resyncRequired` reloads within the scope. `issueChanged` rereads the
   currently open issue when the event is newer (and asks for a list reload when
   the reread moves its state or assignee, or when the open issue is not in the
-  current list). For closed issues, `issueChanged` evicts any stale cached
-  detail and coalesces into one debounced list reload instead of fanning out
-  concurrent detail reads. A list of one project ignores other projects'
-  events, and nothing is asked for before the first list has landed.
+  current list). For closed issues, `issueChanged` cancels any in-flight detail
+  read, evicts any stale cached detail that has no unsent edit or comment draft,
+  and coalesces into one debounced list reload instead of fanning out
+  concurrent detail reads. A live reload preserves already-expanded groups and
+  loaded continuation pages up to a bounded budget, keeping the fresh list if an
+  individual group's continuation page fails so that group stays retryable. A
+  list of one project ignores other projects' events, and nothing is asked for
+  before the first list has landed.
 - A live reload never cancels a list read that is running. The first request
   waits for the search debounce, and requests during that wait join it rather
   than extending it; if a list read is running then, the reload waits for it

@@ -125,7 +125,7 @@ fn transport_failures_keep_their_user_visible_meaning() {
 
 #[tokio::test]
 async fn lists_and_loads_a_group_continuation() {
-    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[{\"stateId\":null,\"stateType\":\"started\",\"count\":2,\"items\":[],\"nextCursor\":\"next\"}],\"items\":[],\"nextCursor\":null}";
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[{\"stateId\":null,\"stateType\":\"started\",\"count\":2,\"items\":[],\"nextCursor\":\"next\"}],\"items\":[],\"nextCursor\":\"page-2\"}";
     let (client, captured) = client(response).await;
     let groups = client
         .list_issues(filters(), Cancellation::new())
@@ -145,7 +145,7 @@ async fn lists_and_loads_a_group_continuation() {
         .unwrap();
     assert_eq!(page.group_key, "started");
     assert!(page.items.is_empty());
-    assert!(page.next_cursor.is_none());
+    assert_eq!(page.next_cursor.as_deref(), Some("page-2"));
     let requests = captured.lock().unwrap();
     assert_eq!(
         requests.len(),
@@ -188,7 +188,7 @@ async fn lists_and_loads_a_group_continuation() {
 
 #[tokio::test]
 async fn cold_issue_page_fetches_groups_once_then_reuses_descriptor() {
-    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[{\"stateId\":null,\"stateType\":\"started\",\"count\":2,\"items\":[],\"nextCursor\":\"next\"}],\"items\":[],\"nextCursor\":null}";
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[{\"stateId\":null,\"stateType\":\"started\",\"count\":2,\"items\":[],\"nextCursor\":\"next\"}],\"items\":[],\"nextCursor\":\"page-3\"}";
     let (client, captured) = client(response).await;
     // Cold call without prior list_issues falls back to fetching groups once.
     client
@@ -202,7 +202,7 @@ async fn cold_issue_page_fetches_groups_once_then_reuses_descriptor() {
         .unwrap();
     assert_eq!(captured.lock().unwrap().len(), 2);
 
-    // Subsequent page for the same group reuses the cached descriptor (1 request).
+    // Subsequent non-terminal page for the same group reuses the cached descriptor (1 request).
     client
         .issue_page(
             filters(),
@@ -213,6 +213,65 @@ async fn cold_issue_page_fetches_groups_once_then_reuses_descriptor() {
         .await
         .unwrap();
     assert_eq!(captured.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn cached_empty_page_revalidates_removed_group_with_or_without_cursor() {
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[],\"items\":[],\"nextCursor\":null}";
+    let (client, captured) = client(response).await;
+    let stale_group: subspace_api_client::model::IssueGroup = serde_json::from_value(
+        serde_json::json!({"stateId": null, "stateType": "started", "count": 0, "items": [], "nextCursor": null}),
+    )
+    .unwrap();
+
+    for cursor in [None, Some("page-2".to_owned())] {
+        client
+            .cached_groups
+            .lock()
+            .unwrap()
+            .insert((None, "started".into()), stale_group.clone());
+        assert!(matches!(
+            client
+                .issue_page(filters(), "started".into(), cursor, Cancellation::new())
+                .await,
+            Err(ServiceError::NotFound)
+        ));
+    }
+    // Each call fetched the empty page (1) and revalidated issue_groups (2).
+    assert_eq!(captured.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn cached_empty_page_retries_when_group_selector_changed() {
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[{\"stateId\":\"state-1\",\"stateType\":\"completed\",\"count\":1,\"items\":[],\"nextCursor\":null}],\"items\":[],\"nextCursor\":null}";
+    let (client, captured) = client(response).await;
+    // Cached descriptor has the same key ("state-1") but an outdated state_type selector.
+    let stale_group: subspace_api_client::model::IssueGroup = serde_json::from_value(
+        serde_json::json!({"stateId": "state-1", "stateType": "started", "count": 0, "items": [], "nextCursor": null}),
+    )
+    .unwrap();
+    client
+        .cached_groups
+        .lock()
+        .unwrap()
+        .insert((None, "state-1".into()), stale_group);
+
+    client
+        .issue_page(filters(), "state-1".into(), None, Cancellation::new())
+        .await
+        .unwrap();
+    let requests = captured.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        3,
+        "stale empty page should revalidate groups and retry with the changed selector"
+    );
+    let retried = std::str::from_utf8(&requests[2])
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap();
+    assert!(retried.contains("stateType=completed"), "{retried}");
 }
 
 #[tokio::test]

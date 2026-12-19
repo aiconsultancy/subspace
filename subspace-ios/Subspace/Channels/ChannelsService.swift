@@ -126,5 +126,11 @@ protocol ChannelsService: AnyObject {
     func openQuery(_ nick: String, on networkID: String) async throws
     func part(_ bufferID: String) async throws
     func loadOlder(in bufferID: String) async throws
-    func markRead(_ bufferID: String) async throws
+    func markRead(_ bufferID: String, throughSeq: Int64?) async throws
+}
+
+extension ChannelsService {
+    func markRead(_ bufferID: String) async throws {
+        try await markRead(bufferID, throughSeq: nil)
+    }
 }

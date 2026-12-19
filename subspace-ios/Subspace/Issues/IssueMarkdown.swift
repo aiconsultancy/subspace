@@ -410,8 +410,8 @@ public struct IssueMarkdownView: View {
             let rendered = await Task.detached(priority: .userInitiated) {
                 IssueMarkdownRenderer.parseBlocks(source)
             }.value
-            cache.store(rendered, for: key, markdown: source, expectedGeneration: generation)
             guard !Task.isCancelled else { return }
+            cache.store(rendered, for: key, markdown: source, expectedGeneration: generation)
             parsed = ParsedBlocks(taskID: taskID, blocks: rendered)
         }
     }

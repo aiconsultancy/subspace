@@ -304,25 +304,29 @@ impl IssuesClient {
                 if pending.cancelled.load(Ordering::SeqCst) {
                     return Err(ServiceError::Unknown);
                 }
-                let page = client
+                let mut page = client
                     .issue_group_page(&query, &group, cursor.as_deref())
                     .map_err(service_error)?;
-                if from_cache
-                    && cursor.is_none()
-                    && page.items.is_empty()
-                    && page.next_cursor.is_none()
-                {
+                if from_cache && page.items.is_empty() && page.next_cursor.is_none() {
                     if pending.cancelled.load(Ordering::SeqCst) {
                         return Err(ServiceError::Unknown);
                     }
                     let groups = client.issue_groups(&query).map_err(service_error)?;
                     cache_group_descriptors(&cached_groups, &filters.project, &groups.groups);
-                    if !groups
+                    let Some(fresh) = groups
                         .groups
-                        .iter()
-                        .any(|candidate| self::group_key(candidate) == group_key)
-                    {
+                        .into_iter()
+                        .find(|candidate| self::group_key(candidate) == group_key)
+                    else {
                         return Err(ServiceError::NotFound);
+                    };
+                    if fresh.state_id != group.state_id || fresh.state_type != group.state_type {
+                        if pending.cancelled.load(Ordering::SeqCst) {
+                            return Err(ServiceError::Unknown);
+                        }
+                        page = client
+                            .issue_group_page(&query, &fresh, cursor.as_deref())
+                            .map_err(service_error)?;
                     }
                 }
                 Ok(CoreIssuePage {

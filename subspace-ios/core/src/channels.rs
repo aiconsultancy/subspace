@@ -5832,6 +5832,95 @@ mod tests {
         set.insert(20);
         assert_eq!(super::folded_fingerprint(&set), two);
     }
+
+    #[test]
+    fn mark_read_through_skips_when_newer_unseen_line_exists() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client
+            .open_query("local".to_owned(), "bob".to_owned())
+            .unwrap();
+        let deadline = Instant::now() + WAIT;
+        while history_state(&client.snapshot()).is_none() {
+            assert!(Instant::now() < deadline, "no query buffer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let make_line = |id: &str, time: &str, text: &str| {
+            serde_json::from_value(serde_json::json!({
+                "buffer": {"network": "local", "target": {"Query": "bob"}},
+                "id": id,
+                "time": time,
+                "kind": "Privmsg",
+                "from": "bob",
+                "account": null,
+                "text": text,
+                "highlight": false,
+                "own": false,
+            }))
+            .unwrap()
+        };
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let generation = model.configs.values().next().unwrap().generation;
+            super::apply_updates(
+                &mut model,
+                vec![
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
+                            make_line("m1", "2026-12-09T12:00:00Z", "first"),
+                        )),
+                    ),
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
+                            make_line("m2", "2026-12-09T12:00:01Z", "second"),
+                        )),
+                    ),
+                ],
+                chrono::Utc::now(),
+            );
+        }
+        let before = client.snapshot();
+        let buffer = before
+            .buffers
+            .iter()
+            .find(|buffer| buffer.key == bob())
+            .unwrap();
+        assert_eq!(buffer.unread_count, 2);
+        let lines = client.lines(buffer.id, IrcLineAnchor::Newest, 10).unwrap();
+        assert_eq!(lines.len(), 2);
+        let older_seq = lines[0].seq;
+        let newest_seq = lines[1].seq;
+        assert!(newest_seq > older_seq);
+
+        // Stale visible watermark must not clear unread counts or advance the read marker.
+        client
+            .mark_read_through(buffer.id, Some(older_seq))
+            .unwrap();
+        let after_stale = client.snapshot();
+        let stale_buf = after_stale
+            .buffers
+            .iter()
+            .find(|candidate| candidate.id == buffer.id)
+            .unwrap();
+        assert_eq!(stale_buf.unread_count, 2);
+
+        // Matching the newest line clears unread counts.
+        client
+            .mark_read_through(buffer.id, Some(newest_seq))
+            .unwrap();
+        let after_current = client.snapshot();
+        let current_buf = after_current
+            .buffers
+            .iter()
+            .find(|candidate| candidate.id == buffer.id)
+            .unwrap();
+        assert_eq!(current_buf.unread_count, 0);
+        client.shutdown();
+    }
 }
 
 /// Seams a Tear host drives. Compiled only with `tear-faults`, which the app build leaves off.
