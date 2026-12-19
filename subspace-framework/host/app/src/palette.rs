@@ -42,6 +42,7 @@ pub struct Request<'a> {
 }
 
 /// What the palette lists for the request's query.
+#[cfg(test)]
 pub fn sections(request: &Request<'_>) -> Vec<Section> {
     sections_with_items(request, None)
 }

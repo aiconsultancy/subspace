@@ -46,7 +46,8 @@ pub(super) fn revalidate(
     Ok(hits
         .iter()
         .enumerate()
-        .filter_map(|(index, hit)| keep[index].then(|| hit.clone()))
+        .filter(|&(index, _)| keep[index])
+        .map(|(_, hit)| hit.clone())
         .collect())
 }
 

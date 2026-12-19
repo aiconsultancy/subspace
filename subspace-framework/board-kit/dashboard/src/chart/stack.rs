@@ -52,18 +52,18 @@ impl StackedPoints {
 
 /// Running top value for every series at every category in a stacked chart.
 pub(crate) fn category_stack_tops(series: &[Series], categories: usize) -> Vec<Vec<f64>> {
-    let mut tops = vec![vec![0.0; categories]; series.len()];
+    let mut tops = vec![Vec::with_capacity(categories); series.len()];
     for category in 0..categories {
         let mut negative = 0.0;
         let mut positive = 0.0;
-        for (index, one) in series.iter().enumerate() {
+        for (row, one) in tops.iter_mut().zip(series) {
             let value = one
                 .values
                 .get(category)
                 .copied()
                 .flatten()
                 .filter(|value| value.is_finite());
-            tops[index][category] = match value {
+            let top = match value {
                 Some(v) if v < 0.0 => {
                     let top = negative;
                     negative += v;
@@ -75,6 +75,7 @@ pub(crate) fn category_stack_tops(series: &[Series], categories: usize) -> Vec<V
                 }
                 None => 0.0,
             };
+            row.push(top);
         }
     }
     tops
