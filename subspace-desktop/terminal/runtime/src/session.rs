@@ -77,16 +77,10 @@ impl Drained {
 
 /// Result detail for an input write, distinguishing a temporary full-queue
 /// refusal from permanent session or I/O failures.
+#[derive(Debug)]
 pub(crate) struct SessionWriteError {
     pub(crate) error: SessionError,
     pub(crate) temporary: bool,
-}
-
-/// Active writer thread handle, or a closed slot preserving any unreported
-/// asynchronous worker failure until the view drains it.
-enum WriterSlot {
-    Active(SessionWriter),
-    Closed(Option<String>),
 }
 
 /// A shell on a pseudo-terminal, with the emulator that holds its screen.
@@ -97,7 +91,7 @@ pub struct Session {
     /// and the input encoders live in this crate and read it directly.
     pub(crate) terminal: Terminal<'static, 'static>,
     master: Option<Box<dyn MasterPty + Send>>,
-    writer: WriterSlot,
+    writer: SessionWriter,
     output: Option<Receiver<Update>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
@@ -155,8 +149,7 @@ impl Session {
         sink: Box<dyn std::io::Write + Send>,
         max_bytes: usize,
     ) -> Result<(), SessionError> {
-        let writer = SessionWriter::spawn_with_limits(sink, max_bytes, max_bytes)?;
-        self.writer = WriterSlot::Active(writer);
+        self.writer = SessionWriter::spawn_with_limits(sink, max_bytes, max_bytes)?;
         Ok(())
     }
 
@@ -172,7 +165,7 @@ impl Session {
             program,
             terminal: started.terminal,
             master: Some(started.master),
-            writer: WriterSlot::Active(started.writer),
+            writer: started.writer,
             output: Some(started.output),
             killer: started.killer,
             pid: started.pid,
@@ -245,19 +238,13 @@ impl Session {
     /// Send user input and distinguish a temporary full-queue rejection from
     /// permanent failures so interactive paste flows can retain text for retry.
     pub(crate) fn write_checked(&mut self, bytes: &[u8]) -> Result<(), SessionWriteError> {
-        self.map_write_result(match &self.writer {
-            WriterSlot::Active(writer) => writer.write(bytes),
-            WriterSlot::Closed(_) => Err(WriteError::Failed("the session has closed".to_owned())),
-        })
+        self.map_write_result(self.writer.write(bytes))
     }
 
-    /// Send an emulator control reply using the dedicated control headroom.
-    pub(crate) fn write_reply(&mut self, bytes: &[u8]) -> Result<(), SessionError> {
-        self.map_write_result(match &self.writer {
-            WriterSlot::Active(writer) => writer.write_reply(bytes),
-            WriterSlot::Closed(_) => Err(WriteError::Failed("the session has closed".to_owned())),
-        })
-        .map_err(|failure| failure.error)
+    /// Send an emulator control reply using the dedicated control headroom,
+    /// distinguishing temporary queue saturation so callers can preserve replies.
+    pub(crate) fn write_reply_checked(&mut self, bytes: &[u8]) -> Result<(), SessionWriteError> {
+        self.map_write_result(self.writer.write_reply(bytes))
     }
 
     fn map_write_result(&self, result: Result<(), WriteError>) -> Result<(), SessionWriteError> {
@@ -269,15 +256,8 @@ impl Session {
 
     /// Surface an asynchronous error recorded by the dedicated PTY writer thread.
     pub(crate) fn take_write_error(&mut self) -> Option<SessionError> {
-        let message = self.take_raw_write_error()?;
+        let message = self.writer.take_error()?;
         Some(input_error(&self.program, &message))
-    }
-
-    fn take_raw_write_error(&mut self) -> Option<String> {
-        match &mut self.writer {
-            WriterSlot::Active(writer) => writer.take_error(),
-            WriterSlot::Closed(error) => error.take(),
-        }
     }
 
     /// Tell the program and the emulator about a new grid.
@@ -368,11 +348,10 @@ impl Session {
         self.end_program();
     }
 
-    /// Drop every handle on the pseudo-terminal, keeping any unreported
-    /// asynchronous writer failure available until the next view drain.
+    /// Close the writer and drop the pseudo-terminal master while keeping the
+    /// writer's shared error state readable for any in-flight I/O failure.
     fn close_pseudo_terminal(&mut self) {
-        let unreported = self.take_raw_write_error();
-        self.writer = WriterSlot::Closed(unreported);
+        self.writer.close();
         if let Some(master) = self.master.take() {
             close_master(master);
         }

@@ -1,8 +1,9 @@
-//! Dedicated, byte-bounded PTY writer thread for a terminal session.
+//! Dedicated, byte-bounded, chunked PTY writer thread for a terminal session.
 //!
 //! Keeping PTY writes off the foreground thread avoids an AB-BA deadlock when a
-//! large paste echoes back and fills the bounded output channel, while bounding
-//! queued bytes stops a non-reading child from growing input memory unboundedly.
+//! large paste echoes back and fills the bounded output channel. Writing in
+//! bounded chunks lets closing a tab or pressing Ctrl+C abort an in-flight bulk
+//! write between chunks instead of continuing to stream megabytes to the child.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -11,13 +12,22 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::error::{SessionError, reader_error};
 
 /// Maximum bytes held in a session's pending PTY write queue (including the
-/// batch currently being written to the PTY). A single write into an empty queue
-/// is still accepted so a large paste on an idle session is not silently lost.
+/// unsent tail of the batch currently being written). A single write into an
+/// empty queue is still accepted so an oversized paste on an idle session is
+/// not rejected.
 pub(crate) const MAX_QUEUED_WRITE_BYTES: usize = 8 * 1024 * 1024;
 
-/// Dedicated bounded headroom for small emulator control replies (such as DSR
-/// or OSC 52 responses) so a large paste in flight cannot starve them.
+/// Dedicated bounded headroom for emulator control replies (such as DSR or
+/// clipboard-read responses) so a large paste in flight cannot starve them.
 pub(crate) const CONTROL_REPLY_HEADROOM_BYTES: usize = 64 * 1024;
+
+/// Chunk size written per PTY syscall so close or Ctrl+C cancels large pastes
+/// promptly between chunks and releases queue budget incrementally.
+pub(crate) const WRITE_CHUNK_BYTES: usize = 4 * 1024;
+
+/// ASCII ETX (`Ctrl+C`), treated as an interrupt that cancels queued/in-flight
+/// bulk input and is delivered even while the ordinary input queue is saturated.
+const CTRL_C: &[u8] = b"\x03";
 
 /// Why a non-blocking PTY write could not be queued.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,12 +54,14 @@ impl WriteError {
 struct QueuedBatch {
     bytes: Vec<u8>,
     control: bool,
+    epoch: u64,
 }
 
 struct WriterQueue {
     pending: VecDeque<QueuedBatch>,
     queued_bytes: usize,
     control_bytes: usize,
+    cancel_epoch: u64,
     closed: bool,
     error: Option<String>,
     reported: bool,
@@ -61,6 +73,7 @@ impl WriterQueue {
             pending: VecDeque::new(),
             queued_bytes: 0,
             control_bytes: 0,
+            cancel_epoch: 0,
             closed: false,
             error: None,
             reported: false,
@@ -101,7 +114,14 @@ impl SessionWriter {
     }
 
     /// Queue user input to be written to the PTY in strict FIFO order without blocking.
+    ///
+    /// A single `Ctrl+C` (`0x03`) interrupt cancels any queued or in-flight normal
+    /// input chunks and is queued using control headroom so a stalled paste cannot
+    /// block interrupting the program.
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), WriteError> {
+        if bytes == CTRL_C {
+            return self.enqueue_interrupt();
+        }
         self.enqueue(bytes, false)
     }
 
@@ -110,25 +130,74 @@ impl SessionWriter {
         self.enqueue(bytes, true)
     }
 
+    /// Mark the writer closed and discard all unsent queued batches while keeping
+    /// the shared error state readable for any in-flight I/O failure.
+    pub(crate) fn close(&self) {
+        if let Ok(mut queue) = self.state.0.lock() {
+            queue.pending.clear();
+            queue.queued_bytes = 0;
+            queue.control_bytes = 0;
+            queue.closed = true;
+            self.state.1.notify_one();
+        }
+    }
+
+    /// Return the first unreported asynchronous write error from the worker thread.
+    pub(crate) fn take_error(&self) -> Option<String> {
+        let mut queue = self.state.0.lock().ok()?;
+        let message = queue.error.clone()?;
+        if queue.reported {
+            return None;
+        }
+        queue.reported = true;
+        Some(message)
+    }
+
+    fn enqueue_interrupt(&self) -> Result<(), WriteError> {
+        let Ok(mut queue) = self.state.0.lock() else {
+            return Err(WriteError::Failed(
+                "the session writer lock is unavailable".to_owned(),
+            ));
+        };
+        check_open(&queue)?;
+        let next_control = queue.control_bytes.saturating_add(CTRL_C.len());
+        let has_pending_ctrl_c = queue
+            .pending
+            .iter()
+            .any(|batch| batch.control && batch.bytes == CTRL_C);
+        if next_control > self.control_max_bytes && has_pending_ctrl_c {
+            return Err(WriteError::QueueFull);
+        }
+        queue.cancel_epoch = queue.cancel_epoch.wrapping_add(1);
+        queue.pending.retain(|batch| batch.control);
+        queue.queued_bytes = 0;
+        let epoch = queue.cancel_epoch;
+        queue.control_bytes = next_control;
+        queue.pending.push_back(QueuedBatch {
+            bytes: CTRL_C.to_vec(),
+            control: true,
+            epoch,
+        });
+        self.state.1.notify_one();
+        Ok(())
+    }
+
     fn enqueue(&self, bytes: &[u8], control: bool) -> Result<(), WriteError> {
         let Ok(mut queue) = self.state.0.lock() else {
             return Err(WriteError::Failed(
                 "the session writer lock is unavailable".to_owned(),
             ));
         };
-        if let Some(message) = queue.error.clone() {
-            return Err(WriteError::Failed(message));
-        }
-        if queue.closed {
-            return Err(WriteError::Failed("the session has closed".to_owned()));
-        }
+        check_open(&queue)?;
         if bytes.is_empty() {
             return Ok(());
         }
         self.reserve_budget(&mut queue, bytes.len(), control)?;
+        let epoch = queue.cancel_epoch;
         queue.pending.push_back(QueuedBatch {
             bytes: bytes.to_vec(),
             control,
+            epoch,
         });
         self.state.1.notify_one();
         Ok(())
@@ -142,7 +211,7 @@ impl SessionWriter {
     ) -> Result<(), WriteError> {
         if control {
             let next = queue.control_bytes.saturating_add(len);
-            if next > self.control_max_bytes {
+            if queue.control_bytes > 0 && next > self.control_max_bytes {
                 return Err(WriteError::QueueFull);
             }
             queue.control_bytes = next;
@@ -155,38 +224,69 @@ impl SessionWriter {
         queue.queued_bytes = next;
         Ok(())
     }
-
-    /// Return the first unreported asynchronous write error from the worker thread.
-    pub(crate) fn take_error(&self) -> Option<String> {
-        let mut queue = self.state.0.lock().ok()?;
-        let message = queue.error.clone()?;
-        if queue.reported {
-            return None;
-        }
-        queue.reported = true;
-        Some(message)
-    }
 }
 
 impl Drop for SessionWriter {
     fn drop(&mut self) {
-        if let Ok(mut queue) = self.state.0.lock() {
-            queue.pending.clear();
-            queue.queued_bytes = 0;
-            queue.control_bytes = 0;
-            queue.closed = true;
-            self.state.1.notify_one();
-        }
+        self.close();
     }
+}
+
+fn check_open(queue: &WriterQueue) -> Result<(), WriteError> {
+    if let Some(message) = queue.error.clone() {
+        return Err(WriteError::Failed(message));
+    }
+    if queue.closed {
+        return Err(WriteError::Failed("the session has closed".to_owned()));
+    }
+    Ok(())
 }
 
 fn write_until_closed(mut writer: Box<dyn Write + Send>, state: &(Mutex<WriterQueue>, Condvar)) {
     while let Some(batch) = pop_next(state) {
-        let result = writer.write_all(&batch.bytes).and_then(|()| writer.flush());
-        if !finish_batch(state, batch.bytes.len(), batch.control, result) {
+        if !write_batch(writer.as_mut(), state, &batch) {
             break;
         }
     }
+}
+
+fn write_batch(
+    writer: &mut dyn Write,
+    state: &(Mutex<WriterQueue>, Condvar),
+    batch: &QueuedBatch,
+) -> bool {
+    let mut offset = 0;
+    while offset < batch.bytes.len() {
+        if batch_cancelled(state, batch) {
+            release_bytes(
+                state,
+                batch.bytes.len() - offset,
+                batch.control,
+                batch.epoch,
+            );
+            return true;
+        }
+        let end = (offset + WRITE_CHUNK_BYTES).min(batch.bytes.len());
+        if let Err(error) = writer.write_all(&batch.bytes[offset..end]) {
+            record_io_error(state, &error);
+            return false;
+        }
+        let written = end - offset;
+        offset = end;
+        release_bytes(state, written, batch.control, batch.epoch);
+    }
+    if let Err(error) = writer.flush() {
+        record_io_error(state, &error);
+        return false;
+    }
+    true
+}
+
+fn batch_cancelled(state: &(Mutex<WriterQueue>, Condvar), batch: &QueuedBatch) -> bool {
+    let Ok(queue) = state.0.lock() else {
+        return true;
+    };
+    queue.closed || (!batch.control && queue.cancel_epoch != batch.epoch)
 }
 
 fn pop_next(state: &(Mutex<WriterQueue>, Condvar)) -> Option<QueuedBatch> {
@@ -200,42 +300,44 @@ fn pop_next(state: &(Mutex<WriterQueue>, Condvar)) -> Option<QueuedBatch> {
     queue.pending.pop_front()
 }
 
-fn finish_batch(
-    state: &(Mutex<WriterQueue>, Condvar),
-    len: usize,
-    control: bool,
-    result: std::io::Result<()>,
-) -> bool {
-    let Ok(mut queue) = state.0.lock() else {
-        return false;
-    };
-    match result {
-        Ok(()) => {
-            if control {
-                queue.control_bytes = queue.control_bytes.saturating_sub(len);
-            } else {
-                queue.queued_bytes = queue.queued_bytes.saturating_sub(len);
-            }
-            true
-        }
-        Err(error) => {
-            queue.pending.clear();
-            queue.queued_bytes = 0;
-            queue.control_bytes = 0;
-            queue.error = Some(error.to_string());
-            queue.closed = true;
-            false
+fn release_bytes(state: &(Mutex<WriterQueue>, Condvar), len: usize, control: bool, epoch: u64) {
+    if let Ok(mut queue) = state.0.lock() {
+        if control {
+            queue.control_bytes = queue.control_bytes.saturating_sub(len);
+        } else if queue.cancel_epoch == epoch {
+            queue.queued_bytes = queue.queued_bytes.saturating_sub(len);
         }
     }
 }
 
+fn record_io_error(state: &(Mutex<WriterQueue>, Condvar), error: &std::io::Error) {
+    if let Ok(mut queue) = state.0.lock() {
+        queue.pending.clear();
+        queue.queued_bytes = 0;
+        queue.control_bytes = 0;
+        queue.error = Some(error.to_string());
+        queue.closed = true;
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{self, Write};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
-    use super::{SessionWriter, WriteError};
+    use super::{SessionWriter, WRITE_CHUNK_BYTES, WriteError};
+
+    pub(crate) fn wait_flag(flag: &(Mutex<bool>, Condvar)) {
+        let mut guard = flag.0.lock().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !*guard {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for writer flag");
+            let (next, _) = flag.1.wait_timeout(guard, remaining).unwrap();
+            guard = next;
+        }
+    }
 
     struct BlockingWriter {
         gate: Arc<(Mutex<bool>, Condvar)>,
@@ -273,17 +375,6 @@ mod tests {
         entered: Arc<(Mutex<bool>, Condvar)>,
         written: Arc<Mutex<Vec<u8>>>,
         dropped: Arc<(Mutex<bool>, Condvar)>,
-    }
-
-    fn wait_flag(flag: &(Mutex<bool>, Condvar)) {
-        let mut guard = flag.0.lock().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !*guard {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "timed out waiting for writer flag");
-            let (next, _) = flag.1.wait_timeout(guard, remaining).unwrap();
-            guard = next;
-        }
     }
 
     fn set_flag(flag: &(Mutex<bool>, Condvar)) {
@@ -368,39 +459,71 @@ mod tests {
     }
 
     #[test]
-    fn writer_accepts_single_oversized_write_when_idle_and_reserves_control_headroom() {
+    fn idle_writer_accepts_oversized_input_and_oversized_control_reply() {
         let (sink, handles) = BlockingWriter::new();
         let writer = SessionWriter::spawn_with_limits(Box::new(sink), 16, 16).unwrap();
 
-        // Empty queue accepts a single write larger than max_bytes.
+        // Empty normal queue accepts a single write larger than max_bytes.
         writer.write(b"0123456789abcdefghij").unwrap();
         wait_flag(&handles.entered);
-
-        // Additional normal writes are rejected while that oversized batch is in flight.
         assert_eq!(writer.write(b"x"), Err(WriteError::QueueFull));
 
-        // Small emulator control replies still get through in strict FIFO order.
-        writer.write_reply(b"\x1b[1;1R").unwrap();
+        // Empty control queue also accepts a single reply larger than control_max_bytes
+        // (for large OSC 52 / OSC 5522 clipboard reads) while keeping further replies bounded.
+        let large_reply = b"\x1b]52;c;0123456789abcdef0123456789\x07";
+        writer.write_reply(large_reply).unwrap();
+        assert_eq!(writer.write_reply(b"y"), Err(WriteError::QueueFull));
+
         set_flag(&handles.gate);
-        wait_written(&handles.written, b"0123456789abcdefghij\x1b[1;1R");
+        let mut expected = b"0123456789abcdefghij".to_vec();
+        expected.extend_from_slice(large_reply);
+        wait_written(&handles.written, &expected);
         drop(writer);
         wait_flag(&handles.dropped);
     }
 
     #[test]
-    fn dropping_writer_discards_unsent_pending_batches() {
+    fn closing_writer_discards_pending_batches_and_aborts_in_flight_paste_between_chunks() {
         let (sink, handles) = BlockingWriter::new();
         let writer = SessionWriter::spawn_with_limits(Box::new(sink), 64, 16).unwrap();
+        let multi_chunk = vec![b'a'; WRITE_CHUNK_BYTES * 3];
 
-        writer.write(b"first").unwrap();
+        writer.write(&multi_chunk).unwrap();
         wait_flag(&handles.entered);
-        writer.write(b"never-sent").unwrap();
-
-        // Closing the session drops the handle before batch 2 starts.
-        drop(writer);
+        writer.close();
         set_flag(&handles.gate);
         wait_flag(&handles.dropped);
-        assert_eq!(handles.written.lock().unwrap().as_slice(), b"first");
+
+        assert_eq!(
+            handles.written.lock().unwrap().len(),
+            WRITE_CHUNK_BYTES,
+            "close must stop writing remaining chunks after the in-flight chunk finishes"
+        );
+    }
+
+    #[test]
+    fn ctrl_c_cancels_in_flight_paste_and_is_delivered_when_queue_is_full() {
+        let (sink, handles) = BlockingWriter::new();
+        let writer = SessionWriter::spawn_with_limits(Box::new(sink), 16, 16).unwrap();
+        let multi_chunk = vec![b'p'; WRITE_CHUNK_BYTES * 3];
+
+        writer.write(&multi_chunk).unwrap();
+        wait_flag(&handles.entered);
+        assert_eq!(writer.write(b"x"), Err(WriteError::QueueFull));
+
+        // Ctrl+C must never be dropped by a full paste queue and must abort remaining chunks.
+        writer.write(b"\x03").unwrap();
+        // Normal input typed after Ctrl+C gets fresh budget without being undercounted when the
+        // cancelled chunk finishes.
+        writer.write(b"0123456789").unwrap();
+        assert_eq!(writer.write(b"1234567"), Err(WriteError::QueueFull));
+        set_flag(&handles.gate);
+        let mut expected = vec![b'p'; WRITE_CHUNK_BYTES];
+        expected.push(0x03);
+        expected.extend_from_slice(b"0123456789");
+        wait_written(&handles.written, &expected);
+        drop(writer);
+        wait_flag(&handles.dropped);
     }
 
     #[test]

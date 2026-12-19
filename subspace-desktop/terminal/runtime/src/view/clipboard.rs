@@ -51,10 +51,17 @@ pub(crate) fn copy(view: &TerminalView, cx: &mut App) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A paste waiting for user confirmation and any retryable error from trying
+/// to send it (REQ-22).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingPaste {
+    pub(crate) text: String,
+    pub(crate) error: Option<String>,
+}
+
 enum PasteOutcome {
     Sent,
-    RetryLater,
+    RetryLater(String),
     Failed,
 }
 
@@ -65,9 +72,9 @@ pub(crate) fn paste(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
         return;
     };
     if confirms(view, &text) {
-        view.pending_paste = Some(text);
+        view.pending_paste = Some(PendingPaste { text, error: None });
     } else {
-        let _ = send(view, &text);
+        let _ = send(view, &text, false);
     }
     cx.notify();
 }
@@ -75,10 +82,13 @@ pub(crate) fn paste(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
 /// Send the paste the user confirmed (REQ-22), retaining it for retry if the
 /// bounded input queue is temporarily full.
 pub(crate) fn send_pending(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
-    if let Some(text) = view.pending_paste.take()
-        && send(view, &text) == PasteOutcome::RetryLater
+    if let Some(pending) = view.pending_paste.take()
+        && let PasteOutcome::RetryLater(error) = send(view, &pending.text, true)
     {
-        view.pending_paste = Some(text);
+        view.pending_paste = Some(PendingPaste {
+            text: pending.text,
+            error: Some(error),
+        });
     }
     cx.notify();
 }
@@ -126,7 +136,7 @@ fn bracketed(state: &TerminalState) -> bool {
 }
 
 /// Write one paste to the program, bracketed when it asked for that mode.
-fn send(view: &TerminalView, text: &str) -> PasteOutcome {
+fn send(view: &TerminalView, text: &str, in_dialog: bool) -> PasteOutcome {
     let mut state = view.state.borrow_mut();
     let encoded = clipboard::encode_paste(text, bracketed(&state));
     match encoded {
@@ -135,14 +145,16 @@ fn send(view: &TerminalView, text: &str) -> PasteOutcome {
                 state.failure = None;
                 PasteOutcome::Sent
             }
+            Err(failure) if failure.temporary => {
+                let message = failure.error.to_string();
+                if !in_dialog {
+                    state.failure = Some(failure.error);
+                }
+                PasteOutcome::RetryLater(message)
+            }
             Err(failure) => {
-                let outcome = if failure.temporary {
-                    PasteOutcome::RetryLater
-                } else {
-                    PasteOutcome::Failed
-                };
                 state.failure = Some(failure.error);
-                outcome
+                PasteOutcome::Failed
             }
         },
         Err(error) => {
@@ -172,10 +184,14 @@ fn send_replies(view: &TerminalView) -> bool {
     if replies.is_empty() {
         return false;
     }
-    match state.session.write_reply(&replies) {
+    match state.session.write_reply_checked(&replies) {
         Ok(()) => false,
-        Err(error) => {
-            state.failure = Some(error);
+        Err(failure) if failure.temporary => {
+            crate::effects::restore_replies(&mut state.clipboard.borrow_mut(), replies);
+            false
+        }
+        Err(failure) => {
+            state.failure = Some(failure.error);
             true
         }
     }
@@ -222,7 +238,9 @@ pub(crate) fn menu(menu: PopupMenu) -> PopupMenu {
 /// treatment (REQ-22).
 pub(crate) fn confirmation(view: &TerminalView, cx: &mut Context<TerminalView>) -> AnyElement {
     let tokens = Tokens::current(cx);
-    let preview = preview(view.pending_paste.as_deref().unwrap_or_default());
+    let pending = view.pending_paste.as_ref();
+    let preview = preview(pending.map_or("", |paste| paste.text.as_str()));
+    let error = pending.and_then(|paste| paste.error.as_deref());
     let body = dialog::frame(&tokens, DialogWidth::D540, CONFIRM_TITLE)
         .child(div().text_color(tokens.fg).child(CONFIRM_REASON))
         .child(
@@ -233,10 +251,10 @@ pub(crate) fn confirmation(view: &TerminalView, cx: &mut Context<TerminalView>) 
                 .text_color(tokens.muted)
                 .child(preview),
         )
-        .children(view.failure().map(|message| {
+        .children(error.map(|message| {
             div()
                 .text_color(tokens.red)
-                .child(SharedString::from(message))
+                .child(SharedString::from(message.to_owned()))
         }))
         .child(buttons(cx));
     dialog::backdrop(&tokens, body)

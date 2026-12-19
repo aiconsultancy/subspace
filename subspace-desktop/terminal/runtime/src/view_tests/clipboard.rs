@@ -106,7 +106,9 @@ fn a_paste_that_could_run_a_command_is_confirmed_before_it_is_sent(cx: &mut Test
         .update(cx, |view, _window, cx| clipboard::paste(view, cx))
         .expect("the view should take the paste");
     let asked = window
-        .update(cx, |view, _window, _cx| view.pending_paste.clone())
+        .update(cx, |view, _window, _cx| {
+            view.pending_paste.as_ref().map(|paste| paste.text.clone())
+        })
         .expect("the view should report the paste");
     let before = drain_for(&window, cx, UNCHANGED, |screen| screen.contains("two"));
     window
@@ -129,7 +131,10 @@ fn a_paste_the_program_brackets_is_sent_at_once(cx: &mut TestAppContext) {
         .expect("the view should take the paste");
     let (asked, failure) = window
         .update(cx, |view, _window, _cx| {
-            (view.pending_paste.clone(), view.failure())
+            (
+                view.pending_paste.as_ref().map(|paste| paste.text.clone()),
+                view.failure(),
+            )
         })
         .expect("the view should report the paste");
 
@@ -146,7 +151,7 @@ fn a_cancelled_paste_is_dropped(cx: &mut TestAppContext) {
         .update(cx, |view, _window, cx| {
             clipboard::paste(view, cx);
             clipboard::cancel_pending(view, cx);
-            view.pending_paste.clone()
+            view.pending_paste.as_ref().map(|paste| paste.text.clone())
         })
         .expect("the view should drop the paste");
 

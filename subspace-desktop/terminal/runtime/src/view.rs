@@ -67,7 +67,7 @@ pub struct TerminalView {
     pub(crate) pointer: Rc<RefCell<Pointer>>,
     /// The paste the user has been asked about, while the confirmation is
     /// open (REQ-22).
-    pub(crate) pending_paste: Option<String>,
+    pub(crate) pending_paste: Option<clipboard::PendingPaste>,
     focus: FocusHandle,
     _drain: Task<()>,
     _blink: Task<()>,

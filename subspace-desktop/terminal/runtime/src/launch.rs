@@ -7,11 +7,11 @@ mod writer;
 
 use std::io::Read;
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 
+#[cfg(test)]
+pub(crate) use writer::tests::wait_flag;
 pub(crate) use writer::{SessionWriter, WriteError};
 
 use libghostty_vt::Terminal;
@@ -88,18 +88,12 @@ pub(crate) fn start_with_output_capacity(
     start_with_capacity(plan, size, program, output_capacity, blocked_sends)
 }
 
-#[cfg(not(test))]
-type BlockedCounter = Option<()>;
-
-#[cfg(test)]
-type BlockedCounter = Option<Arc<AtomicUsize>>;
-
 fn start_with_capacity(
     plan: &Launch,
     size: SessionSize,
     program: &ProgramName,
     output_capacity: usize,
-    blocked_sends: BlockedCounter,
+    blocked_sends: Option<Arc<AtomicUsize>>,
 ) -> Result<Started, SessionError> {
     let terminal = create_terminal(size, plan.scrollback_limit_bytes)?;
     let PtyPair { slave, master } = open_pty(size)?;
@@ -177,7 +171,7 @@ fn start_reader(
     master: &dyn MasterPty,
     child: Box<dyn Child + Send + Sync>,
     output_capacity: usize,
-    blocked_sends: BlockedCounter,
+    blocked_sends: Option<Arc<AtomicUsize>>,
 ) -> Result<Reader, SessionError> {
     let reader = master.try_clone_reader().map_err(pseudo_terminal_error)?;
     let killer = child.clone_killer();
@@ -223,38 +217,23 @@ fn spawn_reader_thread(
     reader: Box<dyn Read + Send>,
     status: Receiver<SessionExit>,
     sender: SyncSender<Update>,
-    blocked_sends: BlockedCounter,
+    blocked_sends: Option<Arc<AtomicUsize>>,
 ) -> Result<(), SessionError> {
     std::thread::Builder::new()
         .name("subspace-terminal-reader".to_owned())
-        .spawn(move || read_until_exit(reader, &status, &sender, blocked_sends.as_ref()))
+        .spawn(move || read_until_exit(reader, &status, &sender, blocked_sends.as_deref()))
         .map(|_handle| ())
         .map_err(|error| reader_error(&error))
 }
 
 /// Read batches until the stream ends, then send the program's exit.
-#[cfg(not(test))]
 fn read_until_exit(
     mut reader: Box<dyn Read + Send>,
     status: &Receiver<SessionExit>,
     sender: &SyncSender<Update>,
-    _blocked_sends: Option<&()>,
+    blocked_sends: Option<&AtomicUsize>,
 ) {
-    if !send_output(reader.as_mut(), sender) {
-        return;
-    }
-    let exit = status.recv().unwrap_or(SessionExit::Code(-1));
-    let _ = sender.send(Update::Exit(exit));
-}
-
-#[cfg(test)]
-fn read_until_exit(
-    mut reader: Box<dyn Read + Send>,
-    status: &Receiver<SessionExit>,
-    sender: &SyncSender<Update>,
-    blocked_sends: Option<&Arc<AtomicUsize>>,
-) {
-    if !send_output_counting(reader.as_mut(), sender, blocked_sends.map(Arc::as_ref)) {
+    if !send_output(reader.as_mut(), sender, blocked_sends) {
         return;
     }
     let exit = status.recv().unwrap_or(SessionExit::Code(-1));
@@ -268,33 +247,7 @@ fn read_until_exit(
 ///
 /// Never `vt/io::to_reader`: this owns its buffer and sends only the bytes the
 /// read filled (libghostty-rs issue 102).
-#[cfg(not(test))]
-fn send_output(reader: &mut dyn Read, sender: &SyncSender<Update>) -> bool {
-    let mut buffer = [0u8; READ_BUFFER_BYTES];
-    loop {
-        match reader.read(&mut buffer) {
-            Ok(0) => return true,
-            Ok(count) => {
-                if sender
-                    .send(Update::Output(buffer[..count].to_vec()))
-                    .is_err()
-                {
-                    return false;
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => (),
-            Err(_) => return true,
-        }
-    }
-}
-
-#[cfg(test)]
-fn send_output(reader: &mut dyn Read, sender: &SyncSender<Update>) -> bool {
-    send_output_counting(reader, sender, None)
-}
-
-#[cfg(test)]
-fn send_output_counting(
+fn send_output(
     reader: &mut dyn Read,
     sender: &SyncSender<Update>,
     blocked_sends: Option<&AtomicUsize>,
@@ -365,7 +318,7 @@ mod tests {
         let mut flood = CountingFlood {
             reads: Arc::clone(&reads),
         };
-        let handle = std::thread::spawn(move || send_output(&mut flood, &sender));
+        let handle = std::thread::spawn(move || send_output(&mut flood, &sender, None));
 
         let deadline = Instant::now() + Duration::from_secs(2);
         while reads.load(Ordering::SeqCst) < 3 && Instant::now() < deadline {

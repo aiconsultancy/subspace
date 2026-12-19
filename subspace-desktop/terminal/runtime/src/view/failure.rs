@@ -3,8 +3,8 @@
 use gpui_kit::component::button::Button;
 use gpui_kit::component::h_flex;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, div,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, MouseButton,
+    ParentElement as _, SharedString, Styled as _, div,
 };
 use subspace_framework::dashboard::Tokens;
 
@@ -25,6 +25,9 @@ pub(crate) fn banner(view: &TerminalView, cx: &mut Context<TerminalView>) -> Opt
             .left_2()
             .right_2()
             .bottom_2()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .items_center()
             .justify_between()
             .gap_2()

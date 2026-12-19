@@ -186,7 +186,9 @@ pub(crate) fn press(session: &PointerTarget, event: &MouseDownEvent) -> bool {
 pub(crate) fn release(session: &PointerTarget, event: &MouseUpEvent) -> bool {
     let mut state = session.state.borrow_mut();
     let mut pointer = session.pointer.borrow_mut();
-    pointer.pressed = false;
+    if !std::mem::replace(&mut pointer.pressed, false) {
+        return false;
+    }
     if std::mem::take(&mut pointer.dragging_scrollbar) {
         return false;
     }

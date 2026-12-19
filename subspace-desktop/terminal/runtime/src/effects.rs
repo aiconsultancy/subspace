@@ -48,37 +48,42 @@ pub(crate) struct ClipboardWriteRequest {
     pub(crate) text: String,
 }
 
-/// Incremental byte scanner that detects completed OSC 52 clipboard-read queries
-/// (`ESC ] 52 ; <targets> ; ? BEL|ST` or C1 `0x9d 52 ; <targets> ; ? BEL|ST`)
-/// across chunk boundaries so the foreground reads the OS clipboard only on the
-/// drain that delivers the terminating byte (when libghostty fires the callback).
+/// Incremental byte scanner that detects completed clipboard-read queries for
+/// both OSC 52 (`ESC ] 52 ; <targets> ; ? BEL|ST`) and Kitty OSC 5522
+/// (`ESC ] 5522 ; <metadata> ; <payload> BEL|ST`), including C1 `0x9d` / `0x9c`
+/// forms across chunk boundaries, so the foreground reads the OS clipboard only
+/// on the drain that delivers the terminating byte.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Osc52ScanState {
+enum ClipboardScanState {
     #[default]
     Ground,
     Escape,
+    Osc,
     Osc5,
     Osc52,
-    Osc52Semi,
     Osc52Targets,
     Osc52PayloadStart,
     Osc52QueryReady,
-    Osc52Ignore,
+    Osc55,
+    Osc552,
+    Osc5522,
+    Osc5522Body,
+    OscIgnore,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Osc52ReadDetector {
-    state: Osc52ScanState,
+pub(crate) struct ClipboardReadDetector {
+    state: ClipboardScanState,
 }
 
-impl Osc52ReadDetector {
-    /// Feed one output slice and return `true` if it completes an OSC 52
-    /// clipboard-read query (`?` exited by `BEL`, `0x9c`, `ESC`, or `0x9d`,
+impl ClipboardReadDetector {
+    /// Feed one output slice and return `true` if it completes an OSC 52 `?`
+    /// or Kitty OSC 5522 sequence (exited by `BEL`, `0x9c`, `ESC`, or `0x9d`,
     /// matching VT500/libghostty `osc_end` dispatch timing).
     pub(crate) fn scan(&mut self, bytes: &[u8]) -> bool {
         let mut saw_query = false;
         for &byte in bytes {
-            let (next, matched) = step_osc52_scan(self.state, byte);
+            let (next, matched) = step_clipboard_scan(self.state, byte);
             self.state = next;
             if matched {
                 saw_query = true;
@@ -88,47 +93,60 @@ impl Osc52ReadDetector {
     }
 }
 
-fn step_osc52_scan(state: Osc52ScanState, byte: u8) -> (Osc52ScanState, bool) {
-    if state == Osc52ScanState::Osc52QueryReady {
+fn step_clipboard_scan(state: ClipboardScanState, byte: u8) -> (ClipboardScanState, bool) {
+    if matches!(byte, 0x18 | 0x1a) {
+        return (ClipboardScanState::Ground, false);
+    }
+    if matches!(
+        state,
+        ClipboardScanState::Osc52QueryReady | ClipboardScanState::Osc5522Body
+    ) {
         return match byte {
-            0x07 | 0x9c => (Osc52ScanState::Ground, true),
+            0x07 | 0x9c => (ClipboardScanState::Ground, true),
             // In VT500/libghostty, ESC or C1 OSC immediately executes osc_end
             // before any trailing `\` arrives, firing on_clipboard_read here.
-            0x1b => (Osc52ScanState::Escape, true),
-            0x9d => (Osc52ScanState::Osc5, true),
-            _ => (Osc52ScanState::Osc52Ignore, false),
+            0x1b => (ClipboardScanState::Escape, true),
+            0x9d => (ClipboardScanState::Osc, true),
+            _ if state == ClipboardScanState::Osc5522Body => {
+                (ClipboardScanState::Osc5522Body, false)
+            }
+            _ => (ClipboardScanState::OscIgnore, false),
         };
     }
     match byte {
-        0x1b => (Osc52ScanState::Escape, false),
-        0x9d => (Osc52ScanState::Osc5, false),
-        0x07 | 0x9c => (Osc52ScanState::Ground, false),
-        _ => (step_osc52_data(state, byte), false),
+        0x1b => (ClipboardScanState::Escape, false),
+        0x9d => (ClipboardScanState::Osc, false),
+        0x07 | 0x9c => (ClipboardScanState::Ground, false),
+        _ => (step_clipboard_data(state, byte), false),
     }
 }
 
-fn step_osc52_data(state: Osc52ScanState, byte: u8) -> Osc52ScanState {
+fn step_clipboard_data(state: ClipboardScanState, byte: u8) -> ClipboardScanState {
     match (state, byte) {
-        (Osc52ScanState::Escape, b']') => Osc52ScanState::Osc5,
-        (Osc52ScanState::Osc5, b'5') => Osc52ScanState::Osc52,
-        (Osc52ScanState::Osc52, b'2') => Osc52ScanState::Osc52Semi,
-        (Osc52ScanState::Osc52Semi, b';') => Osc52ScanState::Osc52Targets,
-        (Osc52ScanState::Osc52Targets, b';') => Osc52ScanState::Osc52PayloadStart,
-        (Osc52ScanState::Osc52Targets, _) => Osc52ScanState::Osc52Targets,
-        (Osc52ScanState::Osc52PayloadStart, b'?') => Osc52ScanState::Osc52QueryReady,
-        (Osc52ScanState::Osc52PayloadStart | Osc52ScanState::Osc52Ignore, _) => {
-            Osc52ScanState::Osc52Ignore
+        (ClipboardScanState::Escape, b']') => ClipboardScanState::Osc,
+        (ClipboardScanState::Osc, b'5') => ClipboardScanState::Osc5,
+        (ClipboardScanState::Osc5, b'2') => ClipboardScanState::Osc52,
+        (ClipboardScanState::Osc52, b';') => ClipboardScanState::Osc52Targets,
+        (ClipboardScanState::Osc52Targets, b';') => ClipboardScanState::Osc52PayloadStart,
+        (ClipboardScanState::Osc52Targets, _) => ClipboardScanState::Osc52Targets,
+        (ClipboardScanState::Osc52PayloadStart, b'?') => ClipboardScanState::Osc52QueryReady,
+        (ClipboardScanState::Osc5, b'5') => ClipboardScanState::Osc55,
+        (ClipboardScanState::Osc55, b'2') => ClipboardScanState::Osc552,
+        (ClipboardScanState::Osc552, b'2') => ClipboardScanState::Osc5522,
+        (ClipboardScanState::Osc5522, b';') => ClipboardScanState::Osc5522Body,
+        (ClipboardScanState::Osc52PayloadStart | ClipboardScanState::OscIgnore, _) => {
+            ClipboardScanState::OscIgnore
         }
-        _ => Osc52ScanState::Ground,
+        _ => ClipboardScanState::Ground,
     }
 }
 
-/// On-demand OSC 52 read state: the incremental byte scanner and the text
+/// On-demand clipboard read state: the incremental byte scanner and the text
 /// offered for the current batch.
 #[derive(Default)]
 struct ReadOffer {
     text: Option<String>,
-    scanner: Osc52ReadDetector,
+    scanner: ClipboardReadDetector,
 }
 
 /// What a session's clipboard callbacks and its view share.
@@ -187,6 +205,16 @@ impl ClipboardEffects {
     pub(crate) fn take_replies(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.replies)
     }
+}
+
+/// Re-prepend unsent reply bytes after a temporary full-queue refusal so
+/// the next drain retries them in strict FIFO order without dropping data.
+pub(crate) fn restore_replies(effects: &mut ClipboardEffects, mut unsent: Vec<u8>) {
+    if unsent.is_empty() {
+        return;
+    }
+    unsent.extend_from_slice(&effects.replies);
+    effects.replies = unsent;
 }
 
 /// Install the three callbacks one session needs, so a program's clipboard
@@ -400,7 +428,7 @@ mod tests {
 
     #[test]
     fn osc52_detector_triggers_on_terminator_including_split_drains() {
-        let mut detector = crate::effects::Osc52ReadDetector::default();
+        let mut detector = crate::effects::ClipboardReadDetector::default();
 
         assert!(!detector.scan(b"plain terminal output\r\n"));
         assert!(!detector.scan(b"\x1b[32mgreen\x1b[0m\x1b]0;title\x07"));
@@ -410,6 +438,9 @@ mod tests {
         assert!(detector.scan(b"\x1b]52;;?\x07"));
         assert!(detector.scan(b"\x9d52;cp;?\x9c"));
         assert!(detector.scan(b"\x1b]52;c;?\x1b\\"));
+        assert!(detector.scan(b"\x1b]5522;type=read;dGV4dC9wbGFpbg==\x1b\\"));
+        assert!(!detector.scan(b"\x1b]5522;type=read;dGV4dC9wbGFpbg=="));
+        assert!(detector.scan(b"\x07"));
 
         // Split between `?` and BEL across two separate drains.
         assert!(!detector.scan(b"\x1b]52;c;?"));
@@ -423,46 +454,58 @@ mod tests {
         assert!(!detector.scan(b"\\"));
     }
 
+    fn feed_chunks(
+        terminal: &mut Terminal<'static, 'static>,
+        effects: &std::rc::Rc<std::cell::RefCell<ClipboardEffects>>,
+        chunks: &[&[u8]],
+    ) -> (usize, Vec<u8>) {
+        let mut clipboard_reads = 0usize;
+        for chunk in chunks {
+            if effects.borrow_mut().should_read_clipboard(chunk) {
+                clipboard_reads += 1;
+                effects.borrow_mut().offer(Some("hi".to_owned()));
+            }
+            terminal.vt_write(chunk);
+            effects.borrow_mut().offer(None);
+        }
+        let replies = effects.borrow_mut().take_replies();
+        (clipboard_reads, replies)
+    }
+
+    #[test]
+    fn kitty_osc5522_read_is_detected_and_answered_on_demand() {
+        let (mut terminal, effects) =
+            terminal(policy(ClipboardAccess::Allow, ClipboardAccess::Allow));
+        let (clipboard_reads, replies) = feed_chunks(
+            &mut terminal,
+            &effects,
+            &[b"\x1b]5522;type=read;dGV4dC9wbGFpbg==", b"\x1b\\"],
+        );
+        assert_eq!(clipboard_reads, 1);
+        assert!(
+            String::from_utf8_lossy(&replies).contains("aGk="),
+            "OSC 5522 read must reply with clipboard contents: {replies:?}"
+        );
+    }
+
     #[test]
     fn split_osc52_read_between_query_and_terminator_still_replies() {
         let (mut terminal, effects) =
             terminal(policy(ClipboardAccess::Allow, ClipboardAccess::Allow));
 
         // Simulate two separate drains: first carries `?`, second carries BEL.
-        let mut clipboard_reads = 0usize;
-        for chunk in [b"\x1b]52;c;?".as_slice(), b"\x07".as_slice()] {
-            if effects.borrow_mut().should_read_clipboard(chunk) {
-                clipboard_reads += 1;
-                effects.borrow_mut().offer(Some("hi".to_owned()));
-            }
-            terminal.vt_write(chunk);
-            effects.borrow_mut().offer(None);
-        }
-
+        let (clipboard_reads, replies) =
+            feed_chunks(&mut terminal, &effects, &[b"\x1b]52;c;?", b"\x07"]);
         assert_eq!(clipboard_reads, 1);
-        let replies = effects.borrow_mut().take_replies();
         assert!(
             String::from_utf8_lossy(&replies).contains("aGk="),
             "split OSC 52 read must reply with clipboard contents: {replies:?}"
         );
 
         // Repeat with 7-bit ST split across three drains (`?`, `ESC`, `\`).
-        clipboard_reads = 0;
-        for chunk in [
-            b"\x1b]52;c;?".as_slice(),
-            b"\x1b".as_slice(),
-            b"\\".as_slice(),
-        ] {
-            if effects.borrow_mut().should_read_clipboard(chunk) {
-                clipboard_reads += 1;
-                effects.borrow_mut().offer(Some("hi".to_owned()));
-            }
-            terminal.vt_write(chunk);
-            effects.borrow_mut().offer(None);
-        }
-
-        assert_eq!(clipboard_reads, 1);
-        let st_replies = effects.borrow_mut().take_replies();
+        let (st_reads, st_replies) =
+            feed_chunks(&mut terminal, &effects, &[b"\x1b]52;c;?", b"\x1b", b"\\"]);
+        assert_eq!(st_reads, 1);
         assert!(
             String::from_utf8_lossy(&st_replies).contains("aGk="),
             "ST-split OSC 52 read must reply with clipboard contents: {st_replies:?}"

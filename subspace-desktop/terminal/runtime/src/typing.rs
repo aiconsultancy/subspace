@@ -30,7 +30,11 @@ pub(crate) fn type_keystroke(state: &mut TerminalState, keystroke: &Keystroke) -
         ..
     } = state;
     match write_press(session, style, &mut typing.keys, &press) {
-        Ok(sent) => sent,
+        Ok(true) => {
+            state.failure = None;
+            true
+        }
+        Ok(false) => false,
         Err(error) => {
             state.failure = Some(error);
             true
