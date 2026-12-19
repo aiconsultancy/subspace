@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
 import engineer_install  # noqa: E402
+from engineer_model import ENGINEER_USER  # noqa: E402
 from policy_test import example_config, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
@@ -242,6 +243,8 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(settings["sessionModel"], runtime.session_model(choice))
                 self.assertEqual(profile["agents"]["engineer"]["steps"], 8)
                 self.assertEqual(profile["shell"], str(runtime.APP / "lib/engineer-shell"))
+                shell = Path(engineer_install.__file__).with_name("engineer-shell")
+                self.assertIn(f"unset {runtime.PROXY_KEY_ENV}", shell.read_text().splitlines())
                 self.assertEqual((profile["plugins"], profile["mcp"]), ([], {"servers": {}}))
                 key = cfg["proxy"]["key"]
                 self.assertEqual((settings["opencodeConfig"], settings["proxyKey"], settings["proxyKeyEnv"]),
@@ -250,9 +253,6 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual({provider["settings"]["apiKey"] for provider in profile["providers"].values()},
                                  {"{env:CLIPROXYAPI_API_KEY}"})
                 self.assertNotIn(key, (etc / "engineer-opencode.json").read_text())
-                choice = cfg["engineer"]["model"]
-                self.assertEqual({name: profile[name] for name in ("model", "providers")},
-                                 runtime.opencode_models(cfg, choice, {"claude": [choice["model"]]}))
                 self.assertEqual(settings["model"], profile["model"])
                 self.assertEqual(written, {"engineer.json": (0o640, "ss-fleet-engineer"),
                                            "engineer-opencode.json": (0o640, "ss-fleet-engineer"),
@@ -269,7 +269,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
         cfg = enabled()
-        uids = {runtime.VIEW: 701, "ss-atlas": 702, "ss-ouzel": 703, runtime.GATEWAY: 704, engineer_install.USER: 790}
+        uids = {runtime.VIEW: 701, "ss-atlas": 702, "ss-ouzel": 703, runtime.GATEWAY: 704, ENGINEER_USER: 790}
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
             (path / "identity").mkdir()

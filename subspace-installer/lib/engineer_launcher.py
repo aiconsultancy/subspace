@@ -1,17 +1,18 @@
 """Run and recover one isolated OpenCode attempt; queue policy belongs to the worker."""
 
 from dataclasses import dataclass
+import errno
 import json
 import os
 from pathlib import Path
 import re
-from selectors import DefaultSelector, EVENT_READ
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 import time
 
-from engineer_model import ENGINEER_USER, MODEL_STEPS, ModelStatus
+from engineer_model import APP, ENGINEER_USER, MODEL_STEPS, ModelStatus
+from engineer_probes import ACTIVE_UNIT_STATES, unit_state
 
 
 CLI = Path(__file__).resolve().parents[1] / "bin/opencode"
@@ -20,8 +21,8 @@ EXPORT_LIMIT = (MODEL_STEPS + 1) * OUTPUT_LIMIT  # Run stream plus the stored na
 RECEIPT_LIMIT = 4096
 ANSWER_BYTES = (RECEIPT_LIMIT - len(b'{"status":"verified","answer":""}')) // 2
 RUNTIME_SECONDS = 300
+ATTEMPT_STARTED = "started"
 PROJECT_FILES = (".git", ".opencode", ".claude", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md")
-ACTIVE = {"active", "activating", "deactivating", "reloading"}
 
 
 @dataclass(frozen=True)
@@ -30,27 +31,21 @@ class ModelResult:
     answer: str | None = None
 
 
-def bounded(argv, directory, env, limit, timeout=RUNTIME_SECONDS):
-    """Drain at most limit + 1 bytes without blocking past the process deadline."""
-    deadline = time.monotonic() + timeout
-    with subprocess.Popen(argv, cwd=directory, env=env, stdin=subprocess.DEVNULL, bufsize=0,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child, DefaultSelector() as selector:
-        selector.register(child.stdout, EVENT_READ)
-        data = bytearray()
-        try:
-            while len(data) <= limit:
-                left = deadline - time.monotonic()
-                if left <= 0 or not selector.select(left):
-                    raise subprocess.TimeoutExpired(argv, timeout)
-                chunk = child.stdout.read(min(65536, limit + 1 - len(data)))
-                if not chunk:
-                    return child.wait(timeout=max(0, deadline - time.monotonic())), bytes(data)
-                data.extend(chunk)
+@dataclass(frozen=True)
+class Completed:
+    session: str
+    text: str
+
+
+def bounded(argv, directory, env, limit):
+    """Limit output size; systemd's RuntimeMaxSec owns the attempt deadline."""
+    with subprocess.Popen(argv, cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+        data = child.stdout.read(limit + 1)
+        if len(data) > limit:
+            child.kill()
             raise ValueError("Oversized OpenCode output")
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
+        return child.wait(), data
 
 
 def sanitise(text, key):
@@ -62,27 +57,27 @@ def sanitise(text, key):
     return text.encode()[:ANSWER_BYTES].decode("utf-8", errors="ignore") or None
 
 
-def harness_env(private, profile):
-    env = {"HOME": str(private), "PATH": "/opt/subspace-fleet/bin:/usr/sbin:/usr/bin:/bin",
-           "OPENCODE_CONFIG": str(profile), "OPENCODE_DB": str(private / "session.sqlite"),
-           "OPENCODE_DISABLE_AUTOUPDATE": "true", "OPENCODE_DISABLE_MODELS_FETCH": "true", "TMPDIR": str(private)}
-    return {**env, **{f"XDG_{kind}_HOME": str(private / kind.lower()) for kind in ("CONFIG", "DATA", "STATE", "CACHE")}}
+def harness_env(home, profile):
+    env = {"HOME": str(home), "PATH": f"{APP}/bin:/usr/sbin:/usr/bin:/bin",
+           "OPENCODE_CONFIG": str(profile), "OPENCODE_DB": str(home / "session.sqlite"),
+           "OPENCODE_DISABLE_AUTOUPDATE": "true", "OPENCODE_DISABLE_MODELS_FETCH": "true", "TMPDIR": str(home)}
+    return {**env, **{f"XDG_{kind}_HOME": str(home / kind.lower()) for kind in ("CONFIG", "DATA", "STATE", "CACHE")}}
 
 
-def classify(events, code):
+def classify(events, code) -> ModelStatus | Completed:
     """Only a provider error before any model output or tools is safe to retry."""
     try:
         errors = [event for event in events if event["type"] == "error"]
         if (errors and all(event["error"]["type"].startswith("provider.") for event in errors)
                 and all(event["type"] in {"error", "step_start", "step_finish"} for event in events)):
-            return ModelStatus.PROVIDER_UNAVAILABLE, None, ""
+            return ModelStatus.PROVIDER_UNAVAILABLE
         steps = [event["part"]["reason"] for event in events if event["type"] == "step_finish"]
         session, = {event["sessionID"] for event in events}
         if not code and not errors and steps and steps[-1] == "stop" and re.fullmatch(r"ses_[a-zA-Z0-9]+", session):
-            return ModelStatus.VERIFIED, session, " ".join(event["part"]["text"] for event in events if event["type"] == "text")
+            return Completed(session, " ".join(event["part"]["text"] for event in events if event["type"] == "text"))
     except (AttributeError, KeyError, TypeError, ValueError):
         pass
-    return ModelStatus.UNVERIFIED, None, ""
+    return ModelStatus.UNVERIFIED
 
 
 def verify_export(payload, session, expected):
@@ -95,7 +90,8 @@ def verify_export(payload, session, expected):
 
 def attempt(private, settings):
     """Read settings inside the transient service; the credential only enters the inference environment."""
-    if (any(os.path.lexists(parent / name) for parent in (private, *private.parents) for name in PROJECT_FILES)
+    home = private / "home"
+    if (any(os.path.lexists(parent / name) for parent in (home, *home.parents) for name in PROJECT_FILES)
             or Path("/etc/opencode").is_dir() and any(Path("/etc/opencode").iterdir())):
         return ModelResult(ModelStatus.CONFLICT)
     try:
@@ -106,24 +102,17 @@ def attempt(private, settings):
             return ModelResult(ModelStatus.UNAVAILABLE)
     except (OSError, KeyError, TypeError, ValueError):
         return ModelResult(ModelStatus.UNAVAILABLE)
-    env = harness_env(private, profile)
+    env = harness_env(home, profile)
     cli = [str(CLI), "--standalone", "--log-level", "none"]
-    deadline = time.monotonic() + RUNTIME_SECONDS
-    try:
-        code, output = bounded([*cli, "run", "--agent", "engineer", "--model", model, "--format", "json",
-                                "--file", str(private / "diagnostics.json"), "--", "Diagnose this Engineer job."],
-                               private, {**env, key_env: key}, OUTPUT_LIMIT)
-        status, session, answer = classify([json.loads(line) for line in output.splitlines()], code)
-        if not session:
-            return ModelResult(status)
-        code, payload = bounded([*cli, "session", "export", session, "--sanitize"], private, env, EXPORT_LIMIT,
-                                timeout=deadline - time.monotonic())
-        if code == 0 and verify_export(payload, session, expected):
-            return ModelResult(ModelStatus.VERIFIED, sanitise(answer, key))
-    except subprocess.TimeoutExpired:
-        return ModelResult(ModelStatus.STOPPED)
-    except (OSError, TypeError, ValueError):
-        pass
+    code, output = bounded([*cli, "run", "--model", model, "--format", "json",
+                            "--file", str(private / "diagnostics.json"), "--", "Diagnose this Engineer job."],
+                           home, {**env, key_env: key}, OUTPUT_LIMIT)
+    result = classify([json.loads(line) for line in output.splitlines()], code)
+    if isinstance(result, ModelStatus):
+        return ModelResult(result)
+    code, payload = bounded([*cli, "session", "export", result.session, "--sanitize"], home, env, EXPORT_LIMIT)
+    if code == 0 and verify_export(payload, result.session, expected):
+        return ModelResult(ModelStatus.VERIFIED, sanitise(result.text, key))
     return ModelResult(ModelStatus.UNVERIFIED)
 
 
@@ -137,60 +126,90 @@ def attempt_path(state_dir, job_id):
     return state_dir / "attempts" / str(job_id)
 
 
-def wait_for_unit(root, unit, sleep):
-    deadline = time.monotonic() + RUNTIME_SECONDS + 10
+def wait_for_unit(unit, sleep):
     while True:
-        shown = root("/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit, capture=True)
-        if shown.returncode or time.monotonic() >= deadline:
-            raise OSError("Could not confirm model unit stopped")
-        state = (shown.stdout or "").strip()
+        state = unit_state(unit)
         if state in {"inactive", "failed"}:
             return
-        if state not in ACTIVE:
-            raise OSError("Unknown model unit state")
+        if state not in ACTIVE_UNIT_STATES:
+            raise OSError("Could not confirm model unit stopped")
         sleep(1)
 
 
 def read_receipt(private):
     path = private / "result.json"
-    if path.is_symlink() or not path.is_file():
-        return ModelResult(ModelStatus.STOPPED)
     try:
         with path.open("rb") as receipt:
             data = receipt.read(RECEIPT_LIMIT + 1)
         if len(data) <= RECEIPT_LIMIT:
             result = json.loads(data)
             return ModelResult(ModelStatus(result["status"]), result["answer"])
+    except FileNotFoundError:
+        return ModelResult(ModelStatus.STOPPED)
     except (OSError, KeyError, TypeError, ValueError):
         pass
     return ModelResult(ModelStatus.UNVERIFIED)
+
+
+def write_receipt(private, result):
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=private) as receipt:
+        json.dump({"status": result.status.value, "answer": result.answer}, receipt, ensure_ascii=False,
+                  separators=(",", ":"))
+        receipt.flush()
+        os.link(receipt.name, private / "result.json")
+
+
+def publish_attempt(private, context):
+    """Publish the complete attempt inputs together, or leave an existing attempt alone."""
+    if private.exists():
+        return False
+    with TemporaryDirectory(prefix=f".{private.name}-", dir=private.parent) as stage:
+        draft = Path(stage)
+        (draft / "home").mkdir(mode=0o700)
+        (draft / "diagnostics.json").write_text(json.dumps(context))
+        try:
+            draft.rename(private)
+        except OSError as error:
+            if error.errno in {errno.EEXIST, errno.ENOTEMPTY}:
+                return False
+            raise
+    return True
 
 
 def model_run(settings, state_dir, context, job_id, root, *, sleep=time.sleep):
     """Launch once; on a repeat call wait for the existing unit and recover its receipt. The worker retires the directory."""
     private = attempt_path(state_dir.resolve(), job_id)
     private.parent.mkdir(mode=0o700, exist_ok=True)
-    if private.parent.is_symlink() or private.is_symlink():
-        raise OSError("Unexpected model attempt directory")
     unit = unit_name(job_id)
-    try:
-        private.mkdir(mode=0o700)
-    except FileExistsError:
-        wait_for_unit(root, unit, sleep)
+    if not publish_attempt(private, context):
+        wait_for_unit(unit, sleep)
         return read_receipt(private)
-    (private / "diagnostics.json").write_text(json.dumps(context))
-    root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
-         f"--property=User={ENGINEER_USER}", "--property=UMask=0077", f"--property=RuntimeMaxSec={RUNTIME_SECONDS}",
-         "--property=TimeoutStopSec=5", "--property=StandardOutput=null", "--property=StandardError=null",
-         sys.executable, __file__, str(private), str(settings), timeout=None)
-    return read_receipt(private)
+    launched = root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
+                    f"--property=User={ENGINEER_USER}", "--property=UMask=0077", f"--property=RuntimeMaxSec={RUNTIME_SECONDS}",
+                    "--property=TimeoutStopSec=5", "--property=StandardOutput=null", "--property=StandardError=journal",
+                    "--property=LogNamespace=subspace-fleet", sys.executable, __file__, str(private), str(settings), timeout=None)
+    result = read_receipt(private)
+    # systemd-run can also fail because the launched unit stopped (for example at RuntimeMaxSec).
+    # Do not retry if the child got far enough to start inference, even without a receipt.
+    if launched.returncode and result.status is ModelStatus.STOPPED and not (private / ATTEMPT_STARTED).exists():
+        result = ModelResult(ModelStatus.SYSTEMD_FAILED)
+        try:
+            write_receipt(private, result)
+        except FileExistsError:
+            return read_receipt(private)
+    return result
+
+
+def main(directory, settings):
+    try:
+        (directory / ATTEMPT_STARTED).touch(exist_ok=False)
+        result = attempt(directory, settings)
+    except Exception as error:
+        # Exception messages may contain model output or credentials; only log the type.
+        print(f"Engineer model attempt could not be verified ({type(error).__name__}).", file=sys.stderr)
+        result = ModelResult(ModelStatus.UNVERIFIED)
+    write_receipt(directory, result)
 
 
 if __name__ == "__main__":
-    directory, settings = map(Path, sys.argv[1:3])
-    result = attempt(directory, settings)
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory) as receipt:
-        json.dump({"status": result.status.value, "answer": result.answer}, receipt, ensure_ascii=False,
-                  separators=(",", ":"))
-        receipt.flush()
-        os.link(receipt.name, directory / "result.json")
+    main(*map(Path, sys.argv[1:3]))

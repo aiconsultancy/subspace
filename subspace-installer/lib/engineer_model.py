@@ -17,6 +17,7 @@ PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
+MODEL_AGENT = "engineer"
 MODEL_STEPS = 8
 TOOL_OUTPUT = {"max_lines": 200, "max_bytes": 16384}
 # The Engineer's IRC SASL account: an IRC account that is also a fleet slug, so lower case and no underscore.
@@ -90,12 +91,13 @@ class ModelStatus(str, Enum):
     UNVERIFIED = "unverified"
     UNAVAILABLE = "unavailable"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
+    SYSTEMD_FAILED = "systemd_failed"
     CONFLICT = "conflict"
     STOPPED = "stopped"
 
     @property
     def retryable(self):
-        return self in {ModelStatus.UNAVAILABLE, ModelStatus.PROVIDER_UNAVAILABLE}
+        return self in {ModelStatus.UNAVAILABLE, ModelStatus.PROVIDER_UNAVAILABLE, ModelStatus.SYSTEMD_FAILED}
 
 
 class LockState(Enum):

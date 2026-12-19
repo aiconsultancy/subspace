@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
-import subprocess
 import sys
 import time
 
@@ -19,7 +18,8 @@ from engineer_journal import Journal, report_line
 from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT, IRC_CHECK,
                             NEXT_STEP, NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS,
                             Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
-from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units, mapping
+from engineer_probes import (ACTIVE_UNIT_STATES, INVALID_LOAD, SKIP, SYSTEMCTL, Probes, classify, command, fleet_input,
+                             irc_reachable, live_units, mapping, unit_state)
 from fleet_validate import UNIT, Invalid, absolute, channel, checked_name, host, port, require
 from irc_client import IrcError, IrcSettings, connection
 
@@ -27,7 +27,6 @@ from irc_client import IrcError, IrcSettings, connection
 # Guided setup's copy of the setup payload: the installer tree a reapply runs when engineer.json names no other
 # checkout. Either tree must match the installed payload's manifest before it runs.
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
-SYSTEMCTL = "/usr/bin/systemctl"
 SUDO = ("/usr/bin/sudo", "-n")
 # Take a lock without waiting. 75 (EX_TEMPFAIL) is also what install.sh --no-wait exits with when its lock is held.
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
@@ -47,16 +46,6 @@ SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 SETTLE_SECONDS = 10
 # After this long with an installer's lock held across passes, the Engineer reports it once.
 HELD_LIMIT = 30 * 60
-
-
-def command(*args, timeout=8, capture=False, input=None):
-    try:
-        return subprocess.run(args, timeout=timeout, check=False, input=input, text=True,
-                              stdin=subprocess.DEVNULL if input is None else None,
-                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                              stderr=subprocess.PIPE if capture else subprocess.DEVNULL, errors="replace")
-    except (OSError, subprocess.TimeoutExpired):
-        return subprocess.CompletedProcess(args, 125, "")
 
 
 def flags(output):
@@ -139,8 +128,7 @@ class Fleet:
         return Repair(RepairStatus.APPLIED if code == 0 else RepairStatus.FAILED)
 
     def reapply_busy(self):
-        result = self.run(SYSTEMCTL, "show", "--property=ActiveState", "--value", REAPPLY, capture=True)
-        return (result.stdout or "").strip() in {"active", "activating", "deactivating"}
+        return unit_state(REAPPLY, self.run) in ACTIVE_UNIT_STATES
 
     def installer_lock(self):
         code = self.root(*INSTALLER_LOCKS, "/usr/bin/true").returncode
