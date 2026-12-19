@@ -270,13 +270,20 @@ def irc_password(value, irc, label):
         string(value, label, 256)
 
 
+def reserved_irc_accounts(irc, agents, others=()):
+    """The IRC accounts the fleet itself signs in as, in lower case: its officers, the local IRC operator and the
+    given service accounts."""
+    reserved = {*(person["account"] for person in agents), *others}
+    if irc["mode"] == "local":
+        reserved.add(irc["compose"]["operator"])
+    return {account.lower() for account in reserved}
+
+
 def dedicated_irc_account(value, role, irc, agents, expression=ERGO_ACCOUNT, others=()):
     """A service account's IRC account, which no officer, allowed person, IRC operator or other service uses."""
     name = pattern(value, expression, f"{role} IRC account")
-    reserved = {*irc["allowedAccounts"], *(person["account"] for person in agents), *others}
-    if irc["mode"] == "local":
-        reserved.add(irc["compose"]["operator"])
-    require(name not in {account.lower() for account in reserved}, f"Use a dedicated {role} IRC account.")
+    reserved = reserved_irc_accounts(irc, agents, others) | {account.lower() for account in irc["allowedAccounts"]}
+    require(name not in reserved, f"Use a dedicated {role} IRC account.")
     return name
 
 
@@ -978,25 +985,15 @@ def permission_rules(rules, label):
     return rules
 
 
-def harness_config(value, inherited):
-    value = fields(value, "harness", "type model family effort permissions extraPermissions allowedTools")
-    backend = pattern(value.get("type", inherited["type"]), r"opencode|claude-sdk", "harness type (opencode or claude-sdk)")
-    if "model" in value and "family" not in value and isinstance(value["model"], str):
-        # A model named without its family goes where its ID says, as subspace-setup writes it: claude-* through
-        # the Claude family and any other through Codex, whatever the default family is.
-        value = {**value, "family": model_family(value["model"])}
-    family = pattern(value.get("family", inherited["family"]), r"claude|codex", "model family")
-    candidate = value.get("model", inherited["model"] if family == inherited["family"] else FAMILIES[family])
-    model = pattern(candidate, MODEL if backend == "opencode" else r"[a-zA-Z0-9][a-zA-Z0-9._:\[\]-]{0,127}", "CLIProxyAPI model ID")
+def model_choice(backend, family, model, effort):
+    """A family, model and reasoning effort that go together on this harness backend."""
+    family = pattern(family, r"claude|codex", "model family")
+    model = pattern(model, MODEL if backend == "opencode" else r"[a-zA-Z0-9][a-zA-Z0-9._:\[\]-]{0,127}", "CLIProxyAPI model ID")
     require(model_family(model) == family, f"Harness model {model} does not belong to the {family} family: Claude "
             "models (claude-*) go through the claude family and any other through codex. Set harness family to "
             f"{model_family(model)}, or leave it out.")
-    require("#" not in model, f"Harness model {model} names an OpenCode variant: give the model ID alone and the "
-            "reasoning effort as harness effort.")
-    # An effort belongs to its model: a harness that names another model has the provider's default effort
-    # unless it names one too.
-    same = (family, model) == (inherited["family"], inherited["model"])
-    effort = value.get("effort", inherited.get("effort") if same else None)
+    require("#" not in model and "/" not in model, f"Harness model {model} names an OpenCode provider or variant: "
+            "give the model ID alone and the reasoning effort as harness effort.")
     if effort is not None:
         offered = EFFORTS.get((backend, family), ())
         if backend == "opencode" and family == "claude":
@@ -1006,6 +1003,23 @@ def harness_config(value, inherited):
         require(effort in offered, f"Reasoning effort {effort!r} is not available for {model} with the {backend} "
                 f"harness, which offers {', '.join(offered) or 'none'}." if offered else
                 f"The {backend} harness cannot set a reasoning effort for the {family} family. Remove harness effort.")
+    return family, model, effort
+
+
+def harness_config(value, inherited):
+    value = fields(value, "harness", "type model family effort permissions extraPermissions allowedTools")
+    backend = pattern(value.get("type", inherited["type"]), r"opencode|claude-sdk", "harness type (opencode or claude-sdk)")
+    if "model" in value and "family" not in value and isinstance(value["model"], str):
+        # A model named without its family goes where its ID says, as subspace-setup writes it: claude-* through
+        # the Claude family and any other through Codex, whatever the default family is.
+        value = {**value, "family": model_family(value["model"])}
+    family = pattern(value.get("family", inherited["family"]), r"claude|codex", "model family")
+    model = value.get("model", inherited["model"] if family == inherited["family"] else FAMILIES[family])
+    # An effort belongs to its model: a harness that names another model has the provider's default effort
+    # unless it names one too.
+    same = (family, model) == (inherited["family"], inherited["model"])
+    family, model, effort = model_choice(backend, family, model,
+                                         value.get("effort", inherited.get("effort") if same else None))
     tools = value.get("allowedTools", inherited.get("allowedTools", []))
     require(isinstance(tools, list), "Claude allowedTools must be an array.")
     for tool in tools:
@@ -4012,11 +4026,16 @@ def slack_model_proxy_uids(agents, operators):
     return uids
 
 
-def render_firewall(cfg, engines, collector_uid=None):
+def operator_uids(cfg):
+    """The operatorUsers' UIDs, as the kernel names them."""
     try:
-        admins = {pwd.getpwnam(user).pw_uid for user in cfg["operators"]}
+        return {pwd.getpwnam(user).pw_uid for user in cfg["operators"]}
     except KeyError:
         raise Invalid("Every operatorUsers entry must name an existing Linux account.") from None
+
+
+def render_firewall(cfg, engines, collector_uid=None):
+    admins = operator_uids(cfg)
     service_ids = {int(path.read_text()) for path in (STATE / "identity").iterdir()}
     require(not admins & service_ids, "Fleet service UIDs cannot be operators.")
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
@@ -4074,7 +4093,7 @@ def render_firewall(cfg, engines, collector_uid=None):
         service_clients["proxy"] = participant_uids
     if collector_uid is not None:
         service_clients.setdefault("proxy", set()).add(collector_uid)
-    if cfg.get("engineer"):
+    if cfg["engineer"]:
         # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
         service_clients.setdefault("proxy", set()).add(pwd.getpwnam(engineer_install.USER).pw_uid)
     # The web server reaches only the fleet services its sites name that this firewall guards.
@@ -4891,12 +4910,14 @@ def service_irc(cfg, account_name, room, password):
 
 def engineer_kit():  # Built when used, so tests' patches of these names apply.
     return engineer_install.Kit(
-        write=write, account=account, json_text=json_text, read_json=read_json, require=require, fields=fields,
-        pattern=pattern, boolean=boolean, channel=channel, dedicated_irc_account=dedicated_irc_account,
-        irc_password=irc_password, service_irc=service_irc, stargate_checkout=stargate_checkout, git_url=GIT_URL,
-        model=MODEL, default_model=f"{PROVIDERS['claude']}/{OFFICER_DEFAULTS['captain']['model']}", etc=ETC,
-        state=STATE, systemd=SYSTEMD, app=APP, prefix=PREFIX, directory=directory, model_provider=model_provider,
-        providers=PROVIDERS, ergo_account=ERGO_ACCOUNT)
+        write=write, json_text=json_text, read_json=read_json, require=require, fields=fields, pattern=pattern,
+        boolean=boolean, channel=channel, dedicated_irc_account=dedicated_irc_account,
+        reserved_irc_accounts=reserved_irc_accounts, irc_password=irc_password, service_irc=service_irc,
+        stargate_checkout=stargate_checkout, model_choice=model_choice, model_ref=model_ref,
+        model_provider=model_provider, operator_uids=operator_uids, git_url=GIT_URL, selector=MODEL,
+        sasl_account=ACCOUNT, providers=PROVIDERS,
+        default_model={key: OFFICER_DEFAULTS["captain"][key] for key in ("family", "model", "effort")}, etc=ETC,
+        state=STATE, systemd=SYSTEMD, app=APP, prefix=PREFIX)
 
 
 def medical_units(cfg, credentials, after):
@@ -5789,7 +5810,7 @@ def main(args):
         web.check_files(cfg["sites"], site_files)
         web.check_host(cfg["sites"])
         if local_gateway := cfg["loopbackGateway"]:
-            protected = {0, *(pwd.getpwnam(user).pw_uid for user in cfg["operators"])}
+            protected = {0, *operator_uids(cfg)}
             protected.update(int(path.read_text()) for path in (STATE / "identity").glob("*"))
             web.gateway_uid(local_gateway, cfg["sites"], protected)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:

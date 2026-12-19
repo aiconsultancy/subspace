@@ -405,7 +405,9 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime, "APP", root / "app"))
         self.start(patch.object(runtime, "SUBSPACE_REQUEST", runtime.APP / "bin/subspace-request"))
         self.start(patch.object(runtime, "AGENT_TMPFILES", root / "tmpfiles.d" / runtime.AGENT_TMPFILES.name))
-        self.start(patch.object(runtime.engineer_install, "TMPFILES", root / "tmpfiles.d" / "subspace-fleet-engineer.conf"))
+        files = tuple(self.etc / path.name for path in runtime.engineer_install.FILES)
+        for name, path in (*zip(("SETTINGS", "TEMPLATE", "PROXY_KEY"), files), ("FILES", files)):
+            self.start(patch.object(runtime.engineer_install, name, path))
         self.start(patch.object(runtime, "OFFICER_EXPORT_TMPFILES",
                                 root / "tmpfiles.d" / runtime.OFFICER_EXPORT_TMPFILES.name))
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))

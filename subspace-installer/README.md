@@ -3128,10 +3128,11 @@ generated password is never used there. The `engineer` member ID is reserved.
 `requestAccounts` lists the IRC accounts of the people whose requests the
 Engineer takes in its channel. It is empty by default, which turns IRC
 requests off. It cannot name an officer, the medical ship or the Engineer.
+With standalone IRC permissions, each must be in `irc.allowedAccounts`.
 On the VM, root and the `operatorUsers` can also make requests through the
-Engineer's socket in `/run/subspace-fleet-engineer/`. The directory is made
-again at every boot. Only the Engineer can create its socket there, and the
-Engineer checks the caller's Linux user on each connection.
+Engineer's socket in `/run/subspace-fleet-engineer/`, which systemd makes
+when its service starts. Only the Engineer can create its socket there, and
+the Engineer checks the caller's Linux user on each connection.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
@@ -3145,7 +3146,8 @@ plugins.
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
 **The account has general, passwordless sudo on the VM and is
-root-equivalent.** The installer installs `sudo` if it is missing, checks that
+root-equivalent.** Its firewall rule and file modes limit only what the
+Engineer does without sudo. The installer installs `sudo` if it is missing, checks that
 `/etc/sudoers` includes `/etc/sudoers.d` before it writes anything, and adds
 `/etc/sudoers.d/ss-fleet-engineer` (mode `0440`, checked by `visudo`) last.
 An install without the Engineer, or `install.sh uninstall`, removes the rule

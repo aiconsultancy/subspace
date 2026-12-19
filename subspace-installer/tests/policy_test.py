@@ -227,7 +227,7 @@ class SiteTests(unittest.TestCase):
             "agentsview": {"enabled": True, "port": 8080}, "dashboard": {"port": 8070}, "proxy": {"port": 8317},
             "stargate": {"api": {"port": 8484}}, "operators": [], "agentEgress": [], "irc": {"mode": "remote"},
             "members": [{"id": "example", "harness": {"type": "opencode"}}], "mockupPreviews": {"enabled": False},
-            "officerCode": None, "sites": [
+            "officerCode": None, "engineer": None, "sites": [
                 *({**self.site, "upstream": upstream, "target": port}
                   for upstream, port in (("agentsview", 8080), ("cliproxy", 8317))),
                 *({**self.site, "name": name, "address": "127.0.0.1", "port": 18444, "overlayUser": "example-router"}
@@ -4255,7 +4255,8 @@ class EngineerTests(unittest.TestCase):
         self.assertIsNone(validate(example_config(), officer_secrets(), check_files=False)["engineer"])
         self.assertEqual(self.enabled()["engineer"], {
             "account": "example-engineer", "channel": "#example-fleet-starbase", "checkIntervalSeconds": 300,
-            "model": "claude-proxy/claude-opus-5-5", "requestAccounts": [], "deploymentRepository": None})
+            "model": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"}, "requestAccounts": [],
+            "deploymentRepository": None})
         self.assertEqual(self.enabled(checkIntervalSeconds=60, model="openai-proxy/gpt-6.2-sol#high",
                                       channel="#example-fleet-ouzel")["engineer"]["checkIntervalSeconds"], 60)
         for settings, message in (
@@ -4271,7 +4272,12 @@ class EngineerTests(unittest.TestCase):
                 ({"model": "claude-opus-5-5"}, "claude-proxy/<model>"),
                 ({"model": "other-proxy/claude-opus-5-5"}, "claude-proxy/<model>"),
                 ({"requestAccounts": "operator"}, "up to 50 IRC accounts"),
-                ({"requestAccounts": ["Operator"]}, "engineer request account"),
+                ({"requestAccounts": ["bad account"]}, "engineer request account"),
+                ({"requestAccounts": ["example-admin"]}, "must be in irc.allowedAccounts"),
+                ({"model": "openai-proxy/claude-opus-5-5"}, "does not belong to the codex family"),
+                ({"model": "openai-proxy/gpt-6.2-sol#max"}, "'max' is not available for gpt-6.2-sol"),
+                ({"model": "claude-proxy/claude-opus-5-5#turbo"}, "'turbo' is not available"),
+                ({"model": "claude-proxy/claude/opus-5-5"}, "claude-proxy/<model>"),
                 ({"requestAccounts": ["operator", "operator"]}, "must be unique"),
                 ({"requestAccounts": ["example-ouzel"]}, "not fleet officers or service accounts"),
                 ({"requestAccounts": ["example-medical"]}, "not fleet officers or service accounts"),
@@ -4286,8 +4292,14 @@ class EngineerTests(unittest.TestCase):
                 config["medical"]["enabled"] = True
                 config["engineer"] = {"enabled": True, "account": "example-engineer", **settings}
                 validate(config, officer_secrets(), check_files=False)
-        self.assertEqual(self.enabled(requestAccounts=["operator", "example-admin"])["engineer"]["requestAccounts"],
-                         ["operator", "example-admin"])
+        self.assertEqual(self.enabled(requestAccounts=["Operator"])["engineer"]["requestAccounts"], ["operator"])
+        self.assertEqual(self.enabled(model="openai-proxy/gpt-6.2-sol#high")["engineer"]["model"],
+                         {"family": "codex", "model": "gpt-6.2-sol", "effort": "high"})
+        # With the Subspace API managing IRC permissions, any person may be a requester.
+        agents = self.enabled()["members"]
+        managed = {"mode": "remote", "permissionSource": "subspace", "allowedAccounts": []}
+        self.assertEqual(runtime.engineer_install.requesters(runtime.engineer_kit(), ["Example-Admin"], managed, agents,
+                                                             []), ["example-admin"])
         config = example_config()
         config["engineer"] = {"enabled": True}
         with self.assertRaisesRegex(Invalid, "engineer.account is required"):
@@ -4320,15 +4332,16 @@ class EngineerTests(unittest.TestCase):
     def kit(self, root, includedir=True, uids=None, **changes):
         """The installer's Engineer helpers with plain fakes, files written as the test user with their check, and
         its sudo and setup paths in root."""
-        for name in ("ETC", "SYSTEMD", "STATE", "SUDOERS_D", "bin", "tmpfiles.d"):
-            (root / name).mkdir(exist_ok=True)
+        for name in ("ETC", "SYSTEMD", "STATE/engineer", "SUDOERS_D", "bin"):
+            (root / name).mkdir(parents=True, exist_ok=True)
         (root / "sudoers").write_text(f"Defaults env_reset\n@includedir {root / 'SUDOERS_D'}\n" if includedir else
                                       "Defaults env_reset\n")
         (root / "bin" / "sudo").write_text("#!/bin/sh\n")
         (root / "bin" / "sudo").chmod(0o755)
         paths = {"SUDOERS": root / "sudoers", "SUDOERS_D": root / "SUDOERS_D", "SUDO": str(root / "bin" / "sudo"),
-                 "SETUP_INPUTS": root / "missing", "SETUP_PAYLOAD": root / "bootstrap", "SOCKETS": root / "run",
-                 "TMPFILES": root / "tmpfiles.d" / "engineer.conf", **changes}
+                 "SETUP_INPUTS": root / "missing", "SETUP_PAYLOAD": root / "bootstrap", **changes}
+        files = tuple(root / "ETC" / path.name for path in runtime.engineer_install.FILES)
+        paths.update(zip(("SETTINGS", "TEMPLATE", "PROXY_KEY"), files), FILES=files)
 
         def write(path, content, mode=0o600, group="root", *, check=None, **_options):
             self.written[path.name] = (content, mode, group)
@@ -4342,18 +4355,12 @@ class EngineerTests(unittest.TestCase):
             finally:
                 temp.unlink(missing_ok=True)
 
-        def account(_user, home):
-            home.mkdir(exist_ok=True)
-            return home
-
         with contextlib.ExitStack() as stack:
             for name, value in paths.items():
                 stack.enter_context(patch.object(runtime.engineer_install, name, value))
-            stack.enter_context(patch.object(runtime.engineer_install.pwd, "getpwnam",
-                                             lambda user: SimpleNamespace(pw_uid=(uids or {})[user])))
-            yield dataclasses.replace(runtime.engineer_kit(), write=write, account=account, etc=root / "ETC",
-                                      state=root / "STATE", systemd=root / "SYSTEMD",
-                                      directory=lambda *args: self.written.__setitem__("directory", args))
+            yield dataclasses.replace(runtime.engineer_kit(), write=write, etc=root / "ETC", state=root / "STATE",
+                                      systemd=root / "SYSTEMD",
+                                      operator_uids=lambda cfg: {(uids or {})[user] for user in cfg["operators"]})
 
     def render(self, root, cfg, units=("subspace-fleet-gateway.service",), payload=None, includedir=True,
                **changes):
@@ -4405,8 +4412,9 @@ class EngineerTests(unittest.TestCase):
             self.assertEqual(sorted(settings), sorted(["fleet", "stateDir", "fleetConfig", "setupInputs",
                                                        "deploymentRepository", "deploymentRepositoryUrl",
                                                        "components", "units", "irc",
-                                                       "checkIntervalSeconds", "model", "modelProxyPort",
-                                                       "requestAccounts", "requestOperatorUids"]))
+                                                       "checkIntervalSeconds", "model", "opencodeConfig",
+                                                       "proxyKeyCredential", "requestAccounts",
+                                                       "requestOperatorUids"]))
             self.assertEqual(settings["units"], ["subspace-fleet-gateway.service", *units])
             self.assertEqual(settings["stateDir"], str(root / "STATE" / "engineer"))
             self.assertEqual(settings["components"]["stargate"]["ref"], cfg["stargate"]["ref"])
@@ -4419,7 +4427,7 @@ class EngineerTests(unittest.TestCase):
                                                "account": "example-engineer", "channel": "#example-fleet-starbase",
                                                "password": "fixture-engineer-password"})
             self.assertEqual((settings["checkIntervalSeconds"], settings["model"], settings["setupInputs"]),
-                             (300, "claude-proxy/claude-opus-5-5", str(root / "missing")))
+                             (300, "claude-proxy/claude-opus-5-5#xhigh", str(root / "missing")))
             # The Engineer's own service accepts the settings and leaves its own service to systemd.
             import engineer
             loaded = engineer.load_config(root / "ETC" / "engineer.json")
@@ -4492,8 +4500,9 @@ class EngineerTests(unittest.TestCase):
             root = Path(folder)
             _, written = self.render(root, cfg, uids={"operator": 1700})
             settings = json.loads(written["engineer.json"][0])
-            self.assertEqual((settings["modelProxyPort"], settings["requestAccounts"], settings["requestOperatorUids"]),
-                             (cfg["proxy"]["port"], ["operator"], [0, 1700]))
+            self.assertEqual((settings["opencodeConfig"], settings["proxyKeyCredential"], settings["requestAccounts"],
+                              settings["requestOperatorUids"]),
+                             (str(root / "ETC" / "engineer-opencode.json"), "proxy-key", ["operator"], [0, 1700]))
             # The key reaches the service only as a credential, from a root-only file.
             for name in ("engineer.json", "engineer-opencode.json", "subspace-fleet-engineer.service",
                          "subspace-fleet-engineer-daily.service"):
@@ -4504,21 +4513,22 @@ class EngineerTests(unittest.TestCase):
                               written[name][0].splitlines())
             template, mode, group = written["engineer-opencode.json"]
             self.assertEqual((mode, group), (0o640, "ss-fleet-engineer"))
-            self.assertEqual(json.loads(template), {"model": "claude-proxy/claude-opus-5-5", "providers": {
+            self.assertEqual(json.loads(template), {"model": "claude-proxy/claude-opus-5-5#xhigh", "providers": {
                 "claude-proxy": runtime.model_provider(cfg, "claude", ["claude-opus-5-5"])}})
             self.assertEqual(json.loads(template)["providers"]["claude-proxy"]["settings"]["apiKey"],
                              "{env:CLIPROXYAPI_API_KEY}")
-            self.assertEqual(written["engineer.conf"][0], f"d {root / 'run'} 0731 root ss-fleet-engineer -\n")
-            self.assertEqual(written["directory"], (root / "run", 0o731, "root", "ss-fleet-engineer"))
-            # A rerun writes the same; a rotated key follows; turning the Engineer off removes it all.
+            # systemd makes the request socket's directory for the long-running service alone.
+            runtime_directory = {"RuntimeDirectory=subspace-fleet-engineer", "RuntimeDirectoryMode=0711"}
+            for name, present in (("subspace-fleet-engineer.service", True),
+                                  ("subspace-fleet-engineer-daily.service", False)):
+                self.assertEqual(runtime_directory <= set(written[name][0].splitlines()), present, name)
+            # A rerun renders the same content; a rotated key follows; turning the Engineer off removes it all.
             self.assertEqual(self.render(root, cfg, uids={"operator": 1700})[1], written)
             rotated = {**cfg, "proxy": {**cfg["proxy"], "key": "fixture-rotated-proxy-key"}}
             self.assertEqual(self.render(root, rotated, uids={"operator": 1700})[1]["engineer-proxy-key"][0],
                              "fixture-rotated-proxy-key\n")
             self.render(root, {**cfg, "engineer": None})
-            for path in (root / "ETC" / "engineer-proxy-key", root / "ETC" / "engineer-opencode.json",
-                         root / "tmpfiles.d" / "engineer.conf"):
-                self.assertFalse(path.exists(), path)
+            self.assertEqual(sorted(path.name for path in (root / "ETC").iterdir()), [])
 
     def test_the_engineer_reaches_the_model_proxy_and_nothing_else(self):
         config = example_config()
