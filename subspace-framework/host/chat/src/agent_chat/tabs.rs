@@ -1,7 +1,8 @@
 //! One chat tab: everything a conversation keeps for itself, and the pure
 //! rules for adding, choosing and closing tabs.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::SharedString;
 use subspace_agent::{
@@ -44,6 +45,12 @@ impl Queued {
 /// The title a tab shows before the runtime names it.
 pub(super) const NEW_CHAT: &str = "New chat";
 
+pub(super) struct CachedMarkdown {
+    pub(super) len: usize,
+    pub(super) hash: u64,
+    pub(super) prepared: SharedString,
+}
+
 /// One open conversation. A turn in one tab continues while another is shown.
 pub(super) struct Tab {
     pub(super) id: ChatId,
@@ -51,6 +58,7 @@ pub(super) struct Tab {
     pub(super) session: Option<String>,
     pub(super) title: SharedString,
     pub(super) entries: Vec<TranscriptEntry>,
+    pub(super) markdown_cache: RefCell<HashMap<String, CachedMarkdown>>,
     pub(super) canvases: subspace_agent::canvas::CanvasList,
     pub(super) canvas_history:
         std::collections::HashMap<String, std::sync::Arc<subspace_agent::canvas::Canvas>>,
@@ -100,6 +108,7 @@ impl Tab {
             session: None,
             title: NEW_CHAT.into(),
             entries: Vec::new(),
+            markdown_cache: RefCell::new(HashMap::new()),
             canvases: Default::default(),
             canvas_history: Default::default(),
             pending: Vec::new(),

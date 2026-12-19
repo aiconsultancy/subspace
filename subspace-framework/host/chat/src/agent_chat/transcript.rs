@@ -4,8 +4,8 @@
 use super::attachments::{Attachment, attachment_key, attachment_label, split_user_message};
 use super::logic::{is_steering, is_streaming, reply_is_complete, thinking_label};
 use super::{
-    ChatPanel, ClipboardItem, Context, Div, Entry, Format, SharedString, Stateful, Tokens,
-    ToolCall, ToolStatus, TranscriptEntry, control, div, h_flex, px, rich_text, v_flex,
+    ChatPanel, ClipboardItem, Context, Div, Entry, SharedString, Stateful, Tokens, ToolCall,
+    ToolStatus, TranscriptEntry, control, div, h_flex, markdown_cache, px, v_flex,
 };
 use crate::action::{Intent, icon_button};
 use crate::truncated::{self, Shortened};
@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Hsla, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
 };
+use subspace_dashboard::rich::rich_text_prevalidated;
 use subspace_lucide::{IconName, SvgIcon};
 
 /// The tallest an expanded tool result grows before it scrolls.
@@ -117,11 +118,12 @@ impl ChatPanel {
             .when(is_steering(&entry.entry), |row| {
                 row.child(div().text_color(tokens.muted).child(STEERING_LABEL))
             })
-            .child(crate::chat_bubble::bubble(tokens).child(rich_text(
-                ("chat-markdown", index),
-                Format::Markdown,
-                &split.message,
-            )))
+            .child(
+                crate::chat_bubble::bubble(tokens).child(rich_text_prevalidated(
+                    ("chat-markdown", index),
+                    markdown_cache::prepare(&self.tab().markdown_cache, &entry.id, &split.message),
+                )),
+            )
             .children(
                 split.attachments.iter().enumerate().map(|(at, item)| {
                     self.render_attachment(attachment_key(&entry.id, at), item, cx)
@@ -147,11 +149,18 @@ impl ChatPanel {
     }
 
     /// Copilot's reply: full-width Markdown with no heading above it.
-    fn render_reply(&self, index: usize, text: &str, cx: &mut Context<Self>) -> Div {
+    fn render_reply(
+        &self,
+        index: usize,
+        entry_id: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let complete = reply_is_complete(index, self.tab().entries.len(), self.tab().is_busy());
+        let prepared = markdown_cache::prepare(&self.tab().markdown_cache, entry_id, text);
         v_flex()
             .gap_1()
-            .child(rich_text(("chat-markdown", index), Format::Markdown, text))
+            .child(rich_text_prevalidated(("chat-markdown", index), prepared))
             .when(complete, |reply| {
                 reply.child(Self::render_reply_footer(index, text, cx))
             })
@@ -292,7 +301,9 @@ impl ChatPanel {
     ) -> Option<Div> {
         match &entry.entry {
             Entry::User { .. } => Some(self.render_user(index, entry, tokens, cx)),
-            Entry::Assistant(text) | Entry::Info(text) => Some(self.render_reply(index, text, cx)),
+            Entry::Assistant(text) | Entry::Info(text) => {
+                Some(self.render_reply(index, &entry.id, text, cx))
+            }
             Entry::Thinking { seconds, .. } => self
                 .show_thinking
                 .then(|| self.render_thinking(entry, *seconds, tokens, cx)),

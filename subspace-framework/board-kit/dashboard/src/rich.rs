@@ -129,6 +129,20 @@ pub fn rich_text_with_links(
     markdown_view(id, source, Arc::new(claim))
 }
 
+/// Sanitises and preflights Markdown once so callers can cache the prepared
+/// string across streaming frames and pass it to [`rich_text_prevalidated`].
+// qual:api - consumed by host chat transcript caching.
+pub fn prepare_markdown_safe(source: &str) -> SharedString {
+    markdown_guard::prepare(prepare_markdown(source).into())
+}
+
+/// Renders Markdown already prepared by [`prepare_markdown_safe`], skipping
+/// per-frame sanitisation and preflight parsing.
+// qual:api - consumed by host chat transcript caching.
+pub fn rich_text_prevalidated(id: impl Into<ElementId>, source: SharedString) -> RichText {
+    RichText::new(id.into(), source, Arc::new(|_, _, _| false))
+}
+
 /// Markdown the caller has already made safe. Skips `prepare_markdown` while
 /// retaining selectable text, the shared link policy and the data-image guard.
 /// The caller must neutralise raw `<` outside code; `data:` images in the
