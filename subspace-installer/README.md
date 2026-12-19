@@ -3893,6 +3893,16 @@ one is refused, none of them is applied.
 
 ## Stargate pin
 
+Guided setup uses the public Stargate repository unless the installed
+`fleet.json` selects another one. To install or switch to a private fork, pass
+`--stargate-repo https://git.example.com/team/stargate.git` and
+`--stargate-ref <full commit SHA>` to `subspace-setup`. Configure Git access
+for the installer on the VM; do not put credentials in the URL. A rerun
+keeps the installed private repository and commit unless you select another
+one. `--stargate-ref latest` works only with the public repository: setup
+does not guess which release a fork should run, or fall back to the public
+repository when a private fetch fails.
+
 The installer pins Stargate by commit: `STARGATE_REF` in
 [lib/runtime.py](lib/runtime.py), with the release whose tag names that
 commit beside it in `STARGATE_RELEASE`. Every fleet installed with the

@@ -324,9 +324,13 @@ def shared_fleet_dispatch_ref(release, ref):
     return SHARED_FLEET_DISPATCH_REF if version <= LAST_LEGACY_DISPATCH_RELEASE else ref
 
 
+def source_repo(repo, label):
+    return pattern(repo, r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+", f"{label} Git URL")
+
+
 def source(value, label, repo, ref=None):
     value = fields(value, label, "repo ref")
-    repo = pattern(value.get("repo", repo), r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+", f"{label} Git URL")
+    repo = source_repo(value.get("repo", repo), label)
     ref = pattern(value.get("ref", ref), r"[0-9a-f]{40}", f"{label} full commit SHA")
     return {"repo": repo, "ref": ref}
 
@@ -1388,8 +1392,9 @@ def require_usage_guard_source(cfg, installed_only=False):
     ref = cfg["stargate"]["ref"]
     repo = cfg["stargate"]["repo"]
     source = stargate_checkout(ref)
+    update = "latest" if repo == STARGATE_REPO else "<compatible commit SHA>"
     message = ("Usage guard requires a newer Stargate. For a guided fleet, re-run subspace-setup "
-               "--stargate-ref latest or --no-usage-guard. For a hand-written fleet.json, update "
+               f"--stargate-ref {update} or --no-usage-guard. For a hand-written fleet.json, update "
                "stargate.ref or turn off usageGuard.")
 
     if not installed_only and (repo, ref) == (STARGATE_REPO, STARGATE_REF):
@@ -1552,8 +1557,8 @@ def require_officer_tool_sources(cfg, installed_only=False):
         except FileNotFoundError:
             raise Invalid("Install git before checking officer tools for a custom Stargate revision.") from None
         except (OSError, subprocess.SubprocessError):
-            raise Invalid(f"Could not verify officer tools in Stargate {ref[:12]}. Check GitHub access "
-                          "or choose a compatible Stargate release.") from None
+            raise Invalid(f"Could not verify officer tools in Stargate {ref[:12]} from {repo}. "
+                          "Check Git access and that the commit is available in that repository.") from None
     contracts(result.stdout)
 
 
@@ -1625,8 +1630,8 @@ def check_stargate_source(source, repo, ref, path, message, installed_only, mark
         except FileNotFoundError:
             raise StargateSourceUnavailable("Install git before checking feature support for a custom Stargate revision.") from None
         except (OSError, subprocess.SubprocessError):
-            raise StargateSourceUnavailable(f"Could not check feature support in Stargate {ref[:12]}. Check GitHub access "
-                          "or choose a known Stargate release.") from None
+            raise StargateSourceUnavailable(f"Could not check feature support in Stargate {ref[:12]} from {repo}. "
+                          "Check Git access and that the commit is available in that repository.") from None
 
 
 def usage_guard_config(value):
@@ -2018,7 +2023,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             require(all(person["harness"]["type"] == "opencode" for person in agents),
                     "Subspace IRC permissions require every officer to share the OpenCode gateway.")
         release = tuple(int(part) for part in re.findall(r"\d+", STARGATE_RELEASE)[:3])
-        require(stargate.get("ref", STARGATE_REF) != STARGATE_REF or release >= SUBSPACE_AGENTS_RELEASE,
+        selected_pin = (stargate.get("repo", STARGATE_REPO), stargate.get("ref", STARGATE_REF))
+        require(selected_pin != (STARGATE_REPO, STARGATE_REF) or release >= SUBSPACE_AGENTS_RELEASE,
                 f"api.enrolment needs a Stargate with its subspaceAgents section, from commit "
                 f"{SUBSPACE_AGENTS_COMMIT[:12]} on; this installer's pinned release, {STARGATE_RELEASE}, has not "
                 "got it. Set stargate.ref (subspace-setup --stargate-ref) to that commit or a later one.")
