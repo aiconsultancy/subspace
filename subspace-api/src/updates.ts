@@ -492,13 +492,13 @@ export function visibleIssueOnBackend(
   });
 }
 
-function readExternalVersionOnBackend() {
+export function readAccessVersionOnBackend(organisationId: string) {
   return onBackend({
-    postgres: () => Effect.succeed(0),
-    sqlite: ({ db }) =>
+    postgres: () => Effect.succeed("0:0"),
+    sqlite: ({ db, accessRevision }) =>
       db
         .all<{ data_version: number }>(sql`pragma data_version`)
-        .pipe(Effect.map(([row]) => row?.data_version ?? 0)),
+        .pipe(Effect.map(([row]) => `${row?.data_version ?? 0}:${accessRevision(organisationId)}`)),
   });
 }
 
@@ -506,12 +506,17 @@ function confirmStreamAccess<E, R>(
   subscriber: Subscriber,
   resolve: (update?: Update) => Effect.Effect<Access, E, R>,
   update?: Update,
+  readExternalVersion?: () => Effect.Effect<string | number, E, R>,
 ) {
   return Effect.gen(function* () {
     for (let attempt = 0; attempt < 3; attempt++) {
       const revision = subscriber.accessRevision;
+      const externalVersion = readExternalVersion ? yield* readExternalVersion() : undefined;
       const access = yield* resolve(update);
-      if (subscriber.accessRevision === revision) return { access, revision };
+      const externalAfter = readExternalVersion ? yield* readExternalVersion() : undefined;
+      if (subscriber.accessRevision === revision && externalAfter === externalVersion) {
+        return { access, revision, externalVersion };
+      }
     }
     return yield* Effect.fail(problem(503, "Live access is changing. Reconnect and reload."));
   });
@@ -550,16 +555,17 @@ export type StreamSubscriber = Subscriber & {
 
 /**
  * Formats queued updates for one SSE subscriber. When `useCache` is enabled (SQLite), uses cached
- * access until `accessChanged` advances `subscriber.accessRevision` or an external SQLite writer
- * increments `data_version`. When disabled (PostgreSQL), re-reads access transactionally per event
- * so async `LISTEN` delivery cannot race ahead of a committed revocation.
+ * access until `accessChanged` advances `subscriber.accessRevision`, an in-process revocation bumps
+ * the organisation's synchronous SQLite access revision, or an external SQLite writer increments
+ * `data_version`. When disabled (PostgreSQL), re-reads access transactionally per event so async
+ * `LISTEN` delivery cannot race ahead of a committed revocation.
  */
 export function subscriberChangesStream<E, R>(
   subscriber: StreamSubscriber,
   initial: {
     readonly access: Access;
     readonly revision: number;
-    readonly externalVersion?: number;
+    readonly externalVersion?: string | number;
   },
   resolveAccess: (update?: Update) => Effect.Effect<Access, E, R>,
   resolveIssue: (
@@ -567,7 +573,7 @@ export function subscriberChangesStream<E, R>(
     visible: string[],
     isAdmin: boolean,
   ) => Effect.Effect<IssueChange | null, E, R>,
-  readExternalVersion?: () => Effect.Effect<number, E, R>,
+  readExternalVersion?: () => Effect.Effect<string | number, E, R>,
   useCache = true,
 ) {
   let access = initial.access;
@@ -578,11 +584,14 @@ export function subscriberChangesStream<E, R>(
       Effect.gen(function* () {
         const handleRefresh = (refreshUpdate: Update) =>
           Effect.gen(function* () {
-            if (readExternalVersion) {
-              cachedExternalVersion = yield* readExternalVersion();
-            }
-            const confirmed = yield* confirmStreamAccess(subscriber, resolveAccess, refreshUpdate);
+            const confirmed = yield* confirmStreamAccess(
+              subscriber,
+              resolveAccess,
+              refreshUpdate,
+              readExternalVersion,
+            );
             cachedRevision = confirmed.revision;
+            cachedExternalVersion = confirmed.externalVersion;
             if (confirmed.access.fingerprint !== access.fingerprint) {
               access = confirmed.access;
               subscriber.projects.clear();
@@ -659,11 +668,11 @@ function subscribe(references: readonly string[]) {
       () => Effect.sync(() => hub.remove(subscriber)),
     );
     const resolveAccess = (update?: Update) => streamAccess(member, requested, update);
-    const initialExternalVersion = yield* readExternalVersionOnBackend();
-    const initial = {
-      ...(yield* confirmStreamAccess(subscriber, resolveAccess)),
-      externalVersion: initialExternalVersion,
-    };
+    const readVersion =
+      selected.backend === "sqlite"
+        ? () => readAccessVersionOnBackend(member.organisationId)
+        : undefined;
+    const initial = yield* confirmStreamAccess(subscriber, resolveAccess, undefined, readVersion);
     if (!requested.size && initial.access.mode !== "scoped")
       return yield* Effect.fail(problem(400, "Supply at least one project."));
     if (initial.access.projects.size !== requested.size)
@@ -675,7 +684,7 @@ function subscribe(references: readonly string[]) {
       resolveAccess,
       (update, visible, admin) =>
         visibleIssueOnBackend(member.organisationId, admin, update, visible),
-      selected.backend === "sqlite" ? readExternalVersionOnBackend : undefined,
+      readVersion,
       selected.backend === "sqlite",
     ).pipe(
       Stream.catch(() => Stream.empty),

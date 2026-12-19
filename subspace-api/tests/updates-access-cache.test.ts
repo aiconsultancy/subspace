@@ -8,6 +8,7 @@ import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import {
   type Access,
   type IssueChange,
+  readAccessVersionOnBackend,
   type StreamSubscriber,
   subscriberChangesStream,
   type Update,
@@ -599,5 +600,82 @@ describe("SSE subscriber access caching", () => {
     expect(events).toHaveLength(2);
     expect(events[0]).toContain('"version":2');
     expect(events[1]).toBe("event: accessChanged\ndata: null\n\n");
+  });
+
+  test("drops already-queued SQLite updates immediately on in-process publishAccessChanged before PubSub runs", async () => {
+    const { path, drop } = await isolatedSqliteDatabase();
+    try {
+      const events = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            const activity = sqliteIssueActivity(db, () => Effect.void);
+            const selected = { backend: "sqlite" as const, ...activity };
+            const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+            const subscriber: StreamSubscriber = {
+              organisationId: ORG,
+              memberId: USER,
+              projects: new Set([VISIBLE_PROJECT]),
+              accessRevision: 0,
+              queue,
+            };
+            const granted: Access = {
+              mode: "scoped",
+              isAdmin: false,
+              fingerprint: "scoped:active",
+              projects: new Set([VISIBLE_PROJECT]),
+              readableProjects: new Set([VISIBLE_PROJECT]),
+              data: null,
+            };
+            const revoked: Access = {
+              mode: "scoped",
+              isAdmin: false,
+              fingerprint: "scoped:revoked",
+              projects: new Set(),
+              readableProjects: new Set(),
+              data: null,
+            };
+            let currentAccess = granted;
+            const readVersion = () => readAccessVersionOnBackend(ORG);
+            const initialVersion = yield* readVersion().pipe(
+              Effect.provideService(SelectedDatabase, selected),
+            );
+
+            // Queue an update BEFORE revocation commits; PubSub never advances subscriber.accessRevision.
+            Queue.offerUnsafe(queue, {
+              event: "issueChanged",
+              projectId: VISIBLE_PROJECT,
+              currentProjectId: VISIBLE_PROJECT,
+              parentProjectId: null,
+              data: issueChange({ version: 4, identifier: "VIS-LEAK", parentIdentifier: null }),
+            });
+            Queue.endUnsafe(queue);
+
+            // Commit an in-process revocation on the same SQLite connection via publishAccessChanged.
+            yield* db.transaction(() =>
+              Effect.gen(function* () {
+                currentAccess = revoked;
+                yield* activity.publishAccessChanged(ORG);
+              }),
+            );
+
+            const stream = subscriberChangesStream(
+              subscriber,
+              { access: granted, revision: 0, externalVersion: initialVersion },
+              () => Effect.sync(() => currentAccess),
+              (update) => Effect.succeed(update.data),
+              readVersion,
+              true,
+            ).pipe(Stream.provideService(SelectedDatabase, selected));
+
+            return yield* Stream.runCollect(stream);
+          }),
+        ),
+      );
+
+      expect(events).toEqual(["event: accessChanged\ndata: null\n\n"]);
+    } finally {
+      await drop();
+    }
   });
 });

@@ -114,7 +114,11 @@ export function listProjectUpdates(
   query: typeof ProjectUpdateQuery.Type,
 ) {
   return onBackend({
-    postgres: (db) => listProjectUpdatesWith(projectUpdatesPostgres(db), member, reference, query),
+    postgres: (db) =>
+      db.transaction(
+        (tx) => listProjectUpdatesWith(projectUpdatesPostgres(tx), member, reference, query),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
     sqlite: ({ db }) => listProjectUpdatesSqlite(db, member, reference, query),
   });
 }

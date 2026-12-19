@@ -99,11 +99,16 @@ const noticeMessages = {
  */
 export function sqliteIssueActivity(db: SqliteDatabase, publish: IssueActivityPublisher) {
   const scope = db.$client.transactionService;
+  const accessRevisions = new Map<string, number>();
+  const bumpAccessRevision = (organisationId: string) => {
+    accessRevisions.set(organisationId, (accessRevisions.get(organisationId) ?? 0) + 1);
+  };
   const publishAfterCommit: IssueActivityPublisher = (payload) =>
     db.$client.afterCommit(publish(payload));
   return {
     db,
     publishAfterCommit,
+    accessRevision: (organisationId: string) => accessRevisions.get(organisationId) ?? 0,
     withIssueActivity: <A, E, R>(
       work: (
         transaction: SqliteIssueTransaction,
@@ -130,7 +135,15 @@ export function sqliteIssueActivity(db: SqliteDatabase, publish: IssueActivityPu
      * if it rolls back. Outside a transaction it goes out at once.
      */
     publishAccessChanged: (organisationId: string) =>
-      publishAfterCommit(JSON.stringify({ organisationId, accessChanged: true })),
+      Effect.sync(() => bumpAccessRevision(organisationId)).pipe(
+        Effect.andThen(
+          db.$client.afterCommit(
+            Effect.sync(() => bumpAccessRevision(organisationId)).pipe(
+              Effect.andThen(publish(JSON.stringify({ organisationId, accessChanged: true }))),
+            ),
+          ),
+        ),
+      ),
   } as const;
 }
 
