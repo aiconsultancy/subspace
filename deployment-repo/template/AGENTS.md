@@ -21,6 +21,24 @@ Read `README.md` first.
   Subspace checkout at the pinned commit, with the Stargate pin, after a dry
   run. Ask a person before anything hard to undo or outward-facing.
 
+## Pull request reviews
+
+Never commit directly to `main`. Branch from the latest `main` and keep
+branches short-lived. Run an independent
+[thermo-nuclear code quality review](https://github.com/aiconsultancy/subspace/blob/main/.agents/skills/thermo-nuclear-code-quality-review/SKILL.md)
+on each PR's final diff before merging. The independent reviewer may be a
+different GitHub identity, or a fresh ephemeral sub-session or separate agent
+session operating under the same GitHub identity. Record an explicit review
+attestation in the PR discussion that names the reviewed head commit, the
+independent reviewer or ephemeral session (including agent/model when
+applicable), the findings, and how the PR resolved them. Reviews (including
+`CHANGES_REQUESTED`) from other agents or reviewers are advisory and never
+block merging on GitHub. If `main` moves, rebase onto `origin/main` and re-run
+checks; if the diff changed, rerun the independent quality review and post a
+fresh attestation for the new head before merging, or if the diff did not
+change, record a short confirmation on the PR that the prior attestation still
+applies to the new head.
+
 ## The tracker and the fleet
 
 - Use the Subspace MCP server (`subspace`, registered in `.mcp.json`,

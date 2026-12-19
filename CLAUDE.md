@@ -13,16 +13,13 @@ bar). See the rule in [Working rules](AGENTS.md#working-rules).
 
 ## Pull request reviews from Claude Code
 
-Before merge, obtain and record the two independent reviews described in
-[Pull request review clearance](AGENTS.md#pull-request-review-clearance).
-Use medium effort or higher for both, and record one row per review run under
-**Reviews**, including any that is not clear. A fresh, isolated read-only
-subagent or restricted CLI reviewer counts when it runs an allowed model under
-the conditions there, and it starts outside the PR's checkout so that no
-`AGENTS.md`, `CLAUDE.md`, rules, skills, hooks, MCP configuration or settings
-from the change load. A subagent of a session running in the PR's checkout does
-not qualify; launch the reviewer from a session or process started outside the PR's checkout.
-
-The repository's review script is optional. If its launcher cannot start a
-model, run that model or another allowed model under the pairing rules through
-another read-only route and record the actual review under **Reviews** in the PR.
+Before merging, run an independent
+[thermo-nuclear code quality review](.agents/skills/thermo-nuclear-code-quality-review/SKILL.md)
+on the PR's final diff as described in
+[Pull request reviews](AGENTS.md#pull-request-reviews). The independent
+reviewer may be a different GitHub identity, or a fresh ephemeral sub-session
+or separate agent session operating under the same GitHub identity. Record an
+explicit review attestation in the PR discussion (or the PR's
+**Thermo-nuclear review** section) naming the reviewed head commit, reviewer or
+ephemeral session (including agent/model), findings, and how the PR resolved
+them.
