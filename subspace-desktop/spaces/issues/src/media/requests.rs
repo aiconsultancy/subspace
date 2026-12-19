@@ -34,10 +34,10 @@ impl MediaView {
     fn can_request(&self, id: &PreviewKey) -> bool {
         let viewer = self.viewer_key().as_ref() == Some(id);
         self.tasks.can_start(id, viewer)
-            && match self.cache.get(id) {
+            && match self.cache.peek(id) {
                 None => true,
                 Some(Preview::Evicted) => viewer,
-                Some(Preview::Ready(_)) => viewer && !self.full_res.contains(id),
+                Some(Preview::Ready(_)) => viewer && !self.full_res.contains_key(id),
                 _ => false,
             }
     }
@@ -58,7 +58,7 @@ impl MediaView {
         let keep = self.viewer_key();
         let bytes = preview_bytes(&preview);
         if full_res && matches!(preview, Preview::Ready(_)) {
-            self.full_res.insert(request.id.clone());
+            self.full_res.insert(request.id.clone(), true);
         } else {
             self.full_res.remove(&request.id);
         }
@@ -67,7 +67,7 @@ impl MediaView {
                 .insert(&request.id, &request.issue, (preview, bytes), keep.as_ref());
         retire_previews(dropped, cx);
         self.full_res
-            .retain(|id| matches!(self.cache.get(id), Some(Preview::Ready(_))));
+            .retain(|id, _| matches!(self.cache.peek(id), Some(Preview::Ready(_))));
     }
 }
 
@@ -97,7 +97,7 @@ impl Issues {
         request: Request,
         cx: &mut Context<Self>,
     ) {
-        let has_ready = matches!(self.media.cache.get(&request.id), Some(Preview::Ready(_)));
+        let has_ready = matches!(self.media.cache.peek(&request.id), Some(Preview::Ready(_)));
         if !has_ready {
             self.media.record(&request, Preview::Loading, false, cx);
         }
@@ -139,7 +139,15 @@ impl Issues {
         cx: &mut Context<Self>,
     ) {
         if self.media_current(request) && self.current_image(media) {
-            self.media.record(request, preview, full_res, cx);
+            if full_res
+                && !matches!(preview, Preview::Ready(_))
+                && matches!(self.media.cache.peek(&request.id), Some(Preview::Ready(_)))
+            {
+                retire_previews(std::iter::once(preview), cx);
+                self.media.full_res.insert(request.id.clone(), false);
+            } else {
+                self.media.record(request, preview, full_res, cx);
+            }
             self.media.tasks.remove(&request.id);
             self.ensure_viewer_image(cx);
             // Let visible tiles ask again now that a slot is free.

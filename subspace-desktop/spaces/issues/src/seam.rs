@@ -84,6 +84,8 @@ impl Issues {
         self.peek = None;
         if self.issue_view.snapshot.is_none() {
             self.close_detail(cx);
+        } else {
+            self.media.hide_panels(cx);
         }
         self.hidden_selection = self.list.selected().cloned();
         self.listing.drop_content();

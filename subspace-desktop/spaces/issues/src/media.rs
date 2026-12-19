@@ -55,9 +55,9 @@ enum Preview {
 
 pub(crate) struct MediaView {
     cache: cache::Cache<PreviewKey, Preview>,
-    /// Keys whose cached `Preview::Ready` holds a full-resolution decode
-    /// rather than a downscaled tile thumbnail.
-    full_res: HashSet<PreviewKey>,
+    /// Keys whose full-resolution upgrade either succeeded (`true`) or failed
+    /// (`false`, preventing retry loops while preserving a ready thumbnail).
+    full_res: HashMap<PreviewKey, bool>,
     tasks: PreviewRequests<PreviewKey>,
     scope: Option<ScopeGeneration>,
     issue: String,
@@ -74,7 +74,7 @@ impl Default for MediaView {
     fn default() -> Self {
         Self {
             cache: cache::Cache::new(MEMORY_LIMIT, Preview::Evicted),
-            full_res: HashSet::new(),
+            full_res: HashMap::new(),
             tasks: PreviewRequests::default(),
             scope: None,
             issue: String::new(),
@@ -120,7 +120,7 @@ impl MediaView {
         let current: HashSet<_> = media.map(key).collect();
         let keep = |id: &PreviewKey| id.owner == PreviewOwner::Issue || current.contains(id);
         self.tasks.retain(keep);
-        self.full_res.retain(keep);
+        self.full_res.retain(|id, _| keep(id));
         let dropped = self.cache.retain(|id, _, _| keep(id));
         retire_previews(dropped, cx);
     }
@@ -139,8 +139,30 @@ impl MediaView {
             .cache
             .retain(|_, owner, preview| owner != issue || !matches!(preview, Preview::Evicted));
         retire_previews(evicted, cx);
-        self.full_res
-            .retain(|id| matches!(self.cache.get(id), Some(Preview::Ready(_))));
+        self.full_res.retain(|id, succeeded| {
+            *succeeded && matches!(self.cache.peek(id), Some(Preview::Ready(_)))
+        });
+    }
+
+    /// Closes open attachment panels and cancels in-flight fetches when leaving
+    /// the Space, while keeping decoded previews cached for fast return.
+    pub(crate) fn hide_panels(&mut self, cx: &mut App) {
+        self.removed_attachments_open = false;
+        for id in self.tasks.keys() {
+            if matches!(self.cache.peek(id), Some(Preview::Loading))
+                && let Some(removed) = self.cache.remove(id)
+            {
+                self.full_res.remove(id);
+                retire_previews(std::iter::once(removed), cx);
+            }
+        }
+        self.tasks.clear();
+        self.full_res.retain(|_, succeeded| *succeeded);
+        self.viewer = None;
+        self.text = None;
+        self.anchors.clear();
+        self.focus.clear();
+        self.evidence_focus.clear();
     }
 
     pub(crate) fn close_issue(&mut self, cx: &mut App) {

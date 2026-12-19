@@ -59,9 +59,30 @@ pub struct Reactions {
 
 impl Reactions {
     /// Follows an event the app is about to apply: nick changes, and the
-    /// messages lines bring, which the book then counts as loaded.
-    pub fn observe(&mut self, event: &Event) {
+    /// messages lines bring, which the book then counts as loaded. Returns
+    /// whether promoting an unseen reacted message changed what any buffer
+    /// displays (for example, by evicting another buffer's reactions).
+    pub fn observe(&mut self, event: &Event) -> bool {
+        let mut changed = false;
+        match event {
+            Event::Line(line) | Event::Replayed(line) => {
+                if let Some(id) = &line.id {
+                    changed |= self.book.mark_seen(&line.buffer, id);
+                }
+            }
+            Event::History { lines, .. }
+            | Event::Backfill { lines, .. }
+            | Event::Around { lines, .. } => {
+                for line in lines {
+                    if let Some(id) = &line.id {
+                        changed |= self.book.mark_seen(&line.buffer, id);
+                    }
+                }
+            }
+            _ => {}
+        }
         self.book.observe(event);
+        changed
     }
 
     /// Takes one update that is not an event. A reaction to a message the

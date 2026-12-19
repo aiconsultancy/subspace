@@ -150,10 +150,24 @@ fn evicted_line_leaves_seen_index_and_refcount_preserves_shared_fallback() {
         crate::state::LINE_CAP
     );
     // An anonymous line matching "same" at t=0 is still known via second.
+    let seqs_before: Vec<i64> = state
+        .buffer(&room)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| entry.seq)
+        .collect();
     state.apply(Event::Line(message(&room, "alice", "same", 0)), at(9999));
+    let seqs_after: Vec<i64> = state
+        .buffer(&room)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| entry.seq)
+        .collect();
     assert_eq!(
-        state.buffer(&room).unwrap().entries.len(),
-        crate::state::LINE_CAP
+        seqs_before, seqs_after,
+        "duplicate replay must not evict or append"
     );
     // Evict second as well; now first (id-a) can be re-accepted.
     let extra = with_id(message(&room, "bob", "push-out", 5000), "push-out");

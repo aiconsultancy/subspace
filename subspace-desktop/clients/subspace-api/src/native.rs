@@ -272,15 +272,24 @@ fn pooled_direct_agent(lease: Option<u64>, nett: bool) -> Result<ureq::Agent, Er
     }
     let built = agent_with(lease, nett, &Route::Direct)?;
     if let Ok(mut pool) = DIRECT_AGENTS.lock() {
-        if let Some((_, cached)) = pool.iter().find(|(entry, _)| *entry == key) {
-            return Ok(cached.clone());
-        }
-        if pool.len() >= MAX_POOLED_AGENTS {
-            pool.remove(0);
-        }
-        pool.push((key, built.clone()));
+        return Ok(store_pooled_agent(&mut pool, key, built));
     }
     Ok(built)
+}
+
+fn store_pooled_agent(
+    pool: &mut Vec<(DirectAgentKey, ureq::Agent)>,
+    key: DirectAgentKey,
+    built: ureq::Agent,
+) -> ureq::Agent {
+    if let Some((_, cached)) = pool.iter().find(|(entry, _)| *entry == key) {
+        return cached.clone();
+    }
+    if pool.len() >= MAX_POOLED_AGENTS {
+        pool.remove(0);
+    }
+    pool.push((key, built.clone()));
+    built
 }
 
 /// The native agent on `route`, with NETT's flow control when `nett`.
@@ -570,8 +579,23 @@ mod tests {
 
     #[test]
     fn direct_agent_pool_reuses_same_lease_isolates_others_and_clears_on_account_change() {
-        let first = agent(Some(101), &subspace_client_route::Route::Direct).unwrap();
-        let second = agent(Some(101), &subspace_client_route::Route::Direct).unwrap();
+        let mut pool = Vec::new();
+        let key_a = super::DirectAgentKey {
+            lease: Some(101),
+            nett: false,
+            https_only: false,
+            embedded_proxy: false,
+        };
+        let key_b = super::DirectAgentKey {
+            lease: Some(202),
+            ..key_a
+        };
+        let built_a1 =
+            super::agent_with(Some(101), false, &subspace_client_route::Route::Direct).unwrap();
+        let built_a2 =
+            super::agent_with(Some(101), false, &subspace_client_route::Route::Direct).unwrap();
+        let first = super::store_pooled_agent(&mut pool, key_a, built_a1);
+        let second = super::store_pooled_agent(&mut pool, key_a, built_a2);
         assert!(
             std::ptr::eq(first.config(), second.config()),
             "repeated requests under the same lease share one pooled agent"
@@ -579,17 +603,19 @@ mod tests {
         assert_eq!(first.config().max_redirects(), 0);
         assert!(!first.config().http_status_as_error());
 
-        let other = agent(Some(202), &subspace_client_route::Route::Direct).unwrap();
+        let built_b =
+            super::agent_with(Some(202), false, &subspace_client_route::Route::Direct).unwrap();
+        let other = super::store_pooled_agent(&mut pool, key_b, built_b);
         assert!(
             !std::ptr::eq(first.config(), other.config()),
             "distinct leases must not share an agent"
         );
 
-        super::clear_agent_pool();
-        let rebuilt = agent(Some(101), &subspace_client_route::Route::Direct).unwrap();
+        let _ = agent(Some(101), &subspace_client_route::Route::Direct).unwrap();
+        super::account_changed();
         assert!(
-            !std::ptr::eq(first.config(), rebuilt.config()),
-            "clearing the pool drops old pooled agents"
+            super::DIRECT_AGENTS.lock().unwrap().is_empty(),
+            "account_changed must clear the process-wide agent pool"
         );
     }
 }

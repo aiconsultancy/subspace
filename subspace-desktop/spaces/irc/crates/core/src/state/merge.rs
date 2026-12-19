@@ -155,9 +155,7 @@ fn fresh(held: &SeenIndex, lines: Vec<Line>) -> Vec<Line> {
         .into_iter()
         .filter(|line| {
             let new = !held.knows(line) && !batch.knows(line);
-            if new {
-                batch.add(line);
-            }
+            batch.add(line);
             new
         })
         .collect()

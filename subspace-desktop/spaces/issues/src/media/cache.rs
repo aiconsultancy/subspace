@@ -52,6 +52,9 @@ impl<K: Clone + Eq + Hash, T: Clone> Cache<K, T> {
         self.recount();
         dropped
     }
+    pub fn peek(&self, key: &K) -> Option<&T> {
+        self.entries.get(key).map(|entry| &entry.value)
+    }
     pub fn get(&self, key: &K) -> Option<&T> {
         let entry = self.entries.get(key)?;
         self.clock.set(self.clock.get().wrapping_add(1));

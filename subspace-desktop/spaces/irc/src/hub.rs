@@ -616,7 +616,7 @@ pub(crate) fn receive(
     for update in updates {
         match update {
             Update::Event(event) => {
-                hub.reactions.observe(&event);
+                changed |= hub.reactions.observe(&event);
                 events.push(event);
             }
             other => {
@@ -642,10 +642,7 @@ fn scoped_buffers(events: &[Event]) -> Option<Vec<BufferKey>> {
     for event in events {
         let buffer = match event {
             Event::Line(line) | Event::Replayed(line) => &line.buffer,
-            Event::History { buffer, .. }
-            | Event::Backfill { buffer, .. }
-            | Event::Around { buffer, .. }
-            | Event::Typing { buffer, .. }
+            Event::Typing { buffer, .. }
             | Event::ReadMarker { buffer, .. }
             | Event::Joined { buffer }
             | Event::Left { buffer }
