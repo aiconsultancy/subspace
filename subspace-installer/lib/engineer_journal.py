@@ -85,26 +85,26 @@ class Journal:
         with cls.read_only(path) as journal:
             return journal.summary()
 
-    def summary(self):
+    def _rows(self, sql, params=()):
+        """The rows of a query, each as a mapping by column name."""
         cursor = self.db.cursor()
         cursor.row_factory = sqlite3.Row
-        row = cursor.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
-        return {"lastPass": self.status("lastPass"), "lastRun": run_record(row) if row else None,
+        return cursor.execute(sql, params).fetchall()
+
+    def summary(self):
+        rows = self._rows("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
+        return {"lastPass": self.status("lastPass"), "lastRun": run_record(rows[0]) if rows else None,
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
     def runs_since(self, started, *, target=None, outcome: Outcome | None = None):
         value = outcome.value if outcome is not None else None
-        cursor = self.db.cursor()
-        cursor.row_factory = sqlite3.Row
-        return [run_record(row) for row in cursor.execute(
+        return [run_record(row) for row in self._rows(
             "SELECT * FROM runs WHERE started>=? AND (? IS NULL OR target=?) AND (? IS NULL OR outcome=?) ORDER BY id",
             (started, target, target, value, value))]
 
     def reports_since(self, started, *, state: ReportState | None = None, target=None):
         value = state.value if state is not None else None
-        cursor = self.db.cursor()
-        cursor.row_factory = sqlite3.Row
-        return [dict(row) for row in cursor.execute(
+        return [dict(row) for row in self._rows(
             "SELECT reports.* FROM reports JOIN runs ON runs.id=reports.run WHERE runs.started>=? "
             "AND (? IS NULL OR reports.state=?) AND (? IS NULL OR runs.target=?) ORDER BY reports.run",
             (started, value, value, target, target))]
@@ -159,7 +159,8 @@ class Journal:
 
     def recover(self):
         with self.db:
-            self.db.execute("UPDATE reports SET state=? WHERE state=?", (ReportState.UNCERTAIN.value, ReportState.SENDING.value))
+            self.db.execute("UPDATE reports SET state=? WHERE state=?",
+                            (ReportState.UNCERTAIN.value, ReportState.SENDING.value))
         return [(run, Fault(target, observed, cause, Action(action))) for run, target, observed, cause, action in
                 self.db.execute("SELECT id, target, observed, cause, action FROM runs WHERE outcome=?",
                                 (Outcome.STARTED.value,))]

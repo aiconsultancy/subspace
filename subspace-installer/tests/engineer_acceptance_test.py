@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE))
 import engineer_acceptance as acceptance  # noqa: E402
 import engineer_install  # noqa: E402
 import engineer_journal  # noqa: E402
-from engineer_test import FleetVM, Inbox  # noqa: E402
+from engineer_fixtures import FleetVM, Inbox  # noqa: E402
 
 GATEWAY = "subspace-fleet-gateway.service"
 SECRETS = ("vm-private-host", "10.20.30.40", "hunter2-synthetic", "user:tok@", "atlas", "Rigel", "irc.private.test")
@@ -38,11 +38,15 @@ class FakeVM(FleetVM):
         self.nft_batches = []
         self.exit_codes: dict[str, int] = {}
         self.config = json.loads(test.config_path.read_text())
-        self.settings = json.loads(test.fleet.read_text())
         self.gateway_data = test.gateway_data
         self.unit_properties[acceptance.ENGINEER_UNIT] = "ActiveState=active\nUnitFileState=enabled\nSubState=running\n"
         self.inbox = Inbox()
         self.journal = {}
+
+    @property
+    def settings(self):
+        """The test's fleet.json, which the harness and the Engineer read."""
+        return json.loads(self.test.fleet.read_text())
 
     def settings_broken(self):
         return not (self.test.settings.stat().st_mode & 0o040)
@@ -159,8 +163,6 @@ class AcceptanceDryRun(unittest.TestCase):
                     "captains": [{"id": "ouzel", "crewNames": {"claude-1": "Rigel"}}],
                     **({"api": api} if api else {})}
         self.fleet.write_text(json.dumps(settings))
-        if hasattr(self, "vm"):
-            self.vm.settings = settings
 
     def clock(self):
         return self.now

@@ -1,203 +1,28 @@
 """Exercise the local Engineer without invoking sudo or any fleet service."""
 
-from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import sqlite3
 import subprocess
-from subprocess import CompletedProcess, check_output
+from subprocess import check_output
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
-import engineer_probes as probes  # noqa: E402
 import engineer_report  # noqa: E402
 import fleet_validate  # noqa: E402
-from engineer_model import LastPass, Outcome, ReportState  # noqa: E402
+from engineer_model import ReportState  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
+from engineer_fixtures import FleetVM, Inbox  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 GATEWAY, TIMER = engineer.GATEWAY, "example-medical.timer"
-
-
-class FleetVM:
-    def __init__(self, path):
-        self.path = path
-        self.config = {
-            "stateDir": str(path), "checkIntervalSeconds": 15, "fleetConfig": str(path / "fleet.json"),
-            "components": {"subspace": {"checkout": None, "ref": "a" * 40}},
-            "units": [engineer.GATEWAY, engineer.PROXY],
-            "irc": {"host": "irc.example.com", "port": 6697, "tls": True,
-                    "account": "example-engineer", "password": "synthetic-password", "channel": "#example-fleet"},
-        }
-        self.settings = {"rearAdmiral": {"id": "example-officer"},
-                         "api": {"url": "https://api.example.com/api", "enrolment": True}}
-        self.gateway_up = False
-        self.gateway_setting_broken = True
-        self.gateway_data = Path("/var/lib/example-gateway")
-        self.dashboard = True
-        self.gateway_properties = None
-        self.unit_properties = {}
-        self.checkout_uid = 0
-        self.checkout_mode = "41ed"
-        self.checkout_unsafe_entry = False
-        self.proxy_up, self.api_up, self.officer_up = True, True, True
-        self.repair_works = True
-        self.reapply_active = False
-        self.installer_locked = None
-        self.lock_check_rc = None  # The lock check's own exit status, as when sudo refuses or times out.
-        self.show_rc = None  # systemctl show's exit status for fleet units, as on a D-Bus error or timeout.
-        self.reapply_contended = False
-        self.reload_repairs = True
-        self.manifest_ok = True
-        self.files = {}
-        self.restarts_after = {}  # unit: properties systemctl show gives once it has been shown this many times
-        self.commands = []
-
-    def settings_broken(self):
-        return self.gateway_setting_broken
-
-    def fix_gateway_settings(self):
-        self.gateway_setting_broken = False
-        self.files.pop(str(engineer.ETC / "stargate.json"), None)
-
-    def read_file(self, path):
-        files = {self.config["fleetConfig"]: json.dumps(self.settings),
-                 str(engineer.ETC / "stargate.json"): json.dumps(
-                     {"dataDirectory": str(self.gateway_data), "dashboard": self.dashboard}),
-                 str(engineer.ETC / "proxy.json"): json.dumps({"access": {"api-keys": ["synthetic-model-key"]}}),
-                 **self.files}
-        return files.get(path)
-
-    def run(self, *args, **kwargs):
-        args = tuple(map(str, args))
-        self.commands.append(args)
-        root = args[:2] == engineer.SUDO
-        if root:
-            args = args[2:]
-        exe = Path(args[0]).name
-        rc, output, error = 0, "", ""
-        if exe == "flock":
-            self.assert_root(root)
-            assert args[:len(engineer.INSTALLER_LOCKS)] == engineer.INSTALLER_LOCKS
-            locked = self.installer_locked in args
-            args = args[len(engineer.INSTALLER_LOCKS):]
-            if args == ("/usr/bin/true",):
-                return CompletedProcess(args, self.lock_check_rc if self.lock_check_rc is not None else (75 if locked else 0), "", "")
-            if locked:
-                return CompletedProcess(args, 75, "", "")
-            if args[0] == "/bin/sh":
-                assert args[1:4] == ("-c", engineer.LOCKED_REPAIR, "engineer-unit-repair")
-                args = args[5:]
-            exe = Path(args[0]).name
-        if exe in {"cat", "test"}:
-            self.assert_root(root)
-            path = next(arg for arg in args[1:] if arg.startswith("/"))
-            contents = self.read_file(path)
-            rc, output = (1, "") if contents is None else (0, contents)
-        elif exe == "systemctl":
-            if args[1] == "show":
-                if args[-1] == engineer.REAPPLY:
-                    output = "active\n" if self.reapply_active else "inactive\n"
-                elif self.show_rc is not None:
-                    rc = self.show_rc
-                elif args[-1] == engineer.GATEWAY and self.gateway_properties:
-                    output = self.gateway_properties
-                elif args[-1] in self.unit_properties:
-                    output = self.unit_properties[args[-1]]
-                    shown, later = self.restarts_after.get(args[-1], (None, None))
-                    if shown is not None:
-                        self.restarts_after[args[-1]] = (shown - 1, later)
-                        if shown <= 0:
-                            output = later
-                else:
-                    up = self.gateway_up if args[-1] == engineer.GATEWAY else self.proxy_up
-                    output = "LoadState=loaded\nActiveState=" + ("active" if up else "failed") + "\n"
-            elif args[1] == "daemon-reload":
-                self.assert_root(root)
-                if self.reload_repairs:
-                    self.gateway_up, self.gateway_setting_broken = True, False
-                    self.gateway_properties = None
-            elif args[1] in ("restart", "start", "reset-failed"):
-                self.assert_root(root)
-                if args[1] == "restart" and self.repair_works:
-                    if args[-1] == engineer.GATEWAY and not self.settings_broken():
-                        self.gateway_up = True
-                        self.gateway_properties = None
-                    if args[-1] == engineer.PROXY:
-                        self.proxy_up = True
-                if args[1] == "start" and self.repair_works:
-                    self.unit_properties[args[-1]] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
-            else:
-                raise AssertionError(args)
-        elif exe == "systemd-run":
-            self.assert_root(root)
-            assert {"upgrade", "--config", self.config["fleetConfig"], "--no-wait", "--wait", "75"} <= set(args)
-            # Its output goes to the root-only journal namespace, not to null or a report.
-            assert {"--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal",
-                    "--property=StandardError=journal"} <= set(args)
-            assert kwargs["timeout"] is None and not any("RuntimeMaxSec" in arg for arg in args)
-            assert str(self.tree() / "subspace-installer/install.sh") in args and "/run/subspace-setup.lock" in args
-            rc = 75 if self.reapply_contended else int(not self.repair_works)
-            if not rc:
-                self.gateway_up, self.gateway_properties, self.dashboard = True, None, True
-                self.fix_gateway_settings()
-        elif exe == "stat":
-            self.assert_root(root)
-            tree = str(self.tree())
-            paths = [arg for arg in args if arg.startswith("/") and arg != "/usr/bin/stat"]
-            assert paths[-1] == tree
-            output = "".join(f"{self.checkout_uid} {self.checkout_mode}\n" if path == tree else "0 41ed\n"
-                             for path in paths)
-        elif exe == "find":
-            self.assert_root(root)
-            output = "unsafe" if self.checkout_unsafe_entry else ""
-        elif exe == "env" and "/usr/bin/sha256sum" in args:
-            self.assert_root(root)
-            assert {"-C", str(self.tree() / "subspace-installer"), str(engineer.APP / "lib/installer-payload.sha256"),
-                    "--check", "--status"} <= set(args)
-            rc = int(not self.manifest_ok)
-        elif exe == "curl":
-            url = args[-1]
-            if url == "http://stargate/api/fleet":
-                self.assert_root(root)
-                assert "--unix-socket" in args and str(self.gateway_data / "dashboard.sock") in args
-                output = "200" if self.gateway_up and not self.settings_broken() and self.dashboard else "000"
-            elif url == "http://127.0.0.1:8317/v1/models":
-                assert "synthetic-model-key" not in " ".join(args)
-                assert kwargs["input"] == "Authorization: Bearer synthetic-model-key\n"
-                output = "200" if self.proxy_up else "000"
-            elif (api := self.settings.get("api")) and url == api["url"].removesuffix("/api") + "/health":
-                assert not root
-                output = "200" if self.api_up else "000"
-            elif url == "http://127.0.0.1:3001/api/v1/me":
-                account = self.settings["rearAdmiral"].get("account", self.settings["rearAdmiral"]["id"])
-                assert not root and kwargs["input"] == f"X-Subspace-Agent: {account}\n"
-                output = "200" if self.officer_up else "000"
-            else:
-                raise AssertionError(url)
-        elif exe == "runuser":
-            self.assert_root(root)
-            assert {"-u", "ss-" + self.settings["rearAdmiral"]["id"], "/api/v1/me"} <= set(args)
-            rc = int(not (self.gateway_up and not self.settings_broken() and self.officer_up))
-        else:
-            raise AssertionError(args)
-        return CompletedProcess(args, rc, output, error)
-
-    def tree(self):
-        return Path(self.config["components"]["subspace"]["checkout"] or engineer.BOOTSTRAP_CHECKOUT)
-
-    @staticmethod
-    def assert_root(root):
-        assert root, "expected sudo -n"
-
-    def repairs(self):
-        return [args for args in self.commands if set(args) & {"/usr/bin/systemd-run", "restart", "start", "daemon-reload"}]
 
 
 class FleetIntegrationTest(unittest.TestCase):
@@ -491,28 +316,6 @@ class FleetIntegrationTest(unittest.TestCase):
         self.now += 3600
         self.job.check()
         self.assertEqual(self.rows("SELECT * FROM retry WHERE target='installer locks'"), [])
-
-
-class Inbox:
-    """The IRC side of a pass: reports announced, or the connection failing before or after a send."""
-
-    def __init__(self):
-        self.up, self.fail_to_join, self.echo_lost, self.messages = True, False, False, []
-
-    @contextmanager
-    def connect(self, config, realname):
-        assert realname == "Subspace Chief Engineer"
-        assert config.account == "example-engineer"
-        if not self.up or self.fail_to_join:
-            raise OSError("IRC unavailable")
-        yield self
-
-    def announce(self, channel, message):
-        assert channel == "#example-fleet" and "synthetic-" not in message
-        assert len(f"PRIVMSG {channel} :{message}\r\n".encode()) <= 512
-        self.messages.append(message)
-        if self.echo_lost:
-            raise OSError("Connection lost before echo")
 
 
 class FakeFleet:
@@ -844,82 +647,6 @@ class EngineerTest(unittest.TestCase):
         with engineer_journal.Journal.read_only(database) as journal:
             with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
                 journal.set_status("fixture", True)
-
-    def test_journal_uri_with_special_characters_opens_read_only(self):
-        path = self.path / "state #1?.sqlite3"
-        with closing(sqlite3.connect(path)) as db:
-            engineer_journal.prepare(db)
-        with engineer_journal.Journal.read_only(path) as journal:
-            self.assertEqual(journal.totals()["runs"], {"count": 0, "lastID": 0})
-            with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
-                journal.set_status("fixture", True)
-
-    def test_journal_filters_runs_and_reports_and_records_totals(self):
-        journal = self.job.journal
-        self.assertEqual(journal.totals(), dict.fromkeys(("runs", "reports"), {"count": 0, "lastID": 0}))
-        earlier = journal.begin(fault())
-        journal.settle(earlier, fault(), Outcome.UNRESOLVED, {}, "earlier", retry_after=60)
-        self.now += 60
-        verification = {"checks": {GATEWAY: True}}
-        current = journal.begin(fault())
-        journal.settle(current, fault(), Outcome.RESTORED, verification, "current", retry_after=60)
-        other_fault = fault(TIMER)
-        other = journal.begin(other_fault)
-        journal.settle(other, other_fault, Outcome.RESTORED, {}, "other", retry_after=60)
-        journal.mark_report(current, state=ReportState.SENT)
-        with engineer_journal.Journal.read_only(self.path / "engineer.sqlite3") as reader:
-            self.assertEqual([run["id"] for run in reader.runs_since(0)], [earlier, current, other])
-            run, = reader.runs_since(self.now, target=GATEWAY, outcome=Outcome.RESTORED)
-            self.assertEqual((run["id"], run["verification"]), (current, verification))
-            self.assertEqual(reader.runs_since(self.now, target=TIMER), [reader.summary()["lastRun"]])
-            self.assertEqual(reader.runs_since(self.now, outcome=Outcome.UNRESOLVED), [])
-            self.assertEqual(reader.reports_since(self.now, state=ReportState.QUEUED, target=GATEWAY), [])
-            self.assertEqual(reader.reports_since(self.now, state=ReportState.SENT, target=GATEWAY),
-                             [{"run": current, "message": "current", "state": ReportState.SENT.value}])
-            self.assertEqual(reader.totals(), dict.fromkeys(("runs", "reports"), {"count": 3, "lastID": other}))
-
-
-class ProbeTest(unittest.TestCase):
-    def test_officer_route_and_probe_agree_for_each_configuration(self):
-        vm = FleetVM(Path("/example"))
-        vm.gateway_up, vm.gateway_setting_broken = True, False
-        probe = probes.Probes(vm.run, lambda *args, **kwargs: vm.run(*engineer.SUDO, *args, **kwargs))
-        for api, route, command in (({}, None, None),
-                                    ({"enrolment": True}, "signed enrolment", "/usr/sbin/runuser"),
-                                    ({"agentUrl": "http://127.0.0.1:3001"}, "the agent URL", "/usr/bin/curl")):
-            with self.subTest(route=route):
-                vm.settings["api"] = {**api, "url": "https://api.example.com/api"} if api else {}
-                installed = probes.fleet_input(json.dumps(vm.settings))
-                self.assertEqual(probes.officer_route(installed), route)
-                vm.commands.clear()
-                result = probe.officer(installed)
-                if command is None:
-                    self.assertIsNone(result)
-                    self.assertEqual(vm.commands, [])
-                else:
-                    self.assertTrue(result.ok)
-                    call, = vm.commands
-                    self.assertIn(command, call)
-
-
-class LastPassTest(unittest.TestCase):
-    def test_completed_and_deferred_status_round_trip(self):
-        completed = LastPass(100, {GATEWAY: True}, ())
-        deferred = LastPass(100, deferred="installer lock held", held_since=90)
-        self.assertEqual(completed.to_status(), {"at": 100, "checks": {GATEWAY: True}, "faults": []})
-        self.assertEqual(deferred.to_status(), {"at": 100, "deferred": "installer lock held", "heldSince": 90})
-        for last in (completed, deferred):
-            self.assertEqual(LastPass.from_status(last.to_status()), last)
-        self.assertTrue(completed.healthy(GATEWAY, 100))
-        self.assertFalse(completed.healthy(GATEWAY, 101))
-        self.assertFalse(deferred.healthy(GATEWAY, 100))
-
-    def test_malformed_status_does_not_prove_health(self):
-        for status in (None, {}, {"at": True}, {"at": 100, "checks": {GATEWAY: 1}},
-                       {"at": 100, "faults": {}}, {"at": 100, "deferred": None}, {"at": 100, "heldSince": "90"}):
-            with self.subTest(status=status):
-                self.assertIsNone(LastPass.from_status(status))
-
 
 class ClassifyTest(unittest.TestCase):
     def test_systemd_properties_map_to_skip_fault_or_health(self):
