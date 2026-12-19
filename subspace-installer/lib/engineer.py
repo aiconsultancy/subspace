@@ -471,7 +471,7 @@ def main():
     if args.verb == "status":
         skipped = {"skippedUnits": list(config.skipped_units)}
         if not database.exists():
-            print(json.dumps({**skipped, "lastPass": None, "lastRun": None, "reports": {}}))
+            print(json.dumps({**skipped, "lastPass": None, "lastRun": None, "reports": {}, "modelJobs": {}}))
             return
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
@@ -479,6 +479,7 @@ def main():
             run = db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
             print(json.dumps({**skipped, "lastPass": json.loads(last[0]) if last else None,
                               "lastRun": dict(run) if run else None,
+                              "modelJobs": jobs.counts(db),
                               "reports": dict(db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}))
         return
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)

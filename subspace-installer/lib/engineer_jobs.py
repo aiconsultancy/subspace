@@ -48,6 +48,12 @@ def enqueue_fault(db, target):
                ("fault:" + target, target))
 
 
+def counts(db):
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='model_jobs'").fetchone():
+        return {}
+    return dict(db.execute("SELECT state, COUNT(*) FROM model_jobs GROUP BY state"))
+
+
 def enqueue_request(db, request_id, text, target=None):
     """For authenticated ingress only; the caller owns the database transaction."""
     if not (0 < len(request_id) <= 128 and 0 < len(text.encode()) <= 2000):
@@ -200,9 +206,10 @@ def model_run(config, context, job_id, root):
                       "--property=StandardOutput=null", "--property=StandardError=null",
                       f"--property=LoadCredential={credential}:{source}", sys.executable, __file__, name,
                       str(template), credential, timeout=None)
-        if result.returncode or not (private / "result.json").is_file():
+        receipt_path = private / "result.json"
+        if result.returncode or receipt_path.is_symlink() or not receipt_path.is_file():
             return ModelResult("model attempt stopped without a receipt")
-        with (private / "result.json").open("rb") as receipt:
+        with receipt_path.open("rb") as receipt:
             return ModelResult(**json.loads(receipt.read(4096)))
 
 
@@ -299,4 +306,5 @@ def work_forever(engineer, lock, directory, report_line, *, sleep=time.sleep):
 if __name__ == "__main__":
     directory, template = map(Path, sys.argv[1:3])
     result = attempt(directory, template, sys.argv[3])
-    (directory / "result.json").write_text(json.dumps(asdict(result)))
+    with (directory / "result.json").open("x") as receipt:
+        json.dump(asdict(result), receipt)

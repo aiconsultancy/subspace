@@ -41,6 +41,9 @@ if "run" in args:
     context = json.loads(attachment.read_text())
     assert context["target"] or context["operatorRequest"]
     assert key.encode() not in subprocess.check_output([config["shell"], "-c", "env"])
+    if mode == "oversize":
+        print("x" * (1024 * 1024))
+        sys.exit(0)
     if mode in {"provider", "provider-after-tool"}:
         if mode == "provider-after-tool":
             print(json.dumps({"type": "tool_use", "sessionID": sid}))
@@ -171,6 +174,7 @@ class JobsTest(unittest.TestCase):
         self.step()
         self.assertEqual(self.fleet.scans - count, 2)
         self.assertEqual(self.rows("SELECT state, attempts, closed FROM model_jobs"), [("done", 1, 1)])
+        self.assertEqual(jobs.counts(self.db), {"done": 1})
         outcome, report = self.rows("SELECT outcome, message FROM runs JOIN reports ON id=run")[0]
         self.assertEqual(outcome, "restored")
         self.assertIn("model session verified", report)
@@ -238,6 +242,12 @@ class JobsTest(unittest.TestCase):
         self.enqueue()
         self.step("provider-after-tool")
         self.assertEqual(self.rows("SELECT result, state FROM model_jobs"), [("model result unverified", "held")])
+
+    def test_oversized_harness_output_is_held_without_saving_it(self):
+        self.enqueue()
+        self.step("oversize")
+        self.assertEqual(self.rows("SELECT result, state FROM model_jobs"), [("model result unverified", "held")])
+        self.assertLess((self.path / "engineer.sqlite3").stat().st_size, jobs.OUTPUT_LIMIT)
 
     def test_restart_reconciles_running_receipt_without_replay(self):
         self.enqueue()
