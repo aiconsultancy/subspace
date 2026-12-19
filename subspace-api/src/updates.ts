@@ -477,7 +477,7 @@ function visibleSqliteUpdate(
   });
 }
 
-function visibleIssueOnBackend(
+export function visibleIssueOnBackend(
   organisationId: string,
   admin: boolean,
   update: IssueUpdate,
@@ -549,8 +549,10 @@ export type StreamSubscriber = Subscriber & {
 };
 
 /**
- * Formats queued updates for one SSE subscriber using cached access until `accessChanged`
- * advances `subscriber.accessRevision` or an external SQLite writer increments `data_version`.
+ * Formats queued updates for one SSE subscriber. When `useCache` is enabled (SQLite), uses cached
+ * access until `accessChanged` advances `subscriber.accessRevision` or an external SQLite writer
+ * increments `data_version`. When disabled (PostgreSQL), re-reads access transactionally per event
+ * so async `LISTEN` delivery cannot race ahead of a committed revocation.
  */
 export function subscriberChangesStream<E, R>(
   subscriber: StreamSubscriber,
@@ -566,6 +568,7 @@ export function subscriberChangesStream<E, R>(
     isAdmin: boolean,
   ) => Effect.Effect<IssueChange | null, E, R>,
   readExternalVersion?: () => Effect.Effect<number, E, R>,
+  useCache = true,
 ) {
   let access = initial.access;
   let cachedRevision = initial.revision;
@@ -596,6 +599,9 @@ export function subscriberChangesStream<E, R>(
             return `event: ${refreshUpdate.event}\ndata: ${JSON.stringify(data)}\n\n`;
           });
 
+        if (!useCache) {
+          return yield* handleRefresh(update);
+        }
         const externalChanged = readExternalVersion
           ? (yield* readExternalVersion()) !== cachedExternalVersion
           : false;
@@ -670,6 +676,7 @@ function subscribe(references: readonly string[]) {
       (update, visible, admin) =>
         visibleIssueOnBackend(member.organisationId, admin, update, visible),
       selected.backend === "sqlite" ? readExternalVersionOnBackend : undefined,
+      selected.backend === "sqlite",
     ).pipe(
       Stream.catch(() => Stream.empty),
       Stream.provideService(SelectedDatabase, selected),

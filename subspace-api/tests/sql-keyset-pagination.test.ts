@@ -215,7 +215,9 @@ describe("SQL keyset pagination", () => {
     await withSeededDb(async (path) => {
       const tTie = new Date("2026-06-01T10:00:00.000Z");
       const ids = [uuid(0x3001), uuid(0x3002), uuid(0x3003), uuid(0x3004), uuid(0x3005)];
-      const commentId = uuid(0x3100);
+      const commentId = uuid(0x31ab);
+      const upperCommentId = commentId.toUpperCase();
+      expect(upperCommentId).not.toBe(commentId);
       await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
@@ -236,7 +238,7 @@ describe("SQL keyset pagination", () => {
                 actorId: USER,
                 source: "rest" as const,
                 kind: idx === 0 ? "comment.created" : "issue.changed",
-                data: idx === 0 ? { commentId: commentId.toUpperCase() } : {},
+                data: idx === 0 ? { commentId: upperCommentId } : {},
                 createdAt: tTie,
               })),
             );
@@ -501,6 +503,38 @@ describe("SQL keyset pagination", () => {
           Effect.gen(function* () {
             const db = yield* openSqlite(path);
             const member = yield* loadMember(db);
+            const hexProjectId = uuid(0x60ab);
+            const upperProjectId = hexProjectId.toUpperCase();
+            expect(upperProjectId).not.toBe(hexProjectId);
+            const hexStateId = uuid(0x60ac);
+            const hexIssueId = uuid(0x60ad);
+            yield* db.insert(sqlite.projects).values({
+              id: hexProjectId,
+              organisationId: ORG,
+              key: "HEX",
+              name: "Hex Project",
+              leadId: USER,
+              createdByUserId: USER,
+              defaultStateId: hexStateId,
+            });
+            yield* db.insert(sqlite.states).values({
+              id: hexStateId,
+              organisationId: ORG,
+              projectId: hexProjectId,
+              ...workflowStateNameValues({ name: "Todo" }),
+              type: "unstarted",
+              position: 1,
+            });
+            yield* db.insert(sqlite.issues).values({
+              id: hexIssueId,
+              organisationId: ORG,
+              projectId: hexProjectId,
+              number: 1,
+              identifier: "HEX-1",
+              ...issueTextValues({ title: "Hex issue", summary: "Summary" }),
+              stateId: hexStateId,
+              createdById: USER,
+            });
             yield* db.insert(sqlite.issueViews).values({
               id: uuid(0x6001),
               organisationId: ORG,
@@ -508,7 +542,7 @@ describe("SQL keyset pagination", () => {
               visibility: "personal",
               name: "Uppercase project",
               nameKey: "uppercase project",
-              definition: { version: 1, tab: "all", projectId: PROJECT.toUpperCase() },
+              definition: { version: 1, tab: "all", projectId: upperProjectId },
               version: 1,
             });
             const page = yield* db.transaction((tx) =>

@@ -1,12 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Queue, Stream } from "effect";
+import { SelectedDatabase } from "../src/db/selected";
+import { openSqlite } from "../src/db/sqlite";
+import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
+import * as sqlite from "../src/db/sqlite-schema";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import {
   type Access,
   type IssueChange,
   type StreamSubscriber,
   subscriberChangesStream,
   type Update,
+  visibleIssueOnBackend,
 } from "../src/updates";
+import { isolatedSqliteDatabase } from "./local-sqlite";
 
 const ORG = "00000000-0000-4000-8000-000000000001";
 const USER = "00000000-0000-4000-8000-000000000002";
@@ -260,7 +267,199 @@ describe("SSE subscriber access caching", () => {
     expect(events[1]).toBe("event: accessChanged\ndata: null\n\n");
   });
 
-  test("falls back to current placement check for issueMoved notices and passes refreshed isAdmin", async () => {
+  test("demoting an admin refreshes isAdmin and real visibleIssueOnBackend redacts hidden parent and move notices", async () => {
+    const { path, drop } = await isolatedSqliteDatabase();
+    try {
+      const PARENT_ISSUE_ID = "00000000-0000-4000-8000-000000000021";
+      const MOVED_ISSUE_ID = "00000000-0000-4000-8000-000000000022";
+      const VIS_STATE = "00000000-0000-4000-8000-000000000031";
+      const HID_STATE = "00000000-0000-4000-8000-000000000032";
+      const seenAdminFlags: boolean[] = [];
+
+      const events = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            yield* db.insert(sqlite.organisations).values({
+              id: ORG,
+              provider: "workos",
+              externalId: ORG,
+            });
+            yield* db.insert(sqlite.users).values({
+              id: USER,
+              organisationId: ORG,
+              subject: "alice",
+              email: "alice@example.com",
+              displayName: "Alice",
+              role: "member",
+            });
+            yield* db.insert(sqlite.projects).values([
+              {
+                id: VISIBLE_PROJECT,
+                organisationId: ORG,
+                key: "VIS",
+                name: "Visible",
+                leadId: USER,
+                createdByUserId: USER,
+                defaultStateId: VIS_STATE,
+              },
+              {
+                id: HIDDEN_PROJECT,
+                organisationId: ORG,
+                key: "HID",
+                name: "Hidden",
+                leadId: USER,
+                createdByUserId: USER,
+                defaultStateId: HID_STATE,
+              },
+            ]);
+            yield* db.insert(sqlite.states).values([
+              {
+                id: VIS_STATE,
+                organisationId: ORG,
+                projectId: VISIBLE_PROJECT,
+                ...workflowStateNameValues({ name: "Todo" }),
+                type: "unstarted",
+                position: 1,
+              },
+              {
+                id: HID_STATE,
+                organisationId: ORG,
+                projectId: HIDDEN_PROJECT,
+                ...workflowStateNameValues({ name: "Todo" }),
+                type: "unstarted",
+                position: 1,
+              },
+            ]);
+            yield* db.insert(sqlite.issues).values([
+              {
+                id: PARENT_ISSUE_ID,
+                organisationId: ORG,
+                projectId: HIDDEN_PROJECT,
+                number: 9,
+                identifier: "HID-9",
+                ...issueTextValues({ title: "Hidden parent", summary: "" }),
+                stateId: HID_STATE,
+                createdById: USER,
+              },
+              {
+                id: ISSUE_ID,
+                organisationId: ORG,
+                projectId: VISIBLE_PROJECT,
+                parentId: PARENT_ISSUE_ID,
+                number: 2,
+                identifier: "VIS-2",
+                ...issueTextValues({ title: "Visible child", summary: "" }),
+                stateId: VIS_STATE,
+                createdById: USER,
+              },
+              {
+                id: MOVED_ISSUE_ID,
+                organisationId: ORG,
+                projectId: HIDDEN_PROJECT,
+                number: 42,
+                identifier: "HID-42",
+                ...issueTextValues({ title: "Moved out", summary: "" }),
+                stateId: HID_STATE,
+                createdById: USER,
+              },
+            ]);
+
+            const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+            const subscriber: StreamSubscriber = {
+              organisationId: ORG,
+              memberId: USER,
+              projects: new Set([VISIBLE_PROJECT]),
+              accessRevision: 0,
+              queue,
+            };
+            const adminInitial: Access = {
+              mode: "scoped",
+              isAdmin: true,
+              fingerprint: "scoped:admin",
+              projects: new Set([VISIBLE_PROJECT]),
+              readableProjects: new Set([VISIBLE_PROJECT, HIDDEN_PROJECT]),
+              data: null,
+            };
+            const demoted: Access = {
+              mode: "scoped",
+              isAdmin: false,
+              fingerprint: "scoped:member",
+              projects: new Set([VISIBLE_PROJECT]),
+              readableProjects: new Set([VISIBLE_PROJECT]),
+              data: null,
+            };
+
+            const stream = subscriberChangesStream(
+              subscriber,
+              { access: adminInitial, revision: 0 },
+              () => Effect.succeed(demoted),
+              (update, visible, isAdmin) => {
+                seenAdminFlags.push(isAdmin);
+                return visibleIssueOnBackend(ORG, isAdmin, update, visible);
+              },
+            ).pipe(
+              Stream.provideService(SelectedDatabase, {
+                backend: "sqlite",
+                ...sqliteIssueActivity(db, () => Effect.void),
+              }),
+            );
+
+            const received: string[] = [];
+            // First event triggers demotion from admin (isAdmin=true) to member (isAdmin=false).
+            subscriber.accessRevision = 1;
+            Queue.offerUnsafe(queue, "accessChanged");
+
+            yield* Stream.runForEach(stream, (event) =>
+              Effect.sync(() => {
+                received.push(event);
+                if (received.length === 1) {
+                  // Source-side move notice for an issue now in HIDDEN_PROJECT must be dropped by real DB lookup.
+                  Queue.offerUnsafe(queue, {
+                    event: "issueChanged",
+                    projectId: VISIBLE_PROJECT,
+                    currentProjectId: HIDDEN_PROJECT,
+                    parentProjectId: null,
+                    data: issueChange({
+                      issueId: MOVED_ISSUE_ID,
+                      action: "issueMoved",
+                      identifier: "HID-42",
+                      parentIdentifier: null,
+                    }),
+                  });
+                  // Notice without parentProjectId forces real visibleIssueOnBackend fallback with refreshed isAdmin=false.
+                  Queue.offerUnsafe(queue, {
+                    event: "issueChanged",
+                    projectId: VISIBLE_PROJECT,
+                    data: issueChange({
+                      issueId: ISSUE_ID,
+                      action: "issueUpdated",
+                      identifier: "VIS-2",
+                      parentIdentifier: "HID-9",
+                    }),
+                  });
+                  Queue.endUnsafe(queue);
+                }
+              }),
+            );
+            return received;
+          }),
+        ),
+      );
+
+      expect(seenAdminFlags).toEqual([false, false]);
+      expect(events).toHaveLength(2);
+      expect(events[0]).toBe("event: accessChanged\ndata: null\n\n");
+      expect(events[1]).toContain('"identifier":"VIS-2"');
+      expect(events[1]).toContain('"parentIdentifier":null');
+      expect(events[1]).not.toContain("HID-9");
+      expect(events.join("")).not.toContain("HID-42");
+    } finally {
+      await drop();
+    }
+  });
+
+  test("re-reads access per event when useCache is disabled so async revocation cannot leak queued updates", async () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
         const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
@@ -271,60 +470,53 @@ describe("SSE subscriber access caching", () => {
           accessRevision: 0,
           queue,
         };
-        const demoted: Access = {
+        const granted: Access = {
           mode: "scoped",
           isAdmin: false,
-          fingerprint: "scoped:member",
+          fingerprint: "scoped:granted",
           projects: new Set([VISIBLE_PROJECT]),
           readableProjects: new Set([VISIBLE_PROJECT]),
           data: null,
         };
-        const seenAdminFlags: boolean[] = [];
+        const revoked: Access = {
+          mode: "scoped",
+          isAdmin: false,
+          fingerprint: "scoped:revoked",
+          projects: new Set(),
+          readableProjects: new Set(),
+          data: null,
+        };
+        let accessReads = 0;
+
         const stream = subscriberChangesStream(
           subscriber,
-          { access: demoted, revision: 0 },
-          () => Effect.succeed(demoted),
-          (update, _visible, isAdmin) =>
+          { access: granted, revision: 0 },
+          () =>
             Effect.sync(() => {
-              seenAdminFlags.push(isAdmin);
-              if (update.data.action === "issueMoved") return null;
-              return {
-                ...update.data,
-                parentIdentifier: isAdmin ? update.data.parentIdentifier : null,
-              };
+              accessReads++;
+              // Revocation already committed in PostgreSQL before LISTEN delivered accessChanged.
+              return revoked;
             }),
+          (update) => Effect.succeed(update.data),
+          undefined,
+          false,
         );
 
-        // Source-side move notice carrying destination identifier must never bypass placement check.
         Queue.offerUnsafe(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
-          currentProjectId: HIDDEN_PROJECT,
-          parentProjectId: null,
-          data: issueChange({ action: "issueMoved", identifier: "HID-42", parentIdentifier: null }),
-        });
-        // PostgreSQL-style parent-bearing notice without parentProjectId must receive refreshed isAdmin=false.
-        Queue.offerUnsafe(queue, {
-          event: "issueChanged",
-          projectId: VISIBLE_PROJECT,
-          data: issueChange({
-            action: "issueUpdated",
-            identifier: "VIS-2",
-            parentIdentifier: "HID-9",
-          }),
+          data: issueChange({ version: 2, identifier: "VIS-SECRET", parentIdentifier: null }),
         });
         Queue.endUnsafe(queue);
 
         const delivered = yield* Stream.runCollect(stream);
-        expect(seenAdminFlags).toEqual([false, false]);
+        expect(accessReads).toBe(1);
+        expect(subscriber.projects.size).toBe(0);
         return delivered;
       }),
     );
 
-    expect(events).toHaveLength(1);
-    expect(events[0]).toContain('"identifier":"VIS-2"');
-    expect(events[0]).toContain('"parentIdentifier":null');
-    expect(events[0]).not.toContain("HID-42");
+    expect(events).toEqual(["event: accessChanged\ndata: null\n\n"]);
   });
 
   test("refreshes cached access when an external SQLite writer increments data_version", async () => {
