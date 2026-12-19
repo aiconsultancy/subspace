@@ -1,10 +1,10 @@
-#!/usr/bin/env python3
 """Exercise the local Engineer without invoking sudo or any fleet service."""
 
 from contextlib import contextmanager
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 from subprocess import CompletedProcess, check_output
 import sys
 from tempfile import TemporaryDirectory
@@ -60,8 +60,6 @@ class FleetVM:
                      str(engineer.ETC / "stargate.json"): json.dumps(
                          {"dataDirectory": "/var/lib/example-gateway", "dashboard": self.dashboard}),
                      str(engineer.ETC / "proxy.json"): json.dumps({"access": {"api-keys": ["synthetic-model-key"]}}),
-                     str(engineer.ETC / "gateway-checks.json"): json.dumps(
-                         [["ss-fleet-gateway", str(engineer.ETC / "gateway.json")]] if engineer.GATEWAY in self.config["units"] else []),
                      **self.files}
             path = next(arg for arg in args[1:] if arg.startswith("/"))
             rc, output = (1, "") if path not in files else (0, files[path])
@@ -186,7 +184,9 @@ class FleetVM:
         return [args for args in self.commands if set(args) & {"/usr/bin/systemd-run", "restart", "start", "daemon-reload"}]
 
 
-class EngineerTest(unittest.TestCase):
+class FleetIntegrationTest(unittest.TestCase):
+    """Fleet and Engineer together against FleetVM: the commands, files and probes a pass uses."""
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -225,49 +225,6 @@ class EngineerTest(unittest.TestCase):
         status = json.loads(check_output([sys.executable, "-B", engineer.__file__, "status", "--config", config_path]))
         self.assertEqual(status["skippedUnits"], ["example-cleanup.socket", "example.target", "--bad.service"])
         self.assertTrue(all(status["lastPass"]["checks"][unit] for unit in (timer, daily)))
-
-    def test_inactive_disabled_gateway_is_left_alone_even_if_endpoint_is_down(self):
-        self.vm.gateway_properties = ("LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
-                                      "NeedDaemonReload=yes\n")
-        self.job.check()
-        self.assertEqual(self.vm.repairs(), [])
-        self.assertNotIn("http://stargate/api/fleet", [args[-1] for args in self.vm.commands])
-        self.vm.gateway_properties = "LoadState=loaded\nActiveState=failed\nUnitFileState=disabled\n"
-        self.vm.gateway_setting_broken = False
-        self.job.check()
-        self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, engineer.SYSTEMCTL, "restart", "--", engineer.GATEWAY)])
-
-    def test_inactive_runtime_enabled_gateway_is_restarted(self):
-        self.vm.gateway_setting_broken = False
-        self.vm.gateway_properties = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled-runtime\n"
-        self.job.check()
-        self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, engineer.SYSTEMCTL, "restart", "--", engineer.GATEWAY)])
-
-    def test_failed_restart_escalates_to_installed_reapply_on_next_attempt(self):
-        self.vm.gateway_setting_broken = True
-        self.job.check()
-        self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, engineer.SYSTEMCTL, "restart", "--", engineer.GATEWAY)])
-        self.db.close()
-        self.open()
-        self.now += 15
-        self.job.check()
-        self.assertEqual(len(self.vm.repairs()), 1)
-        self.now += 45
-        self.job.check()
-        self.assertIn("/usr/bin/systemd-run", self.vm.repairs()[1])
-        cause, outcome, verification = self.rows("SELECT cause, outcome, verification FROM runs WHERE action='reapply'")[0]
-        self.assertEqual((cause, outcome), ("restart did not restore the unit", "restored"))
-        self.assertIn("restart did not restore the unit", self.vm.inbox[-1])
-        self.assertTrue(json.loads(verification)["checks"]["officer request"])
-
-    def test_exhausted_restart_and_reapply_yield_one_novel_fault(self):
-        self.vm.repair_works = False
-        seen = []
-        self.job.novel_fault = seen.append
-        for self.now in (1000, 1060, 1120, 1180):
-            self.job.check()
-        self.assertEqual(len(self.vm.repairs()), 2)
-        self.assertEqual([(fault.key, fault.action) for fault in seen], [(engineer.GATEWAY, "escalate")])
 
     def test_unsafe_checkout_is_refused_and_journalled_before_git(self):
         self.vm.config["components"]["subspace"]["checkout"] = str(self.path / "checkout")
@@ -313,14 +270,6 @@ class EngineerTest(unittest.TestCase):
         self.job.check()
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("unresolved",)])
 
-    def test_valid_but_changed_dashboard_setting_is_reapplied(self):
-        self.vm.dashboard = False
-        self.job.check()
-        self.now += 60
-        self.job.check()
-        self.assertEqual(self.rows("SELECT cause, action, outcome FROM runs WHERE action='reapply'"),
-                         [("restart did not restore the unit", "reapply", "restored")])
-
     def test_transient_fault_uses_reset_and_restart(self):
         self.vm.gateway_setting_broken = False
         self.job.check()
@@ -329,93 +278,15 @@ class EngineerTest(unittest.TestCase):
         self.assertLess(self.vm.commands.index(reset), self.vm.commands.index(self.vm.repairs()[0]))
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
 
-    def test_activation_loop_and_bad_systemd_setting_use_distinct_repairs(self):
-        for observed, properties, action in (
-            ("activation loop", "LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nNRestarts=4\n",
-             "restart"),
-            ("bad-setting", "LoadState=bad-setting\nActiveState=inactive\n", "reapply"),
-        ):
-            with self.subTest(observed=observed):
-                self.now += 61
-                self.vm.gateway_up = False
-                self.vm.gateway_setting_broken = False
-                self.vm.gateway_properties = properties
-                self.job.check()
-                self.assertEqual(self.rows("SELECT observed, action, outcome FROM runs ORDER BY id DESC LIMIT 1"),
-                                 [(observed, action, "restored")])
-
-    def test_repeated_failure_backs_off_across_restart(self):
-        self.vm.repair_works = False
-        self.job.check()
-        self.db.close()
-        self.open()
-        for self.now in (1015, 1030, 1045):
-            self.job.check()
-        self.assertEqual(len(self.vm.repairs()), 1)
-        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("unresolved",)])
-        self.now = 1060
-        self.job.check()
-        self.assertEqual(len(self.vm.repairs()), 2)
-        self.assertEqual(self.rows("SELECT action, attempts, after FROM retry ORDER BY after"),
-                         [("restart", 1, 1060), ("reapply", 1, 1120)])
-
-    def test_offline_repair_and_deliver_queued_reports_after_restart(self):
-        self.vm.irc_up = self.vm.api_up = False
-        self.bad_gateway_unit()
-        self.job.check()
-        self.assertTrue(self.vm.gateway_up)
-        self.assertEqual(self.vm.inbox, [])
-        queued = [row[0] for row in self.rows("SELECT message FROM reports ORDER BY run")]
-        self.assertGreaterEqual(len(queued), 1)
-        self.db.close()
-        self.open()
-        self.vm.irc_up = True
-        self.vm.fail_to_join = True
-        self.job.check()
-        self.assertEqual(self.vm.inbox, [])
-        self.vm.fail_to_join = False
-        self.job.check()
-        self.job.check()
-        self.assertEqual(len(self.vm.repairs()), 1)
-        self.assertEqual(self.vm.inbox, queued)
-        self.assertEqual(self.rows("SELECT DISTINCT state FROM reports"), [("sent",)])
-
-    def test_interrupted_repair_is_observed_and_not_replayed(self):
-        self.vm.reapply_active = True
-        self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) VALUES (?, ?, ?, ?, ?, ?)",
-                        (engineer.GATEWAY, 1000, "failed", "drift", "reapply", "started"))
-        self.db.execute("INSERT INTO retry VALUES (?, 'reapply', 1, 1060, 'started')", (engineer.GATEWAY,))
-        self.db.commit()
-        self.db.close()
-        self.open()
-        self.now = 1120
-        self.job.check()
-        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
-        self.vm.reapply_active = False
-        self.job.check()
-        self.assertEqual(self.vm.repairs(), [])
-        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("unresolved",)])
-        self.assertEqual(len(self.vm.inbox), 1)
-
-    def test_lost_echo_is_visible_and_not_automatically_replayed(self):
-        self.vm.echo_lost = True
-        self.job.check()
-        self.assertEqual(self.rows("SELECT state FROM reports"), [("uncertain",)])
-        self.db.close()
-        self.open()
-        self.vm.echo_lost = False
-        self.job.check()
-        self.assertEqual(len(self.vm.inbox), 1)
-
     def test_proxy_endpoint_fault_is_not_marked_healthy_by_active_unit(self):
         self.vm.gateway_up = True
         self.vm.gateway_setting_broken = False
         self.vm.proxy_up = False
         self.vm.unit_properties[engineer.PROXY] = "LoadState=loaded\nActiveState=active\n"
-        faults, checks = self.job.fleet.scan()
-        self.assertIn(engineer.PROXY, faults)
-        self.assertFalse(checks[engineer.PROXY])
-        self.assertFalse(checks["model proxy"])
+        scan = self.job.fleet.scan()
+        self.assertIn(engineer.PROXY, scan.faults)
+        self.assertFalse(scan.units[engineer.PROXY])
+        self.assertFalse(scan.endpoints["model proxy"])
         self.job.check()
         self.assertTrue(self.vm.proxy_up)
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"), [(engineer.PROXY, "restart", "restored")])
@@ -425,37 +296,17 @@ class EngineerTest(unittest.TestCase):
         self.vm.gateway_setting_broken = False
         self.vm.settings["api"] = {"url": "https://api.example.com/api", "agentUrl": "http://127.0.0.1:3001"}
         self.vm.officer_up = False
-        faults, checks = self.job.fleet.scan()
-        self.assertIn("officer request", faults)
-        self.assertFalse(checks["officer request"])
+        scan = self.job.fleet.scan()
+        self.assertIn("officer request", scan.faults)
+        self.assertFalse(scan.endpoints["officer request"])
         self.vm.officer_up = True
-        _, checks = self.job.fleet.scan()
-        self.assertTrue(checks["officer request"])
+        self.assertTrue(self.job.fleet.scan().endpoints["officer request"])
 
     def test_daemon_reload_rechecks_without_reinstall_when_restored(self):
         self.vm.gateway_properties = "LoadState=bad-setting\nActiveState=failed\nNeedDaemonReload=yes\n"
         self.job.check()
         self.assertEqual(self.rows("SELECT action, outcome FROM runs"), [("reload", "restored")])
         self.assertEqual(len(self.vm.repairs()), 1)
-
-    def test_daemon_reload_reapplies_if_unit_is_still_broken(self):
-        self.vm.gateway_properties = "LoadState=bad-setting\nActiveState=failed\nNeedDaemonReload=yes\n"
-        self.vm.reload_repairs = False
-        self.job.check()
-        self.job.check()
-        self.assertEqual(self.rows("SELECT action, outcome FROM runs"), [("reload", "unresolved"), ("reapply", "restored")])
-
-    def test_running_oneshot_and_service_respect_start_policy(self):
-        units = ["example-job.service", "example-long.service", "example-timed-out.service"]
-        self.vm.config["units"] = units
-        for unit, kind, timeout in zip(units, ("oneshot", "simple", "simple"), ("30s", "20min", "1min 30s")):
-            self.vm.unit_properties[unit] = ("LoadState=loaded\nActiveState=activating\n"
-                                             f"Type={kind}\nTimeoutStartUSec={timeout}\n"
-                                             "StateChangeTimestampMonotonic=1000000\n")
-        faults, checks = self.job.fleet.scan()
-        self.assertTrue(checks[units[0]])
-        self.assertTrue(checks[units[1]])
-        self.assertEqual(faults[units[2]].observed, "activation loop")
 
     def test_wrong_installed_shapes_are_fleet_config_faults(self):
         cases = [(self.vm.config["fleetConfig"], "[]"),
@@ -466,14 +317,13 @@ class EngineerTest(unittest.TestCase):
         for path, data in cases:
             with self.subTest(path=path, data=data):
                 self.vm.files = {path: data}
-                faults, checks = self.job.fleet.scan()
-                self.assertFalse(checks["fleet config"])
-                self.assertIn(Path(path).name, faults["fleet config"].cause)
+                scan = self.job.fleet.scan()
+                self.assertFalse(scan.config_ok)
+                self.assertIn(Path(path).name, scan.faults[engineer.CONFIG].cause)
 
     def test_live_unit_list_wins_over_the_snapshot(self):
         unit = "example-added.timer"
         self.vm.files[str(engineer.ETC / "units")] = unit + "\n"
-        self.vm.files[str(engineer.ETC / "gateway-checks.json")] = "[]"
         self.vm.unit_properties[unit] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
         self.job.check()
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"), [(unit, "start", "restored")])
@@ -485,16 +335,17 @@ class EngineerTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [])
         self.assertFalse(any("show" in args for args in self.vm.commands))
 
-    def test_reapply_lock_race_is_deferred_without_consuming_an_attempt(self):
-        self.bad_gateway_unit()
+    def test_repairs_report_their_status_from_the_command_results(self):
         self.vm.reapply_contended = True
-        self.job.check()
-        self.assertEqual(self.rows("SELECT attempts, outcome FROM retry"), [(0, "deferred")])
-        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("deferred",)])
-        self.vm.reapply_contended = False
-        self.now += 60
-        self.job.check()
-        self.assertEqual(self.rows("SELECT action, outcome FROM runs"), [("reapply", "deferred"), ("reapply", "restored")])
+        self.assertEqual(self.job.fleet.reapply(), engineer.Repair(engineer.RepairStatus.BUSY, "installer busy"))
+        self.vm.reapply_contended, self.vm.repair_works = False, False
+        self.assertEqual(self.job.fleet.reapply(),
+                         engineer.Repair(engineer.RepairStatus.FAILED, "installer reapply did not complete"))
+        self.vm.repair_works = True
+        self.assertEqual(self.job.fleet.reapply().status, engineer.RepairStatus.APPLIED)
+        self.assertEqual(self.job.fleet.start_unit(engineer.GATEWAY, engineer.Action.RELOAD).status,
+                         engineer.RepairStatus.APPLIED)
+        self.assertEqual(self.vm.commands[-1], (*engineer.SUDO, engineer.SYSTEMCTL, "daemon-reload"))
 
     def test_mismatched_bootstrap_manifest_prevents_reapply(self):
         self.bad_gateway_unit()
@@ -502,39 +353,6 @@ class EngineerTest(unittest.TestCase):
         self.job.check()
         self.assertEqual(self.vm.repairs(), [])
         self.assertIn("bootstrap does not match the installed payload", self.vm.inbox[0])
-
-    def test_run_loop_survives_bad_data_and_rechecks(self):
-        interrupted = False
-        scan = self.job.fleet.scan
-
-        def malformed_once():
-            if not interrupted:
-                raise TypeError("private error text")
-            return scan()
-
-        def sleep(interval):
-            nonlocal interrupted
-            self.assertEqual(interval, 15)
-            if interrupted:
-                raise StopIteration
-            interrupted = True
-
-        self.job.fleet.scan = malformed_once
-        self.vm.gateway_setting_broken = False
-        with (self.path / "check.lock").open("a") as lock, self.assertRaises(StopIteration):
-            engineer.run_passes(self.job, lock, sleep=sleep)
-        self.assertTrue(self.vm.gateway_up)
-        self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [("fleet config", "observed"),
-                                                                        (engineer.GATEWAY, "restored")])
-        self.assertNotIn("private error text", " ".join(self.vm.inbox))
-
-    def test_report_line_is_bounded_and_includes_cause(self):
-        fault = engineer.Fault("x" * 155 + ".service", "failed", "restart did not restore the unit", "reapply")
-        channel = "#" + "c" * 49
-        message = engineer.report_line(4, fault, "restored", "responding", {"IRC": True}, channel)
-        self.assertIn("restart did not restore the unit", message)
-        self.assertTrue(message.endswith("next: monitor."))
-        self.assertLessEqual(len(f"PRIVMSG {channel} :{message}\r\n".encode()), 512)
 
     def test_config_uses_immutable_component_pins_without_setup_inputs(self):
         config_path = self.path / "engineer.json"
@@ -549,20 +367,330 @@ class EngineerTest(unittest.TestCase):
             else:
                 self.assertEqual(engineer.load_config(config_path)["components"]["subspace"]["ref"], pin)
 
-    def test_legacy_journal_migrates_without_losing_backoff(self):
-        with sqlite3.connect(":memory:") as db:
-            db.executescript("""
-                CREATE TABLE runs (id INTEGER PRIMARY KEY, key TEXT, started INTEGER, observed TEXT,
-                                   cause TEXT, action TEXT, verification TEXT, outcome TEXT);
-                CREATE TABLE retry (key TEXT PRIMARY KEY, attempts INTEGER, after INTEGER, deferred INTEGER);
-                INSERT INTO runs VALUES (1, 'reapply:gateway.service', 1, 'failed', 'test', 'reapply', NULL, 'unresolved');
-                INSERT INTO retry VALUES ('reapply:gateway.service', 1, 61, 0);
-            """)
-            engineer.prepare(db)
-            engineer.prepare(db)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
-            self.assertEqual(db.execute("SELECT target, action, attempts, after, outcome FROM retry").fetchall(),
-                             [("gateway.service", "reapply", 1, 61, "unresolved")])
+Action, RepairStatus = engineer.Action, engineer.RepairStatus
+GATEWAY, TIMER = engineer.GATEWAY, "example-medical.timer"
+
+
+class Inbox:
+    """The IRC side of a pass: reports announced, or the connection failing before or after a send."""
+
+    def __init__(self):
+        self.up, self.fail_to_join, self.echo_lost, self.messages = True, False, False, []
+
+    @contextmanager
+    def connect(self, config):
+        assert config["account"] == "example-engineer"
+        if not self.up or self.fail_to_join:
+            raise OSError("IRC unavailable")
+        yield self
+
+    def announce(self, channel, message):
+        assert channel == "#example-fleet"
+        assert len(f"PRIVMSG {channel} :{message}\r\n".encode()) <= 512
+        self.messages.append(message)
+        if self.echo_lost:
+            raise OSError("Connection lost before echo")
+
+
+class FakeFleet:
+    """The Engineer's I/O boundary as plain state: the faults present, and whether each kind of repair works."""
+
+    def __init__(self, inbox):
+        self.config = {"checkIntervalSeconds": 15, "irc": {"account": "example-engineer", "channel": "#example-fleet"}}
+        self.inbox, self.units, self.faults = inbox, [GATEWAY, TIMER], {}
+        self.works = dict.fromkeys(Action, True)
+        self.status = None  # Every repair returns this status instead, for example BUSY.
+        self.busy, self.reapplying, self.repairs = False, False, []
+
+    def scan(self):
+        units = {unit: unit not in self.faults for unit in self.units}
+        return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, dict(self.faults))
+
+    def repair(self, action, targets):
+        self.repairs.append((action, targets[0] if action is not Action.REAPPLY else None))
+        if self.status:
+            return engineer.Repair(self.status, "installer busy" if self.status is RepairStatus.BUSY else None)
+        if not self.works[action]:
+            return engineer.Repair(RepairStatus.FAILED, "fixture failure" if action is Action.REAPPLY else None)
+        for target in targets:
+            self.faults.pop(target, None)
+        return engineer.Repair(RepairStatus.APPLIED)
+
+    def start_unit(self, unit, action):
+        return self.repair(action, [unit])
+
+    def reapply(self):
+        # One reinstall restores every installed unit.
+        return self.repair(Action.REAPPLY, [unit for unit in self.faults if unit in self.units])
+
+    def installer_busy(self):
+        return self.busy
+
+    def reapply_busy(self):
+        return self.reapplying
+
+
+def fault(key=GATEWAY, action=Action.RESTART, observed="failed"):
+    return engineer.Fault(key, observed, "fixture cause", action)
+
+
+class EngineerTest(unittest.TestCase):
+    """The Engineer's decisions, journal and reports against FakeFleet."""
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name)
+        self.inbox = Inbox()
+        self.fleet = FakeFleet(self.inbox)
+        self.now = 1000
+        self.open()
+
+    def open(self):
+        self.db = sqlite3.connect(self.path / "engineer.sqlite3")
+        self.addCleanup(self.db.close)
+        self.job = engineer.Engineer(self.db, self.fleet, self.inbox.connect, lambda: self.now, lambda _: None)
+        self.novel = []
+        self.job.novel_fault = self.novel.append
+
+    def rows(self, query):
+        return self.db.execute(query).fetchall()
+
+    def passes(self, *times):
+        for self.now in times:
+            self.job.check()
+
+    def test_a_failed_restart_reapplies_and_a_failed_reapply_is_one_novel_fault(self):
+        self.fleet.faults[GATEWAY] = fault()
+        self.fleet.works.update({Action.RESTART: False, Action.REAPPLY: False})
+        self.passes(1000, 1060, 1120, 1180)
+        self.assertEqual(self.fleet.repairs, [(Action.RESTART, GATEWAY), (Action.REAPPLY, None)])
+        self.assertEqual([(item.key, item.action) for item in self.novel], [(GATEWAY, Action.ESCALATE)])
+        self.assertEqual(self.rows("SELECT cause FROM runs WHERE action='reapply'"),
+                         [("restart did not restore the unit",)])
+
+    def test_a_timer_that_keeps_failing_to_start_escalates(self):
+        self.fleet.faults[TIMER] = fault(TIMER, Action.START, "inactive")
+        self.fleet.works.update({Action.START: False, Action.REAPPLY: False})
+        self.passes(1000, 1060, 1120)
+        self.assertEqual(self.fleet.repairs, [(Action.START, TIMER), (Action.REAPPLY, None)])
+        self.assertEqual([(item.key, item.action) for item in self.novel], [(TIMER, Action.ESCALATE)])
+        self.assertEqual(self.rows("SELECT action, outcome FROM runs"),
+                         [("start", "unresolved"), ("reapply", "unresolved"), ("escalate", "observed")])
+
+    def test_a_reload_that_does_not_restore_the_unit_reapplies_on_the_next_pass(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.RELOAD)
+        self.fleet.works[Action.RELOAD] = False
+        self.passes(1000, 1000)
+        self.assertEqual(self.rows("SELECT action, outcome FROM runs"), [("reload", "unresolved"), ("reapply", "restored")])
+
+    def test_next_steps_are_planned_from_the_journal_before_reapply_goes_first(self):
+        other = "example-other.service"
+        self.fleet.units.append(other)
+        self.fleet.faults.update({other: fault(other), GATEWAY: fault()})
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 0, 'unresolved')", (other,))
+        self.db.commit()
+        self.job.check()
+        # The other unit's failed restart makes its fault a reapply, which runs first and restores both units.
+        self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None)])
+
+    def test_repeated_failure_backs_off_across_restart(self):
+        self.fleet.faults[GATEWAY] = fault()
+        self.fleet.works = dict.fromkeys(Action, False)
+        self.job.check()
+        self.db.close()
+        self.open()
+        self.passes(1015, 1030, 1045)
+        self.assertEqual(len(self.fleet.repairs), 1)
+        self.passes(1060)
+        self.assertEqual(len(self.fleet.repairs), 2)
+        self.assertEqual(self.rows("SELECT action, attempts, after FROM retry ORDER BY after"),
+                         [("restart", 1, 1060), ("reapply", 1, 1120)])
+
+    def test_a_busy_installer_defers_a_reapply_without_using_an_attempt(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY, observed="bad-setting")
+        self.fleet.status = RepairStatus.BUSY
+        self.job.check()
+        self.assertEqual(self.rows("SELECT attempts, outcome FROM retry"), [(0, "deferred")])
+        self.assertEqual(self.inbox.messages, [])
+        self.fleet.status = None
+        self.passes(1060)
+        self.assertEqual(self.rows("SELECT action, outcome FROM runs"), [("reapply", "deferred"), ("reapply", "restored")])
+
+    def test_an_installer_or_reapply_in_progress_defers_the_whole_pass(self):
+        self.fleet.faults[GATEWAY] = fault()
+        for flag in ("busy", "reapplying"):
+            setattr(self.fleet, flag, True)
+            self.job.check()
+            setattr(self.fleet, flag, False)
+        self.assertEqual((self.fleet.repairs, self.rows("SELECT * FROM runs")), ([], []))
+
+    def test_an_interrupted_repair_is_observed_and_not_replayed(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) VALUES (?, ?, ?, ?, ?, ?)",
+                        (GATEWAY, 1000, "failed", "drift", "reapply", "started"))
+        self.db.execute("INSERT INTO retry VALUES (?, 'reapply', 1, 1060, 'started')", (GATEWAY,))
+        self.db.commit()
+        self.fleet.reapplying = True
+        self.passes(1120)
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
+        self.fleet.reapplying = False
+        self.job.check()
+        self.assertEqual(self.fleet.repairs, [])
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("unresolved",)])
+        self.assertEqual(len(self.inbox.messages), 1)
+
+    def test_offline_repairs_queue_their_reports_until_irc_returns(self):
+        self.inbox.up = False
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.job.check()
+        self.assertEqual((self.fleet.faults, self.inbox.messages), ({}, []))
+        queued = [row[0] for row in self.rows("SELECT message FROM reports ORDER BY run")]
+        self.db.close()
+        self.open()
+        self.inbox.up = self.inbox.fail_to_join = True
+        self.job.check()
+        self.assertEqual(self.inbox.messages, [])
+        self.inbox.fail_to_join = False
+        self.passes(1000, 1000)
+        self.assertEqual(self.inbox.messages, queued)
+        self.assertEqual(self.rows("SELECT DISTINCT state FROM reports"), [("sent",)])
+
+    def test_a_lost_echo_is_held_for_inspection_and_not_replayed(self):
+        self.fleet.faults[GATEWAY] = fault()
+        self.inbox.echo_lost = True
+        self.job.check()
+        self.assertEqual(self.rows("SELECT state FROM reports"), [("uncertain",)])
+        self.inbox.echo_lost = False
+        self.job.check()
+        self.assertEqual(len(self.inbox.messages), 1)
+
+    def test_a_persistent_error_is_reported_once_then_backs_off_and_a_good_pass_recovers(self):
+        broken = 3
+        scan = self.fleet.scan
+
+        def malformed():
+            if broken:
+                raise TypeError("private error text")
+            return scan()
+
+        def sleep(interval):
+            nonlocal broken
+            self.assertEqual(interval, 15)
+            self.now += interval
+            if not broken:
+                raise StopIteration
+            broken -= 1
+
+        self.fleet.scan = malformed
+        self.fleet.faults[GATEWAY] = fault()
+        with (self.path / "check.lock").open("a") as lock, self.assertRaises(StopIteration):
+            engineer.run_passes(self.job, lock, sleep=sleep)
+        self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"),
+                         [(engineer.CONFIG, "observe", "observed"), (GATEWAY, "restart", "restored")])
+        self.assertEqual(len(self.rows("SELECT * FROM reports")), 2)
+        self.assertNotIn("private error text", " ".join(self.inbox.messages))
+        self.assertEqual(json.loads(self.rows("SELECT value FROM status")[0][0])["faults"], [])
+
+    def test_report_line_is_bounded_and_includes_cause(self):
+        item = engineer.Fault("x" * 155 + ".service", "failed", "restart did not restore the unit", Action.REAPPLY)
+        channel = "#" + "c" * 49
+        scan = engineer.ScanResult({item.key: False}, {"IRC": True}, True, {})
+        message = engineer.report_line(4, item, "restored", "responding", scan, channel)
+        self.assertIn("restart did not restore the unit", message)
+        self.assertIn("installer reapply: restored", message)
+        self.assertIn("passed: IRC;", message)
+        self.assertTrue(message.endswith("next: monitor."))
+        self.assertLessEqual(len(f"PRIVMSG {channel} :{message}\r\n".encode()), 512)
+
+    def test_the_journal_is_created_once_and_an_unknown_version_is_refused(self):
+        engineer.prepare(self.db)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (1,))
+        self.db.execute("PRAGMA user_version=2")
+        with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
+            engineer.prepare(self.db)
+
+
+class ClassifyTest(unittest.TestCase):
+    def test_systemd_properties_map_to_skip_fault_or_health(self):
+        skip, ok = engineer.SKIP, None
+        loaded = {"LoadState": "loaded"}
+        cases = [
+            ("a.service", {**loaded, "ActiveState": "active"}, ok),
+            ("a.service", {**loaded, "ActiveState": "inactive", "UnitFileState": "disabled"}, skip),
+            ("a.service", {**loaded, "ActiveState": "inactive", "UnitFileState": "disabled", "NeedDaemonReload": "yes"},
+             skip),
+            ("a.service", {**loaded, "ActiveState": "inactive", "UnitFileState": "static"}, skip),
+            ("a.service", {**loaded, "ActiveState": "inactive", "UnitFileState": "enabled", "Type": "oneshot"}, skip),
+            ("a.service", {**loaded, "ActiveState": "inactive", "UnitFileState": "enabled-runtime"},
+             ("inactive", Action.RESTART)),
+            ("a.service", {**loaded, "ActiveState": "failed", "UnitFileState": "disabled"}, ("failed", Action.RESTART)),
+            ("a.service", {**loaded, "ActiveState": "failed", "NeedDaemonReload": "yes"}, ("failed", Action.RELOAD)),
+            ("a.service", {"LoadState": "bad-setting", "ActiveState": "failed"}, ("bad-setting", Action.REAPPLY)),
+            ("a.service", {"LoadState": "masked", "ActiveState": "failed"}, ("unit unavailable", Action.OBSERVE)),
+            ("a.service", {}, ("unit unavailable", Action.OBSERVE)),
+            ("a.service", {**loaded, "ActiveState": "activating", "SubState": "auto-restart", "NRestarts": "4"},
+             ("activation loop", Action.RESTART)),
+            ("a.service", {**loaded, "ActiveState": "activating", "TimeoutStartUSec": "1min 30s",
+                           "StateChangeTimestampMonotonic": "1000000"}, ("activation loop", Action.RESTART)),
+            ("a.service", {**loaded, "ActiveState": "activating", "TimeoutStartUSec": "20min",
+                           "StateChangeTimestampMonotonic": "1000000"}, ok),
+            ("a.service", {**loaded, "ActiveState": "activating", "Type": "oneshot", "TimeoutStartUSec": "30s",
+                           "StateChangeTimestampMonotonic": "1000000"}, ok),
+            ("a.timer", {**loaded, "ActiveState": "inactive", "UnitFileState": "enabled"}, ("inactive", Action.START)),
+            ("a.timer", {**loaded, "ActiveState": "failed", "UnitFileState": "enabled"}, ("failed", Action.START)),
+            ("a.timer", {**loaded, "ActiveState": "active", "UnitFileState": "enabled"}, ok),
+        ]
+        for name, props, expected in cases:
+            with self.subTest(name=name, props=props):
+                result = engineer.classify(name, props, now=1000)
+                if isinstance(expected, tuple):
+                    self.assertEqual((result.key, result.observed, result.action), (name, *expected))
+                else:
+                    self.assertIs(result, expected)
+
+
+class LoadConfigTest(unittest.TestCase):
+    def config(self):
+        return {"fleet": "example-fleet", "stateDir": "/var/lib/example", "fleetConfig": "/etc/example/fleet.json",
+                "checkIntervalSeconds": 300, "units": [GATEWAY],
+                "components": {"subspace": {"checkout": "/opt/example", "ref": None}},
+                "irc": {"host": "irc.example.com", "port": 6697, "tls": True, "account": "example-engineer",
+                        "channel": "#example-fleet", "password": "synthetic-password"}}
+
+    def test_each_wrong_setting_is_named(self):
+        cases = [
+            (lambda c: c.update(fleet="Example Fleet"), "fleet must be a fleet slug"),
+            (lambda c: c.update(checkIntervalSeconds=0), "checkIntervalSeconds must be a positive whole number"),
+            (lambda c: c.update(stateDir="relative"), "stateDir must be an absolute path"),
+            (lambda c: c.update(components=[]), "components must be an object"),
+            (lambda c: c.update(components={}), "components must include subspace"),
+            (lambda c: c["components"]["subspace"].update(ref="main"), "components.subspace.ref must be a full commit"),
+            (lambda c: c["components"]["subspace"].pop("ref"), "components.subspace.ref must be a full commit"),
+            (lambda c: c["components"]["subspace"].update(checkout="relative"),
+             "components.subspace.checkout must be an absolute path"),
+            (lambda c: c["components"]["subspace"].update(checkout=7), "components.subspace.checkout must be an absolute"),
+            (lambda c: c["irc"].update(host=""), "irc.host must be a host name"),
+            (lambda c: c["irc"].update(host=["irc.example.com"]), "irc.host must be a host name"),
+            (lambda c: c["irc"].update(port=70000), "irc.port must be a port number"),
+            (lambda c: c["irc"].update(tls="yes"), "irc.tls must be true or false"),
+            (lambda c: c["irc"].update(caFile="ca.pem"), "irc.caFile must be an absolute path"),
+            (lambda c: c.update(units="all"), "units must be a list"),
+        ]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "engineer.json"
+            for change, message in cases:
+                with self.subTest(message=message):
+                    config = self.config()
+                    change(config)
+                    path.write_text(json.dumps(config))
+                    with self.assertRaisesRegex(engineer.InputError, message):
+                        engineer.load_config(path)
+            path.write_text(json.dumps({**self.config(), "irc": {**self.config()["irc"], "host": ""}}))
+            result = subprocess.run([sys.executable, "-B", engineer.__file__, "status", "--config", path],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.stderr.strip(), "Engineer configuration: irc.host must be a host name.")
+            self.assertNotIn("synthetic-password", result.stderr)
 
 
 if __name__ == "__main__":
