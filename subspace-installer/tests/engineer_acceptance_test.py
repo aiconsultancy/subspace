@@ -1,210 +1,304 @@
 #!/usr/bin/env python3
-"""Dry runs of tests/engineer_acceptance.sh against stubbed systemctl, sudo, nft, runuser and friends."""
+"""Dry runs of tests/engineer_acceptance.py against a fake VM: each test gives the fake its own behaviour."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parent / "engineer_acceptance.sh"
-GATEWAY = "subspace-fleet-gateway.service"
-SECRETS = ("vm-private-host", "10.20.30.40", "hunter2-synthetic", "user:tok@", "private-officer", "operator-person")
+HERE = Path(__file__).resolve().parent
+LIB = HERE.parent / "lib"
+sys.path.insert(0, str(HERE))
+import engineer_acceptance as acceptance  # noqa: E402
 
-# One stub for every command, dispatched on its name. Its state lives in files under $STUB_STATE.
-STUB = r'''#!/usr/bin/env python3
-import json, os, sqlite3, sys
-from pathlib import Path
-name, args, state = Path(sys.argv[0]).name, sys.argv[1:], Path(os.environ["STUB_STATE"])
-with (state / "calls").open("a") as calls:
-    calls.write(" ".join([name, *args]) + "\n")
-db = lambda: sqlite3.connect(os.environ["STUB_DB"])
-leak = "vm-private-host 10.20.30.40 password=hunter2-synthetic https://user:tok@git.example.com private-officer"
-if name == "id":
-    print(0)
-elif name == "hostname":
-    print("vm-private-host")
-elif name == "systemctl":
-    if args[0] == "stop":
-        (state / "stopped").write_text("1")
-    elif args[0] == "is-active":
-        polls = state / "polls"
-        polls.write_text(str(int(polls.read_text() or 0) + 1) if polls.exists() else "1")
-        if (state / "stopped").exists() and int(polls.read_text()) < 2:
-            sys.exit(3)
-        Path(os.environ["STUB_SETTINGS"]).chmod(0o640)  # the Engineer's repair
-    elif args[0] == "show":
-        print("ActiveState=active\nUnitFileState=enabled\nActiveEnterTimestampMonotonic=5000000\nLoadState=loaded")
-    elif args[0] == "list-unit-files":
-        print("subspace-fleet-engineer.service enabled enabled\nsubspace-fleet-gateway.service enabled enabled")
-elif name == "loginctl":
-    print("3 1000 operator-person seat0" if args[0] == "list-sessions" else 9000000)
-elif name == "curl":
-    print(200, end="")
-elif name == "runuser":
-    if any(a.endswith("engineer.py") for a in args):
-        print(json.dumps({"lastRun": leak}))
-    elif any(a.endswith("engineer_inventory.py") for a in args):
-        print(json.dumps({"fleet": "example", "components": {}, "evidence": [leak]}))
-elif name == "getent":
-    print({"passwd": "root:x:0:0\nss-fleet-engineer:x:990:990\nss-private-officer:x:991:991\noperator-person:x:1000:1000",
-           "group": "root:x:0:\nss-fleet-repos:x:992:ss-private-officer"}[args[0]])
-elif name == "sudo":
-    print(f"User {args[-1]} may run: " + ("(ALL : ALL) NOPASSWD: ALL" if args[-1] == "ss-fleet-engineer" else "nothing"))
-elif name == "nft":
-    if args[:2] == ["delete", "table"]:
-        with db() as conn:
-            conn.execute("UPDATE reports SET state='sent'")
-    elif args[:2] == ["add", "rule"]:
-        with db() as conn:
-            conn.execute("INSERT INTO runs VALUES (8, 'subspace-fleet-gateway.service', 9999999999, 'inactive', "
-                         "'service stopped', 'restart', '{}', 'restored')")
-            conn.execute("INSERT INTO reports VALUES (8, 'Engineer #8 restored', 'queued')")
-elif name == "install.sh":
-    with db() as conn:
-        conn.execute("INSERT OR REPLACE INTO status VALUES ('reinstalled', '1')")
-    if os.environ.get("STUB_SUDOERS_DRIFT"):
-        Path(os.environ["STUB_SUDOERS"]).write_text("changed\n")
-'''
+GATEWAY = "subspace-fleet-gateway.service"
+SECRETS = ("vm-private-host", "10.20.30.40", "hunter2-synthetic", "user:tok@", "atlas", "Rigel", "irc.private.test")
+
+
+def done(code=0, stdout=""):
+    return subprocess.CompletedProcess([], code, stdout, "")
+
+
+class FakeVM:
+    """systemd, curl, nft and friends as a test describes them. engineer() is the Engineer's repair, which the test
+    triggers from the polls it chooses."""
+
+    def __init__(self, test):
+        self.test, self.calls, self.gateway_up, self.blocked = test, [], True, False
+        self.polls, self.repair_after, self.nft_delete_code, self.officer_code = 0, 2, 0, 0
+        self.journal = {}
+
+    def engineer(self, report="sent"):
+        now = int(self.test.clock())
+        self.test.settings.chmod(0o640)
+        self.gateway_up = True
+        with sqlite3.connect(self.test.db) as db:
+            run = db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) VALUES "
+                             "(?, ?, 'inactive', 'service stopped', 'restart', 'restored')", (GATEWAY, now)).lastrowid
+            db.execute("INSERT INTO reports VALUES (?, 'Engineer report', ?)", (run, report))
+            db.execute("INSERT OR REPLACE INTO status VALUES ('lastPass', ?)", (json.dumps({"at": now}),))
+
+    def __call__(self, *args, timeout=8, capture=False, input=None):
+        args = [str(arg) for arg in args]
+        self.calls.append(" ".join(args))
+        if args[:2] == ["/usr/bin/sudo", "-n"]:
+            args = args[2:]
+        name = Path(args[0]).name
+        if name == "systemctl":
+            if args[1] == "stop":
+                self.gateway_up = False
+                if self.blocked:
+                    self.engineer(report="queued")
+                    self.gateway_up = False
+            elif args[1] == "start":
+                self.gateway_up = True
+            elif args[1] == "is-active":
+                self.polls += 1
+                if not self.gateway_up and not self.blocked and self.repair_after and self.polls >= self.repair_after:
+                    self.engineer()
+                return done(0 if self.gateway_up else 3)
+            elif args[1] == "show":
+                return done(0, "ActiveState=active\nUnitFileState=enabled\nSubState=running\n")
+            elif args[1] == "list-unit-files":
+                return done(0, f"{GATEWAY} enabled enabled\nsubspace-fleet-engineer.service enabled enabled\n")
+            return done()
+        if name == "cat":
+            return done(0, json.dumps({"dashboard": True, "dataDirectory": "/var/lib/subspace-fleet/gateway"}))
+        if name == "curl":
+            return done(0, "200" if self.gateway_up else "000")
+        if name == "runuser":
+            return done(self.officer_code)
+        if name == "journalctl":
+            match = next((key for key in self.journal if key in args), None)
+            entries = self.journal.get(match, [])
+            return done(0, "\n".join(json.dumps({"__MONOTONIC_TIMESTAMP": str(at)}) for at in entries))
+        if name == "nft":
+            if args[1] == "delete":
+                if self.nft_delete_code == 0:
+                    self.blocked = False
+                    with sqlite3.connect(self.test.db) as db:
+                        db.execute("UPDATE reports SET state='sent' WHERE state='queued'")
+                    self.gateway_up = True
+                return done(self.nft_delete_code)
+            if args[1:3] == ["add", "rule"]:
+                self.blocked = True
+            return done()
+        if name == "getent":
+            return done(0, "root:x:0:\nss-fleet-repos:x:990:ss-atlas\n")
+        if name == "sudo":
+            return done(0, f"User {args[-1]} may run: nothing\n")
+        if name == "systemd-run":
+            with sqlite3.connect(self.test.db) as db:
+                db.execute("INSERT INTO status VALUES ('reinstalled', '1')")
+            return done()
+        return done()
 
 
 class AcceptanceDryRun(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
-        self.bin, self.state, self.etc, self.out = root / "bin", root / "stub", root / "etc", root / "evidence"
-        for path in (self.bin, self.state, self.etc, root / "engineer", root / "app/lib"):
+        self.now = 1_000_000.0
+        app, etc, state = root / "app", root / "etc", root / "engineer"
+        for path in (app / "lib", etc, state):
             path.mkdir(parents=True)
-        stub = self.bin / "stub"
-        stub.write_text(STUB)
-        stub.chmod(0o755)
-        for name in ("id", "hostname", "systemctl", "loginctl", "curl", "runuser", "getent", "sudo", "nft",
-                     "install.sh"):
-            (self.bin / name).symlink_to(stub)
-        self.db = root / "engineer/engineer.sqlite3"
+        for module in LIB.glob("*.py"):
+            (app / "lib" / module.name).symlink_to(module)
+        self.db = state / "engineer.sqlite3"
         with sqlite3.connect(self.db) as db:
             db.executescript("""
-                CREATE TABLE runs (id INTEGER PRIMARY KEY, target TEXT, started INTEGER, observed TEXT, cause TEXT,
-                                   action TEXT, verification TEXT, outcome TEXT);
-                CREATE TABLE retry (target TEXT, action TEXT, attempts INTEGER, after INTEGER, outcome TEXT);
-                CREATE TABLE reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT);
+                CREATE TABLE runs (id INTEGER PRIMARY KEY, target TEXT NOT NULL, started INTEGER NOT NULL,
+                    observed TEXT NOT NULL, cause TEXT NOT NULL, action TEXT NOT NULL, verification TEXT,
+                    outcome TEXT NOT NULL);
+                CREATE TABLE reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT 'queued');
                 CREATE TABLE status (key TEXT PRIMARY KEY, value TEXT);""")
-            db.execute("INSERT INTO runs VALUES (7, ?, 9999999999, 'inactive', 'c', 'reapply', '{}', 'restored')",
-                       (GATEWAY,))
-            db.execute("INSERT INTO status VALUES ('lastPass', ?)",
-                       (json.dumps({"checks": {"officer request": True}}),))
-        self.settings = self.etc / "stargate.json"
-        self.settings.write_text(json.dumps({"dataDirectory": str(root / "gateway"), "dashboard": True}))
+        self.settings = etc / "stargate.json"
+        self.settings.write_text("{}")
         self.settings.chmod(0o640)
-        (self.etc / "fleet.json").write_text(json.dumps({
-            "rearAdmiral": {"id": "private-officer"}, "captains": [{"id": "example-captain"}],
-            "operatorUsers": ["operator-person"], "api": {"url": "https://api.example.com"}}))
-        (self.etc / "engineer.json").write_text(json.dumps({
-            "stateDir": str(root / "engineer"), "irc": {"port": 6697, "account": "example-engineer"}}))
-        (root / "app/lib/engineer_inventory.py").write_text("")
+        self.fleet = etc / "fleet.json"
+        self.write_fleet({})
+        (etc / "engineer.json").write_text(json.dumps({
+            "fleet": "example-fleet", "checkIntervalSeconds": 300, "stateDir": str(state),
+            "fleetConfig": str(self.fleet), "setupInputs": str(root / "inputs"), "units": [GATEWAY],
+            "components": {"subspace": {"checkout": "/opt/subspace/bootstrap", "ref": None}},
+            "irc": {"host": "irc.private.test", "port": 6697, "tls": True, "account": "example-engineer",
+                    "password": "hunter2-synthetic", "channel": "#example"}}))
+        sudoers = root / "sudoers"
+        sudoers.write_text("ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n")
         self.marker = root / "disposable"
         self.marker.write_text("")
-        self.sudoers = root / "sudoers"
-        self.sudoers.write_text("ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n")
-        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "STUB_STATE": str(self.state),
-                    "STUB_DB": str(self.db), "STUB_SETTINGS": str(self.settings), "STUB_SUDOERS": str(self.sudoers),
-                    "ENGINEER_ACCEPTANCE_ETC": str(self.etc), "ENGINEER_ACCEPTANCE_APP": str(root / "app"),
-                    "ENGINEER_ACCEPTANCE_INSTALLER": str(self.bin / "install.sh"),
-                    "ENGINEER_ACCEPTANCE_MARKER": str(self.marker), "ENGINEER_ACCEPTANCE_OUT": str(self.out),
-                    "ENGINEER_ACCEPTANCE_SUDOERS": str(self.sudoers), "ENGINEER_ACCEPTANCE_POLL": "0"}
+        self.paths = acceptance.Paths(app=app, etc=etc, out=root / "evidence", marker=self.marker, sudoers=sudoers)
+        self.vm = FakeVM(self)
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_script(self, *args, env=None):
-        done = subprocess.run(["bash", str(SCRIPT), *args], env={**self.env, **(env or {})}, capture_output=True,
-                              text=True, timeout=60)
-        evidence = next(self.out.iterdir(), None) if self.out.exists() else None
-        return done, evidence
+    def write_fleet(self, api):
+        self.fleet.write_text(json.dumps({"rearAdmiral": {"id": "atlas", "name": "Atlas"},
+                                          "captains": [{"id": "ouzel", "crewNames": {"claude-1": "Rigel"}}],
+                                          **({"api": api} if api else {})}))
 
-    def calls(self):
-        return (self.state / "calls").read_text() if (self.state / "calls").exists() else ""
+    def clock(self):
+        return self.now
 
-    def assert_redacted(self, evidence):
+    def sleep(self, seconds):
+        self.now += max(seconds, 1)
+
+    def run_scenario(self, *argv, minutes="1"):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = acceptance.main([*argv, "--minutes", minutes], self.paths, require_root=False, run=self.vm,
+                                     clock=self.clock, sleep=self.sleep, poll=15)
+        evidence, = self.paths.out.iterdir()
+        self.assertIn(f"Evidence: {evidence}", output.getvalue())
         text = "\n".join(path.read_text() for path in evidence.rglob("*") if path.is_file())
         names = " ".join(str(path.relative_to(evidence)) for path in evidence.rglob("*"))
         for secret in SECRETS:
             self.assertNotIn(secret, text)
             self.assertNotIn(secret, names)
-        self.assertIn("ss-fleet-engineer", text)
-        self.assertNotIn(".terms", " ".join(path.name for path in evidence.rglob("*")))
-        return text
+        return status, (evidence / "outcome.txt").read_text().strip(), text
 
-    def passed(self, *args, env=None):
-        done, evidence = self.run_script(*args, "--minutes", "1", env=env)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(f"Evidence: {evidence}", done.stdout)
-        self.assertEqual((evidence / "outcome.txt").read_text(), "passed\n")
-        self.assertEqual(evidence.stat().st_mode & 0o777, 0o700)
-        return evidence, self.assert_redacted(evidence)
-
-    def test_destructive_steps_need_yes_and_a_disposable_vm(self):
-        done, evidence = self.run_script("break-gateway")
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("pass --yes", done.stderr)
+    def test_destructive_scenarios_need_yes_and_a_disposable_vm(self):
+        with self.assertRaisesRegex(SystemExit, "pass --yes"):
+            acceptance.main(["break-gateway"], self.paths, require_root=False, run=self.vm)
         self.marker.unlink()
-        done, evidence = self.run_script("reinstall", "--yes")
-        self.assertIn("not marked disposable", done.stderr)
-        self.assertIsNone(evidence)
-        self.assertNotIn("systemctl", self.calls())
-        done, _ = self.run_script("inventory")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.run_script("unknown")[0].returncode, 2)
+        with self.assertRaisesRegex(SystemExit, "not marked disposable"):
+            acceptance.main(["reinstall", "--yes"], self.paths, require_root=False, run=self.vm)
+        self.assertEqual(self.vm.calls, [])
+        self.assertFalse(self.paths.out.exists())
 
-    def test_break_gateway_waits_for_the_engineer_and_collects_its_record(self):
-        evidence, text = self.passed("break-gateway", "--yes")
-        calls = self.calls()
-        self.assertIn(f"systemctl stop -- {GATEWAY}", calls)
-        self.assertGreaterEqual(calls.count("systemctl is-active"), 2, "polled until restored")
+    def test_break_gateway_with_an_enrolled_officer_request(self):
+        self.write_fleet({"url": "https://api.private.test/api", "enrolment": True})
+        status, outcome, text = self.run_scenario("break-gateway", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"))
+        self.assertIn(f"/usr/bin/systemctl stop -- {GATEWAY}", self.vm.calls)
+        self.assertTrue(any("subspace-request /api/v1/me" in call for call in self.vm.calls))
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
-        self.assertIn("restored", (evidence / "engineer-runs.jsonl").read_text())
         self.assertIn("passed after", text)
-        self.assertIn("<ip>", text)
-        self.assertIn("password=<redacted>", text)
-        self.assertIn("chmod 0600", (evidence / "commands.tsv").read_text())
 
-    def test_break_gateway_times_out_when_nothing_repairs_it(self):
+    def test_break_gateway_with_the_agent_url_officer_request(self):
+        self.write_fleet({"url": "https://api.private.test/api", "agentUrl": "http://127.0.0.1:3001"})
+        status, outcome, _ = self.run_scenario("break-gateway", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"))
+        self.assertTrue(any("http://127.0.0.1:3001/api/v1/me" in call for call in self.vm.calls))
+
+    def test_officer_request_not_applicable_is_recorded_not_awaited(self):
+        status, outcome, text = self.run_scenario("break-gateway", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"))
+        self.assertIn("officer request: not applicable", text)
+        self.assertFalse(any("/api/v1/me" in call for call in self.vm.calls))
+
+    def test_a_failing_officer_request_keeps_waiting_then_times_out(self):
+        self.write_fleet({"url": "https://api.private.test/api", "enrolment": True})
+        self.vm.officer_code = 1
+        status, outcome, text = self.run_scenario("break-gateway", "--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("timed out", outcome)
+
+    def test_timeout_restores_the_settings_and_starts_the_gateway(self):
+        self.vm.repair_after = 0  # the Engineer never repairs it
+        status, outcome, text = self.run_scenario("break-gateway", "--yes")
+        self.assertEqual(status, 1)
+        self.assertTrue(outcome.startswith("failed: timed out"))
+        self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(self.vm.calls[-1], f"/usr/bin/systemctl start -- {GATEWAY}")
+        self.assertIn("cleaned up: restored the settings file's mode and owner and started the gateway", text)
+
+    def test_a_stale_last_pass_is_not_a_restoration(self):
+        original = self.vm.engineer
+
+        def stale(report="sent"):
+            original(report)
+            with sqlite3.connect(self.db) as db:
+                db.execute("UPDATE status SET value=? WHERE key='lastPass'", (json.dumps({"at": 1}),))
+        self.vm.engineer = stale
+        status, outcome, _ = self.run_scenario("break-gateway", "--yes")
+        self.assertEqual(status, 1)
+
+    def test_after_reboot_needs_the_engineer_before_the_first_login(self):
+        self.vm.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [5_000_000],
+                           f"MESSAGE_ID={acceptance.SESSION_STARTED}": [9_000_000]}
+        status, outcome, text = self.run_scenario("after-reboot", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"))
+        self.assertIn("started at boot", text)
+        self.assertTrue(any(call.startswith("journalctl -b") for call in self.vm.calls))
+
+    def test_after_reboot_fails_when_a_login_came_first(self):
+        self.vm.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [9_000_000],
+                           f"MESSAGE_ID={acceptance.SESSION_STARTED}": [5_000_000]}
+        status, outcome, _ = self.run_scenario("after-reboot", "--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("did not start before the first login", outcome)
+
+    def test_reinstall_runs_the_engineers_installer_and_compares(self):
+        status, outcome, text = self.run_scenario("reinstall", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"), text)
+        self.assertTrue(any("systemd-run" in call and "install.sh upgrade" in call for call in self.vm.calls))
+        before = json.loads((next(self.paths.out.iterdir()) / "before.json").read_text())
+        self.assertEqual(set(before["state"]), {"runs", "reports"})
+
+    def test_reinstall_fails_when_the_engineers_journal_goes_back(self):
         with sqlite3.connect(self.db) as db:
-            db.execute("DELETE FROM runs")
-        done, evidence = self.run_script("break-gateway", "--yes", "--minutes", "0")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("failed", (evidence / "outcome.txt").read_text())
-        self.assertIn("timed out", (evidence / "log.txt").read_text())
+            db.execute("INSERT INTO runs VALUES (5, ?, 1, 'x', 'y', 'restart', NULL, 'restored')", (GATEWAY,))
+        original = self.vm.__call__
 
-    def test_after_reboot_checks_the_boot_start_then_breaks_the_gateway(self):
-        evidence, text = self.passed("after-reboot", "--yes")
-        self.assertIn("Engineer started at boot", text)
-        self.assertIn(f"systemctl stop -- {GATEWAY}", self.calls())
+        def shrinking(*args, **kwargs):
+            if any("systemd-run" in str(arg) for arg in args):
+                with sqlite3.connect(self.db) as db:
+                    db.execute("DELETE FROM runs")
+            return original(*args, **kwargs)
+        self.vm = shrinking
+        status, outcome, _ = self.run_scenario("reinstall", "--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("runs went back", outcome)
 
-    def test_reinstall_compares_accounts_units_sudo_and_state(self):
-        evidence, text = self.passed("reinstall", "--yes")
-        self.assertIn("install.sh upgrade --config", self.calls())
-        self.assertIn("sudo -n -l -U ss-fleet-engineer", self.calls())
-        self.assertIn("reinstall checks: passed", text)
-        self.assertEqual((evidence / "before/sudoers").read_text(), (evidence / "after/sudoers").read_text())
-        subprocess.run(["rm", "-rf", str(evidence)], check=True)
-        done, evidence = self.run_script("reinstall", "--yes", env={"STUB_SUDOERS_DRIFT": "1"})
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("sudoers drop-in changed", (evidence / "log.txt").read_text())
-        self.assertIn("failed", (evidence / "outcome.txt").read_text())
-
-    def test_queued_report_blocks_irc_then_sees_one_send(self):
-        evidence, text = self.passed("queued-report", "--yes")
-        calls = self.calls()
+    def test_queued_report_is_sent_once_irc_returns(self):
+        status, outcome, text = self.run_scenario("queued-report", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"), text)
         self.assertIn("nft add rule inet engineer_acceptance out meta skuid ss-fleet-engineer tcp dport 6697 reject",
-                      calls)
-        self.assertIn("nft delete table inet engineer_acceptance", calls)
-        self.assertIn("report 8 queued, then sent exactly once", text)
+                      self.vm.calls)
+        self.assertIn("queued, then sent, with no report left uncertain", text)
 
-    def test_inventory_saves_the_json(self):
-        evidence, text = self.passed("inventory")
-        self.assertEqual(json.loads((evidence / "inventory.json").read_text())["fleet"], "example")
+    def test_a_failed_nft_cleanup_is_reported_and_fails(self):
+        self.vm.nft_delete_code = 1
+        status, outcome, text = self.run_scenario("queued-report", "--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("could not remove the nftables table", outcome)
+        self.assertEqual(sum(call.startswith("nft delete") for call in self.vm.calls), 1)
+
+    def test_inventory_skips_when_the_script_is_absent_and_saves_it_when_present(self):
+        status, outcome, _ = self.run_scenario("inventory")
+        self.assertEqual((status, outcome), (0, "skipped: engineer_inventory.py is not installed"))
+        for path in self.paths.out.iterdir():
+            subprocess.run(["rm", "-rf", str(path)], check=True)
+        (self.paths.app / "lib/engineer_inventory.py").write_text("")
+        original = self.vm.__call__
+        self.vm = lambda *args, **kwargs: (done(0, json.dumps({"fleet": "example", "irc": "irc.private.test"}))
+                                           if "runuser" in map(str, args) else original(*args, **kwargs))
+        status, outcome, _ = self.run_scenario("inventory")
+        self.assertEqual((status, outcome), (0, "passed"))
+
+
+class RedactionTests(unittest.TestCase):
+    def test_names_ips_and_secrets(self):
+        names = {"atlas", "gateway", "vm-private-host"}
+        text = acceptance.redact_text(
+            "subspace-fleet-gateway-agent-atlas.service subspace-fleet-gateway.service ss-atlas ss-fleet-engineer "
+            "vm-private-host 10.20.30.40 fe80::1 999.1.1.1 20:24:29 ircPassword=hunter2 \"apiKey\": \"abc\" "
+            "Authorization: Bearer xyz https://user:tok@git.example.com/a", names)
+        self.assertIn("subspace-fleet-gateway-agent-<name-", text)
+        self.assertIn("subspace-fleet-gateway.service", text)
+        self.assertIn("ss-<name-", text)
+        self.assertIn("ss-fleet-engineer", text)
+        for gone in ("atlas", "vm-private-host", "10.20.30.40", "fe80::1", "hunter2", "abc", "xyz", "user:tok@"):
+            self.assertNotIn(gone, text)
+        for kept in ("999.1.1.1", "20:24:29", "ircPassword=<redacted>", "https://git.example.com/a"):
+            self.assertIn(kept, text)
 
 
 if __name__ == "__main__":
