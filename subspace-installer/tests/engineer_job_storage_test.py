@@ -129,6 +129,23 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(self.journal.job_counts(), {"queued": 1})
         self.assertIs(self.journal.due_job().kind, JobKind.FAULT)
 
+    def test_a_run_without_a_retry_time_charges_no_attempt(self):
+        repair = Fault(GATEWAY, "stopped", "fixture repair", Action.RESTART)
+        for outcome in (Outcome.DEFERRED, Outcome.UNRESOLVED):  # deferred, or skipped for a running model job
+            with self.subTest(outcome=outcome):
+                self.journal.settle(self.journal.begin(repair), repair, outcome, {}, retry_after=None)
+                self.assertEqual(self.journal.attempts(GATEWAY, Action.RESTART.value), 0)
+                self.assertFalse(self.journal.blocked(GATEWAY))
+        self.journal.settle(self.journal.begin(repair), repair, Outcome.UNRESOLVED, {}, retry_after=60)
+        self.assertEqual(self.journal.attempts(GATEWAY, Action.RESTART.value), 1)
+
+    def test_status_shows_model_jobs_per_state(self):
+        self.assertEqual(self.journal.summary()["modelJobs"], {})
+        self.journal.begin_escalation(ESCALATION)
+        self.journal.enqueue_request("fixture", "request-1", "Check this fixture")
+        self.journal.claim(self.journal.due_job())
+        self.assertEqual(Journal.summary_at(self.path)["modelJobs"], {"queued": 1, "running": 1})
+
     def test_claim_is_exclusive_and_waits_out_a_started_repair(self):
         self.journal.begin_escalation(ESCALATION)
         queued = self.journal.due_job()
