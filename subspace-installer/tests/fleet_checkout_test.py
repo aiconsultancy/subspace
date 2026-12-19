@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import fleet_checkout
 import crew_mapping
 import runtime
-from toolchains import Invalid
+from fleet_validate import Invalid
 
 
 class FleetCheckoutTests(unittest.TestCase):

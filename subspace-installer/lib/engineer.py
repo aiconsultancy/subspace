@@ -15,14 +15,14 @@ import subprocess
 import sys
 import time
 
-from engineer_journal import Journal, report_line
-from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_CHECK, NEXT_STEP,
-                            NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS, Action,
-                            Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
-from engineer_probes import (INVALID_LOAD, SKIP, SLUG, UNIT, Probes, classify, fleet_input, irc_reachable,
-                             live_units, mapping)
-from fleet_validate import InputError, absolute, channel, host, port, require
-from irc_client import IrcError, connection
+from engineer_journal import Journal
+from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT, IRC_CHECK,
+                            NEXT_STEP, NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS,
+                            Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
+from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
+from engineer_report import report_line
+from fleet_validate import UNIT, Invalid, absolute, channel, checked_name, host, mapping, port, require
+from irc_client import IrcError, IrcSettings, connection
 
 
 # Guided setup's copy of the setup payload: the installer tree a reapply runs when engineer.json names no other
@@ -34,9 +34,15 @@ SUDO = ("/usr/bin/sudo", "-n")
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
 INSTALLER_BUSY = 75
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
-# install.sh's own (exec 9>…; flock 9), which runtime.py maintain() also holds for the maintenance timers' work, so it
-# can stay held across several passes.
+# install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so
+# it can stay held across several passes.
 INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
+INSTALLER_LOCKS = (*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK)
+# A unit repair under the installer locks: $1 is the unit whose failed state to reset first, or empty for none, and
+# the rest is the systemctl command. Use positional arguments throughout and leave 75 exclusively to flock, even if
+# systemctl itself returns it.
+LOCKED_REPAIR = ('reset=$1; shift; if [ -n "$reset" ]; then "$1" reset-failed -- "$reset"; fi; '
+                 '"$@"; code=$?; if [ "$code" -eq 75 ]; then exit 1; fi; exit "$code"')
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
               "NeedDaemonReload,UnitFileState,TimeoutStartUSec")
 SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
@@ -60,18 +66,14 @@ def flags(output):
     return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
 
 
-def irc_connection(config):
-    return connection(config, "Subspace Chief Engineer")
-
-
 @dataclass(frozen=True)
 class EngineerConfig:
     """The settings the Engineer uses, from engineer.json, which the installer writes for it."""
     state_dir: Path
     fleet_config: str
     interval: int
-    irc: dict
-    subspace: dict  # components.subspace: the installer's checkout, for a reapply.
+    irc: IrcSettings
+    checkout: Path | None  # components.subspace.checkout, for a reapply.
     units: tuple
     skipped_units: tuple
 
@@ -127,21 +129,27 @@ class Fleet:
             faults[CONFIG] = Fault(CONFIG, "invalid or unreadable", ", ".join(sorted(probes.invalid)))
         return ScanResult(dict(sorted(health.items())), endpoints, not probes.invalid, faults)
 
-    def start_unit(self, unit, action):
-        verb = SYSTEMCTL_VERBS[action]
-        if action is Action.RELOAD:
-            done = self.root(SYSTEMCTL, verb).returncode == 0
+    def repair(self, fault):
+        if fault.action is Action.REAPPLY:
+            return self.reapply()
+        # A daemon-reload takes no unit; every other repair acts on its unit and resets its failed state first.
+        verb = SYSTEMCTL_VERBS[fault.action]
+        if fault.action is Action.RELOAD:
+            reset, args = "", (SYSTEMCTL, verb)
         else:
-            self.root(SYSTEMCTL, "reset-failed", "--", unit)
-            done = self.root(SYSTEMCTL, verb, "--", unit, timeout=65).returncode == 0
-        return Repair(RepairStatus.APPLIED if done else RepairStatus.FAILED)
+            reset, args = fault.key, (SYSTEMCTL, verb, "--", fault.key)
+        code = self.root(*INSTALLER_LOCKS, "/bin/sh", "-c", LOCKED_REPAIR, "engineer-unit-repair", reset, *args,
+                         timeout=65).returncode
+        if code == INSTALLER_BUSY:
+            return Repair(RepairStatus.BUSY, "installer busy")
+        return Repair(RepairStatus.APPLIED if code == 0 else RepairStatus.FAILED)
 
     def reapply_busy(self):
         result = self.run(SYSTEMCTL, "show", "--property=ActiveState", "--value", REAPPLY, capture=True)
         return (result.stdout or "").strip() in {"active", "activating", "deactivating"}
 
     def installer_lock(self):
-        code = self.root(*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK, "/usr/bin/true").returncode
+        code = self.root(*INSTALLER_LOCKS, "/usr/bin/true").returncode
         return {0: LockState.FREE, INSTALLER_BUSY: LockState.HELD}.get(code, LockState.UNKNOWN)
 
     def stays_up(self, unit, sleep):
@@ -175,9 +183,7 @@ class Fleet:
         """Reapply the installer with the installed inputs. A failure's reason names no private detail."""
         # One source of truth: the configured installer tree, or the setup payload, must be root's alone and match
         # the installed payload's manifest file for file. Never fall back to another tree on a mismatch.
-        tree = Path(self.config.subspace.get("checkout") or BOOTSTRAP_CHECKOUT)
-        if not tree.is_absolute() or ".." in tree.parts or tree == tree.parent:
-            return Repair(RepairStatus.FAILED, "installer checkout path is invalid")
+        tree = self.config.checkout or BOOTSTRAP_CHECKOUT
         if not self.root_owned_tree(tree):
             return Repair(RepairStatus.FAILED, "installer checkout is not a protected root-owned tree")
         installer = tree / "subspace-installer"
@@ -199,11 +205,22 @@ class Fleet:
         return Repair(RepairStatus.APPLIED)
 
 
+def backoff(fault, outcome, attempts, recovered):
+    """Seconds before fault's action may be tried on its target again, after attempts earlier tries."""
+    if outcome is Outcome.DEFERRED:
+        return 0  # Nothing was tried; the next pass may try.
+    if recovered:
+        return 60
+    if fault.action is Action.RELOAD and outcome is Outcome.UNRESOLVED:
+        return 0  # Systemd definitions were refreshed; a persistent fault can reapply next pass.
+    return min(3600, 60 * 2 ** min(attempts, 6))
+
+
 class Engineer:
     """The repair policy: which action each fault gets, when a repair counts as done, and what is reported. The
     journal (engineer_journal.py) keeps the record and the Fleet does the work."""
 
-    def __init__(self, db, fleet, config, connect=irc_connection, clock=time.time, sleep=time.sleep):
+    def __init__(self, db, fleet, config, connect=connection, clock=time.time, sleep=time.sleep):
         self.fleet, self.config = fleet, config
         self.connect, self.clock, self.sleep = connect, clock, sleep
         self.journal = Journal(db, clock)
@@ -226,15 +243,16 @@ class Engineer:
 
     def report(self, run, fault, outcome, after, scan, repair=None):
         unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if check not in scan.endpoints]
-        return report_line(run, fault, outcome, after, scan, self.config.irc["channel"], NEXT_STEPS[outcome],
+        return report_line(run, fault, outcome, after, scan, self.config.irc.channel, NEXT_STEPS[outcome],
                            repair.reason if repair else None, unverified)
 
     def reconcile(self, scan):
         # No action is replayed on startup. Observe system state and finish the interrupted run.
         for run, fault in self.journal.recover():
             outcome, after, verification = self.verdict(fault, scan)
-            self.journal.settle(run, fault, outcome, verification, int(self.clock()) + 60,
-                                report=self.report(run, fault, outcome, after, scan))
+            attempts = self.journal.attempts(fault.key, fault.action.value)
+            self.journal.settle(run, fault, outcome, verification, report=self.report(run, fault, outcome, after, scan),
+                                retry_after=backoff(fault, outcome, attempts, recovered=True))
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
@@ -253,15 +271,16 @@ class Engineer:
         target, action = fault.key, fault.action
         attempts = self.journal.attempts(target, action.value)
         observe = action in OBSERVED
-        if self.journal.blocked(target, action.value) or observe and attempts:
-            return scan
-        delay = min(3600, 60 * 2 ** min(attempts, 6))
-        run = self.journal.begin(fault, attempts, delay)
+        # One reinstall can cover several broken units, so a reapply is not retried under a new unit name either.
+        shared = Action.REAPPLY.value if action is Action.REAPPLY else None
+        if self.journal.blocked(target, shared) or observe and attempts:
+            return scan, False
+        run = self.journal.begin(fault)
         repair = None
         if observe:
             self.novel_fault(fault)
         else:
-            repair = self.fleet.reapply() if action is Action.REAPPLY else self.fleet.start_unit(target, action)
+            repair = self.fleet.repair(fault)
             # Units can start before their sockets open. Verify the actual service after a short grace period.
             if repair.status is RepairStatus.APPLIED:
                 self.sleep(2)
@@ -274,20 +293,20 @@ class Engineer:
                     scan = replace(scan, units={**scan.units, target: False}, faults={**scan.faults, target: Fault(
                         target, "restarted again", "unit did not stay up after the repair", action)})
         outcome, after, verification = self.verdict(fault, scan, repair)
-        # A reload only refreshes systemd's definitions; a persistent fault can reapply next pass.
-        retry = int(self.clock()) + (0 if action is Action.RELOAD and outcome is Outcome.UNRESOLVED else delay)
         deferred = outcome is Outcome.DEFERRED
-        self.journal.settle(run, fault, outcome, verification, retry, attempts if deferred else attempts + 1,
-                            None if deferred else self.report(run, fault, outcome, after, scan, repair))
-        return scan
+        self.journal.settle(run, fault, outcome, verification,
+                            report=None if deferred else self.report(run, fault, outcome, after, scan, repair),
+                            retry_after=backoff(fault, outcome, attempts, recovered=False))
+        return scan, deferred
 
     def record_pass(self, scan, **extra):
         self.journal.set_status("lastPass", {"at": int(self.clock()), "checks": scan.checks(),
                                              "faults": list(scan.faults), **extra})
 
-    def observe_only(self, fault, config_ok, **extra):
+    def observe_only(self, fault, config_ok=None, **extra):
         """Record fault without changing anything, report it once, and send any queued reports."""
-        self.record_pass(self.attempt(fault, ScanResult({}, {}, config_ok, {fault.key: fault})), **extra)
+        scan, _ = self.attempt(fault, ScanResult({}, {}, config_ok, {fault.key: fault}))
+        self.record_pass(scan, **extra)
         self.flush()
 
     def flush(self):
@@ -296,12 +315,12 @@ class Engineer:
             return
         config = self.config.irc
         try:
-            with self.connect(config) as irc:
+            with self.connect(config, "Subspace Chief Engineer") as irc:
                 for run, message in queued:
                     # IRC has no idempotency key. After a send without a confirmed echo, hold the
                     # receipt for inspection instead of duplicating a possibly published report.
                     self.journal.mark_report(run, "sending")
-                    irc.announce(config["channel"], message)
+                    irc.announce(config.channel, message)
                     self.journal.mark_report(run, "sent")
         except (OSError, IrcError):
             self.journal.mark_report(None, "uncertain")
@@ -317,7 +336,7 @@ class Engineer:
             minutes = (now - since) // 60
             fault = Fault(INSTALLER, f"held for {minutes} min", "an installer or maintenance has held its lock "
                           "across passes")
-            self.observe_only(fault, True, **held)
+            self.observe_only(fault, **held)
         else:
             self.journal.set_status("lastPass", {"at": now, **held})
 
@@ -325,21 +344,23 @@ class Engineer:
         lock = self.fleet.installer_lock()
         if lock is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
-            self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"), True)
+            self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"))
             return
         if lock is LockState.HELD or self.fleet.reapply_busy():
             self.defer()
             return
-        self.journal.set_status("installerHeldSince", None)
         scan = self.fleet.scan()
         self.reconcile(scan)
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # Re-scan after each action so one repair cannot cause redundant restarts of other affected units, and
         # attempt each later fault as the latest scan sees it.
-        planned = {key: self.next_fault(fault) for key, fault in scan.faults.items()}
-        for key in sorted(planned, key=lambda key: planned[key].action is not Action.REAPPLY):
-            if key in scan.faults:
-                scan = self.attempt(self.next_fault(scan.faults[key]), scan)
+        for key in sorted(scan.faults, key=lambda key: self.next_fault(scan.faults[key]).action is not Action.REAPPLY):
+            if (current := scan.faults.get(key)) is not None:
+                scan, busy = self.attempt(self.next_fault(current), scan)
+                if busy:
+                    self.defer()
+                    return
+        self.journal.set_status("installerHeldSince", None)
         self.journal.expire(scan.faults)
         self.record_pass(scan)
         if scan.endpoints.get(IRC_CHECK):
@@ -356,28 +377,31 @@ def load_config(path):
     state_dir, fleet_config = (absolute(data.get(key), key) for key in ("stateDir", "fleetConfig"))
     components = mapping(data.get("components"), "components")
     require("subspace" in components, "components must include subspace")
-    # A reapply reads only components.subspace; every component is checked the same way.
+    checkout = None
     for name, component in components.items():
         component = mapping(component, f"components.{name}")
         ref = component.get("ref", "")
         require(ref is None or isinstance(ref, str) and SHA.fullmatch(ref),
                 f"components.{name}.ref must be a full lowercase commit SHA or null")
         if component.get("checkout") is not None:
-            absolute(component["checkout"], f"components.{name}.checkout")
+            path = Path(absolute(component["checkout"], f"components.{name}.checkout"))
+            if name == "subspace":
+                require(path != path.parent and ".." not in path.parts,
+                        "components.subspace.checkout must name a non-root directory without '..'")
+                checkout = path
     irc = mapping(data.get("irc"), "irc")
-    channel(irc.get("channel"), "irc.channel")
-    require(isinstance(irc.get("account"), str) and SLUG.fullmatch(irc["account"]), "irc.account must be an account")
-    host(irc.get("host"), "irc.host")
-    require(type(irc.get("tls")) is bool, "irc.tls must be true or false")
-    port(irc.get("port"), "irc.port")
-    require(isinstance(irc.get("password"), str) and irc["password"], "irc.password must be set")
-    if "caFile" in irc:
-        absolute(irc["caFile"], "irc.caFile")
+    name = checked_name(irc.get("account"), IRC_ACCOUNT, "irc.account")
+    password, tls = irc.get("password"), irc.get("tls")
+    require(isinstance(password, str) and password, "irc.password must be set")
+    require(type(tls) is bool, "irc.tls must be true or false")
+    irc_settings = IrcSettings(host(irc.get("host"), "irc.host"), port(irc.get("port"), "irc.port"), tls, name, password,
+                               channel(irc.get("channel"), "irc.channel"),
+                               absolute(irc["caFile"], "irc.caFile") if "caFile" in irc else None)
     units = data.get("units")
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
-    return EngineerConfig(Path(state_dir), fleet_config, interval, irc, dict(components["subspace"]),
+    return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout,
                           tuple(unit for unit in supported if unit not in SELF), skipped)
 
 
@@ -414,17 +438,7 @@ def main():
     directory = config.state_dir
     database = directory / "engineer.sqlite3"
     if args.verb == "status":
-        skipped = {"skippedUnits": list(config.skipped_units)}
-        if not database.exists():
-            print(json.dumps({**skipped, "lastPass": None, "lastRun": None, "reports": {}}))
-            return
-        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-            db.row_factory = sqlite3.Row
-            last = db.execute("SELECT value FROM status WHERE key='lastPass'").fetchone()
-            run = db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
-            print(json.dumps({**skipped, "lastPass": json.loads(last[0]) if last else None,
-                              "lastRun": dict(run) if run else None,
-                              "reports": dict(db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}))
+        print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
         return
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
@@ -434,7 +448,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except InputError as error:
-        sys.exit(f"Engineer configuration: {error}.")
+    except Invalid as error:
+        sys.exit(f"Engineer configuration: {str(error).rstrip('.')}.")
     except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
         sys.exit("Engineer could not load its configuration or local state.")
