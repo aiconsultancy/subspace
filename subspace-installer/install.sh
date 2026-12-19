@@ -214,7 +214,7 @@ uninstall() {
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
     revoke_engineer_sudo
-    rm -f -- "$etc/engineer.json"
+    rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 -B "$here/vm/private_network.py" "${ingress_cleanup[@]}"
