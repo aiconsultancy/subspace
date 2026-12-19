@@ -317,6 +317,8 @@ fn take_cursor_glyph(text: &mut String, cells: &[RowCell], cursor: Option<(u16, 
     }
     if let Some(cell) = cells.get(usize::from(column)) {
         text.clone_from(&cell.text);
+    } else {
+        text.clear();
     }
 }
 

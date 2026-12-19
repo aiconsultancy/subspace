@@ -32,7 +32,14 @@ pub(crate) fn maybe_apply_topology_fallback(
     cx: &mut Context<SessionFlow>,
 ) -> bool {
     if board.live.matches_snapshot_revision(fleet_id, feed_rev) {
-        return board.live.unsupported_fleet.as_deref() == Some(fleet_id);
+        if board.live.unsupported_fleet.as_deref() == Some(fleet_id) {
+            board.live.banner = Some((
+                FALLBACK_BANNER_TITLE.to_owned(),
+                FALLBACK_BANNER_DETAIL.to_owned(),
+            ));
+            return true;
+        }
+        return false;
     }
     board.live.last_snapshot_revision = Some((fleet_id.to_owned(), feed_rev));
     let snapshot = api.read(cx).snapshot(fleet_id);
