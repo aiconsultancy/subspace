@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { listAuditWith } from "../src/audit";
 import { openSqlite } from "../src/db/sqlite";
@@ -13,6 +13,9 @@ import { issueTimelineWith } from "../src/stores/issue-comments/policy";
 import { sqliteIssueCommentReadStore } from "../src/stores/issue-comments/sqlite";
 import { listProjectUpdatesWith } from "../src/stores/project-updates/policy";
 import { projectUpdatesSqlite } from "../src/stores/project-updates/sqlite";
+import { issueViewReadsSqlite } from "../src/stores/issue-views/sqlite";
+import { countIssuesSqliteInTx } from "../src/stores/issue-list/sqlite";
+import { listViewsWith } from "../src/views";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
@@ -208,28 +211,38 @@ describe("SQL keyset pagination", () => {
     });
   });
 
-  test("issue timeline bounds SQL fetches to limit + 1 and breaks timestamp ties by ID", async () => {
+  test("issue timeline bounds SQL fetches to limit + 1, breaks timestamp ties by ID, and matches uppercase comment UUIDs", async () => {
     await withSeededDb(async (path) => {
       const tTie = new Date("2026-06-01T10:00:00.000Z");
-      const ids = [uuid(0x3001), uuid(0x3002), uuid(0x3003)];
+      const ids = [uuid(0x3001), uuid(0x3002), uuid(0x3003), uuid(0x3004), uuid(0x3005)];
+      const commentId = uuid(0x3100);
       await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
             const db = yield* openSqlite(path);
+            yield* db.insert(sqlite.comments).values({
+              id: commentId,
+              organisationId: ORG,
+              issueId: ISSUE,
+              authorId: USER,
+              body: "Uppercase reference test",
+              createdAt: tTie,
+            });
             yield* db.insert(sqlite.issueActivity).values(
-              ids.map((id) => ({
+              ids.map((id, idx) => ({
                 id,
                 organisationId: ORG,
                 issueId: ISSUE,
                 actorId: USER,
                 source: "rest" as const,
-                kind: "issue.changed",
-                data: {},
+                kind: idx === 0 ? "comment.created" : "issue.changed",
+                data: idx === 0 ? { commentId: commentId.toUpperCase() } : {},
                 createdAt: tTie,
               })),
             );
             const member = yield* loadMember(db);
             const limits: (number | undefined)[] = [];
+            const fetchedCounts: number[] = [];
             yield* db.transaction((tx) =>
               Effect.gen(function* () {
                 const base = sqliteIssueCommentReadStore(tx, member);
@@ -237,19 +250,33 @@ describe("SQL keyset pagination", () => {
                   ...base,
                   timeline: (issueId: string, page?: Parameters<typeof base.timeline>[1]) => {
                     limits.push(page?.limit);
-                    return base.timeline(issueId, page);
+                    return base.timeline(issueId, page).pipe(
+                      Effect.tap((rows) =>
+                        Effect.sync(() => {
+                          fetchedCounts.push(rows.length);
+                        }),
+                      ),
+                    );
                   },
                 };
                 const first = yield* issueTimelineWith(spy, member, "KEY-1", { limit: 2 });
                 expect(first.items.map((i) => i.id)).toEqual([ids[0]!, ids[1]!]);
+                expect(first.items[0]?.comment?.id).toBe(commentId);
                 expect(first.nextCursor).not.toBeNull();
                 const second = yield* issueTimelineWith(spy, member, "KEY-1", {
                   limit: 2,
                   cursor: first.nextCursor!,
                 });
-                expect(second.items.map((i) => i.id)).toEqual([ids[2]!]);
-                expect(second.nextCursor).toBeNull();
-                expect(limits).toEqual([3, 3]);
+                expect(second.items.map((i) => i.id)).toEqual([ids[2]!, ids[3]!]);
+                expect(second.nextCursor).not.toBeNull();
+                const third = yield* issueTimelineWith(spy, member, "KEY-1", {
+                  limit: 2,
+                  cursor: second.nextCursor!,
+                });
+                expect(third.items.map((i) => i.id)).toEqual([ids[4]!]);
+                expect(third.nextCursor).toBeNull();
+                expect(limits).toEqual([3, 3, 3]);
+                expect(fetchedCounts).toEqual([3, 3, 1]);
               }),
             );
           }),
@@ -344,7 +371,7 @@ describe("SQL keyset pagination", () => {
     });
   });
 
-  test("deployment statuses bound SQL fetches and preserve lexicographical tie-breaking", async () => {
+  test("deployment statuses bound SQL fetches and preserve bytewise composite suffix ordering", async () => {
     await withSeededDb(async (path) => {
       const tTie = new Date("2026-06-01T12:00:00.000Z");
       await Effect.runPromise(
@@ -352,6 +379,11 @@ describe("SQL keyset pagination", () => {
           Effect.gen(function* () {
             const db = yield* openSqlite(path);
             const member = yield* loadMember(db);
+            yield* db.insert(sqlite.projectRepositories).values({
+              organisationId: ORG,
+              projectId: PROJECT,
+              repository: "acme/app2",
+            });
             yield* db.insert(sqlite.githubDeploymentStatuses).values([
               {
                 organisationId: ORG,
@@ -383,9 +415,30 @@ describe("SQL keyset pagination", () => {
                 sha: "0".repeat(40),
                 occurredAt: tTie,
               },
+              {
+                organisationId: ORG,
+                repository: "acme/app2",
+                deploymentId: 1,
+                statusId: 1,
+                environment: "prod",
+                state: "success",
+                sha: "0".repeat(40),
+                occurredAt: tTie,
+              },
+              {
+                organisationId: ORG,
+                repository: "acme/app2",
+                deploymentId: 2,
+                statusId: 1,
+                environment: "prod",
+                state: "success",
+                sha: "0".repeat(40),
+                occurredAt: tTie,
+              },
             ]);
             const store = githubReadSettingsSqlite(db);
             const limits: (number | undefined)[] = [];
+            const fetchedCounts: number[] = [];
             const spyStore = {
               ...store,
               reads: <A, E>(
@@ -398,24 +451,95 @@ describe("SQL keyset pagination", () => {
                     ...reads,
                     deploymentStatuses: (org, projectId, page) => {
                       limits.push(page?.limit);
-                      return reads.deploymentStatuses(org, projectId, page);
+                      return reads.deploymentStatuses(org, projectId, page).pipe(
+                        Effect.tap((rows) =>
+                          Effect.sync(() => {
+                            fetchedCounts.push(rows.length);
+                          }),
+                        ),
+                      );
                     },
                   }),
                 ),
             };
+            // Legacy bytewise key places "acme/app2:..." before "acme/app:..." because '2' (0x32) < ':' (0x3a).
             const p1 = yield* listDeploymentStatusesWith(spyStore, member, "KEY", { limit: 2 });
-            expect(p1.items.map((s) => `${s.deploymentId}:${s.statusId}`)).toEqual([
-              "10:10",
-              "10:2",
+            expect(p1.items.map((s) => `${s.repository}:${s.deploymentId}:${s.statusId}`)).toEqual([
+              "acme/app2:1:1",
+              "acme/app2:2:1",
             ]);
             expect(p1.nextCursor).not.toBeNull();
             const p2 = yield* listDeploymentStatusesWith(spyStore, member, "KEY", {
               limit: 2,
               cursor: p1.nextCursor!,
             });
-            expect(p2.items.map((s) => `${s.deploymentId}:${s.statusId}`)).toEqual(["2:10"]);
-            expect(p2.nextCursor).toBeNull();
-            expect(limits).toEqual([3, 3]);
+            expect(p2.items.map((s) => `${s.repository}:${s.deploymentId}:${s.statusId}`)).toEqual([
+              "acme/app:10:10",
+              "acme/app:10:2",
+            ]);
+            expect(p2.nextCursor).not.toBeNull();
+            const p3 = yield* listDeploymentStatusesWith(spyStore, member, "KEY", {
+              limit: 2,
+              cursor: p2.nextCursor!,
+            });
+            expect(p3.items.map((s) => `${s.repository}:${s.deploymentId}:${s.statusId}`)).toEqual([
+              "acme/app:2:10",
+            ]);
+            expect(p3.nextCursor).toBeNull();
+            expect(limits).toEqual([3, 3, 3]);
+            expect(fetchedCounts).toEqual([3, 3, 1]);
+          }),
+        ),
+      );
+    });
+  });
+
+  test("listViewsWith resolves saved views with uppercase projectId references", async () => {
+    await withSeededDb(async (path) => {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            const member = yield* loadMember(db);
+            yield* db.insert(sqlite.issueViews).values({
+              id: uuid(0x6001),
+              organisationId: ORG,
+              ownerId: USER,
+              visibility: "personal",
+              name: "Uppercase project",
+              nameKey: "uppercase project",
+              definition: { version: 1, tab: "all", projectId: PROJECT.toUpperCase() },
+              version: 1,
+            });
+            const page = yield* db.transaction((tx) =>
+              listViewsWith(issueViewReadsSqlite(tx), member, {}, (scope, filters) =>
+                countIssuesSqliteInTx(tx, scope, filters),
+              ),
+            );
+            expect(page.items).toHaveLength(1);
+            expect(page.items[0]?.resolution.unavailable).toEqual([]);
+            expect(page.items[0]?.issueCount.value).toBe(1);
+          }),
+        ),
+      );
+    });
+  });
+
+  test("SQLite PRAGMA data_version advances on a separate connection's commit", async () => {
+    await withSeededDb(async (path) => {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const reader = yield* openSqlite(path);
+            const [before] = yield* reader.all<{ data_version: number }>(sql`pragma data_version`);
+            // Simulate an external CLI process (such as auth:member --deactivate) writing on its own connection.
+            const external = yield* openSqlite(path);
+            yield* external
+              .update(sqlite.users)
+              .set({ active: false })
+              .where(eq(sqlite.users.id, USER));
+            const [after] = yield* reader.all<{ data_version: number }>(sql`pragma data_version`);
+            expect(after?.data_version).not.toBe(before?.data_version);
           }),
         ),
       );

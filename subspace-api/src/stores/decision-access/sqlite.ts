@@ -6,6 +6,7 @@ import { approvalCandidatesWith } from "../approval-approvers/policy";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { issueDocuments, issues, users } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
+import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableIssueExistsSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
@@ -39,7 +40,7 @@ export function decisionApprovalReadsSqlite(
     string,
     Pick<ApprovalDocument, "type" | "documentTypeId"> | undefined
   >();
-  const canReadTargetCache = new Map<string, boolean>();
+  const canReadTargetCache = new WeakMap<InitiativePolicy, Map<string, boolean>>();
   const candidateCache = new Map<string, boolean>();
   return {
     preloadMembers: (ids) => {
@@ -98,7 +99,8 @@ export function decisionApprovalReadsSqlite(
         .pipe(Effect.map(([row]) => row)),
     canReadTarget: (policy, ref) => {
       const key = targetKey(ref);
-      if (canReadTargetCache.has(key)) return Effect.succeed(canReadTargetCache.get(key)!);
+      let policyCache = canReadTargetCache.get(policy);
+      if (policyCache?.has(key)) return Effect.succeed(policyCache.get(key)!);
       return db
         .select({ id: issueDocuments.id })
         .from(issueDocuments)
@@ -114,7 +116,11 @@ export function decisionApprovalReadsSqlite(
         .pipe(
           Effect.map(([row]) => {
             const readable = Boolean(row);
-            canReadTargetCache.set(key, readable);
+            if (!policyCache) {
+              policyCache = new Map();
+              canReadTargetCache.set(policy, policyCache);
+            }
+            policyCache.set(key, readable);
             return readable;
           }),
         );

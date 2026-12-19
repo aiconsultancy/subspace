@@ -270,7 +270,7 @@ export function issueTimelineWith(
         Effect.gen(function* () {
           const media = row.deletedAt ? [] : yield* store.media(row.issueId, row.body, false);
           return [
-            row.id,
+            row.id.toLowerCase(),
             {
               id: row.id,
               issueId: row.issueId,
@@ -301,7 +301,7 @@ export function issueTimelineWith(
       return {
         ...activityDto({ ...event, data: data[index]! }, actor),
         displayAt: dateTime(event.createdAt),
-        comment: commentId ? (commentsById.get(commentId) ?? null) : null,
+        comment: commentId ? (commentsById.get(commentId.toLowerCase()) ?? null) : null,
       };
     });
     return { nextCursor, items, references: { decisions } };

@@ -1,5 +1,5 @@
 import { DecisionChangeEvent } from "./decision-activity";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Option, Queue, Schedule, Schema, Stream } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
@@ -45,6 +45,7 @@ const Notification = Schema.fromJsonString(
     Schema.Struct({
       organisationId: Uuid,
       projectId: Uuid,
+      currentProjectId: Schema.optional(Uuid),
       parentProjectId: Schema.optional(Schema.NullOr(Uuid)),
       ...Change.fields,
     }),
@@ -61,6 +62,7 @@ type DecisionChange = typeof DecisionChangeEvent.Type;
 type IssueUpdate = {
   event: "issueChanged";
   projectId: string;
+  currentProjectId?: string;
   parentProjectId?: string | null;
   data: IssueChange;
 };
@@ -95,10 +97,10 @@ function decodeUpdate(payload: string): { organisationId: string; update: Update
       organisationId,
       update: { event: "decisionChanged", projectId: data.projectId, data },
     };
-  const { projectId, parentProjectId, ...issue } = data;
+  const { projectId, currentProjectId, parentProjectId, ...issue } = data;
   return {
     organisationId,
-    update: { event: "issueChanged", projectId, parentProjectId, data: issue },
+    update: { event: "issueChanged", projectId, currentProjectId, parentProjectId, data: issue },
   };
 }
 
@@ -241,6 +243,11 @@ function resolveIssueWithCachedParent(
   update: IssueUpdate,
 ): IssueChange | undefined {
   if (access.isAdmin) return update.data;
+  // Move notices routed to the old project carry the destination identifier; verify current placement.
+  if (update.data.action === "issueMoved") return undefined;
+  if (update.currentProjectId !== undefined && update.currentProjectId !== update.projectId) {
+    return undefined;
+  }
   if (!update.data.parentIdentifier) return { ...update.data, parentIdentifier: null };
   if (update.parentProjectId !== undefined) {
     return {
@@ -336,7 +343,14 @@ function postgresStreamAccess(
           rows.map(({ id }) => id),
           requested,
           update,
-          (change, visible) => visiblePostgresUpdate(tx, actor, change, visible),
+          (change, visible) =>
+            visiblePostgresUpdate(
+              tx,
+              actor.organisationId,
+              isAdministrator(actor),
+              change,
+              visible,
+            ),
         );
       }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -375,7 +389,8 @@ function sqliteStreamAccess(
           rows.map(({ id }) => id),
           requested,
           update,
-          (change, visible) => visibleSqliteUpdate(tx, actor, change, visible),
+          (change, visible) =>
+            visibleSqliteUpdate(tx, actor.organisationId, isAdministrator(actor), change, visible),
         );
       }),
     ),
@@ -390,10 +405,15 @@ export function streamAccess(member: Member, requested: ReadonlySet<string>, upd
   });
 }
 
-function visiblePostgresUpdate(db: Db, actor: Member, update: IssueUpdate, visible: string[]) {
+function visiblePostgresUpdate(
+  db: Db,
+  organisationId: string,
+  admin: boolean,
+  update: IssueUpdate,
+  visible: string[],
+) {
   return Effect.gen(function* () {
-    if (isAdministrator(actor)) return update.data;
-    const { organisationId } = actor;
+    if (admin) return update.data;
     const [row] = yield* db
       .select({ id: issues.id, parentId: issues.parentId })
       .from(issues)
@@ -423,13 +443,13 @@ function visiblePostgresUpdate(db: Db, actor: Member, update: IssueUpdate, visib
 
 function visibleSqliteUpdate(
   db: Pick<SqliteDatabase, "select">,
-  actor: Member,
+  organisationId: string,
+  admin: boolean,
   update: IssueUpdate,
   visible: string[],
 ) {
   return Effect.gen(function* () {
-    if (isAdministrator(actor)) return update.data;
-    const { organisationId } = actor;
+    if (admin) return update.data;
     const [row] = yield* db
       .select({ id: sqlite.issues.id, parentId: sqlite.issues.parentId })
       .from(sqlite.issues)
@@ -457,11 +477,28 @@ function visibleSqliteUpdate(
   });
 }
 
-function visibleIssueOnBackend(member: Member, update: IssueUpdate, visible: string[]) {
+function visibleIssueOnBackend(
+  organisationId: string,
+  admin: boolean,
+  update: IssueUpdate,
+  visible: string[],
+) {
   return onBackend({
-    postgres: (db) => visiblePostgresUpdate(db, member, update, visible),
+    postgres: (db) => visiblePostgresUpdate(db, organisationId, admin, update, visible),
     sqlite: ({ db }) =>
-      sqliteReadSnapshot(db.transaction((tx) => visibleSqliteUpdate(tx, member, update, visible))),
+      sqliteReadSnapshot(
+        db.transaction((tx) => visibleSqliteUpdate(tx, organisationId, admin, update, visible)),
+      ),
+  });
+}
+
+function readExternalVersionOnBackend() {
+  return onBackend({
+    postgres: () => Effect.succeed(0),
+    sqlite: ({ db }) =>
+      db
+        .all<{ data_version: number }>(sql`pragma data_version`)
+        .pipe(Effect.map(([row]) => row?.data_version ?? 0)),
   });
 }
 
@@ -483,7 +520,11 @@ function confirmStreamAccess<E, R>(
 function resolveCachedUpdate<E, R>(
   access: Access,
   update: Exclude<Update, "accessChanged">,
-  resolveIssue: (update: IssueUpdate, visible: string[]) => Effect.Effect<IssueChange | null, E, R>,
+  resolveIssue: (
+    update: IssueUpdate,
+    visible: string[],
+    isAdmin: boolean,
+  ) => Effect.Effect<IssueChange | null, E, R>,
 ): Effect.Effect<Access["data"], E, R> {
   if (!access.projects.has(update.projectId)) return Effect.succeed(null);
   if (access.mode === "organisation") return Effect.succeed(update.data);
@@ -498,7 +539,7 @@ function resolveCachedUpdate<E, R>(
       const fast = resolveIssueWithCachedParent(access, update);
       return fast !== undefined
         ? Effect.succeed(fast)
-        : resolveIssue(update, [...access.readableProjects]);
+        : resolveIssue(update, [...access.readableProjects], access.isAdmin);
     }
   }
 }
@@ -509,21 +550,34 @@ export type StreamSubscriber = Subscriber & {
 
 /**
  * Formats queued updates for one SSE subscriber using cached access until `accessChanged`
- * advances `subscriber.accessRevision`.
+ * advances `subscriber.accessRevision` or an external SQLite writer increments `data_version`.
  */
 export function subscriberChangesStream<E, R>(
   subscriber: StreamSubscriber,
-  initial: { readonly access: Access; readonly revision: number },
+  initial: {
+    readonly access: Access;
+    readonly revision: number;
+    readonly externalVersion?: number;
+  },
   resolveAccess: (update?: Update) => Effect.Effect<Access, E, R>,
-  resolveIssue: (update: IssueUpdate, visible: string[]) => Effect.Effect<IssueChange | null, E, R>,
+  resolveIssue: (
+    update: IssueUpdate,
+    visible: string[],
+    isAdmin: boolean,
+  ) => Effect.Effect<IssueChange | null, E, R>,
+  readExternalVersion?: () => Effect.Effect<number, E, R>,
 ) {
   let access = initial.access;
   let cachedRevision = initial.revision;
+  let cachedExternalVersion = initial.externalVersion;
   return Stream.fromQueue(subscriber.queue).pipe(
     Stream.mapEffect((update) =>
       Effect.gen(function* () {
         const handleRefresh = (refreshUpdate: Update) =>
           Effect.gen(function* () {
+            if (readExternalVersion) {
+              cachedExternalVersion = yield* readExternalVersion();
+            }
             const confirmed = yield* confirmStreamAccess(subscriber, resolveAccess, refreshUpdate);
             cachedRevision = confirmed.revision;
             if (confirmed.access.fingerprint !== access.fingerprint) {
@@ -542,11 +596,21 @@ export function subscriberChangesStream<E, R>(
             return `event: ${refreshUpdate.event}\ndata: ${JSON.stringify(data)}\n\n`;
           });
 
-        if (update === "accessChanged" || subscriber.accessRevision !== cachedRevision) {
+        const externalChanged = readExternalVersion
+          ? (yield* readExternalVersion()) !== cachedExternalVersion
+          : false;
+        if (
+          update === "accessChanged" ||
+          subscriber.accessRevision !== cachedRevision ||
+          externalChanged
+        ) {
           return yield* handleRefresh(update);
         }
         const data = yield* resolveCachedUpdate(access, update, resolveIssue);
-        if (subscriber.accessRevision !== cachedRevision) {
+        const postExternalChanged = readExternalVersion
+          ? (yield* readExternalVersion()) !== cachedExternalVersion
+          : false;
+        if (subscriber.accessRevision !== cachedRevision || postExternalChanged) {
           return yield* handleRefresh(update);
         }
         if (!data) return null;
@@ -589,14 +653,23 @@ function subscribe(references: readonly string[]) {
       () => Effect.sync(() => hub.remove(subscriber)),
     );
     const resolveAccess = (update?: Update) => streamAccess(member, requested, update);
-    const initial = yield* confirmStreamAccess(subscriber, resolveAccess);
+    const initialExternalVersion = yield* readExternalVersionOnBackend();
+    const initial = {
+      ...(yield* confirmStreamAccess(subscriber, resolveAccess)),
+      externalVersion: initialExternalVersion,
+    };
     if (!requested.size && initial.access.mode !== "scoped")
       return yield* Effect.fail(problem(400, "Supply at least one project."));
     if (initial.access.projects.size !== requested.size)
       return yield* Effect.fail(problem(404, "Project unavailable."));
     const lifetime = Math.max(0, Math.min(180_000, member.tokenExpiresAt * 1000 - Date.now()));
-    const changes = subscriberChangesStream(subscriber, initial, resolveAccess, (update, visible) =>
-      visibleIssueOnBackend(member, update, visible),
+    const changes = subscriberChangesStream(
+      subscriber,
+      initial,
+      resolveAccess,
+      (update, visible, admin) =>
+        visibleIssueOnBackend(member.organisationId, admin, update, visible),
+      selected.backend === "sqlite" ? readExternalVersionOnBackend : undefined,
     ).pipe(
       Stream.catch(() => Stream.empty),
       Stream.provideService(SelectedDatabase, selected),

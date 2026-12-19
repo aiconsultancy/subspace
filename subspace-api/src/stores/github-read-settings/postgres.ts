@@ -35,6 +35,7 @@ const query = githubProjectQueries(
     githubDeploymentStatuses,
   },
   sql`date_trunc('milliseconds', ${githubDeploymentStatuses.occurredAt})`,
+  sql.raw('collate "C"'),
 );
 
 function readsPostgres(db: EffectPgDatabase): GithubReadReads {

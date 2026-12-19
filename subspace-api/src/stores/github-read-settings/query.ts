@@ -1,4 +1,17 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql, type SQLWrapper } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  or,
+  sql,
+  type SQL,
+  type SQLWrapper,
+} from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
@@ -36,7 +49,10 @@ export function githubProjectQueries(
     githubDeploymentStatuses,
   }: RepositoryTables,
   deploymentMilliseconds = sql`${githubDeploymentStatuses.occurredAt}`,
+  compositeCollation: SQL = sql.raw("collate binary"),
 ) {
+  // Preserve bytewise ordering of the legacy composite suffix "<repository>:<deploymentId>:<statusId>".
+  const compositeSuffix = sql`(${githubDeploymentStatuses.repository} || ':' || cast(${githubDeploymentStatuses.deploymentId} as text) || ':' || cast(${githubDeploymentStatuses.statusId} as text)) ${compositeCollation}`;
   return {
     pullJoin: (org: string) =>
       and(
@@ -59,38 +75,20 @@ export function githubProjectQueries(
       ),
     deploymentJoin: (org: string, projectId: string) =>
       repositoryMapping(projectRepositories, org, projectId, githubDeploymentStatuses.repository),
-    deploymentOrder: [
-      desc(deploymentMilliseconds),
-      asc(githubDeploymentStatuses.repository),
-      asc(sql`cast(${githubDeploymentStatuses.deploymentId} as text)`),
-      asc(sql`cast(${githubDeploymentStatuses.statusId} as text)`),
-    ] as const,
+    deploymentOrder: [desc(deploymentMilliseconds), asc(compositeSuffix)] as const,
     deploymentWhere: (org: string, after?: DeploymentStatusCursor) => {
       const afterTime = after
         ? sql.param(after.occurredAt, githubDeploymentStatuses.occurredAt)
         : undefined;
-      const deploymentIdText = sql`cast(${githubDeploymentStatuses.deploymentId} as text)`;
-      const statusIdText = sql`cast(${githubDeploymentStatuses.statusId} as text)`;
+      const afterSuffix = after
+        ? `${after.repository}:${after.deploymentId}:${after.statusId}`
+        : undefined;
       return and(
         eq(githubDeploymentStatuses.organisationId, org),
-        after && afterTime
+        after && afterTime && afterSuffix
           ? or(
               lt(deploymentMilliseconds, afterTime),
-              and(
-                eq(deploymentMilliseconds, afterTime),
-                gt(githubDeploymentStatuses.repository, after.repository),
-              ),
-              and(
-                eq(deploymentMilliseconds, afterTime),
-                eq(githubDeploymentStatuses.repository, after.repository),
-                gt(deploymentIdText, after.deploymentId),
-              ),
-              and(
-                eq(deploymentMilliseconds, afterTime),
-                eq(githubDeploymentStatuses.repository, after.repository),
-                eq(deploymentIdText, after.deploymentId),
-                gt(statusIdText, after.statusId),
-              ),
+              and(eq(deploymentMilliseconds, afterTime), gt(compositeSuffix, afterSuffix)),
             )
           : undefined,
       );

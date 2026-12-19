@@ -274,4 +274,42 @@ describe("the SQLite stream access", () => {
       }),
     );
   });
+
+  test("a source-side issueMoved notice does not disclose the hidden destination identifier", async () => {
+    await withSqlite((db) =>
+      Effect.gen(function* () {
+        const fixture = yield* seed(db);
+        const viewer = memberOf(fixture.org, fixture.viewer, "member");
+        const requested = new Set([fixture.home.id]);
+        yield* db
+          .update(sqlite.issues)
+          .set({
+            projectId: fixture.other.id,
+            stateId: fixture.other.stateId,
+            identifier: "OTH-42",
+            number: 42,
+          })
+          .where(eq(sqlite.issues.id, fixture.issue));
+
+        const movedNotice: Update = {
+          event: "issueChanged",
+          projectId: fixture.home.id,
+          currentProjectId: fixture.other.id,
+          parentProjectId: null,
+          data: {
+            projectKey: "HOM",
+            issueId: fixture.issue,
+            identifier: "OTH-42",
+            parentIdentifier: null,
+            version: 2,
+            action: "issueMoved",
+            actorType: "human",
+            occurredAt: created.toISOString(),
+          },
+        };
+        const moved = yield* readAccess(db, viewer, requested, movedNotice);
+        expect(moved.data).toBeNull();
+      }),
+    );
+  });
 });

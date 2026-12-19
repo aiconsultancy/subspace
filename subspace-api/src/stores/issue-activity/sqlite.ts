@@ -331,6 +331,7 @@ function appendSqliteIssueActivity(
         issueId: issue.id,
         identifier: issue.identifier,
         parentIdentifier: parent?.identifier ?? null,
+        currentProjectId: issue.projectId,
         parentProjectId: parent?.projectId ?? null,
         version: issue.version,
         auditId: stored.id,

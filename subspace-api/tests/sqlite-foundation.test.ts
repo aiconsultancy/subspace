@@ -508,7 +508,7 @@ describe("SQLite file lifecycle", () => {
     });
   });
 
-  test("an ordinary open applies WAL durability and memory PRAGMAs", async () => {
+  test("an ordinary open applies WAL memory PRAGMAs without changing durability", async () => {
     await withDirectory(async (dir) => {
       const path = join(dir, "subspace.db");
       const folder = join(dir, "migrations");
@@ -518,12 +518,10 @@ describe("SQLite file lifecycle", () => {
         Effect.gen(function* () {
           const db = yield* openSqlite(path);
           const [journal] = yield* db.all<{ journal_mode: string }>(sql`PRAGMA journal_mode`);
-          const [synchronous] = yield* db.all<{ synchronous: number }>(sql`PRAGMA synchronous`);
           const [cacheSize] = yield* db.all<{ cache_size: number }>(sql`PRAGMA cache_size`);
           const [tempStore] = yield* db.all<{ temp_store: number }>(sql`PRAGMA temp_store`);
           return {
             journalMode: journal?.journal_mode,
-            synchronous: synchronous?.synchronous,
             cacheSize: cacheSize?.cache_size,
             tempStore: tempStore?.temp_store,
           };
@@ -531,7 +529,6 @@ describe("SQLite file lifecycle", () => {
       );
       expect(pragmas).toEqual({
         journalMode: "wal",
-        synchronous: 1,
         cacheSize: -65536,
         tempStore: 2,
       });

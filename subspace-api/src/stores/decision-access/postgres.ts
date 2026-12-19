@@ -5,7 +5,11 @@ import { approvalCandidateReadsPostgres } from "../approval-approvers/postgres";
 import { approvalCandidatesWith } from "../approval-approvers/policy";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
-import { readableIssueExists, readableProjectIds } from "../../initiative-policy";
+import {
+  type InitiativePolicy,
+  readableIssueExists,
+  readableProjectIds,
+} from "../../initiative-policy";
 import { issueDocuments, issues, users } from "../../schema";
 import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
@@ -28,7 +32,7 @@ export function decisionApprovalReadsPostgres(
     string,
     Pick<ApprovalDocument, "type" | "documentTypeId"> | undefined
   >();
-  const canReadTargetCache = new Map<string, boolean>();
+  const canReadTargetCache = new WeakMap<InitiativePolicy, Map<string, boolean>>();
   const candidateCache = new Map<string, boolean>();
   return {
     preloadMembers: (ids) => {
@@ -87,7 +91,8 @@ export function decisionApprovalReadsPostgres(
         .pipe(Effect.map(([row]) => row)),
     canReadTarget: (policy, ref) => {
       const key = targetKey(ref);
-      if (canReadTargetCache.has(key)) return Effect.succeed(canReadTargetCache.get(key)!);
+      let policyCache = canReadTargetCache.get(policy);
+      if (policyCache?.has(key)) return Effect.succeed(policyCache.get(key)!);
       return db
         .select({ id: issueDocuments.id })
         .from(issueDocuments)
@@ -103,7 +108,11 @@ export function decisionApprovalReadsPostgres(
         .pipe(
           Effect.map(([row]) => {
             const readable = Boolean(row);
-            canReadTargetCache.set(key, readable);
+            if (!policyCache) {
+              policyCache = new Map();
+              canReadTargetCache.set(policy, policyCache);
+            }
+            policyCache.set(key, readable);
             return readable;
           }),
         );

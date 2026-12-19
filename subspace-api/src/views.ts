@@ -6,7 +6,7 @@ import { waitingForInitiative } from "./initiative-policy";
 import { Version } from "./initiative-contract";
 import { IssueFilter } from "./issue-contract";
 import type { IssueFilter as IssueFilters } from "./issue-filter";
-import { countIssuesPostgres } from "./issues";
+import { countIssuesPostgresInTx } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
@@ -357,7 +357,12 @@ function preloadViewReferences(
         [...group.ids],
         group.projectId,
       );
-      cache.set(key, new Map(rows.map((row) => [row.id, row])));
+      cache.set(
+        key,
+        new Map(
+          rows.map((row) => [group.filter === "projects" ? row.id.toLowerCase() : row.id, row]),
+        ),
+      );
     }
     const cachedReads: IssueViewReads = {
       ...reads,
@@ -367,7 +372,7 @@ function preloadViewReferences(
         if (!bucket) return reads.references(scope, scopePolicy, filter, ids, projectId);
         return Effect.succeed(
           ids.flatMap((id) => {
-            const found = bucket.get(id);
+            const found = bucket.get(filter === "projects" ? id.toLowerCase() : id);
             return found ? [found] : [];
           }),
         );
@@ -532,7 +537,7 @@ export const listViews = (member: Member, query: { limit?: number; cursor?: stri
       db.transaction(
         (tx) =>
           listViewsWith(issueViewReadsPostgres(tx), member, query, (scope, filters) =>
-            countIssuesPostgres(tx, scope, filters),
+            countIssuesPostgresInTx(tx, scope, filters),
           ),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
