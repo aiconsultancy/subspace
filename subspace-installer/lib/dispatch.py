@@ -41,7 +41,7 @@ def bundle(row, base):
     secrets = base / row["secrets"]
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
-        for name, _, _ in payload_entries():
+        for name, _, _ in payload_entries(optional=False):
             add(archive, name, (PACKAGE / name).read_bytes(), 0o700)
         for source, name in ((config, "fleet.json"), (secrets, "secrets.json")):
             flags = os.O_NONBLOCK | os.O_NOFOLLOW

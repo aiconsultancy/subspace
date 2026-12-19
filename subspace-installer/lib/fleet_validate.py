@@ -22,43 +22,49 @@ def require(condition, message="Invalid input."):
         raise Invalid(message)
 
 
-def checked_name(value, expression, label):
-    require(isinstance(value, str) and expression.fullmatch(value), f"Invalid {label}.")
+def mapping(value, label="health input", message=None):
+    require(isinstance(value, dict), message or f"{label} must be an object")
     return value
 
 
-def member_id(value, label="member ID"):
-    return checked_name(value, MEMBER_ID, label)
-
-
-def account(value, label="IRC account"):
-    return checked_name(value, ACCOUNT, label)
-
-
-def slug(value, label="fleet slug"):
-    return checked_name(value, SLUG, label)
-
-
-def port(value, label="port"):
-    require(type(value) is int and 1 <= value <= 65535, f"{label} must be a port number from 1 to 65535.")
+def checked_name(value, expression, label, message=None):
+    require(isinstance(value, str) and expression.fullmatch(value), message or f"Invalid {label}.")
     return value
 
 
-def absolute(value, label="path"):
+def member_id(value, label="member ID", message=None):
+    return checked_name(value, MEMBER_ID, label, message)
+
+
+def account(value, label="IRC account", message=None):
+    return checked_name(value, ACCOUNT, label, message)
+
+
+def slug(value, label="fleet slug", message=None):
+    return checked_name(value, SLUG, label, message)
+
+
+def port(value, label="port", message=None):
+    require(type(value) is int and 1 <= value <= 65535, message or f"{label} must be a port number from 1 to 65535.")
+    return value
+
+
+def absolute(value, label="path", message=None):
     require(isinstance(value, str) and Path(value).is_absolute() and "\0" not in value,
-            f"{label} must be an absolute path")
+            message or f"{label} must be an absolute path")
     return value
 
 
-def channel(value, label="IRC channel"):
-    require(isinstance(value, str) and CHANNEL.fullmatch(value), f"{label} must be a channel.")
+def channel(value, label="IRC channel", message=None):
+    require(isinstance(value, str) and CHANNEL.fullmatch(value), message or f"{label} must be a channel.")
     return value
 
 
-def host(value, label="host"):
+def host(value, label="host", message=None):
     """An IP address, normalised, or a host name in lower case whose IDNA form has labels of 1 to 63 letters,
     digits or hyphens, at most 253 characters in all."""
-    require(isinstance(value, str) and value and value == value.strip(), f"{label} must be a host name.")
+    message = message or f"{label} must be a host name."
+    require(isinstance(value, str) and value and value == value.strip(), message)
     try:
         return str(ipaddress.ip_address(value))
     except ValueError:
@@ -67,6 +73,5 @@ def host(value, label="host"):
         name = value.removesuffix(".").encode("idna").decode("ascii").lower()
     except UnicodeError:
         name = ""
-    require(0 < len(name) <= 253 and all(LABEL.fullmatch(part) for part in name.split(".")),
-            f"{label} must be a host name.")
+    require(0 < len(name) <= 253 and all(LABEL.fullmatch(part) for part in name.split(".")), message)
     return name
