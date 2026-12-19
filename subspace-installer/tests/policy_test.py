@@ -1,7 +1,6 @@
 """Offline checks for network, GitHub and workspace policy."""
 
 import contextlib
-import dataclasses
 import hashlib
 import io
 import ipaddress
@@ -1753,8 +1752,8 @@ class CaptainPolicyTests(unittest.TestCase):
             cfg = captain_fleet(tools)
             for person in cfg["members"]:
                 with self.subTest(tools=tools, officer=person["id"]):
-                    for rules in (runtime.harness_permissions(cfg, person), runtime.captain_permissions(cfg, person)):
-                        self.assertEqual(fixture.opencode_decision(rules, "question", ["*"]), "deny")
+                    for permissions in (runtime.harness_permissions(cfg, person), runtime.captain_permissions(cfg, person)):
+                        self.assertEqual(fixture.opencode_decision(permissions, "question", ["*"]), "deny")
 
     def test_a_delegate_captain_runs_any_command_but_writes(self):
         cfg = captain_fleet("delegate")

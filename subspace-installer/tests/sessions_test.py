@@ -789,8 +789,8 @@ class InstalledFleet(unittest.TestCase):
         drop_ins.mkdir()
         sudoers = Path(self.root.name) / "sudoers"
         sudoers.write_text(f"@includedir {drop_ins}\n")
-        for name, value in (("SUDOERS", sudoers), ("SUDO", sys.executable), ("VISUDO", sys.executable),
-                            ("SETUP_PAYLOAD", Path(self.root.name) / "bootstrap")):
+        for name, value in (("SUDOERS", sudoers), ("SUDO", (sys.executable,)), ("VISUDO", sys.executable),
+                            ("BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap")):
             self.start(patch.object(runtime.engineer_install, name, value))
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "engineer": {"irc-password": "fixture-engineer-password"}}
