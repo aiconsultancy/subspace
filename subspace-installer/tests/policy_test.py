@@ -1837,7 +1837,7 @@ class CaptainPolicyTests(unittest.TestCase):
                 path.write_bytes((dispatch.PACKAGE / name).read_bytes())
             # Import only the shipped runtime, with no modules from this checkout.
             subprocess.run([sys.executable, "-I", "-B", "-c",
-                            "import sys; sys.path.insert(0, 'lib'); import runtime, build_health"], cwd=root, check=True)
+                            "import sys; sys.path.insert(0, 'lib'); import runtime, build_health, medical, engineer"], cwd=root, check=True)
             with patch.object(roles, "ROLES", root / "lib/roles"):
                 cfg = captain_fleet()
                 docs = roles.role_documents(cfg, cfg["members"][1], None, Path("/h"))
@@ -4399,8 +4399,9 @@ class EngineerTests(unittest.TestCase):
             # The Engineer's own service accepts the settings and leaves its own service to systemd.
             import engineer
             loaded = engineer.load_config(root / "ETC" / "engineer.json")
-            self.assertEqual(loaded["skippedUnits"], [])
-            self.assertNotIn("subspace-fleet-engineer.service", loaded["units"])
+            self.assertEqual(loaded.skipped_units, ())
+            self.assertNotIn("subspace-fleet-engineer.service", loaded.units)
+            self.assertEqual((loaded.interval, loaded.irc["account"]), (300, "example-engineer"))
             # A re-run leaves every file as it was and renders the same units and settings.
             files = {path: os.stat(path).st_ino for path in root.rglob("*") if path.is_file()}
             (root / "STATE" / "engineer" / "journal").write_text("kept\n")
@@ -4434,9 +4435,10 @@ class EngineerTests(unittest.TestCase):
                 "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.SUBSPACE_REPO, "ref": "1" * 40})
             self.assertEqual(settings["deploymentRepository"], str(root / "STATE" / "engineer" / "deployment"))
             self.assertEqual(settings["deploymentRepositoryUrl"], url)
-            # Every component's ref is a full SHA, which the Engineer's own service requires.
+            # Every component's ref is a full lowercase SHA, which the Engineer's own service requires of each.
             import engineer
-            self.assertEqual(engineer.load_config(root / "ETC" / "engineer.json")["components"], settings["components"])
+            self.assertEqual(engineer.load_config(root / "ETC" / "engineer.json").subspace,
+                             settings["components"]["subspace"])
             # The record is descriptive: what is not valid is unknown, with one warning, and the install goes on.
             for record, origin, warned in (
                     ({"repo": None, "commit": None}, {"repo": None, "ref": None}, False),
