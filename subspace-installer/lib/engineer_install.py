@@ -8,7 +8,7 @@ import secrets
 import subprocess
 
 from engineer import BOOTSTRAP_CHECKOUT, SUDO
-from engineer_probes import ENGINEER_SERVICE
+from engineer_model import ENGINEER_SERVICE
 from toolchains import require
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
