@@ -19,6 +19,7 @@ import engineer_install  # noqa: E402
 import engineer_launcher as launcher  # noqa: E402
 from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS, ModelStatus  # noqa: E402
 from fleet_proxy import PROXY_KEY_ENV  # noqa: E402
+from runtime import harness_model, session_model  # noqa: E402
 
 
 PINNED_CLI = Path("/opt/subspace-fleet/bin/opencode")
@@ -89,11 +90,12 @@ class LauncherTest(unittest.TestCase):
         cli.chmod(0o700)
         self.secret = "synthetic-example-provider-secret"
         template = self.state / "engineer-opencode.json"
-        model = "openai-proxy/example-model#medium"
-        template.write_text(json.dumps(engineer_install.model_profile({"model": model, "providers": {}}, app)))
+        choice = {"family": "codex", "model": "example-model", "effort": "medium"}
+        self.expected_model = session_model(choice)
+        template.write_text(json.dumps(engineer_install.model_profile({"model": harness_model(choice), "providers": {}}, app)))
         self.settings = self.state / "engineer.json"
-        self.settings.write_text(json.dumps({"opencodeConfig": str(template), "proxyKey": self.secret, "sessionModel": {
-                                                 "providerID": "openai-proxy", "id": "example-model", "variant": "medium"}}))
+        self.settings.write_text(json.dumps({"opencodeConfig": str(template), "proxyKey": self.secret,
+                                             "sessionModel": self.expected_model}))
         self.transients = []
         self.active = False
         self.systemctl_rc = 0
@@ -121,6 +123,8 @@ class LauncherTest(unittest.TestCase):
         self.assertIn("--property=LogNamespace=subspace-fleet", args)
         self.assertIn("--property=StandardError=journal", args)
         self.assertIn("--unit=subspace-fleet-engineer-attempt-4.service", args)
+        self.assertEqual(args[-3], str(Path(launcher.__file__).resolve()))
+        self.assertEqual(args[-1], str(self.settings.resolve()))
         self.assertNotIn(self.secret, str(args))
         self.assertNotIn("LoadCredential", str(args))
         self.assertIsNone(kwargs["timeout"])
@@ -306,13 +310,15 @@ class LauncherTest(unittest.TestCase):
 
     def test_publishing_sweeps_stale_drafts_without_touching_recent_ones(self):
         private = launcher.attempt_path(self.state, 4)
-        private.parent.mkdir()
-        stale, recent = (private.parent / name for name in (".4-stale", ".4-recent"))
-        for directory in (stale, recent):
-            directory.mkdir()
-        os.utime(stale, (0, 0))
-        self.assertTrue(launcher.publish_attempt(private, self.context))
-        self.assertFalse(stale.exists())
+        private.mkdir(parents=True)
+        recent = private.parent / ".7-recent"
+        recent.mkdir()
+        for draft in (".4-stale", ".9-stale"):
+            stale = private.parent / draft
+            stale.mkdir()
+            os.utime(stale, (0, 0))
+            self.assertFalse(launcher.publish_attempt(private, self.context))
+            self.assertFalse(stale.exists())
         self.assertTrue(recent.exists())
 
     def test_missing_key_and_project_config_are_detected_inside_attempt(self):
@@ -340,13 +346,26 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             document, = [source["info"] for source in json.loads(result.stdout) if source.get("path") == str(profile)]
             self.assertEqual(document["agents"][MODEL_AGENT]["steps"], MODEL_STEPS)
-            self.assertEqual(document["tool_output"], {"max_lines": 200, "max_bytes": 16384})
+            self.assertEqual(document["tool_output"], engineer_install.TOOL_OUTPUT)
             self.assertEqual(document["shell"], str(self.shell))
             self.assertEqual(document["default_agent"], MODEL_AGENT)
             self.assertEqual(document["permissions"], engineer_install.MODEL_PERMISSIONS)
             self.assertEqual(document["plugins"], [])
             self.assertIn(document.get("mcp"), (None, {"servers": {}}))  # The pinned CLI omits empty MCP settings.
             self.assertEqual((document["update"], document["snapshots"]), ("disable", False))
+            # Import an empty fixture session, then exercise the pinned export without a provider call.
+            sid = "ses_example123"
+            fixture = private / "session.json"
+            fixture.write_text(json.dumps({"info": {
+                "id": sid, "projectID": "global", "location": {"directory": directory}, "title": "Fixture",
+                "time": {"created": 1, "updated": 1}, "model": self.expected_model, "cost": 0,
+                "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+            }, "messages": []}))
+            cli = [str(PINNED_CLI), "--standalone", "session"]
+            imported = subprocess.run([*cli, "import", str(fixture)], cwd=private, env=env, capture_output=True, timeout=15)
+            self.assertEqual(imported.returncode, 0, imported.stderr.decode())
+            exported = subprocess.check_output([*cli, "export", sid, "--sanitize"], cwd=private, env=env, timeout=15)
+            self.assertEqual(json.loads(exported)["info"]["model"], self.expected_model)
 
 
 if __name__ == "__main__":
