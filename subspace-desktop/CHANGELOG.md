@@ -4,6 +4,47 @@ Release Please adds an entry for each release of the Subspace App, from the
 conventional commits that touch `subspace-desktop/`. See
 [Releases](docs/ways-of-working.md#releases).
 
+## [0.20.1](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.20.0...subspace-desktop-v0.20.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **copilot-agents:** omit redundant unit binding in cache write ([a57a20a](https://github.com/aiconsultancy/subspace/commit/a57a20a38ebe4cf2c819b3ae10ff1b648ac990f6))
+* **desktop:** address review findings in IRC, Issues media, and API agent pool ([5cbdb8d](https://github.com/aiconsultancy/subspace/commit/5cbdb8d36471e61e92472be59d5cffa776fe26bb))
+* **desktop:** gate web manifest stamp cache to Unix, order releases before tags and atomically stop try_map_bounded ([021bba9](https://github.com/aiconsultancy/subspace/commit/021bba9f13e36c434abe80a3c41d12097e268e0c))
+* **desktop:** harden manifest cache, copilot log persistence, actions polling and diff highlight tokens ([a7d150a](https://github.com/aiconsultancy/subspace/commit/a7d150af0aaa7f15b9eefb4ec25c626d04a8aa78))
+* **desktop:** isolate direct agent pool test and clear full-res failure on viewer switch ([31ede2a](https://github.com/aiconsultancy/subspace/commit/31ede2ad84750de835bf3da97e09f05cd79ae6b7))
+* **desktop:** pin manifest directory across retries, ignore plain folder timestamp churn, and skip tags on releases error ([942adba](https://github.com/aiconsultancy/subspace/commit/942adba34a7302d025d8afdd433bbe3f4fd9a211))
+* **desktop:** preserve fallback banner on cached revision and clear stale cursor glyph ([ce0ad0c](https://github.com/aiconsultancy/subspace/commit/ce0ad0c64e684aa76f1bce9d78bf1bf2fdc1fc52))
+* **desktop:** reject mid-revalidation manifest swaps, keep actions environment reads fail-fast and raise per-view asset queue ([9a2b665](https://github.com/aiconsultancy/subspace/commit/9a2b665186e469a5b2b932d65fa7d278738953d1))
+* **desktop:** restore job-log selection and guard async caches ([4702c6b](https://github.com/aiconsultancy/subspace/commit/4702c6b391399b80d0c873e7c3aa3525536dc886))
+* **desktop:** tie manifest cache to opened fd, isolate asset pools, detach actions definition and skip unchanged diff parsing ([310a151](https://github.com/aiconsultancy/subspace/commit/310a1519140d274a714291b08c2d2b2e75729299))
+* **terminal:** apply drain backpressure for pending replies, close cancelled bracketed pastes at UTF-8 boundaries and track mouse buttons individually ([7d33518](https://github.com/aiconsultancy/subspace/commit/7d33518f5723679be4cb6dc17c983e4c3ea41748))
+* **terminal:** bound writer queue bytes, surface async write errors on drain and spawn writer before child ([71b1de4](https://github.com/aiconsultancy/subspace/commit/71b1de4c7164c0543069917671299cface03a4fc))
+* **terminal:** keep draining output with bounded reply cap, use non-blocking cancellable Unix PTY I/O, and emit only unwritten paste end suffix ([9ece583](https://github.com/aiconsultancy/subspace/commit/9ece583f5021bdb78aa1cc493e612eda6a7e5969))
+* **terminal:** offload PTY writes, trigger OSC 52 on terminator and preserve grid alignment ([7721946](https://github.com/aiconsultancy/subspace/commit/77219469e0b8d7e9814ae6eafc048bc759edf291))
+* **terminal:** preserve paste and async write errors, discard pending input on close, and harden writer tests ([fc52b9a](https://github.com/aiconsultancy/subspace/commit/fc52b9a35c3e584b98227bf41c6fde68fa6eed8f))
+* **terminal:** support OSC 5522 reads, chunked cancellable writes, control reply retry, teardown error retention and banner occlusion ([6bbd09f](https://github.com/aiconsultancy/subspace/commit/6bbd09ff20a3b265ed415f5b8518673ccc5edfa7))
+* **terminal:** use atomic CLOEXEC wake, flush slave input on interrupt, preserve accepted replies, and finish split UTF-8 on cancel ([7ef082e](https://github.com/aiconsultancy/subspace/commit/7ef082e2c1c9d2f3bc00b7672b6ca9a9be324bbf))
+* **web:** pin directory inode across manifest capture/revalidation, retry harmless same-content rewrites and gate asset burst workers ([2413be2](https://github.com/aiconsultancy/subspace/commit/2413be26b425dff67c2b5952e7a22140635f230f))
+
+
+### Performance Improvements
+
+* **actions:** share loaded job logs and parallelise bounded fetches ([56fab69](https://github.com/aiconsultancy/subspace/commit/56fab692c0cd84c2241675b0f4e6c2e7c394ecbf))
+* **copilot-agents:** bound cache serialisation off-thread and cache log markdown ([9ebe27c](https://github.com/aiconsultancy/subspace/commit/9ebe27c63f89e9a669f52a0a2d0df0b92d07652f))
+* **desktop:** eliminate IRC per-frame buffer clones and O(N²) dedupe, fix Issues VRAM leak, and pool API ureq agents ([3b1d7eb](https://github.com/aiconsultancy/subspace/commit/3b1d7eb36a733ca8a5b0021176c6593e65e73ff5))
+* **desktop:** optimise Actions, Copilot Agents, GitHub PRs/Diff, and Web Space hot paths ([fe03132](https://github.com/aiconsultancy/subspace/commit/fe031322074573dff414b364f7e136747349ee8b))
+* **desktop:** pool direct ureq::Agent instances in subspace-api client ([0f69632](https://github.com/aiconsultancy/subspace/commit/0f696321fd86973ffaf91fcaf3e70eb68a0983f7))
+* **github:** offload diff parsing and highlighting, cache comment markdown, and index items ([308cc56](https://github.com/aiconsultancy/subspace/commit/308cc56b4b41872e75310546046f99bf63e14d43))
+* **irc:** borrow buffer counts in navigator accessible labels ([764dcc9](https://github.com/aiconsultancy/subspace/commit/764dcc958699fe7d2c1f37e259eb6b2fe1260898))
+* **irc:** maintain incremental SeenIndex and merge history linearly ([7de980d](https://github.com/aiconsultancy/subspace/commit/7de980dee2030a4873fc0ff36fe1fee9a8b8bee4))
+* **irc:** scope Hub notifications and cache Mentions, MemberList, and refs ([bd6d94a](https://github.com/aiconsultancy/subspace/commit/bd6d94a7b3024b1c79db5f4449a294ccd2755b8f))
+* **issues:** drop evicted GPU images, downscale thumbnails, and pre-parse timeline dates ([a755093](https://github.com/aiconsultancy/subspace/commit/a755093c38269d3e4791de47d92ca9a7b515172e))
+* **session-flow:** index session lookups, bound diff rendering and guard snapshot sync ([892e18b](https://github.com/aiconsultancy/subspace/commit/892e18b3493bc37fdb752eb5bb2775ef299530cc))
+* **terminal:** bound output channel, read clipboard on demand, diff dirty rows and coalesce spaces ([7884620](https://github.com/aiconsultancy/subspace/commit/7884620efe8cb93698926192bb1080816236d666))
+* **web-space:** bound app protocol worker pool and cache verified manifest stat ([1d5c33c](https://github.com/aiconsultancy/subspace/commit/1d5c33c6ad0a0d8449ef62c643cdb7bd09e3624a))
+
 ## [0.20.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.19.1...subspace-desktop-v0.20.0) (2026-12-18)
 
 
