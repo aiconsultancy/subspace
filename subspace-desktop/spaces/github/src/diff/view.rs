@@ -211,7 +211,7 @@ pub struct DiffView {
     /// Syntax runs per patch line, per file, computed off the UI thread when
     /// the file first shows.
     highlights: HashMap<usize, Arc<Vec<Runs>>>,
-    highlighting: HashSet<usize>,
+    highlighting: HashMap<usize, u64>,
     highlight_theme: Option<Arc<gpui_kit::component::highlighter::HighlightTheme>>,
     /// Syntax runs per line of the loaded text, for expanded lines.
     context_highlights: HashMap<usize, Arc<Vec<Runs>>>,
@@ -266,7 +266,7 @@ impl DiffView {
             expanded: HashSet::new(),
             texts: HashMap::new(),
             highlights: HashMap::new(),
-            highlighting: HashSet::new(),
+            highlighting: HashMap::new(),
             highlight_theme: None,
             context_highlights: HashMap::new(),
             context_highlighting: HashSet::new(),

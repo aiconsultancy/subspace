@@ -154,7 +154,7 @@ impl CopilotAgents {
             Ok((log, fresh, identity)) if shows(shown.as_ref(), &identity) => {
                 if fresh {
                     let key = logs::account_key(&identity.account_id, &open.cache_key);
-                    logs::persist_for_account(key, log.clone(), identity.account_id, cx);
+                    logs::persist_for_account(key, log.clone(), cx);
                 }
                 open.state = LogState::ready(log);
             }

@@ -1,6 +1,6 @@
 //! Blocking read composition. Called only by background tasks.
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use subspace_framework::client_github::actions::ActionsApi as _;
 
@@ -49,6 +49,58 @@ where
         .into_iter()
         .filter_map(|slot| slot.into_inner().ok().flatten())
         .collect()
+}
+
+/// Runs fallible `work` over `items` with at most `limit` concurrent workers,
+/// stopping new work once any item returns `Err` and preserving input order.
+pub(crate) fn try_map_bounded<T, R, E, F>(items: &[T], limit: usize, work: F) -> Result<Vec<R>, E>
+where
+    T: Sync,
+    R: Send,
+    E: Send,
+    F: Fn(&T) -> Result<R, E> + Sync,
+{
+    if items.len() <= 1 || limit <= 1 {
+        return items.iter().map(work).collect();
+    }
+    let workers = items.len().min(limit);
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let slots: Vec<Mutex<Option<Result<R, E>>>> =
+        (0..items.len()).map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| run_try_worker(items, &next, &failed, &slots, &work));
+        }
+    });
+    slots
+        .into_iter()
+        .filter_map(|slot| slot.into_inner().ok().flatten())
+        .collect()
+}
+
+fn run_try_worker<T, R, E, F>(
+    items: &[T],
+    next: &AtomicUsize,
+    failed: &AtomicBool,
+    slots: &[Mutex<Option<Result<R, E>>>],
+    work: &F,
+) where
+    F: Fn(&T) -> Result<R, E>,
+{
+    while !failed.load(Ordering::Acquire) {
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        let Some(item) = items.get(index) else {
+            break;
+        };
+        let result = work(item);
+        if result.is_err() {
+            failed.store(true, Ordering::Release);
+        }
+        if let Ok(mut guard) = slots[index].lock() {
+            *guard = Some(result);
+        }
+    }
 }
 
 pub(super) fn repository(client: &Client, login: &str, repo: &str) -> RepoResult {
@@ -120,14 +172,13 @@ fn deployments(
     runs: &[WorkflowRun],
 ) -> Result<Vec<Record>, String> {
     let environments = environments?;
-    let fetched = map_bounded(&environments.items, MAX_CONCURRENT_REQUESTS, |env| {
+    let fetched = try_map_bounded(&environments.items, MAX_CONCURRENT_REQUESTS, |env| {
         client
             .actions_latest_deployment(login, repo, &env.name)
             .map_err(|error| error.to_string())
-    });
+    })?;
     let mut records = Vec::with_capacity(environments.items.len());
     for (environment, deployment) in environments.items.iter().zip(fetched) {
-        let deployment = deployment?;
         records.push(mapping::environment(repo, environment, deployment.as_ref()));
     }
     if records.is_empty() {
@@ -151,14 +202,13 @@ pub(super) fn approvals(
     runs: &[WorkflowRun],
 ) -> Result<Vec<Record>, String> {
     let active_runs: Vec<&WorkflowRun> = runs.iter().filter(|run| active(&run.status)).collect();
-    let fetched = map_bounded(&active_runs, MAX_CONCURRENT_REQUESTS, |run| {
+    let fetched = try_map_bounded(&active_runs, MAX_CONCURRENT_REQUESTS, |run| {
         client
             .actions_pending_deployments(login, repo, run.id)
             .map_err(|error| error.to_string())
-    });
+    })?;
     let mut records = Vec::new();
     for (run, pending) in active_runs.into_iter().zip(fetched) {
-        let pending = pending?;
         records.extend(
             pending
                 .iter()
@@ -218,7 +268,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use super::map_bounded;
+    use super::{map_bounded, try_map_bounded};
 
     #[test]
     fn map_bounded_preserves_order_and_respects_concurrency_limit() {
@@ -249,5 +299,24 @@ mod tests {
         let empty: Vec<usize> = Vec::new();
         assert!(map_bounded(&empty, 4, |&item| item).is_empty());
         assert_eq!(map_bounded(&[42], 4, |&item| item + 1), vec![43]);
+    }
+
+    #[test]
+    fn try_map_bounded_stops_scheduling_new_work_after_error() {
+        let items: Vec<usize> = (0..20).collect();
+        let started = AtomicUsize::new(0);
+        let result: Result<Vec<usize>, &str> = try_map_bounded(&items, 2, |&item| {
+            started.fetch_add(1, Ordering::SeqCst);
+            if item == 0 {
+                return Err("boom");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(item)
+        });
+        assert_eq!(result, Err("boom"));
+        assert!(
+            started.load(Ordering::SeqCst) < items.len(),
+            "fatal error should stop remaining items from starting"
+        );
     }
 }

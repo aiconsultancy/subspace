@@ -1,6 +1,7 @@
 //! Background tree-sitter syntax highlighting for diff files and expanded context.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{AppContext as _, Context};
@@ -8,6 +9,8 @@ use gpui_kit::{AppContext as _, Context};
 use super::super::super::highlight::{self, Runs};
 use super::super::super::model::DiffRow;
 use super::super::{DiffView, NO_RUNS, Text};
+
+static NEXT_HIGHLIGHT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 impl DiffView {
     pub(in super::super) fn patch_runs(&self, file: usize, line: usize) -> &Runs {
@@ -67,14 +70,14 @@ impl DiffView {
         theme: &Arc<gpui_kit::component::highlighter::HighlightTheme>,
         cx: &mut Context<Self>,
     ) {
-        if self.highlights.contains_key(&file) || !self.highlighting.insert(file) {
+        if self.highlights.contains_key(&file) || self.highlighting.contains_key(&file) {
             return;
         }
         let Some(lines) = self.files.get(file).map(|view| view.patch.lines.clone()) else {
-            self.highlighting.remove(&file);
             return;
         };
-        let expected_len = lines.len();
+        let token = NEXT_HIGHLIGHT_TOKEN.fetch_add(1, Ordering::Relaxed);
+        self.highlighting.insert(file, token);
         let generation = self.highlight_generation;
         let theme = Arc::clone(theme);
         cx.spawn(async move |view, cx| {
@@ -84,18 +87,14 @@ impl DiffView {
                 })
                 .await;
             _ = view.update(cx, |view, cx| {
-                if view.highlight_generation != generation {
+                if view.highlight_generation != generation
+                    || view.highlighting.get(&file) != Some(&token)
+                {
                     return;
                 }
                 view.highlighting.remove(&file);
-                if view
-                    .files
-                    .get(file)
-                    .is_some_and(|entry| entry.patch.lines.len() == expected_len)
-                {
-                    view.highlights.insert(file, runs);
-                    cx.notify();
-                }
+                view.highlights.insert(file, runs);
+                cx.notify();
             });
         })
         .detach();

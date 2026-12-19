@@ -146,20 +146,14 @@ fn apply_updates(
 }
 
 fn fetch_update(client: &Client, login: &str, target: &RunTarget) -> Result<Update, String> {
-    let (run, pending) = std::thread::scope(|scope| {
-        let pending =
-            scope.spawn(|| client.actions_pending_deployments(login, &target.repo, target.id));
-        let run = client
-            .actions_run(login, &target.repo, target.id)
-            .map_err(|error| error.to_string());
-        let pending = match pending.join() {
-            Ok(result) => result.map_err(|error| error.to_string()),
-            Err(_) => Err("Failed to join pending deployments fetch".into()),
-        };
-        (run, pending)
-    });
-    let run = run?;
-    let pending = pending?;
+    // Keep run and pending-deployments ordered within each target so a newer
+    // run state is never paired with an earlier cleared approval.
+    let run = client
+        .actions_run(login, &target.repo, target.id)
+        .map_err(|error| error.to_string())?;
+    let pending = client
+        .actions_pending_deployments(login, &target.repo, target.id)
+        .map_err(|error| error.to_string())?;
     Ok(Update {
         run: mapping::run(&target.repo, &run),
         approvals: pending

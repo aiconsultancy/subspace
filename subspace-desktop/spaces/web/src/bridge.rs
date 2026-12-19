@@ -79,7 +79,7 @@ impl Bridge {
         };
         let manifest = manifest::read(root).ok()??;
         let identity = manifest.identity(root);
-        let manifest_cache = manifest_cache::ManifestCache::new(root);
+        let manifest_cache = manifest_cache::ManifestCache::new();
         Some(Self {
             owner: secrets::Owner::of_entry(&identity, &board.source, &board.id, entry),
             identity,

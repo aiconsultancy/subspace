@@ -5,14 +5,14 @@
 //! ([`subspace_framework::client_github::copilot_agent_sessions`]). It is loaded only when the user
 //! asks for it, kept for one session at a time, and shown as Markdown.
 
+use std::path::Path;
 use std::sync::Mutex;
 
-use gpui_kit::{App, AppContext as _, Context, SharedString};
+use gpui_kit::{App, AppContext as _, SharedString};
 use serde::{Deserialize, Serialize};
 use subspace_framework::client_github::copilot_agent_sessions::{LogEntry, SessionLog};
 use subspace_framework::dashboard::{PaletteCommand, Section, full_text, prefs, rich};
 
-use crate::CopilotAgents;
 use crate::dates;
 use crate::keys::ShowLog;
 use crate::ui::toggle_label;
@@ -115,35 +115,30 @@ pub(crate) fn cached(key: &str) -> Option<SessionLog> {
 
 static CACHE_LOCK: Mutex<()> = Mutex::new(());
 
-/// The cache file's text for one log; `None` when it cannot be written.
-pub(crate) fn encode(key: &str, log: &SessionLog) -> Option<String> {
-    let _guard = CACHE_LOCK.lock().ok();
-    encode_entries(key, log, prefs::read_cache(CACHE_FILE).as_deref())
-}
-
-/// Serialises and persists one freshly fetched log off the UI thread, only
-/// writing if `board` still shows `expected` when encoding completes.
-pub(crate) fn persist_for_account(
-    key: String,
-    log: SessionLog,
-    expected_account_id: String,
-    cx: &mut Context<CopilotAgents>,
-) {
-    cx.spawn(async move |this, cx| {
-        let text = cx.background_spawn(async move { encode(&key, &log) }).await;
-        if let Some(text) = text {
-            let _ = this.update(cx, |this, cx| {
-                if this
-                    .identity
-                    .as_ref()
-                    .is_some_and(|shown| shown.account_id == expected_account_id)
-                {
-                    prefs::write_cache(CACHE_FILE, text, cx);
-                }
-            });
-        }
+/// Serialises read, merge, and atomic commit for one freshly fetched log off
+/// the UI thread under `CACHE_LOCK` so concurrent log loads never discard each
+/// other's entries.
+pub(crate) fn persist_for_account(key: String, log: SessionLog, cx: &App) {
+    let Some(file) = subspace_framework::core::state::sibling(CACHE_FILE) else {
+        return;
+    };
+    cx.background_spawn(async move {
+        write_cache_entry(&file, &key, &log);
     })
     .detach();
+}
+
+fn write_cache_entry(file: &Path, key: &str, log: &SessionLog) {
+    let Ok(_guard) = CACHE_LOCK.lock() else {
+        return;
+    };
+    let existing = std::fs::read_to_string(file).ok();
+    let Some(text) = encode_entries(key, log, existing.as_deref()) else {
+        return;
+    };
+    if let Err(error) = subspace_framework::core::state::write_atomic(file, &text) {
+        eprintln!("subspace: could not save {}: {error}", file.display());
+    }
 }
 
 /// The tenant of this Space's search scopes. Earlier builds named the
@@ -525,7 +520,7 @@ mod tests {
             "s1@2026-10-01T09:00:00Z"
         );
         let log = log(Vec::new(), false);
-        let text = super::encode("s1@t", &log).unwrap();
+        let text = super::encode_entries("s1@t", &log, None).unwrap();
         let back: Vec<super::CachedLog> = serde_json::from_str(&text).unwrap();
         assert_eq!(back[0].key, "s1@t");
         assert_eq!(back[0].log, log);
@@ -640,5 +635,42 @@ mod tests {
         let second_prepared = super::prepared_log_markdown(&open, "cloud:t1").unwrap();
         assert_eq!(first_prepared.as_ptr(), second_prepared.as_ptr());
         assert!(!first_prepared.is_empty());
+    }
+
+    #[test]
+    fn concurrent_cache_writes_preserve_both_entries() {
+        let dir = std::env::temp_dir().join(format!(
+            "subspace-copilot-cache-concurrent-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cache.json");
+
+        let log_a = log(
+            vec![LogEntry::User {
+                text: "alpha".into(),
+            }],
+            false,
+        );
+        let log_b = log(
+            vec![LogEntry::User {
+                text: "beta".into(),
+            }],
+            false,
+        );
+        std::thread::scope(|scope| {
+            let file_a = file.clone();
+            let file_b = file.clone();
+            scope.spawn(move || super::write_cache_entry(&file_a, "id:u1/s1", &log_a));
+            scope.spawn(move || super::write_cache_entry(&file_b, "id:u1/s2", &log_b));
+        });
+
+        let saved = std::fs::read_to_string(&file).expect("saved cache");
+        let entries = super::decode_entries(&saved);
+        let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        assert!(keys.contains(&"id:u1/s1"), "missing s1: {keys:?}");
+        assert!(keys.contains(&"id:u1/s2"), "missing s2: {keys:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
