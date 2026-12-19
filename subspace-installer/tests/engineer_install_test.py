@@ -19,7 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
 import engineer_install  # noqa: E402
-from engineer_model import ENGINEER_USER  # noqa: E402
+from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS  # noqa: E402
+from fleet_proxy import PROXY_KEY_ENV  # noqa: E402
 from policy_test import example_config, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
@@ -244,9 +245,14 @@ class SettingsTests(unittest.TestCase):
         lib = Path(__file__).resolve().parents[1] / "lib"
         manifest = (lib / "payload.list").read_text().splitlines()
         self.assertIn("lib/engineer-shell lib/engineer-shell 0755", manifest)
-        self.assertIn(f"unset {runtime.PROXY_KEY_ENV}", (lib / "engineer-shell").read_text().splitlines())
-        subprocess.run(["/bin/sh", lib / "engineer-shell", "-c", f'test -z "${{{runtime.PROXY_KEY_ENV}+set}}"'],
-                       env={runtime.PROXY_KEY_ENV: "fixture-proxy-key"}, check=True)
+        self.assertIn(f"unset {PROXY_KEY_ENV}", (lib / "engineer-shell").read_text().splitlines())
+        subprocess.run(["/bin/sh", lib / "engineer-shell", "-c", f'test -z "${{{PROXY_KEY_ENV}+set}}"'],
+                       env={PROXY_KEY_ENV: "fixture-proxy-key"}, check=True)
+
+    def test_model_profile_requires_the_shared_proxy_key_reference(self):
+        profile = {"providers": {"example": {"settings": {"apiKey": "fixture-proxy-key"}}}}
+        with self.assertRaisesRegex(Invalid, "read the proxy key from the environment"):
+            engineer_install.model_profile(profile, runtime.APP)
 
     def test_settings_carry_the_proxy_key_beside_the_model_profile_and_each_install_rewrites_it(self):
         cfg = enabled(requestAccounts=["operator"])
@@ -268,16 +274,17 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual({name: profile[name] for name in ("model", "providers")},
                                  runtime.opencode_models(cfg, choice, {"claude": [choice["model"]]}))
                 self.assertEqual(settings["sessionModel"], runtime.session_model(choice))
-                self.assertEqual(profile["agents"]["engineer"]["steps"], 8)
+                self.assertEqual(profile["agents"][MODEL_AGENT]["steps"], MODEL_STEPS)
                 self.assertEqual(profile["shell"], str(runtime.APP / "lib/engineer-shell"))
                 self.assertEqual((profile["plugins"], profile["mcp"]), ([], {"servers": {}}))
                 key = cfg["proxy"]["key"]
                 self.assertEqual(settings["requestOperatorUids"], [0, 1700])
-                self.assertEqual((settings["opencodeConfig"], settings["proxyKey"], settings["proxyKeyEnv"]),
-                                 (str(etc / "engineer-opencode.json"), key, "CLIPROXYAPI_API_KEY"))
-                # The profile reads the key from the variable engineer.json names, and never holds it.
+                self.assertEqual((settings["opencodeConfig"], settings["proxyKey"]),
+                                 (str(etc / "engineer-opencode.json"), key))
+                self.assertNotIn("proxyKeyEnv", settings)
+                # The profile reads the key from the environment and never holds it.
                 self.assertEqual({provider["settings"]["apiKey"] for provider in profile["providers"].values()},
-                                 {"{env:CLIPROXYAPI_API_KEY}"})
+                                 {f"{{env:{PROXY_KEY_ENV}}}"})
                 self.assertNotIn(key, (etc / "engineer-opencode.json").read_text())
                 self.assertEqual(settings["model"], profile["model"])
                 self.assertEqual(written, {"engineer.json": (0o640, "ss-fleet-engineer"),

@@ -31,7 +31,7 @@ import agentsview
 import crew_mapping
 import engineer_install
 import engineer_model
-from engineer_model import PROXY_KEY_ENV
+from fleet_proxy import PROXY_KEY_ENV
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -2482,7 +2482,7 @@ def provision_accounts(cfg):
         account(web.USER, STATE / "web")
     if cfg["engineer"]:
         # Before the firewall renders, which lets it reach the model proxy.
-        account(engineer_install.USER, STATE / "engineer")
+        account(engineer_model.ENGINEER_USER, STATE / "engineer")
 
 
 def serve_unit(name, description, command, user, after=(), env=None, user_paths=(), post_start=None, *,
@@ -4163,7 +4163,7 @@ def render_firewall(cfg, engines, admins, collector_uid=None):
         proxy_clients.add(collector_uid)
     if cfg["engineer"]:
         # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
-        proxy_clients.add(pwd.getpwnam(engineer_install.USER).pw_uid)
+        proxy_clients.add(pwd.getpwnam(engineer_model.ENGINEER_USER).pw_uid)
     if proxy_clients:
         service_clients["proxy"] = proxy_clients
     # The web server reaches only the fleet services its sites name that this firewall guards.
@@ -5007,7 +5007,7 @@ def engineer_units(cfg, extra, others, operators):
         for name in engineer_install.FILES:
             (ETC / f"{name}.json").unlink(missing_ok=True)
         return []
-    home = account(engineer_install.USER, STATE / "engineer")
+    home = account(engineer_model.ENGINEER_USER, STATE / "engineer")
     files = engineer_install.unit_files(home, ETC, APP)
     irc = service_irc(cfg, engineer["account"], engineer["channel"],
                       extra["engineer"][engineer_install.IRC_PASSWORD[-1]])
@@ -5018,8 +5018,8 @@ def engineer_units(cfg, extra, others, operators):
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), origin=payload_source(), model=profile["model"],
         session_model=session_model(choice), operators=operators)
-    save_settings(engineer_install.SETTINGS, settings, engineer_install.USER)
-    save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), engineer_install.USER)
+    save_settings(engineer_install.SETTINGS, settings, engineer_model.ENGINEER_USER)
+    save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), engineer_model.ENGINEER_USER)
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)
     return list(files)
@@ -5314,7 +5314,7 @@ IPAddressAllow=localhost
 def engineer_preflight(*, real):
     """Refuse an ss-fleet-engineer that is not this fleet's account, removing its rule first in a real run, and check
     an existing /etc/sudoers. True, deferred, when either cannot be read, which only a real run refuses."""
-    user = engineer_install.USER
+    user = engineer_model.ENGINEER_USER
     try:
         ours = account_matches(user, STATE / "engineer", pwd.getpwnam(user))
     except KeyError:
@@ -5887,7 +5887,7 @@ def main(args):
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
         if verb != "render" and cfg["engineer"] and engineer_preflight(real=verb == "prepare"):
-            print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
+            print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -6000,7 +6000,7 @@ def main(args):
                   f"IRC mode is {cfg['irc']['mode']}. Crew run as their captain and have no IRC accounts.")
             print(officer_models_line(cfg))
             if cfg["engineer"]:
-                print(f"Chief Engineer: on — {engineer_install.USER} gets passwordless sudo (root-equivalent).")
+                print(f"Chief Engineer: on — {engineer_model.ENGINEER_USER} gets passwordless sudo (root-equivalent).")
                 if not os.access(engineer_install.SUDO[0], os.X_OK):
                     print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
             else:

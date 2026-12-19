@@ -12,8 +12,9 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import time
 
-from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS, PROXY_KEY_ENV, ModelStatus
+from engineer_model import ENGINEER_USER, MODEL_STEPS, ModelStatus
 from engineer_systemd import ACTIVE_UNIT_STATES, STOPPED_UNIT_STATES, command, transient, unit_state
+from fleet_proxy import PROXY_KEY_ENV
 
 
 INSTALL_ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,7 @@ RECEIPT_LIMIT = 4096
 # Even printable quotes and backslashes can take two bytes each after JSON escaping.
 ANSWER_BYTES = (RECEIPT_LIMIT - len(b'{"status":"verified","answer":""}')) // 2
 RUNTIME_SECONDS = 300
+DRAFT_MAX_AGE_SECONDS = 300
 ATTEMPT_STARTED = "started"
 PROJECT_FILES = (".git", ".opencode", ".claude", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md")
 
@@ -108,25 +110,27 @@ def attempt(private, settings):
         return ModelResult(ModelStatus.CONFLICT)
     try:
         config = json.loads(settings.read_text())
-        model, expected, profile = config["model"], config["sessionModel"], Path(config["opencodeConfig"])
-        key, key_env = config["proxyKey"], config["proxyKeyEnv"]
-        if not key or key_env != PROXY_KEY_ENV or not profile.is_file():
+        expected, profile, key = config["sessionModel"], Path(config["opencodeConfig"]), config["proxyKey"]
+        if not key or not profile.is_file():
             return ModelResult(ModelStatus.UNAVAILABLE)
     except (OSError, KeyError, TypeError, ValueError):
         return ModelResult(ModelStatus.UNAVAILABLE)
-    env = harness_env(home, profile)
-    cli = [str(INSTALL_ROOT / "bin/opencode"), "--standalone", "--log-level", "none"]
-    code, output = bounded([*cli, "run", "--agent", MODEL_AGENT, "--model", model, "--format", "json",
-                            "--file", str(private / "diagnostics.json"), "--", "Diagnose this Engineer job."],
-                           home, {**env, key_env: key}, OUTPUT_LIMIT)
-    result = classify(output, code)
-    if isinstance(result, ModelStatus):
-        return ModelResult(result)
-    code, payload = bounded([*cli, "session", "export", result.session, "--sanitize"], home, env, EXPORT_LIMIT)
-    if not code:
-        info = json.loads(payload)["info"]
-        if info["id"] == result.session and info["model"] == expected:
-            return ModelResult(ModelStatus.VERIFIED, sanitise(result.text, key))
+    try:
+        env = harness_env(home, profile)
+        cli = [str(INSTALL_ROOT / "bin/opencode"), "--standalone", "--log-level", "none"]
+        code, output = bounded([*cli, "run", "--format", "json", "--file", str(private / "diagnostics.json"),
+                                "--", "Diagnose this Engineer job."], home, {**env, PROXY_KEY_ENV: key}, OUTPUT_LIMIT)
+        result = classify(output, code)
+        if isinstance(result, ModelStatus):
+            return ModelResult(result)
+        code, payload = bounded([*cli, "session", "export", result.session, "--sanitize"], home, env, EXPORT_LIMIT)
+        if not code:
+            info = json.loads(payload)["info"]
+            if info["id"] == result.session and info["model"] == expected:
+                return ModelResult(ModelStatus.VERIFIED, sanitise(result.text, key))
+    except Exception as error:
+        # Exception messages may contain model output or credentials; only log the type.
+        print(f"Engineer model attempt could not be verified ({type(error).__name__}).", file=sys.stderr)
     return ModelResult(ModelStatus.UNVERIFIED)
 
 
@@ -149,7 +153,9 @@ def read_receipt(private) -> ModelResult | None:
             data = receipt.read(RECEIPT_LIMIT + 1)
         if len(data) <= RECEIPT_LIMIT:
             result = json.loads(data)
-            return ModelResult(ModelStatus(result["status"]), result["answer"])
+            status, answer = ModelStatus(result["status"]), result["answer"]
+            if answer is None or (status is ModelStatus.VERIFIED and isinstance(answer, str)):
+                return ModelResult(status, answer)
     except FileNotFoundError:
         return None
     except (OSError, KeyError, TypeError, ValueError):
@@ -170,7 +176,7 @@ def publish_attempt(private, context):
     # Leave recent drafts alone in case another publisher is still writing one.
     for stale in private.parent.glob(f".{private.name}-*"):
         with suppress(FileNotFoundError):
-            if time.time() - stale.lstat().st_mtime > RUNTIME_SECONDS:
+            if time.time() - stale.lstat().st_mtime > DRAFT_MAX_AGE_SECONDS:
                 shutil.rmtree(stale, ignore_errors=True)
     with TemporaryDirectory(prefix=f".{private.name}-", dir=private.parent) as stage:
         draft = Path(stage)
@@ -185,13 +191,18 @@ def publish_attempt(private, context):
     return True
 
 
-def recover(private):
-    result = read_receipt(private)
-    if result is not None:
-        return result
+def claim(private) -> bool:
     try:
         (private / ATTEMPT_STARTED).touch(exist_ok=False)
     except FileExistsError:
+        return False
+    return True
+
+
+def recover(private):
+    if (result := read_receipt(private)) is not None:
+        return result
+    if not claim(private):
         return read_receipt(private) or ModelResult(ModelStatus.STOPPED)
     result = ModelResult(ModelStatus.SYSTEMD_FAILED)
     write_receipt(private, result)
@@ -212,17 +223,12 @@ def model_run(settings, state_dir, context, job_id, root, *, run=command, sleep=
 
 
 def main(directory, settings):
+    if not claim(directory):
+        return
     try:
-        try:
-            (directory / ATTEMPT_STARTED).touch(exist_ok=False)
-        except FileExistsError:
-            return  # The parent recovered this attempt before launch; don't replace its receipt or run inference.
-        result = attempt(directory, settings)
-    except Exception as error:
-        # Exception messages may contain model output or credentials; only log the type.
-        print(f"Engineer model attempt could not be verified ({type(error).__name__}).", file=sys.stderr)
-        result = ModelResult(ModelStatus.UNVERIFIED)
-    write_receipt(directory, result)
+        write_receipt(directory, attempt(directory, settings))
+    except OSError as error:
+        print(f"Engineer model receipt could not be written ({type(error).__name__}).", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -3138,8 +3138,7 @@ proxy and provider, as the officers do. Its firewall rule lets it reach the
 proxy and no other fleet service. The fleet's proxy client key is in
 `/etc/subspace-fleet/engineer.json` beside its IRC password (root's, mode
 `0640`, readable by the Engineer's group), and each install rewrites it, so
-a rotated key reaches the Engineer. `engineer.json` also names the
-environment variable its model profile reads the key from.
+a rotated key reaches the Engineer.
 `/etc/subspace-fleet/engineer-opencode.json` holds its model, provider
 settings and repair agent, with no key, MCP servers or plugins. The launcher
 keeps receipts for recovery; systemd enforces the deadline with `RuntimeMaxSec`.
