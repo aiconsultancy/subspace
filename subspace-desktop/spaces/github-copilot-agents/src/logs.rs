@@ -121,7 +121,7 @@ pub(crate) fn persist_cache(key: String, log: SessionLog, cx: &mut gpui_kit::App
     cx.spawn(async move |cx| {
         let text = cx.background_spawn(async move { encode(&key, &log) }).await;
         if let Some(text) = text {
-            _ = cx.update(|cx| prefs::write_cache(CACHE_FILE, text, cx));
+            cx.update(|cx| prefs::write_cache(CACHE_FILE, text, cx));
         }
     })
     .detach();
