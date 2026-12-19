@@ -20,6 +20,7 @@ const NOT_FOUND: u16 = 404;
 const METHOD_NOT_ALLOWED: u16 = 405;
 const TOO_LARGE: u16 = 413;
 const READ_FAILED: u16 = 500;
+const SERVICE_UNAVAILABLE: u16 = 503;
 
 /// The origin of `board`'s app as the page sees it. WebView2 serves custom
 /// schemes from an `https://<scheme>.<host>` address.
@@ -63,6 +64,12 @@ impl Served {
             body: Vec::new(),
         }
     }
+}
+
+/// Answer returned immediately when a view's asset worker queue is full.
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+pub(crate) fn overloaded() -> Served {
+    Served::error(SERVICE_UNAVAILABLE)
 }
 
 /// Answer a request for `uri` with `method` from `board`'s folder `root`.

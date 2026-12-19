@@ -276,10 +276,11 @@ fn map_releases(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use super::{map_bounded, try_map_bounded};
+    use super::{map_bounded, run_try_worker, try_map_bounded};
 
     #[test]
     fn map_bounded_preserves_order_and_respects_concurrency_limit() {
@@ -315,26 +316,54 @@ mod tests {
     #[test]
     fn try_map_bounded_stops_scheduling_new_work_after_error() {
         let items: Vec<usize> = (0..20).collect();
+        let next = AtomicUsize::new(0);
         let started = AtomicUsize::new(0);
         let gate = std::sync::Barrier::new(2);
-        let result: Result<Vec<usize>, &str> = try_map_bounded(&items, 2, |&item| {
+        let slots: Vec<Mutex<Option<Result<usize, &str>>>> =
+            (0..items.len()).map(|_| Mutex::new(None)).collect();
+        let work = |&item: &usize| -> Result<usize, &str> {
             started.fetch_add(1, Ordering::SeqCst);
             if item <= 1 {
-                // Both initial workers start together; item 0 fails while item 1 waits,
-                // guaranteeing item 0 records STOP before item 1 attempts another claim.
                 gate.wait();
                 if item == 0 {
                     return Err("boom");
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                // Wait deterministically until worker 0 records the atomic stop
+                // sentinel before returning so worker 1 attempts its next claim
+                // strictly after the stop is published.
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                while next.load(Ordering::Acquire) != usize::MAX {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "worker 0 must publish usize::MAX stop sentinel"
+                    );
+                    std::thread::yield_now();
+                }
             }
             Ok(item)
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| run_try_worker(&items, &next, &slots, &work));
+            }
         });
+        let result: Result<Vec<usize>, &str> = slots
+            .into_iter()
+            .filter_map(|slot| slot.into_inner().ok().flatten())
+            .collect();
         assert_eq!(result, Err("boom"));
         assert_eq!(
             started.load(Ordering::SeqCst),
             2,
-            "once item 0 fails, no worker may claim item 2 or later"
+            "once item 0 publishes the stop sentinel, no worker may claim item 2 or later"
         );
+        // Also verify try_map_bounded itself stops cleanly on error.
+        let single_started = AtomicUsize::new(0);
+        let single: Result<Vec<usize>, &str> = try_map_bounded(&items, 1, |&item| {
+            single_started.fetch_add(1, Ordering::SeqCst);
+            if item == 0 { Err("stop") } else { Ok(item) }
+        });
+        assert_eq!(single, Err("stop"));
+        assert_eq!(single_started.load(Ordering::SeqCst), 1);
     }
 }

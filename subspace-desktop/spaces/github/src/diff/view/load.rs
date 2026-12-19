@@ -8,7 +8,7 @@ use super::super::model::{
     FileView, RowOptions, VIEWED_KEY, ViewedStore, build_rows, file_at, tree_order, viewed_id,
 };
 use super::read_executor::{
-    LoadError, PreparedDiff, ReadExecutor, ReadResult, diff_error, read_diff,
+    LoadError, LoadedRevision, PreparedDiff, ReadExecutor, ReadResult, diff_error, read_diff,
 };
 use super::{DiffSource, DiffView, Text, code_row_height};
 
@@ -64,10 +64,11 @@ impl DiffView {
             unstable: self.fleet.unstable_revision,
         };
         let read = self.fleet.list_read.clone();
+        let current_revision = LoadedRevision::for_view(self);
         self.error = None;
         let worker = ReadExecutor::start(
             cx,
-            Box::new(move || read_diff(source, mode, fleet_client, &read)),
+            Box::new(move || read_diff(source, mode, fleet_client, &read, &current_revision)),
         );
         self.load_task = Some(cx.spawn(async move |view, cx| {
             let result = worker.await;
@@ -150,10 +151,14 @@ impl DiffView {
                 if self.loaded && head_sha == self.head_sha && base_sha == self.base_sha {
                     return;
                 }
-                self.base_sha = base_sha;
-                self.head_sha = head_sha;
-                self.total = total;
-                self.set_files(files, cx);
+                if let Some(files) = files {
+                    self.base_sha = base_sha;
+                    self.head_sha = head_sha;
+                    self.total = total;
+                    self.set_files(files, cx);
+                } else {
+                    self.load(cx);
+                }
             }
             PreparedDiff::Fleet {
                 fingerprint,
@@ -172,8 +177,12 @@ impl DiffView {
                 if unchanged {
                     return;
                 }
-                self.total = total;
-                self.replace_crew_files(files, cx);
+                if let Some(files) = files {
+                    self.total = total;
+                    self.replace_crew_files(files, cx);
+                } else {
+                    self.load(cx);
+                }
             }
             PreparedDiff::Unavailable => {
                 self.clear_snapshot(cx);

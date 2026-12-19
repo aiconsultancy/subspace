@@ -5,7 +5,7 @@
 //! manifest file, its symlink, or the canonical app root changes.
 
 #[cfg(unix)]
-use std::fs::{self, Metadata};
+use std::fs::{self, File, Metadata};
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
@@ -146,24 +146,33 @@ impl ManifestCache {
     #[cfg(unix)]
     fn is_current_at(&mut self, root: &Path, expected_identity: &str, now: SystemTime) -> bool {
         let current_stamp = ManifestStamp::capture(root);
-        if let Some(ref stamp) = current_stamp
-            && stamp.is_stable(now)
-            && self.verified.as_ref() == Some(stamp)
-        {
+        if self.matches_cached(current_stamp.as_ref(), now) {
             return true;
         }
-        let matches = self.revalidate_from_disk(root, expected_identity);
-        if matches {
-            let after_stamp = ManifestStamp::capture(root);
-            self.verified = match (current_stamp, after_stamp) {
-                (Some(before), Some(after)) if before == after && after.is_stable(now) => {
-                    Some(after)
-                }
-                _ => None,
-            };
-        } else {
+        self.revalidate_unix(root, expected_identity, now)
+    }
+
+    #[cfg(unix)]
+    fn matches_cached(&self, current: Option<&ManifestStamp>, now: SystemTime) -> bool {
+        current.is_some_and(|stamp| stamp.is_stable(now) && self.verified.as_ref() == Some(stamp))
+    }
+
+    /// Verifies the manifest directly from a single opened file descriptor and
+    /// resolved canonical directory, only caching a stamp proven to describe
+    /// that exact canonical directory and opened file descriptor.
+    #[cfg(unix)]
+    fn revalidate_unix(&mut self, root: &Path, expected_identity: &str, now: SystemTime) -> bool {
+        let Some(opened) = read_opened_manifest(root) else {
             self.verified = None;
+            return self.revalidate_from_disk(root, expected_identity);
+        };
+        #[cfg(test)]
+        {
+            self.revalidations += 1;
         }
+        let matches = opened.matches_identity(expected_identity);
+        let after = matches.then(|| ManifestStamp::capture(root)).flatten();
+        self.verified = verified_stamp(after, &opened, now);
         matches
     }
 
@@ -181,6 +190,52 @@ impl ManifestCache {
     pub(crate) fn revalidations(&self) -> usize {
         self.revalidations
     }
+}
+
+#[cfg(unix)]
+struct OpenedManifest {
+    canonical_root: PathBuf,
+    fd_before: FileStamp,
+    fd_after: FileStamp,
+    manifest: Option<manifest::Manifest>,
+}
+
+#[cfg(unix)]
+impl OpenedManifest {
+    fn matches_identity(&self, expected_identity: &str) -> bool {
+        self.manifest.as_ref().is_some_and(|manifest| {
+            manifest.identity_for_canonical(&self.canonical_root) == expected_identity
+        })
+    }
+}
+
+#[cfg(unix)]
+fn read_opened_manifest(root: &Path) -> Option<OpenedManifest> {
+    let canonical_root = fs::canonicalize(root).ok()?;
+    let file = File::open(canonical_root.join(MANIFEST)).ok()?;
+    let fd_before = FileStamp::from_metadata(&file.metadata().ok()?);
+    let manifest = manifest::read_from_file(&file).ok();
+    let fd_after = FileStamp::from_metadata(&file.metadata().ok()?);
+    Some(OpenedManifest {
+        canonical_root,
+        fd_before,
+        fd_after,
+        manifest,
+    })
+}
+
+#[cfg(unix)]
+fn verified_stamp(
+    after: Option<ManifestStamp>,
+    opened: &OpenedManifest,
+    now: SystemTime,
+) -> Option<ManifestStamp> {
+    after.filter(|stamp| {
+        stamp.canonical_root == opened.canonical_root
+            && stamp.file_target == opened.fd_before
+            && opened.fd_before == opened.fd_after
+            && stamp.is_stable(now)
+    })
 }
 
 #[cfg(test)]
@@ -290,6 +345,37 @@ mod tests {
         assert!(
             !cache.is_current_at(dir.path(), &identity, stable_now),
             "swapping manifest with a symlink to a different manifest must fail immediately"
+        );
+        assert_eq!(cache.revalidations(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_cache_detects_ancestor_symlink_swap() {
+        let host = tempfile::tempdir().expect("host tempdir");
+        let original = host.path().join("app-a");
+        let replacement = host.path().join("app-b");
+        fs::create_dir(&original).expect("create original");
+        fs::create_dir(&replacement).expect("create replacement");
+        write_manifest(&original, "Demo", "1.0.0");
+        write_manifest(&replacement, "Demo", "1.0.0");
+
+        let link = host.path().join("active-app");
+        std::os::unix::fs::symlink(&original, &link).expect("symlink original");
+
+        let manifest = manifest::read(&link).expect("read").expect("manifest");
+        let identity = manifest.identity(&link);
+        let mut cache = ManifestCache::new();
+        let stable_now = SystemTime::now() + Duration::from_secs(5);
+        assert!(cache.is_current_at(&link, &identity, stable_now));
+        assert_eq!(cache.revalidations(), 1);
+
+        // Retarget the ancestor symlink to a different folder with identical JSON.
+        fs::remove_file(&link).expect("remove link");
+        std::os::unix::fs::symlink(&replacement, &link).expect("symlink replacement");
+        assert!(
+            !cache.is_current_at(&link, &identity, stable_now),
+            "ancestor symlink swap must invalidate the cached stamp immediately"
         );
         assert_eq!(cache.revalidations(), 2);
     }
