@@ -4,7 +4,6 @@
 import argparse
 from contextlib import closing
 from dataclasses import dataclass, replace
-from enum import Enum
 import fcntl
 import json
 import os
@@ -19,7 +18,7 @@ import time
 from irc_client import LINE_LIMIT, IrcError, connection
 from engineer_probes import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, INVALID_LOAD,
                              IRC_CHECK, NEXT_STEP, OBSERVED, OFFICER_CHECK, PROXY, REAPPLY, REPORTED_CHECKS, SELF,
-                             SKIP, SLUG, SYSTEMCTL_VERBS, UNIT, Action, Fault, InputError, Probes, Repair,
+                             SKIP, SLUG, SYSTEMCTL_VERBS, UNIT, Action, Fault, InputError, LockState, Probes, Repair,
                              RepairStatus, ScanResult, absolute, classify, fleet_input, irc_reachable, live_units,
                              mapping, port, require)
 
@@ -71,12 +70,6 @@ class EngineerConfig:
     subspace: dict  # components.subspace: the installer's checkout and pin, for a reapply.
     units: tuple
     skipped_units: tuple
-
-
-class LockState(Enum):
-    FREE = "free"
-    HELD = "held"
-    UNKNOWN = "unknown"  # The check itself failed, for example sudo refused or timed out.
 
 
 class Fleet:
