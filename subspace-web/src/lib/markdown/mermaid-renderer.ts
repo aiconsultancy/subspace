@@ -1,27 +1,26 @@
 import { isRecord } from "@/lib/is-record.ts";
 
+import {
+  getCachedDiagram,
+  mermaidCacheKey,
+  putCachedDiagram,
+  registerMermaidReset,
+} from "./mermaid-cache.ts";
 import { canRenderMermaid } from "./mermaid-source.ts";
 
+import type { DiagramImage, DiagramLabels } from "./mermaid-cache.ts";
 import type { ThemeName } from "@/lib/theme.ts";
+
+export { clearMermaidCache, MERMAID_CACHE_LIMIT } from "./mermaid-cache.ts";
+
+export type { DiagramImage } from "./mermaid-cache.ts";
 
 const framePath = "/assets/mermaid/index.html";
 const renderTimeout = 15_000;
 const maxSvgLength = 2_000_000;
 
-/** Maximum number of rendered diagram images retained in the session LRU cache. */
-export const MERMAID_CACHE_LIMIT = 64;
-
-interface DiagramLabels {
-  readonly title: string;
-  readonly description: string;
-}
-
 interface DiagramSvg extends DiagramLabels {
   readonly svg: string;
-}
-
-export interface DiagramImage extends DiagramLabels {
-  readonly url: string;
 }
 
 interface WarmFrame {
@@ -47,37 +46,8 @@ function readDiagram(data: unknown): DiagramSvg | null {
 
 type FrameResult = DiagramSvg | "unavailable" | null;
 
-const svgCache = new Map<string, DiagramImage>();
 let warmFrame: WarmFrame | null = null;
 let nextRequestId = 0;
-
-function cacheKey(source: string, theme: ThemeName) {
-  return `${theme}\0${source}`;
-}
-
-function getCached(key: string): DiagramImage | undefined {
-  const hit = svgCache.get(key);
-
-  if (hit === undefined) return undefined;
-
-  // Refresh recency for LRU ordering.
-  svgCache.delete(key);
-  svgCache.set(key, hit);
-
-  return hit;
-}
-
-function putCached(key: string, image: DiagramImage) {
-  if (svgCache.has(key)) {
-    svgCache.delete(key);
-  } else if (svgCache.size >= MERMAID_CACHE_LIMIT) {
-    const oldest = svgCache.keys().next().value;
-
-    if (oldest !== undefined) svgCache.delete(oldest);
-  }
-
-  svgCache.set(key, image);
-}
 
 function destroyFrame() {
   if (warmFrame === null) return;
@@ -87,15 +57,7 @@ function destroyFrame() {
   warmFrame = null;
 }
 
-/**
- * Clears cached Mermaid SVG images and tears down the warm sandboxed iframe.
- * Registered with `accessResets` so tenant-scoped diagrams never persist
- * across access changes or sign-out.
- */
-export function clearMermaidCache() {
-  svgCache.clear();
-  destroyFrame();
-}
+registerMermaidReset(destroyFrame);
 
 function isAborted(signal: AbortSignal) {
   return signal.aborted;
@@ -222,8 +184,8 @@ export async function renderMermaid(
   if (!canRenderMermaid(source) || isAborted(signal)) return null;
 
   const trimmed = source.trim();
-  const key = cacheKey(trimmed, theme);
-  const cached = getCached(key);
+  const key = mermaidCacheKey(trimmed, theme);
+  const cached = getCachedDiagram(key);
 
   if (cached !== undefined) return cached;
 
@@ -237,7 +199,7 @@ export async function renderMermaid(
   try {
     if (isAborted(signal) || queue.unavailable) return null;
 
-    const queuedHit = getCached(key);
+    const queuedHit = getCachedDiagram(key);
 
     if (queuedHit !== undefined) return queuedHit;
 
@@ -264,7 +226,7 @@ export async function renderMermaid(
       description: diagram.description,
     };
 
-    putCached(key, result);
+    putCachedDiagram(key, result);
 
     return result;
   } catch {
