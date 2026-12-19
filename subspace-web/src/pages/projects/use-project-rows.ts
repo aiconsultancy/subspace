@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -21,8 +22,17 @@ export function useProjectRows(
   onReconnect?: () => void,
 ) {
   const queryClient = useQueryClient();
-  const keys = projects.map((project) => project.key);
+
+  const keys = useMemo(
+    () => projects.map((project) => project.key),
+    [projects],
+  );
+
   const results = useProgressFor(keys);
+
+  const byKey = new Map(
+    keys.map((key, index) => [key, results[index]] as const),
+  );
 
   useLiveRefresh(keys, (change) => {
     if (change === null) {
@@ -42,7 +52,7 @@ export function useProjectRows(
   });
 
   return (projectKey: string): RowProgress => {
-    const result = results[keys.indexOf(projectKey)];
+    const result = byKey.get(projectKey);
 
     if (result?.data !== undefined)
       return { state: "loaded", progress: result.data };

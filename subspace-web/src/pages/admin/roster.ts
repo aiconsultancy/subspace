@@ -62,6 +62,104 @@ export const roleHelp: Readonly<Record<MembershipRole, string>> = {
     "Also changes issues, comments and answers decisions they are asked to approve.",
 };
 
+/** Pre-indexed initiative hierarchy for O(1) lookup, DFS order and memoised chains. */
+export interface InitiativeIndex<T extends InitiativeName = InitiativeName> {
+  readonly byId: ReadonlyMap<string, T>;
+  readonly childrenByParent: ReadonlyMap<string | null, readonly T[]>;
+  readonly tree: readonly InitiativeNode<T>[];
+  readonly order: readonly T[];
+  readonly chainOf: (initiativeId: string) => readonly T[];
+}
+
+function isInitiativeIndex(
+  value: readonly InitiativeName[] | InitiativeIndex,
+): value is InitiativeIndex {
+  return !Array.isArray(value);
+}
+
+/**
+ * Precomputes the initiative tree, reading order, parent lookup and memoised
+ * ancestor chains once per initiatives array.
+ */
+export function buildInitiativeIndex<T extends InitiativeName>(
+  items: readonly T[],
+): InitiativeIndex<T> {
+  const byId = new Map<string, T>();
+
+  for (const item of items) byId.set(item.id, item);
+
+  const grouped = new Map<string | null, T[]>();
+
+  for (const item of items) {
+    const parent =
+      item.parentId !== null &&
+      item.parentId !== item.id &&
+      byId.has(item.parentId)
+        ? item.parentId
+        : null;
+
+    const siblings = grouped.get(parent);
+
+    if (siblings === undefined) grouped.set(parent, [item]);
+    else siblings.push(item);
+  }
+
+  const childrenByParent = new Map<string | null, readonly T[]>();
+
+  for (const [parent, siblings] of grouped)
+    childrenByParent.set(parent, sortByName(siblings));
+
+  const seen = new Set<string>();
+  const order: T[] = [];
+
+  const build = (parent: string | null): InitiativeNode<T>[] => {
+    const siblings = childrenByParent.get(parent);
+
+    if (siblings === undefined) return [];
+
+    const nodes: InitiativeNode<T>[] = [];
+
+    for (const initiative of siblings) {
+      if (seen.has(initiative.id)) continue;
+
+      seen.add(initiative.id);
+      order.push(initiative);
+      const children = build(initiative.id);
+
+      seen.delete(initiative.id);
+      nodes.push({ initiative, children });
+    }
+
+    return nodes;
+  };
+
+  const tree = build(null);
+  const chains = new Map<string, readonly T[]>();
+
+  const chainOf = (initiativeId: string): readonly T[] => {
+    const cached = chains.get(initiativeId);
+
+    if (cached !== undefined) return cached;
+
+    const chain: T[] = [];
+    const visited = new Set<string>();
+    let current = byId.get(initiativeId);
+
+    while (current !== undefined && !visited.has(current.id)) {
+      visited.add(current.id);
+      chain.push(current);
+      current =
+        current.parentId === null ? undefined : byId.get(current.parentId);
+    }
+
+    chains.set(initiativeId, chain);
+
+    return chain;
+  };
+
+  return { byId, childrenByParent, tree, order, chainOf };
+}
+
 /**
  * Initiatives as a tree: top-level ones by name, each with its
  * sub-initiatives by name. One whose parent is not listed sits at the top.
@@ -69,32 +167,7 @@ export const roleHelp: Readonly<Record<MembershipRole, string>> = {
 export function initiativeTree<T extends InitiativeName>(
   items: readonly T[],
 ): InitiativeNode<T>[] {
-  const ids = new Set(items.map((item) => item.id));
-  const children = new Map<string | null, T[]>();
-
-  for (const item of items) {
-    const parent =
-      item.parentId !== null &&
-      item.parentId !== item.id &&
-      ids.has(item.parentId)
-        ? item.parentId
-        : null;
-
-    children.set(parent, [...(children.get(parent) ?? []), item]);
-  }
-
-  const build = (
-    parent: string | null,
-    seen: ReadonlySet<string>,
-  ): InitiativeNode<T>[] =>
-    sortByName(
-      (children.get(parent) ?? []).filter((item) => !seen.has(item.id)),
-    ).map((initiative) => ({
-      initiative,
-      children: build(initiative.id, new Set([...seen, initiative.id])),
-    }));
-
-  return build(null, new Set());
+  return [...buildInitiativeIndex(items).tree];
 }
 
 /** The tree in reading order: each initiative, then its sub-initiatives. */
@@ -114,9 +187,11 @@ export function initiativeChain<T extends InitiativeName>(
 ): T[] {
   const byId = new Map(items.map((item) => [item.id, item]));
   const chain: T[] = [];
+  const visited = new Set<string>();
   let current = byId.get(initiativeId);
 
-  while (current !== undefined && !chain.includes(current)) {
+  while (current !== undefined && !visited.has(current.id)) {
+    visited.add(current.id);
     chain.push(current);
     current =
       current.parentId === null ? undefined : byId.get(current.parentId);
@@ -143,7 +218,7 @@ export interface AccessLine {
  */
 export function accessLines(
   person: PersonRow,
-  initiatives: readonly InitiativeName[],
+  initiatives: readonly InitiativeName[] | InitiativeIndex,
 ): AccessLine[] {
   const owned = new Set<string>(person.ownedInitiativeIds);
 
@@ -153,30 +228,57 @@ export function accessLines(
     ),
   );
 
+  if (owned.size === 0 && roles.size === 0) return [];
+
+  const index = isInitiativeIndex(initiatives)
+    ? initiatives
+    : buildInitiativeIndex(initiatives);
+
+  const needed = new Set<string>();
+
+  for (const id of owned)
+    for (const item of index.chainOf(id)) needed.add(item.id);
+
+  for (const id of roles.keys())
+    for (const item of index.chainOf(id)) needed.add(item.id);
+
   const lines: AccessLine[] = [];
 
-  for (const initiative of treeOrder(initiativeTree(initiatives))) {
-    const chain = initiativeChain(initiative.id, initiatives);
-    const owner = chain.find((item) => owned.has(item.id));
-    const member = chain.find((item) => roles.has(item.id));
-    const source = owner ?? member;
+  const visit = (
+    nodes: readonly InitiativeNode[],
+    inheritedOwner: InitiativeName | null,
+    inheritedMember: InitiativeName | null,
+  ) => {
+    for (const node of nodes) {
+      const { initiative } = node;
+      const owner = owned.has(initiative.id) ? initiative : inheritedOwner;
+      const member = roles.has(initiative.id) ? initiative : inheritedMember;
+      const source = owner ?? member;
 
-    if (source === undefined) continue;
+      if (source !== null) {
+        lines.push({
+          initiativeId: initiative.id,
+          initiativeName: initiative.name,
+          role: owner === null ? (roles.get(source.id) ?? "viewer") : "owner",
+          from: source.id === initiative.id ? null : source,
+          overridden:
+            owner === null ? null : (roles.get(initiative.id) ?? null),
+        });
+      }
 
-    lines.push({
-      initiativeId: initiative.id,
-      initiativeName: initiative.name,
-      role: owner === undefined ? (roles.get(source.id) ?? "viewer") : "owner",
-      from: source.id === initiative.id ? null : source,
-      overridden:
-        owner === undefined ? null : (roles.get(initiative.id) ?? null),
-    });
-  }
+      if (
+        node.children.length > 0 &&
+        (source !== null || needed.has(initiative.id))
+      ) {
+        visit(node.children, owner, member);
+      }
+    }
+  };
 
-  const listed = new Set(initiatives.map((item) => item.id));
+  visit(index.tree, null, null);
 
   for (const id of new Set([...owned, ...roles.keys()])) {
-    if (listed.has(id)) continue;
+    if (index.byId.has(id)) continue;
 
     const ownsIt = owned.has(id);
 
@@ -504,10 +606,14 @@ function csvCell(value: string) {
  */
 export function peopleCsv(
   rows: readonly PersonRow[],
-  initiatives: readonly InitiativeName[],
+  initiatives: readonly InitiativeName[] | InitiativeIndex,
   adminIds: ReadonlySet<string>,
 ) {
   const header = ["Name", "Username", "Email", "Access", "Last active"];
+
+  const index = isInitiativeIndex(initiatives)
+    ? initiatives
+    : buildInitiativeIndex(initiatives);
 
   const lines = rows.map((row) => {
     const admin = adminIds.has(row.id);
@@ -515,9 +621,7 @@ export function peopleCsv(
 
     if (!admin || row.isAdminForAllSignIns === false) {
       access.push(
-        ...accessLines(row, initiatives).map((line) =>
-          describeAccessLine(line),
-        ),
+        ...accessLines(row, index).map((line) => describeAccessLine(line)),
       );
     }
 

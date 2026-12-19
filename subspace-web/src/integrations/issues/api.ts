@@ -332,17 +332,79 @@ export interface Thread {
   readonly replies: readonly Comment[];
 }
 
-async function fetchReplies(api: ApiClient, reference: string, root: string) {
-  const { items } = await collectPages(async (page) =>
-    api.unwrap(
+/** Maximum simultaneous reply-thread requests in flight per issue. */
+export const MAX_THREAD_REPLY_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T, signal: AbortSignal) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+
+  const results: R[] = Array.from({ length: items.length });
+  const controller = new AbortController();
+
+  const state: { nextIndex: number; failure: { error: unknown } | null } = {
+    nextIndex: 0,
+    failure: null,
+  };
+
+  async function worker(): Promise<void> {
+    if (state.failure !== null) return;
+
+    const current = state.nextIndex;
+
+    if (current >= items.length) return;
+
+    state.nextIndex += 1;
+
+    const item = items[current];
+
+    if (item !== undefined) {
+      try {
+        results[current] = await mapper(item, controller.signal);
+      } catch (error) {
+        state.failure ??= { error };
+        controller.abort();
+
+        return;
+      }
+    }
+
+    await worker();
+  }
+
+  const workers = Math.min(limit, items.length);
+
+  await Promise.all(Array.from({ length: workers }, async () => worker()));
+
+  if (state.failure !== null) throw state.failure.error;
+
+  return results;
+}
+
+async function fetchReplies(
+  api: ApiClient,
+  reference: string,
+  root: string,
+  signal: AbortSignal,
+) {
+  const { items } = await collectPages(async (page) => {
+    if (signal.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+
+    return api.unwrap(
       api.client.GET("/api/v1/issues/{reference}/comments/{root}/replies", {
         params: {
           path: { reference, root },
           query: page,
         },
+        signal,
       }),
-    ),
-  );
+    );
+  });
 
   return items;
 }
@@ -363,15 +425,19 @@ export async function fetchThreads(
     ),
   );
 
-  const threads = await Promise.all(
-    roots
-      .filter((comment) => comment.parentCommentId === null)
-      .map(async (root) => ({
-        root,
-        replies: root.hasReplies
-          ? await fetchReplies(api, reference, root.id)
-          : [],
-      })),
+  const rootComments = roots.filter(
+    (comment) => comment.parentCommentId === null,
+  );
+
+  const threads = await mapWithConcurrency(
+    rootComments,
+    MAX_THREAD_REPLY_CONCURRENCY,
+    async (root, signal) => ({
+      root,
+      replies: root.hasReplies
+        ? await fetchReplies(api, reference, root.id, signal)
+        : [],
+    }),
   );
 
   return threads.toSorted((a, b) =>

@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { useAfterRosterChange } from "@/integrations/admin/mutations.ts";
-import { awaitingAccess } from "./roster.ts";
+import { awaitingAccess, buildInitiativeIndex } from "./roster.ts";
 
 import { exportPeople } from "./export-people.ts";
 import { useDismissedAccess } from "./use-dismissed-access.ts";
@@ -10,7 +10,9 @@ import { useDrawer } from "./use-drawer.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
 
 import type { GrantResult } from "./GrantDrawer.tsx";
-import type { PersonRow } from "@/integrations/admin/types.ts";
+import type { AdminInitiative, PersonRow } from "@/integrations/admin/types.ts";
+
+const emptyInitiatives: readonly AdminInitiative[] = [];
 
 function matches(person: PersonRow, text: string) {
   const wanted = text.trim().toLocaleLowerCase("en-GB");
@@ -56,7 +58,13 @@ export function usePeoplePage() {
       .map((person) => person.id),
   );
 
-  const initiativeList = initiatives.data ?? [];
+  const initiativeList = initiatives.data ?? emptyInitiatives;
+
+  const initiativeIndex = useMemo(
+    () => buildInitiativeIndex(initiativeList),
+    [initiativeList],
+  );
+
   const waiting = awaitingAccess(rows, readOnlyAdminIds, dismissed.dismissed);
 
   return {
@@ -69,6 +77,7 @@ export function usePeoplePage() {
     shown: rows.filter((person) => matches(person, filter)),
     candidates: rows.filter((person) => !readOnlyAdminIds.has(person.id)),
     initiatives: initiativeList,
+    initiativeIndex,
     byName: sortByName(initiativeList),
     adminIds,
     readOnlyAdminIds,
@@ -87,7 +96,7 @@ export function usePeoplePage() {
       void initiatives.refetch();
     },
     handleExport: () => {
-      exportPeople(rows, initiativeList, adminIds);
+      exportPeople(rows, initiativeIndex, adminIds);
     },
     handleGive: (person: PersonRow) => {
       if (identity.me.features.includes("projectMembershipRoles"))

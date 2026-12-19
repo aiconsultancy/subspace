@@ -31,7 +31,7 @@ export function PeoplePanel({ page }: { readonly page: PeoplePageState }) {
       <RefreshNotice failed={page.refreshFailed} />
       <PeopleTable
         people={page.shown}
-        initiatives={page.initiatives}
+        initiatives={page.initiativeIndex}
         adminIds={page.adminIds}
         readOnlyAdminIds={page.readOnlyAdminIds}
         label="People table"
