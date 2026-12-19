@@ -30,6 +30,7 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_install
+from engineer_probes import ACCOUNT as ENGINEER_ACCOUNT, SLUG as ENGINEER_SLUG
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -45,6 +46,7 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
+from fleet_validate import absolute, channel, host, port, require
 from toolchains import Invalid
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
@@ -207,11 +209,6 @@ CREW_EFFORT_GRANTS = [{"action": "stargate_model", "resource": operation, "effec
                      for operation in ("inspect", "effort")]
 
 
-def require(condition, message):
-    if not condition:
-        raise Invalid(message)
-
-
 def read_json(path, private=False):
     flags = os.O_RDONLY | os.O_NONBLOCK
     if private:
@@ -280,18 +277,9 @@ def dedicated_irc_account(value, role, irc, agents, expression=ERGO_ACCOUNT, oth
     return name
 
 
-def port(value):
-    require(type(value) is int and 1 <= value <= 65535, "Expected a port from 1 to 65535.")
-    return value
-
-
 def boolean(value):
     require(type(value) is bool, "Expected true or false.")
     return value
-
-
-def channel(value):
-    return pattern(value, r"#[a-z0-9][a-z0-9_-]{0,48}", "IRC channel")
 
 
 def not_standard(slug, label, value, expected, plain=False):
@@ -308,17 +296,9 @@ def ip(value):
     return str(ipaddress.ip_address(string(value, "IP address")))
 
 
-def host(value):
-    name = string(value, "host", 253)
-    try:
-        return ip(name)
-    except ValueError:
-        return pattern(name, r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?", "host").lower()
-
-
 def absolute_file(value, check=True):
-    value = string(value, "absolute file path", 1024)
-    require(Path(value).is_absolute() and (not check or Path(value).is_file()), "Expected an existing absolute file path.")
+    value = absolute(string(value, "absolute file path", 1024), "file path")
+    require(not check or Path(value).is_file(), "Expected an existing absolute file path.")
     return value
 
 
@@ -1327,8 +1307,8 @@ def integrations_config(cfg):
             pattern(teams["socketGroup"], r"[a-z_][a-z0-9_-]{0,31}", "Teams socket group")
         hosts = teams.get("attachmentFileHosts", [])
         require(isinstance(hosts, list) and len(hosts) <= 4, "Teams attachmentFileHosts accepts up to four hosts.")
-        for host in hosts:
-            pattern(host, r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sharepoint\.com", "Teams attachment file host")
+        for name in hosts:
+            pattern(name, r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sharepoint\.com", "Teams attachment file host")
         require(len(set(hosts)) == len(hosts), "Teams attachmentFileHosts must be unique.")
     usage = fields(cfg.get("usage", {}), "usage", "reportChannel families")
     families = fields(usage.get("families", {}), "usage.families", "claude codex")
@@ -1339,6 +1319,26 @@ def integrations_config(cfg):
         pattern(usage["reportChannel"], r"[CG][A-Z0-9]+", "Slack quota report channel")
     return {"slack": slack, "teams": teams,
             "usage": {**usage, "providers": sorted(families or FAMILIES)}}
+
+
+def engineer_config(value, irc, agents, medical):
+    """The Chief Engineer's settings, or None while it is off (the default)."""
+    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository"
+    value = fields(value, "engineer", allowed)
+    if not boolean(value.get("enabled", False)):
+        return None
+    require("account" in value, "engineer.account is required when the Chief Engineer is on.")
+    pattern(value["account"], ENGINEER_SLUG, "engineer IRC account")
+    account_name = dedicated_irc_account(value["account"], "engineer", irc, agents, ENGINEER_ACCOUNT,
+                                         [medical["account"]] if medical else [])
+    interval = value.get("checkIntervalSeconds", 300)
+    require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
+    repository = value.get("deploymentRepository")
+    return {"account": account_name, "channel": channel(value.get("channel", irc["starbaseChannel"])),
+            "checkIntervalSeconds": interval,
+            "model": pattern(value.get("model", engineer_install.DEFAULT_MODEL), MODEL, "engineer model"),
+            "deploymentRepository": None if repository is None else pattern(
+                repository, GIT_URL, "engineer deploymentRepository Git URL")}
 
 
 def medical_config(value, irc, agents):
@@ -1994,7 +1994,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     medical = medical_config(cfg.get("medical", {}), irc, agents)
     require(not (irc.get("permissionSource") == "subspace" and medical and medical["target"]),
             "Medical IRC messages require standalone permissions for their service account.")
-    engineer = engineer_install.config(engineer_kit(), cfg.get("engineer", {}), irc, agents, medical)
+    engineer = engineer_config(cfg.get("engineer", {}), irc, agents, medical)
     required = {person["account"] for person in agents}
     operator_password = private.get("ircOperatorPassword")
     permitted = required
@@ -2254,21 +2254,17 @@ def extra_sources(cfg, directory, partial=False):
             contents = private_file(ENROLMENT_TOKEN, optional=True, dir_fd=root)
             if contents is not None:
                 files[ENROLMENT_TOKEN,] = contents
-        if cfg["medical"]:
-            with private_directory(SENTRY_TOKEN[0], root) as medical_dir:
-                require(partial or medical_dir is not None, "Supply credentials in the medical secrets directory.")
-                if medical_dir is not None:
-                    for path in (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD):
-                        contents = private_file(path[-1], optional=partial, dir_fd=medical_dir)
+        for service, paths in (("medical", (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD)), ("engineer", (ENGINEER_IRC_PASSWORD,))):
+            if not cfg[service]:
+                continue
+            optional = partial or service == "engineer"
+            with private_directory(service, root) as service_dir:
+                require(optional or service_dir is not None, f"Supply credentials in the {service} secrets directory.")
+                if service_dir is not None:
+                    for path in paths:
+                        contents = private_file(path[-1], optional=optional, dir_fd=service_dir)
                         if contents is not None:
                             files[path] = contents
-        if cfg["engineer"]:
-            # Optional: a local Ergo account's password is generated (extra_snapshot); a remote one is supplied.
-            with private_directory(ENGINEER_IRC_PASSWORD[0], root) as engineer_dir:
-                if engineer_dir is not None:
-                    contents = private_file(ENGINEER_IRC_PASSWORD[-1], optional=True, dir_fd=engineer_dir)
-                    if contents is not None:
-                        files[ENGINEER_IRC_PASSWORD] = contents
     return files
 
 
@@ -2343,7 +2339,9 @@ def extra_snapshot(cfg, directory, previous, prune):
             require(key in medical, f"Supply {key} in the medical secrets directory.")
         pattern(medical[SENTRY_TOKEN[-1]], r"[a-zA-Z0-9._~+/=-]{1,512}", "Sentry bearer token")
         irc_password(medical[MEDICAL_IRC_PASSWORD[-1]], cfg["irc"], "medical IRC password")
-    engineer = engineer_install.snapshot(engineer_kit(), cfg, files.get(ENGINEER_IRC_PASSWORD), previous, prune)
+    engineer = engineer_install.credentials(cfg, files.get(ENGINEER_IRC_PASSWORD), previous.get("engineer", {}), prune)
+    if cfg["engineer"]:
+        irc_password(engineer[ENGINEER_IRC_PASSWORD[-1]], cfg["irc"], "engineer IRC password")
     active = {person["id"] for person in cfg["members"]}
     cloud = {agent: entries.copy() for agent, entries in previous.get("cloud", {}).items() if not prune or agent not in active}
     for parts, contents in files.items():
@@ -4043,11 +4041,11 @@ def render_firewall(cfg, engines, collector_uid=None):
         for number in web_ports & engine_clients.keys():
             engine_clients[number].add(web_uid)
         web_allowed = {row for number in web_ports for row in network.destinations(LOOPBACK, number)}
-        for host in sorted(origins):
+        for origin in sorted(origins):
             try:
-                web_allowed.update(network.destinations(host, 443))
+                web_allowed.update(network.destinations(origin, 443))
             except OSError as error:
-                print(f"subspace-fleet: {host} did not resolve ({error}), so the web server may not reach it on this "
+                print(f"subspace-fleet: {origin} did not resolve ({error}), so the web server may not reach it on this "
                       "host; run the installer again once it does.", file=sys.stderr)
     ports = {service: cfg[service]["port"] for service in ("dashboard", "proxy")}
     if cfg["agentsview"]["enabled"]:
@@ -4883,13 +4881,54 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def engineer_kit():  # Built when used, so tests' patches of these names apply.
-    return engineer_install.Kit(
-        write=write, account=account, json_text=json_text, read_json=read_json, require=require, fields=fields,
-        pattern=pattern, boolean=boolean, channel=channel, dedicated_irc_account=dedicated_irc_account,
-        irc_password=irc_password, service_irc=service_irc, stargate_checkout=stargate_checkout, git_url=GIT_URL,
-        model=MODEL, default_model=f"{PROVIDERS['claude']}/{OFFICER_DEFAULTS['captain']['model']}", etc=ETC,
-        state=STATE, systemd=SYSTEMD, app=APP, prefix=PREFIX)
+def payload_source():
+    """The host installer's descriptive Subspace source receipt; invalid fields do not stop the install."""
+    path = engineer_install.BOOTSTRAP_CHECKOUT / "source.json"
+    origin = {"repo": None, "ref": None}
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        return origin
+    except (OSError, ValueError):
+        record = None
+    invalid = not isinstance(record, dict)
+    if not invalid:
+        for key, field, expression in (("repo", "repo", GIT_URL), ("ref", "commit", r"[0-9a-f]{40}")):
+            value = record.get(field)
+            if isinstance(value, str) and re.fullmatch(expression, value):
+                origin[key] = value
+            elif value is not None:
+                invalid = True
+    if invalid:
+        print(f"subspace-fleet: warning: {path} has invalid source data; unreadable fields are unknown.", file=sys.stderr)
+    return origin
+
+
+def engineer_units(cfg, extra, others):
+    """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
+    path = ETC / "engineer.json"
+    if not (engineer := cfg["engineer"]):
+        path.unlink(missing_ok=True)
+        return []
+    home = account(engineer_install.USER, STATE / "engineer")
+    files = engineer_install.unit_files(home, path, APP)
+    irc = service_irc(cfg, engineer["account"], engineer["channel"], extra["engineer"][ENGINEER_IRC_PASSWORD[-1]])
+    origin = payload_source()
+    settings = engineer_install.settings(cfg, home, irc, [*others, *files], ETC, APP,
+                                         stargate_checkout(cfg["stargate"]["ref"]), origin)
+    write(path, json_text(settings), 0o640, engineer_install.USER)
+    for name, text in files.items():
+        write(SYSTEMD / name, text, 0o644)
+    return list(files)
+
+
+def engineer_identity_ok():
+    """Whether ss-fleet-engineer, if it exists, is still this fleet's account; read-only, unlike account()."""
+    try:
+        current = pwd.getpwnam(engineer_install.USER)
+    except KeyError:
+        return True
+    return account_matches(engineer_install.USER, STATE / "engineer", current)
 
 
 def medical_units(cfg, credentials, after):
@@ -5178,13 +5217,20 @@ IPAddressAllow=localhost
 
 
 def render(cfg, extra, prune=False, *, install=True):
-    # First, before anything that can fail: a fleet without the Engineer keeps no root-equivalent account, and one
-    # with it has what its sudo rule needs before anything is written.
-    kit = engineer_kit()
     if cfg["engineer"]:
-        engineer_install.check_sudo(kit)
+        if not engineer_identity_ok():
+            engineer_install.revoke_sudo()
+            raise Invalid(f"Linux user {engineer_install.USER} is outside this fleet, so its sudo rule was removed. "
+                          "Resolve the account collision.")
+        engineer_install.check_sudo()
     else:
-        engineer_install.revoke_sudo(kit)
+        engineer_install.revoke_sudo()
+    render_fleet(cfg, extra, prune, install=install)
+    if cfg["engineer"]:
+        engineer_install.grant_sudo(write)
+
+
+def render_fleet(cfg, extra, prune, *, install):
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -5481,13 +5527,9 @@ def render(cfg, extra, prune=False, *, install=True):
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    # Last, so its settings name every other unit this render keeps.
-    units.extend(engineer_install.units(kit, cfg, extra.get("engineer", {}), units))
+    units.extend(engineer_units(cfg, extra, units))
     retire_units(units, previous_units, replaced)
     publish_ready(pins)
-    if cfg["engineer"]:
-        # Last: sudo only once the settings and units it serves are in place.
-        engineer_install.grant_sudo(kit)
 
 
 def retire_units(units, previous_units, replaced):
@@ -5731,6 +5773,9 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
+        if verb != "render" and cfg["engineer"] and engineer_install.SUDOERS.exists():
+            require(engineer_identity_ok(), f"Linux user {engineer_install.USER} is outside this fleet. Resolve the account collision.")
+            engineer_install.check_sudoers()
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5842,6 +5887,12 @@ def main(args):
             print(f"Fleet {cfg['slug']} has {len(cfg['members']) - 1} captains, {count} crew and one rear admiral. "
                   f"IRC mode is {cfg['irc']['mode']}. Crew run as their captain and have no IRC accounts.")
             print(officer_models_line(cfg))
+            if cfg["engineer"]:
+                print(f"Chief Engineer: on — {engineer_install.USER} gets passwordless sudo (root-equivalent).")
+                if not os.access(engineer_install.SUDO[0], os.X_OK):
+                    print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
+            else:
+                print("Chief Engineer: off.")
             print(f"AgentsView: {'on' if cfg['agentsview']['enabled'] else 'off'}.")
             if cfg["usageGuard"]["enabled"] and saved_config and "usageGuard" not in saved_config:
                 print("This upgrade enables the usage guard. Pass --no-usage-guard in guided setup to keep it off.")

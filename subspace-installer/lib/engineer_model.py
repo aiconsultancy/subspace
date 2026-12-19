@@ -1,0 +1,108 @@
+"""The Chief Engineer's shared vocabulary: its units, the names of its checks, and the types of a pass and a repair.
+
+The service (engineer.py), its probes (engineer_probes.py) and its journal (engineer_journal.py) all use these, so
+none of them depends on another for them. Standard library only.
+"""
+
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+
+
+ETC = Path("/etc/subspace-fleet")
+APP = Path("/opt/subspace-fleet")
+GATEWAY = "subspace-fleet-gateway.service"
+PROXY = "subspace-fleet-proxy.service"
+REAPPLY = "subspace-fleet-engineer-reapply.service"
+ENGINEER_SERVICE = "subspace-fleet-engineer.service"
+# The Engineer's own units, which it never repairs.
+SELF = {ENGINEER_SERVICE, REAPPLY}
+# The names of a pass's checks, as the journal, status and reports show them.
+CONFIG = "fleet config"
+INSTALLER = "installer locks"
+GATEWAY_CHECK = "gateway endpoint"
+PROXY_CHECK = "model proxy"
+API_CHECK = "Subspace API"
+OFFICER_CHECK = "officer request"
+IRC_CHECK = "IRC"
+# Endpoint checks whose failure is itself a fault to report.
+REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
+# Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
+DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
+
+
+class Action(str, Enum):
+    """What the Engineer does about a fault. The journal stores the value."""
+    RELOAD = "reload"
+    RESTART = "restart"
+    START = "start"
+    REAPPLY = "reapply"
+    ESCALATE = "escalate"
+    OBSERVE = "observe"
+
+
+# The systemctl verb for each action it carries out on a unit; reload reloads systemd's own definitions.
+SYSTEMCTL_VERBS = {Action.RELOAD: "daemon-reload", Action.RESTART: "restart", Action.START: "start"}
+# The next action once an action has failed to restore its target. A failed reapply escalates to a novel fault.
+NEXT_STEP = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.START: Action.REAPPLY,
+             Action.REAPPLY: Action.ESCALATE}
+# Actions that only record and report: nothing is changed on the VM.
+OBSERVED = {Action.OBSERVE, Action.ESCALATE}
+
+
+@dataclass(frozen=True)
+class Fault:
+    key: str
+    observed: str
+    cause: str
+    action: Action = Action.OBSERVE
+
+
+class Outcome(str, Enum):
+    """How a run ended, as the journal stores it."""
+    STARTED = "started"  # Not yet ended: a crash left it, and the next pass settles it.
+    RESTORED = "restored"
+    UNRESOLVED = "unresolved"
+    OBSERVED = "observed"  # Recorded and reported only.
+    DEFERRED = "deferred"  # An installer held its lock: nothing was done.
+
+
+# What a report says comes next after each outcome.
+NEXT_STEPS = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
+              Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
+              Outcome.DEFERRED: "retry after installer exits"}
+
+
+class RepairStatus(Enum):
+    APPLIED = "applied"
+    FAILED = "failed"
+    BUSY = "busy"  # Another installer held its lock; nothing was changed and no attempt is used.
+
+
+class LockState(Enum):
+    """Whether an installer holds its lock, so the Engineer leaves the VM alone."""
+    FREE = "free"
+    HELD = "held"
+    UNKNOWN = "unknown"  # The check itself failed, for example sudo refused or timed out.
+
+
+@dataclass(frozen=True)
+class Repair:
+    status: RepairStatus
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class ScanResult:
+    """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults."""
+    units: dict
+    endpoints: dict
+    config_ok: bool
+    faults: dict
+
+    def checks(self):
+        return {**self.units, **self.endpoints, CONFIG: self.config_ok}
+
+    def covers(self, key):
+        """Whether this pass looked at key, so a key it did not see is reported as not checked."""
+        return key in self.units or key in self.endpoints or key in self.faults or key == CONFIG

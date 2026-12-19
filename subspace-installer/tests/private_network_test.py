@@ -977,7 +977,7 @@ else:
 class AuditTests(unittest.TestCase):
     def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
               isolation="", key_vault=False, fleet_output=None, fleet_policy=None, sudoers=None, engineer=False,
-              sudo_applies=True):
+              sudo_applies=True, engineer_enabled=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -1038,6 +1038,10 @@ esac
             if engineer:
                 with (fleet / "units").open("a") as units:
                     units.write("subspace-fleet-engineer.service\n")
+                path = fleet / "fleet.json"
+                config = json.loads(path.read_text()) if path.exists() else {}
+                config["engineer"] = {"enabled": True if engineer_enabled is None else engineer_enabled}
+                path.write_text(json.dumps(config))
             (root / "sudoers.d").mkdir()
             for name, text in (sudoers or {}).items():
                 (root / "sudoers.d" / name).write_text(text)
@@ -1091,11 +1095,16 @@ esac
         self.assertRegex(result.stdout, r"WARN  \S+/\.ss-fleet-engineer\.x1y2 is left over")
         self.assertNotIn(expected, result.stdout)
         self.assertEqual(result.returncode, 1)
+        # A stale unit list must not mask a disabled Engineer in the fleet definition.
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, engineer_enabled=False)
+        self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer grants passwordless sudo, but the Chief Engineer is off\.")
+        self.assertNotIn(expected, result.stdout)
 
     def test_uninstall_removes_the_engineers_sudo_rule_before_the_programs(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*\}$", script, re.M).group(0)
         function = re.search(r"^uninstall\(\) \{.*?^\}$", script, re.M | re.S).group(0)
-        self.assertLess(function.index("/etc/sudoers.d/ss-fleet-engineer"), function.index('rm -rf -- "$app"'))
+        self.assertLess(function.index("revoke_engineer_sudo"), function.index('rm -rf -- "$app"'))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name in ("app", "etc", "state", "sudoers.d", "bin"):
@@ -1106,12 +1115,31 @@ esac
                          root / "sudoers.d" / "90-other"):
                 path.write_text("fixture\n")
             program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
-                                  "no_systemd=true", function.replace("/etc/sudoers.d", str(root / "sudoers.d"))
-                                  .replace("/usr/local/bin", str(root / "bin")),
+                                  "no_systemd=true", revoke.replace("/etc/sudoers.d", str(root / "sudoers.d")),
+                                  function.replace("/usr/local/bin", str(root / "bin")),
                                   "uninstall"])
             subprocess.run(["bash", "-euc", program], check=True, capture_output=True,
                            env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"})
             self.assertEqual(sorted(path.name for path in root.rglob("*") if path.is_file()), ["90-other", "python3"])
+
+    def test_install_with_engineer_off_revokes_sudo_even_if_the_next_step_fails(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*\}$", script, re.M).group(0)
+        prepare = script.index('python3 "$runtime" prepare ')
+        later = script.index('install -d -m 0755 "$app"', prepare)
+        fragment = script[prepare:script.index("\n", later)]
+        with tempfile.TemporaryDirectory() as folder:
+            rule = Path(folder) / "ss-fleet-engineer"
+            rule.write_text("fixture rule\n")
+            program = "\n".join((revoke.replace("/etc/sudoers.d", folder),
+                                 'python3() { [[ $2 == prepare ]]; }',
+                                 'install() { printf "fixture install failure\\n" >&2; return 71; }',
+                                 'runtime=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
+                                 f'scratch="{folder}" app=fixture state=fixture', fragment))
+            result = subprocess.run(["bash", "-euc", program], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 71, result.stderr)
+            self.assertIn("fixture install failure", result.stderr)
+            self.assertFalse(rule.exists())
 
     def test_metadata_requires_the_live_jump_and_every_endpoint_rule(self):
         isolation = network.isolation_rules([], metadata_users=[])
