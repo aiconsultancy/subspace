@@ -14,12 +14,12 @@ from toolchains import require
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
 IRC_PASSWORD = ("engineer", "irc-password")
-SETTINGS = "engineer.json"
-TEMPLATE = "engineer-opencode.json"
-PROXY_KEY = "engineer-proxy-key"
-FILES = (SETTINGS, TEMPLATE, PROXY_KEY)
-PROXY_CREDENTIAL = "proxy-key"
-RUNTIME = "subspace-fleet-engineer"
+# Its settings, with its IRC password and the proxy key, and its OpenCode model profile: <etc>/<name>.json, both
+# root's and readable by the Engineer's group alone.
+SETTINGS = "engineer"
+PROFILE = "engineer-opencode"
+FILES = (SETTINGS, PROFILE)
+RUNTIME_DIRECTORY = "subspace-fleet-engineer"
 SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
@@ -89,14 +89,13 @@ def unit_files(home, etc, app):
     """{unit: text} for the Engineer's service and daily check. The service depends on no other fleet unit and has
     no sandbox that would stop sudo, so it runs whatever else has failed."""
     daily = ENGINEER_SERVICE.removesuffix(".service") + "-daily"
-    command = f"/usr/bin/python3 {app}/lib/engineer.py {{}} --config {etc / SETTINGS}"
+    command = f"/usr/bin/python3 {app}/lib/engineer.py {{}} --config {etc / f'{SETTINGS}.json'}"
     common = [f"User={USER}", f"WorkingDirectory={home}", "UMask=0077",
-              "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-              f"LoadCredential={PROXY_CREDENTIAL}:{etc / PROXY_KEY}"]
+              "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
     return {
         ENGINEER_SERVICE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
                             "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
-                            f"RuntimeDirectory={RUNTIME}", "RuntimeDirectoryMode=0711",
+                            f"RuntimeDirectory={RUNTIME_DIRECTORY}", "RuntimeDirectoryMode=0711",
                             f"ExecStart={command.format('run')}", "", "[Install]", "WantedBy=multi-user.target", ""]),
         f"{daily}.service": "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
                                        "Type=oneshot", *common, f"ExecStart={command.format('check')}", ""]),
@@ -106,13 +105,10 @@ def unit_files(home, etc, app):
     }
 
 
-def model_files(etc, template, key):
-    """The proxy template and its separate systemd credential source, ready for the installer to write."""
-    return {etc / TEMPLATE: (template, 0o640, USER), etc / PROXY_KEY: (key + "\n", 0o600, "root")}
-
-
-def settings(cfg, home, irc, units, etc, app, stargate_checkout, origin, model, operators):
-    """engineer.json: the fleet, its inputs, each component's source, the units to watch and the IRC sign-in."""
+def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, model, operators, proxy_key, proxy_key_env):
+    """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
+    make requests, and the model: its reference, its OpenCode model profile, and the proxy key with the environment
+    variable the profile reads it from."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
         "subspace": {"checkout": str(BOOTSTRAP_CHECKOUT), **origin},
@@ -131,6 +127,6 @@ def settings(cfg, home, irc, units, etc, app, stargate_checkout, origin, model, 
         "deploymentRepository": str(home / "deployment") if repository else None,
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": model,
-        "opencodeConfig": str(etc / TEMPLATE), "proxyKeyCredential": PROXY_CREDENTIAL,
+        "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": proxy_key, "proxyKeyEnv": proxy_key_env,
         "requestAccounts": engineer["requestAccounts"], "requestOperatorUids": sorted({0, *operators}),
     }

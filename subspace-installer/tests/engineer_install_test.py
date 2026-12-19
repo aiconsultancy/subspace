@@ -78,21 +78,32 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "engineer member ID is reserved"):
             validate(config, officer_secrets(), check_files=False)
 
-    def test_open_code_references_round_trip_without_narrowing_officer_model_ids(self):
-        for choice in ({"family": "codex", "model": "fixture/custom", "effort": None},
-                       {"family": "codex", "model": "gpt-6.2-sol", "effort": "high"}):
-            with self.subTest(choice=choice):
-                self.assertEqual(runtime.parse_model_ref(runtime.model_ref(**choice)), choice)
-                self.assertEqual(runtime.model_choice("opencode", **choice), tuple(choice.values()))
-        with self.assertRaisesRegex(Invalid, "Reasoning effort"):
-            runtime.parse_model_ref("openai-proxy/gpt-6.2-sol#")
+    def test_the_engineers_model_errors_name_the_provider_prefix(self):
+        for model, message in (
+                ("claude-proxy/gpt-6.2-sol", r"^The engineer model claude-proxy/gpt-6\.2-sol names the wrong provider: "
+                                             r".* Use openai-proxy/gpt-6\.2-sol\.$"),
+                ("openai-proxy/gpt-6.2-sol#max",
+                 r"^Reasoning effort 'max' is not available for the engineer model openai-proxy/gpt-6\.2-sol, which "
+                 r"offers low, medium, high, xhigh\.$"),
+                ("anthropic/claude-opus-5-5",
+                 r"^The engineer model must name the claude-proxy or openai-proxy provider\.$"),
+                (5, r"^Give the engineer model as provider/model with an optional #effort\.$")):
+            with self.subTest(model=model), self.assertRaisesRegex(Invalid, message):
+                enabled(model=model)
+        self.assertEqual(enabled(model="openai-proxy/gpt-6.2-sol#high")["engineer"]["model"],
+                         {"family": "codex", "model": "gpt-6.2-sol", "effort": "high"})
 
     def test_request_accounts_must_be_unique_people_with_fleet_access(self):
-        self.assertEqual(enabled(requestAccounts=["Operator"])["engineer"]["requestAccounts"], ["operator"])
-        for names, message in ((["Operator", "operator"], "unique"), (["unlisted"], "irc.allowedAccounts"),
+        # Kept as given, like irc.allowedAccounts, and compared without case, as IRC compares accounts.
+        self.assertEqual(enabled(requestAccounts=["Operator"])["engineer"]["requestAccounts"], ["Operator"])
+        for names, message in ((["Operator", "operator"], r"^Engineer request accounts must be unique\.$"),
+                               (["bad account"], r"^Invalid engineer request account\.$"),
+                               (["operator"] * 51, r"^List up to 50 engineer request accounts\.$"),
+                               (["unlisted"], "irc.allowedAccounts"),
                                (["example-ouzel"], "must name people"), (["example-engineer"], "must name people")):
             with self.subTest(names=names), self.assertRaisesRegex(Invalid, message):
                 enabled(requestAccounts=names)
+
 
 class CredentialTests(unittest.TestCase):
     def setUp(self):
@@ -158,7 +169,7 @@ class SettingsTests(unittest.TestCase):
             self.assertNotRegex(unit, r"(?m)^(After|Requires|BindsTo|PartOf|Requisite|Wants)=")
             self.assertNotRegex(unit, r"NoNewPrivileges|CapabilityBoundingSet|RestrictSUIDSGID|ProtectSystem|"
                                       r"PrivateDevices|SystemCallFilter|LogNamespace")
-            self.assertIn("LoadCredential=proxy-key:/srv/example/etc/engineer-proxy-key", unit.splitlines())
+            self.assertNotIn("LoadCredential", unit)
         self.assertIn("RuntimeDirectory=subspace-fleet-engineer", service.splitlines())
         self.assertNotIn("RuntimeDirectory=", daily)
         self.assertIn("engineer.py check --config", daily)
@@ -173,10 +184,11 @@ class SettingsTests(unittest.TestCase):
                 patch.object(engineer_install, "BOOTSTRAP_CHECKOUT", Path(folder)):
             payload = {"repo": "https://git.example.com/example/subspace.git", "commit": "2" * 40}
             (Path(folder) / "source.json").write_text(json.dumps(payload))
-            settings = engineer_install.settings(cfg, home, irc, ["subspace-fleet-gateway.service"], runtime.ETC,
-                                                 runtime.APP, Path("/opt/subspace-fleet/src/stargate-x"),
-                                                 runtime.payload_source(), runtime.harness_model(cfg["engineer"]["model"]),
-                                                 [1700])
+            settings = engineer_install.settings(
+                cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"], etc=runtime.ETC, app=runtime.APP,
+                stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"), origin=runtime.payload_source(),
+                model=runtime.harness_model(cfg["engineer"]["model"]), operators=[1700],
+                proxy_key="fixture-proxy-key", proxy_key_env=runtime.PROXY_KEY_ENV)
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
             # The record is descriptive: what is not valid is unknown, with one warning, and the install goes on.
@@ -204,33 +216,44 @@ class SettingsTests(unittest.TestCase):
             loaded = engineer.load_config(path)
         self.assertEqual((loaded.interval, loaded.irc["account"], loaded.subspace["ref"]), (300, "example-engineer", "2" * 40))
 
-    def test_plan_paths_use_the_passed_etc_directory_for_model_access(self):
+    def test_settings_carry_the_proxy_key_beside_the_model_profile_and_each_install_rewrites_it(self):
         cfg = enabled(requestAccounts=["operator"])
         with tempfile.TemporaryDirectory() as folder:
             etc = Path(folder)
             written = {}
 
-            def write(path, content, mode, owner="root"):
+            def write(path, content, mode, group="root"):
                 path.write_text(content)
-                written[path] = mode, owner
+                written[path.name] = mode, group
 
             with (patch.object(runtime, "ETC", etc), patch.object(runtime, "SYSTEMD", etc),
                   patch.object(runtime, "write", write), patch.object(runtime, "account", return_value=etc / "home"),
                   patch.object(runtime, "payload_source", return_value={"repo": None, "ref": None})):
                 runtime.engineer_units(cfg, {"engineer": {"irc-password": "fixture-password"}}, [])
                 settings = json.loads((etc / "engineer.json").read_text())
-                template = json.loads((etc / "engineer-opencode.json").read_text())
-                self.assertEqual((settings["opencodeConfig"], settings["proxyKeyCredential"]),
-                                 (str(etc / "engineer-opencode.json"), "proxy-key"))
-                choice = cfg["engineer"]["model"]
-                self.assertEqual(template, runtime.opencode_models(cfg, choice, {"claude": [choice["model"]]}))
-                self.assertEqual(settings["model"], template["model"])
+                profile = json.loads((etc / "engineer-opencode.json").read_text())
                 key = cfg["proxy"]["key"]
-                self.assertEqual((etc / "engineer-proxy-key").read_text(), key + "\n")
-                self.assertEqual(written[etc / "engineer-proxy-key"], (0o600, "root"))
+                self.assertEqual((settings["opencodeConfig"], settings["proxyKey"], settings["proxyKeyEnv"]),
+                                 (str(etc / "engineer-opencode.json"), key, "CLIPROXYAPI_API_KEY"))
+                # The profile reads the key from the variable engineer.json names, and never holds it.
+                self.assertEqual({provider["settings"]["apiKey"] for provider in profile["providers"].values()},
+                                 {"{env:CLIPROXYAPI_API_KEY}"})
                 self.assertNotIn(key, (etc / "engineer-opencode.json").read_text())
+                choice = cfg["engineer"]["model"]
+                self.assertEqual(profile, runtime.opencode_models(cfg, choice, {"claude": [choice["model"]]}))
+                self.assertEqual(settings["model"], profile["model"])
+                self.assertEqual(written, {"engineer.json": (0o640, "ss-fleet-engineer"),
+                                           "engineer-opencode.json": (0o640, "ss-fleet-engineer"),
+                                           **{unit: (0o644, "root") for unit in settings["units"]}})
+                self.assertEqual(sorted(path.name for path in etc.glob("engineer*")),
+                                 ["engineer-opencode.json", "engineer.json"])
+                # A rotated key reaches the Engineer at the next install.
+                rotated = {**cfg, "proxy": {**cfg["proxy"], "key": "fixture-rotated-proxy-key"}}
+                runtime.engineer_units(rotated, {"engineer": {"irc-password": "fixture-password"}}, [])
+                self.assertEqual(json.loads((etc / "engineer.json").read_text())["proxyKey"],
+                                 "fixture-rotated-proxy-key")
                 runtime.engineer_units({**cfg, "engineer": None}, {}, [])
-                self.assertTrue(all(not (etc / name).exists() for name in engineer_install.FILES))
+                self.assertEqual(list(etc.glob("engineer*.json")), [])
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
         cfg = enabled()
@@ -249,7 +272,12 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(len(before), len(after))
         change, = [(old, new) for old, new in zip(before, after) if old != new]
         self.assertIn(f'tcp dport {cfg["proxy"]["port"]} ', change[0])
-        self.assertEqual(change[1], change[0].replace("704 }", "704, 790 }"))
+
+        def members(line):  # the UIDs in the rule's set, in whatever order nft is given them
+            return set(line.partition("{")[2].partition("}")[0].replace(",", " ").split())
+
+        self.assertEqual(members(change[1]), members(change[0]) | {"790"})
+        self.assertEqual(change[1].partition("{")[0], change[0].partition("{")[0])
 
     def test_retiring_the_engineers_units_marks_the_install_for_a_systemd_reload(self):
         with tempfile.TemporaryDirectory() as folder:

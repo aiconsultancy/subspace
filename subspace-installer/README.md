@@ -3127,6 +3127,7 @@ generated password is never used there. The `engineer` member ID is reserved.
 requests once IRC intake is available. It is empty by default. It cannot
 name an officer, the medical ship or the Engineer.
 With standalone IRC permissions, each must be in `irc.allowedAccounts`.
+Like IRC, both lists compare accounts without case.
 On the VM, the local intake will let root and `operatorUsers` submit requests
 through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
@@ -3134,12 +3135,14 @@ its socket there, and it will check the caller's Linux user on each connection.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
-proxy and no other fleet service. systemd gives its service the fleet's
-proxy client key as a credential, from root-only
-`/etc/subspace-fleet/engineer-proxy-key`, which each install rewrites from
-the installed key. `/etc/subspace-fleet/engineer-opencode.json` holds its
-model and the proxy provider settings, and names no agents, MCP servers or
-plugins.
+proxy and no other fleet service. The fleet's proxy client key is in
+`/etc/subspace-fleet/engineer.json` beside its IRC password (root's, mode
+`0640`, readable by the Engineer's group), and each install rewrites it, so
+a rotated key reaches the Engineer. `engineer.json` also names the
+environment variable its model profile reads the key from.
+`/etc/subspace-fleet/engineer-opencode.json`, its model profile, holds its
+model and the proxy provider settings, and names no key, agents, MCP
+servers or plugins.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
