@@ -3,6 +3,7 @@ its echo. The medical ship and the Chief Engineer share it, each with its own re
 
 import base64
 from contextlib import contextmanager
+from dataclasses import dataclass
 import socket
 import ssl
 from time import monotonic
@@ -15,6 +16,23 @@ SERVER_LINE_LIMIT = 8192
 
 class IrcError(ValueError):
     """The server refused, did not confirm or could not carry a command."""
+
+
+@dataclass(frozen=True)
+class IrcSettings:
+    host: str
+    port: int
+    tls: bool
+    account: str
+    password: str
+    channel: str
+    ca_file: str | None = None
+
+    @classmethod
+    def from_mapping(cls, config):
+        """The IRC settings already validated and written by the installer."""
+        return cls(config["host"], config["port"], config["tls"], config["account"], config["password"],
+                   config["channel"], config.get("caFile"))
 
 
 class IRC:
@@ -90,23 +108,23 @@ class IRC:
 
 
 @contextmanager
-def server_socket(config, timeout=TIMEOUT):
+def server_socket(config: IrcSettings, timeout=TIMEOUT):
     """A connection to the configured server, through TLS when it is on, checked against caFile if given."""
-    with socket.create_connection((config["host"], config["port"]), timeout=timeout) as sock:
-        if not config["tls"]:
+    with socket.create_connection((config.host, config.port), timeout=timeout) as sock:
+        if not config.tls:
             yield sock
             return
         context = ssl.create_default_context()
-        if "caFile" in config:
-            context.load_verify_locations(cafile=config["caFile"])
-        with context.wrap_socket(sock, server_hostname=config["host"]) as secure:
+        if config.ca_file is not None:
+            context.load_verify_locations(cafile=config.ca_file)
+        with context.wrap_socket(sock, server_hostname=config.host) as secure:
             yield secure
 
 
 @contextmanager
-def connection(config, realname):
+def connection(config: IrcSettings, realname):
     with server_socket(config) as sock:
         irc = IRC(sock)
         with irc.stream:
-            irc.register(config["account"], config["password"], config["channel"], realname)
+            irc.register(config.account, config.password, config.channel, realname)
             yield irc

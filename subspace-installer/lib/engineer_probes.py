@@ -9,13 +9,10 @@ from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault)
-from fleet_validate import port, require
+from fleet_validate import UNIT, account, member_id, port, require
 from irc_client import server_socket
 
 
-UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
-SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
-ACCOUNT = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}")
 INVALID_LOAD = {"not-found", "bad-setting", "error"}
 ENABLED = {"enabled", "enabled-runtime"}
 DISABLED = {"disabled", "masked", "masked-runtime"}
@@ -109,15 +106,14 @@ def fleet_input(text):
     data = mapping(json.loads(text))
     api = {} if data.get("api") is None else mapping(data["api"])
     rear = mapping(data["rearAdmiral"])
-    officer, account = rear["id"], rear.get("account", rear["id"])
-    require(isinstance(officer, str) and SLUG.fullmatch(officer)
-            and isinstance(account, str) and ACCOUNT.fullmatch(account))
+    officer = member_id(rear["id"], "rearAdmiral.id")
+    officer_account = account(rear.get("account", officer), "rearAdmiral.account")
     enrolled = api.get("enrolment", False)
     require(type(enrolled) is bool)
     agent_url = web_url(api["agentUrl"]) if "agentUrl" in api else None
     require(not agent_url or not enrolled and urlsplit(agent_url).hostname in {"localhost", "127.0.0.1", "::1"})
     return FleetInput(web_url(api["url"]).removesuffix("/api") if api else None,
-                      agent_url, enrolled, officer, account,
+                      agent_url, enrolled, officer, officer_account,
                       port(mapping(data.get("proxy", {})).get("port", 8317)))
 
 

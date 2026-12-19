@@ -7,7 +7,7 @@ import re
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from toolchains import Invalid
+from fleet_validate import Invalid
 
 
 PRIVATE_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")))
