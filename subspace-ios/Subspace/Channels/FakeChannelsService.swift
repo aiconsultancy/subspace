@@ -109,7 +109,10 @@ final class FakeChannelsService: ChannelsService {
 
     func markRead(_ bufferID: String, throughSeq: Int64?) async throws {
         update(bufferID) { buffer in
-            if let throughSeq, let latest = buffer.lines.last.flatMap({ Int64($0.id) }), latest > throughSeq {
+            if let throughSeq,
+               let latest = buffer.lines.compactMap({ Int64($0.id) }).max(),
+               latest > throughSeq
+            {
                 return
             }
             buffer.unread = 0

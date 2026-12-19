@@ -221,8 +221,10 @@ final class ChannelsViewModel {
 
     private func markSelectedReadIfVisible() {
         guard transcriptAtBottom, followsLatest,
-              let buffer = selectedBuffer, buffer.unread > 0 || buffer.mentions > 0 else { return }
-        let throughSeq = buffer.lines.last.flatMap { Int64($0.id) }
+              let buffer = selectedBuffer,
+              !buffer.lines.isEmpty,
+              buffer.unread > 0 || buffer.mentions > 0 else { return }
+        let throughSeq = buffer.lines.compactMap { Int64($0.id) }.max()
         Task { await markRead(buffer.id, throughSeq: throughSeq) }
     }
 

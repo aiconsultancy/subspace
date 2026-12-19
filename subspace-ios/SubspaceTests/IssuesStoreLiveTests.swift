@@ -402,6 +402,76 @@ final class IssuesStoreLiveTests: XCTestCase {
         pagedStore.end()
     }
 
+    func testLiveReloadRefusesAccountWhenGroupContinuationReturnsForbidden() async throws {
+        let pagedService = GatedIssuesService(pageSize: 1)
+        let pagedStore = IssuesStore(
+            service: pagedService,
+            drafts: DraftStore(),
+            debounce: .zero,
+            sleep: { _ in }
+        )
+        pagedService.setPassThrough(true)
+        await pagedStore.select(tab: .all)
+
+        let pagedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
+        await pagedStore.loadMore(group: pagedGroup.key)
+        let cachedRow = try XCTUnwrap(pagedStore.snapshot.rows.first)
+        await pagedStore.open(cachedRow.id)
+        XCTAssertNotNil(pagedStore.snapshot.details[cachedRow.id])
+
+        pagedStore.setForeground(true)
+        await eventually { !pagedService.openSubscriptions.isEmpty }
+
+        let edited = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: cachedRow.id, title: "Refused live"))
+        pagedService.setPassThrough(false)
+        pagedService.send(.issueChanged(change(edited, version: edited.fields.version)))
+        let sawPage = await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "list")
+            return pagedService.pending.contains { $0.kind == "page" }
+        }
+        XCTAssertTrue(sawPage)
+        for pendingPage in pagedService.pending where pendingPage.kind == "page" {
+            pagedService.release(pendingPage.id, .fail(.failure(.forbidden)))
+        }
+        await eventually { pagedStore.snapshot.phase == .refused }
+
+        XCTAssertEqual(pagedStore.snapshot.phase, .refused, "forbidden continuation must refuse the account")
+        XCTAssertTrue(pagedStore.snapshot.details.isEmpty, "account refusal must clear cached details")
+        XCTAssertTrue(pagedStore.snapshot.groups.isEmpty, "account refusal must clear cached groups")
+        pagedStore.end()
+    }
+
+    func testDelayedWriteDoesNotRepopulateClosedIssueInvalidatedByLiveEvent() async throws {
+        let target = try XCTUnwrap(store.snapshot.rows.first { $0.id != "issue-sub-101" })
+        await store.open(target.id)
+        let loaded = try XCTUnwrap(store.snapshot.details[target.id])
+        let newAssignee = loaded.fields.assignee == nil ? "member-2" : nil
+
+        // Gate the write request, switch away so target is closed, then deliver a higher-version live event.
+        service.setPassThrough(false)
+        let writeTask = Task { await self.store.changeAssignee(target.id, to: newAssignee) }
+        try await waitFor("write")
+        let writeCallID = try XCTUnwrap(service.pending.first { $0.kind == "write" }?.id)
+
+        service.setPassThrough(true)
+        await store.open("issue-sub-101")
+        service.setPassThrough(false)
+        service.send(.issueChanged(change(loaded, version: loaded.fields.version + 2)))
+        try await waitFor("list")
+        XCTAssertNil(store.snapshot.details[target.id], "live invalidation must evict closed detail")
+
+        // Release the delayed write (returns version + 1 < live version + 2) before the list reload lands.
+        service.release(writeCallID)
+        await writeTask.value
+        XCTAssertNil(
+            store.snapshot.details[target.id],
+            "stale write response must not repopulate a closed detail invalidated by a higher live version"
+        )
+
+        await serve(until: { !self.store.snapshot.listLoading })
+    }
+
     func testEndingTheStoreEndsItsSubscription() async throws {
         service.send(.resyncRequired)
         try await waitFor("list")

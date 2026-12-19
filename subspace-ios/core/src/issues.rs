@@ -320,7 +320,12 @@ impl IssuesClient {
                     else {
                         return Err(ServiceError::NotFound);
                     };
-                    if fresh.state_id != group.state_id || fresh.state_type != group.state_type {
+                    let selector_changed = if filters.project.is_some() {
+                        fresh.state_id != group.state_id
+                    } else {
+                        fresh.state_type != group.state_type
+                    };
+                    if selector_changed {
                         if pending.cancelled.load(Ordering::SeqCst) {
                             return Err(ServiceError::Unknown);
                         }

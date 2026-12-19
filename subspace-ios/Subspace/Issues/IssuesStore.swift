@@ -99,6 +99,9 @@ final class IssuesStore {
     /// on in a scope it has left, and only the end cancels them.
     @ObservationIgnored private var writes: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var nextWrite = 0
+    /// Higher live versions seen while a write for a closed issue was in flight, so a stale
+    /// write response cannot repopulate the cache before the list reload lands.
+    @ObservationIgnored private var invalidatedWriteVersions: [String: Int64] = [:]
 
     init(
         service: any IssuesService,
@@ -236,7 +239,9 @@ final class IssuesStore {
                 }
             } catch is CancellationError {
                 throw CancellationError()
-            } catch let error as IssueServiceError where error == .failure(.deviceRevoked) {
+            } catch let error as IssueServiceError
+                where error == .failure(.deviceRevoked) || error == .failure(.forbidden)
+            {
                 throw error
             } catch {
                 // Keep the fresh first page of the list and mark only this group retryable.
@@ -349,6 +354,7 @@ final class IssuesStore {
         guard let old = scope else { return [] }
         old.cancelReads()
         scope = Scope()
+        invalidatedWriteVersions.removeAll()
         return refresh()
     }
 
@@ -477,6 +483,9 @@ final class IssuesStore {
                 // Keep cached details that hold unsent edit or comment drafts so offline reopens
                 // never hide a member's draft.
                 origin.cancel(.detail(id))
+                if snapshot.saving.contains(id) || snapshot.commenting.contains(id) {
+                    invalidatedWriteVersions[id] = max(invalidatedWriteVersions[id] ?? .min, change.version)
+                }
                 let keepForDraft = drafts.protectedIssueIDs.contains(id)
                 if !keepForDraft, snapshot.details[id] != nil {
                     mutate { $0.evictCachedDetail(id) }
@@ -504,6 +513,7 @@ final class IssuesStore {
         scope = nil
         for write in writes.values { write.cancel() }
         writes.removeAll()
+        invalidatedWriteVersions.removeAll()
         snapshot = IssuesSnapshot(phase: .ended)
         drafts.removeAll()
         markdownCache.removeAll()
@@ -557,11 +567,16 @@ final class IssuesStore {
         let drafts = drafts
         await start(.comment(id), .issue(id), effect: confirm) { service in
             try await service.addComment(IssueCommentCreateRequest(issueId: id, body: body))
-        } apply: { state, updated in
-            state.store(updated, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
+        } apply: { [weak self] state, updated in
+            if updated.fields.version >= (self?.invalidatedWriteVersions[id] ?? .min) {
+                state.store(updated, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
+            }
         } otherwise: { state, error in
             state.setNotice(id, error.writeMessage)
         }?.value
+        if !snapshot.saving.contains(id), !snapshot.commenting.contains(id) {
+            invalidatedWriteVersions.removeValue(forKey: id)
+        }
     }
 
     /// Creates an issue from the new-issue draft and opens it if its project is visible.
@@ -620,15 +635,20 @@ final class IssuesStore {
         let drafts = drafts
         await start(.update(id), .issue(id), effect: confirm) { service in
             try await service.updateIssue(request)
-        } apply: { state, saved in
-            state.store(saved, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
-        } otherwise: { state, error in
+        } apply: { [weak self] state, saved in
+            if saved.fields.version >= (self?.invalidatedWriteVersions[id] ?? .min) {
+                state.store(saved, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
+            }
+        } otherwise: { [weak self] state, error in
             guard case .staleVersion(let latest) = error else { return state.setNotice(id, error.writeMessage) }
             state.setNotice(id, "This issue was updated elsewhere. Your unsent text is still here.")
-            if let latest {
+            if let latest, latest.fields.version >= (self?.invalidatedWriteVersions[id] ?? .min) {
                 state.store(latest, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
             }
         }?.value
+        if !snapshot.saving.contains(id), !snapshot.commenting.contains(id) {
+            invalidatedWriteVersions.removeValue(forKey: id)
+        }
         // A confirmed state change can move the row to another group, or out of this tab.
         if let stateId = request.stateId, snapshot.details[id]?.fields.state.id == stateId {
             await reload()
@@ -774,6 +794,7 @@ final class IssuesStore {
     private func refuse() {
         scope?.cancelReads()
         scope = Scope()
+        invalidatedWriteVersions.removeAll()
         markdownCache.removeAll()
         IssueMarkdownCache.shared.removeAll()
         snapshot = IssuesSnapshot(

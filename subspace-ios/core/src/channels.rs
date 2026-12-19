@@ -908,8 +908,9 @@ impl ChannelsClient {
             return Err(ChannelsError::BufferNotFound);
         };
         let newest = newest_seq(held);
+        let highest = max_visible_seq(held);
         if let Some(visible) = max_seq
-            && newest.is_some_and(|latest| latest > visible)
+            && highest.is_some_and(|latest| latest > visible)
         {
             return Ok(());
         }
@@ -1955,6 +1956,15 @@ fn newest_seq(buffer: &Buffer) -> Option<i64> {
         .rev()
         .find(|entry| !buffer.folded.contains(&entry.seq))
         .map(|entry| entry.seq)
+}
+
+fn max_visible_seq(buffer: &Buffer) -> Option<i64> {
+    buffer
+        .entries
+        .iter()
+        .filter(|entry| !buffer.folded.contains(&entry.seq))
+        .map(|entry| entry.seq)
+        .max()
 }
 
 fn build_snapshot(model: &mut ChannelsModel) -> ChannelsSnapshot {
@@ -5919,6 +5929,66 @@ mod tests {
             .find(|candidate| candidate.id == buffer.id)
             .unwrap();
         assert_eq!(current_buf.unread_count, 0);
+
+        // Deliver m3 at 12:00:05Z (unread = 1, tail = seq 3), then backfill m2 at 12:00:03Z
+        // (after the 12:00:01Z read marker, BEFORE tail m3!). Backfill inserts m2 before m3
+        // with a higher seq without changing the tail line's seq; a receipt for m3's seq must
+        // not clear the backfilled unread line.
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let generation = model.configs.values().next().unwrap().generation;
+            let key = model.buffers.key(buffer.id).unwrap();
+            super::apply_updates(
+                &mut model,
+                vec![
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
+                            make_line("m3", "2026-12-09T12:00:05Z", "latest"),
+                        )),
+                    ),
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Backfill {
+                            buffer: key,
+                            lines: vec![make_line(
+                                "m-backfill",
+                                "2026-12-09T12:00:03Z",
+                                "missed earlier",
+                            )],
+                        }),
+                    ),
+                ],
+                chrono::Utc::now(),
+            );
+        }
+        let after_backfill = client.lines(buffer.id, IrcLineAnchor::Newest, 10).unwrap();
+        let tail_seq = after_backfill.last().unwrap().seq;
+        let backfill_max_seq = after_backfill.iter().map(|line| line.seq).max().unwrap();
+        assert!(
+            backfill_max_seq > tail_seq,
+            "backfilled earlier line must have a higher seq than the tail line"
+        );
+
+        client.mark_read_through(buffer.id, Some(tail_seq)).unwrap();
+        let still_unread = client
+            .snapshot()
+            .buffers
+            .into_iter()
+            .find(|candidate| candidate.id == buffer.id)
+            .unwrap();
+        assert_eq!(still_unread.unread_count, 2);
+
+        client
+            .mark_read_through(buffer.id, Some(backfill_max_seq))
+            .unwrap();
+        let cleared = client
+            .snapshot()
+            .buffers
+            .into_iter()
+            .find(|candidate| candidate.id == buffer.id)
+            .unwrap();
+        assert_eq!(cleared.unread_count, 0);
         client.shutdown();
     }
 }

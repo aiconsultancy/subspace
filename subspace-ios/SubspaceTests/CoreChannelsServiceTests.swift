@@ -203,6 +203,24 @@ final class CoreChannelsServiceTests: XCTestCase {
             core.calls.contains("read 7"),
             "explicit rendered throughSeq must guard against a publish racing ahead of the task"
         )
+
+        // Backfill inserting seq 5 BEFORE the tail line still blocks a receipt for seq 4.
+        core.held[7]?.insert(F.line(5), at: 0)
+        core.clearCalls()
+        try await service.markRead("7", throughSeq: 4)
+        XCTAssertFalse(
+            core.calls.contains("read 7"),
+            "markRead must skip when a higher-seq backfilled line sits before the tail line"
+        )
+
+        // When a buffer has no rendered lines, markRead without an explicit seq sends nothing.
+        let (emptyService, emptyCore) = await make([])
+        emptyCore.clearCalls()
+        try await emptyService.markRead("7")
+        XCTAssertFalse(
+            emptyCore.calls.contains("read 7"),
+            "markRead must not send an unbounded receipt when no rendered sequence is known"
+        )
     }
 
     func testShutdownPreventsLaterPublishes() async {

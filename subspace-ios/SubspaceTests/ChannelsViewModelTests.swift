@@ -361,17 +361,19 @@ final class ChannelsViewModelTests: XCTestCase {
     func testVisibleBottomPassesRenderedLineSeqToMarkRead() async {
         var custom = FakeChannelsService.example
         custom.networks[0].buffers[0].lines = [
-            ChannelLine(id: "41", author: "Member", runs: [ChannelRun(text: "Earlier")]),
+            ChannelLine(id: "43", author: "Member", runs: [ChannelRun(text: "Backfilled earlier")]),
             ChannelLine(id: "42", author: "Member", runs: [ChannelRun(text: "Rendered latest")]),
         ]
         let service = RecordingChannelsService(initialSnapshot: custom)
         let model = ChannelsViewModel(service: service)
         let observation = Task { await model.observe() }
         defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.selection = general
         await waitUntil { model.selectedBuffer?.lines.last?.id == "42" }
         model.transcriptBottomChanged(true, byUser: false)
         await waitUntil { service.readBuffers.contains(self.general) }
-        XCTAssertEqual(service.readThroughSeqs[general] ?? nil, 42)
+        XCTAssertEqual(service.readThroughSeqs[general] ?? nil, 43)
     }
 
     func testVisibleBottomMarksSelectedConversationRead() async {

@@ -242,11 +242,15 @@ async fn cached_empty_page_revalidates_removed_group_with_or_without_cursor() {
 }
 
 #[tokio::test]
-async fn cached_empty_page_retries_when_group_selector_changed() {
-    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[{\"stateId\":\"state-1\",\"stateType\":\"completed\",\"count\":1,\"items\":[],\"nextCursor\":null}],\"items\":[],\"nextCursor\":null}";
+async fn project_scoped_empty_page_revalidates_without_retrying_same_state_id() {
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"state\",\"groups\":[{\"stateId\":\"state-1\",\"stateType\":\"completed\",\"count\":0,\"items\":[],\"nextCursor\":null}],\"items\":[],\"nextCursor\":null}";
     let (client, captured) = client(response).await;
-    // Cached descriptor has the same key ("state-1") but an outdated state_type selector.
-    let stale_group: subspace_api_client::model::IssueGroup = serde_json::from_value(
+    let project_filters = || {
+        let mut f = filters();
+        f.project = Some("PRJ".into());
+        f
+    };
+    let cached_group: subspace_api_client::model::IssueGroup = serde_json::from_value(
         serde_json::json!({"stateId": "state-1", "stateType": "started", "count": 0, "items": [], "nextCursor": null}),
     )
     .unwrap();
@@ -254,24 +258,44 @@ async fn cached_empty_page_retries_when_group_selector_changed() {
         .cached_groups
         .lock()
         .unwrap()
-        .insert((None, "state-1".into()), stale_group);
+        .insert((Some("PRJ".into()), "state-1".into()), cached_group);
 
+    // State still exists with the same stateId selector: revalidates once without a duplicate
+    // third page fetch even when unused stateType metadata changed.
     client
-        .issue_page(filters(), "state-1".into(), None, Cancellation::new())
+        .issue_page(
+            project_filters(),
+            "state-1".into(),
+            None,
+            Cancellation::new(),
+        )
         .await
         .unwrap();
-    let requests = captured.lock().unwrap();
-    assert_eq!(
-        requests.len(),
-        3,
-        "stale empty page should revalidate groups and retry with the changed selector"
-    );
-    let retried = std::str::from_utf8(&requests[2])
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap();
-    assert!(retried.contains("stateType=completed"), "{retried}");
+    assert_eq!(captured.lock().unwrap().len(), 2);
+
+    // A deleted project state fails with NotFound both with and without a cursor.
+    let deleted_group: subspace_api_client::model::IssueGroup = serde_json::from_value(
+        serde_json::json!({"stateId": "state-deleted", "stateType": "started", "count": 0, "items": [], "nextCursor": null}),
+    )
+    .unwrap();
+    for cursor in [None, Some("page-2".to_owned())] {
+        client.cached_groups.lock().unwrap().insert(
+            (Some("PRJ".into()), "state-deleted".into()),
+            deleted_group.clone(),
+        );
+        assert!(matches!(
+            client
+                .issue_page(
+                    project_filters(),
+                    "state-deleted".into(),
+                    cursor,
+                    Cancellation::new(),
+                )
+                .await,
+            Err(ServiceError::NotFound)
+        ));
+    }
+    assert_eq!(captured.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]

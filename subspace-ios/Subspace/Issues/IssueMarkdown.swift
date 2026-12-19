@@ -382,7 +382,6 @@ public struct IssueMarkdownView: View {
         let taskID = ParseTaskID(key: key, markdown: markdown)
         let blocks = (parsed?.taskID == taskID ? parsed?.blocks : nil)
             ?? markdownCache.blocks(for: key, markdown: markdown)
-            ?? (parsed?.taskID.key == key ? parsed?.blocks : nil)
         Group {
             if let blocks {
                 VStack(alignment: .leading, spacing: 10) {
