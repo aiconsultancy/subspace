@@ -1259,8 +1259,9 @@ subnets in the user's virtual network. Run it only when the user asks.
 1. Creates the local VM, or checks the remote VM's host key and sudo access.
    It does not create cloud VMs: you create those first, as in
    [Create a cloud VM](#create-a-cloud-vm).
-2. Copies `subspace-installer/`, `subspace-api/`, `subspace-web/` and
-   `subspace-irc/` to `/opt/subspace/bootstrap` on the VM. The API image is
+2. Copies `subspace-installer/`, `subspace-api/`, `subspace-web/`,
+   `subspace-irc/`, `scripts/local-stack/` and `agent-skills/` to
+   `/opt/subspace/bootstrap` on the VM. The API image is
    built there and includes the web app. The payload's `source.json` records
    the Git commit it came from, its origin if it is already HTTPS (without
    credentials, query or fragment), and whether there are local changes

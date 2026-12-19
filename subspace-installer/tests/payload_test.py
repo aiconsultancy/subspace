@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -36,6 +37,27 @@ class PayloadTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.work = Path(scratch.name)
         self.root = self.work / "payload"
+        self.tools = self.work / "bin"
+        self.tools.mkdir()
+        self.home = self.work / "home"
+        target = self.home / "targets/example"
+        target.mkdir(parents=True)
+        (target / "target.env").write_text("KIND=remote\nHOST=ops@vm.example.com\nPORT=22\nIDENTITY=\nPROXY=\n")
+        (target / "known_hosts").write_text("fixture host key\n")
+        self.capture = self.work / "payload.tgz"
+        fake_ssh = """#!/bin/sh
+case "$*" in
+    *'tar '*'-xzf -'*'/opt/subspace/bootstrap.new'*) cat > "$PAYLOAD_CAPTURE" ;;
+    *'/subspace-installer/vm/setup.sh'*|*'subspace-setup audit') : ;;
+    *'/root/irc/summary.env') printf 'SUBSPACE_LOCKDOWN=0\\n' ;;
+    *'subspace-setup irc-server ca') printf 'fixture CA\\n' ;;
+    *) printf 'Unexpected SSH command: %s\\n' "$*" >&2; exit 1 ;;
+esac
+"""
+        for name in ("ssh", "ssh.exe"):
+            path = self.tools / name
+            path.write_text(fake_ssh)
+            path.chmod(0o755)
         for path in PATHS:
             directory = self.root / path
             directory.mkdir(parents=True)
@@ -43,6 +65,7 @@ class PayloadTests(unittest.TestCase):
         self.tracked = self.root / PATHS[0] / "fixture.txt"
         self.outside = self.root / "operator-notes.txt"
         self.outside.write_text("outside the payload\n")
+        shutil.copyfile(REPO / "install.sh", self.root / "install.sh")
 
     def git(self, *args, root=None):
         result = subprocess.run(["git", "-C", root or self.root, "-c", "user.name=Fixture",
@@ -56,39 +79,36 @@ class PayloadTests(unittest.TestCase):
         self.git("commit", "--quiet", "-m", "Payload fixture")
         return self.git("rev-parse", "HEAD")
 
-    def archive(self, *, dry_run=False, env=None):
-        command = """
-set -e
-source "$1"
-root=$2
-expected=$3
-say() { :; }
-vm() { [[ $* == *"$expected.new"* ]] || return 1; cat; }
-send_payload ${4+"$4"}
-"""
-        target = "/tmp/subspace-dry-run/bootstrap" if dry_run else "/opt/subspace/bootstrap"
-        result = subprocess.run(["bash", "-c", command, "fixture", str(REPO / "install.sh"), str(self.root), target,
-                                 *([target] if dry_run else [])], capture_output=True, env=env)
-        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
-        return result.stdout
+    def archive(self, *, powershell=False):
+        self.capture.unlink(missing_ok=True)
+        command = (["pwsh", "-NoProfile", "-File", str(self.work / "posix-pwsh.ps1"), str(self.root / "install.ps1")]
+                   if powershell
+                   else ["bash", str(self.root / "install.sh")])
+        env = {**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
+               "SUBSPACE_HOME": str(self.home), "PAYLOAD_CAPTURE": str(self.capture)}
+        result = subprocess.run([*command, "irc-server", "--target", "example"], cwd=self.work,
+                                env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return self.capture.read_bytes()
 
     def metadata(self, archive):
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as payload:
             self.assertEqual(payload.getnames().count("source.json"), 1)
+            self.assertEqual(payload.getnames()[-1], "source.json")
+            self.assertEqual(payload.getmember("source.json").mode, 0o644)
             for path in PATHS:
                 self.assertIn(f"{path}/fixture.txt", payload.getnames())
             source = payload.extractfile("source.json").read()
+        self.assertTrue(source.endswith(b"\n"))
         self.assertNotIn(b"fixture-user", source)
         self.assertNotIn(b"fixture-pass", source)
         self.assertNotIn(b"token=", source)
         return json.loads(source)
 
-    def test_clean_checkout_and_redacted_origin_on_real_and_dry_run_paths(self):
+    def test_clean_checkout_and_redacted_origin(self):
         commit = self.init()
         self.git("remote", "add", "origin", ORIGIN)
-        for dry_run in (False, True):
-            self.assertEqual(self.metadata(self.archive(dry_run=dry_run)),
-                             {"repo": SANITISED, "commit": commit, "localChanges": False})
+        self.assertEqual(self.metadata(self.archive()), {"repo": SANITISED, "commit": commit, "localChanges": False})
 
     def assert_origins(self, commit, metadata):
         for origin, expected in ORIGINS:
@@ -138,45 +158,46 @@ send_payload ${4+"$4"}
 
     @unittest.skipUnless(BSDTAR, "needs libarchive tar (bsdtar)")
     def test_bsdtar_includes_metadata_and_payload_files(self):
-        tools = self.work / "bin"
-        tools.mkdir()
-        (tools / "tar").symlink_to(BSDTAR)
-        env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"]}
-
-        def archive():
-            return self.archive(env=env)
-
-        self.assertEqual(self.metadata(archive()), {"repo": None, "commit": None, "localChanges": None})
-        self.assert_payload_changes(self.init(), archive)
+        (self.tools / "tar").symlink_to(BSDTAR)
+        self.assertEqual(self.metadata(self.archive()), {"repo": None, "commit": None, "localChanges": None})
+        self.assert_payload_changes(self.init(), self.archive)
 
     @unittest.skipUnless(shutil.which("pwsh"), "needs PowerShell (pwsh)")
-    @unittest.skipUnless(os.name == "nt" or BSDTAR, "needs libarchive tar (Windows tar.exe or bsdtar)")
+    @unittest.skipUnless(BSDTAR and os.name == "posix", "needs bsdtar and the POSIX SSH fixture")
     def test_powershell_packages_the_same_metadata(self):
-        script = self.work / "fixture.ps1"
-        script.write_text("""
-param($Installer, $FixtureRoot, $Output)
-$ErrorActionPreference = 'Stop'
-Set-StrictMode -Version 3
-. $Installer
-$Root = $FixtureRoot
-function Say($Message) { }
-function Send-VmInput($File, $Arguments) {
-    Copy-Item -LiteralPath $File -Destination $Output
-    return 0
+        (self.tools / "tar.exe").symlink_to(BSDTAR)
+        # As in HostInstallerTests, stub only the Windows-only ACL call on this POSIX host.
+        script = (REPO / "install.ps1").read_text()
+        script = re.sub(r"(?ms)^function Protect-File\b.*?^}\n", "function Protect-File([string]$Path) { }\n",
+                        script, count=1)
+        (self.root / "install.ps1").write_text(script)
+        # Start-Process reads redirected stdin as text on POSIX. Emulate Windows' binary stdin handle;
+        # keep the installer's CLI, SSH argument construction and fake SSH process in the test path.
+        (self.work / "posix-pwsh.ps1").write_text(r"""
+param([string]$Installer)
+function Start-Process {
+    param($FilePath, $ArgumentList, $RedirectStandardInput, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
+    if (-not $RedirectStandardInput) {
+        return (Microsoft.PowerShell.Management\Start-Process @PSBoundParameters)
+    }
+    $start = [Diagnostics.ProcessStartInfo]::new($FilePath, ($ArgumentList -join ' '))
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $inputFile = [IO.File]::OpenRead($RedirectStandardInput)
+        try { $inputFile.CopyTo($process.StandardInput.BaseStream) } finally { $inputFile.Dispose() }
+        $process.StandardInput.Close()
+        $process.WaitForExit()
+        return [pscustomobject]@{ ExitCode = $process.ExitCode }
+    } finally { $process.Dispose() }
 }
-Send-Payload '/tmp/dry-run/bootstrap'
+& $Installer @args
+exit $LASTEXITCODE
 """)
-        tools = self.work / "bin"
-        tools.mkdir()
-        if os.name != "nt":
-            (tools / "tar.exe").symlink_to(BSDTAR)
-        env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"]}
-        archive = self.work / "payload.tgz"
 
         def packaged():
-            subprocess.run(["pwsh", "-NoProfile", "-File", script, REPO / "install.ps1", self.root, archive],
-                           check=True, env=env)
-            return archive.read_bytes()
+            return self.archive(powershell=True)
 
         def metadata():
             return self.metadata(packaged())

@@ -101,12 +101,10 @@
 
 # on_target changes $state only inside its own subshell.
 # shellcheck disable=SC2031
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    set -euo pipefail
-    umask 077
-fi
+set -euo pipefail
+umask 077
 
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd "$(dirname "$0")" && pwd)
 home=${SUBSPACE_HOME:-$HOME/.subspace}
 payload_dir=/opt/subspace/bootstrap
 setup_cmd=/opt/subspace/bootstrap/subspace-installer/vm/setup.sh
@@ -162,8 +160,6 @@ usage() {
 
 # Arguments ------------------------------------------------------------------
 
-# Loading the functions does not parse the caller's arguments or run platform checks.
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
 case ${1:-} in
     preview-cloudflare)
         shift
@@ -259,7 +255,6 @@ case $os in
     MINGW*|MSYS*|CYGWIN*) die "On Windows, run install.ps1 from PowerShell." ;;
     *) die "Unsupported system $os." ;;
 esac
-fi
 
 # SSH to the target ----------------------------------------------------------
 
@@ -534,29 +529,25 @@ remote_connect() {
 # Payload --------------------------------------------------------------------
 
 payload_source() {
-    local commit=$1 origin repo='' dirty=null changes
+    local commit=$1 commit_json=null origin repo=null dirty=null changes
     shift
-    if [ -z "$commit" ]; then
-        printf '{"repo":null,"commit":null,"localChanges":null}\n'
-        return
+    if [ -n "$commit" ]; then
+        commit_json=$(json_string "$commit")
+        # Read the first declared URL with a NUL delimiter, so Git does not mask a trailing newline in it.
+        IFS= read -r -d '' origin < <(git config --null --get-all remote.origin.url 2>/dev/null) || origin=
+        local https='^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/.*)$'
+        if [[ $origin != *[[:cntrl:]]* && ${origin%%[?#]*} =~ $https ]]; then
+            repo=$(json_string "https://${BASH_REMATCH[2]}")
+        fi
+        if changes=$(git --no-optional-locks status --porcelain --untracked-files=normal -- "$@" 2>/dev/null); then
+            if [ -n "$changes" ]; then dirty=true; else dirty=false; fi
+        fi
     fi
-
-    # Read the first declared URL with a NUL delimiter, so Git does not mask a trailing newline in it.
-    IFS= read -r -d '' origin < <(git config --null --get-all remote.origin.url 2>/dev/null) || origin=
-    local https='^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/.*)$'
-    if [[ $origin != *[[:cntrl:]]* && ${origin%%[?#]*} =~ $https ]]; then
-        repo=$(json_string "https://${BASH_REMATCH[2]}")
-    fi
-    if changes=$(git --no-optional-locks status --porcelain --untracked-files=normal -- "$@" 2>/dev/null); then
-        if [ -n "$changes" ]; then dirty=true; else dirty=false; fi
-    fi
-    printf '{"repo":%s,"commit":"%s","localChanges":%s}\n' "${repo:-null}" "$commit" "$dirty"
+    printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit_json" "$dirty"
 }
 
-send_payload() (
+send_payload() {
     # send_payload [DIR]: the installer goes to /opt/subspace/bootstrap, or DIR for a dry run.
-    set -euo pipefail
-    umask 077
     local destination=${1:-$payload_dir}
     local -a paths=(subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills)
     say "Copying the installer to $destination on the VM."
@@ -573,6 +564,7 @@ send_payload() (
         metadata=$(mktemp -d "${TMPDIR:-/tmp}/subspace-source.XXXXXXXX")
         trap 'rm -rf -- "$metadata"' EXIT
         payload_source "$commit" "${paths[@]}" > "$metadata/source.json"
+        chmod 644 "$metadata/source.json"
         archive=$metadata/payload.tar
         if [ -n "$commit" ]; then
             git ls-files -z --cached --others --exclude-standard -- "${paths[@]}" |
@@ -589,7 +581,7 @@ send_payload() (
 tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $destination.new && \
 chown -R root:root $destination.new && chmod -R go-w $destination.new && \
 rm -rf $destination && mv $destination.new $destination'"
-)
+}
 
 on_target() {
     # on_target NAME command...: run one of this script's functions against another saved target.
@@ -1591,8 +1583,6 @@ JS
             fi ;;
     esac
 }
-
-[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 case $command in
     install) do_install ;;

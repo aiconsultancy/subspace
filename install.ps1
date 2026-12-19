@@ -43,12 +43,10 @@ Every other option goes to subspace-setup on the VM, for example
   --name "Example Fleet" --rear-admiral Atlas --captains 'Ouzel,Vireo' --admin admiral --demo
 Quote comma-separated lists, such as --toolchains 'node@24,pnpm@9.12.3'.
 #>
-if ($MyInvocation.InvocationName -ne '.') {
-    $ErrorActionPreference = 'Stop'
-    Set-StrictMode -Version 3
-}
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
 
-$Root = $PSScriptRoot
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SubspaceHome = if ($env:SUBSPACE_HOME) { $env:SUBSPACE_HOME } else { Join-Path $HOME '.subspace' }
 $PayloadDir = '/opt/subspace/bootstrap'
 $SetupCmd = '/opt/subspace/bootstrap/subspace-installer/vm/setup.sh'
@@ -70,8 +68,6 @@ function Confirm-Step([string]$Question) {
 
 # Arguments ------------------------------------------------------------------
 
-# Dot-sourcing loads the functions without parsing arguments or requiring an SSH client.
-if ($MyInvocation.InvocationName -ne '.') {
 # PowerShell passes an unquoted comma-separated value (--toolchains node@24,pnpm@9.12.3) to a script as an array,
 # which [string] would join with spaces; setup on the VM wants the commas back.
 $list = @(foreach ($value in $args) { if ($value -is [array]) { ($value | ForEach-Object { [string]$_ }) -join ',' } else { $value } })
@@ -139,7 +135,6 @@ $StandaloneAgentsView = $AgentsViewUrl -and -not $RequestedTarget
 
 if ($Command -ne 'skills' -and -not $StandaloneAgentsView -and -not (Get-Command ssh.exe -ErrorAction SilentlyContinue)) {
     Die 'The OpenSSH client is missing. Add it in Settings > System > Optional features > OpenSSH Client, then rerun.'
-}
 }
 
 # Helpers --------------------------------------------------------------------
@@ -502,7 +497,12 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
                     if ($LASTEXITCODE -eq 0) { $head }
                 })
             }
-            [IO.File]::WriteAllText((Join-Path $scratch 'source.json'), (Get-PayloadSource $commit $paths))
+            $sourceFile = Join-Path $scratch 'source.json'
+            [IO.File]::WriteAllText($sourceFile, (Get-PayloadSource $commit $paths) + "`n")
+            if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+                & chmod 644 $sourceFile
+                if ($LASTEXITCODE -ne 0) { Die 'Could not set the installer source record permissions.' }
+            }
             if ($commit) {
                 $listFile = Join-Path $scratch 'files.txt'
                 & git ls-files --cached --others --exclude-standard -- @paths | Set-Content -Encoding ascii $listFile
@@ -511,8 +511,10 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
                 & tar.exe -cf $archive --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @paths
             }
             if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
-            # Windows tar.exe is bsdtar. @archive copies members without resolving them against -C.
-            & tar.exe -czf $tarball -C $scratch source.json "@$archive"
+            # Windows has no POSIX chmod. Describe the final member's mode explicitly for bsdtar.
+            $manifest = Join-Path $scratch 'source.mtree'
+            [IO.File]::WriteAllText($manifest, "#mtree`nsource.json type=file mode=0644 contents=source.json`n")
+            & tar.exe -czf $tarball "@$archive" -C $scratch "@$manifest"
             if ($LASTEXITCODE -ne 0) { Die 'Could not add the source record to the installer payload.' }
         } finally { Pop-Location }
         # The archive goes over SSH's standard input straight into tar, so it never rests in the VM's /tmp.
@@ -1230,8 +1232,6 @@ function Invoke-Providers {
     if ($port) { Say "Forwarding port $port so the $provider login can finish in your browser." }
     exit (Invoke-Vm @('sudo', 'subspace-setup', 'providers', 'login', $provider) -Tty -Forward $port)
 }
-
-if ($MyInvocation.InvocationName -eq '.') { return }
 
 switch ($Command) {
     'install' { Invoke-Install }
