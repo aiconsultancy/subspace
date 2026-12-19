@@ -6,14 +6,32 @@ use subspace_client_fleet::{
     diff::{DiffMode, DiffRead},
 };
 
-use super::source::{DiffSource, Loaded};
+use super::super::model::FileView;
+use super::source::{DiffSource, Loaded, comparison, fleet_file, github_file};
 
 pub(super) enum LoadError {
     Message(String),
     Fleet(Error),
 }
 
-pub(super) type ReadResult = Result<Loaded, LoadError>;
+pub(super) enum PreparedDiff {
+    GitHub {
+        base_sha: String,
+        head_sha: String,
+        total: u32,
+        files: Vec<FileView>,
+    },
+    Fleet {
+        fingerprint: String,
+        comparison: String,
+        unstable: bool,
+        total: u32,
+        files: Vec<FileView>,
+    },
+    Unavailable,
+}
+
+pub(super) type ReadResult = Result<PreparedDiff, LoadError>;
 pub(super) type ReadWork<T> = Box<dyn FnOnce() -> T + Send>;
 
 /// A diff worker. Tests can supply a runner that leaves the UI scheduler
@@ -38,7 +56,7 @@ pub(super) fn read_diff(
     fleet_client: Option<Result<FleetClient, String>>,
     read: &DiffRead,
 ) -> ReadResult {
-    match source {
+    let loaded = match source {
         DiffSource::GitHub(source) => source
             .client
             .ok_or_else(|| LoadError::Message("GitHub is not configured.".to_owned()))?
@@ -56,6 +74,29 @@ pub(super) fn read_diff(
                 read,
             )
             .map_err(LoadError::Fleet),
+    }?;
+    Ok(prepare_diff(loaded, mode))
+}
+
+fn prepare_diff(loaded: Loaded, mode: DiffMode) -> PreparedDiff {
+    match loaded {
+        Loaded::GitHub(diff) => PreparedDiff::GitHub {
+            base_sha: diff.base_sha,
+            head_sha: diff.head_sha,
+            total: diff.total,
+            files: diff.files.into_iter().map(github_file).collect(),
+        },
+        Loaded::Fleet(diff) => {
+            let comparison = comparison(&diff, mode);
+            PreparedDiff::Fleet {
+                fingerprint: diff.fingerprint,
+                comparison,
+                unstable: diff.unstable,
+                total: diff.total,
+                files: diff.files.into_iter().map(fleet_file).collect(),
+            }
+        }
+        Loaded::Unavailable => PreparedDiff::Unavailable,
     }
 }
 

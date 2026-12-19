@@ -9,7 +9,7 @@ use subspace_client_fleet::{
 };
 use subspace_framework::dashboard::Toast;
 
-use super::super::model::{FileView, parse_patch};
+use super::super::model::{FileView, append_patch};
 use super::read_executor::ReadExecutor;
 use super::{DiffEvent, DiffSource, DiffView};
 
@@ -96,6 +96,7 @@ impl DiffView {
                 apply_page(&mut self.files[index], page);
                 self.update_partial_line(index);
                 self.highlights.remove(&index);
+                self.highlighting.remove(&index);
                 self.rebuild();
             }
             Err(Error::Busy(wait)) => {
@@ -225,8 +226,8 @@ pub(super) fn busy_message(remaining: u64) -> String {
 fn apply_page(file: &mut FileView, page: V1DiffFilePage) {
     if let Some(patch) = page.file.patch {
         let text = file.file.patch.get_or_insert_with(String::new);
+        append_patch(&mut file.patch, text, &patch);
         text.push_str(&patch);
-        file.patch = parse_patch(text);
         if !file.binary {
             file.reason = None;
         }
