@@ -3145,7 +3145,7 @@ runs the same check daily, even if the service has stopped.
 Prove the Engineer on a disposable fleet VM, never on one that does work.
 Mark the VM with `sudo touch /etc/subspace-disposable`, then run each
 scenario as root from the installer copy on the VM. It uses the Engineer's
-own installed modules and reads its state database directly:
+own installed modules and opens its journal read-only:
 
 ```sh
 sudo /opt/subspace/bootstrap/subspace-installer/tests/engineer_acceptance.py break-gateway --yes
@@ -3153,7 +3153,7 @@ sudo /opt/subspace/bootstrap/subspace-installer/tests/engineer_acceptance.py bre
 
 | Scenario | What it proves |
 | --- | --- |
-| `break-gateway` | Makes the gateway's settings file unreadable to the gateway and stops it, then waits (`--minutes`, 20 by default) with no operator action until the Engineer records the gateway restored and a pass after the break, and the file's mode, the gateway and its dashboard socket are back. It makes an officer request as the Engineer does, or records that none applies. On a timeout it restores the file and starts the gateway itself. |
+| `break-gateway` | Makes the gateway's settings file unreadable to the gateway and stops it, then waits (`--minutes`, 20 by default) with no operator action until the Engineer records the gateway restored and a non-deferred pass confirms it is healthy, and the file's mode, the gateway and its dashboard socket are back. It makes an officer request as the Engineer does, or records that none applies. On a timeout it restores the file and starts the gateway itself. |
 | `after-reboot` | Run after you reboot the VM: this boot's journal shows the Engineer started before the first login, then `break-gateway` again. |
 | `reinstall` | Reruns the installer the Engineer would use, with the installed inputs, and compares accounts, units, groups, every fleet account's `sudo -l`, the sudoers rule, and the count and highest ID of the Engineer's runs and reports. |
 | `queued-report` | Blocks the Engineer's IRC connection with a temporary nftables rule, stops the gateway, checks the gateway repair's report is queued, unblocks IRC and checks the report is sent, with no report left uncertain, and the gateway restored. |

@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import engineer_acceptance as acceptance  # noqa: E402
 import engineer_journal  # noqa: E402
-from engineer_test import FakeFleet, Inbox  # noqa: E402
+from engineer_test import Inbox  # noqa: E402
 
 GATEWAY = "subspace-fleet-gateway.service"
 SECRETS = ("vm-private-host", "10.20.30.40", "hunter2-synthetic", "user:tok@", "atlas", "Rigel", "irc.private.test")
@@ -37,71 +37,85 @@ class FakeVM:
         self.polls, self.repair_after, self.nft_delete_code, self.officer_code = 0, 2, 0, 0
         self.nft_install_code, self.nft_batches, self.start_code = 0, [], 0
         self.getent_code, self.unit_list_code, self.sudo_code = 0, 0, 0
+        self.reapply_code = 0
         self.manifest_ok = True  # the installer tree matches the installed payload's manifest
         self.inbox = Inbox()
-        self.fleet = FakeFleet(self.inbox)
-        self.fleet.units = [GATEWAY]
         self.repair_works = True
         self.journal = {}
 
     def engineer(self):
         self.inbox.up = not self.blocked
-        self.fleet.works = dict.fromkeys(acceptance.model.Action, self.repair_works)
-        self.fleet.faults.clear()
-        if self.blocked:
-            self.fleet.faults["IRC"] = acceptance.model.Fault("IRC", "unreachable", "request did not succeed")
-        if not self.gateway_up:
-            self.fleet.faults[GATEWAY] = acceptance.model.Fault(
-                GATEWAY, "inactive", "service stopped", acceptance.model.Action.RESTART)
         config = acceptance.engineer.load_config(self.test.config_path)
+        fleet = acceptance.engineer.Fleet(config, run=self, irc_probe=lambda _: not self.blocked, clock=self.test.clock)
         with contextlib.closing(sqlite3.connect(self.test.db)) as db:
-            job = acceptance.engineer.Engineer(db, self.fleet, config, self.inbox.connect, self.test.clock, lambda _: None)
+            job = acceptance.engineer.Engineer(db, fleet, config, self.inbox.connect, self.test.clock, lambda _: None)
             job.check()
-        if not self.gateway_up and GATEWAY not in self.fleet.faults:
-            self.test.settings.chmod(0o640)
-            self.gateway_up = True
 
     def __call__(self, *args, timeout=8, capture=False, input=None):
         args = [str(arg) for arg in args]
         self.calls.append(" ".join(args))
-        if args[:2] == ["/usr/bin/sudo", "-n"]:
+        if args[:2] == list(acceptance.engineer.SUDO) and "-l" not in args:
             args = args[2:]
         name = Path(args[0]).name
+        if name == "flock":
+            locks = list(acceptance.engineer.INSTALLER_LOCKS)
+            assert args[:len(locks)] == locks
+            child = args[len(locks):]
+            if child == ["/usr/bin/true"]:
+                return done()
+            assert child[:4] == ["/bin/sh", "-c", acceptance.engineer.LOCKED_REPAIR, "engineer-unit-repair"]
+            reset, *command = child[4:]
+            if reset:
+                self(command[0], "reset-failed", "--", reset)
+            return self(*command)
         if name == "systemctl":
             if args[1] == "stop":
                 self.gateway_up = False
                 if self.blocked:
                     self.engineer()
+                return done()
             elif args[1] == "start":
-                if self.start_code == 0:
+                if self.start_code == 0 and not self.settings_restricted():
                     self.gateway_up = True
-                return done(self.start_code)
+                    return done()
+                return done(self.start_code or 1)
+            elif args[1] == "restart":
+                self.gateway_up = self.repair_works and not self.settings_restricted()
+                return done(0 if self.gateway_up else 1)
+            elif args[1] == "reset-failed":
+                return done()
             elif args[1] == "is-active":
                 self.polls += 1
                 if not self.gateway_up and not self.blocked and self.repair_after and self.polls >= self.repair_after:
                     self.engineer()
                 return done(0 if self.gateway_up else 3)
             elif args[1] == "show":
+                if "--value" in args and args[-1] == acceptance.model.REAPPLY:
+                    return done(0, "inactive\n")
                 state = "inactive" if args[-1] == GATEWAY and not self.gateway_up else "active"
-                return done(0, f"ActiveState={state}\nUnitFileState=enabled\nSubState=running\n")
+                return done(0, f"LoadState=loaded\nActiveState={state}\nUnitFileState=enabled\nSubState=running\n")
             elif args[1] == "list-unit-files":
                 return done(self.unit_list_code, f"{GATEWAY} enabled enabled\nsubspace-fleet-engineer.service enabled enabled\n")
-            return done()
+            raise AssertionError(f"unexpected systemctl call: {args}")
         if name == "cat":
             path = Path(args[-1])
-            return done(0, path.read_text()) if path == self.test.settings and path.is_file() else done(1)
+            return done(0, path.read_text()) if path in {self.test.settings, self.test.fleet} and path.is_file() else done(1)
+        if name == "test":
+            return done(0 if Path(args[-1]).exists() else 1)
         if name == "curl":
-            return done(0, "200" if self.gateway_up else "000")
+            ok = self.gateway_up if args[-1].endswith("/api/fleet") else (
+                self.officer_code == 0 if args[-1].endswith("/api/v1/me") else True)
+            return done(0, "200" if ok else "000")
         if name == "runuser":
+            if args[2] == acceptance.ENGINEER_ACCOUNT:
+                return self(*args[4:], timeout=timeout, capture=capture, input=input)
+            assert args[2] == "ss-atlas" and args[-1] == "/api/v1/me"
             return done(self.officer_code)
         if name == "journalctl":
             match = next((key for key in self.journal if key in args), None)
             entries = self.journal.get(match, [])
             return done(0, "\n".join(json.dumps({"__MONOTONIC_TIMESTAMP": str(at)}) for at in entries))
         if name == "nft":
-            if args[1:] == ["-j", "list", "tables"]:
-                tables = [{"table": {"family": "inet", "name": acceptance.NFT_TABLE}}] if self.blocked else []
-                return done(0, json.dumps({"nftables": tables}))
             if args[1] == "delete":
                 if self.nft_delete_code == 0:
                     self.blocked = False
@@ -113,6 +127,8 @@ class FakeVM:
             if args[1:] == ["-f", "-"]:
                 self.nft_batches.append(input)
                 self.blocked = self.nft_install_code == 0
+                if self.blocked:
+                    self.engineer()  # The IRC observation can arrive before the gateway is stopped.
                 return done(self.nft_install_code)
             raise AssertionError(f"unexpected nft call: {args}")
         if name == "getent":
@@ -126,10 +142,17 @@ class FakeVM:
         if name == "env" and "/usr/bin/sha256sum" in args:
             return done(int(not self.manifest_ok))
         if name == "systemd-run":
-            with sqlite3.connect(self.test.db) as db:
-                db.execute("INSERT INTO status VALUES ('reinstalled', '1')")
-            return done()
-        return done()
+            if self.reapply_code:
+                return done(self.reapply_code)
+            if self.repair_works:
+                self.test.settings.chmod(0o640)
+                self.gateway_up = True
+                return done()
+            return done(1)
+        raise AssertionError(f"unexpected fake VM call: {args}")
+
+    def settings_restricted(self):
+        return self.test.settings.stat().st_mode & 0o777 == 0o600
 
 
 class AcceptanceDryRun(unittest.TestCase):
@@ -182,7 +205,7 @@ class AcceptanceDryRun(unittest.TestCase):
     def sleep(self, seconds):
         self.now += max(seconds, 1)
 
-    def run_scenario(self, *argv, minutes="1"):
+    def run_scenario(self, *argv, minutes="2"):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             status = acceptance.main([*argv, "--minutes", minutes], self.paths, require_root=False, run=self.vm,
@@ -210,13 +233,19 @@ class AcceptanceDryRun(unittest.TestCase):
         status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual((status, outcome), (0, "passed"))
         self.assertIn(f"/usr/bin/systemctl stop -- {GATEWAY}", self.vm.calls)
-        self.assertTrue(any("subspace-request /api/v1/me" in call for call in self.vm.calls))
+        self.assertTrue(any(call.startswith(f"/usr/sbin/runuser -u {acceptance.ENGINEER_ACCOUNT} -- /usr/bin/sudo -n ")
+                            and call.endswith("subspace-request /api/v1/me") for call in self.vm.calls))
         self.assertIn("subspace-request /api/v1/me", text)
         self.assertIn("http://stargate/api/fleet", text)
         self.assertIn(f"/usr/bin/cat {self.settings}", self.vm.calls)
         self.assertTrue(any(f"--unix-socket {self.gateway_data / 'dashboard.sock'}" in call for call in self.vm.calls))
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
         self.assertIn("passed after", text)
+        evidence = next(self.paths.out.iterdir())
+        restart, reapply = json.loads((evidence / "engineer-runs.json").read_text())
+        self.assertEqual((restart["action"], restart["outcome"]), ("restart", "unresolved"))
+        self.assertEqual((reapply["action"], reapply["outcome"]), ("reapply", "restored"))
+        self.assertGreaterEqual(reapply["started"] - restart["started"], 60)
 
     def test_break_gateway_with_the_agent_url_officer_request(self):
         self.write_fleet({"url": "https://api.private.test/api", "agentUrl": "http://127.0.0.1:3001"})
@@ -252,7 +281,7 @@ class AcceptanceDryRun(unittest.TestCase):
         evidence = next(self.paths.out.iterdir())
         runs = json.loads((evidence / "engineer-runs.json").read_text())
         self.assertTrue(runs)
-        self.assertTrue(all(run["target"] == GATEWAY and run["outcome"] == "unresolved" for run in runs))
+        self.assertTrue(all(run["target"] == GATEWAY and run["outcome"] != "restored" for run in runs))
         self.assertIn("ActiveState=active", (evidence / "gateway-after.out").read_text())
         self.assertIn("cleaned up: restored the settings file's mode and owner", text)
         self.assertIn("cleaned up: started the gateway", text)
@@ -344,11 +373,23 @@ class AcceptanceDryRun(unittest.TestCase):
 
         def stale():
             original()
-            with sqlite3.connect(self.db) as db:
-                db.execute("UPDATE status SET value=? WHERE key='lastPass'", (json.dumps({"at": 1}),))
+            with contextlib.closing(sqlite3.connect(self.db)) as db:
+                engineer_journal.Journal(db).set_status("lastPass", {"at": 1, "checks": {GATEWAY: True}})
         self.vm.engineer = stale
         status, outcome, _ = self.run_scenario("break-gateway", "--yes")
         self.assertEqual(status, 1)
+
+    def test_an_unhealthy_or_deferred_last_pass_is_not_a_restoration(self):
+        self.vm.gateway_up = False
+        self.vm.engineer()
+        harness = acceptance.Harness("break-gateway", 2, [], self.paths, run=self.vm, clock=self.clock)
+        harness.t0 = int(self.now)
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            journal = engineer_journal.Journal(db)
+            self.assertEqual(harness.gateway_restored(lambda: True), [])
+            for updates in ({"checks": {GATEWAY: False}}, {"deferred": "installer lock held"}):
+                journal.set_status("lastPass", {"at": harness.t0, "checks": {GATEWAY: True}, **updates})
+                self.assertEqual(harness.gateway_restored(lambda: True), ["fresh health pass"])
 
     def test_after_reboot_needs_the_engineer_before_the_first_login(self):
         self.vm.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [5_000_000],
@@ -356,7 +397,7 @@ class AcceptanceDryRun(unittest.TestCase):
         status, outcome, text = self.run_scenario("after-reboot", "--yes")
         self.assertEqual((status, outcome), (0, "passed"))
         self.assertIn("started at boot", text)
-        self.assertTrue(any(call.startswith("journalctl -b") for call in self.vm.calls))
+        self.assertTrue(any(call.startswith("/usr/bin/journalctl -b") for call in self.vm.calls))
         evidence = next(self.paths.out.iterdir())
         self.assertIn("5000000", (evidence / "journal-engineer-start.out").read_text())
         self.assertIn("9000000", (evidence / "journal-first-login.out").read_text())
@@ -390,6 +431,11 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertEqual((status, outcome), (1, "failed: the installer did not complete"))
         self.assertIn("installer reapply: failed (installer checkout does not match the installed payload)", text)
         self.assertFalse(any("systemd-run" in call for call in self.vm.calls))
+
+    def test_reinstall_reports_contention_separately(self):
+        self.vm.reapply_code = acceptance.engineer.INSTALLER_BUSY
+        status, outcome, _ = self.run_scenario("reinstall", "--yes")
+        self.assertEqual((status, outcome), (1, "failed: the installer is busy; retry after it exits"))
 
     def test_reinstall_fails_before_reapply_when_getent_fails(self):
         self.vm.getent_code = 2
@@ -426,8 +472,10 @@ class AcceptanceDryRun(unittest.TestCase):
 
         def shrinking(*args, **kwargs):
             if any("systemd-run" in str(arg) for arg in args):
-                with sqlite3.connect(self.db) as db:
-                    db.execute("DELETE FROM runs")
+                empty = self.db.with_name("empty.sqlite3")
+                with contextlib.closing(sqlite3.connect(empty)) as db:
+                    engineer_journal.Journal(db)
+                empty.replace(self.db)
             return original(*args, **kwargs)
         self.vm = shrinking
         status, outcome, _ = self.run_scenario("reinstall", "--yes")
@@ -446,12 +494,12 @@ class AcceptanceDryRun(unittest.TestCase):
     def test_queued_report_waits_for_the_gateways_report_not_an_earlier_irc_one(self):
         status, outcome, text = self.run_scenario("queued-report", "--yes")
         self.assertEqual((status, outcome), (0, "passed"), text)
-        with sqlite3.connect(self.db) as db:
-            (gateway_run,), = db.execute("SELECT id FROM runs WHERE target=?", (GATEWAY,))
-            (irc_run,), = db.execute("SELECT id FROM runs WHERE target='IRC'")
+        with engineer_journal.Journal.read_only(self.db) as journal:
+            gateway_run = journal.runs_since(0, target=GATEWAY)[0]["id"]
+            irc_run = journal.runs_since(0, target="IRC")[0]["id"]
         self.assertLess(irc_run, gateway_run)
         self.assertIn(f"report {gateway_run} queued, then sent", text)
-        self.assertIn(f"waiting up to 1 min: report {gateway_run} is sent", text)
+        self.assertIn(f"waiting up to 2 min: report {gateway_run} is sent", text)
 
     def test_queued_report_fails_if_an_earlier_irc_report_is_uncertain(self):
         self.vm.inbox.echo_lost = True
@@ -465,7 +513,7 @@ class AcceptanceDryRun(unittest.TestCase):
 
         def interrupt_after_batch(*args, **kwargs):
             result = vm(*args, **kwargs)
-            if args == ("nft", "-f", "-"):
+            if args == ("/usr/sbin/nft", "-f", "-"):
                 signal.raise_signal(signal.SIGHUP)
             return result
 
@@ -480,7 +528,7 @@ class AcceptanceDryRun(unittest.TestCase):
         status, outcome, _ = self.run_scenario("queued-report", "--yes")
         self.assertEqual((status, outcome), (1, "failed: could not install the nftables block"))
         self.assertFalse(self.vm.blocked)
-        self.assertEqual([call for call in self.vm.calls if call.startswith("nft")], ["nft -f -"])
+        self.assertEqual([call for call in self.vm.calls if call.startswith("/usr/sbin/nft")], ["/usr/sbin/nft -f -"])
         self.assertFalse(any(f"systemctl stop -- {GATEWAY}" in call for call in self.vm.calls))
 
     def test_a_missing_sudoers_rule_fails_reinstall_with_a_reason(self):
@@ -491,13 +539,12 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("sudoers drop-in is unreadable: No such file or directory", text)
 
     def test_state_database_paths_with_special_characters_open_read_only(self):
-        harness = acceptance.Harness("inventory", 1, [], self.paths, run=self.vm)
         special = self.db.with_name("state #1?.sqlite3")
         self.db.rename(special)
-        harness.database = special
-        self.assertEqual([dict(row) for row in harness.rows("SELECT COUNT(*) AS count FROM runs")], [{"count": 0}])
-        with self.assertRaises(sqlite3.OperationalError):
-            harness.rows("INSERT INTO status VALUES ('x', 'y')")
+        with engineer_journal.Journal.read_only(special) as journal:
+            self.assertEqual(journal.totals()["runs"], {"count": 0, "lastID": 0})
+            with self.assertRaises(sqlite3.OperationalError):
+                journal.set_status("x", "y")
 
     def test_a_failed_nft_cleanup_is_reported_and_fails(self):
         self.vm.nft_delete_code = 1
@@ -505,17 +552,16 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("could not remove the nftables table", outcome)
         self.assertIn("cleanup: could not remove the nftables table", outcome)
-        self.assertEqual(sum(call.startswith("nft delete") for call in self.vm.calls), 2)
+        self.assertEqual(sum(call.startswith("/usr/sbin/nft delete") for call in self.vm.calls), 1)
         evidence = next(self.paths.out.iterdir())
-        self.assertEqual(sorted(path.name for path in evidence.glob("nft-delete-*.out")),
-                         ["nft-delete-1.out", "nft-delete-2.out"])
+        self.assertTrue((evidence / "nft-delete.out").is_file())
 
     def test_scenario_and_multiple_cleanup_failures_are_kept(self):
         self.vm.engineer = lambda **_: None
         self.vm.start_code = self.vm.nft_delete_code = 1
         status, outcome, _ = self.run_scenario("queued-report", "--yes")
         self.assertEqual(status, 1)
-        self.assertIn("failed: timed out: a gateway repair report is queued", outcome)
+        self.assertIn("timed out: a gateway repair report is queued", outcome)
         self.assertIn("cleanup: could not start the gateway", outcome)
         self.assertIn("cleanup: could not remove the nftables table", outcome)
 
@@ -528,12 +574,13 @@ class AcceptanceDryRun(unittest.TestCase):
         original = self.vm.__call__
         self.vm = lambda *args, **kwargs: (done(0, json.dumps({"fleet": "example", "irc": "irc.private.test"}),
                                                 "warning: irc.private.test unavailable\n")
-                                           if "runuser" in map(str, args) else original(*args, **kwargs))
+                                           if Path(args[0]).name == "runuser" else original(*args, **kwargs))
         status, outcome, _ = self.run_scenario("inventory")
         self.assertEqual((status, outcome), (0, "passed"))
         evidence = next(self.paths.out.iterdir())
         self.assertEqual(json.loads((evidence / "inventory.json").read_text())["fleet"], "example")
         self.assertIn("warning:", (evidence / "inventory.err").read_text())
+        self.assertTrue((evidence / "gateway-after.out").is_file())
 
 
 class RedactionTests(unittest.TestCase):

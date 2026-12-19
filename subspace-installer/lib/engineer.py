@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from engineer_journal import Journal
+from engineer_journal import SENT, SENDING, UNCERTAIN, Journal
 from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT, IRC_CHECK,
                             NEXT_STEP, NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS,
                             Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
@@ -319,11 +319,11 @@ class Engineer:
                 for run, message in queued:
                     # IRC has no idempotency key. After a send without a confirmed echo, hold the
                     # receipt for inspection instead of duplicating a possibly published report.
-                    self.journal.mark_report(run, "sending")
+                    self.journal.mark_report(run, SENDING)
                     irc.announce(config.channel, message)
-                    self.journal.mark_report(run, "sent")
+                    self.journal.mark_report(run, SENT)
         except (OSError, IrcError):
-            self.journal.mark_report(None, "uncertain")
+            self.journal.mark_report(None, UNCERTAIN)
 
     def defer(self):
         """A pass an installer, maintenance or a reapply holds off. Held across passes past HELD_LIMIT, it is

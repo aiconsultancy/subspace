@@ -27,7 +27,8 @@ import time
 
 from engineer_model import Action, Fault, Outcome
 
-SCHEMA = """
+QUEUED, SENDING, SENT, UNCERTAIN = "queued", "sending", "sent", "uncertain"
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY, target TEXT NOT NULL, started INTEGER NOT NULL,
     observed TEXT NOT NULL, cause TEXT NOT NULL, action TEXT NOT NULL,
@@ -37,7 +38,7 @@ CREATE TABLE IF NOT EXISTS retry (
     target TEXT NOT NULL, action TEXT NOT NULL, attempts INTEGER NOT NULL, after INTEGER NOT NULL,
     outcome TEXT NOT NULL, PRIMARY KEY (target, action)
 );
-CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT 'queued');
+CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT '{QUEUED}');
 CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 """
 VERSION = 1
@@ -51,6 +52,13 @@ def prepare(db, *, create=True):
         version, = db.execute("PRAGMA user_version").fetchone()
     if version != VERSION:
         raise ValueError("Unsupported Engineer journal schema")
+
+
+def run_record(row):
+    run = dict(row)
+    if run["verification"] is not None:
+        run["verification"] = json.loads(run["verification"])
+    return run
 
 
 class Journal:
@@ -75,11 +83,28 @@ class Journal:
         cursor = self.db.cursor()
         cursor.row_factory = sqlite3.Row
         row = cursor.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
-        run = dict(row) if row is not None else None
-        if run is not None and run["verification"] is not None:
-            run["verification"] = json.loads(run["verification"])
-        return {"lastPass": self.status("lastPass"), "lastRun": run,
+        return {"lastPass": self.status("lastPass"), "lastRun": run_record(row) if row else None,
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
+
+    def runs_since(self, started, *, target=None, outcome: Outcome | None = None):
+        cursor = self.db.cursor()
+        cursor.row_factory = sqlite3.Row
+        return [run_record(row) for row in cursor.execute(
+            "SELECT * FROM runs WHERE started>=? AND (? IS NULL OR target=?) AND (? IS NULL OR outcome=?) ORDER BY id",
+            (started, target, target, outcome, outcome))]
+
+    def reports_since(self, started, state=None, *, target=None):
+        cursor = self.db.cursor()
+        cursor.row_factory = sqlite3.Row
+        return [dict(row) for row in cursor.execute(
+            "SELECT reports.* FROM reports JOIN runs ON runs.id=reports.run WHERE runs.started>=? "
+            "AND (? IS NULL OR reports.state=?) AND (? IS NULL OR runs.target=?) ORDER BY reports.run",
+            (started, state, state, target, target))]
+
+    def totals(self):
+        return {table: dict(zip(("count", "lastID"), self.db.execute(
+            f"SELECT COUNT(*), COALESCE(MAX({key}), 0) FROM {table}").fetchone(), strict=True))
+                for table, key in (("runs", "id"), ("reports", "run"))}
 
     def now(self):
         return int(self.clock())
@@ -127,7 +152,7 @@ class Journal:
 
     def recover(self):
         with self.db:
-            self.db.execute("UPDATE reports SET state='uncertain' WHERE state='sending'")
+            self.db.execute("UPDATE reports SET state=? WHERE state=?", (UNCERTAIN, SENDING))
         return [(run, Fault(target, observed, cause, Action(action))) for run, target, observed, cause, action in
                 self.db.execute("SELECT id, target, observed, cause, action FROM runs WHERE outcome=?",
                                 (Outcome.STARTED.value,))]
@@ -136,13 +161,13 @@ class Journal:
         self.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run, message))
 
     def pending_reports(self, limit=10):
-        return self.db.execute("SELECT run, message FROM reports WHERE state='queued' ORDER BY run LIMIT ?",
-                               (limit,)).fetchall()
+        return self.db.execute("SELECT run, message FROM reports WHERE state=? ORDER BY run LIMIT ?",
+                               (QUEUED, limit)).fetchall()
 
     def mark_report(self, run, state):
         with self.db:
             if run is None:
-                self.db.execute("UPDATE reports SET state=? WHERE state='sending'", (state,))
+                self.db.execute("UPDATE reports SET state=? WHERE state=?", (state, SENDING))
             else:
                 self.db.execute("UPDATE reports SET state=? WHERE run=?", (state, run))
 
