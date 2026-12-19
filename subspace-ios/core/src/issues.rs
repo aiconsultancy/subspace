@@ -228,6 +228,7 @@ fn cache_group_descriptors(
     let Ok(mut guard) = cache.lock() else {
         return;
     };
+    guard.retain(|(cached_project, _), _| cached_project != project);
     if guard.len().saturating_add(groups.len()) > MAX_CACHED_GROUPS {
         guard.clear();
     }
@@ -284,6 +285,7 @@ impl IssuesClient {
                         .get(&(filters.project.clone(), group_key.clone()))
                         .cloned()
                 });
+                let from_cache = cached.is_some();
                 let group = match cached {
                     Some(group) => group,
                     None => {
@@ -305,6 +307,24 @@ impl IssuesClient {
                 let page = client
                     .issue_group_page(&query, &group, cursor.as_deref())
                     .map_err(service_error)?;
+                if from_cache
+                    && cursor.is_none()
+                    && page.items.is_empty()
+                    && page.next_cursor.is_none()
+                {
+                    if pending.cancelled.load(Ordering::SeqCst) {
+                        return Err(ServiceError::Unknown);
+                    }
+                    let groups = client.issue_groups(&query).map_err(service_error)?;
+                    cache_group_descriptors(&cached_groups, &filters.project, &groups.groups);
+                    if !groups
+                        .groups
+                        .iter()
+                        .any(|candidate| self::group_key(candidate) == group_key)
+                    {
+                        return Err(ServiceError::NotFound);
+                    }
+                }
                 Ok(CoreIssuePage {
                     group_key,
                     items: page

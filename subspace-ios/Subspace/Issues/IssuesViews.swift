@@ -88,6 +88,7 @@ struct IssuesWorkspaceView: View {
                 }
             }
         }
+        .environment(\.issueMarkdownCache, store.markdownCache)
         .background {
             if shouldShowControls {
                 shortcutTriggerButtons

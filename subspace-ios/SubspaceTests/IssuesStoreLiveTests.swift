@@ -205,19 +205,30 @@ final class IssuesStoreLiveTests: XCTestCase {
     }
 
     func testBurstOfIssueChangesForClosedIssuesCoalescesWithoutDetailReadFanOut() async throws {
-        // Cache a second issue, then return to issue-sub-101 as the open issue.
-        let others = store.snapshot.rows.filter { $0.id != "issue-sub-101" }.prefix(3)
+        let sleeper = GatedSleeper()
+        let wait = Duration.milliseconds(250)
+        let localService = GatedIssuesService(pageSize: 20)
+        let localStore = IssuesStore(
+            service: localService,
+            drafts: DraftStore(),
+            debounce: wait,
+            sleep: { try await sleeper.sleep(for: $0) }
+        )
+        localService.setPassThrough(true)
+        await localStore.select(tab: .all)
+        let others = localStore.snapshot.rows.filter { $0.id != "issue-sub-101" }.prefix(3)
         XCTAssertEqual(others.count, 3)
-        service.setPassThrough(true)
-        await store.open(others[0].id)
-        await store.open("issue-sub-101")
-        service.setPassThrough(false)
-        XCTAssertNotNil(store.snapshot.details[others[0].id])
+        await localStore.open(others[0].id)
+        await localStore.open("issue-sub-101")
+        localService.setPassThrough(false)
+        localStore.setForeground(true)
+        await eventually { !localService.openSubscriptions.isEmpty }
+        XCTAssertNotNil(localStore.snapshot.details[others[0].id])
 
-        let readsBefore = service.calls("read")
-        let cataloguesBefore = service.calls("catalogue")
+        let readsBefore = localService.calls("read")
+        let cataloguesBefore = localService.calls("catalogue")
         for row in others {
-            service.send(.issueChanged(IssueChangedEvent(
+            localService.send(.issueChanged(IssueChangedEvent(
                 projectKey: row.projectKey,
                 issueId: row.id,
                 identifier: row.identifier,
@@ -226,22 +237,107 @@ final class IssuesStoreLiveTests: XCTestCase {
                 action: "updated"
             )))
         }
-        try await waitFor("list")
+        await eventually { sleeper.pending.contains(wait) }
         XCTAssertNil(
-            store.snapshot.details[others[0].id],
+            localStore.snapshot.details[others[0].id],
             "stale cached detail for a closed issue is evicted instead of fanned out"
         )
         XCTAssertEqual(
-            service.calls("read"),
+            localService.calls("read"),
             readsBefore,
             "closed issues must not fan out full detail reads"
         )
-        await serve(until: { !self.store.snapshot.listLoading })
+        localService.setPassThrough(true)
+        sleeper.advance(wait)
+        await eventually {
+            localService.calls("catalogue") == cataloguesBefore + 1 && !localStore.snapshot.listLoading
+        }
         XCTAssertEqual(
-            service.calls("catalogue"),
+            localService.calls("catalogue"),
             cataloguesBefore + 1,
             "burst of closed-issue changes coalesces into one list reload"
         )
+        localStore.end()
+    }
+
+    func testLiveReloadPreservesLoadedPagesAndExpandedTerminalGroups() async throws {
+        let pagedService = GatedIssuesService(pageSize: 1)
+        let pagedStore = IssuesStore(service: pagedService, drafts: DraftStore(), debounce: .zero)
+        pagedService.setPassThrough(true)
+        await pagedStore.select(tab: .all)
+        let pagedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
+        await pagedStore.loadMore(group: pagedGroup.key)
+        let countAfterPage = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count)
+        XCTAssertGreaterThan(countAfterPage, 1)
+
+        if let terminal = pagedStore.snapshot.groups.first(where: { $0.more == .unread }) {
+            await pagedStore.loadMore(group: terminal.key)
+            XCTAssertNotEqual(pagedStore.snapshot.groups.first { $0.key == terminal.key }?.more, .unread)
+        }
+
+        pagedStore.setForeground(true)
+        await eventually { !pagedService.openSubscriptions.isEmpty }
+        let target = try XCTUnwrap(pagedStore.snapshot.rows.first)
+        let edited = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: target.id, title: "Updated live"))
+        pagedService.send(.issueChanged(change(edited, version: edited.fields.version)))
+        await eventually {
+            pagedStore.snapshot.rows.contains { $0.id == target.id && $0.title == "Updated live" }
+                && !pagedStore.snapshot.listLoading
+        }
+
+        let reloadedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == pagedGroup.key })
+        XCTAssertGreaterThanOrEqual(
+            reloadedGroup.rows.count,
+            countAfterPage,
+            "live reload must preserve already-loaded continuation pages"
+        )
+        pagedStore.end()
+    }
+
+    func testClosedIssueLiveInvalidationCancelsInFlightReadAndProtectsDraftEdits() async throws {
+        let other = try XCTUnwrap(store.snapshot.rows.first { $0.id != "issue-sub-101" })
+        // Open other, leave its read pending, then switch back to issue-sub-101.
+        let pendingOpen = Task { await store.open(other.id) }
+        try await waitFor("read")
+        let pendingRead = try XCTUnwrap(service.pending.first { $0.kind == "read" })
+        service.setPassThrough(true)
+        await store.open("issue-sub-101")
+        service.setPassThrough(false)
+
+        // Newer live event for other cancels the stale read and records version floor.
+        service.send(.issueChanged(IssueChangedEvent(
+            projectKey: other.projectKey,
+            issueId: other.id,
+            identifier: other.identifier,
+            parentIdentifier: nil,
+            version: other.version + 5,
+            action: "updated"
+        )))
+        service.release(pendingRead.id)
+        await finish(pendingOpen)
+        XCTAssertNil(
+            store.snapshot.details[other.id],
+            "stale in-flight detail read must not repopulate cache after live invalidation"
+        )
+
+        // Now load other cleanly, begin an unsent edit draft, and verify live invalidation keeps it cached.
+        service.setPassThrough(true)
+        let detail = try await service.base.readIssue(id: other.id)
+        service.base.simulateServerEdit(issueId: other.id, title: "Fresh")
+        await store.open(other.id)
+        let loaded = try XCTUnwrap(store.snapshot.details[other.id])
+        store.drafts.beginEditing(loaded)
+        store.drafts.edits[other.id]?.title = "My unsent offline draft"
+        await store.open("issue-sub-101")
+        service.setPassThrough(false)
+
+        service.send(.issueChanged(change(detail, version: loaded.fields.version + 1)))
+        await eventually { self.store.snapshot.details[other.id] != nil }
+        XCTAssertNotNil(
+            store.snapshot.details[other.id],
+            "cached detail with an unsent edit draft must remain available offline"
+        )
+        XCTAssertEqual(store.edit(for: other.id)?.title, "My unsent offline draft")
     }
 
     func testEndingTheStoreEndsItsSubscription() async throws {

@@ -87,6 +87,7 @@ struct IssueDetailView: View {
                 }
             }
         }
+        .environment(\.issueMarkdownCache, store.markdownCache)
         .task(id: id) {
             await store.open(id)
         }
@@ -389,7 +390,7 @@ struct IssueDetailView: View {
             {
                 IssueMarkdownView(
                     markdown: description,
-                    cacheKey: .init(id: "description:\(detail.id)", revision: detail.fields.version)
+                    cacheKey: .init(id: "description:\(detail.id)", revision: 0)
                 )
                     .accessibilityIdentifier("issueDetail.markdownDescription")
             } else {

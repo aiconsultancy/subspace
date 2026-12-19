@@ -27,6 +27,7 @@ final class CoreChannelsService: ChannelsService {
     private var changes: Task<Void, Never>?
     private var observers: [UUID: AsyncStream<ChannelSnapshot>.Continuation] = [:]
     private var publishedGeneration: UInt64 = 0
+    private var stopped = false
     private(set) var snapshot = ChannelSnapshot(networks: [])
 
     init(client: any ChannelsClientProtocol) {
@@ -50,6 +51,8 @@ final class CoreChannelsService: ChannelsService {
 
     /// Stops delivery and the core's runtime. The service shows nothing after this.
     func shutdown() {
+        stopped = true
+        publishedGeneration = .max
         client.setObserver(observer: nil)
         client.shutdown()
         changes?.cancel()
@@ -78,7 +81,7 @@ final class CoreChannelsService: ChannelsService {
     }
 
     private func publish(_ next: ChannelSnapshot, generation: UInt64) {
-        guard generation >= publishedGeneration else { return }
+        guard !stopped, generation >= publishedGeneration else { return }
         publishedGeneration = generation
         snapshot = next
         for observer in observers.values { observer.yield(next) }
@@ -124,7 +127,12 @@ final class CoreChannelsService: ChannelsService {
     }
 
     func markRead(_ bufferID: String) async throws {
-        try await worker.markRead(bufferID)
+        let visibleSeq = snapshot.networks
+            .flatMap(\.buffers)
+            .first { $0.id == bufferID }?
+            .lines.last
+            .flatMap { Int64($0.id) }
+        try await worker.markRead(bufferID, visibleSeq: visibleSeq)
     }
 }
 
@@ -202,8 +210,12 @@ private actor CoreChannelsWorker {
         try client.partChannel(buffer: try bufferIDValue(for: bufferID), reason: "")
     }
 
-    func markRead(_ bufferID: String) throws {
-        try client.markRead(buffer: try bufferIDValue(for: bufferID))
+    func markRead(_ bufferID: String, visibleSeq: Int64?) throws {
+        let id = try bufferIDValue(for: bufferID)
+        if let visibleSeq, let held = lastSeq[id], held > visibleSeq {
+            return
+        }
+        try client.markReadThrough(buffer: id, maxSeq: visibleSeq)
     }
 
     private func bufferIDValue(for bufferID: String) throws -> UInt64 {

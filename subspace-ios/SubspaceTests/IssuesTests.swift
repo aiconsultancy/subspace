@@ -85,6 +85,16 @@ final class IssuesTests: XCTestCase {
         XCTAssertNotNil(cache.blocks(for: firstKey, markdown: "**one**"))
         XCTAssertNil(cache.blocks(for: secondKey, markdown: "**two**"))
         XCTAssertEqual(cache.blocks(for: thirdKey, markdown: "**three**"), thirdBlocks)
+
+        // Generation fencing drops late background writes that started before removeAll().
+        let generationBeforeClear = cache.currentGeneration()
+        cache.removeAll()
+        XCTAssertEqual(cache.count, 0)
+        cache.store(firstBlocks, for: firstKey, markdown: "**one**", expectedGeneration: generationBeforeClear)
+        XCTAssertEqual(cache.count, 0, "stale generation write after removeAll must be dropped")
+        let freshGeneration = cache.currentGeneration()
+        cache.store(firstBlocks, for: firstKey, markdown: "**one**", expectedGeneration: freshGeneration)
+        XCTAssertEqual(cache.count, 1)
     }
 
     func testSampleDataUsesExampleDotComIdentitiesOnly() async throws {

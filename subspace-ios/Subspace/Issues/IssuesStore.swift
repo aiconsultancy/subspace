@@ -63,6 +63,9 @@ struct IssuesSnapshot: Equatable, Sendable {
     /// The row version each issue was last reread for, so a detail older than its row is reread
     /// once and then shown.
     fileprivate(set) var rereads: [String: Int64] = [:]
+    /// Minimum known live-event version per issue so an older in-flight detail read cannot
+    /// repopulate the cache after invalidation.
+    fileprivate(set) var minVersions: [String: Int64] = [:]
 
     var rows: [IssueListItem] { groups.flatMap(\.rows) }
     var openDetail: IssueDetail? { openIssue.flatMap { details[$0.id] } }
@@ -85,6 +88,8 @@ final class IssuesStore {
     @ObservationIgnored private let service: any IssuesService
     /// The unsent text the detail, editor and create screens bind to.
     @ObservationIgnored let drafts: DraftStore
+    /// Store-owned Markdown block cache cleared and generation-fenced on refusal or teardown.
+    @ObservationIgnored let markdownCache = IssueMarkdownCache()
     @ObservationIgnored private let debounce: Duration
     @ObservationIgnored private let maxCachedDetails: Int
     /// Only asks for the identity check: whether to end the session is decided there.
@@ -120,24 +125,40 @@ final class IssuesStore {
         await startReload(debounced: debounced)?.value
     }
 
+    private struct PaginationPlan: Sendable {
+        let wasExpanded: Bool
+        let targetCount: Int
+    }
+
     @discardableResult
-    private func startReload(debounced: Bool = false) -> Task<Void, Never>? {
+    private func startReload(debounced: Bool = false, preservePagination: Bool = false) -> Task<Void, Never>? {
         guard scope != nil else { return nil }
         mutate { $0.listLoading = true }
         let tab = snapshot.tab
         let filters = snapshot.filters
+        let plans: [String: PaginationPlan] = preservePagination
+            ? Dictionary(uniqueKeysWithValues: snapshot.groups.map { group in
+                let targetCount = group.more == .loading ? group.rows.count + 1 : group.rows.count
+                return (group.key, PaginationPlan(wasExpanded: group.more != .unread, targetCount: targetCount))
+            })
+            : [:]
         let origin = scope
         let read = scope?.beginListRead()
         return start(.list, .account, debounce: debounced ? debounce : nil) { [weak self] service in
             let catalogue = try await service.catalogue()
             // Listen before the list is read, so no edit falls between the two.
             await self?.listen(to: catalogue, in: origin, read: read)
-            var filters = filters
-            if case .project(let key) = filters.projectScope, !catalogue.projects.contains(where: { $0.key == key }) {
-                filters.projectScope = .allProjects
+            var resolvedFilters = filters
+            if case .project(let key) = resolvedFilters.projectScope, !catalogue.projects.contains(where: { $0.key == key }) {
+                resolvedFilters.projectScope = .allProjects
             }
-            let list = try await service.listIssues(tab: tab, filters: filters)
-            return ListRead(catalogue: catalogue, filters: filters, list: list)
+            var list = try await service.listIssues(tab: tab, filters: resolvedFilters)
+            if preservePagination, resolvedFilters == filters, !plans.isEmpty {
+                list = try await Self.reconcilePagination(
+                    list, plans: plans, tab: tab, filters: resolvedFilters, service: service
+                )
+            }
+            return ListRead(catalogue: catalogue, filters: resolvedFilters, list: list)
         } apply: { state, read in
             state.catalogue = read.catalogue
             state.filters = read.filters
@@ -160,6 +181,54 @@ final class IssuesStore {
                 state.groups[index].more = .failed
             }
         }
+    }
+
+    private nonisolated static func reconcilePagination(
+        _ initial: IssueListResponse,
+        plans: [String: PaginationPlan],
+        tab: IssueListTab,
+        filters: IssueFilters,
+        service: any IssuesService
+    ) async throws -> IssueListResponse {
+        var groups = initial.groups
+        for index in groups.indices {
+            guard let plan = plans[groups[index].key] else { continue }
+            var pagesFetched = 0
+            if plan.wasExpanded, groups[index].more == .unread {
+                let page = try await service.loadMoreIssues(IssuePageRequest(
+                    groupKey: groups[index].key,
+                    stateId: groups[index].stateId,
+                    stateKind: groups[index].kind,
+                    cursor: nil,
+                    tab: tab,
+                    filters: filters
+                ))
+                groups[index].rows = page.items
+                groups[index].more = page.more
+                groups[index].nextCursor = page.nextCursor
+                pagesFetched += 1
+            }
+            while groups[index].rows.count < plan.targetCount,
+                  groups[index].more == .available,
+                  let cursor = groups[index].nextCursor,
+                  pagesFetched < 10
+            {
+                let page = try await service.loadMoreIssues(IssuePageRequest(
+                    groupKey: groups[index].key,
+                    stateId: groups[index].stateId,
+                    stateKind: groups[index].kind,
+                    cursor: cursor,
+                    tab: tab,
+                    filters: filters
+                ))
+                let seen = Set(groups[index].rows.map(\.id))
+                groups[index].rows += page.items.filter { !seen.contains($0.id) }
+                groups[index].more = page.more
+                groups[index].nextCursor = page.nextCursor
+                pagesFetched += 1
+            }
+        }
+        return IssueListResponse(groups: groups)
     }
 
     func select(tab: IssueListTab) async {
@@ -325,7 +394,7 @@ final class IssuesStore {
             }
             guard !Task.isCancelled, let self, scope === self.scope else { return }
             scope.trailReload(nil)
-            startReload()
+            startReload(preservePagination: true)
         })
     }
 
@@ -389,10 +458,16 @@ final class IssuesStore {
                 // An open issue that is not listed here may have moved into this tab.
                 if snapshot.row(id) == nil { requestLiveReload() }
             } else {
-                // Evict stale cached detail for closed issues rather than fanning out full
-                // detail reads across the blocking pool, and coalesce list updates into one reload.
-                if snapshot.details[id] != nil {
-                    mutate { $0.evictCachedDetail(id) }
+                // Cancel any in-flight detail read and record the newer version floor so a stale
+                // response cannot repopulate the cache. Keep cached details that hold unsent edits
+                // so offline reopens never hide a member's draft.
+                origin.cancel(.detail(id))
+                let keepForDraft = drafts.edits[id] != nil
+                mutate {
+                    $0.minVersions[id] = max($0.minVersions[id] ?? .min, change.version)
+                    if !keepForDraft, $0.details[id] != nil {
+                        $0.evictCachedDetail(id)
+                    }
                 }
                 requestLiveReload()
             }
@@ -419,6 +494,7 @@ final class IssuesStore {
         writes.removeAll()
         snapshot = IssuesSnapshot(phase: .ended)
         drafts.removeAll()
+        markdownCache.removeAll()
         IssueMarkdownCache.shared.removeAll()
     }
 
@@ -466,10 +542,11 @@ final class IssuesStore {
             drafts.discard(id, unchangedSince: sent)
         }
         let maxCachedDetails = maxCachedDetails
+        let drafts = drafts
         await start(.comment(id), .issue(id), effect: confirm) { service in
             try await service.addComment(IssueCommentCreateRequest(issueId: id, body: body))
         } apply: { state, updated in
-            state.store(updated, maxCachedDetails: maxCachedDetails)
+            state.store(updated, maxCachedDetails: maxCachedDetails, protectedIDs: Set(drafts.edits.keys))
         } otherwise: { state, error in
             state.setNotice(id, error.writeMessage)
         }?.value
@@ -502,11 +579,12 @@ final class IssuesStore {
             if drafts.newIssue == draft { drafts.newIssue = .init() }
         }
         let maxCachedDetails = maxCachedDetails
+        let drafts = drafts
         await start(.create, .project, effect: confirm) { service in
             try await service.createIssue(IssueCreateRequest(projectId: projectId, title: title, description: description))
         } apply: { state, created in
             // The workspace decides whether to select it; the open issue stays the member's.
-            state.store(created, maxCachedDetails: maxCachedDetails)
+            state.store(created, maxCachedDetails: maxCachedDetails, protectedIDs: Set(drafts.edits.keys))
         } otherwise: { state, error in
             state.createError = error.writeMessage
         }?.value
@@ -527,14 +605,17 @@ final class IssuesStore {
             drafts.discard(id, unchangedSince: sent)
         }
         let maxCachedDetails = maxCachedDetails
+        let drafts = drafts
         await start(.update(id), .issue(id), effect: confirm) { service in
             try await service.updateIssue(request)
         } apply: { state, saved in
-            state.store(saved, maxCachedDetails: maxCachedDetails)
+            state.store(saved, maxCachedDetails: maxCachedDetails, protectedIDs: Set(drafts.edits.keys))
         } otherwise: { state, error in
             guard case .staleVersion(let latest) = error else { return state.setNotice(id, error.writeMessage) }
             state.setNotice(id, "This issue was updated elsewhere. Your unsent text is still here.")
-            if let latest { state.store(latest, maxCachedDetails: maxCachedDetails) }
+            if let latest {
+                state.store(latest, maxCachedDetails: maxCachedDetails, protectedIDs: Set(drafts.edits.keys))
+            }
         }?.value
         // A confirmed state change can move the row to another group, or out of this tab.
         if let stateId = request.stateId, snapshot.details[id]?.fields.state.id == stateId {
@@ -667,10 +748,11 @@ final class IssuesStore {
 
     private func startRead(_ id: String) -> Task<Void, Never>? {
         let maxCachedDetails = maxCachedDetails
+        let drafts = drafts
         return start(.detail(id), .issue(id)) { service in
             try await service.readIssue(id: id)
         } apply: { state, detail in
-            state.store(detail, maxCachedDetails: maxCachedDetails)
+            state.store(detail, maxCachedDetails: maxCachedDetails, protectedIDs: Set(drafts.edits.keys))
         } otherwise: { state, error in
             if state.openIssue?.id == id { state.openIssue?.status = .failed(error.readFailure) }
         }
@@ -680,6 +762,8 @@ final class IssuesStore {
     private func refuse() {
         scope?.cancelReads()
         scope = Scope()
+        markdownCache.removeAll()
+        IssueMarkdownCache.shared.removeAll()
         snapshot = IssuesSnapshot(
             phase: .refused, tab: snapshot.tab, filters: snapshot.filters,
             saving: snapshot.saving, commenting: snapshot.commenting, isCreating: snapshot.isCreating,
@@ -837,6 +921,7 @@ private extension IssuesSnapshot {
     /// Drops one issue the API no longer lets this device read.
     mutating func forget(_ id: String, because failure: IssueFailure) {
         evictCachedDetail(id)
+        minVersions[id] = nil
         for index in groups.indices {
             groups[index].rows.removeAll { $0.id == id }
         }
@@ -858,19 +943,25 @@ private extension IssuesSnapshot {
     }
 
     /// Caches a detail and shows it in its row and when open, unless the catalogue no longer
-    /// shows its project or a newer version is cached or listed.
-    mutating func store(_ detail: IssueDetail, maxCachedDetails: Int) {
+    /// shows its project or a newer version is cached, listed, or known from live events.
+    mutating func store(_ detail: IssueDetail, maxCachedDetails: Int, protectedIDs: Set<String> = []) {
         if let catalogue, !catalogue.projects.contains(where: { $0.id == detail.fields.projectId }) {
             if openIssue?.id == detail.id { openIssue = .init(id: detail.id, status: .unavailable(.forbidden)) }
             return
         }
+        if let floor = minVersions[detail.id], detail.fields.version < floor { return }
         if let cached = details[detail.id], cached.fields.version > detail.fields.version { return }
         // An older detail waits for one reread of the row's version, then shows.
         if let row = row(detail.id), row.version > detail.fields.version, rereads[detail.id] != row.version { return }
+        if let floor = minVersions[detail.id], detail.fields.version >= floor {
+            minVersions[detail.id] = nil
+        }
         details[detail.id] = detail
         touchDetail(detail.id)
         while details.count > maxCachedDetails {
-            guard let evictIndex = detailOrder.firstIndex(where: { $0 != openIssue?.id }) else { break }
+            guard let evictIndex = detailOrder.firstIndex(where: { $0 != openIssue?.id && !protectedIDs.contains($0) }) else {
+                break
+            }
             let evicted = detailOrder.remove(at: evictIndex)
             details[evicted] = nil
             rereads[evicted] = nil
@@ -889,13 +980,15 @@ private extension IssuesSnapshot {
         return true
     }
 
-    /// The row version to reread the open issue for, when its detail is missing or older than
-    /// its row and that version has not been reread yet.
+    /// The row or live-event version to reread the open issue for, when its detail is missing or
+    /// older than that version and that version has not been reread yet.
     func rereadVersion(_ id: String) -> Int64? {
-        guard openIssue?.id == id, let row = row(id), rereads[id] != row.version,
-              (details[id]?.fields.version ?? .min) < row.version
-        else { return nil }
-        return row.version
+        guard openIssue?.id == id else { return nil }
+        let target = max(row(id)?.version ?? .min, minVersions[id] ?? .min)
+        guard target > .min, rereads[id] != target, (details[id]?.fields.version ?? .min) < target else {
+            return nil
+        }
+        return target
     }
 
     mutating func finishWrite(_ key: RequestKey) {

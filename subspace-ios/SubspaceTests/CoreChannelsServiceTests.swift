@@ -87,7 +87,11 @@ final class CoreChannelsServiceTests: XCTestCase {
         core.held[7]?[1] = reacted
         core.clearCalls()
         await service.apply(F.change(7, newest: 3, inPlace: true))
-        XCTAssertEqual(core.calls, ["newest 7 200"], "only the affected buffer refetches, without a snapshot call")
+        XCTAssertEqual(
+            core.calls,
+            ["newest 7 200", "before 7 1"],
+            "only the affected buffer refetches, without a snapshot call"
+        )
         let line = try XCTUnwrap(service.snapshot.networks[0].buffers[0].lines.first { $0.id == "2" })
         XCTAssertEqual(line.reactions, [ChannelReaction(emoji: "👍", count: 2, selected: true)])
     }
@@ -177,6 +181,27 @@ final class CoreChannelsServiceTests: XCTestCase {
         XCTAssertEqual(core.calls, [
             "react 7 m1 👍", "unreact 7 m1 👍", "join \(F.network) #ops", "query \(F.network) cy", "read 7", "part 7",
         ])
+    }
+
+    func testMarkReadSkipsWhenNewerUnseenLineArrived() async throws {
+        let (service, core) = await make([1, 2, 3])
+        core.clearCalls()
+        // Line 4 arrives in the core before the queued markRead reaches it.
+        core.held[7]?.append(F.line(4))
+        try await service.markRead("7")
+        XCTAssertFalse(
+            core.calls.contains("read 7"),
+            "markRead must not mark unseen lines read when the buffer has advanced"
+        )
+    }
+
+    func testShutdownPreventsLaterPublishes() async {
+        let (service, core) = await make([1, 2, 3])
+        let before = service.snapshot
+        service.shutdown()
+        core.held[7]?.append(F.line(4))
+        await service.apply(F.change(7, newest: 4))
+        XCTAssertEqual(service.snapshot, before, "shutdown must prevent later snapshot updates")
     }
 
     func testObserverCallbacksReachSubscribers() async throws {

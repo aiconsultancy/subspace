@@ -245,6 +245,9 @@ final class ChannelsViewModelTests: XCTestCase {
                                    unread: 0, mentions: 0, lines: [parent, reply], historyState: .complete, joined: true)
         XCTAssertEqual(MessageRow.replyParent(of: reply, in: buffer)?.author, "Alex")
         XCTAssertNil(MessageRow.replyParent(of: parent, in: buffer))
+        let index = TranscriptView.replyAuthorIndex(in: buffer.lines)
+        XCTAssertEqual(index["parent"], "Alex")
+        XCTAssertEqual(index["reply"], "Sam")
     }
 
     func testEditingDuringSendPreservesNewDraft() async {

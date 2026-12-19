@@ -62,6 +62,10 @@ final class FakeChannelsCore: ChannelsClientProtocol, @unchecked Sendable {
 
     func loadHistory(buffer: UInt64, limit: UInt16) throws { record("history \(buffer)") }
     func markRead(buffer: UInt64) throws { record("read \(buffer)") }
+    func markReadThrough(buffer: UInt64, maxSeq: Int64?) throws {
+        if let maxSeq, let newest = held[buffer]?.last?.seq, newest > maxSeq { return }
+        record("read \(buffer)")
+    }
     func members(buffer: UInt64) throws -> [IrcMember] {
         record("members \(buffer)")
         return []

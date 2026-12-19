@@ -50,6 +50,7 @@ public final class IssueMarkdownCache: @unchecked Sendable {
     private let maxEntries: Int
     private var entries: [Key: Entry] = [:]
     private var order: [Key] = []
+    private var generation: UInt64 = 0
 
     public init(maxEntries: Int = defaultMaxEntries) {
         self.maxEntries = max(1, maxEntries)
@@ -57,6 +58,10 @@ public final class IssueMarkdownCache: @unchecked Sendable {
 
     public var count: Int {
         lock.withLock { entries.count }
+    }
+
+    public func currentGeneration() -> UInt64 {
+        lock.withLock { generation }
     }
 
     public func blocks(for key: Key, markdown: String) -> [IssueMarkdownBlock]? {
@@ -67,8 +72,14 @@ public final class IssueMarkdownCache: @unchecked Sendable {
         }
     }
 
-    public func store(_ blocks: [IssueMarkdownBlock], for key: Key, markdown: String) {
+    public func store(
+        _ blocks: [IssueMarkdownBlock],
+        for key: Key,
+        markdown: String,
+        expectedGeneration: UInt64? = nil
+    ) {
         lock.withLock {
+            if let expectedGeneration, expectedGeneration != generation { return }
             entries[key] = Entry(source: markdown, blocks: blocks)
             touchLocked(key)
             while entries.count > maxEntries, let evicted = order.first {
@@ -80,6 +91,7 @@ public final class IssueMarkdownCache: @unchecked Sendable {
 
     public func removeAll() {
         lock.withLock {
+            generation &+= 1
             entries.removeAll()
             order.removeAll()
         }
@@ -370,6 +382,7 @@ public struct IssueMarkdownView: View {
         let taskID = ParseTaskID(key: key, markdown: markdown)
         let blocks = (parsed?.taskID == taskID ? parsed?.blocks : nil)
             ?? markdownCache.blocks(for: key, markdown: markdown)
+            ?? (parsed?.taskID.key == key ? parsed?.blocks : nil)
         Group {
             if let blocks {
                 VStack(alignment: .leading, spacing: 10) {
@@ -393,11 +406,12 @@ public struct IssueMarkdownView: View {
             }
             let source = markdown
             let cache = markdownCache
+            let generation = cache.currentGeneration()
             let rendered = await Task.detached(priority: .userInitiated) {
                 IssueMarkdownRenderer.parseBlocks(source)
             }.value
+            cache.store(rendered, for: key, markdown: source, expectedGeneration: generation)
             guard !Task.isCancelled else { return }
-            cache.store(rendered, for: key, markdown: source)
             parsed = ParsedBlocks(taskID: taskID, blocks: rendered)
         }
     }

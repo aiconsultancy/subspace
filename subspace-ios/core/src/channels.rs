@@ -887,14 +887,32 @@ impl ChannelsClient {
     }
 
     pub fn mark_read(&self, buffer: u64) -> Result<(), ChannelsError> {
-        let key = self.buffer_key(buffer)?;
+        self.mark_read_through(buffer, None)
+    }
+
+    /// Marks `buffer` read only if it has not advanced past `max_seq`, so a
+    /// queued read receipt never marks messages the user has not seen yet.
+    pub fn mark_read_through(
+        &self,
+        buffer: u64,
+        max_seq: Option<i64>,
+    ) -> Result<(), ChannelsError> {
         let Ok(mut model) = self.inner.model.lock() else {
             return Err(ChannelsError::RuntimeStopped);
         };
         self.ensure_running()?;
+        let Some(key) = model.buffers.key(buffer) else {
+            return Err(ChannelsError::BufferNotFound);
+        };
         let Some(held) = model.irc_state.buffer(&key) else {
             return Err(ChannelsError::BufferNotFound);
         };
+        let newest = newest_seq(held);
+        if let Some(visible) = max_seq
+            && newest.is_some_and(|latest| latest > visible)
+        {
+            return Ok(());
+        }
         let Some(time) = held.entries.back().map(|entry| entry.line.time) else {
             return Ok(());
         };
@@ -904,7 +922,6 @@ impl ChannelsClient {
         if !needed {
             return Ok(());
         }
-        let newest = newest_seq(held);
         // Model then runtime, as `configure_networks` does. Holding the
         // model keeps a newer line from being marked by the older time sent.
         self.send_command(Command::MarkRead {
@@ -987,9 +1004,11 @@ impl ChannelsClient {
     /// Members currently in `buffer`, fetched on demand rather than carried
     /// in every [`ChannelsSnapshot`].
     pub fn members(&self, buffer: u64) -> Result<Vec<IrcMember>, ChannelsError> {
-        let key = self.buffer_key(buffer)?;
         let Ok(model) = self.inner.model.lock() else {
             return Err(ChannelsError::RuntimeStopped);
+        };
+        let Some(key) = model.buffers.key(buffer) else {
+            return Err(ChannelsError::BufferNotFound);
         };
         let Some(held) = model.irc_state.buffer(&key) else {
             return Err(ChannelsError::BufferNotFound);

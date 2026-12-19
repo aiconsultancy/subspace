@@ -130,7 +130,7 @@ private struct BufferRow: View {
     }
 }
 
-private struct TranscriptView: View {
+struct TranscriptView: View {
     let buffer: ChannelBuffer
     @Bindable var model: ChannelsViewModel
     var composerFocused: FocusState<Bool>.Binding
@@ -173,7 +173,7 @@ private struct TranscriptView: View {
     }
 
     var body: some View {
-        let replyAuthors = replyAuthorIndex(for: buffer.lines)
+        let replyAuthors = Self.replyAuthorIndex(in: buffer.lines)
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 0) {
@@ -325,7 +325,7 @@ private struct TranscriptView: View {
         return tracker.anchor
     }
 
-    private func replyAuthorIndex(for lines: [ChannelLine]) -> [String: String] {
+    static func replyAuthorIndex(in lines: [ChannelLine]) -> [String: String] {
         guard lines.contains(where: { $0.replyTo != nil }) else { return [:] }
         var index: [String: String] = [:]
         index.reserveCapacity(lines.count)
