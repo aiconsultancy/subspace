@@ -63,6 +63,10 @@ impl Issues {
             pending_anchor: anchor.then(|| media.media_id.clone()),
             requested_anchor: anchor,
         };
+        let id = super::key(&media);
+        if self.media.full_res.get(&id) == Some(&false) {
+            self.media.full_res.remove(&id);
+        }
         self.media.viewer = Some(viewer);
         close.focus(window, cx);
         cx.defer_in(window, |this, window, cx| {
@@ -145,6 +149,10 @@ impl Issues {
                     .and_then(|issue| comment_source(issue, &image.media.media_id))
             });
             viewer.waiting_next = false;
+        }
+        let id = super::key(&image.media);
+        if self.media.full_res.get(&id) == Some(&false) {
+            self.media.full_res.remove(&id);
         }
         self.ensure_image(image.media, cx);
     }

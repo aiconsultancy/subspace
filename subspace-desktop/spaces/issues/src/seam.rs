@@ -42,11 +42,11 @@ impl Issues {
     fn attach(&mut self, link: Option<Link>, cx: &mut Context<Self>) {
         self.cancel_search_fallback();
         self.peek = None;
-        self.document = None;
+        self.clear_document(cx);
         self.editor = None;
         self.issue_view = Default::default();
         self.reset_issue_evidence(cx);
-        self.media.clear();
+        self.media.clear(cx);
         // The page goes, and with it where its Back went: after an account
         // change that may be a view, such as a decision, of the old account.
         // The arrival stays, as a link opening now polls the hub first and
@@ -84,8 +84,9 @@ impl Issues {
         self.peek = None;
         if self.issue_view.snapshot.is_none() {
             self.close_detail(cx);
+        } else {
+            self.media.hide_panels(cx);
         }
-        self.media.clear();
         self.hidden_selection = self.list.selected().cloned();
         self.listing.drop_content();
         self.activity.drop_content();
@@ -209,7 +210,7 @@ impl Issues {
         }
         self.scope_epoch = epoch;
         // Document reads belong to the Space and can outlast the hub snapshot.
-        self.document = None;
+        self.clear_document(cx);
         self.issue_view.documents = Default::default();
         self.reset_issue_evidence(cx);
         self.initiatives
@@ -288,7 +289,7 @@ impl Issues {
             self.project_move = None;
             self.menu = None;
             self.close_detail(cx);
-            self.media.clear();
+            self.media.clear(cx);
             self.reset_issue_evidence(cx);
             self.activity.drop_content();
         }

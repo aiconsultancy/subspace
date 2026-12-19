@@ -46,7 +46,7 @@ pub(crate) struct ReplyDraft {
     oversized: bool,
     export: Entity<super::paste::Export>,
     pub(crate) recall: Recall,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl ReplyDraft {
@@ -68,6 +68,12 @@ impl ReplyDraft {
         let list = cx.new(|cx| CompletionList::new("irc-reply-completion", window, cx));
         let subscriptions = [
             cx.observe(&hub, |draft, _, cx| outgoing::follow(draft, cx)),
+            cx.subscribe(&hub, |draft, _, event: &crate::hub::HubEvent, cx| {
+                let crate::hub::HubEvent::Buffers(buffers) = event;
+                if buffers.contains(&draft.buffer) {
+                    outgoing::follow(draft, cx);
+                }
+            }),
             cx.observe(&input, |draft, _, cx| {
                 draft.update_draft_presence(draft.has_draft(cx), cx);
             }),

@@ -1,7 +1,7 @@
 //! Message rows and their recognised issue/upload references.
 use super::{
-    Entry, Rendered, RowContext, RowFill, Tokens, body, filled, header, marks, markup,
-    message_gutter,
+    Entry, Rendered, RowContext, RowFill, Tokens, filled, header, marks, markup, message_gutter,
+    style,
 };
 use gpui_kit::component::message::{MessageAlignment, MessageContent};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -14,6 +14,7 @@ use gpui_kit::{
 use subspace_framework::dashboard::chat_bubble;
 use subspace_framework::lucide::IconName;
 
+mod parsed;
 mod thread;
 pub(crate) use thread::thread_message;
 
@@ -29,16 +30,12 @@ pub(crate) fn message(
     let nick = entry.line.from.clone().unwrap_or_default();
     let id: SharedString = format!("irc-line:{}", entry.seq).into();
     let group: SharedString = format!("{id}:hover").into();
-    let rendered = markup::rich(&entry.line.text, &context.mentions);
-    let issues = markup::issues(&original.line.text, &context.mentions, rendered.as_ref());
-    let refs = crate::tiles::candidates(markup::references(
-        &original.line.text,
-        &context.mentions,
-        rendered.as_ref(),
-    ));
-    let toolbar = crate::transcript::actions::toolbar(entry, !issues.is_empty(), context, cx);
-    let identifiers = identifiers(original, context, rendered.as_ref(), issues);
-    let spoken = spoken(entry, rendered.as_ref());
+    let mut parsed = parsed::parse_body(original, entry, shown.is_some(), &context.mentions);
+    let toolbar =
+        crate::transcript::actions::toolbar(entry, !parsed.issues.is_empty(), context, cx);
+    let identifiers = identifiers(original, &parsed.refs, std::mem::take(&mut parsed.issues));
+    let refs = crate::tiles::candidates(std::mem::take(&mut parsed.refs));
+    let spoken = spoken(entry, parsed.rendered.as_ref());
     let rank = context
         .roster
         .verified(&nick, entry.line.account.as_deref());
@@ -49,7 +46,7 @@ pub(crate) fn message(
         .chain(crate::tiles::documents(
             &id,
             refs.into_iter()
-                .filter(|found| context.tiles.shows(entry.seq, found)),
+                .filter(|f| context.tiles.shows(entry.seq, f)),
             context,
         ))
         .chain(crate::decision_questions::view(entry, context, cx))
@@ -61,25 +58,43 @@ pub(crate) fn message(
     let focus = marks::focus_ring(entry, context, &tokens, cx);
     let seq = entry.seq;
     let selected = context.selected_thread == Some(seq) || context.target == Some(seq);
-    let row = message_click(hovered(row, seq, context), entry, context);
-    let row = measure_focused(row, entry, context);
-    let row = filled(row, RowFill::of(selected, &tokens));
-    let content = body(entry, rendered.as_ref(), context, &tokens, cx)
-        .when(entry.line.text.is_empty(), |body| body.h_0())
-        .menu_host(move |body| {
-            row.test_support()
-                .child(column.child(body).children(below))
-                .children(focus)
-                .children(toolbar)
-        });
-    let content = if context.actions.reply && entry.line.id.is_some() {
-        let conversation = context.conversation.clone();
-        content
-            .menu_action(move || crate::transcript::actions::reply_item(conversation.clone(), seq))
-    } else {
-        content
-    };
+    let row = filled(
+        measure_focused(
+            message_click(hovered(row, seq, context), entry, context),
+            entry,
+            context,
+        ),
+        RowFill::of(selected, &tokens),
+    );
+    let content = parsed::body(
+        entry,
+        parsed.body_text(entry, &context.mentions),
+        context,
+        &tokens,
+        cx,
+    )
+    .when(entry.line.text.is_empty(), |body| body.h_0())
+    .menu_host(move |body| {
+        row.test_support()
+            .child(column.child(body).children(below))
+            .children(focus)
+            .children(toolbar)
+    });
+    let content = with_reply_action(content, entry, context);
     (message_frame(id, content, continues), identifiers)
+}
+
+fn with_reply_action(
+    content: subspace_framework::dashboard::rich::RichText,
+    entry: &Entry,
+    context: &RowContext,
+) -> subspace_framework::dashboard::rich::RichText {
+    if !context.actions.reply || entry.line.id.is_none() {
+        return content;
+    }
+    let conversation = context.conversation.clone();
+    let seq = entry.seq;
+    content.menu_action(move || crate::transcript::actions::reply_item(conversation.clone(), seq))
 }
 
 fn message_column(
@@ -273,26 +288,13 @@ pub(crate) fn displayed(entry: &Entry, hub: Option<&crate::hub::Hub>) -> Option<
 }
 
 /// Every key the row asks the hub about: its `issues`, then its pull
-/// requests and uploads.
-fn identifiers(
-    entry: &Entry,
-    context: &RowContext,
-    rendered: Option<&Rendered>,
-    mut keys: Vec<String>,
-) -> Vec<String> {
-    keys.extend(markup::pull_requests(
-        &entry.line.text,
-        &context.mentions,
-        rendered,
-    ));
-    keys.extend(
-        markup::references(&entry.line.text, &context.mentions, rendered)
-            .into_iter()
-            .filter_map(|found| match found {
-                crate::markup::Ref::Decision(identifier) => Some(identifier),
-                _ => None,
-            }),
-    );
+/// requests, decisions and uploads.
+fn identifiers(entry: &Entry, found: &[markup::Ref], mut keys: Vec<String>) -> Vec<String> {
+    keys.extend(markup::pull_requests_from(found));
+    keys.extend(found.iter().filter_map(|item| match item {
+        crate::markup::Ref::Decision(identifier) => Some(identifier.clone()),
+        _ => None,
+    }));
     keys.extend(subspace_api_client::chat_uploads::references(
         &entry.line.text,
     ));

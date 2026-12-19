@@ -605,7 +605,7 @@ impl Issues {
             .flat_map(|row| &row.entries)
             .flat_map(|entry| &entry.images)
             .map(|image| &image.media);
-        self.media.retain_evidence_previews(media);
+        self.media.retain_evidence_previews(media, cx);
         self.follow_evidence_viewer(cx);
     }
 
@@ -660,7 +660,7 @@ impl Issues {
         self.issue_evidence.pending = None;
         self.issue_evidence.writes.reset();
         self.issue_view.issue_evidence = Read::default();
-        self.clear_evidence_previews();
+        self.clear_evidence_previews(cx);
         self.follow_evidence_viewer(cx);
     }
 }

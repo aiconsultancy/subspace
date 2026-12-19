@@ -99,7 +99,7 @@ fn merged_entries<'a>(
         .iter()
         .filter_map(|entry| entry.comment.as_ref().map(|c| c.id.as_str()))
         .collect();
-    let mut entries: Vec<_> = visible
+    let mut keyed: Vec<_> = visible
         .iter()
         .map(|e| Entry::Activity(e))
         .chain(
@@ -108,13 +108,10 @@ fn merged_entries<'a>(
                 .filter(|c| !loaded_ids.contains(c.id.as_str()))
                 .map(Entry::Posted),
         )
+        .map(|entry| (parse_date(entry.at()), entry))
         .collect();
-    entries.sort_by(|a, b| {
-        parse_date(a.at())
-            .cmp(&parse_date(b.at()))
-            .then_with(|| a.id().cmp(b.id()))
-    });
-    entries
+    keyed.sort_by(|(ta, a), (tb, b)| ta.cmp(tb).then_with(|| a.id().cmp(b.id())));
+    keyed.into_iter().map(|(_, entry)| entry).collect()
 }
 
 fn threaded_replies<'a>(
@@ -145,12 +142,17 @@ fn entry_date(entry: Entry<'_>) -> String {
 }
 
 fn time(entry: Entry<'_>, group_date: &str) -> String {
-    if group_date.is_empty() || entry_date(entry) != group_date {
+    if group_date.is_empty() {
         return stamp(entry.at());
     }
-    parse_date(entry.at()).map_or_else(String::new, |instant| {
-        instant.with_timezone(&Local).format("%H:%M").to_string()
-    })
+    let Some(instant) = parse_date(entry.at()) else {
+        return stamp(entry.at());
+    };
+    let local = instant.with_timezone(&Local);
+    if local.format("%-d %b %Y").to_string() != group_date {
+        return stamp(entry.at());
+    }
+    local.format("%H:%M").to_string()
 }
 
 fn as_event(entry: Entry<'_>) -> Option<&IssueActivity> {

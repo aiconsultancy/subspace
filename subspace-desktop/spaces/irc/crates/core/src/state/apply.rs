@@ -1,13 +1,13 @@
 //! The reducer: one function per runtime event.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 use subspace_client_irc::{BufferKey, Event, Line, LineKind, Member, NetworkId, Target, Typing};
 
 use super::{
-    Attention, AttentionKind, Entry, HISTORY_MAX, HistoryState, IrcState, LINE_CAP, Topic, counts,
-    folding, typing_expiry,
+    Attention, AttentionKind, Buffer, Entry, HISTORY_MAX, HistoryState, IrcState, LINE_CAP, Topic,
+    counts, folding, typing_expiry,
 };
 
 mod status;
@@ -252,6 +252,7 @@ fn append(state: &mut IrcState, line: Line, live: bool) -> Option<Attention> {
     };
     let unread = counts::count(buffer, &key, &entry, arrival.folds());
     let attention = unread.then(|| attention(&entry)).flatten();
+    buffer.seen.add(&entry.line);
     buffer.entries.push_back(entry);
     folding::arrived(state, &key, &arrival);
     attention
@@ -300,7 +301,7 @@ fn attention(entry: &Entry) -> Option<Attention> {
 fn history(state: &mut IrcState, key: &BufferKey, lines: Vec<Line>, complete: bool) {
     let words = state.highlights.clone();
     let buffer = state.buffers.entry(key.clone()).or_default();
-    let fresh = unseen(&buffer.entries, lines);
+    let fresh = unseen(buffer, lines);
     let room = HISTORY_MAX.saturating_sub(buffer.entries.len());
     let skip = fresh.len().saturating_sub(room);
     if complete || skip > 0 {
@@ -318,6 +319,7 @@ fn history(state: &mut IrcState, key: &BufferKey, lines: Vec<Line>, complete: bo
         };
         let buffer = state.buffers.entry(key.clone()).or_default();
         counts::count_history(buffer, key, &entry);
+        buffer.seen.add(&entry.line);
         buffer.entries.push_front(entry);
     }
     let buffer = state.buffers.entry(key.clone()).or_default();
@@ -327,16 +329,13 @@ fn history(state: &mut IrcState, key: &BufferKey, lines: Vec<Line>, complete: bo
 /// The history lines that are new: not held (by `msgid`, or for lines
 /// without one, not at or after the oldest held line) and not repeated
 /// earlier in the page.
-fn unseen(entries: &VecDeque<Entry>, lines: Vec<Line>) -> Vec<Line> {
-    let oldest = entries.front().map(|entry| entry.line.time);
-    let mut known: HashSet<String> = entries
-        .iter()
-        .filter_map(|entry| entry.line.id.clone())
-        .collect();
+fn unseen(buffer: &Buffer, lines: Vec<Line>) -> Vec<Line> {
+    let oldest = buffer.entries.front().map(|entry| entry.line.time);
+    let mut known = HashSet::new();
     lines
         .into_iter()
         .filter(|line| match &line.id {
-            Some(id) => known.insert(id.clone()),
+            Some(id) => !buffer.seen.has_id(id) && known.insert(id.clone()),
             None => oldest.is_none_or(|oldest| line.time < oldest),
         })
         .collect()

@@ -313,7 +313,7 @@ fn open_thread(this: &Conversation, cx: &mut Context<Conversation>) {
     let Some(seq) = this.keyboard.at.map(|at| at.seq) else {
         return;
     };
-    let threaded = this.replies.contains_key(&seq) || this.statuses.shown.contains_key(&seq);
+    let threaded = this.synced.replies.contains_key(&seq) || this.statuses.shown.contains_key(&seq);
     if !threaded || !crate::thread::has_tab(&this.roster, &this.buffer) {
         return;
     }

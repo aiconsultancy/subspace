@@ -75,6 +75,7 @@ pub(super) fn make_room(state: &mut IrcState, key: &BufferKey) {
 /// show, can be found and count against the read marker as history lines
 /// do.
 fn dropped(buffer: &mut Buffer, entry: &Entry) {
+    buffer.seen.remove(&entry.line);
     buffer.unread_entries.remove(&entry.seq);
     buffer.sent_echoes.remove(entry.seq);
     buffer.folded.remove(&entry.seq);
