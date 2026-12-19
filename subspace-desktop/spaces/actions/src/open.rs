@@ -228,10 +228,12 @@ fn job_log(log: &LogState, tokens: &Tokens, cx: &App) -> Option<AnyElement> {
             feedback::loading_line(tokens, "actions-job-log-loading", "Loading the job log…")
                 .into_any_element()
         }
-        LogState::Loaded(text) => {
-            list::render_body("actions-job-log", &Body::Text(text.clone().into()), tokens)
-                .into_any_element()
-        }
+        LogState::Loaded(text) => div()
+            .id("actions-job-log")
+            .text_color(tokens.fg)
+            .whitespace_normal()
+            .child(text.clone())
+            .into_any_element(),
         LogState::Failed(error) => feedback::empty_line(
             tokens,
             "actions-job-log-error",
@@ -359,5 +361,20 @@ mod tests {
         assert_eq!(tab_label(&record), "CI");
         assert!(!shows_opened(0), "the view's tab");
         assert!(shows_opened(1));
+    }
+
+    #[test]
+    fn loaded_job_log_clones_without_copying_the_underlying_buffer() {
+        let log = crate::panel::LogState::Loaded(gpui_kit::SharedString::from(
+            "line 1\nline 2\n".repeat(1024),
+        ));
+        let cloned = log.clone();
+        let (crate::panel::LogState::Loaded(first), crate::panel::LogState::Loaded(second)) =
+            (&log, &cloned)
+        else {
+            panic!("expected loaded logs");
+        };
+        assert_eq!(first.as_ptr(), second.as_ptr());
+        assert_eq!(first.len(), second.len());
     }
 }

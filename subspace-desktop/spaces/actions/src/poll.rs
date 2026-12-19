@@ -86,16 +86,17 @@ pub(crate) fn refresh_runs(
         let updates = cx
             .background_spawn(async move {
                 let cache = crate::search_cache::Store::bind(service, &client, &login, cache_turn);
-                targets
-                    .iter()
-                    .map(|target| {
+                crate::load::fetch::map_bounded(
+                    &targets,
+                    crate::load::fetch::MAX_CONCURRENT_REQUESTS,
+                    |target| {
                         let update = fetch_update(&client, &login, target);
                         if let (Some(cache), Ok(update)) = (&cache, &update) {
                             cache.publish_rows("workflow-run", std::slice::from_ref(&update.run));
                         }
                         update
-                    })
-                    .collect::<Vec<_>>()
+                    },
+                )
             })
             .await;
         _ = this.update(cx, |this, cx| apply_updates(this, generation, updates, cx));
@@ -145,12 +146,20 @@ fn apply_updates(
 }
 
 fn fetch_update(client: &Client, login: &str, target: &RunTarget) -> Result<Update, String> {
-    let run = client
-        .actions_run(login, &target.repo, target.id)
-        .map_err(|error| error.to_string())?;
-    let pending = client
-        .actions_pending_deployments(login, &target.repo, target.id)
-        .map_err(|error| error.to_string())?;
+    let (run, pending) = std::thread::scope(|scope| {
+        let pending =
+            scope.spawn(|| client.actions_pending_deployments(login, &target.repo, target.id));
+        let run = client
+            .actions_run(login, &target.repo, target.id)
+            .map_err(|error| error.to_string());
+        let pending = match pending.join() {
+            Ok(result) => result.map_err(|error| error.to_string()),
+            Err(_) => Err("Failed to join pending deployments fetch".into()),
+        };
+        (run, pending)
+    });
+    let run = run?;
+    let pending = pending?;
     Ok(Update {
         run: mapping::run(&target.repo, &run),
         approvals: pending

@@ -102,7 +102,7 @@ impl Actions {
             return;
         };
         open.detail.log = match result {
-            Ok(text) => LogState::Loaded(text),
+            Ok(text) => LogState::Loaded(text.into()),
             Err(error) => LogState::Failed(error),
         };
         cx.notify();
@@ -256,11 +256,19 @@ fn finish(detail: &mut RunDetail, result: &Result<Loaded, String>) {
 fn fetch(client: &Client, login: &str, target: &RunTarget) -> Result<Loaded, String> {
     // The attempt the run was read at: a re-run started since has jobs of
     // its own, which must not answer for this attempt.
-    let jobs = client
-        .actions_attempt_jobs(login, &target.repo, target.id, target.attempt)
-        .map_err(|error| error.to_string())?;
     let path = target.path.split('@').next().unwrap_or(&target.path);
-    let definition = client.actions_workflow_definition(login, &target.repo, &target.sha, path);
+    let (jobs, definition) = std::thread::scope(|scope| {
+        let definition = scope
+            .spawn(|| client.actions_workflow_definition(login, &target.repo, &target.sha, path));
+        let jobs = client.actions_attempt_jobs(login, &target.repo, target.id, target.attempt);
+        let definition = definition.join().unwrap_or_else(|_| {
+            Ok(Definition::Unreadable(
+                "Workflow definition fetch panicked".into(),
+            ))
+        });
+        (jobs, definition)
+    });
+    let jobs = jobs.map_err(|error| error.to_string())?;
     let dependencies = match definition {
         Ok(Definition::Readable(definition)) => {
             match_job_dependencies(&jobs.items, &definition.jobs)
