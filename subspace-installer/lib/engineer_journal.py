@@ -4,7 +4,7 @@
     journal.failed_actions(target)                actions whose last attempt left target unresolved
     journal.attempts(target, action)              tries of action on target in its current ladder
     journal.blocked(target, shared=None)          target is backing off, or any target's shared action is
-    journal.begin(fault)                          record a started run and queue an escalation atomically
+    journal.begin(fault, enqueue=False)           record a started run, optionally queuing an escalation atomically
     journal.settle(run, fault, outcome, verification, report=None, *, retry_after)
                                                   finish a run, set its ladder row's next try retry_after seconds
                                                   on (None for a skipped run, which leaves the ladder alone), and
@@ -112,10 +112,10 @@ class Journal:
         return self.db.execute("SELECT 1 FROM retry WHERE after>? AND (target=? OR action=?)",
                                (self.now(), target, shared)).fetchone() is not None
 
-    def begin(self, fault):
+    def begin(self, fault, *, enqueue=False):
         with self.db:
             run = self.start(fault, self.now())
-            if fault.action is Action.ESCALATE:
+            if enqueue and fault.action is Action.ESCALATE:
                 self.db.execute("INSERT OR IGNORE INTO model_jobs (identity, kind, target) VALUES (?, 'fault', ?)",
                                 ("fault:" + fault.key, fault.key))
         return run
@@ -134,8 +134,7 @@ class Journal:
                                (target,)).fetchall()
 
     def settle(self, run, fault, outcome: Outcome, verification, report=None, *, retry_after):
-        """A run without a retry time charges no attempt. A restored target
-        clears the rest of its ladder."""
+        """A run without a retry time charges no attempt. A restored target clears the rest of its ladder."""
         target, action = fault.key, fault.action.value
         with self.db:
             self.finish(run, outcome, verification)

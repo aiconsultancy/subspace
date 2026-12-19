@@ -271,7 +271,7 @@ class Engineer:
         shared = Action.REAPPLY.value if action is Action.REAPPLY else None
         if self.journal.blocked(target, shared) or observe and attempts:
             return scan, None
-        run = self.journal.begin(fault)
+        run = self.journal.begin(fault, enqueue=action is Action.ESCALATE)
         # A claim committed before begin wins; later claims see the started repair and wait.
         if not observe and jobs.conflicts(self.journal, self.fleet, fault):
             outcome = Outcome.MODEL_CONFLICT
