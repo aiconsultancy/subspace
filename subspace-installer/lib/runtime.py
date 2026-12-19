@@ -30,7 +30,7 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_install
-from engineer_model import ENGINEER_USER, PROXY_KEY_ENV, IRC_ACCOUNT as ENGINEER_IRC_ACCOUNT
+from engineer_model import PROXY_KEY_ENV, IRC_ACCOUNT as ENGINEER_IRC_ACCOUNT
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -2485,7 +2485,7 @@ def provision_accounts(cfg):
         account(web.USER, STATE / "web")
     if cfg["engineer"]:
         # Before the firewall renders, which lets it reach the model proxy.
-        account(ENGINEER_USER, STATE / "engineer")
+        account(engineer_install.USER, STATE / "engineer")
 
 
 def serve_unit(name, description, command, user, after=(), env=None, user_paths=(), post_start=None, *,
@@ -2681,9 +2681,6 @@ def session_model(harness):
     """An officer's model as an OpenCode session records it."""
     return {"providerID": PROVIDERS[harness["family"]], "id": harness["model"],
             **({"variant": harness["effort"]} if harness["effort"] else {})}
-
-
-# The environment variable an OpenCode model profile reads the fleet's proxy client key from.
 
 
 def model_provider(cfg, family, models):
@@ -4165,7 +4162,7 @@ def render_firewall(cfg, engines, collector_uid=None):
     service_clients = {"previews": preview_clients} if preview_clients else {}
     participant_uids = slack_model_proxy_uids(cfg["members"], cfg["operators"])
     # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
-    engineer_uid = pwd.getpwnam(ENGINEER_USER).pw_uid if cfg["engineer"] else None
+    engineer_uid = pwd.getpwnam(engineer_install.USER).pw_uid if cfg["engineer"] else None
     proxy_clients = participant_uids | {uid for uid in (collector_uid, engineer_uid) if uid is not None}
     if proxy_clients:
         service_clients["proxy"] = proxy_clients
@@ -5010,7 +5007,7 @@ def engineer_units(cfg, extra, others):
         for name in engineer_install.FILES:
             (ETC / f"{name}.json").unlink(missing_ok=True)
         return []
-    home = account(ENGINEER_USER, STATE / "engineer")
+    home = account(engineer_install.USER, STATE / "engineer")
     files = engineer_install.unit_files(home, ETC, APP)
     irc = service_irc(cfg, engineer["account"], engineer["channel"], extra["engineer"][ENGINEER_IRC_PASSWORD[-1]])
     choice = engineer["model"]
@@ -5020,9 +5017,8 @@ def engineer_units(cfg, extra, others):
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), origin=payload_source(), model=profile["model"],
         session_model=session_model(choice), operators=operator_uids(cfg), proxy_key=cfg["proxy"]["key"])
-    save_settings(engineer_install.SETTINGS, settings, ENGINEER_USER)
-    save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), ENGINEER_USER)
-    write(APP / "lib/engineer-shell", engineer_install.model_shell(), 0o755)
+    save_settings(engineer_install.SETTINGS, settings, engineer_install.USER)
+    save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), engineer_install.USER)
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)
     return list(files)
@@ -5031,11 +5027,11 @@ def engineer_units(cfg, extra, others):
 def engineer_identity_ok():
     """Whether ss-fleet-engineer, if it exists, is still this fleet's account, or None if unreadable; read-only."""
     try:
-        current = pwd.getpwnam(ENGINEER_USER)
+        current = pwd.getpwnam(engineer_install.USER)
     except KeyError:
         return True
     try:
-        return account_matches(ENGINEER_USER, STATE / "engineer", current)
+        return account_matches(engineer_install.USER, STATE / "engineer", current)
     except PermissionError:
         return None
 
@@ -5332,10 +5328,10 @@ def refuse_foreign_engineer(*, revoke):
     ok = engineer_identity_ok()
     if ok is False and revoke:
         engineer_install.revoke_sudo()
-        raise Invalid(f"Linux user {ENGINEER_USER} is outside this fleet, so its sudo rule was removed. "
+        raise Invalid(f"Linux user {engineer_install.USER} is outside this fleet, so its sudo rule was removed. "
                       "Resolve the account collision.")
-    require(ok is not False, f"Linux user {ENGINEER_USER} is outside this fleet. Resolve the account collision.")
-    require(ok is not None or not revoke, f"Cannot read the registration of Linux user {ENGINEER_USER}.")
+    require(ok is not False, f"Linux user {engineer_install.USER} is outside this fleet. Resolve the account collision.")
+    require(ok is not None or not revoke, f"Cannot read the registration of Linux user {engineer_install.USER}.")
     return ok is not None
 
 
@@ -5897,7 +5893,7 @@ def main(args):
             real = verb == "prepare"
             account_read = refuse_foreign_engineer(revoke=real)
             if not (engineer_install.preflight(sudo_required=real) and account_read):
-                print(f"The real run checks {ENGINEER_USER}'s registration and sudo configuration.")
+                print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -6010,7 +6006,7 @@ def main(args):
                   f"IRC mode is {cfg['irc']['mode']}. Crew run as their captain and have no IRC accounts.")
             print(officer_models_line(cfg))
             if cfg["engineer"]:
-                print(f"Chief Engineer: on — {ENGINEER_USER} gets passwordless sudo (root-equivalent).")
+                print(f"Chief Engineer: on — {engineer_install.USER} gets passwordless sudo (root-equivalent).")
                 if not os.access(engineer_install.SUDO[0], os.X_OK):
                     print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
             else:

@@ -13,6 +13,7 @@ import re
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
 PROXY_KEY_ENV = "CLIPROXYAPI_API_KEY"
+MODEL_AGENT, MODEL_STEPS = "engineer", 8
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"

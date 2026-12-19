@@ -21,7 +21,7 @@ from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDEN
                             ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
-from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, transient, unit_state
+from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, flags, show, transient, unit_state
 from fleet_validate import UNIT, Invalid, absolute, checked_name, mapping, require
 from irc_client import IrcError, IrcSettings, connection
 
@@ -46,10 +46,6 @@ SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 SETTLE_SECONDS = 10
 # After this long with an installer's lock held across passes, the Engineer reports it once.
 HELD_LIMIT = 30 * 60
-
-
-def flags(output):
-    return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
 
 
 @dataclass(frozen=True)
@@ -78,7 +74,7 @@ class Fleet:
         return self.run(*SUDO, *map(str, args), **kwargs)
 
     def unit_properties(self, name):
-        result = self.run(SYSTEMCTL, "show", "--property=" + PROPERTIES, "--", name, capture=True)
+        result = show(name, PROPERTIES, self.run)
         props = flags(result.stdout)
         return props if result.returncode == 0 or props.get("LoadState") in INVALID_LOAD else {}
 

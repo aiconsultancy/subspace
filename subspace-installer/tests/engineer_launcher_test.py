@@ -17,8 +17,7 @@ LIB = Path(__file__).resolve().parents[1] / "lib"
 sys.path.insert(0, str(LIB))
 import engineer_install  # noqa: E402
 import engineer_launcher as launcher  # noqa: E402
-from engineer_model import ModelStatus  # noqa: E402
-from engineer_model import PROXY_KEY_ENV  # noqa: E402
+from engineer_model import MODEL_AGENT, PROXY_KEY_ENV, ModelStatus  # noqa: E402
 
 
 PINNED_CLI = Path("/opt/subspace-fleet/bin/opencode")
@@ -82,7 +81,7 @@ class LauncherTest(unittest.TestCase):
         self.script = app / "lib/engineer_launcher.py"
         shutil.copyfile(LIB / self.script.name, self.script)
         self.shell = app / "lib/engineer-shell"
-        self.shell.write_text(engineer_install.model_shell())
+        shutil.copyfile(LIB / self.shell.name, self.shell)
         self.shell.chmod(0o755)
         cli = app / "bin/opencode"
         cli.write_text(f"#!{sys.executable}\n" + STUB)
@@ -127,6 +126,9 @@ class LauncherTest(unittest.TestCase):
         if self.behaviour == "interrupted":
             self.active = True
             raise InterruptedError("fixture worker restarted")
+        if self.behaviour == "client-failed":
+            self.active = True
+            return subprocess.CompletedProcess(args, 1)
         if self.behaviour == "no-child":
             return subprocess.CompletedProcess(args, 0)
         if self.behaviour == "launch-failed":
@@ -158,6 +160,21 @@ class LauncherTest(unittest.TestCase):
         resumed = self.run_model(sleep=lambda _: self.run_child(self.transients[0]))
         self.assertEqual(resumed.status, ModelStatus.VERIFIED)
         self.assertEqual(self.run_model(), resumed)
+        self.assertEqual(len(self.transients), 1)
+
+    def test_failed_systemd_run_client_waits_for_the_active_unit_before_recovery(self):
+        private = launcher.attempt_path(self.state, 4)
+
+        def finish_unit(seconds):
+            self.assertEqual(seconds, 1)
+            self.assertTrue(self.active)
+            self.assertIsNone(launcher.read_receipt(private))
+            self.assertFalse((private / launcher.ATTEMPT_STARTED).exists())
+            self.run_child(self.transients[0])
+
+        result = self.run_model("client-failed", sleep=finish_unit)
+        self.assertEqual(result.status, ModelStatus.VERIFIED)
+        self.assertEqual(launcher.read_receipt(private), result)
         self.assertEqual(len(self.transients), 1)
 
     def test_provider_failure_requires_explicit_retirement_before_retry(self):
@@ -299,7 +316,7 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(document["agents"]["engineer"]["steps"], 8)
             self.assertEqual(document["tool_output"], {"max_lines": 200, "max_bytes": 16384})
             self.assertEqual(document["shell"], str(self.shell))
-            self.assertEqual(document["default_agent"], engineer_install.MODEL_AGENT)
+            self.assertEqual(document["default_agent"], MODEL_AGENT)
             self.assertEqual(document["permissions"], engineer_install.MODEL_PERMISSIONS)
             self.assertEqual(document["plugins"], [])
             self.assertIn(document.get("mcp"), (None, {"servers": {}}))  # The pinned CLI omits empty MCP settings.
