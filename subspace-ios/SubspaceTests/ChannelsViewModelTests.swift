@@ -358,7 +358,7 @@ final class ChannelsViewModelTests: XCTestCase {
         XCTAssertEqual(service.readBuffers, [general])
     }
 
-    func testVisibleBottomPassesRenderedLineSeqToMarkRead() async {
+    func testVisibleBottomPassesBottomRenderedLineSeqToMarkRead() async {
         var custom = FakeChannelsService.example
         custom.networks[0].buffers[0].lines = [
             ChannelLine(id: "43", author: "Member", runs: [ChannelRun(text: "Backfilled earlier")]),
@@ -373,7 +373,7 @@ final class ChannelsViewModelTests: XCTestCase {
         await waitUntil { model.selectedBuffer?.lines.last?.id == "42" }
         model.transcriptBottomChanged(true, byUser: false)
         await waitUntil { service.readBuffers.contains(self.general) }
-        XCTAssertEqual(service.readThroughSeqs[general] ?? nil, 43)
+        XCTAssertEqual(service.readThroughSeqs[general] ?? nil, 42)
     }
 
     func testVisibleBottomMarksSelectedConversationRead() async {

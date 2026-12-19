@@ -542,15 +542,20 @@ final class IssuesStoreLiveTests: XCTestCase {
         await pagedStore.select(tab: .all)
         let pagedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
         await pagedStore.loadMore(group: pagedGroup.key)
-        let openRow = try XCTUnwrap(pagedStore.snapshot.rows.first)
-        let closedRow = try XCTUnwrap(pagedStore.snapshot.rows.first { $0.id != openRow.id })
-        await pagedStore.open(openRow.id)
+        let loadedRows = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows)
+        XCTAssertGreaterThanOrEqual(loadedRows.count, 2)
+        // Open the page-2 issue so publishing page 1 temporarily drops its row while its detail stays cached.
+        let pageOneRow = loadedRows[0]
+        let pageTwoRow = loadedRows[1]
+        await pagedStore.open(pageTwoRow.id)
 
         pagedStore.setForeground(true)
         await eventually { !pagedService.openSubscriptions.isEmpty }
 
-        // Trigger a paginated live reload via closedRow and pause at its continuation page.
-        let closedEdit = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: closedRow.id, title: "Closed edit"))
+        // Trigger a paginated live reload via pageOneRow and pause after page 1 publishes (while page 2 is held
+        // with its pre-save v1 snapshot already captured).
+        let closedEdit = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: pageOneRow.id, title: "Closed edit"))
+        pagedService.setSnapshotPagesBeforeGate(true)
         pagedService.setPassThrough(false)
         pagedService.send(.issueChanged(change(closedEdit, version: closedEdit.fields.version)))
         let sawPage = await eventually {
@@ -559,27 +564,92 @@ final class IssuesStoreLiveTests: XCTestCase {
             return pagedService.pending.contains { $0.kind == "page" }
         }
         XCTAssertTrue(sawPage)
+        // Page 2 is currently absent from the list while reconciliation is in flight.
+        XCTAssertNil(pagedStore.snapshot.rows.first { $0.id == pageTwoRow.id })
         let pendingPageIDs = pagedService.pending.filter { $0.kind == "page" }.map(\.id)
 
-        // While the continuation page is pending, openRow receives a newer live title edit.
-        let openEdit = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: openRow.id, title: "Newer open title"))
-        pagedService.send(.issueChanged(change(openEdit, version: openEdit.fields.version)))
-        let sawRead = await eventually { pagedService.pending.contains { $0.kind == "read" } }
-        XCTAssertTrue(sawRead)
-        pagedService.release(kind: "read")
-        await eventually { pagedStore.snapshot.rows.first { $0.id == openRow.id }?.title == "Newer open title" }
+        // While the older page-2 response is in flight, confirm a title save on the open page-2 detail
+        // (caches v+1 in details while no list row exists to replace yet).
+        let openDetail = try XCTUnwrap(pagedStore.snapshot.details[pageTwoRow.id])
+        pagedStore.drafts.beginEditing(openDetail)
+        pagedStore.drafts.edits[pageTwoRow.id]?.title = "Newer page two title"
+        let saveTask = Task { await pagedStore.save(pageTwoRow.id) }
+        let sawWrite = await eventually { pagedService.pending.contains { $0.kind == "write" } }
+        XCTAssertTrue(sawWrite)
+        pagedService.release(kind: "write")
+        await saveTask.value
+        let savedVersion = try XCTUnwrap(pagedStore.snapshot.details[pageTwoRow.id]?.fields.version)
+        XCTAssertGreaterThan(savedVersion, pageTwoRow.version)
+        XCTAssertEqual(pagedStore.snapshot.details[pageTwoRow.id]?.fields.title, "Newer page two title")
 
-        // Now let the continuation page settle; it must not regress openRow's newer title.
+        // Release the delayed page-2 response (carrying the older v1 row); it must merge the fresher cached detail.
         for id in pendingPageIDs { pagedService.release(id) }
         await eventually {
             pagedService.release(kind: "page")
             return pagedService.pending.isEmpty
                 && (pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count ?? 0) >= 2
         }
+        let mergedRow = try XCTUnwrap(pagedStore.snapshot.rows.first { $0.id == pageTwoRow.id })
         XCTAssertEqual(
-            pagedStore.snapshot.rows.first { $0.id == openRow.id }?.title,
-            "Newer open title",
-            "paginated live reload must not clobber a newer row version from an open detail read"
+            mergedRow.title,
+            "Newer page two title",
+            "delayed continuation page must preserve a newer cached detail version"
+        )
+        XCTAssertEqual(mergedRow.version, savedVersion)
+        pagedStore.end()
+    }
+
+    func testSecondLiveReloadDuringReconciliationPreservesExpandedGroupsAndPages() async throws {
+        let pagedService = GatedIssuesService(pageSize: 1)
+        let pagedStore = IssuesStore(
+            service: pagedService,
+            drafts: DraftStore(),
+            debounce: .zero,
+            sleep: { _ in }
+        )
+        pagedService.setPassThrough(true)
+        await pagedStore.select(tab: .all)
+
+        let pagedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
+        await pagedStore.loadMore(group: pagedGroup.key)
+        let terminal = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .unread })
+        await pagedStore.loadMore(group: terminal.key)
+        let targetRow = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.first)
+
+        pagedStore.setForeground(true)
+        await eventually { !pagedService.openSubscriptions.isEmpty }
+
+        // Reload #1 publishes page 1 and starts background reconciliation, which we hold on its first page fetch.
+        let edit1 = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: targetRow.id, title: "Reload 1"))
+        pagedService.setPassThrough(false)
+        pagedService.send(.issueChanged(change(edit1, version: edit1.fields.version)))
+        let heldFirstReconciliation = await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "list")
+            return !pagedStore.snapshot.listLoading && pagedService.pending.contains { $0.kind == "page" }
+        }
+        XCTAssertTrue(heldFirstReconciliation)
+
+        // Reload #2 arrives while reconciliation #1 is still blocked, cancelling reconciliation #1.
+        let edit2 = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: targetRow.id, title: "Reload 2"))
+        pagedService.send(.issueChanged(change(edit2, version: edit2.fields.version)))
+        let startedSecondReload = await eventually { pagedService.pending.contains { $0.kind == "catalogue" } }
+        XCTAssertTrue(startedSecondReload)
+
+        // Let reload #2 and its pagination reconciliation run to completion.
+        pagedService.setPassThrough(true)
+        for pending in pagedService.pending { pagedService.release(pending.id) }
+        let restored = await eventually {
+            let pagedCount = pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count ?? 0
+            let terminalGroup = pagedStore.snapshot.groups.first { $0.key == terminal.key }
+            return pagedStore.snapshot.rows.first { $0.id == targetRow.id }?.title == "Reload 2"
+                && pagedCount >= 2
+                && terminalGroup?.more != .unread
+                && !(terminalGroup?.rows.isEmpty ?? true)
+        }
+        XCTAssertTrue(
+            restored,
+            "a second live reload during reconciliation must preserve both loaded continuation pages and expanded terminal groups"
         )
         pagedStore.end()
     }

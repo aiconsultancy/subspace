@@ -105,6 +105,9 @@ final class IssuesStore {
     /// Group keys the user manually paged since the latest list load, so background
     /// pagination reconciliation yields ownership of those groups.
     @ObservationIgnored private var manualPageGroups: Set<String> = []
+    /// Intended expanded/paged state preserved across superseding same-scope
+    /// live reloads while background pagination reconciliation is in flight.
+    @ObservationIgnored private var activeReconciliationPlans: [String: PaginationPlan] = [:]
 
     init(
         service: any IssuesService,
@@ -139,15 +142,27 @@ final class IssuesStore {
         mutate { $0.listLoading = true }
         let tab = snapshot.tab
         let filters = snapshot.filters
-        let plans: [String: PaginationPlan] = preservePagination
-            ? Dictionary(
-                snapshot.groups.map { group in
-                    let targetCount = group.more == .loading ? group.rows.count + 1 : group.rows.count
-                    return (group.key, PaginationPlan(wasExpanded: group.more != .unread, targetCount: targetCount))
-                },
-                uniquingKeysWith: { first, _ in first }
-            )
-            : [:]
+        let plans: [String: PaginationPlan]
+        if preservePagination {
+            var merged = activeReconciliationPlans
+            for group in snapshot.groups {
+                let targetCount = group.more == .loading ? group.rows.count + 1 : group.rows.count
+                let current = PaginationPlan(wasExpanded: group.more != .unread, targetCount: targetCount)
+                if let prior = merged[group.key] {
+                    merged[group.key] = PaginationPlan(
+                        wasExpanded: prior.wasExpanded || current.wasExpanded,
+                        targetCount: max(prior.targetCount, current.targetCount)
+                    )
+                } else {
+                    merged[group.key] = current
+                }
+            }
+            plans = merged
+            activeReconciliationPlans = merged
+        } else {
+            plans = [:]
+            activeReconciliationPlans.removeAll()
+        }
         let origin = scope
         let read = scope?.beginListRead()
         return start(.list, .account, debounce: debounced ? debounce : nil) { [weak self] service in
@@ -169,9 +184,14 @@ final class IssuesStore {
             )
         } apply: { [weak self] state, read in
             self?.manualPageGroups.removeAll()
+            self?.activeReconciliationPlans = read.plans
             state.catalogue = read.catalogue
             state.filters = read.filters
-            state.groups = Self.mergeAndDeduplicate(incoming: read.list.groups, previous: state.rows)
+            state.groups = Self.mergeAndDeduplicate(
+                incoming: read.list.groups,
+                previous: state.rows,
+                details: state.details
+            )
             state.listLoading = false
             state.lastReadAt = Date()
             state.phase = .ready
@@ -192,29 +212,53 @@ final class IssuesStore {
         }
     }
 
-    /// Merges fresher same-state rows already held on screen into `incoming` and
-    /// deduplicates across all workflow groups by issue ID and version.
+    /// Merges fresher same-state rows already held on screen or in the detail
+    /// cache into `incoming` and deduplicates across all workflow groups by
+    /// issue ID and version.
     private static func mergeAndDeduplicate(
         incoming: [IssueGroup],
-        previous: [IssueListItem]
+        previous: [IssueListItem],
+        details: [String: IssueDetail]
     ) -> [IssueGroup] {
-        var mergedGroups = incoming
-        let previousRows = Dictionary(
-            previous.map { ($0.id, $0) },
-            uniquingKeysWith: { a, b in a.version >= b.version ? a : b }
-        )
-        for groupIndex in mergedGroups.indices {
-            for rowIndex in mergedGroups[groupIndex].rows.indices {
-                let row = mergedGroups[groupIndex].rows[rowIndex]
-                if let newer = previousRows[row.id],
-                   newer.version > row.version,
-                   newer.state.id == row.state.id
-                {
-                    mergedGroups[groupIndex].rows[rowIndex] = newer
-                }
-            }
+        let mergedGroups = incoming.map { group in
+            var updated = group
+            updated.rows = mergeFreshRows(group.rows, previousRows: previous, details: details)
+            return updated
         }
         return deduplicateGroups(mergedGroups)
+    }
+
+    /// Substitutes fresher same-state versions already held on screen or in the
+    /// detail cache so a delayed list or continuation page never regresses a
+    /// confirmed save or newer detail read.
+    private static func mergeFreshRows(
+        _ incoming: [IssueListItem],
+        previousRows: [IssueListItem],
+        details: [String: IssueDetail]
+    ) -> [IssueListItem] {
+        var freshestByID = Dictionary(
+            previousRows.map { ($0.id, $0) },
+            uniquingKeysWith: { a, b in a.version >= b.version ? a : b }
+        )
+        for detail in details.values {
+            let candidate = detail.fields
+            if let existing = freshestByID[candidate.id] {
+                if candidate.version > existing.version {
+                    freshestByID[candidate.id] = candidate
+                }
+            } else {
+                freshestByID[candidate.id] = candidate
+            }
+        }
+        return incoming.map { row in
+            if let newer = freshestByID[row.id],
+               newer.version > row.version,
+               newer.state.id == row.state.id
+            {
+                return newer
+            }
+            return row
+        }
     }
 
     /// Keeps only the highest-version occurrence of each issue across all workflow
@@ -257,7 +301,11 @@ final class IssuesStore {
         let service = service
         let groupKeys = snapshot.groups.map(\.key)
         let task = Task { [weak self] in
-            defer { _ = origin.finish(.reconcilePagination, token) }
+            defer {
+                if origin.finish(.reconcilePagination, token), origin === self?.scope {
+                    self?.activeReconciliationPlans.removeAll()
+                }
+            }
             let maxPagesPerGroup = 10
             let maxTotalPages = 12
             var totalPagesFetched = 0
@@ -350,17 +398,34 @@ final class IssuesStore {
 
     private func applyReconciledPage(_ page: IssuePageResponse, to groupKey: String, replaces: Bool) {
         mutate { state in
-            guard let index = state.groups.firstIndex(where: { $0.key == groupKey }) else { return }
-            if replaces {
-                state.groups[index].rows = page.items
-            } else {
-                let seen = Set(state.groups[index].rows.map(\.id))
-                state.groups[index].rows += page.items.filter { !seen.contains($0.id) }
-            }
-            state.groups[index].more = page.more
-            state.groups[index].nextCursor = page.nextCursor
-            state.groups = Self.deduplicateGroups(state.groups)
+            Self.applyPage(page, to: groupKey, replaces: replaces, in: &state)
         }
+    }
+
+    private static func applyPage(
+        _ page: IssuePageResponse,
+        to groupKey: String,
+        replaces: Bool,
+        in state: inout IssuesSnapshot
+    ) {
+        guard let index = state.groups.firstIndex(where: { $0.key == groupKey }) else { return }
+        let mergedItems = mergeFreshRows(page.items, previousRows: state.rows, details: state.details)
+        if replaces {
+            state.groups[index].rows = mergedItems
+        } else {
+            for item in mergedItems {
+                if let existingIndex = state.groups[index].rows.firstIndex(where: { $0.id == item.id }) {
+                    if item.version > state.groups[index].rows[existingIndex].version {
+                        state.groups[index].rows[existingIndex] = item
+                    }
+                } else {
+                    state.groups[index].rows.append(item)
+                }
+            }
+        }
+        state.groups[index].more = page.more
+        state.groups[index].nextCursor = page.nextCursor
+        state.groups = deduplicateGroups(state.groups)
     }
 
     func select(tab: IssueListTab) async {
@@ -399,16 +464,7 @@ final class IssuesStore {
         await start(.page(key), .account) { service in
             try await service.loadMoreIssues(request)
         } apply: { state, page in
-            guard let index = state.groups.firstIndex(where: { $0.key == key }) else { return }
-            if replaces {
-                state.groups[index].rows = page.items
-            } else {
-                let seen = Set(state.groups[index].rows.map(\.id))
-                state.groups[index].rows += page.items.filter { !seen.contains($0.id) }
-            }
-            state.groups[index].more = page.more
-            state.groups[index].nextCursor = page.nextCursor
-            state.groups = Self.deduplicateGroups(state.groups)
+            Self.applyPage(page, to: key, replaces: replaces, in: &state)
         } otherwise: { state, _ in
             if let index = state.groups.firstIndex(where: { $0.key == key }) {
                 state.groups[index].more = .failed
@@ -469,6 +525,8 @@ final class IssuesStore {
         old.cancelReads()
         scope = Scope()
         invalidatedWriteVersions.removeAll()
+        manualPageGroups.removeAll()
+        activeReconciliationPlans.removeAll()
         return refresh()
     }
 
@@ -628,6 +686,8 @@ final class IssuesStore {
         for write in writes.values { write.cancel() }
         writes.removeAll()
         invalidatedWriteVersions.removeAll()
+        manualPageGroups.removeAll()
+        activeReconciliationPlans.removeAll()
         snapshot = IssuesSnapshot(phase: .ended)
         drafts.removeAll()
         markdownCache.removeAll()
@@ -936,6 +996,7 @@ final class IssuesStore {
         scope = Scope()
         invalidatedWriteVersions.removeAll()
         manualPageGroups.removeAll()
+        activeReconciliationPlans.removeAll()
         markdownCache.removeAll()
         IssueMarkdownCache.shared.removeAll()
         snapshot = IssuesSnapshot(

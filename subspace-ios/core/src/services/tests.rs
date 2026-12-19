@@ -299,6 +299,52 @@ async fn project_scoped_empty_page_revalidates_without_retrying_same_state_id() 
 }
 
 #[tokio::test]
+async fn empty_page_retries_once_when_revalidated_group_selector_changes() {
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"state\",\"groups\":[{\"stateId\":\"state-new\",\"stateType\":\"started\",\"count\":0,\"items\":[],\"nextCursor\":null}],\"items\":[],\"nextCursor\":null}";
+    let (client, captured) = client(response).await;
+    let mut project_filters = filters();
+    project_filters.project = Some("PRJ".into());
+
+    // Cached entry holds an outdated stateId under the requested group key;
+    // revalidation observes fresh.state_id != group.state_id and retries once with state-new.
+    let stale_selector: subspace_api_client::model::IssueGroup = serde_json::from_value(
+        serde_json::json!({"stateId": "state-old", "stateType": "started", "count": 0, "items": [], "nextCursor": null}),
+    )
+    .unwrap();
+    client
+        .cached_groups
+        .lock()
+        .unwrap()
+        .insert((Some("PRJ".into()), "state-new".into()), stale_selector);
+
+    client
+        .issue_page(
+            project_filters,
+            "state-new".into(),
+            None,
+            Cancellation::new(),
+        )
+        .await
+        .unwrap();
+    let requests = captured.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        3,
+        "changed selector after empty page must trigger one retry fetch"
+    );
+    assert!(
+        std::str::from_utf8(&requests[0])
+            .unwrap()
+            .contains("stateId=state-old")
+    );
+    assert!(
+        std::str::from_utf8(&requests[2])
+            .unwrap()
+            .contains("stateId=state-new")
+    );
+}
+
+#[tokio::test]
 async fn revocation_is_distinct_from_an_ordinary_refusal() {
     let response = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:device-revoked\"}";
     let (client, _) = client(response).await;
