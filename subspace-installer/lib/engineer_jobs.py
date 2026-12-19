@@ -1,184 +1,153 @@
-"""Durable, independently supervised model repairs for the Chief Engineer."""
+"""Model worker policy; the Journal owns durable admission and the launcher owns attempts."""
 
-from contextlib import contextmanager
-import fcntl
+from dataclasses import asdict
+from enum import Enum
 import json
 import re
-import shutil
 import sys
 import time
 
-from engineer_journal import report_line
-from engineer_launcher import ModelResult, model_run, unit_name
-from engineer_model import Action, Fault, LockState, Outcome, ScanResult
+from engineer_launcher import ModelResult, active_attempt, attempt_path, discard_attempt, model_run
+from engineer_lock import pass_lock
+from engineer_model import Action, JobState, LockState, ModelStatus, Outcome, Settlement
 from engineer_probes import UNIT
 
 
 BACKOFF = (300, 900, 3600)
-NO_SCAN = ScanResult({}, {}, False, {})
+POLL_INTERVAL = 3
+LAUNCH_GRACE = 15  # Bridge the short interval between a durable claim and systemd admitting its unit.
+BAD_INPUT = (KeyError, TypeError, ValueError)
 
 
-def enqueue_fault(db, target):
-    db.execute("INSERT OR IGNORE INTO model_jobs (identity, kind, target) VALUES (?, 'fault', ?)",
-               ("fault:" + target, target))
+class Skip(Enum):
+    SCAN_FAILED = "pre-launch health scan failed"
+    FAULT_ABSENT = "fault absent on re-scan"
+    INTERRUPTED = "model attempt interrupted; not replayed"
 
 
-def counts(db):
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='model_jobs'").fetchone():
-        return {}
-    return dict(db.execute("SELECT state, COUNT(*) FROM model_jobs GROUP BY state"))
+def settle(job, result, scan):
+    """The job transitions, with no I/O. Only a claimed, retryable model failure uses the provider backoff."""
+    if result is Skip.SCAN_FAILED:
+        return Settlement(JobState.QUEUED, 60, Outcome.BACKOFF, result.value)
+    healthy = job.request is None and scan is not None and scan.restored(job.target)
+    if isinstance(result, Skip):
+        return Settlement(JobState.DONE if healthy else JobState.HELD, 0,
+                          Outcome.CLEARED if healthy else Outcome.UNRESOLVED, result.value)
+    verified = result.status is ModelStatus.VERIFIED
+    message = "model " + result.status.value.replace("_", " ")
+    if scan is None:
+        message += "; fleet re-scan failed"
+    if job.request is not None and verified:
+        return Settlement(JobState.DONE, 0, Outcome.ANSWERED, result.answer or message)
+    if healthy:
+        return Settlement(JobState.DONE, 0, Outcome.RESTORED if verified else Outcome.CLEARED, message)
+    if result.status.retryable and 0 < job.attempts <= len(BACKOFF):
+        return Settlement(JobState.QUEUED, BACKOFF[job.attempts - 1], Outcome.BACKOFF, message)
+    return Settlement(JobState.HELD, 0, Outcome.UNRESOLVED, message)
 
 
-def enqueue_request(db, request_id, text, target=None):
-    """For authenticated ingress only; the caller owns the database transaction."""
-    if not (0 < len(request_id) <= 128 and 0 < len(text.encode()) <= 2000):
-        raise ValueError("Invalid Engineer request")
-    identity = "request:" + request_id
-    db.execute("INSERT OR IGNORE INTO model_jobs (identity, kind, target, request) VALUES (?, 'request', ?, ?)",
-               (identity, target, text))
-    id_, saved_target, saved_text = db.execute("SELECT id, target, request FROM model_jobs WHERE identity=?",
-                                             (identity,)).fetchone()
-    if (target, text) != (saved_target, saved_text):
-        raise ValueError("Request ID was reused with different input")
-    return id_
+def overlaps(job, fault):
+    """Only a unit-scoped job can be safely concurrent with repairs to other units."""
+    return (not job.target or not UNIT.fullmatch(job.target) or job.target == fault.key
+            or fault.action in {Action.REAPPLY, Action.RELOAD})
 
 
-def conflicts(db, fault):
-    return db.execute("SELECT 1 FROM model_jobs WHERE state='running' AND (target IS NULL OR target=? OR ? "
-                      "OR (target NOT LIKE '%.service' AND target NOT LIKE '%.timer'))",
-                      (fault.key, fault.action in {Action.REAPPLY, Action.RELOAD})).fetchone() is not None
+def conflicts(journal, fleet, fault):
+    return any(overlaps(job, fault) and ((job.started is not None and journal.now() - job.started < LAUNCH_GRACE)
+                                         or active_attempt(fleet.run, job.id))
+               for job in journal.running_jobs())
 
 
-def retire(db, scan):
-    for id_, target in db.execute("SELECT id, target FROM model_jobs WHERE kind='fault' AND closed=0 "
-                                   "AND state IN ('held','done')"):
-        if scan.restored(target):
-            db.execute("UPDATE model_jobs SET closed=1, state='done', result=coalesce(result,'cleared before launch') WHERE id=?",
-                       (id_,))
+class ModelWorker:
+    def __init__(self, journal, fleet, config, lock, invoke=model_run):
+        self.journal, self.fleet, self.config, self.lock, self.invoke = journal, fleet, config, lock, invoke
 
+    def scan(self):
+        try:
+            return self.fleet.scan()
+        except BAD_INPUT:
+            return None
 
-@contextmanager
-def pass_lock(lock, *, wait=False):
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-    except BlockingIOError:
-        yield False
-        return
-    try:
-        yield True
-    finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-
-
-def diagnostics(engineer, target, request, scan):
-    fault = scan.faults.get(target)
-    journal = []
-    if target and UNIT.fullmatch(target):
-        result = engineer.fleet.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", target,
+    def context(self, job, scan):
+        fault = scan.faults.get(job.target)
+        ids = []
+        if job.target and UNIT.fullmatch(job.target):
+            result = self.fleet.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", job.target,
                                      "-n", "8", "--since=-15min", "-p", "err", "--output=json",
                                      "--output-fields=MESSAGE_ID,PRIORITY", capture=True)
-        if result.returncode == 0:
-            for line in (result.stdout or "").splitlines()[-8:]:
-                try:
-                    row = json.loads(line)
-                    if isinstance(row, dict) and re.fullmatch(r"[a-f0-9]{32}", str(row.get("MESSAGE_ID", ""))):
-                        journal.append(row["MESSAGE_ID"])
-                except ValueError:
-                    pass
-    revisions = {name: info["ref"] for name, info in engineer.config.components.items()
-                 if name in {"subspace", "stargate", "irc"}}
-    history = engineer.journal.recent(target)
-    return {"target": target, "operatorRequest": request, "fault": vars(fault) if fault else None,
-            "checks": {name: ok for name, ok in scan.checks().items() if not UNIT.fullmatch(name) or name == target},
-            "recentRuns": history, "installedPins": revisions, "recentJournalMessageIds": journal}
+            if result.returncode == 0:
+                for line in (result.stdout or "").splitlines()[-8:]:
+                    try:
+                        value = json.loads(line).get("MESSAGE_ID", "")
+                        if re.fullmatch(r"[a-f0-9]{32}", value):
+                            ids.append(value)
+                    except (AttributeError, TypeError, ValueError):
+                        pass
+        return {"target": job.target, "operatorRequest": job.request, "fault": asdict(fault) if fault else None,
+                "checks": {name: ok for name, ok in scan.checks().items() if not UNIT.fullmatch(name) or name == job.target},
+                "recentRuns": self.journal.recent(job.target), "recentJournalMessageIds": ids,
+                "installedPins": {name: info["ref"] for name, info in self.config.components.items()
+                                  if name in {"subspace", "stargate", "irc"}}}
 
+    def discard(self, job):
+        if active_attempt(self.fleet.run, job.id):
+            return False
+        if not discard_attempt(self.config.state_dir, job.id):
+            print("Engineer could not remove private model state", file=sys.stderr, flush=True)
+            return False
+        return True
 
-def finish(engineer, job, response, scan):
-    id_, kind, target, _, _, attempts, started = job
-    ok = kind == "fault" and scan.restored(target)
-    delay = BACKOFF[attempts - 1] if response.retryable and 0 < attempts <= len(BACKOFF) and not ok else 0
-    answered = kind == "request" and response.verified
-    state = "queued" if delay else "done" if ok or answered else "held"
-    outcome = (Outcome.ANSWERED if answered else Outcome.RESTORED if ok and response.verified else Outcome.CLEARED if ok
-               else Outcome.DEFERRED if delay else Outcome.UNRESOLVED)
-    journal = engineer.journal
-    with journal.db:
-        journal.db.execute("UPDATE model_jobs SET state=?, due=?, result=?, closed=? WHERE id=?",
-                           (state, journal.now() + delay, response.answer if answered and response.answer
-                            else response.message, int(ok and kind == "fault"), id_))
-        fault = Fault(target or "operator request", "model repair", response.message, Action.MODEL)
-        run = journal.start(fault, started if started is not None else journal.now())
-        journal.finish(run, outcome, {"job": id_, "healthy": ok, "sessionVerified": response.verified,
-                                      "retryAfterSeconds": delay, "checks": scan.checks()})
-        if kind == "fault":
-            next_check = f"retry in {delay}s" if delay else "held for inspection" if state == "held" else "monitor"
-            journal.queue_report(run, report_line(run, fault, outcome, "responding" if ok else "not verified healthy",
-                                                  scan, engineer.config.irc["channel"], next_check))
+    def complete(self, job, result, scan):
+        if job.state is JobState.RUNNING and active_attempt(self.fleet.run, job.id):
+            return  # Do not release a live or unconfirmed attempt, even if its launcher call failed.
+        verified = isinstance(result, ModelResult) and result.status is ModelStatus.VERIFIED
+        with pass_lock(self.lock, wait=True):
+            saved = self.journal.settle_job(job, settle(job, result, scan), scan, verified, self.config.irc["channel"])
+        if saved and job.state is JobState.RUNNING:
+            self.discard(job)
 
+    def run(self, job, context):
+        if not self.config.model_settings:
+            return ModelResult(ModelStatus.UNAVAILABLE)
+        try:
+            return self.invoke(self.config.model_settings, self.config.state_dir, context, job.id, self.fleet.root)
+        except (OSError, KeyError, TypeError, ValueError):
+            return ModelResult(ModelStatus.STOPPED)
 
-def worker_scan(engineer):
-    try:
-        return engineer.fleet.scan()
-    except Exception:
-        return NO_SCAN
-
-
-def work_step(engineer, lock, invoke=model_run):
-    db = engineer.journal.db
-    with pass_lock(lock) as acquired:
-        if not acquired:
+    def reconcile(self, job):
+        if job.started is not None and self.journal.now() - job.started < LAUNCH_GRACE:
             return
-        now = int(engineer.clock())
-        job = db.execute("SELECT id, kind, target, request, state, attempts, started FROM model_jobs "
-                                  "WHERE state='running' OR (state='queued' AND due<=?) "
-                                  "ORDER BY state!='running', due, id LIMIT 1", (now,)).fetchone()
-        if job is None or engineer.fleet.installer_lock() is not LockState.FREE or engineer.fleet.reapply_busy():
-            return
-        id_, kind, target, request, state, attempts, _ = job
-        if state == "running":
-            observed = engineer.fleet.run("/usr/bin/systemctl", "show", "--property=ActiveState", "--value",
-                                          unit_name(id_), capture=True)
-            if observed.returncode or observed.stdout.strip() not in {"inactive", "failed"}:
-                return  # The worker may have died while its separate attempt unit was still active.
-        scan = worker_scan(engineer)
-        if scan is NO_SCAN:
-            finish(engineer, job, ModelResult("model job held: could not check fleet health"), scan)
-            return
-        if state == "running" or kind == "fault" and target not in scan.faults:
-            result = "model attempt interrupted; not replayed" if state == "running" else "fault absent on re-scan"
-            finish(engineer, job, ModelResult(result), scan)
-            return
-        with db:
-            db.execute("UPDATE model_jobs SET state='running', attempts=?, started=? WHERE id=?",
-                                (attempts + 1, now, id_))
-    try:
-        cfg = engineer.config
-        response = invoke(cfg.state_dir, cfg.opencode_config, cfg.proxy_key_credential,
-                          diagnostics(engineer, target, request, scan), id_, engineer.fleet.root)
-    except Exception:
-        response = ModelResult("model attempt could not be verified")
-    with pass_lock(lock, wait=True):
-        scan = worker_scan(engineer)
-        if scan is NO_SCAN and response.verified:
-            response = ModelResult("model session verified; fleet re-scan failed", verified=True, answer=response.answer)
-        finish(engineer, (id_, kind, target, request, "running", attempts + 1, now), response, scan)
+        if attempt_path(self.config.state_dir, job.id).is_dir():
+            result = self.run(job, {})  # Existing directory: recover its receipt or wait, never launch again.
+        else:
+            result = Skip.INTERRUPTED
+        self.complete(job, result, self.scan())
 
-
-def work_forever(engineer, lock, directory, *, sleep=time.sleep):
-    with (directory / "model.lock").open("a") as worker, pass_lock(worker) as acquired:
-        if not acquired:
+    def step(self):
+        job = self.journal.due_job()
+        if job is None or self.fleet.installer_lock() is not LockState.FREE or self.fleet.reapply_busy():
             return
-        cleanup_due = True
+        if job.state is JobState.RUNNING:
+            self.reconcile(job)
+            return
+        scan = self.scan()
+        if scan is None or job.request is None and job.target not in scan.faults:
+            self.complete(job, Skip.SCAN_FAILED if scan is None else Skip.FAULT_ABSENT, scan)
+            return
+        context = self.context(job, scan)
+        with pass_lock(self.lock) as acquired:
+            claimed = self.journal.claim(job) if acquired else None
+        if claimed:
+            result = self.run(claimed, context) if self.discard(claimed) else Skip.INTERRUPTED
+            self.complete(claimed, result, self.scan())
+
+    def loop(self, sleep=time.sleep):
+        failures = 0
         while True:
             try:
-                if cleanup_due and not engineer.journal.db.execute("SELECT 1 FROM model_jobs WHERE state='running'").fetchone():
-                    cleanup_due = False
-                    for stale in directory.glob("model-????????"):
-                        if stale.is_dir() and not stale.is_symlink():
-                            shutil.rmtree(stale, ignore_errors=True)
-                            if stale.exists():
-                                print("Engineer could not remove private model state", file=sys.stderr, flush=True)
-                work_step(engineer, lock)
+                self.step()
+                failures = 0
             except Exception:
+                failures += 1
                 print("Engineer model worker could not complete its pass", file=sys.stderr, flush=True)
-            sleep(3)
+            sleep(POLL_INTERVAL * 2 ** min(failures, 4))

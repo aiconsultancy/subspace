@@ -3,7 +3,7 @@
 
 import argparse
 from contextlib import closing
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -15,8 +15,9 @@ import sys
 import time
 
 import engineer_jobs as jobs
-from engineer_journal import Journal, report_line
-from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_CHECK, NEXT_STEP,
+from engineer_journal import Journal, report, report_line
+from engineer_lock import pass_lock
+from engineer_model import (API_CHECK, APP, CONFIG, ETC, GATEWAY, INSTALLER, IRC_CHECK, MODEL_WORKER, NEXT_STEP,
                             NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS, Action,
                             Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
 from engineer_probes import (INVALID_LOAD, SKIP, SLUG, UNIT, Probes, classify, fleet_input, irc_reachable,
@@ -71,13 +72,14 @@ class EngineerConfig:
     fleet_config: str
     interval: int
     irc: dict
-    subspace: dict  # components.subspace: the installer's checkout, for a reapply.
+    components: dict
     units: tuple
     skipped_units: tuple
-    components: dict = field(default_factory=dict)
-    model: str | None = None
-    opencode_config: Path | None = None
-    proxy_key_credential: str | None = None
+    model_settings: Path | None = None
+
+    @property
+    def subspace(self):
+        return self.components["subspace"]
 
 
 class Fleet:
@@ -106,7 +108,11 @@ class Fleet:
         now = self.clock()
         for unit in units:
             props = self.unit_properties(unit)
-            fault = classify(unit, props, now)
+            if unit == MODEL_WORKER:
+                fault = None if props.get("ActiveState") == "active" else Fault(
+                    unit, "not active", "model worker is not running")
+            else:
+                fault = classify(unit, props, now)
             if fault is SKIP:
                 continue
             if unit in unit_probes:
@@ -211,6 +217,7 @@ class Engineer:
         self.fleet, self.config = fleet, config
         self.connect, self.clock, self.sleep = connect, clock, sleep
         self.journal = Journal(db, clock)
+        self.skipped = []
 
     def verdict(self, fault, scan, repair=None):
         """(outcome, what was seen after, verification) for a run on fault, from the pass after it alone."""
@@ -228,9 +235,7 @@ class Engineer:
         return outcome, after, verification
 
     def report(self, run, fault, outcome, after, scan, repair=None):
-        unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if check not in scan.endpoints]
-        return report_line(run, fault, outcome, after, scan, self.config.irc["channel"], NEXT_STEPS[outcome],
-                           repair.reason if repair else None, unverified)
+        return report(run, fault, outcome, after, scan, self.config.irc["channel"], repair.reason if repair else None)
 
     def reconcile(self, scan):
         # No action is replayed on startup. Observe system state and finish the interrupted run.
@@ -240,10 +245,7 @@ class Engineer:
                                 report=self.report(run, fault, outcome, after, scan))
 
     def novel_fault(self, fault):
-        """Extension point for diagnosis without a known safe repair."""
-        if fault.action is Action.ESCALATE:
-            with self.journal.db:
-                jobs.enqueue_fault(self.journal.db, fault.key)
+        """Notification after the escalation and its model job are committed together."""
 
     def next_fault(self, fault):
         """The fault with the first action on its ladder (NEXT_STEP) that has not already failed for its target."""
@@ -259,16 +261,21 @@ class Engineer:
         target, action = fault.key, fault.action
         attempts = self.journal.attempts(target, action.value)
         observe = action in OBSERVED
-        if not observe and jobs.conflicts(self.journal.db, fault):
+        if not observe and jobs.conflicts(self.journal, self.fleet, fault):
+            self.skipped.append(target)
             return scan
         if self.journal.blocked(target, action.value) or observe and attempts:
             return scan
         delay = min(3600, 60 * 2 ** min(attempts, 6))
-        run = self.journal.begin(fault, attempts, delay)
+        run = self.journal.begin(fault, attempts, delay, enqueue=action is Action.ESCALATE)
         repair = None
-        if observe:
+        if action is Action.ESCALATE:
             self.novel_fault(fault)
-        else:
+        elif not observe and jobs.conflicts(self.journal, self.fleet, fault):
+            # The worker may have claimed a job before this run was durably marked started.
+            self.skipped.append(target)
+            repair = Repair(RepairStatus.BUSY, "model attempt overlaps this repair")
+        elif not observe:
             repair = self.fleet.reapply() if action is Action.REAPPLY else self.fleet.start_unit(target, action)
             # Units can start before their sockets open. Verify the actual service after a short grace period.
             if repair.status is RepairStatus.APPLIED:
@@ -330,6 +337,7 @@ class Engineer:
             self.journal.set_status("lastPass", {"at": now, **held})
 
     def check(self):
+        self.skipped.clear()
         lock = self.fleet.installer_lock()
         if lock is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
@@ -349,9 +357,8 @@ class Engineer:
             if key in scan.faults:
                 scan = self.attempt(self.next_fault(scan.faults[key]), scan)
         self.journal.expire(scan.faults)
-        with self.journal.db:
-            jobs.retire(self.journal.db, scan)
-        self.record_pass(scan)
+        self.journal.retire_jobs(scan)
+        self.record_pass(scan, **({"skippedRepairs": self.skipped} if self.skipped else {}))
         if scan.endpoints.get(IRC_CHECK):
             self.flush()
 
@@ -387,29 +394,33 @@ def load_config(path):
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
-    template = data.get("opencodeConfig")
-    credential = data.get("proxyKeyCredential")
-    require(credential is None or isinstance(credential, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", credential),
-            "proxyKeyCredential must be a systemd credential name")
-    return EngineerConfig(Path(state_dir), fleet_config, interval, irc, dict(components["subspace"]),
-                          tuple(unit for unit in supported if unit not in SELF), skipped, components, data.get("model"),
-                          Path(absolute(template, "opencodeConfig")) if template is not None else None, credential)
+    model_settings = None
+    if any(key in data for key in ("opencodeConfig", "proxyKey", "proxyKeyEnv", "sessionModel")):
+        absolute(data.get("opencodeConfig"), "opencodeConfig")
+        require(isinstance(data.get("proxyKey"), str) and data["proxyKey"], "proxyKey must be set")
+        require(data.get("proxyKeyEnv") == "CLIPROXYAPI_API_KEY", "proxyKeyEnv must name the proxy key variable")
+        session = mapping(data.get("sessionModel"), "sessionModel")
+        require(all(isinstance(session.get(key), str) and session[key] for key in ("providerID", "id")),
+                "sessionModel must identify a provider and model")
+        model_settings = path.resolve()
+    return EngineerConfig(Path(state_dir), fleet_config, interval, irc, components,
+                          tuple(unit for unit in supported if unit not in SELF), skipped, model_settings)
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
     while True:
-        with jobs.pass_lock(lock) as acquired:
+        with pass_lock(lock) as acquired:
             if acquired:
                 try:
                     engineer.check()
-                except (KeyError, TypeError, ValueError):
+                except jobs.BAD_INPUT:
                     engineer.observe_only(Fault(CONFIG, "invalid or unreadable", "installed health input was invalid"),
                                           config_ok=False)
             elif once:
                 print("Engineer pass already running.")
         if once:
             return
-        sleep(engineer.config.interval)
+        sleep(engineer.config.interval if acquired else 1)
 
 
 def main():
@@ -432,14 +443,16 @@ def main():
             run = db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
             print(json.dumps({**skipped, "lastPass": json.loads(last[0]) if last else None,
                               "lastRun": dict(run) if run else None,
-                              "modelJobs": jobs.counts(db),
+                              "modelJobs": Journal.job_counts(db),
                               "reports": dict(db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}))
         return
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
+    worker = args.verb == "model-worker"
+    with (directory / ("model-claims.lock" if worker else "check.lock")).open("a") as lock, \
+            closing(sqlite3.connect(database)) as db:
         engineer = Engineer(db, Fleet(config), config)
-        if args.verb == "model-worker":
-            jobs.work_forever(engineer, lock, directory)
+        if worker:
+            jobs.ModelWorker(engineer.journal, engineer.fleet, config, lock).loop()
         else:
             run_passes(engineer, lock, once=args.verb == "check")
 

@@ -9,6 +9,7 @@ from subprocess import CompletedProcess, check_output
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
@@ -521,7 +522,7 @@ class EngineerTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15,
                                          {"account": "example-engineer", "channel": "#example-fleet"},
-                                         {"checkout": None, "ref": None}, tuple(self.fleet.units), ())
+                                         {"subspace": {"checkout": None, "ref": None}}, tuple(self.fleet.units), ())
         self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now,
                                      lambda _: None)
         self.novel = []
@@ -705,6 +706,23 @@ class EngineerTest(unittest.TestCase):
     def test_every_outcome_has_its_next_step(self):
         self.assertEqual(set(engineer.NEXT_STEPS), set(engineer.Outcome))
 
+    def test_health_pass_requires_each_repaired_units_dependent_endpoint(self):
+        for unit, endpoint in ((GATEWAY, "gateway endpoint"), (GATEWAY, "officer request"),
+                               ("subspace-fleet-proxy.service", "model proxy")):
+            with self.subTest(unit=unit, endpoint=endpoint):
+                self.now += 60
+                self.fleet.units = [unit]
+                self.fleet.faults = {unit: fault(unit)}
+                original = self.fleet.scan
+
+                def scan_with_failed_endpoint():
+                    result = original()
+                    return engineer.ScanResult(result.units, {**result.endpoints, endpoint: False}, True, result.faults)
+
+                with patch.object(self.fleet, "scan", side_effect=scan_with_failed_endpoint):
+                    self.job.check()
+                self.assertEqual(self.rows("SELECT outcome FROM runs ORDER BY id DESC LIMIT 1"), [("unresolved",)])
+
     def test_report_line_is_bounded_and_includes_cause(self):
         item = engineer.Fault("x" * 155 + ".service", "failed", "restart did not restore the unit", Action.REAPPLY)
         channel = "#" + "c" * 49
@@ -718,10 +736,10 @@ class EngineerTest(unittest.TestCase):
 
     def test_the_journal_is_created_once_and_an_unknown_version_is_refused(self):
         engineer_journal.prepare(self.db)
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (2,))
-        self.db.execute("PRAGMA user_version=1")
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (1,))
+        self.db.execute("PRAGMA user_version=2")
         engineer_journal.prepare(self.db)
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (2,))
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (1,))
         self.db.execute("PRAGMA user_version=3")
         with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
             engineer_journal.prepare(self.db)

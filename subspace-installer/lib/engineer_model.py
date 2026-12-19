@@ -17,8 +17,10 @@ REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
-# The Engineer's own units, which it never repairs.
-SELF = {ENGINEER_SERVICE, MODEL_WORKER, REAPPLY}
+MODEL_STEPS = 8
+TOOL_OUTPUT = {"max_lines": 200, "max_bytes": 16384}
+# Control units omitted from the scan. The model worker is observed, never repaired by the health loop.
+SELF = {ENGINEER_SERVICE, REAPPLY}
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
 INSTALLER = "installer locks"
@@ -70,19 +72,63 @@ class Outcome(str, Enum):
     DEFERRED = "deferred"  # An installer held its lock: nothing was done.
     ANSWERED = "answered"
     CLEARED = "cleared"
+    BACKOFF = "backoff"
 
 
 # What a report says comes next after each outcome.
 NEXT_STEPS = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
               Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
               Outcome.DEFERRED: "retry after installer exits", Outcome.CLEARED: "monitor",
-              Outcome.ANSWERED: "read the request result"}
+              Outcome.ANSWERED: "read the request result", Outcome.BACKOFF: "retry after model backoff"}
+
+
+class JobState(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    HELD = "held"
+    DONE = "done"
+
+
+@dataclass(frozen=True)
+class Job:
+    id: int
+    target: str | None
+    request: str | None
+    state: JobState
+    attempts: int
+    started: int | None
+
+    @classmethod
+    def row(cls, cursor, values):
+        fields = dict(zip((column[0] for column in cursor.description), values))
+        return cls(**{**fields, "state": JobState(fields["state"])})
+
+
+@dataclass(frozen=True)
+class Settlement:
+    state: JobState
+    delay: int
+    outcome: Outcome
+    message: str
 
 
 class RepairStatus(Enum):
     APPLIED = "applied"
     FAILED = "failed"
     BUSY = "busy"  # Another installer held its lock; nothing was changed and no attempt is used.
+
+
+class ModelStatus(str, Enum):
+    VERIFIED = "verified"
+    UNVERIFIED = "unverified"
+    UNAVAILABLE = "unavailable"
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
+    CONFLICT = "conflict"
+    STOPPED = "stopped"
+
+    @property
+    def retryable(self):
+        return self in {ModelStatus.UNAVAILABLE, ModelStatus.PROVIDER_UNAVAILABLE}
 
 
 class LockState(Enum):

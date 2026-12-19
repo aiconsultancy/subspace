@@ -1,4 +1,4 @@
 #!/bin/sh
-# Keep the proxy credential out of ordinary tool-shell diagnostics.
+# Prevent accidental proxy-key output from shell diagnostics such as env.
 unset CLIPROXYAPI_API_KEY
 exec /bin/bash "$@"

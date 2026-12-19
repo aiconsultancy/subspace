@@ -1,4 +1,4 @@
-"""The Chief Engineer's journal: its SQLite schema and every query on it, so policy lives in engineer.py alone.
+"""The Chief Engineer's journal: schema, repair history, report outbox and durable model queue.
 
     journal = Journal(db, clock)                  create the schema, or refuse an unknown version
     journal.failed_actions(target)                actions whose last attempt left target unresolved
@@ -14,6 +14,9 @@
     journal.mark_report(run, state)               sending, sent or uncertain
     journal.expire(faulty)                        drop ladder rows past their backoff whose target is not in faulty
     journal.status(key) / journal.set_status(key, value)   small JSON values, such as the last pass
+    journal.due_job() / journal.claim(job)        inspect due work; atomically admit one attempt
+    journal.settle_job(...) / journal.retire(scan)  store model outcomes or close obsolete faults
+    journal.enqueue_request(...) / journal.request_result(...)  caller-scoped request receipts
     report_line(...)                              one bounded IRC line for a settled run
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
@@ -22,7 +25,7 @@ action, how often it was tried, when it may be tried again and how the last try 
 
 import json
 
-from engineer_model import Action, Fault, Outcome
+from engineer_model import DEPENDENT_CHECKS, NEXT_STEPS, Action, Fault, Job, JobState, Outcome, ScanResult
 from irc_client import LINE_LIMIT
 
 SCHEMA = """
@@ -40,23 +43,30 @@ CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS model_jobs (
     id INTEGER PRIMARY KEY, identity TEXT NOT NULL, kind TEXT NOT NULL, target TEXT, request TEXT,
     state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
-    due INTEGER NOT NULL DEFAULT 0, started INTEGER, result TEXT, closed INTEGER NOT NULL DEFAULT 0
+    due INTEGER NOT NULL DEFAULT 0, started INTEGER, result TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS model_job_identity ON model_jobs(identity) WHERE kind='request' OR closed=0;
+CREATE UNIQUE INDEX IF NOT EXISTS model_job_identity ON model_jobs(identity) WHERE kind='request' OR state!='done';
 """
-VERSION = 2
+VERSION = 1
 # A report is one IRC line. These bound its variable fields, longest first, so the cause and next step survive.
 TARGET_LIMIT, DETAIL_LIMIT, IMPACT_LIMIT, PASSED_LIMIT = 75, 140, 65, 75
 
 
 def prepare(db):
     db.execute("PRAGMA busy_timeout = 5000")
-    version, = db.execute("PRAGMA user_version").fetchone()
-    if version in (0, 1):
-        db.executescript(SCHEMA + f"PRAGMA user_version={VERSION};")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
         version, = db.execute("PRAGMA user_version").fetchone()
-    if version != VERSION:
-        raise ValueError("Unsupported Engineer journal schema")
+        if version not in (0, VERSION, 2):
+            raise ValueError("Unsupported Engineer journal schema")
+        # Version 2 was a preview of the same additive table, with a redundant closed flag.
+        if any(row[1] == "closed" for row in db.execute("PRAGMA table_info(model_jobs)")):
+            db.execute("DROP INDEX IF EXISTS model_job_identity")
+            db.execute("UPDATE model_jobs SET state='done' WHERE closed=1")
+            db.execute("ALTER TABLE model_jobs DROP COLUMN closed")
+        for statement in SCHEMA.strip().rstrip(";").split(";"):
+            db.execute(statement)
+        db.execute(f"PRAGMA user_version={VERSION}")
 
 
 def report_line(run, fault, outcome, after, scan, channel, next_step, repair_error=None, unverified=()):
@@ -72,6 +82,11 @@ def report_line(run, fault, outcome, after, scan, channel, next_step, repair_err
     suffix = f"; next: {next_step}."
     limit = LINE_LIMIT - len(f"PRIVMSG {channel} :\r\n") - len(suffix)
     return summary[:limit] + suffix
+
+
+def report(run, fault, outcome, after, scan, channel, reason=None):
+    unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if check not in scan.endpoints]
+    return report_line(run, fault, outcome, after, scan, channel, NEXT_STEPS[outcome], reason, unverified)
 
 
 class Journal:
@@ -96,12 +111,15 @@ class Journal:
             "SELECT 1 FROM retry WHERE after>? AND (target=? OR (?='reapply' AND action='reapply'))",
             (self.now(), target, action)).fetchone() is not None
 
-    def begin(self, fault, attempts, delay):
+    def begin(self, fault, attempts, delay, *, enqueue=False):
         with self.db:
             started = Outcome.STARTED.value
             run = self.start(fault, self.now())
             self.db.execute("INSERT OR REPLACE INTO retry VALUES (?, ?, ?, ?, ?)",
                             (fault.key, fault.action.value, attempts + 1, self.now() + delay, started))
+            if enqueue:
+                self.db.execute("INSERT OR IGNORE INTO model_jobs (identity, kind, target) VALUES (?, 'fault', ?)",
+                                ("fault:" + fault.key, fault.key))
         return run
 
     def start(self, fault, started):
@@ -172,3 +190,81 @@ class Journal:
                 self.db.execute("DELETE FROM status WHERE key=?", (key,))
             else:
                 self.db.execute("INSERT OR REPLACE INTO status VALUES (?, ?)", (key, json.dumps(value)))
+
+    def enqueue_request(self, request_id, text, target=None):
+        if not (0 < len(request_id) <= 128 and 0 < len(text.encode()) <= 2000):
+            raise ValueError("Invalid Engineer request")
+        identity = "request:" + request_id
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO model_jobs (identity, kind, target, request) VALUES (?, 'request', ?, ?)",
+                            (identity, target, text))
+            id_, saved_target, saved_text = self.db.execute("SELECT id, target, request FROM model_jobs WHERE identity=?",
+                                                           (identity,)).fetchone()
+            if (target, text) != (saved_target, saved_text):
+                raise ValueError("Request ID was reused with different input")
+        return id_
+
+    def request_result(self, job_id, identity_prefix):
+        prefix = "request:" + identity_prefix
+        row = self.db.execute("SELECT id, state, attempts, due, result FROM model_jobs WHERE id=? AND kind='request' "
+                              "AND substr(identity, 1, length(?))=?", (job_id, prefix, prefix)).fetchone()
+        if row:
+            id_, state, attempts, due, result = row
+            return {"id": id_, "state": state, "attempts": attempts, "due": due if state == "queued" and due else None,
+                    "result": result}
+        return None
+
+    @staticmethod
+    def job_counts(db):
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='model_jobs'").fetchone():
+            return {}
+        return dict(db.execute("SELECT state, COUNT(*) FROM model_jobs GROUP BY state"))
+
+    def jobs(self, clause, *args):
+        cursor = self.db.cursor()
+        cursor.row_factory = Job.row
+        return cursor.execute("SELECT id, target, request, state, attempts, started FROM model_jobs " + clause, args)
+
+    def running_jobs(self):
+        return self.jobs("WHERE state='running'").fetchall()
+
+    def due_job(self):
+        return self.jobs("WHERE state='running' OR (state='queued' AND due<=?) "
+                         "ORDER BY state!='running', due, id LIMIT 1", self.now()).fetchone()
+
+    def claim(self, job):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.running_jobs() or self.db.execute("SELECT 1 FROM runs WHERE outcome='started' "
+                                                     "AND action NOT IN ('observe','escalate')").fetchone():
+                return None
+            changed = self.db.execute("UPDATE model_jobs SET state='running', attempts=attempts+1, started=? "
+                                      "WHERE id=? AND state='queued' AND attempts=? AND due<=?",
+                                      (self.now(), job.id, job.attempts, self.now())).rowcount
+            return self.jobs("WHERE id=?", job.id).fetchone() if changed else None
+
+    def settle_job(self, job, settlement, scan, verified, channel):
+        with self.db:
+            changed = self.db.execute("UPDATE model_jobs SET state=?, due=?, result=? WHERE id=? AND state=? AND attempts=?",
+                                      (settlement.state, self.now() + settlement.delay, settlement.message,
+                                       job.id, job.state, job.attempts)).rowcount
+            if not changed:
+                return False
+            fault = Fault(job.target or "operator request", "model repair", settlement.message, Action.MODEL)
+            run = self.start(fault, job.started if job.started is not None else self.now())
+            self.finish(run, settlement.outcome, {"job": job.id, "sessionVerified": verified,
+                                                 "retryAfterSeconds": settlement.delay, "checks": scan.checks() if scan else {}})
+            if job.request is None:
+                self.queue_report(run, report(run, fault, settlement.outcome,
+                                  "responding" if scan and scan.restored(job.target) else "not verified healthy",
+                                  scan or ScanResult({}, {}, False, {}), channel))
+            return True
+
+    def retire_jobs(self, scan):
+        with self.db:
+            for job in self.jobs("WHERE kind='fault' AND state IN ('queued','held')").fetchall():
+                if scan.restored(job.target):
+                    retired = self.db.execute("UPDATE model_jobs SET state='done', result=coalesce(result,'cleared before launch') "
+                                              "WHERE id=? AND state=?", (job.id, job.state)).rowcount
+                    if retired:
+                        self.db.execute("DELETE FROM retry WHERE target=? AND action=?", (job.target, Action.ESCALATE))
