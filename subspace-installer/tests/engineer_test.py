@@ -14,9 +14,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
+import engineer_probes as probes  # noqa: E402
 import engineer_report  # noqa: E402
 import fleet_validate  # noqa: E402
-from engineer_model import Outcome, ReportState  # noqa: E402
+from engineer_model import LastPass, Outcome, ReportState  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
@@ -65,6 +66,14 @@ class FleetVM:
         self.gateway_setting_broken = False
         self.files.pop(str(engineer.ETC / "stargate.json"), None)
 
+    def read_file(self, path):
+        files = {self.config["fleetConfig"]: json.dumps(self.settings),
+                 str(engineer.ETC / "stargate.json"): json.dumps(
+                     {"dataDirectory": str(self.gateway_data), "dashboard": self.dashboard}),
+                 str(engineer.ETC / "proxy.json"): json.dumps({"access": {"api-keys": ["synthetic-model-key"]}}),
+                 **self.files}
+        return files.get(path)
+
     def run(self, *args, **kwargs):
         args = tuple(map(str, args))
         self.commands.append(args)
@@ -88,15 +97,9 @@ class FleetVM:
             exe = Path(args[0]).name
         if exe in {"cat", "test"}:
             self.assert_root(root)
-            files = {self.config["fleetConfig"]: json.dumps(self.settings),
-                     str(engineer.ETC / "stargate.json"): json.dumps(
-                         {"dataDirectory": str(self.gateway_data), "dashboard": self.dashboard}),
-                     str(engineer.ETC / "proxy.json"): json.dumps({"access": {"api-keys": ["synthetic-model-key"]}}),
-                     **self.files}
             path = next(arg for arg in args[1:] if arg.startswith("/"))
-            rc, output = (1, "") if path not in files else (0, files[path])
-            if isinstance(output, Path):
-                rc, output = (0, output.read_text()) if output.is_file() else (1, "")
+            contents = self.read_file(path)
+            rc, output = (1, "") if contents is None else (0, contents)
         elif exe == "systemctl":
             if args[1] == "show":
                 if args[-1] == engineer.REAPPLY:
@@ -169,7 +172,7 @@ class FleetVM:
                 assert "synthetic-model-key" not in " ".join(args)
                 assert kwargs["input"] == "Authorization: Bearer synthetic-model-key\n"
                 output = "200" if self.proxy_up else "000"
-            elif url == self.settings.get("api", {}).get("url", "").removesuffix("/api") + "/health":
+            elif (api := self.settings.get("api")) and url == api["url"].removesuffix("/api") + "/health":
                 assert not root
                 output = "200" if self.api_up else "000"
             elif url == "http://127.0.0.1:3001/api/v1/me":
@@ -874,6 +877,48 @@ class EngineerTest(unittest.TestCase):
             self.assertEqual(reader.reports_since(self.now, state=ReportState.SENT, target=GATEWAY),
                              [{"run": current, "message": "current", "state": ReportState.SENT.value}])
             self.assertEqual(reader.totals(), dict.fromkeys(("runs", "reports"), {"count": 3, "lastID": other}))
+
+
+class ProbeTest(unittest.TestCase):
+    def test_officer_route_and_probe_agree_for_each_configuration(self):
+        vm = FleetVM(Path("/example"))
+        vm.gateway_up, vm.gateway_setting_broken = True, False
+        probe = probes.Probes(vm.run, lambda *args, **kwargs: vm.run(*engineer.SUDO, *args, **kwargs))
+        for api, route, command in (({}, None, None),
+                                    ({"enrolment": True}, "signed enrolment", "/usr/sbin/runuser"),
+                                    ({"agentUrl": "http://127.0.0.1:3001"}, "the agent URL", "/usr/bin/curl")):
+            with self.subTest(route=route):
+                vm.settings["api"] = {**api, "url": "https://api.example.com/api"} if api else {}
+                installed = probes.fleet_input(json.dumps(vm.settings))
+                self.assertEqual(probes.officer_route(installed), route)
+                vm.commands.clear()
+                result = probe.officer(installed)
+                if command is None:
+                    self.assertIsNone(result)
+                    self.assertEqual(vm.commands, [])
+                else:
+                    self.assertTrue(result.ok)
+                    call, = vm.commands
+                    self.assertIn(command, call)
+
+
+class LastPassTest(unittest.TestCase):
+    def test_completed_and_deferred_status_round_trip(self):
+        completed = LastPass(100, {GATEWAY: True}, ())
+        deferred = LastPass(100, deferred="installer lock held", held_since=90)
+        self.assertEqual(completed.to_status(), {"at": 100, "checks": {GATEWAY: True}, "faults": []})
+        self.assertEqual(deferred.to_status(), {"at": 100, "deferred": "installer lock held", "heldSince": 90})
+        for last in (completed, deferred):
+            self.assertEqual(LastPass.from_status(last.to_status()), last)
+        self.assertTrue(completed.healthy(GATEWAY, 100))
+        self.assertFalse(completed.healthy(GATEWAY, 101))
+        self.assertFalse(deferred.healthy(GATEWAY, 100))
+
+    def test_malformed_status_does_not_prove_health(self):
+        for status in (None, {}, {"at": True}, {"at": 100, "checks": {GATEWAY: 1}},
+                       {"at": 100, "faults": {}}, {"at": 100, "deferred": None}, {"at": 100, "heldSince": "90"}):
+            with self.subTest(status=status):
+                self.assertIsNone(LastPass.from_status(status))
 
 
 class ClassifyTest(unittest.TestCase):

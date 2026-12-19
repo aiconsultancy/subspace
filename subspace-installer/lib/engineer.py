@@ -18,7 +18,7 @@ import time
 from engineer_journal import Journal
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
                             INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP,
-                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair,
+                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LastPass, LockState, Outcome, Repair,
                             RepairStatus, ReportState, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
@@ -304,20 +304,8 @@ class Engineer:
         return scan, deferred
 
     def record_pass(self, scan, **extra):
-        self.journal.set_status("lastPass", {"at": int(self.clock()), "checks": scan.checks(),
-                                             "faults": list(scan.faults), **extra})
-
-    @staticmethod
-    def healthy_since(last_pass, key, since):
-        """Read lastPass: Unix seconds in at, booleans by name in checks, and fault names in faults.
-
-        A deferred pass has deferred (a reason), and may omit checks and faults. Incomplete or invalid records
-        do not prove health.
-        """
-        if not isinstance(last_pass, dict) or "deferred" in last_pass:
-            return False
-        at, checks = last_pass.get("at"), last_pass.get("checks")
-        return type(at) is int and at >= since and isinstance(checks, dict) and checks.get(key) is True
+        last_pass = LastPass(int(self.clock()), scan.checks(), tuple(scan.faults), **extra)
+        self.journal.set_status("lastPass", last_pass.to_status())
 
     def observe_only(self, fault, config_ok=None, **extra):
         """Record fault without changing anything, report it once, and send any queued reports."""
@@ -347,14 +335,14 @@ class Engineer:
         now = int(self.clock())
         since = self.journal.status("installerHeldSince") or now
         self.journal.set_status("installerHeldSince", since)
-        held = {"deferred": "installer lock held", "heldSince": since}
+        held = {"deferred": "installer lock held", "held_since": since}
         if now - since >= HELD_LIMIT:
             minutes = (now - since) // 60
             fault = Fault(INSTALLER, f"held for {minutes} min", "an installer or maintenance has held its lock "
                           "across passes")
             self.observe_only(fault, **held)
         else:
-            self.journal.set_status("lastPass", {"at": now, **held})
+            self.journal.set_status("lastPass", LastPass(now, **held).to_status())
 
     def check(self):
         lock = self.fleet.installer_lock()

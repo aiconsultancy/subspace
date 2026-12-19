@@ -34,7 +34,7 @@ import time
 
 from engineer_model import Action, Fault, Outcome, ReportState
 
-SCHEMA = f"""
+SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY, target TEXT NOT NULL, started INTEGER NOT NULL,
     observed TEXT NOT NULL, cause TEXT NOT NULL, action TEXT NOT NULL,
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS retry (
     target TEXT NOT NULL, action TEXT NOT NULL, attempts INTEGER NOT NULL, after INTEGER NOT NULL,
     outcome TEXT NOT NULL, PRIMARY KEY (target, action)
 );
-CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT '{ReportState.QUEUED.value}');
+CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT 'queued');
 CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 """
 VERSION = 1
@@ -165,7 +165,8 @@ class Journal:
                                 (Outcome.STARTED.value,))]
 
     def queue_report(self, run, message):
-        self.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run, message))
+        self.db.execute("INSERT INTO reports (run, message, state) VALUES (?, ?, ?)",
+                        (run, message, ReportState.QUEUED.value))
 
     def pending_reports(self, limit=10):
         return self.db.execute("SELECT run, message FROM reports WHERE state=? ORDER BY run LIMIT ?",

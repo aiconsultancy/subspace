@@ -113,6 +113,38 @@ class Repair:
 
 
 @dataclass(frozen=True)
+class LastPass:
+    """lastPass stores Unix seconds, check booleans and fault names. A deferred pass may omit observations."""
+
+    at: int
+    checks: dict[str, bool] | None = None
+    faults: tuple[str, ...] | None = None
+    deferred: str | None = None
+    held_since: int | None = None
+
+    def to_status(self):
+        fields = {"at": self.at, "checks": self.checks, "faults": list(self.faults) if self.faults is not None else None,
+                  "deferred": self.deferred, "heldSince": self.held_since}
+        return {key: value for key, value in fields.items() if value is not None}
+
+    @classmethod
+    def from_status(cls, status):
+        if not isinstance(status, dict) or type(status.get("at")) is not int:
+            return None
+        checks, faults = status.get("checks"), status.get("faults")
+        deferred, held_since = status.get("deferred"), status.get("heldSince")
+        if (("checks" in status and (not isinstance(checks, dict) or not all(type(v) is bool for v in checks.values())))
+                or ("faults" in status and (not isinstance(faults, list) or not all(isinstance(v, str) for v in faults)))
+                or ("deferred" in status and not isinstance(deferred, str))
+                or ("heldSince" in status and type(held_since) is not int)):
+            return None
+        return cls(status["at"], checks, tuple(faults) if faults is not None else None, deferred, held_since)
+
+    def healthy(self, key, since):
+        return self.at >= since and self.deferred is None and (self.checks or {}).get(key) is True
+
+
+@dataclass(frozen=True)
 class ScanResult:
     """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults."""
     units: dict

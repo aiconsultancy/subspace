@@ -102,6 +102,12 @@ class FleetInput:
     proxy_port: int
 
 
+def officer_route(installed):
+    if installed.enrolment:
+        return "signed enrolment"
+    return "the agent URL" if installed.agent_url else None
+
+
 def fleet_input(text):
     data = health_input(json.loads(text))
     api = {} if data.get("api") is None else health_input(data["api"])
@@ -183,12 +189,13 @@ class Probes:
         return Probe(PROXY_CHECK, ok, fault if installed else None)
 
     def officer(self, installed) -> Probe | None:
-        if installed.enrolment:
+        route = officer_route(installed)
+        if route == "signed enrolment":
             # The signing proxy socket is bound to the officer's UID and is not shared with the Engineer.
             result = self.root("/usr/sbin/runuser", "-u", "ss-" + installed.officer_id, "--",
                                APP / "bin/subspace-request", "/api/v1/me")
             ok = result.returncode == 0
-        elif installed.agent_url:
+        elif route == "the agent URL":
             ok = self.http(installed.agent_url + "/api/v1/me", header=f"X-Subspace-Agent: {installed.officer_account}\n")
         else:
             return None
