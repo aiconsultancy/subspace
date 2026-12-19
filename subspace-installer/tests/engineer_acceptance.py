@@ -42,10 +42,6 @@ import engineer  # noqa: E402
 import engineer_probes as probes  # noqa: E402
 
 
-SCENARIOS = {  # Method and whether the scenario requires a disposable VM and explicit confirmation.
-    "break-gateway": ("break_gateway", True), "after-reboot": ("after_reboot", True),
-    "reinstall": ("reinstall", True), "queued-report": ("queued_report", True), "inventory": ("inventory", False),
-}
 NFT_TABLE = "engineer_acceptance"
 ENGINEER_ACCOUNT = "ss-fleet-engineer"
 ENGINEER_UNIT = "subspace-fleet-engineer.service"
@@ -69,10 +65,8 @@ class Skipped(Exception):
     """A scenario that has nothing to do here."""
 
 
-@dataclass
+@dataclass(frozen=True)
 class Paths:
-    app: Path = Path("/opt/subspace-fleet")
-    etc: Path = Path("/etc/subspace-fleet")
     out: Path = Path("/root/engineer-acceptance")
     marker: Path = Path("/etc/subspace-disposable")
     sudoers: Path = Path("/etc/sudoers.d/ss-fleet-engineer")
@@ -138,14 +132,14 @@ class Harness:
                  poll=15):
         self.scenario, self.minutes, self.keep, self.paths = scenario, minutes, set(keep), paths
         self.clock, self.sleep, self.poll = clock, sleep, poll
-        self.config = engineer.load_config(paths.etc / "engineer.json")
+        self.config = engineer.load_config(probes.ETC / "engineer.json")
         self.database = self.config.state_dir / "engineer.sqlite3"
-        self.gateway = probes.GATEWAY
         paths.out.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.out = Path(tempfile.mkdtemp(prefix=f"{stamp}-{scenario}.", dir=paths.out))  # mode 0700
         self.run = logged_runner(run, self.out, clock)
-        self.failures, self.officer_noted = [], False
+        self.probes = probes.Probes(self.run, self.run)  # On the VM the harness runs as root.
+        self.failures = []
 
     # Evidence --------------------------------------------------------------------------------------------------
 
@@ -154,19 +148,21 @@ class Harness:
         with (self.out / "log.txt").open("a") as log:
             log.write(line + "\n")
 
-    def record(self, name, result):
-        (self.out / f"{name}.out").write_text(result.stdout or "")
-        (self.out / f"{name}.err").write_text(result.stderr or "")
+    def record(self, filename, result):
+        path = self.out / filename
+        path.write_text(result.stdout or "")
+        path.with_suffix(".err").write_text(result.stderr or "")
         return result
 
     def wait_for(self, description, check):
         start = self.clock()
         self.log(f"waiting up to {self.minutes} min: {description}")
-        while not check():
+        while not (result := check()):
             if self.clock() - start >= self.minutes * 60:
                 raise Failure(f"timed out: {description}")
             self.sleep(self.poll)
         self.log(f"passed after {int(self.clock() - start)}s: {description}")
+        return result
 
     # The Engineer's view ---------------------------------------------------------------------------------------
 
@@ -179,45 +175,51 @@ class Harness:
         row = self.rows("SELECT value FROM status WHERE key='lastPass'")
         return json.loads(row[0]["value"]) if row else {}
 
-    def fleet_probes(self):
-        return probes.Probes(self.run, self.run)  # as root, the Engineer's root commands run directly
+    def systemctl(self, *args, **kwargs):
+        return self.run(engineer.SYSTEMCTL, *args, **kwargs)
 
-    def installed(self):
-        return probes.fleet_input(Path(self.config.fleet_config).read_text())
+    def unit_state(self, unit, properties="ActiveState,SubState,NRestarts"):
+        return self.systemctl("show", f"--property={properties}", "--", unit, capture=True)
 
-    def officer_ok(self):
-        """A real officer request when the fleet has one (enrolled, or through the agent URL), else not applicable."""
-        probe = self.fleet_probes().officer(self.installed())
-        if probe is None:
-            if not self.officer_noted:
-                self.log("officer request: not applicable (no hosted API enrolment or agent URL)")
-                self.officer_noted = True
-            return True
-        return probe.ok
+    def officer_check(self):
+        """Read the route once, then make the actual officer request on each verification."""
+        installed = probes.fleet_input(Path(self.config.fleet_config).read_text())
+        if installed.enrolment or installed.agent_url:
+            self.log("officer request: checking " + ("signed enrolment" if installed.enrolment else "the agent URL"))
+            return lambda: self.probes.officer(installed).ok
+        self.log("officer request: not applicable (no hosted API enrolment or agent URL)")
+        return lambda: True
 
     def active(self, unit):
-        return self.run(engineer.SYSTEMCTL, "is-active", "--quiet", "--", unit).returncode == 0
+        return self.systemctl("is-active", "--quiet", "--", unit).returncode == 0
 
-    def gateway_restored(self, t0):
+    def gateway_restored(self, t0, officer_ok):
         restored = self.rows("SELECT id FROM runs WHERE target=? AND started>=? AND outcome='restored'",
-                             self.gateway, t0)
-        return (self.active(self.gateway) and self.fleet_probes().gateway().ok and self.officer_ok()
+                             probes.GATEWAY, t0)
+        return (self.active(probes.GATEWAY) and self.probes.gateway().ok and officer_ok()
                 and bool(restored) and self.last_pass().get("at", 0) >= t0)
+
+    def reports_since(self, t0, *, target=None, state=None, run=None):
+        sql = "SELECT reports.* FROM reports JOIN runs ON runs.id=reports.run WHERE runs.started>=?"
+        values = [t0]
+        for column, value in (("runs.target", target), ("reports.state", state), ("reports.run", run)):
+            if value is not None:
+                sql += f" AND {column}=?"
+                values.append(value)
+        return self.rows(sql + " ORDER BY reports.run", *values)
 
     def engineer_record(self, t0):
         runs = self.rows("SELECT * FROM runs WHERE started>=? ORDER BY id", t0)
-        reports = self.rows("SELECT reports.* FROM reports JOIN runs ON runs.id=reports.run WHERE started>=? "
-                            "ORDER BY run", t0)
+        reports = self.reports_since(t0)
         (self.out / "engineer-runs.json").write_text(json.dumps([dict(row) for row in runs], indent=1))
         (self.out / "engineer-reports.json").write_text(json.dumps([dict(row) for row in reports], indent=1))
         (self.out / "engineer-last-pass.json").write_text(json.dumps(self.last_pass(), indent=1))
-        self.record("engineer-unit", self.run(engineer.SYSTEMCTL, "show", "--property=ActiveState,SubState,NRestarts",
-                                             "--", ENGINEER_UNIT, capture=True))
+        self.record("engineer-unit.out", self.unit_state(ENGINEER_UNIT))
 
     # Scenarios -------------------------------------------------------------------------------------------------
 
-    def cleanup(self, stack, callback):
-        @stack.callback
+    def cleanup(self, callback):
+        @self.undo.callback
         def guarded():
             try:
                 callback()
@@ -225,42 +227,43 @@ class Harness:
                 self.failure(error, prefix="cleanup: ")
 
     def start_gateway(self):
-        if self.run(engineer.SYSTEMCTL, "start", "--", self.gateway, timeout=90).returncode:
+        if self.systemctl("start", "--", probes.GATEWAY, timeout=90).returncode:
             raise Failure("could not start the gateway during cleanup")
         self.log("cleaned up: started the gateway")
 
-    def gateway_state(self, phase):
-        self.record(f"gateway-{phase}", self.run(engineer.SYSTEMCTL, "show", "--property=ActiveState,SubState,NRestarts",
-                                                "--", self.gateway, capture=True))
+    def gateway_down(self, before_stop=None):
+        with defer_interrupts():
+            self.cleanup(self.start_gateway)
+            if before_stop:
+                before_stop()
+            stopped = self.systemctl("stop", "--", probes.GATEWAY, timeout=60, capture=True)
+        if self.record("stop-gateway.out", stopped).returncode:
+            raise Failure("could not stop the gateway")
 
-    def stop_gateway(self):
-        return self.run(engineer.SYSTEMCTL, "stop", "--", self.gateway, timeout=60, capture=True)
-
-    def break_gateway(self, stack):
-        settings = self.paths.etc / "stargate.json"
+    def break_gateway(self):
+        officer_ok = self.officer_check()
+        settings = probes.ETC / "stargate.json"
         mode, uid, gid = before = mode_owner(settings)
         t0 = int(self.clock())
         self.log(f"settings before: mode {mode:o}, owner {uid}:{gid}")
-        self.gateway_state("before")
-        restored = False
+        self.record("gateway-before.out", self.unit_state(probes.GATEWAY))
 
         def restore():
-            if not restored:
-                os.chown(settings, uid, gid)
-                os.chmod(settings, mode)
-                self.log("cleaned up: restored the settings file's mode and owner")
+            os.chown(settings, uid, gid)
+            os.chmod(settings, mode)
+            self.log("cleaned up: restored the settings file's mode and owner")
 
-        self.cleanup(stack, lambda: None if restored else self.start_gateway())
-        self.cleanup(stack, restore)
-        # The JSON stays valid, so Stargate's config check passes, but the gateway can no longer read it.
-        os.chmod(settings, 0o600)
-        if self.record("stop-gateway", self.stop_gateway()).returncode:
-            raise Failure("could not stop the gateway")
+        def restrict():
+            self.cleanup(restore)
+            # The JSON stays valid, but the gateway's own account can no longer read it.
+            os.chmod(settings, 0o600)
+
+        self.gateway_down(restrict)
         self.log("gateway broken and stopped; no operator action until the Engineer restores it")
         self.wait_for("the Engineer restores the gateway, its dashboard socket and an officer request",
-                      lambda: self.gateway_restored(t0) and mode_owner(settings) == before)
-        restored = True
-        self.gateway_state("after")
+                      lambda: self.gateway_restored(t0, officer_ok) and mode_owner(settings) == before)
+        self.undo.pop_all()
+        self.record("gateway-after.out", self.unit_state(probes.GATEWAY))
         self.engineer_record(t0)
 
     def journal_first(self, name, *matches):
@@ -272,29 +275,35 @@ class Harness:
                 continue
         return None
 
-    def after_reboot(self, stack):
-        shown = engineer.flags(self.record("boot-engineer", self.run(engineer.SYSTEMCTL, "show",
-                                            "--property=ActiveState,UnitFileState", "--", ENGINEER_UNIT,
-                                            capture=True)).stdout)
+    def after_reboot(self):
+        shown = engineer.flags(self.record("boot-engineer.out", self.unit_state(ENGINEER_UNIT,
+                                                                                "ActiveState,UnitFileState")).stdout)
         if shown.get("ActiveState") != "active" or shown.get("UnitFileState") != "enabled":
             raise Failure(f"the Engineer is {shown.get('ActiveState')}, {shown.get('UnitFileState')} after boot")
-        started = self.journal_first("journal-engineer-start", f"UNIT={ENGINEER_UNIT}", f"MESSAGE_ID={UNIT_STARTED}")
-        login = self.journal_first("journal-first-login", f"MESSAGE_ID={SESSION_STARTED}")
+        started = self.journal_first("journal-engineer-start.out", f"UNIT={ENGINEER_UNIT}", f"MESSAGE_ID={UNIT_STARTED}")
+        login = self.journal_first("journal-first-login.out", f"MESSAGE_ID={SESSION_STARTED}")
         if started is None or (login is not None and login <= started):
             raise Failure(f"the Engineer did not start before the first login (started {started}, login {login})")
         self.log(f"the Engineer started at boot ({started}us), before any login ({login or 'none'})")
-        self.break_gateway(stack)
+        self.break_gateway()
 
     def snapshot(self):
         users = [entry.pw_name for entry in pwd.getpwall()]
-        units = self.run(engineer.SYSTEMCTL, "list-unit-files", "--no-legend", "--no-pager", "subspace-fleet-*",
-                         capture=True).stdout.split("\n")
-        state = {table: dict(self.rows(f"SELECT COUNT(*) AS count, MAX({key}) AS lastID FROM {table}")[0])
+        units = self.systemctl("list-unit-files", "--no-legend", "--no-pager", "subspace-fleet-*", capture=True)
+        if units.returncode:
+            raise Failure("systemctl list-unit-files failed")
+        groups = self.run("getent", "group", capture=True)
+        if groups.returncode:
+            raise Failure("getent group failed")
+        sudo = {}
+        for user in users:
+            if user.startswith("ss-"):
+                result = self.run("sudo", "-n", "-l", "-U", user, capture=True)
+                sudo[user] = {"exitCode": result.returncode, "stdout": result.stdout}
+        state = {table: dict(self.rows(f"SELECT COUNT(*) AS count, COALESCE(MAX({key}), 0) AS lastID FROM {table}")[0])
                  for table, key in (("runs", "id"), ("reports", "run"))}
-        return {"users": sorted(users), "units": sorted(line.split()[0] for line in units if line.strip()),
-                "groups": sorted(self.run("getent", "group", capture=True).stdout.splitlines()),
-                "sudo": {user: self.run("sudo", "-n", "-l", "-U", user, capture=True).stdout
-                         for user in users if user.startswith("ss-")},
+        return {"users": sorted(users), "units": sorted(line.split()[0] for line in units.stdout.splitlines() if line.strip()),
+                "groups": sorted(groups.stdout.splitlines()), "sudo": sudo,
                 "sudoers": self.sudoers_digest(), "state": state}
 
     def sudoers_digest(self):
@@ -304,15 +313,14 @@ class Harness:
             self.log(f"the Engineer's sudoers drop-in is unreadable: {error.strerror or type(error).__name__}")
             return None
 
-    def reinstall(self, _stack):
+    def reinstall(self):
         before = self.snapshot()
         repair = engineer.Fleet(self.config, run=self.run).reapply()  # the installer the Engineer would use
         self.log(f"installer reapply: {repair.status.value}{f' ({repair.reason})' if repair.reason else ''}")
         after = self.snapshot()
-        for phase, snap in (("before", before), ("after", after)):
-            # The final redaction handles account names in both keys and values, retaining the Engineer's account.
-            (self.out / f"{phase}.json").write_text(json.dumps(snap, indent=1))
-        problems = [] if repair.status.value == "applied" else ["the installer did not complete"]
+        # The final redaction handles account names in both keys and values, retaining the Engineer's account.
+        (self.out / "reinstall.json").write_text(json.dumps({"before": before, "after": after}, indent=1))
+        problems = [] if repair.status is probes.RepairStatus.APPLIED else ["the installer did not complete"]
         problems += [f"the sudoers drop-in is missing {phase}" for phase, snap in (("before", before), ("after", after))
                      if snap["sudoers"] is None]
         problems += [f"duplicate {key}" for key in ("users", "units") if len(set(after[key])) != len(after[key])]
@@ -320,19 +328,20 @@ class Harness:
                      if before[key] != after[key]]
         problems += [f"{table} went back: {before['state'][table]} -> {after['state'][table]}"
                      for table in before["state"]
-                     if any((value or 0) > (after["state"][table][key] or 0)
+                     if any(value > after["state"][table][key]
                             for key, value in before["state"][table].items())]
         if problems:
             raise Failure("; ".join(problems))
         self.log("reinstall: no duplicates, accounts, groups and sudo unchanged, Engineer state kept")
 
     def unblock(self):
-        result = self.record("nft-delete", self.run("nft", "delete", "table", "inet", NFT_TABLE, capture=True))
+        result = self.record("nft-delete.out", self.run("nft", "delete", "table", "inet", NFT_TABLE, capture=True))
         if result.returncode:
             raise Failure(f"could not remove the nftables table {NFT_TABLE}: remove it by hand")
         self.log("IRC egress unblocked")
 
-    def queued_report(self, stack):
+    def queued_report(self):
+        officer_ok = self.officer_check()
         t0 = int(self.clock())
         port = self.config.irc["port"]
         rules = (f"create table inet {NFT_TABLE}\n"
@@ -349,42 +358,30 @@ class Harness:
         with defer_interrupts():
             result = self.run("nft", "-f", "-", input=rules, capture=True)
             blocked = not result.returncode
-            self.cleanup(stack, unblock)
-        self.record("nft-block", result)
+            self.cleanup(unblock)
+        self.record("nft-block.out", result)
         if not blocked:
             raise Failure("could not install the nftables block")
         self.log(f"IRC egress blocked for {ENGINEER_ACCOUNT}")
-        restored = False
-        with defer_interrupts():
-            stopped = self.stop_gateway()
-            self.cleanup(stack, lambda: None if restored else self.start_gateway())
-        if self.record("stop-gateway", stopped).returncode:
-            raise Failure("could not stop the gateway")
-        found = []
-
-        def queued():
-            found[:] = self.rows("SELECT reports.run FROM reports JOIN runs ON runs.id=reports.run WHERE "
-                                 "runs.target=? AND started>=? AND state='queued' ORDER BY run LIMIT 1",
-                                 self.gateway, t0)
-            return bool(found)
-        self.wait_for("a gateway repair report is queued while IRC is unreachable", queued)
-        run = found[0]["run"]
+        self.gateway_down()
+        queued = self.wait_for("a gateway repair report is queued while IRC is unreachable",
+                               lambda: self.reports_since(t0, target=probes.GATEWAY, state="queued"))
+        run = queued[0]["run"]
         unblock()
-        self.wait_for(f"report {run} is sent and the gateway is restored", lambda: [row["state"] for row in self.rows(
-            "SELECT state FROM reports WHERE run=?", run)] == ["sent"] and self.gateway_restored(t0))
-        restored = True
-        if self.rows("SELECT run FROM reports JOIN runs ON runs.id=reports.run WHERE started>=? AND state='uncertain'", t0):
+        self.wait_for(f"report {run} is sent and the gateway is restored", lambda: self.reports_since(
+            t0, run=run, state="sent") and self.gateway_restored(t0, officer_ok))
+        self.undo.pop_all()
+        if self.reports_since(t0, state="uncertain"):
             raise Failure("a report is uncertain: IRC delivery could not be confirmed")
         self.log(f"report {run} queued, then sent, with no report left uncertain")
         self.engineer_record(t0)
 
-    def inventory(self, _stack):
-        script = self.paths.app / "lib/engineer_inventory.py"
+    def inventory(self):
+        script = probes.APP / "lib/engineer_inventory.py"
         if not script.is_file():
             raise Skipped("engineer_inventory.py is not installed")
-        result = self.record("inventory", self.run("runuser", "-u", ENGINEER_ACCOUNT, "--", sys.executable, script,
-                             "--config", self.paths.etc / "engineer.json", timeout=600, capture=True))
-        (self.out / "inventory.out").rename(self.out / "inventory.json")
+        result = self.record("inventory.json", self.run("runuser", "-u", ENGINEER_ACCOUNT, "--", sys.executable, script,
+                             "--config", probes.ETC / "engineer.json", timeout=600, capture=True))
         if result.returncode:
             raise Failure("engineer_inventory.py failed")
         self.log("inventory saved")
@@ -425,19 +422,18 @@ class Harness:
         self.failures.append(prefix + reason)
 
     def main(self):
-        stack = ExitStack()
+        self.undo = ExitStack()
         outcome = "passed"
         try:
             self.log(f"scenario {self.scenario}")
-            method, _ = SCENARIOS[self.scenario]
-            getattr(self, method)(stack)
+            SCENARIOS[self.scenario](self)
         except Skipped as reason:
             outcome = f"skipped: {reason}"
         except (Exception, KeyboardInterrupt) as error:
             self.failure(error)
         finally:
             try:
-                stack.close()
+                self.undo.close()
             except (Exception, KeyboardInterrupt) as error:
                 self.failure(error, prefix="cleanup: ")
             finally:
@@ -453,6 +449,11 @@ class Harness:
         return int(bool(self.failures))
 
 
+SCENARIOS = {"break-gateway": Harness.break_gateway, "after-reboot": Harness.after_reboot,
+             "reinstall": Harness.reinstall, "queued-report": Harness.queued_report, "inventory": Harness.inventory}
+CHANGES_VM = frozenset({"break-gateway", "after-reboot", "reinstall", "queued-report"})
+
+
 def main(argv=None, paths=Paths(), require_root=True, **options):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenario", choices=SCENARIOS)
@@ -462,7 +463,7 @@ def main(argv=None, paths=Paths(), require_root=True, **options):
     args = parser.parse_args(argv)
     if require_root and os.geteuid() != 0:
         sys.exit("engineer-acceptance: run as root on the fleet VM")
-    if SCENARIOS[args.scenario][1]:
+    if args.scenario in CHANGES_VM:
         if not paths.marker.exists():
             sys.exit(f"engineer-acceptance: {paths.marker} is missing: refusing to change a VM not marked disposable")
         if not args.yes:
