@@ -3824,12 +3824,17 @@ class RepositoryAccessTests(unittest.TestCase):
             runtime.require_usage_guard_source(cfg)
             git.assert_not_called()
             ref = cfg["stargate"]["ref"] = "b" * 40
-            git.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CalledProcessError(128, "git")]
-            with self.assertRaises(runtime.StargateSourceUnavailable) as error:
-                runtime.require_usage_guard_source(cfg)
-            self.assertIn(f"Stargate {ref[:12]} from {repo}", str(error.exception))
-            self.assertEqual(git.call_count, 2)
-            self.assertEqual(git.call_args.args[0][-2:], [repo, ref])
+            for url, hint in ((repo, "Check the VM's Git access"), (runtime.STARGATE_REPO, "Open outbound HTTPS")):
+                with self.subTest(repo=url):
+                    cfg["stargate"]["repo"] = url
+                    git.reset_mock()
+                    git.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CalledProcessError(128, "git")]
+                    with self.assertRaises(runtime.StargateSourceUnavailable) as error:
+                        runtime.require_usage_guard_source(cfg)
+                    self.assertIn(f"Stargate {ref[:12]} from {url}", str(error.exception))
+                    self.assertIn(hint, str(error.exception))
+                    self.assertEqual(git.call_count, 2)
+                    self.assertEqual(git.call_args.args[0][-2:], [url, ref])
 
     def test_the_check_asks_git_with_no_credentials_or_prompt(self):
         with patch.object(runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 128)) as run:
