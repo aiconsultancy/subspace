@@ -16,20 +16,17 @@ import sys
 import time
 
 from engineer_journal import SENT, SENDING, UNCERTAIN, Journal
-from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT, IRC_CHECK,
-                            NEXT_STEP, NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS,
-                            Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
+from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
+                            IRC_ACCOUNT, IRC_CHECK, NEXT_STEP, NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS,
+                            SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus,
+                            ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
 from fleet_validate import UNIT, Invalid, absolute, channel, checked_name, host, mapping, port, require
 from irc_client import IrcError, IrcSettings, connection
 
 
-# Guided setup's copy of the setup payload: the installer tree a reapply runs when engineer.json names no other
-# checkout. Either tree must match the installed payload's manifest before it runs.
-BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 SYSTEMCTL = "/usr/bin/systemctl"
-SUDO = ("/usr/bin/sudo", "-n")
 # Take a lock without waiting. 75 (EX_TEMPFAIL) is also what install.sh --no-wait exits with when its lock is held.
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
 INSTALLER_BUSY = 75

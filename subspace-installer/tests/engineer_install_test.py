@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -183,6 +184,19 @@ class SettingsTests(unittest.TestCase):
             loaded = engineer.load_config(path)
         self.assertEqual((loaded.interval, loaded.irc.account, loaded.checkout),
                          (300, "example-engineer", Path(settings["components"]["subspace"]["checkout"])))
+        # The Engineer watches its daily timer, but never repairs its own service or the check the timer starts.
+        own = engineer_install.unit_files(home, Path("/etc/subspace-fleet/engineer.json"), runtime.APP)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "engineer.json"
+            path.write_text(json.dumps({**settings, "units": ["subspace-fleet-gateway.service", *own]}))
+            loaded = engineer.load_config(path)
+        self.assertEqual(loaded.units, ("subspace-fleet-gateway.service", "subspace-fleet-engineer-daily.timer"))
+        self.assertIn("subspace-fleet-engineer-daily.service", own)
+
+    def test_the_installer_does_not_load_the_engineer_service(self):
+        lib = Path(__file__).resolve().parents[1] / "lib"
+        subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, '.'); import engineer_install; "
+                        "sys.exit('engineer' in sys.modules)"], cwd=lib, check=True)
 
     def test_retiring_the_engineers_units_marks_the_install_for_a_systemd_reload(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -192,9 +206,9 @@ class SettingsTests(unittest.TestCase):
             with patch.object(runtime, "ETC", root), patch.object(runtime, "STATE", root), \
                     patch.object(runtime.os, "fchown", lambda *_args: None), \
                     patch.object(runtime.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid())):
-                runtime.retire_units([*kept, *units], [], [])
+                runtime.retire_units([*kept, *units], root / "units", [], [])
                 (root / "pending").unlink()
-                runtime.retire_units(kept, [*kept, *units], [])
+                runtime.retire_units(kept, root / "units", [*kept, *units], [])
             self.assertEqual((root / "retired-units").read_text().split(), sorted(units))
             self.assertTrue((root / "pending").exists())
 
@@ -323,8 +337,10 @@ class PrepareTests(unittest.TestCase):
                         patch.object(runtime, "readable_without_credentials", return_value=True), \
                         patch.object(runtime, "require_officer_tool_sources"), \
                         patch.object(engineer_install, "SUDOERS", sudoers), \
+                        patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
                         patch.object(engineer_install, "SUDO", (str(work / "absent-sudo"),)), \
                         contextlib.redirect_stdout(io.StringIO()) as output:
+                    (work / "sudoers.d").mkdir()
                     prepare = ["prepare", *inputs, str(work / "stage"), directory, "false"]
                     plan = ["plan", *inputs, directory, "false", "no-systemd"]
                     runtime.main(prepare)
@@ -375,6 +391,54 @@ class PrepareTests(unittest.TestCase):
                 with self.assertRaisesRegex(Invalid, "outside this fleet, so its sudo rule was removed"):
                     runtime.main(["prepare", *inputs, str(work / "stage"), "", "false"])
                 self.assertFalse(rule.exists())
+
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every file")
+    def test_a_dry_run_without_root_leaves_what_it_cannot_read_to_the_real_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            config = example_config()
+            config["engineer"] = {"enabled": True, "account": "example-engineer"}
+            (work / "fleet.json").write_text(json.dumps(config))
+            (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
+            (work / "fleet.secrets.json").chmod(0o600)
+            (work / "stage").mkdir()
+            (work / "secrets/engineer").mkdir(mode=0o700, parents=True)
+            (work / "secrets/engineer/irc-password").write_text("fixture-engineer-password\n")
+            (work / "secrets/engineer/irc-password").chmod(0o600)
+            identity = work / "state/identity"
+            identity.mkdir(parents=True)
+            (identity / "ss-fleet-engineer").write_text("990\n")
+            (work / "sudoers.d").mkdir()
+            sudoers = work / "sudoers"
+            sudoers.write_text(f"@includedir {work / 'sudoers.d'}\n")
+            inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
+            secrets = str(work / "secrets")
+            plan = ["plan", *inputs, secrets, "false", "no-systemd"]
+            account = SimpleNamespace(pw_uid=990, pw_dir=str(work / "state/engineer"))
+            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(runtime, "readable_without_credentials", return_value=True), \
+                    patch.object(runtime, "require_officer_tool_sources"), \
+                    patch.object(engineer_install, "SUDOERS", sudoers), \
+                    patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
+                    patch.object(runtime.pwd, "getpwnam", lambda _user: account), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                # The installed modes, as a user other than root sees them: root's sudoers and identity records.
+                sudoers.chmod(0o000)
+                identity.chmod(0o000)  # 0700 and root's on a VM: unreadable either way.
+                try:
+                    runtime.main(plan)
+                    self.assertIn("The real run checks ss-fleet-engineer", output.getvalue())
+                    with self.assertRaisesRegex(Invalid, "Cannot read the registration"):
+                        runtime.main(["prepare", *inputs, str(work / "stage"), secrets, "false"])
+                    # What can be read still counts: another account under the Engineer's name is refused.
+                    identity.chmod(0o700)
+                    account.pw_uid = 1234
+                    with self.assertRaisesRegex(Invalid, "outside this fleet"):
+                        runtime.main(plan)
+                finally:
+                    identity.chmod(0o700)
+                    sudoers.chmod(0o600)
 
 
 if __name__ == "__main__":
