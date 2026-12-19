@@ -8,6 +8,8 @@ import socket
 import ssl
 from time import monotonic
 
+from fleet_validate import absolute, channel, host, irc_account_name, mapping, port, require
+
 TIMEOUT = 15
 # An IRC line is at most 512 bytes, CRLF included; a server line, with IRCv3 tags, up to 8191 more.
 LINE_LIMIT = 512
@@ -30,9 +32,16 @@ class IrcSettings:
 
     @classmethod
     def from_mapping(cls, config):
-        """The IRC settings already validated and written by the installer."""
-        return cls(config["host"], config["port"], config["tls"], config["account"], config["password"],
-                   config["channel"], config.get("caFile"))
+        """The IRC settings the installer wrote, as {host, port, tls, account, password, channel[, caFile]}, checked
+        before use."""
+        config = mapping(config, "irc")
+        password, tls = config.get("password"), config.get("tls")
+        require(isinstance(password, str) and password, "irc.password must be set")
+        require(type(tls) is bool, "irc.tls must be true or false")
+        return cls(host=host(config.get("host"), "irc.host"), port=port(config.get("port"), "irc.port"), tls=tls,
+                   account=irc_account_name(config.get("account"), "irc.account"), password=password,
+                   channel=channel(config.get("channel"), "irc.channel"),
+                   ca_file=absolute(config["caFile"], "irc.caFile") if "caFile" in config else None)
 
 
 class IRC:

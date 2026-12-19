@@ -15,9 +15,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_report  # noqa: E402
-from engineer_model import NEXT_STEPS  # noqa: E402
+from engineer_model import MODEL_WORKER, REPORT_NEXT_STEP  # noqa: E402
+import fleet_validate  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
+
+
+MODEL_SETTINGS = {"opencodeConfig": "/etc/example/engineer-opencode.json", "proxyKey": "fixture-proxy-key",
+                  "proxyKeyEnv": engineer.PROXY_KEY_ENV, "model": "example-proxy/example-model#medium",
+                  "sessionModel": {"providerID": "example-proxy", "id": "example-model", "variant": "medium"}}
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 GATEWAY, TIMER = engineer.GATEWAY, "example-medical.timer"
@@ -27,6 +33,7 @@ class FleetVM:
     def __init__(self, path):
         self.path = path
         self.config = {
+            **MODEL_SETTINGS,
             "stateDir": str(path), "checkIntervalSeconds": 15, "fleetConfig": str(path / "fleet.json"),
             "components": {"subspace": {"checkout": None, "ref": "a" * 40}},
             "units": [engineer.GATEWAY, engineer.PROXY],
@@ -88,7 +95,7 @@ class FleetVM:
         elif exe == "systemctl":
             if args[1] == "show":
                 if args[-1] == engineer.REAPPLY:
-                    output = "active\n" if self.reapply_active else "inactive\n"
+                    output = "ActiveState=" + ("active" if self.reapply_active else "inactive") + "\n"
                 elif self.show_rc is not None:
                     rc = self.show_rc
                 elif args[-1] == engineer.GATEWAY and self.gateway_properties:
@@ -209,8 +216,8 @@ class FleetIntegrationTest(unittest.TestCase):
         self.config_path = self.path / "engineer.json"
         self.config_path.write_text(json.dumps(self.vm.config))
         config = engineer.load_config(self.config_path)
-        fleet = engineer.Fleet(config, self.vm.run, lambda _: self.inbox.up, lambda: self.now)
-        self.job = engineer.Engineer(self.db, fleet, config, self.inbox.connect, lambda: self.now, lambda _: None)
+        fleet = engineer.Fleet(config, self.vm.run, lambda _: self.inbox.up, lambda: self.now, lambda _: None)
+        self.job = engineer.Engineer(self.db, fleet, config, self.inbox.connect, lambda: self.now)
 
     def rows(self, query):
         return self.db.execute(query).fetchall()
@@ -381,6 +388,10 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.installer_locked = engineer.INSTALL_LOCK
         self.assertEqual(self.job.fleet.repair(fault()).status,
                          engineer.RepairStatus.BUSY)
+        # An action that only records has no repair.
+        for action in engineer.OBSERVED:
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "only records and reports"):
+                self.job.fleet.repair(fault(action=action))
 
     def test_locked_command_does_not_pass_through_a_childs_exit_75(self):
         child = self.path / "systemctl"
@@ -546,8 +557,11 @@ class FakeFleet:
             self.after_reapply()
         return repair
 
-    def stays_up(self, unit, _sleep):
-        return unit not in self.crashes
+    def verify(self, fault, repair):
+        scan = self.scan()
+        if repair.status is RepairStatus.APPLIED and fault.key in self.crashes:
+            scan = scan.with_fault(engineer.Fault(fault.key, "restarted again", "fixture crash", fault.action))
+        return scan
 
     def installer_lock(self):
         return engineer.LockState.HELD if self.busy else engineer.LockState.FREE
@@ -576,13 +590,11 @@ class EngineerTest(unittest.TestCase):
         self.db = sqlite3.connect(self.path / "engineer.sqlite3")
         self.addCleanup(self.db.close)
         config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15,
-                                         IrcSettings("irc.example.com", 6697, True, "example-engineer",
-                                                     "fixture-password", "#example-fleet"),
+                                         IrcSettings(host="irc.example.com", port=6697, tls=True,
+                                                     account="example-engineer", password="fixture-password",
+                                                     channel="#example-fleet"),
                                          {"subspace": {"checkout": None, "ref": None}}, tuple(self.fleet.units), ())
-        self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now,
-                                     lambda _: None)
-        self.novel = []
-        self.job.novel_fault = self.novel.append
+        self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now)
 
     def rows(self, query):
         return self.db.execute(query).fetchall()
@@ -596,7 +608,7 @@ class EngineerTest(unittest.TestCase):
         self.fleet.works.update({Action.RESTART: False, Action.REAPPLY: False})
         self.passes(1000, 1060, 1120, 1180)
         self.assertEqual(self.fleet.repairs, [(Action.RESTART, GATEWAY), (Action.REAPPLY, None)])
-        self.assertEqual([(item.key, item.action) for item in self.novel], [(GATEWAY, Action.ESCALATE)])
+        self.assertEqual(self.rows("SELECT target, state FROM model_jobs"), [(GATEWAY, "queued")])
         self.assertEqual(self.rows("SELECT cause FROM runs WHERE action='reapply'"),
                          [("restart did not restore the unit",)])
 
@@ -605,7 +617,7 @@ class EngineerTest(unittest.TestCase):
         self.fleet.works.update({Action.START: False, Action.REAPPLY: False})
         self.passes(1000, 1060, 1120)
         self.assertEqual(self.fleet.repairs, [(Action.START, TIMER), (Action.REAPPLY, None)])
-        self.assertEqual([(item.key, item.action) for item in self.novel], [(TIMER, Action.ESCALATE)])
+        self.assertEqual(self.rows("SELECT target, state FROM model_jobs"), [(TIMER, "queued")])
         self.assertEqual(self.rows("SELECT action, outcome FROM runs"),
                          [("start", "unresolved"), ("reapply", "unresolved"), ("escalate", "observed")])
 
@@ -643,7 +655,7 @@ class EngineerTest(unittest.TestCase):
         self.fleet.faults[TIMER] = fault(TIMER, Action.RESTART)
         self.fleet.status = RepairStatus.BUSY
         self.job.check()
-        self.assertEqual(self.rows("SELECT attempts, outcome FROM retry"), [(0, "deferred")])
+        self.assertEqual(self.rows("SELECT attempts, outcome FROM retry"), [])
         self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None)])
         self.assertEqual(self.inbox.messages, [])
         self.fleet.status = None
@@ -655,7 +667,7 @@ class EngineerTest(unittest.TestCase):
         self.fleet.status = RepairStatus.BUSY
         self.job.check()
         self.assertEqual(self.fleet.repairs, [(Action.RESTART, GATEWAY)])
-        self.assertEqual(self.rows("SELECT attempts, outcome FROM retry"), [(0, "deferred")])
+        self.assertEqual(self.rows("SELECT attempts, outcome FROM retry"), [])
         self.assertEqual(self.job.journal.status("lastPass")["deferred"], "installer lock held")
 
     def test_an_installer_or_reapply_in_progress_defers_the_whole_pass(self):
@@ -783,7 +795,7 @@ class EngineerTest(unittest.TestCase):
 
     def test_backoff_is_policy(self):
         restart, reload = fault(), fault(action=Action.RELOAD)
-        cases = ((restart, engineer.Outcome.DEFERRED, 3, False, 0), (restart, engineer.Outcome.UNRESOLVED, 0, True, 60),
+        cases = ((restart, engineer.Outcome.UNRESOLVED, 0, True, 60),
                  (reload, engineer.Outcome.UNRESOLVED, 2, False, 0), (reload, engineer.Outcome.RESTORED, 0, False, 60),
                  (restart, engineer.Outcome.UNRESOLVED, 0, False, 60), (restart, engineer.Outcome.UNRESOLVED, 1, False, 120),
                  (restart, engineer.Outcome.RESTORED, 5, False, 1920), (restart, engineer.Outcome.UNRESOLVED, 6, False, 3600),
@@ -794,7 +806,7 @@ class EngineerTest(unittest.TestCase):
                 self.assertEqual(engineer.backoff(item, outcome, attempts, recovered), delay)
 
     def test_every_outcome_has_its_next_step(self):
-        self.assertEqual(set(NEXT_STEPS), set(engineer.Outcome))
+        self.assertEqual(set(REPORT_NEXT_STEP), set(engineer.Outcome))
 
     def test_health_pass_requires_each_repaired_units_dependent_endpoint(self):
         for unit, endpoint in ((GATEWAY, "gateway endpoint"), (GATEWAY, "officer request"),
@@ -827,15 +839,6 @@ class EngineerTest(unittest.TestCase):
     def test_the_journal_is_created_once_and_an_unknown_version_is_refused(self):
         engineer_journal.prepare(self.db)
         self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (1,))
-        self.db.execute("DROP INDEX model_job_identity")
-        self.db.execute("ALTER TABLE model_jobs ADD COLUMN closed INTEGER NOT NULL DEFAULT 0")
-        self.db.execute("CREATE UNIQUE INDEX model_job_identity ON model_jobs(identity) WHERE kind='request' OR closed=0")
-        self.db.execute("INSERT INTO model_jobs (identity, kind, state, closed) VALUES ('fixture', 'fault', 'held', 1)")
-        self.db.commit()
-        self.db.execute("PRAGMA user_version=2")
-        engineer_journal.prepare(self.db)
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (1,))
-        self.assertEqual(self.rows("SELECT identity, state FROM model_jobs"), [("fixture", "done")])
         self.db.execute("PRAGMA user_version=3")
         with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
             engineer_journal.prepare(self.db)
@@ -857,6 +860,12 @@ class EngineerTest(unittest.TestCase):
 
 
 class ClassifyTest(unittest.TestCase):
+    def test_worker_is_observed_even_when_disabled_or_missing(self):
+        for props in ({}, {"ActiveState": "inactive", "UnitFileState": "disabled"},
+                      {"ActiveState": "failed", "NeedDaemonReload": "yes"}):
+            self.assertIs(engineer.classify(MODEL_WORKER, props, 1000).action, Action.OBSERVE)
+        self.assertIsNone(engineer.classify(MODEL_WORKER, {"ActiveState": "active"}, 1000))
+
     def test_systemd_properties_map_to_skip_fault_or_health(self):
         skip, ok = engineer.SKIP, None
         loaded = {"LoadState": "loaded"}
@@ -897,7 +906,7 @@ class ClassifyTest(unittest.TestCase):
 
 class LoadConfigTest(unittest.TestCase):
     def config(self):
-        return {"fleet": "example-fleet", "stateDir": "/var/lib/example", "fleetConfig": "/etc/example/fleet.json",
+        return {**MODEL_SETTINGS, "fleet": "example-fleet", "stateDir": "/var/lib/example", "fleetConfig": "/etc/example/fleet.json",
                 "checkIntervalSeconds": 300, "units": [GATEWAY],
                 "components": {"subspace": {"checkout": "/opt/example", "ref": None}},
                 "irc": {"host": "irc.example.com", "port": 6697, "tls": True, "account": "example-engineer",
@@ -908,7 +917,7 @@ class LoadConfigTest(unittest.TestCase):
                            ("bücher.example", "xn--bcher-kva.example"), ("192.0.2.10", "192.0.2.10"),
                            ("2001:DB8::1", "2001:db8::1"), ("localhost", "localhost")):
             with self.subTest(host=host):
-                self.assertEqual(engineer.host(host, "irc.host"), name)
+                self.assertEqual(fleet_validate.host(host, "irc.host"), name)
 
     def test_each_wrong_setting_is_named(self):
         cases = [
@@ -933,6 +942,12 @@ class LoadConfigTest(unittest.TestCase):
             (lambda c: c.update(requestOperatorUids=[0, True]), "requestOperatorUids must be a list of Linux user IDs"),
             (lambda c: c.update(requestOperatorUids="0"), "requestOperatorUids must be a list of Linux user IDs"),
             (lambda c: c.update(requestOperatorUids=[2**32 - 1]), "requestOperatorUids must be a list of Linux user"),
+            (lambda c: c.pop("opencodeConfig"), "opencodeConfig must be an absolute path"),
+            (lambda c: c.pop("proxyKey"), "proxyKey must be set"),
+            (lambda c: c.pop("proxyKeyEnv"), "proxyKeyEnv must name the proxy key variable"),
+            (lambda c: c.pop("sessionModel"), "sessionModel must be an object"),
+            (lambda c: c.pop("model"), "model must match sessionModel"),
+            (lambda c: c.update(model="example-proxy/wrong-model"), "model must match sessionModel"),
         ]
         for host in ("-irc.example.com", "irc-.example.com", "a" * 64 + ".example.com", "irc example.com",
                      ".", "irc..example.com", "x" * 250 + ".com", " irc.example.com"):

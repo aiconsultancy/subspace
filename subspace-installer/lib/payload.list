@@ -1,7 +1,8 @@
 # The fleet installer's payload, one file per line: <source> <installed path> <mode> [optional]. The source is
 # relative to subspace-installer/ and the installed path to /opt/subspace-fleet; an installed path of - means the
-# installer reads the file where it is. An optional file is installed and listed only when it is present. install.sh installs these and lists every one in lib/installer-payload.sha256, which
-# the Chief Engineer checks a bootstrap against; dispatch.py ships them all to a VM.
+# installer reads the file where it is. install.sh installs these and lists them in lib/installer-payload.sha256,
+# which the Chief Engineer checks a bootstrap against. An optional file is installed and listed only when it is
+# present, and dispatch.py ships only the required files to a VM.
 install.sh - -
 lib/payload.list - -
 lib/payload.py - -
@@ -29,7 +30,7 @@ lib/engineer_journal.py lib/engineer_journal.py 0755
 lib/engineer_report.py lib/engineer_report.py 0755
 lib/engineer_install.py lib/engineer_install.py 0755
 lib/engineer_launcher.py lib/engineer_launcher.py 0755
-lib/engineer-shell lib/engineer-shell 0755
+lib/engineer_systemd.py lib/engineer_systemd.py 0644
 lib/sessions.py lib/sessions.py 0755
 lib/standard_channels.py lib/standard_channels.py 0755
 lib/fleet_records.py lib/fleet_records.py 0755

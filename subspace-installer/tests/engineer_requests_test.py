@@ -216,18 +216,17 @@ class RequestsTest(Fixture):
         accepted = requests.exchange(submission(), path=self.socket)
         fleet = SimpleNamespace(installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
                                 scan=lambda: engineer.ScanResult({}, {}, True, {}), root=Mock(),
-                                run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "inactive\n"))
-        config = SimpleNamespace(state_dir=self.path, model_settings=self.path / "engineer.json", components={},
-                                 irc=SimpleNamespace(channel="#example-engineering"))
+                                run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "ActiveState=inactive\n"))
+        config = SimpleNamespace(state_dir=self.path, components={}, irc=SimpleNamespace(channel="#example-engineering"))
 
         def answer(_settings, _state_dir, context, job_id, _root):
             self.assertEqual(job_id, accepted["id"])
             self.assertEqual(context["operatorRequest"], submission()["text"])
             return ModelResult(ModelStatus.VERIFIED, "The fixture gateway is responding.")
 
-        with closing(engineer_journal.connect(self.database)) as db, \
-                (self.path / "model-claims.lock").open("a") as lock:
-            jobs.ModelWorker(engineer_journal.Journal(db), fleet, config, lock, invoke=answer).step()
+        with closing(engineer_journal.connect(self.database)) as db:
+            jobs.ModelWorker(engineer_journal.Journal(db), fleet, config, self.path / "engineer.json",
+                             invoke=answer).step()
         receipt = requests.exchange({"op": "status", "id": accepted["id"]}, path=self.socket)
         self.assertEqual((receipt["state"], receipt["result"]), ("done", "The fixture gateway is responding."))
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [(engineer.Outcome.ANSWERED.value,)])

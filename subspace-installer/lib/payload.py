@@ -1,17 +1,17 @@
-"""Parse the fleet installer's payload list without loading the installer. Standard library only.
-
-    python3 payload.py              the rows to install, as <source> <installed path> <mode>
-    python3 payload.py --missing    the optional sources that are absent, one per line
-"""
+"""Parse the fleet installer's payload list without loading the installer. Standard library only. Run as a program,
+it prints the rows to install, as <source> <installed path> <mode>."""
 
 from pathlib import Path
 import sys
 
 PAYLOAD_MODES = {"-", "0644", "0755"}
-
-
 # The installer's own directory, subspace-installer/, which every source is relative to.
 PACKAGE = Path(__file__).resolve().parents[1]
+
+
+def payload_text(text, base):
+    """The payload list: text if given, otherwise base's lib/payload.list."""
+    return (base / "lib/payload.list").read_text() if text is None else text
 
 
 def parse(text):
@@ -33,19 +33,13 @@ def parse(text):
 def payload_entries(text=None, *, optional=True, base=PACKAGE):
     """(source, installed path, mode) rows to install: every required entry, and with optional, each optional one
     present under base."""
-    text = (base / "lib/payload.list").read_text() if text is None else text
-    return [(source, path, mode) for source, path, mode, maybe in parse(text)
+    return [(source, path, mode) for source, path, mode, maybe in parse(payload_text(text, base))
             if not maybe or optional and (base / source).is_file()]
-
-
-def missing(text=None, *, base=PACKAGE):
-    text = (base / "lib/payload.list").read_text() if text is None else text
-    return [source for source, _, _, maybe in parse(text) if maybe and not (base / source).is_file()]
 
 
 if __name__ == "__main__":
     try:
-        for row in ([name] for name in missing()) if sys.argv[1:] == ["--missing"] else payload_entries():
+        for row in payload_entries():
             print(*row)
     except (OSError, ValueError) as error:
         sys.exit(f"subspace-fleet: {error}")
