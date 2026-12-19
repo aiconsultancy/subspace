@@ -101,10 +101,12 @@
 
 # on_target changes $state only inside its own subshell.
 # shellcheck disable=SC2031
-set -euo pipefail
-umask 077
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    set -euo pipefail
+    umask 077
+fi
 
-root=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 home=${SUBSPACE_HOME:-$HOME/.subspace}
 payload_dir=/opt/subspace/bootstrap
 setup_cmd=/opt/subspace/bootstrap/subspace-installer/vm/setup.sh
@@ -160,6 +162,8 @@ usage() {
 
 # Arguments ------------------------------------------------------------------
 
+# Loading the functions does not parse the caller's arguments or run platform checks.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
 case ${1:-} in
     preview-cloudflare)
         shift
@@ -255,6 +259,7 @@ case $os in
     MINGW*|MSYS*|CYGWIN*) die "On Windows, run install.ps1 from PowerShell." ;;
     *) die "Unsupported system $os." ;;
 esac
+fi
 
 # SSH to the target ----------------------------------------------------------
 
@@ -529,76 +534,62 @@ remote_connect() {
 # Payload --------------------------------------------------------------------
 
 payload_source() {
-    local commit origin repo='' dirty=null status
-    # A release archive can sit inside somebody else's checkout. Only use this root's Git metadata.
-    if [ ! -e .git ] || ! commit=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null); then
+    local commit=$1 origin repo='' dirty=null changes
+    shift
+    if [ -z "$commit" ]; then
         printf '{"repo":null,"commit":null,"localChanges":null}\n'
         return
     fi
 
     # Read the first declared URL with a NUL delimiter, so Git does not mask a trailing newline in it.
     IFS= read -r -d '' origin < <(git config --null --get-all remote.origin.url 2>/dev/null) || origin=
-    # Only give the VM HTTPS destinations. Convert SSH only for the unambiguous owner/repo form.
-    local host='(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)'
-    local project='([A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*)'
-    local https="^https://([^/]*@)?(${host}(:[0-9]+)?/.*)$"
-    local ssh="^ssh://([^/]*@)?${host}(:[0-9]+)?/${project}$"
-    local scp="^git@${host}:${project}$"
-    if [[ $origin != *[[:cntrl:]]* ]]; then
-        if [[ ${origin%%[?#]*} =~ $https ]]; then
-            repo=https://${BASH_REMATCH[2]}
-        elif [[ $origin =~ $ssh ]]; then
-            repo=https://${BASH_REMATCH[2]}/${BASH_REMATCH[4]%.git}.git
-        elif [[ $origin =~ $scp ]]; then
-            repo=https://${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}.git
-        fi
+    local https='^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/.*)$'
+    if [[ $origin != *[[:cntrl:]]* && ${origin%%[?#]*} =~ $https ]]; then
+        repo=$(json_string "https://${BASH_REMATCH[2]}")
     fi
-    if [ -n "$repo" ]; then
-        repo=${repo//\\/\\\\}
-        repo=${repo//\"/\\\"}
-        repo=\"$repo\"
-    fi
-
-    if git --no-optional-locks diff --quiet --no-ext-diff --no-textconv HEAD -- 2>/dev/null; then
-        dirty=false
-    else
-        status=$?
-        if [ "$status" -eq 1 ]; then dirty=true; fi
+    if changes=$(git --no-optional-locks status --porcelain --untracked-files=normal -- "$@" 2>/dev/null); then
+        if [ -n "$changes" ]; then dirty=true; else dirty=false; fi
     fi
     printf '{"repo":%s,"commit":"%s","localChanges":%s}\n' "${repo:-null}" "$commit" "$dirty"
 }
 
-send_payload() {
+send_payload() (
     # send_payload [DIR]: the installer goes to /opt/subspace/bootstrap, or DIR for a dry run.
-    local payload_dir=${1:-$payload_dir}
-    say "Copying the installer to $payload_dir on the VM."
+    set -euo pipefail
+    umask 077
+    local destination=${1:-$payload_dir}
+    local -a paths=(subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills)
+    say "Copying the installer to $destination on the VM."
     local -a tar_opts=()
     if tar --help 2>&1 | grep -q -- '--no-xattrs'; then tar_opts+=(--no-xattrs); fi
     if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then tar_opts+=(--no-mac-metadata); fi
     (
-        local metadata archive
+        local metadata archive commit=''
         cd "$root"
+        # A release archive can sit inside somebody else's checkout.
+        if [ -e .git ]; then
+            commit=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || commit=
+        fi
         metadata=$(mktemp -d "${TMPDIR:-/tmp}/subspace-source.XXXXXXXX")
         trap 'rm -rf -- "$metadata"' EXIT
-        payload_source > "$metadata/source.json"
+        payload_source "$commit" "${paths[@]}" > "$metadata/source.json"
         archive=$metadata/payload.tar
-        if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            git ls-files -z --cached --others --exclude-standard -- \
-                subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills |
+        if [ -n "$commit" ]; then
+            git ls-files -z --cached --others --exclude-standard -- "${paths[@]}" |
                 COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} -cf "$archive" --null -T -
         else
             COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
                 --exclude subspace-web/dist \
-                -cf "$archive" subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills
+                -cf "$archive" "${paths[@]}"
         fi
         # bsdtar applies the final -C to paths from -T. Append from a separate directory before compressing.
         COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} -rf "$archive" -C "$metadata" source.json
         gzip -c "$archive"
-    ) | vm sudo -n sh -c "'rm -rf $payload_dir.new && mkdir -p $payload_dir.new && \
-tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $payload_dir.new && \
-chown -R root:root $payload_dir.new && chmod -R go-w $payload_dir.new && \
-rm -rf $payload_dir && mv $payload_dir.new $payload_dir'"
-}
+    ) | vm sudo -n sh -c "'rm -rf $destination.new && mkdir -p $destination.new && \
+tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $destination.new && \
+chown -R root:root $destination.new && chmod -R go-w $destination.new && \
+rm -rf $destination && mv $destination.new $destination'"
+)
 
 on_target() {
     # on_target NAME command...: run one of this script's functions against another saved target.
@@ -1600,6 +1591,8 @@ JS
             fi ;;
     esac
 }
+
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 case $command in
     install) do_install ;;

@@ -43,10 +43,12 @@ Every other option goes to subspace-setup on the VM, for example
   --name "Example Fleet" --rear-admiral Atlas --captains 'Ouzel,Vireo' --admin admiral --demo
 Quote comma-separated lists, such as --toolchains 'node@24,pnpm@9.12.3'.
 #>
-$ErrorActionPreference = 'Stop'
-Set-StrictMode -Version 3
+if ($MyInvocation.InvocationName -ne '.') {
+    $ErrorActionPreference = 'Stop'
+    Set-StrictMode -Version 3
+}
 
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Root = $PSScriptRoot
 $SubspaceHome = if ($env:SUBSPACE_HOME) { $env:SUBSPACE_HOME } else { Join-Path $HOME '.subspace' }
 $PayloadDir = '/opt/subspace/bootstrap'
 $SetupCmd = '/opt/subspace/bootstrap/subspace-installer/vm/setup.sh'
@@ -68,6 +70,8 @@ function Confirm-Step([string]$Question) {
 
 # Arguments ------------------------------------------------------------------
 
+# Dot-sourcing loads the functions without parsing arguments or requiring an SSH client.
+if ($MyInvocation.InvocationName -ne '.') {
 # PowerShell passes an unquoted comma-separated value (--toolchains node@24,pnpm@9.12.3) to a script as an array,
 # which [string] would join with spaces; setup on the VM wants the commas back.
 $list = @(foreach ($value in $args) { if ($value -is [array]) { ($value | ForEach-Object { [string]$_ }) -join ',' } else { $value } })
@@ -135,6 +139,7 @@ $StandaloneAgentsView = $AgentsViewUrl -and -not $RequestedTarget
 
 if ($Command -ne 'skills' -and -not $StandaloneAgentsView -and -not (Get-Command ssh.exe -ErrorAction SilentlyContinue)) {
     Die 'The OpenSSH client is missing. Add it in Settings > System > Optional features > OpenSSH Client, then rerun.'
+}
 }
 
 # Helpers --------------------------------------------------------------------
@@ -459,30 +464,20 @@ function Connect-Target {
 
 # Payload, desktop and tunnel ------------------------------------------------
 
-function Get-PayloadSource([bool]$InGit) {
-    $source = @{ repo = $null; commit = $null; localChanges = $null }
-    # A release archive can sit inside somebody else's checkout.
-    if ($InGit -and (Test-Path -LiteralPath '.git')) {
-        $commit = [string](Invoke-Quiet { & git rev-parse --verify 'HEAD^{commit}' })
-        if ($commit) {
-            $source.commit = $commit
-            # Keep control characters distinct from Git's delimiter, and use the first declared URL.
-            $urls = (Invoke-Quiet { & git config --null --get-all remote.origin.url }) -join "`n"
-            $origin = if ($urls.Contains("`0")) { ($urls -split "`0", 2)[0] } else { '' }
-            if ($origin -notmatch '\p{Cc}') {
-                # Match install.sh: convert SSH only for the unambiguous owner/repo form.
-                $hostPattern = '(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)'
-                $project = '([A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*)'
-                if (($origin -replace '[?#].*', '') -cmatch "^https://([^/]*@)?($hostPattern(:[0-9]+)?/.*)$") {
-                    $source.repo = 'https://' + $Matches[2]
-                } elseif ($origin -cmatch "^ssh://([^/]*@)?$hostPattern(:[0-9]+)?/$project$") {
-                    $source.repo = 'https://' + $Matches[2] + '/' + ($Matches[4] -creplace '\.git$', '') + '.git'
-                } elseif ($origin -cmatch "^git@${hostPattern}:$project$") {
-                    $source.repo = 'https://' + $Matches[1] + '/' + ($Matches[2] -creplace '\.git$', '') + '.git'
-                }
-            }
-            $status = Invoke-Quiet { & git --no-optional-locks diff --quiet --no-ext-diff --no-textconv HEAD --; $LASTEXITCODE }
-            if ($status -in 0, 1) { $source.localChanges = ($status -eq 1) }
+function Get-PayloadSource([string]$Commit, [string[]]$Paths) {
+    $source = [ordered]@{ repo = $null; commit = $null; localChanges = $null }
+    if ($Commit) {
+        $source.commit = $Commit
+        # Keep control characters distinct from Git's delimiter, and use the first declared URL.
+        $urls = (Invoke-Quiet { & git config --null --get-all remote.origin.url }) -join "`n"
+        $origin = if ($urls.Contains("`0")) { ($urls -split "`0", 2)[0] } else { '' }
+        $https = '^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/.*)$'
+        if ($origin -notmatch '\p{Cc}' -and ($origin -replace '[?#].*', '') -cmatch $https) {
+            $source.repo = 'https://' + $Matches[2]
+        }
+        $source.localChanges = Invoke-Quiet {
+            $changes = @(& git --no-optional-locks status --porcelain --untracked-files=normal -- @Paths)
+            if ($LASTEXITCODE -eq 0) { $changes.Count -gt 0 }
         }
     }
     return ($source | ConvertTo-Json -Compress)
@@ -499,12 +494,16 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
         Push-Location $Root
         try {
             $paths = @('subspace-installer', 'subspace-api', 'subspace-web', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
-            $inGit = $false
-            if (Get-Command git -ErrorAction SilentlyContinue) {
-                $inGit = (Invoke-Quiet { & git rev-parse --is-inside-work-tree }) -contains 'true'
+            $commit = ''
+            # A release archive can sit inside somebody else's checkout.
+            if ((Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue)) {
+                $commit = [string](Invoke-Quiet {
+                    $head = & git rev-parse --verify 'HEAD^{commit}'
+                    if ($LASTEXITCODE -eq 0) { $head }
+                })
             }
-            [IO.File]::WriteAllText((Join-Path $scratch 'source.json'), (Get-PayloadSource $inGit))
-            if ($inGit) {
+            [IO.File]::WriteAllText((Join-Path $scratch 'source.json'), (Get-PayloadSource $commit $paths))
+            if ($commit) {
                 $listFile = Join-Path $scratch 'files.txt'
                 & git ls-files --cached --others --exclude-standard -- @paths | Set-Content -Encoding ascii $listFile
                 & tar.exe -cf $archive -T $listFile
@@ -512,18 +511,10 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
                 & tar.exe -cf $archive --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @paths
             }
             if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
-            # bsdtar applies the final -C to paths from -T. Append before compressing, as in install.sh.
-            & tar.exe -rf $archive -C $scratch source.json
+            # Windows tar.exe is bsdtar. @archive copies members without resolving them against -C.
+            & tar.exe -czf $tarball -C $scratch source.json "@$archive"
             if ($LASTEXITCODE -ne 0) { Die 'Could not add the source record to the installer payload.' }
         } finally { Pop-Location }
-        $inputStream = [IO.File]::OpenRead($archive)
-        try {
-            $outputStream = [IO.File]::Create($tarball)
-            try {
-                $gzip = [IO.Compression.GZipStream]::new($outputStream, [IO.Compression.CompressionMode]::Compress)
-                try { $inputStream.CopyTo($gzip) } finally { $gzip.Dispose() }
-            } finally { $outputStream.Dispose() }
-        } finally { $inputStream.Dispose() }
         # The archive goes over SSH's standard input straight into tar, so it never rests in the VM's /tmp.
         $script = "rm -rf $PayloadDir.new && mkdir -p $PayloadDir.new && tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $PayloadDir.new && chown -R root:root $PayloadDir.new && chmod -R go-w $PayloadDir.new && find $PayloadDir.new -name '*.sh' -exec chmod 755 {} + && chmod 755 $PayloadDir.new/subspace-installer/vm/*.py $PayloadDir.new/subspace-installer/lib/*.py && rm -rf $PayloadDir && mv $PayloadDir.new $PayloadDir"
         if ((Send-VmInput $tarball @('sudo', '-n', 'sh', '-c', (Quote-Posix $script))) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
@@ -1239,6 +1230,8 @@ function Invoke-Providers {
     if ($port) { Say "Forwarding port $port so the $provider login can finish in your browser." }
     exit (Invoke-Vm @('sudo', 'subspace-setup', 'providers', 'login', $provider) -Tty -Forward $port)
 }
+
+if ($MyInvocation.InvocationName -eq '.') { return }
 
 switch ($Command) {
     'install' { Invoke-Install }
