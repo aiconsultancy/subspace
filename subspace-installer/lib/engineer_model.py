@@ -13,6 +13,7 @@ import re
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
 PROXY_KEY_ENV = "CLIPROXYAPI_API_KEY"
+MODEL_AGENT, MODEL_STEPS = "engineer", 8
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
@@ -85,12 +86,10 @@ class Outcome(str, Enum):
     MODEL_CONFLICT = "model_conflict"
 
 
-# What a report says comes next after each outcome.
-REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
-              Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
-              Outcome.DEFERRED: "retry after installer exits", Outcome.CLEARED: "monitor",
-              Outcome.ANSWERED: "read the request result", Outcome.BACKOFF: "retry after model backoff",
-              Outcome.MODEL_CONFLICT: "retry after model attempt exits"}
+# Unsettled runs, skipped repairs and private request answers are not reported to IRC.
+REPORT_NEXT_STEP = {Outcome.RESTORED: "monitor", Outcome.UNRESOLVED: "inspect after backoff",
+                    Outcome.OBSERVED: "check dependency", Outcome.CLEARED: "monitor",
+                    Outcome.BACKOFF: "retry after model backoff"}
 
 
 class JobState(str, Enum):
@@ -122,7 +121,8 @@ class Settlement:
     delay: int
     outcome: Outcome
     message: str
-    record_started: bool = True
+    answer: str | None = None
+    verified: bool = False
 
 
 class RepairStatus(Enum):

@@ -22,7 +22,6 @@ lib/irc_client.py lib/irc_client.py 0755
 lib/medical.py lib/medical.py 0755
 lib/engineer.py lib/engineer.py 0755
 lib/engineer_jobs.py lib/engineer_jobs.py 0755
-lib/engineer_lock.py lib/engineer_lock.py 0755
 lib/engineer_model.py lib/engineer_model.py 0755
 lib/engineer_settlement.py lib/engineer_settlement.py 0644
 lib/engineer_probes.py lib/engineer_probes.py 0755
@@ -30,7 +29,8 @@ lib/engineer_journal.py lib/engineer_journal.py 0755
 lib/engineer_report.py lib/engineer_report.py 0755
 lib/engineer_install.py lib/engineer_install.py 0755
 lib/engineer_launcher.py lib/engineer_launcher.py 0755
-lib/engineer_systemd.py lib/engineer_systemd.py 0644
+lib/engineer_systemd.py lib/engineer_systemd.py 0755
+lib/engineer-shell lib/engineer-shell 0755
 lib/sessions.py lib/sessions.py 0755
 lib/standard_channels.py lib/standard_channels.py 0755
 lib/fleet_records.py lib/fleet_records.py 0755

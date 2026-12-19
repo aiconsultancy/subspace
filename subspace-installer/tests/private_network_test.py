@@ -1076,7 +1076,7 @@ esac
         self.assertEqual(literal + "\n", runtime.engineer_install.SUDO_RULE)
         self.assertEqual(rule, runtime.engineer_install.SUDO_RULE)
         # install.sh revokes, and the audit checks, the drop-in the installer writes.
-        drop_in = str(runtime.engineer_install.SUDOERS_D / runtime.ENGINEER_USER)
+        drop_in = str(runtime.engineer_install.SUDOERS_D / runtime.engineer_install.USER)
         install = (VM.parent / "install.sh").read_text()
         self.assertEqual(re.search(r"^revoke_engineer_sudo\(\) \{ rm -f -- (\S+); \}$", install, re.M).group(1), drop_in)
         self.assertEqual(re.search(r"^engineer_sudoers=(\S+)$", (VM / "audit.sh").read_text(), re.M).group(1), drop_in)

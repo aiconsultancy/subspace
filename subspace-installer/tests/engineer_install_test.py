@@ -223,6 +223,7 @@ class SettingsTests(unittest.TestCase):
             path = Path(folder) / "engineer.json"
             path.write_text(json.dumps({**settings, "stateDir": folder}))
             loaded = engineer.load_config(path)
+            engineer.check_model_settings(path)
             with patch.object(engineer.jobs.ModelWorker, "loop", autospec=True) as loop, patch.object(engineer.os, "umask"):
                 engineer.main(["model-worker", "--config", str(path)])
             loop.assert_called_once()
@@ -246,11 +247,18 @@ class SettingsTests(unittest.TestCase):
         subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, '.'); import engineer_install; "
                         "sys.exit('engineer' in sys.modules)"], cwd=lib, check=True)
 
+    def test_payload_shell_scrubs_the_proxy_key(self):
+        lib = Path(__file__).resolve().parents[1] / "lib"
+        manifest = (lib / "payload.list").read_text().splitlines()
+        self.assertIn("lib/engineer-shell lib/engineer-shell 0755", manifest)
+        self.assertIn(f"unset {runtime.PROXY_KEY_ENV}", (lib / "engineer-shell").read_text().splitlines())
+        subprocess.run(["/bin/sh", lib / "engineer-shell", "-c", f'test -z "${{{runtime.PROXY_KEY_ENV}+set}}"'],
+                       env={runtime.PROXY_KEY_ENV: "fixture-proxy-key"}, check=True)
+
     def test_settings_carry_the_proxy_key_beside_the_model_profile_and_each_install_rewrites_it(self):
         cfg = enabled(requestAccounts=["operator"])
         with tempfile.TemporaryDirectory() as folder:
             etc = Path(folder)
-            (etc / "lib").mkdir()
             written = {}
 
             def write(path, content, mode, group="root"):
@@ -269,8 +277,6 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(settings["sessionModel"], runtime.session_model(choice))
                 self.assertEqual(profile["agents"]["engineer"]["steps"], 8)
                 self.assertEqual(profile["shell"], str(runtime.APP / "lib/engineer-shell"))
-                shell = etc / "lib/engineer-shell"
-                self.assertIn(f"unset {runtime.PROXY_KEY_ENV}", shell.read_text().splitlines())
                 self.assertEqual((profile["plugins"], profile["mcp"]), ([], {"servers": {}}))
                 key = cfg["proxy"]["key"]
                 self.assertEqual((settings["opencodeConfig"], settings["proxyKey"], settings["proxyKeyEnv"]),
@@ -282,7 +288,6 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(settings["model"], profile["model"])
                 self.assertEqual(written, {"engineer.json": (0o640, "ss-fleet-engineer"),
                                            "engineer-opencode.json": (0o640, "ss-fleet-engineer"),
-                                           "engineer-shell": (0o755, "root"),
                                            **{unit: (0o644, "root") for unit in settings["units"]}})
                 self.assertEqual(sorted(path.name for path in etc.glob("engineer*")),
                                  ["engineer-opencode.json", "engineer.json"])

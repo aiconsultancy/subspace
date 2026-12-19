@@ -25,6 +25,7 @@ action, how often it was tried, when it may be tried again and how the last try 
 """
 
 from contextlib import closing, contextmanager
+from dataclasses import replace
 import json
 import sqlite3
 import time
@@ -93,7 +94,7 @@ class Journal:
         run = dict(row) if row is not None else None
         if run is not None and run["verification"] is not None:
             run["verification"] = json.loads(run["verification"])
-        return {"lastPass": self.status("lastPass"), "lastRun": run, "modelJobs": self.job_counts(self.db),
+        return {"lastPass": self.status("lastPass"), "lastRun": run, "modelJobs": self.job_counts(),
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
     def now(self):
@@ -213,11 +214,10 @@ class Journal:
                     "result": result}
         return None
 
-    @staticmethod
-    def job_counts(db):
-        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='model_jobs'").fetchone():
+    def job_counts(self):
+        if not self.db.execute("SELECT 1 FROM sqlite_schema WHERE name='model_jobs'").fetchone():
             return {}
-        return dict(db.execute("SELECT state, COUNT(*) FROM model_jobs GROUP BY state"))
+        return dict(self.db.execute("SELECT state, COUNT(*) FROM model_jobs GROUP BY state"))
 
     def jobs(self, clause, *args):
         cursor = self.db.cursor()
@@ -246,39 +246,51 @@ class Journal:
             return self.jobs("WHERE id=?", job.id).fetchone() if changed else None
 
     def defer_job(self, job, delay, *, scan_failed=False):
-        """Retry before inference begins, without recording a run or using a model attempt."""
+        """Reschedule a queued job without recording a run or using a model attempt."""
+        if job.state is JobState.QUEUED:
+            with self.db:
+                self._defer_queued(job, delay, scan_failed)
+
+    def _defer_queued(self, job, delay, scan_failed):
+        now = self.now()
+        self.db.execute("UPDATE model_jobs SET due=?, scan_failures=? WHERE id=? AND state=? AND attempts=? AND due<=?",
+                        (now + delay, job.scan_failures + 1 if scan_failed else 0,
+                         job.id, JobState.QUEUED.value, job.attempts, now))
+
+    def requeue_unstarted(self, job, delay):
+        """Undo this exact claim after recovery finds no published attempt, then apply queued deferral."""
         with self.db:
-            now = self.now()
-            self.db.execute("UPDATE model_jobs SET state=?, due=?, attempts=attempts-?, started=NULL, scan_failures=? "
-                            "WHERE id=? AND state=? AND attempts=? AND started IS ? AND due<=?",
-                            (JobState.QUEUED.value, now + delay, int(job.state is JobState.RUNNING),
-                             job.scan_failures + 1 if scan_failed else 0, job.id, job.state.value, job.attempts,
-                             job.started, now))
+            if self.db.execute("UPDATE model_jobs SET state=?, attempts=attempts-1, started=NULL "
+                               "WHERE id=? AND state=? AND attempts=? AND started=?",
+                               (JobState.QUEUED.value, job.id, JobState.RUNNING.value,
+                                job.attempts, job.started)).rowcount:
+                self._defer_queued(replace(job, attempts=job.attempts - 1), delay, False)
 
     def settle_job(self, job, settlement, fault, verification, report):
         with self.db:
             changed = self.db.execute("UPDATE model_jobs SET state=?, due=?, result=?, started=NULL "
                                       "WHERE id=? AND state=? AND attempts=? AND started IS ?",
-                                      (settlement.state.value, self.now() + settlement.delay, settlement.message,
+                                      (settlement.state.value, self.now() + settlement.delay,
+                                       settlement.answer or settlement.message,
                                        job.id, job.state.value, job.attempts, job.started)).rowcount
             if not changed:
                 return False
-            started = job.started if settlement.record_started else None
-            run = self.start(fault, self.now() if started is None else started)
+            run = self.start(fault, self.now() if job.started is None else job.started)
             self.finish(run, settlement.outcome, verification)
             if report is not None:
                 self.queue_report(run, report(run))
             return True
 
-    def retire_jobs(self, scan, only_job=None):
-        """Only a verified restoration closes an open fault; requests settle independently."""
+    def retire_jobs(self, scan):
+        """Close restored or no longer watched faults; never retire a request or a running attempt."""
         states = (JobState.QUEUED.value, JobState.HELD.value)
         with self.db:
-            for job in self.jobs("WHERE kind='fault' AND state IN (?,?) AND (? IS NULL OR id=?)",
-                                 *states, only_job, only_job).fetchall():
-                if scan.restored(job.target):
-                    retired = self.db.execute("UPDATE model_jobs SET state=?, result=coalesce(result,'cleared before launch') "
+            for job in self.jobs("WHERE kind='fault' AND state IN (?,?)", *states).fetchall():
+                unwatched = scan.config_ok is True and not scan.covers(job.target)
+                if unwatched or scan.restored(job.target):
+                    reason = "target no longer watched" if unwatched else "cleared before launch"
+                    retired = self.db.execute("UPDATE model_jobs SET state=?, result=coalesce(result,?) "
                                               "WHERE id=? AND state=? AND attempts=?",
-                                              (JobState.DONE.value, job.id, job.state.value, job.attempts)).rowcount
+                                              (JobState.DONE.value, reason, job.id, job.state.value, job.attempts)).rowcount
                     if retired:
                         self.db.execute("DELETE FROM retry WHERE target=? AND action=?", (job.target, Action.ESCALATE.value))

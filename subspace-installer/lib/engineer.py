@@ -4,6 +4,7 @@
 import argparse
 from contextlib import closing
 from dataclasses import dataclass, replace
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -15,13 +16,13 @@ import time
 
 import engineer_jobs as jobs
 from engineer_journal import Journal
-from engineer_lock import pass_lock
+from engineer_launcher import check_model_settings
 from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFIG, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT,
-                            IRC_CHECK, LADDER, OBSERVED, PROXY, PROXY_KEY_ENV, REAPPLY, REPORTED_CHECKS, SELF, SUDO,
+                            IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SUDO,
                             SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report
-from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, transient, unit_state
+from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, flags, show, transient, unit_state
 from fleet_validate import UNIT, Invalid, absolute, checked_name, mapping, require
 from irc_client import IrcError, IrcSettings, connection
 
@@ -48,10 +49,6 @@ SETTLE_SECONDS = 10
 HELD_LIMIT = 30 * 60
 
 
-def flags(output):
-    return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
-
-
 @dataclass(frozen=True)
 class EngineerConfig:
     """The settings the Engineer uses, from engineer.json, which the installer writes for it."""
@@ -59,14 +56,10 @@ class EngineerConfig:
     fleet_config: str
     interval: int
     irc: IrcSettings
-    components: dict
+    checkout: Path | None  # components.subspace.checkout, for a reapply.
     units: tuple
     skipped_units: tuple
-
-    @property
-    def checkout(self):
-        value = self.components["subspace"].get("checkout")
-        return Path(value) if value is not None else None
+    pins: dict[str, str | None]
 
 
 class Fleet:
@@ -83,9 +76,25 @@ class Fleet:
         return self.run(*SUDO, *map(str, args), **kwargs)
 
     def unit_properties(self, name):
-        result = self.run(SYSTEMCTL, "show", "--property=" + PROPERTIES, "--", name, capture=True)
+        result = show(name, PROPERTIES, self.run)
         props = flags(result.stdout)
         return props if result.returncode == 0 or props.get("LoadState") in INVALID_LOAD else {}
+
+    def recent_error_ids(self, unit):
+        if not unit or not UNIT.fullmatch(unit):
+            return []
+        result = self.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", unit, "-n", "8",
+                           "--since=-15min", "-p", "err", "--output=json", "--output-fields=MESSAGE_ID", capture=True)
+        ids = []
+        if result.returncode == 0:
+            for line in (result.stdout or "").splitlines():
+                try:
+                    value = json.loads(line).get("MESSAGE_ID", "")
+                    if re.fullmatch(r"[a-f0-9]{32}", value):
+                        ids.append(value)
+                except (AttributeError, TypeError, ValueError):
+                    pass
+        return ids
 
     def scan(self):
         probes = Probes(self.run, self.root)
@@ -275,7 +284,8 @@ class Engineer:
         # A claim committed before begin wins; later claims see the started repair and wait.
         if not observe and jobs.conflicts(self.journal, self.fleet, fault):
             outcome = Outcome.MODEL_CONFLICT
-            self.journal.settle(run, fault, outcome, {"checks": scan.checks(), "actionSucceeded": None}, retry_after=None)
+            _, _, verification = self.verdict(fault, scan)
+            self.journal.settle(run, fault, outcome, verification, retry_after=None)
             return scan, outcome
         repair = None
         if not observe:
@@ -342,7 +352,7 @@ class Engineer:
             return
         scan = self.fleet.scan()
         self.reconcile(scan)
-        skipped = []
+        extra, skipped = {}, []
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # Re-scan after each action so one repair cannot cause redundant restarts of other affected units, and
         # attempt each later fault as the latest scan sees it.
@@ -351,69 +361,72 @@ class Engineer:
                 scan, outcome = self.attempt(self.next_fault(current), scan)
                 if outcome is Outcome.MODEL_CONFLICT:
                     skipped.append(key)
+                    extra["skippedRepairs"] = skipped
                 elif outcome is Outcome.DEFERRED:
-                    self.defer(**({"skippedRepairs": skipped} if skipped else {}))
+                    self.defer(**extra)
                     return
         self.journal.set_status("installerHeldSince", None)
         self.journal.expire(scan.faults)
         self.journal.retire_jobs(scan)
-        self.record_pass(scan, **({"skippedRepairs": skipped} if skipped else {}))
+        self.record_pass(scan, **extra)
         if scan.endpoints.get(IRC_CHECK):
             self.flush()
 
 
 def load_config(path):
-    """Read installed health settings and validate the model group without keeping its proxy key in memory."""
+    """The Engineer's health settings. Model settings are checked only by the worker."""
     data = mapping(json.loads(path.read_text()), "Engineer configuration")
     interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
     state_dir, fleet_config = (absolute(data.get(key), key) for key in ("stateDir", "fleetConfig"))
     components = mapping(data.get("components"), "components")
     require("subspace" in components, "components must include subspace")
+    checkout, pins = None, {}
     for name, component in components.items():
         component = mapping(component, f"components.{name}")
         ref = component.get("ref", "")
         require(ref is None or isinstance(ref, str) and SHA.fullmatch(ref),
                 f"components.{name}.ref must be a full lowercase commit SHA or null")
+        pins[name] = ref
         if component.get("checkout") is not None:
-            checkout = Path(absolute(component["checkout"], f"components.{name}.checkout"))
+            component_checkout = Path(absolute(component["checkout"], f"components.{name}.checkout"))
             if name == "subspace":
-                require(checkout != checkout.parent and ".." not in checkout.parts,
+                require(component_checkout != component_checkout.parent and ".." not in component_checkout.parts,
                         "components.subspace.checkout must name a non-root directory without '..'")
+                checkout = component_checkout
     irc_settings = IrcSettings.from_mapping(data.get("irc"))
     checked_name(irc_settings.account, IRC_ACCOUNT, "irc.account")
     units = data.get("units")
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
-    absolute(data.get("opencodeConfig"), "opencodeConfig")
-    require(isinstance(data.get("proxyKey"), str) and data["proxyKey"].strip(), "proxyKey must be set")
-    require(data.get("proxyKeyEnv") == PROXY_KEY_ENV, "proxyKeyEnv must name the proxy key variable")
-    session = mapping(data.get("sessionModel"), "sessionModel")
-    part = re.compile(r"[^/\s#\x00-\x1f\x7f]+")
-    require(all(isinstance(value, str) and part.fullmatch(value)
-                for value in (session.get("providerID"), session.get("id"), session.get("variant", "default"))),
-            "sessionModel must identify a provider and model, with an optional variant")
-    model = f"{session['providerID']}/{session['id']}" + (f"#{session['variant']}" if "variant" in session else "")
-    require(data.get("model") == model, "model must match sessionModel")
-    return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, components,
-                          tuple(unit for unit in supported if unit not in SELF), skipped)
+    return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout,
+                          tuple(unit for unit in supported if unit not in SELF), skipped, pins)
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
     while True:
-        with pass_lock(lock) as acquired:
-            if acquired:
-                try:
-                    engineer.check()
-                except BAD_INPUT:
-                    engineer.observe_only(Fault(CONFIG, "invalid or unreadable", "installed health input was invalid"),
-                                          config_ok=False)
-            elif once:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if once:
                 print("Engineer pass already running.")
-        if once:
-            return
-        sleep(engineer.config.interval if acquired else 1)
+                return
+            sleep(1)
+            continue
+        else:
+            try:
+                engineer.check()
+            except BAD_INPUT:
+                # Never expose malformed input or let it end supervision. As any other fault, it is reported once
+                # and then backs off until a pass succeeds.
+                engineer.observe_only(Fault(CONFIG, "invalid or unreadable", "installed health input was invalid"),
+                                      config_ok=False)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            if once:
+                return
+        sleep(engineer.config.interval)
 
 
 def main(argv=None):
@@ -429,14 +442,16 @@ def main(argv=None):
     if args.verb == "status":
         print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
         return
+    worker = args.verb == "model-worker"
+    if worker:
+        check_model_settings(settings)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(sqlite3.connect(database)) as db:
-        fleet = Fleet(config)
-        if args.verb == "model-worker":
-            jobs.ModelWorker(Journal(db), fleet, config, settings).loop()
-        else:
-            with (directory / "check.lock").open("a") as lock:
-                run_passes(Engineer(db, fleet, config), lock, once=args.verb == "check")
+    if worker:
+        with closing(sqlite3.connect(database)) as db:
+            jobs.ModelWorker(Journal(db), Fleet(config), config, settings).loop()
+        return
+    with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
+        run_passes(Engineer(db, Fleet(config), config), lock, once=args.verb == "check")
 
 
 if __name__ == "__main__":

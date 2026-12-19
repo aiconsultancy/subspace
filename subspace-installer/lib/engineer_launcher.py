@@ -12,9 +12,9 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import time
 
-from engineer_install import MODEL_AGENT, MODEL_STEPS
-from engineer_model import ENGINEER_USER, PROXY_KEY_ENV, ModelStatus
+from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS, PROXY_KEY_ENV, ModelStatus
 from engineer_systemd import ACTIVE_UNIT_STATES, STOPPED_UNIT_STATES, command, transient, unit_state
+from fleet_validate import absolute, mapping, model_reference, require
 
 
 INSTALL_ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +26,20 @@ ANSWER_BYTES = (RECEIPT_LIMIT - len(b'{"status":"verified","answer":""}')) // 2
 RUNTIME_SECONDS = 300
 ATTEMPT_STARTED = "started"
 PROJECT_FILES = (".git", ".opencode", ".claude", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md")
+MODEL_PART = re.compile(r"[^/\s#\x00-\x1f\x7f]+")
+
+
+def check_model_settings(settings):
+    """Validate the model worker's installed settings without retaining proxy credentials."""
+    data = mapping(json.loads(settings.read_text()), "Engineer configuration")
+    absolute(data.get("opencodeConfig"), "opencodeConfig")
+    require(isinstance(data.get("proxyKey"), str) and data["proxyKey"].strip(), "proxyKey must be set")
+    require(data.get("proxyKeyEnv") == PROXY_KEY_ENV, "proxyKeyEnv must name the proxy key variable")
+    session = mapping(data.get("sessionModel"), "sessionModel")
+    parts = (session.get("providerID"), session.get("id"), session.get("variant", "default"))
+    require(all(isinstance(value, str) and MODEL_PART.fullmatch(value) for value in parts),
+            "sessionModel must identify a provider and model, with an optional variant")
+    require(data.get("model") == model_reference(*parts[:2], session.get("variant")), "model must match sessionModel")
 
 
 @dataclass(frozen=True)
@@ -160,7 +174,7 @@ def wait_for_unit(unit, run, sleep):
         raise OSError("Could not confirm model unit stopped")
 
 
-def read_receipt(private):
+def read_receipt(private) -> ModelResult | None:
     try:
         with (private / "result.json").open("rb") as receipt:
             data = receipt.read(RECEIPT_LIMIT + 1)
@@ -168,7 +182,7 @@ def read_receipt(private):
             result = json.loads(data)
             return ModelResult(ModelStatus(result["status"]), result["answer"])
     except FileNotFoundError:
-        return ModelResult(ModelStatus.STOPPED)
+        return None
     except (OSError, KeyError, TypeError, ValueError):
         pass
     return ModelResult(ModelStatus.UNVERIFIED)
@@ -204,12 +218,12 @@ def publish_attempt(private, context):
 
 def recover(private):
     result = read_receipt(private)
-    if result.status is not ModelStatus.STOPPED:
+    if result is not None:
         return result
     try:
         (private / ATTEMPT_STARTED).touch(exist_ok=False)
     except FileExistsError:
-        return read_receipt(private)  # The child may have finished between the first read and claim.
+        return read_receipt(private) or ModelResult(ModelStatus.STOPPED)
     result = ModelResult(ModelStatus.SYSTEMD_FAILED)
     write_receipt(private, result)
     return result
@@ -233,8 +247,7 @@ def model_run(settings, state_dir, context, job_id, root, *, run=command, sleep=
         transient(root, unit, (sys.executable, __file__, str(private), str(settings)),
                   f"User={ENGINEER_USER}", "UMask=0077", f"RuntimeMaxSec={RUNTIME_SECONDS}",
                   "TimeoutStopSec=5", "StandardOutput=null")
-    else:
-        wait_for_unit(unit, run, sleep)
+    wait_for_unit(unit, run, sleep)
     return recover(private)
 
 

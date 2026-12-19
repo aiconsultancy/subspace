@@ -3144,9 +3144,11 @@ environment variable its model profile reads the key from.
 settings and repair agent, with no key, MCP servers or plugins. The launcher
 keeps receipts for recovery; systemd enforces the deadline with `RuntimeMaxSec`.
 It refuses managed OpenCode config and project files in its directory or parents.
-A provider failure before any tools ran backs off for 5, 15 and 60 minutes,
-then holds. Active attempts are recovered, not replayed. Health status lists
-repairs skipped because they overlap a model attempt.
+Provider failures before any model output or tools, unavailable settings or
+credentials (`UNAVAILABLE`), and systemd failures that never started inference
+(`SYSTEMD_FAILED`) back off for 5, 15 and 60 minutes, then hold. Active attempts
+are recovered, not replayed. Health status lists repairs skipped because they
+overlap a model attempt.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.

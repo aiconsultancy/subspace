@@ -15,14 +15,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_report  # noqa: E402
-from engineer_model import MODEL_WORKER, REPORT_NEXT_STEP  # noqa: E402
+from engineer_model import MODEL_WORKER, PROXY_KEY_ENV, REPORT_NEXT_STEP  # noqa: E402
 import fleet_validate  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
 
 MODEL_SETTINGS = {"opencodeConfig": "/etc/example/engineer-opencode.json", "proxyKey": "fixture-proxy-key",
-                  "proxyKeyEnv": engineer.PROXY_KEY_ENV, "model": "example-proxy/example-model#medium",
+                  "proxyKeyEnv": PROXY_KEY_ENV, "model": "example-proxy/example-model#medium",
                   "sessionModel": {"providerID": "example-proxy", "id": "example-model", "variant": "medium"}}
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
@@ -33,7 +33,6 @@ class FleetVM:
     def __init__(self, path):
         self.path = path
         self.config = {
-            **MODEL_SETTINGS,
             "stateDir": str(path), "checkIntervalSeconds": 15, "fleetConfig": str(path / "fleet.json"),
             "components": {"subspace": {"checkout": None, "ref": "a" * 40}},
             "units": [engineer.GATEWAY, engineer.PROXY],
@@ -417,11 +416,14 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertNotIn("setupInputs", self.vm.config)
         component = self.vm.config["components"]["subspace"]
         component["checkout"] = str(self.path / "bootstrap")
+        self.vm.config["components"]["other"] = {"checkout": str(self.path / "other"), "ref": None}
         for pin in (None, "a" * 40, "b" * 64, "A" * 40, "main", "123"):
             component["ref"] = pin
             config_path.write_text(json.dumps(self.vm.config))
             if pin in (None, "a" * 40):
-                self.assertEqual(engineer.load_config(config_path).checkout, self.path / "bootstrap")
+                config = engineer.load_config(config_path)
+                self.assertEqual(config.checkout, self.path / "bootstrap")
+                self.assertEqual(config.pins, {"subspace": pin, "other": None})
             else:
                 with self.assertRaisesRegex(Invalid, "full lowercase commit SHA"):
                     engineer.load_config(config_path)
@@ -582,7 +584,7 @@ class EngineerTest(unittest.TestCase):
                                          IrcSettings(host="irc.example.com", port=6697, tls=True,
                                                      account="example-engineer", password="fixture-password",
                                                      channel="#example-fleet"),
-                                         {"subspace": {"checkout": None, "ref": None}}, tuple(self.fleet.units), ())
+                                         None, tuple(self.fleet.units), (), {"subspace": None})
         self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now)
 
     def rows(self, query):
@@ -794,8 +796,10 @@ class EngineerTest(unittest.TestCase):
             with self.subTest(action=item.action, outcome=outcome, attempts=attempts, recovered=recovered):
                 self.assertEqual(engineer.backoff(item, outcome, attempts, recovered), delay)
 
-    def test_every_outcome_has_its_next_step(self):
-        self.assertEqual(set(REPORT_NEXT_STEP), set(engineer.Outcome))
+    def test_reportable_outcomes_have_next_steps(self):
+        excluded = {engineer.Outcome.STARTED, engineer.Outcome.ANSWERED, engineer.Outcome.DEFERRED,
+                    engineer.Outcome.MODEL_CONFLICT}
+        self.assertEqual(set(REPORT_NEXT_STEP), set(engineer.Outcome) - excluded)
 
     def test_health_pass_requires_each_repaired_units_dependent_endpoint(self):
         for unit, endpoint in ((GATEWAY, "gateway endpoint"), (GATEWAY, "officer request"),
@@ -894,7 +898,7 @@ class ClassifyTest(unittest.TestCase):
 
 class LoadConfigTest(unittest.TestCase):
     def config(self):
-        return {**MODEL_SETTINGS, "fleet": "example-fleet", "stateDir": "/var/lib/example", "fleetConfig": "/etc/example/fleet.json",
+        return {"fleet": "example-fleet", "stateDir": "/var/lib/example", "fleetConfig": "/etc/example/fleet.json",
                 "checkIntervalSeconds": 300, "units": [GATEWAY],
                 "components": {"subspace": {"checkout": "/opt/example", "ref": None}},
                 "irc": {"host": "irc.example.com", "port": 6697, "tls": True, "account": "example-engineer",
@@ -927,12 +931,6 @@ class LoadConfigTest(unittest.TestCase):
             (lambda c: c["irc"].update(tls="yes"), "irc.tls must be true or false"),
             (lambda c: c["irc"].update(caFile="ca.pem"), "irc.caFile must be an absolute path"),
             (lambda c: c.update(units="all"), "units must be a list"),
-            (lambda c: c.pop("opencodeConfig"), "opencodeConfig must be an absolute path"),
-            (lambda c: c.pop("proxyKey"), "proxyKey must be set"),
-            (lambda c: c.pop("proxyKeyEnv"), "proxyKeyEnv must name the proxy key variable"),
-            (lambda c: c.pop("sessionModel"), "sessionModel must be an object"),
-            (lambda c: c.pop("model"), "model must match sessionModel"),
-            (lambda c: c.update(model="example-proxy/wrong-model"), "model must match sessionModel"),
         ]
         for host in ("-irc.example.com", "irc-.example.com", "a" * 64 + ".example.com", "irc example.com",
                      ".", "irc..example.com", "x" * 250 + ".com", " irc.example.com"):
@@ -951,6 +949,26 @@ class LoadConfigTest(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.stderr.strip(), "Engineer configuration: irc.host must be a host name.")
             self.assertNotIn("synthetic-password", result.stderr)
+
+    def test_only_the_model_worker_requires_the_model_group(self):
+        fields = {"opencodeConfig": "opencodeConfig must be an absolute path", "proxyKey": "proxyKey must be set",
+                  "proxyKeyEnv": "proxyKeyEnv must name the proxy key variable", "sessionModel": "sessionModel must be an object",
+                  "model": "model must match sessionModel"}
+        with TemporaryDirectory() as folder, patch.object(engineer.os, "umask"):
+            path = Path(folder) / "engineer.json"
+            valid = {**self.config(), **MODEL_SETTINGS, "stateDir": str(Path(folder) / "engineer")}
+            for key, message in fields.items():
+                with self.subTest(key=key):
+                    invalid = {**valid, key: None}
+                    path.write_text(json.dumps(invalid))
+                    with patch.object(engineer, "run_passes") as run:
+                        engineer.main(["check", "--config", str(path)])
+                    run.assert_called_once()
+                    with self.assertRaisesRegex(Invalid, message):
+                        engineer.main(["model-worker", "--config", str(path)])
+            path.write_text(json.dumps({**valid, "model": "example-proxy/different#medium"}))
+            with self.assertRaisesRegex(Invalid, "model must match sessionModel"):
+                engineer.check_model_settings(path)
 
 
 if __name__ == "__main__":

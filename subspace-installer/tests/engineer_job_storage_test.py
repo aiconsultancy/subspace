@@ -13,7 +13,7 @@ from engineer_journal import Journal  # noqa: E402
 from engineer_launcher import ModelResult  # noqa: E402
 from engineer_model import (Action, Fault, GATEWAY, GATEWAY_CHECK, Job, JobState, ModelStatus, OFFICER_CHECK,  # noqa: E402
                             Outcome, PROXY, PROXY_CHECK, ScanResult)
-from engineer_settlement import Skip, settle  # noqa: E402
+from engineer_settlement import settle  # noqa: E402
 
 
 VERIFIED = ModelResult(ModelStatus.VERIFIED, "Gateway diagnosis is complete.")
@@ -31,12 +31,13 @@ class SettlementTest(unittest.TestCase):
             (None, 1, VERIFIED, UP, (JobState.HELD, 0, Outcome.RESTORED)),
             (None, 1, VERIFIED, None, (JobState.HELD, 0, Outcome.UNRESOLVED)),
             (None, 1, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 300, Outcome.BACKOFF)),
+            (None, 1, ModelResult(ModelStatus.UNAVAILABLE), DOWN, (JobState.QUEUED, 300, Outcome.BACKOFF)),
+            (None, 1, ModelResult(ModelStatus.SYSTEMD_FAILED), DOWN, (JobState.QUEUED, 300, Outcome.BACKOFF)),
             (None, 2, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 900, Outcome.BACKOFF)),
             (None, 3, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 3600, Outcome.BACKOFF)),
             (None, 4, PROVIDER_DOWN, DOWN, (JobState.HELD, 0, Outcome.UNRESOLVED)),
             (None, 1, UNVERIFIED, DOWN, (JobState.HELD, 0, Outcome.UNRESOLVED)),
-            (None, 1, Skip.INTERRUPTED, DOWN, (JobState.HELD, 0, Outcome.UNRESOLVED)),
-            (None, 1, Skip.INTERRUPTED, UP, (JobState.HELD, 0, Outcome.CLEARED)),
+            (None, 1, UNVERIFIED, UP, (JobState.HELD, 0, Outcome.CLEARED)),
             ("fixture request", 2, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 900, Outcome.BACKOFF)),
             ("fixture request", 2, UNVERIFIED, DOWN, (JobState.HELD, 0, Outcome.UNRESOLVED)),
             ("fixture request", 1, VERIFIED, None, (JobState.DONE, 0, Outcome.ANSWERED)),
@@ -45,9 +46,10 @@ class SettlementTest(unittest.TestCase):
                 job = Job(1, GATEWAY, request, JobState.RUNNING, attempts, 1000)
                 settlement = settle(job, result, scan)
                 self.assertEqual((settlement.state, settlement.delay, settlement.outcome), expected)
-                self.assertEqual(settlement.record_started, result is not Skip.INTERRUPTED)
+                self.assertEqual(settlement.verified, result.status is ModelStatus.VERIFIED)
                 if settlement.outcome is Outcome.ANSWERED:
-                    self.assertEqual(settlement.message, VERIFIED.answer)
+                    self.assertEqual(settlement.answer, VERIFIED.answer)
+                    self.assertNotIn(VERIFIED.answer, settlement.message)
 
     def test_running_unit_with_failed_endpoint_is_not_restored(self):
         for unit, check in ((GATEWAY, GATEWAY_CHECK), (GATEWAY, OFFICER_CHECK), (PROXY, PROXY_CHECK)):
@@ -86,7 +88,7 @@ class StorageTest(unittest.TestCase):
         self.db.execute("DROP TRIGGER reject_job")
         for _ in range(2):
             self.journal.begin(ESCALATION, enqueue=True)
-        self.assertEqual(self.journal.job_counts(self.db), {"queued": 1})
+        self.assertEqual(self.journal.job_counts(), {"queued": 1})
 
     def test_claim_is_exclusive_and_waits_out_a_started_repair(self):
         self.journal.begin(ESCALATION, enqueue=True)
@@ -114,6 +116,8 @@ class StorageTest(unittest.TestCase):
             self.assertEqual((job.attempts, job.scan_failures), (0, 1))
             running = journal.claim(job)
             journal.defer_job(running, 60)
+            self.assertEqual(journal.running_jobs(), [running])
+            journal.requeue_unstarted(running, 60)
             self.assertIsNone(journal.due_job())
             self.assertIsNone(journal.summary()["lastRun"])
             self.assertEqual(journal.pending_reports(), [])
@@ -134,9 +138,9 @@ class StorageTest(unittest.TestCase):
         self.assertTrue(self.journal.settle_job(job, settlement, MODEL_FAULT, {}, str))
         self.assertFalse(self.journal.settle_job(job, settlement, MODEL_FAULT, {}, str))
         self.assertEqual(self.journal.pending_reports(), [(2, "2")])
-        self.assertEqual(self.journal.job_counts(self.db), {"held": 1})
+        self.assertEqual(self.journal.job_counts(), {"held": 1})
         self.journal.retire_jobs(UP)
-        self.assertEqual(self.journal.job_counts(self.db), {"done": 1})
+        self.assertEqual(self.journal.job_counts(), {"done": 1})
         self.journal.begin(ESCALATION, enqueue=True)
         self.assertNotEqual(self.journal.due_job().id, job.id)
 
