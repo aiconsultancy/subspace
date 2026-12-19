@@ -309,9 +309,15 @@ class Engineer:
 
     @staticmethod
     def healthy_since(last_pass, key, since):
-        """Whether lastPass records fresh, non-deferred health for key."""
-        return (last_pass is not None and last_pass["at"] >= since and "deferred" not in last_pass
-                and last_pass.get("checks", {}).get(key) is True)
+        """Read lastPass: Unix seconds in at, booleans by name in checks, and fault names in faults.
+
+        A deferred pass has deferred (a reason), and may omit checks and faults. Incomplete or invalid records
+        do not prove health.
+        """
+        if not isinstance(last_pass, dict) or "deferred" in last_pass:
+            return False
+        at, checks = last_pass.get("at"), last_pass.get("checks")
+        return type(at) is int and at >= since and isinstance(checks, dict) and checks.get(key) is True
 
     def observe_only(self, fault, config_ok=None, **extra):
         """Record fault without changing anything, report it once, and send any queued reports."""

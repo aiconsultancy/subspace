@@ -70,6 +70,8 @@ class Fault:
 
 
 class ReportState(str, Enum):
+    """The journal's delivery state for an IRC report."""
+
     QUEUED = "queued"
     SENDING = "sending"
     SENT = "sent"

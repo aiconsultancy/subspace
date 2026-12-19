@@ -44,18 +44,13 @@ try:
         # Use the source model only to locate the installation, never as a fallback for installed modules.
         lib = runpy.run_path(str(lib / "engineer_model.py"))["APP"] / "lib"
     sys.path.insert(0, str(lib))
+    from engineer_model import ReportState
     import engineer
     from engineer_install import SUDOERS_D, USER as ENGINEER_ACCOUNT
     from engineer_journal import Journal
     import engineer_model as model
-    from engineer_model import ReportState
     import engineer_probes as probes
-
-    for owner, attrs in ((Journal, ("read_only", "status", "runs_since", "reports_since", "totals")),
-                         (engineer.Engineer, ("healthy_since",))):
-        for attr in attrs:
-            getattr(owner, attr)
-except (ImportError, AttributeError):
+except ImportError:
     if __name__ != "__main__":
         raise
     sys.exit("engineer-acceptance: missing or outdated Engineer libraries; reinstall the fleet before retrying")
@@ -182,16 +177,17 @@ class Harness:
         return result
 
     def wait_for(self, description, check):
+        """Poll a check returning (unmet, found); return found once nothing remains unmet."""
         start = self.clock()
         self.log(f"waiting up to {self.minutes} min: {description}")
         while True:
-            unmet = check()
+            unmet, found = check()
             if not unmet:
-                break
+                self.log(f"passed after {int(self.clock() - start)}s: {description}")
+                return found
             if self.clock() - start >= self.minutes * 60:
                 raise Failure(f"timed out: {description}; still unmet: {', '.join(unmet)}")
             self.sleep(self.poll)
-        self.log(f"passed after {int(self.clock() - start)}s: {description}")
 
     # The Engineer's view ---------------------------------------------------------------------------------------
 
@@ -236,11 +232,11 @@ class Harness:
     def active(self, unit):
         return self.systemctl("is-active", "--quiet", "--", unit).returncode == 0
 
-    def gateway_restored(self, officer_ok):
+    def gateway_restored(self, officer_ok, broken_at):
         active, dashboard, officer = self.active(model.GATEWAY), self.probes.gateway().ok, officer_ok()
         with Journal.read_only(self.database) as journal:
             restored = journal.runs_since(self.t0, target=model.GATEWAY, outcome=model.Outcome.RESTORED)
-            healthy = engineer.Engineer.healthy_since(journal.status("lastPass"), model.GATEWAY, self.t0)
+            healthy = engineer.Engineer.healthy_since(journal.status("lastPass"), model.GATEWAY, broken_at)
         return [label for label, ok in (("gateway active", active), ("dashboard endpoint", dashboard),
                                         ("officer request", officer), ("restored run", restored),
                                         ("fresh health pass", healthy)) if not ok]
@@ -275,12 +271,33 @@ class Harness:
             raise Failure("could not stop the gateway")
 
     @contextmanager
-    def gateway_stopped(self):
+    def gateway_stopped(self, *breaks):
+        """Keep the gateway cleanup armed, undoing each break before any fallback start."""
         with ExitStack() as undo:
             with defer_interrupts():
                 undo.callback(self.guarded, self.start_gateway, "cleanup: ")
+                for change in breaks:
+                    undo.enter_context(change)
                 self.stop_gateway()
+                broken_at = int(self.clock())
+            yield broken_at
+
+    @contextmanager
+    def settings_unreadable(self, path):
+        before = mode_owner(path)
+
+        def restore():
+            if mode_owner(path) != before:
+                mode, uid, gid = before
+                os.chown(path, uid, gid)
+                os.chmod(path, mode)
+                self.log("cleaned up: restored the settings file's mode and owner")
+
+        try:
+            os.chmod(path, 0o600)
             yield
+        finally:
+            self.guarded(restore, "cleanup: ")
 
     def break_gateway(self):
         officer_ok = self.officer_check()
@@ -289,26 +306,13 @@ class Harness:
         self.log(f"settings before: mode {before[0]:o}, owner {before[1]}:{before[2]}")
         self.record("gateway-before.out", self.unit_state(model.GATEWAY))
 
-        def restore():
-            if mode_owner(settings) != before:
-                mode, uid, gid = before
-                os.chown(settings, uid, gid)
-                os.chmod(settings, mode)
-                self.log("cleaned up: restored the settings file's mode and owner")
-
         def check():
-            unmet = self.gateway_restored(officer_ok)
+            unmet = self.gateway_restored(officer_ok, broken_at)
             if mode_owner(settings) != before:
                 unmet.append("settings mode/owner")
-            return unmet
+            return unmet, None
 
-        with ExitStack() as undo:
-            with defer_interrupts():
-                # The stack restores the mode before a restart, including if stop is interrupted.
-                undo.callback(self.guarded, self.start_gateway, "cleanup: ")
-                undo.callback(self.guarded, restore, "cleanup: ")
-                os.chmod(settings, 0o600)
-                self.stop_gateway()
+        with self.gateway_stopped(self.settings_unreadable(settings)) as broken_at:
             self.log("gateway broken and stopped; no operator action until the Engineer restores it")
             self.wait_for("the Engineer restores the gateway, its dashboard socket and an officer request", check)
 
@@ -409,32 +413,29 @@ class Harness:
 
     def queued_report(self):
         officer_ok = self.officer_check()
-        report_id = None
 
         def queued():
-            nonlocal report_id
             with Journal.read_only(self.database) as journal:
                 reports = journal.reports_since(self.t0, state=ReportState.QUEUED, target=model.GATEWAY)
-            if not reports:
-                return ["queued gateway report"]
-            report_id = reports[0]["run"]
-            return []
+            return ([], reports[0]["run"]) if reports else (["queued gateway report"], None)
 
-        with self.irc_blocked(), self.gateway_stopped():
-            self.wait_for("a gateway repair report is queued while IRC is unreachable", queued)
-
-        def delivered():
-            unmet = self.gateway_restored(officer_ok)
+        def delivered(report_id, broken_at):
+            unmet = self.gateway_restored(officer_ok, broken_at)
             with Journal.read_only(self.database) as journal:
                 sent = journal.reports_since(self.t0, state=ReportState.SENT, target=model.GATEWAY)
             if not any(report["run"] == report_id for report in sent):
                 unmet.append(f"report {report_id} sent")
-            return unmet
+            return unmet, None
 
-        self.wait_for(f"report {report_id} is sent and the gateway is restored", delivered)
-        with Journal.read_only(self.database) as journal:
-            if journal.reports_since(self.t0, state=ReportState.UNCERTAIN):
-                raise Failure("a report is uncertain: IRC delivery could not be confirmed")
+        with ExitStack() as gateway:
+            with self.irc_blocked():
+                broken_at = gateway.enter_context(self.gateway_stopped())
+                report_id = self.wait_for("a gateway repair report is queued while IRC is unreachable", queued)
+
+            self.wait_for(f"report {report_id} is sent and the gateway is restored", lambda: delivered(report_id, broken_at))
+            with Journal.read_only(self.database) as journal:
+                if journal.reports_since(self.t0, state=ReportState.UNCERTAIN):
+                    raise Failure("a report is uncertain: IRC delivery could not be confirmed")
         self.log(f"report {report_id} queued, then sent, with no report left uncertain")
 
     def inventory(self):

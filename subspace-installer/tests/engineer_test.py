@@ -57,7 +57,6 @@ class FleetVM:
         self.files = {}
         self.restarts_after = {}  # unit: properties systemctl show gives once it has been shown this many times
         self.commands = []
-        self.exit_codes: dict[str, int] = {}
 
     def settings_broken(self):
         return self.gateway_setting_broken
@@ -129,13 +128,8 @@ class FleetVM:
                         self.gateway_properties = None
                     if args[-1] == engineer.PROXY:
                         self.proxy_up = True
-                if args[1] == "start":
-                    rc = self.exit_codes.get("start", 0)
-                    if not rc and args[-1] == engineer.GATEWAY:
-                        self.gateway_up = not self.settings_broken()
-                        rc = int(not self.gateway_up)
-                    elif not rc and self.repair_works:
-                        self.unit_properties[args[-1]] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+                if args[1] == "start" and self.repair_works:
+                    self.unit_properties[args[-1]] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
             else:
                 raise AssertionError(args)
         elif exe == "systemd-run":
@@ -146,7 +140,7 @@ class FleetVM:
                     "--property=StandardError=journal"} <= set(args)
             assert kwargs["timeout"] is None and not any("RuntimeMaxSec" in arg for arg in args)
             assert str(self.tree() / "subspace-installer/install.sh") in args and "/run/subspace-setup.lock" in args
-            rc = self.exit_codes.get("systemd-run", 75 if self.reapply_contended else int(not self.repair_works))
+            rc = 75 if self.reapply_contended else int(not self.repair_works)
             if not rc:
                 self.gateway_up, self.gateway_properties, self.dashboard = True, None, True
                 self.fix_gateway_settings()
@@ -181,15 +175,13 @@ class FleetVM:
             elif url == "http://127.0.0.1:3001/api/v1/me":
                 account = self.settings["rearAdmiral"].get("account", self.settings["rearAdmiral"]["id"])
                 assert not root and kwargs["input"] == f"X-Subspace-Agent: {account}\n"
-                rc = self.exit_codes.get("officer", 0)
                 output = "200" if self.officer_up else "000"
             else:
                 raise AssertionError(url)
         elif exe == "runuser":
             self.assert_root(root)
             assert {"-u", "ss-" + self.settings["rearAdmiral"]["id"], "/api/v1/me"} <= set(args)
-            rc = self.exit_codes.get("officer", int(not (self.gateway_up and not self.settings_broken()
-                                                        and self.officer_up)))
+            rc = int(not (self.gateway_up and not self.settings_broken() and self.officer_up))
         else:
             raise AssertionError(args)
         return CompletedProcess(args, rc, output, error)

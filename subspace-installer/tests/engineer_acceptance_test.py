@@ -36,6 +36,7 @@ class FakeVM(FleetVM):
         super().__init__(test.db.parent)
         self.test, self.calls, self.gateway_up, self.blocked = test, [], True, False
         self.polls, self.repair_after, self.nft_batches = 0, 2, []
+        self.exit_codes: dict[str, int] = {}
         self.config = json.loads(test.config_path.read_text())
         self.settings = json.loads(test.fleet.read_text())
         self.gateway_data = test.gateway_data
@@ -72,6 +73,11 @@ class FakeVM(FleetVM):
                 if self.blocked:
                     self.engineer()
                 return done()
+            elif args[1] == "start":
+                assert args[2:] == ("--", GATEWAY)
+                code = self.exit_codes.get("start", 0) or int(self.settings_broken())
+                self.gateway_up = not code
+                return done(code)
             elif args[1] == "is-active":
                 self.polls += 1
                 if not self.gateway_up and not self.blocked and self.repair_after and self.polls >= self.repair_after:
@@ -108,7 +114,7 @@ class FakeVM(FleetVM):
             return done(self.exit_codes.get("sudo -l", 0), f"User {args[-1]} may run: nothing\n")
         # Only the harness itself runs as root. Engineer passes and officer probes still go through
         # the shared fixture's privilege checks with their original argv.
-        if name in {"cat", "test", "curl"} or (name == "systemctl" and args[1:2] == ("start",)):
+        if args[:2] != acceptance.engineer.SUDO:
             args = (*acceptance.engineer.SUDO, *args)
         return self.run(*args, **kwargs)
 
@@ -222,7 +228,7 @@ class AcceptanceDryRun(unittest.TestCase):
 
     def test_a_failing_officer_request_keeps_waiting_then_times_out(self):
         self.write_fleet({"url": "https://api.private.test/api", "enrolment": True})
-        self.vm.exit_codes["officer"] = 1
+        self.vm.officer_up = False
         with patch.object(acceptance.probes, "fleet_input", wraps=acceptance.probes.fleet_input) as parse:
             status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual(parse.call_count, 1)
@@ -340,16 +346,41 @@ class AcceptanceDryRun(unittest.TestCase):
         status, outcome, _ = self.run_scenario("break-gateway", "--yes")
         self.assertEqual(status, 1)
 
+    def test_a_healthy_pass_after_harness_start_but_before_stop_is_not_fresh(self):
+        vm = self.vm
+        check = vm.engineer
+        before_stop = {}
+
+        def commands(*args, **kwargs):
+            if args[1:2] == ("show",) and not before_stop:
+                check()
+                with engineer_journal.Journal.read_only(self.db) as journal:
+                    before_stop.update(journal.status("lastPass"))
+                self.assertTrue(before_stop["checks"][GATEWAY])
+            if args[1:2] == ("stop",):
+                self.now += 1
+            return vm(*args, **kwargs)
+
+        def stale():
+            check()
+            with contextlib.closing(sqlite3.connect(self.db)) as db:
+                engineer_journal.Journal(db).set_status("lastPass", before_stop)
+
+        self.vm, vm.engineer = commands, stale
+        status, outcome, _ = self.run_scenario("break-gateway", "--yes")
+        self.assertEqual(status, 1)
+        self.assertTrue(outcome.endswith("still unmet: fresh health pass"), outcome)
+
     def test_an_unhealthy_or_deferred_last_pass_is_not_a_restoration(self):
         self.vm.gateway_up = False
         self.vm.engineer()
         harness = acceptance.Harness("break-gateway", 2, [], self.paths, run=self.vm, clock=self.clock)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             journal = engineer_journal.Journal(db)
-            self.assertEqual(harness.gateway_restored(lambda: True), [])
+            self.assertEqual(harness.gateway_restored(lambda: True, harness.t0), [])
             for updates in ({"checks": {GATEWAY: False}}, {"deferred": "installer lock held"}):
                 journal.set_status("lastPass", {"at": harness.t0, "checks": {GATEWAY: True}, **updates})
-                self.assertEqual(harness.gateway_restored(lambda: True), ["fresh health pass"])
+                self.assertEqual(harness.gateway_restored(lambda: True, harness.t0), ["fresh health pass"])
 
     def test_after_reboot_needs_the_engineer_before_the_first_login(self):
         self.vm.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [5_000_000],
@@ -393,7 +424,7 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertFalse(any("systemd-run" in call for call in self.vm.calls))
 
     def test_reinstall_reports_contention_separately(self):
-        self.vm.exit_codes["systemd-run"] = acceptance.engineer.INSTALLER_BUSY
+        self.vm.reapply_contended = True
         status, outcome, _ = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (1, "failed: the installer is busy; retry after it exits"))
 
@@ -450,6 +481,18 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("add chain inet engineer_acceptance out", batch)
         self.assertIn("add rule inet engineer_acceptance out meta skuid ss-fleet-engineer tcp dport 6697 reject", batch)
         self.assertIn("queued, then sent, with no report left uncertain", text)
+
+    def test_queued_report_does_not_start_the_gateway_until_after_the_second_wait(self):
+        self.vm.repair_after = 0
+        self.vm.repair_works = False
+        status, outcome, _ = self.run_scenario("queued-report", "--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("is sent and the gateway is restored; still unmet: gateway active", outcome)
+        self.assertNotRegex(outcome.split("still unmet: ", 1)[1], r"report \d+ sent")
+        evidence = next(self.paths.out.iterdir())
+        log = (evidence / "log.txt").read_text()
+        self.assertLess(log.index("IRC egress unblocked"), log.index("is sent and the gateway is restored"))
+        self.assertLess(log.index("is sent and the gateway is restored"), log.index("cleaned up: started the gateway"))
 
     def test_queued_report_waits_for_the_gateways_report_not_an_earlier_irc_one(self):
         status, outcome, text = self.run_scenario("queued-report", "--yes")
@@ -575,10 +618,7 @@ class InstalledLibraryTests(unittest.TestCase):
             for old_library in (False, True):
                 with self.subTest(old_library=old_library):
                     if old_library:
-                        for module in source.parent.glob("*.py"):
-                            if module.name != "engineer_journal.py":
-                                (install / "lib" / module.name).symlink_to(module)
-                        (install / "lib/engineer_journal.py").write_text("class Journal: pass\n")
+                        (install / "lib" / source.name).write_text("# Installed before ReportState was introduced.\n")
                     result = subprocess.run([sys.executable, "-IB", script, "--help"], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 1)
                     self.assertEqual(result.stdout, "")
