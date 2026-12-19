@@ -13,6 +13,7 @@ use crate::policy::navigation_allowed;
 
 #[cfg(feature = "agentsview")]
 mod agentsview;
+mod asset_pool;
 #[cfg(target_os = "macos")]
 mod cookies;
 #[cfg(target_os = "macos")]
@@ -304,8 +305,8 @@ fn install_bridge<'a>(
         })
 }
 
-/// Serve the board's app folder at its private origin. Each request reads
-/// its file on its own thread, off the UI thread.
+/// Serve the board's app folder at its private origin on the bounded asset pool,
+/// off the UI thread.
 fn serve_app<'a>(
     builder: wry::WebViewBuilder<'a>,
     app: &AppFolder,
@@ -318,7 +319,7 @@ fn serve_app<'a>(
         let (root, board) = (root.clone(), board.clone());
         let method = request.method().as_str().to_owned();
         let uri = request.uri().to_string();
-        std::thread::spawn(move || {
+        asset_pool::dispatch(move || {
             responder.respond(response(
                 serve(&root, &board, &method, &uri),
                 bridge_enabled,
