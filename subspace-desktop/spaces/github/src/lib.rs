@@ -579,8 +579,7 @@ impl Github {
 
     // ---- Rows, search and stored choices ---------------------------------------------
 
-    fn rebuild(&mut self, cx: &mut Context<Self>) {
-        self.now = model::now_seconds();
+    fn rebuild_current_item_index(&mut self) {
         if let Some(account) = self
             .account
             .as_deref()
@@ -588,6 +587,11 @@ impl Github {
         {
             account.rebuild_item_index();
         }
+    }
+
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.now = model::now_seconds();
+        self.rebuild_current_item_index();
         let account = self.account.clone().unwrap_or_default();
         let mut groups = rows::groups(self.section_items(), &account, self.now, self.status_filter);
         self.prioritise_repositories(&mut groups, cx);
