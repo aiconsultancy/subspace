@@ -7,6 +7,7 @@ none of them depends on another for them. Standard library only.
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+import re
 
 
 ETC = Path("/etc/subspace-fleet")
@@ -15,6 +16,8 @@ GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
+# The Engineer's IRC SASL account: an IRC account that is also a fleet slug, so lower case and no underscore.
+IRC_ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 # The Engineer's own units, which it never repairs.
 SELF = {ENGINEER_SERVICE, REAPPLY}
 # The names of a pass's checks, as the journal, status and reports show them.

@@ -30,6 +30,7 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_install
+from engineer_model import IRC_ACCOUNT as ENGINEER_IRC_ACCOUNT
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -45,7 +46,6 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import ACCOUNT as ENGINEER_ACCOUNT, SLUG as ENGINEER_SLUG
 from fleet_validate import Invalid, absolute, account as irc_account, channel, host, port, require
 from fleet_validate import member_id as validate_member_id, slug as fleet_slug
 import web
@@ -266,9 +266,9 @@ def irc_password(value, irc, label):
         string(value, label, 256)
 
 
-def dedicated_irc_account(value, role, irc, agents, expression=ERGO_ACCOUNT, others=()):
+def dedicated_irc_account(value, role, irc, agents, others=()):
     """A service account's IRC account, which no officer, allowed person, IRC operator or other service uses."""
-    name = pattern(value, expression, f"{role} IRC account")
+    name = pattern(value, ERGO_ACCOUNT, f"{role} IRC account")
     reserved = {*irc["allowedAccounts"], *(person["account"] for person in agents), *others}
     if irc["mode"] == "local":
         reserved.add(irc["compose"]["operator"])
@@ -1332,8 +1332,8 @@ def engineer_config(value, irc, agents, medical):
     if not boolean(value.get("enabled", False)):
         return None
     require("account" in value, "engineer.account is required when the Chief Engineer is on.")
-    pattern(value["account"], ENGINEER_SLUG, "engineer IRC account")
-    account_name = dedicated_irc_account(value["account"], "engineer", irc, agents, ENGINEER_ACCOUNT,
+    pattern(value["account"], ENGINEER_IRC_ACCOUNT.pattern, "engineer IRC account")
+    account_name = dedicated_irc_account(value["account"], "engineer", irc, agents,
                                          [medical["account"]] if medical else [])
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
@@ -2259,10 +2259,13 @@ def extra_sources(cfg, directory, partial=False):
             contents = private_file(ENROLMENT_TOKEN, optional=True, dir_fd=root)
             if contents is not None:
                 files[ENROLMENT_TOKEN,] = contents
-        for service, paths in (("medical", (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD)), ("engineer", (ENGINEER_IRC_PASSWORD,))):
+        # Each service's credentials, and whether the directory may be left out: the Engineer's IRC password can be
+        # generated (engineer_install.credentials).
+        services = (("medical", (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD), False), ("engineer", (ENGINEER_IRC_PASSWORD,), True))
+        for service, paths, optional in services:
             if not cfg[service]:
                 continue
-            optional = partial or service == "engineer"
+            optional = partial or optional
             with private_directory(service, root) as service_dir:
                 require(optional or service_dir is not None, f"Supply credentials in the {service} secrets directory.")
                 if service_dir is not None:

@@ -16,11 +16,11 @@ import sys
 import time
 
 from engineer_journal import Journal, report_line
-from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_CHECK, NEXT_STEP,
-                            NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS, Action,
-                            Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
+from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT, IRC_CHECK,
+                            NEXT_STEP, NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS,
+                            Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units, mapping
-from fleet_validate import UNIT, Invalid, absolute, account, channel, host, port, require, slug
+from fleet_validate import UNIT, Invalid, absolute, channel, checked_name, host, port, require
 from irc_client import IrcError, IrcSettings, connection
 
 
@@ -370,7 +370,7 @@ def load_config(path):
                         "components.subspace.checkout must name a non-root directory without '..'")
                 checkout = path
     irc = mapping(data.get("irc"), "irc")
-    name = slug(account(irc.get("account"), "irc.account"), "irc.account")
+    name = checked_name(irc.get("account"), IRC_ACCOUNT, "irc.account")
     password, tls = irc.get("password"), irc.get("tls")
     require(isinstance(password, str) and password, "irc.password must be set")
     require(type(tls) is bool, "irc.tls must be true or false")
