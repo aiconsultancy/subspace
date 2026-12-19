@@ -4254,7 +4254,7 @@ class EngineerTests(unittest.TestCase):
         self.assertIsNone(validate(example_config(), officer_secrets(), check_files=False)["engineer"])
         self.assertEqual(self.enabled()["engineer"], {
             "account": "example-engineer", "channel": "#example-fleet-starbase", "checkIntervalSeconds": 300,
-            "model": "claude-proxy/claude-opus-5-5", "deploymentRepository": None})
+            "model": "claude-proxy/claude-opus-5-5", "requestAccounts": [], "deploymentRepository": None})
         self.assertEqual(self.enabled(checkIntervalSeconds=60, model="openai-proxy/gpt-6.2-sol#high",
                                       channel="#example-fleet-ouzel")["engineer"]["checkIntervalSeconds"], 60)
         for settings, message in (
@@ -4267,6 +4267,14 @@ class EngineerTests(unittest.TestCase):
                 ({"checkIntervalSeconds": 86401}, "between 60 and 86400"),
                 ({"checkIntervalSeconds": "300"}, "between 60 and 86400"),
                 ({"model": "bad model"}, "engineer model"),
+                ({"model": "claude-opus-5-5"}, "claude-proxy/<model>"),
+                ({"model": "other-proxy/claude-opus-5-5"}, "claude-proxy/<model>"),
+                ({"requestAccounts": "operator"}, "up to 50 IRC accounts"),
+                ({"requestAccounts": ["Operator"]}, "engineer request account"),
+                ({"requestAccounts": ["operator", "operator"]}, "must be unique"),
+                ({"requestAccounts": ["example-ouzel"]}, "not fleet officers or service accounts"),
+                ({"requestAccounts": ["example-medical"]}, "not fleet officers or service accounts"),
+                ({"requestAccounts": ["example-engineer"]}, "not fleet officers or service accounts"),
                 ({"channel": "starbase"}, ""),
                 ({"deploymentRepository": "git@example.com:example/deployment.git"}, "deploymentRepository Git URL"),
                 ({"deploymentRepository": "https://user@example.com/example/deployment.git"},
@@ -4277,6 +4285,8 @@ class EngineerTests(unittest.TestCase):
                 config["medical"]["enabled"] = True
                 config["engineer"] = {"enabled": True, "account": "example-engineer", **settings}
                 validate(config, officer_secrets(), check_files=False)
+        self.assertEqual(self.enabled(requestAccounts=["operator", "example-admin"])["engineer"]["requestAccounts"],
+                         ["operator", "example-admin"])
         config = example_config()
         config["engineer"] = {"enabled": True}
         with self.assertRaisesRegex(Invalid, "missing a required field"):
@@ -4295,7 +4305,7 @@ class EngineerTests(unittest.TestCase):
         self.assertEqual(runtime.extra_snapshot(cfg, None, {"engineer": first}, True)["engineer"], first)
         self.assertEqual(runtime.extra_snapshot({**cfg, "engineer": None}, None, {"engineer": first}, True)["engineer"], {})
 
-    def render(self, root, cfg, units=("subspace-fleet-gateway.service",), payload=None):
+    def render(self, root, cfg, units=("subspace-fleet-gateway.service",), payload=None, uids=None):
         def write(path, content, mode=0o600, group="root", **_options):
             path.write_text(content)
             path.chmod(mode)
@@ -4321,6 +4331,12 @@ class EngineerTests(unittest.TestCase):
             stack.enter_context(patch.object(runtime, "account", lambda _user, home: home.mkdir(exist_ok=True) or home))
             stack.enter_context(patch.object(runtime.os, "fchown", lambda *_args: None))
             stack.enter_context(patch.object(Path, "lstat", as_root))
+            (root / "tmpfiles.d").mkdir(exist_ok=True)
+            stack.enter_context(patch.object(runtime, "ENGINEER_SOCKETS", root / "run"))
+            stack.enter_context(patch.object(runtime, "ENGINEER_TMPFILES", root / "tmpfiles.d" / "engineer.conf"))
+            stack.enter_context(patch.object(runtime, "directory", lambda *args: written.__setitem__("directory", args)))
+            stack.enter_context(patch.object(runtime.pwd, "getpwnam",
+                                             lambda user: SimpleNamespace(pw_uid=(uids or {})[user])))
             rendered = runtime.engineer_units(cfg, {"irc-password": "fixture-engineer-password"}, list(units))
         return rendered, written
 
@@ -4356,7 +4372,8 @@ class EngineerTests(unittest.TestCase):
             self.assertEqual(sorted(settings), sorted(["fleet", "stateDir", "fleetConfig", "setupInputs",
                                                        "deploymentRepository", "deploymentRepositoryUrl",
                                                        "components", "units", "irc",
-                                                       "checkIntervalSeconds", "model"]))
+                                                       "checkIntervalSeconds", "model", "modelProxyPort",
+                                                       "requestAccounts", "requestOperatorUids"]))
             self.assertEqual(settings["units"], ["subspace-fleet-gateway.service", *units])
             self.assertEqual(settings["stateDir"], str(root / "STATE" / "engineer"))
             self.assertEqual(settings["components"]["stargate"]["ref"], cfg["stargate"]["ref"])
@@ -4427,6 +4444,72 @@ class EngineerTests(unittest.TestCase):
                     lines = errors.getvalue().splitlines()
                     self.assertEqual(len(lines), int(warned))
                     self.assertTrue(all(line.startswith("subspace-fleet: warning: ") for line in lines))
+
+    @unittest.skipUnless(os.access(runtime.VISUDO, os.X_OK), "needs visudo")
+    def test_model_access_and_the_request_path(self):
+        config = example_config()
+        config["operatorUsers"] = ["operator"]
+        config["engineer"] = {"enabled": True, "account": "example-engineer", "requestAccounts": ["operator"]}
+        cfg = validate(config, officer_secrets(), check_files=False)
+        key = cfg["proxy"]["key"]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _, written = self.render(root, cfg, uids={"operator": 1700})
+            settings = json.loads(written["engineer.json"][0])
+            self.assertEqual((settings["modelProxyPort"], settings["requestAccounts"], settings["requestOperatorUids"]),
+                             (cfg["proxy"]["port"], ["operator"], [0, 1700]))
+            # The key reaches the service only as a credential, from a root-only file.
+            for name in ("engineer.json", "engineer-opencode.json", "subspace-fleet-engineer.service",
+                         "subspace-fleet-engineer-daily.service"):
+                self.assertNotIn(key, written[name][0], name)
+            self.assertEqual(written["engineer-proxy-key"], (key + "\n", 0o600, "root"))
+            for name in ("subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service"):
+                self.assertIn(f"LoadCredential=proxy-key:{root / 'ETC' / 'engineer-proxy-key'}",
+                              written[name][0].splitlines())
+            template, mode, group = written["engineer-opencode.json"]
+            self.assertEqual((mode, group), (0o640, "ss-fleet-engineer"))
+            self.assertEqual(json.loads(template), {"model": "claude-proxy/claude-opus-5-5", "providers": {
+                "claude-proxy": runtime.model_provider(cfg, "claude", ["claude-opus-5-5"])}})
+            self.assertEqual(json.loads(template)["providers"]["claude-proxy"]["settings"]["apiKey"],
+                             "{env:CLIPROXYAPI_API_KEY}")
+            self.assertEqual(written["engineer.conf"][0], f"d {root / 'run'} 0731 root ss-fleet-engineer -\n")
+            self.assertEqual(written["directory"], (root / "run", 0o731, "root", "ss-fleet-engineer"))
+            # A rerun writes the same; a rotated key follows; turning the Engineer off removes it all.
+            self.assertEqual(self.render(root, cfg, uids={"operator": 1700})[1], written)
+            rotated = {**cfg, "proxy": {**cfg["proxy"], "key": "fixture-rotated-proxy-key"}}
+            self.assertEqual(self.render(root, rotated, uids={"operator": 1700})[1]["engineer-proxy-key"][0],
+                             "fixture-rotated-proxy-key\n")
+            self.render(root, {**cfg, "engineer": None})
+            for path in (root / "ETC" / "engineer-proxy-key", root / "ETC" / "engineer-opencode.json",
+                         root / "tmpfiles.d" / "engineer.conf"):
+                self.assertFalse(path.exists(), path)
+
+    def test_the_engineer_reaches_the_model_proxy_and_nothing_else(self):
+        config = example_config()
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        on = validate(config, officer_secrets(), check_files=False)
+        uids = {runtime.VIEW: 701, "ss-atlas": 702, "ss-ouzel": 703, runtime.GATEWAY: 704, runtime.ENGINEER: 790}
+
+        def rules(cfg):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "identity").mkdir()
+                with patch.object(runtime, "STATE", root), patch.object(runtime, "ETC", root), \
+                        patch.object(runtime, "SYSTEMD", root), \
+                        patch.object(runtime, "write", side_effect=lambda path, content, *_: path.write_text(content)), \
+                        patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+                        patch.object(runtime.network, "resolvers", return_value=[]):
+                    runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098})
+                    return (root / "firewall.nft").read_text().splitlines()
+
+        before, after = rules({**on, "engineer": None}), rules(on)
+        changed = [(old, new) for old, new in zip(before, after) if old != new]
+        port = on["proxy"]["port"]
+        self.assertEqual(len(before), len(after))
+        self.assertEqual(changed, [(f'        oifname "lo" tcp dport {port} meta skuid != {{ 0, 702, 703, 704 }} '
+                                    "reject with tcp reset",
+                                    f'        oifname "lo" tcp dport {port} meta skuid != {{ 0, 702, 703, 704, 790 }} '
+                                    "reject with tcp reset")])
 
     def test_a_rule_visudo_refuses_is_never_installed(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(runtime, "VISUDO", "/bin/false"):
