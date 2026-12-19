@@ -21,11 +21,11 @@ def flags(output):
     return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
 
 
-def show(unit, properties, run=command):
+def show(unit, properties, run):
     return run(SYSTEMCTL, "show", "--property=" + properties, "--", unit, capture=True)
 
 
-def unit_state(unit, run=command):
+def unit_state(unit, run):
     shown = show(unit, "ActiveState,LoadState", run)
     fields = flags(shown.stdout) if shown.returncode == 0 else {}
     # --collect can remove a finished unit before a restarted worker queries it.

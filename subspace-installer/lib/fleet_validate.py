@@ -11,6 +11,8 @@ MEMBER_ID = re.compile(r"[a-z][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
 UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
+GIT_URL = re.compile(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+")
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 # The fleet's model proxy port unless fleet.json's proxy.port names another.
 PROXY_PORT = 8317
 
