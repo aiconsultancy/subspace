@@ -3106,16 +3106,14 @@ or failed. It reapplies the installer, with the installed inputs, when a
 unit is missing or invalid, a setting has changed or a restart did not
 restore the service. If reapplying does not restore it either, it records a
 novel fault. It reports each repair to its IRC channel and queues the
-reports while IRC is down. The installer provides the model access and
-request path described below, which the Engineer's model runner, in a
-following SUB-173 change, uses for model repairs and operator requests.
-Model repair is inactive until that runner lands. Preparing updates comes
-in a later release.
+reports while IRC is down. The installer prepares the model access and
+request path described below. Model repairs and operator requests start
+with the SUB-173 runner; preparing updates comes in a later release.
 
 Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
 seconds (300). `model` records the model it will use
-(`claude-proxy/claude-opus-5-5`): a `claude-proxy/` or `openai-proxy/` model
+(`claude-proxy/claude-opus-5-5#xhigh`): a `claude-proxy/` or `openai-proxy/` model
 with an optional `#effort`. `deploymentRepository` optionally names the
 HTTPS Git URL of the fleet's deployment repository. To add the Engineer to a
 running fleet, add the section and run the installer or `subspace-setup`.
@@ -3125,14 +3123,14 @@ generates. On remote IRC, register the account, grant it the channel and put
 its password in `<secrets-dir>/engineer/irc-password` (mode `0600`); a
 generated password is never used there. The `engineer` member ID is reserved.
 
-`requestAccounts` lists the IRC accounts of the people whose requests the
-Engineer takes in its channel. It is empty by default, which turns IRC
-requests off. It cannot name an officer, the medical ship or the Engineer.
+`requestAccounts` lists the IRC accounts that may send the Engineer
+requests once IRC intake is available. It is empty by default. It cannot
+name an officer, the medical ship or the Engineer.
 With standalone IRC permissions, each must be in `irc.allowedAccounts`.
-On the VM, root and the `operatorUsers` can also make requests through the
-Engineer's socket in `/run/subspace-fleet-engineer/`, which systemd makes
-when its service starts. Only the Engineer can create its socket there, and
-the Engineer checks the caller's Linux user on each connection.
+On the VM, the local intake will let root and `operatorUsers` submit requests
+through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
+creates the directory when the service starts. Only the Engineer can create
+its socket there, and it will check the caller's Linux user on each connection.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
@@ -3147,14 +3145,17 @@ The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
 **The account has general, passwordless sudo on the VM and is
 root-equivalent.** Its firewall rule and file modes limit only what the
-Engineer does without sudo. The installer installs `sudo` if it is missing, checks that
-`/etc/sudoers` includes `/etc/sudoers.d` before it writes anything, and adds
-`/etc/sudoers.d/ss-fleet-engineer` (mode `0440`, checked by `visudo`) last.
-An install without the Engineer, or `install.sh uninstall`, removes the rule
-first. No other account gains sudo. The
+Engineer does without sudo. The installer installs `sudo` if missing. Plan
+and prepare check the account and drop-in directory if `/etc/sudoers` exists;
+render checks again and grants the `visudo`-checked rule (mode `0440`) last.
+An install with the Engineer off removes its rule as soon as input
+preparation succeeds, before installing fleet packages or fetching checkouts.
+`install.sh uninstall` removes the rule first. The installer adds no account
+to sudo groups. Installing `sudo` activates the distribution's stock
+`%sudo` and `%admin` rules for existing members. The
 [privacy audit](../INSTALL.md#check-that-the-fleet-is-private) fails if the
-rule has changed, if sudo does not apply it or if it outlives the Engineer's
-service. `/etc/subspace-fleet/engineer.json` gives the Engineer its
+rule has changed, if sudo does not apply it, or if the Engineer is off or its
+service is absent. `/etc/subspace-fleet/engineer.json` gives the Engineer its
 components' sources, its units and its IRC sign-in.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
 and depends on no other fleet service. `subspace-fleet-engineer-daily.timer`

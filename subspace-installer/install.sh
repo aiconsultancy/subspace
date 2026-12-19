@@ -162,12 +162,14 @@ disable_units() {
     fi
 }
 
+revoke_engineer_sudo() { rm -f -- /etc/sudoers.d/ss-fleet-engineer; }
+
 uninstall() {
     local unit
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
-    # First: the Chief Engineer's root-equivalent sudo rule never outlives the fleet's programs.
-    rm -f -- /etc/sudoers.d/ss-fleet-engineer "$etc/engineer.json"
+    revoke_engineer_sudo
+    rm -f -- "$etc/engineer.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 -B "$here/vm/private_network.py" "${ingress_cleanup[@]}"
@@ -429,6 +431,7 @@ if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
 python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+[[ -e $scratch/engineer-sudo ]] || revoke_engineer_sudo
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
 install -d -m 0711 "$etc"
 # Copy and use the validated snapshots so startup never reads a changed input file.

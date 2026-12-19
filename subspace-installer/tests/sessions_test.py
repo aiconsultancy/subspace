@@ -405,9 +405,6 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime, "APP", root / "app"))
         self.start(patch.object(runtime, "SUBSPACE_REQUEST", runtime.APP / "bin/subspace-request"))
         self.start(patch.object(runtime, "AGENT_TMPFILES", root / "tmpfiles.d" / runtime.AGENT_TMPFILES.name))
-        files = tuple(self.etc / path.name for path in runtime.engineer_install.FILES)
-        for name, path in (*zip(("SETTINGS", "TEMPLATE", "PROXY_KEY"), files), ("FILES", files)):
-            self.start(patch.object(runtime.engineer_install, name, path))
         self.start(patch.object(runtime, "OFFICER_EXPORT_TMPFILES",
                                 root / "tmpfiles.d" / runtime.OFFICER_EXPORT_TMPFILES.name))
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))
@@ -784,6 +781,43 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual([event for event in self.events if event != ("unlink", "ss-fleet-engineer")][0],
                          ("unlink", "ouzel.ready"))
         self.assertEqual(list(self.gateway()[0]), ["atlas"])
+
+    def test_a_render_with_the_engineer_checks_sudo_first_and_grants_it_only_after_its_units(self):
+        config, secrets = crew_fleet("ouzel")
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        drop_ins = Path(self.root.name) / "sudoers.d"
+        drop_ins.mkdir()
+        sudoers = Path(self.root.name) / "sudoers"
+        sudoers.write_text(f"@includedir {drop_ins}\n")
+        for name, value in (("SUDOERS", sudoers), ("SUDO", (sys.executable,)), ("VISUDO", sys.executable),
+                            ("BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap")):
+            self.start(patch.object(runtime.engineer_install, name, value))
+        cfg = runtime.validate(config, secrets)
+        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "engineer": {"irc-password": "fixture-engineer-password"}}
+        self.events.clear()
+        runtime.render(cfg, extra)
+        writes = [name for event, name in self.events if event == "write"]
+        # Sudo last: once the Engineer's settings, its units and the fleet's units file name it.
+        self.assertEqual(writes[-1], "ss-fleet-engineer")
+        self.assertLess(writes.index("engineer.json"), writes.index("subspace-fleet-engineer.service"))
+        self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
+        self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
+        self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
+        self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
+        # A missing drop-in directory stops the next render before it writes anything.
+        (drop_ins / "ss-fleet-engineer").unlink()
+        drop_ins.rmdir()
+        self.events.clear()
+        with self.assertRaisesRegex(runtime.Invalid, "needs the directory"):
+            runtime.render(cfg, extra)
+        self.assertEqual(self.events, [])
+        # Turned off, the rule goes before anything else happens.
+        drop_ins.mkdir()
+        (drop_ins / "ss-fleet-engineer").write_text(runtime.engineer_install.SUDO_RULE)
+        config.pop("engineer")
+        self.render(config, secrets)
+        self.assertFalse((drop_ins / "ss-fleet-engineer").exists())
+        self.assertNotIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
 
     def test_zero_crew_or_no_repositories_cannot_drop_a_pin(self):
         config, secrets = crew_fleet("ouzel")
