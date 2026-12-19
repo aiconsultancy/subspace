@@ -348,6 +348,11 @@ def stargate_repo(repo, label):
     return source_repo(repo, label)
 
 
+def stargate_source(value, default_ref, label):
+    return {"repo": stargate_repo(value.get("repo", STARGATE_REPO), label),
+            "ref": pattern(value.get("ref", default_ref), r"[0-9a-f]{40}", "Stargate source full commit SHA")}
+
+
 def stargate_fetch_hint(repo):
     return (OUTBOUND_HELP if is_public_stargate(repo) else
             "Check the VM's Git access and that the commit is available in that repository.")
@@ -2133,9 +2138,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "mockupPreviews": previews, "impeccable": boolean(cfg.get("impeccable", True)),
         "officerCode": officer_web, "sites": sites, "loopbackGateway": local_gateway,
         "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
-        "stargate": {"repo": stargate_repo(stargate.get("repo", STARGATE_REPO), "Stargate source"),
-                     "ref": pattern(stargate.get("ref", compatible_ref), r"[0-9a-f]{40}", "Stargate source full commit SHA"),
-                     "api": stargate_api},
+        "stargate": {**stargate_source(stargate, compatible_ref, "Stargate source"), "api": stargate_api},
         "dashboard": dashboard, "agentsview": view, "api": api,
         "agentDispatch": dispatch and {**dispatch, "token": dispatch_token},
         "incidentMonitoring": monitoring, "incidentMonitoringEnv": monitoring_env,

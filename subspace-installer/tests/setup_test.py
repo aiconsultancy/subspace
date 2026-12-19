@@ -885,6 +885,33 @@ class StargateRepositoryTests(unittest.TestCase):
         with self.assertRaisesRegex(fleet_setup.SetupError, r"Invalid Stargate source \(--stargate-repo\) Git URL"):
             fleet_setup.select_stargate_source(invalid["repo"], None, {})
 
+    def test_explicit_repository_can_replace_an_invalid_prior_repository_without_inheriting_its_pin(self):
+        prior = {"repo": "ssh://git.example.com/team/stargate.git", "ref": "c" * 40}
+        source = fleet_setup.select_stargate_source(runtime.STARGATE_REPO, None, prior)
+        self.assertEqual(source, {"repo": runtime.STARGATE_REPO, "ref": None})
+        with self.assertRaisesRegex(fleet_setup.SetupError, "requires --stargate-ref <full SHA>"):
+            fleet_setup.select_stargate_source(PRIVATE_STARGATE, None, prior)
+        self.assertEqual(fleet_setup.select_stargate_source(PRIVATE_STARGATE, "b" * 40, prior),
+                         {"repo": PRIVATE_STARGATE, "ref": "b" * 40})
+
+    def test_bad_explicit_pin_uses_the_runtime_validation_error(self):
+        pin = {"repo": runtime.STARGATE_REPO, "ref": "main"}
+        with self.assertRaisesRegex(runtime.Invalid, "Invalid Stargate source full commit SHA") as failure:
+            runtime.stargate_source(pin, runtime.STARGATE_REF, "Stargate source")
+        with self.assertRaises(fleet_setup.SetupError) as refused:
+            fleet_setup.select_stargate_source(None, pin["ref"], {})
+        self.assertEqual(str(refused.exception), str(failure.exception))
+
+    def test_describe_distinguishes_pins_releases_and_compatible_commits(self):
+        pin = public_stargate("a" * 40)
+        release = public_stargate("b" * 40, "v0.60.0")
+        compatible = public_stargate(runtime.SHARED_FLEET_DISPATCH_REF, "v0.54.0")
+        self.assertTrue(pin.pinned)
+        self.assertFalse(release.pinned)
+        self.assertEqual(pin.describe(), f"Stargate {'a' * 12}")
+        self.assertEqual(release.describe(), f"Stargate v0.60.0 ({'b' * 12})")
+        self.assertEqual(compatible.describe(), f"Stargate compatible commit ({compatible.ref[:12]})")
+
     def test_custom_public_pin_is_checked_even_with_the_fleet_api_off(self):
         args = fleet_setup.parse_args([*self.argv, "--stargate-api", "off", "--stargate-ref", "a" * 40])
         with patch.object(fleet_setup, "stargate_files", stargate_files), \
@@ -4912,7 +4939,7 @@ class HostedApiSetupTests(unittest.TestCase):
                                   "--stargate-ref", runtime.SUBSPACE_AGENTS_COMMIT, saved={"slug": "example-fleet"})
         self.assertEqual(answers["officerNames"], "prefixed")
         members = fleet_setup.roster(answers, "atlas", self.CAPTAINS)
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate())
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, fleet_setup.stargate_release(answers))
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
         fleet_setup.save_answers(answers)
         fleet_setup.store_enrolment_token(HostedApi.token)

@@ -3894,7 +3894,9 @@ one is refused, none of them is applied.
 ## Stargate pin
 
 On a fresh install, guided setup defaults to the latest public release. A
-rerun keeps the repository and commit from the installed `fleet.json`.
+rerun keeps the repository and commit from the installed `fleet.json`. If a
+hand-written `fleet.json` selects public Stargate but omits `stargate.ref`,
+guided setup selects and pins the newest public release on the rerun.
 To install or switch to a private fork, pass
 `--stargate-repo https://git.example.com/team/stargate.git` and
 `--stargate-ref <full commit SHA>` to `subspace-setup`. Configure Git access
