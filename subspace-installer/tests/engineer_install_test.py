@@ -125,6 +125,12 @@ class CredentialTests(unittest.TestCase):
         return runtime.extra_snapshot(cfg, directory, {"engineer": previous} if previous is not None else {},
                                       prune)["engineer"]
 
+    def test_a_password_that_is_not_text_is_refused_by_its_file_name(self):
+        self.supply("x")
+        (self.secrets / "engineer/irc-password").write_bytes(b"\xff\n")
+        with self.assertRaisesRegex(Invalid, r"^engineer/irc-password is not UTF-8 text\.$"):
+            self.snapshot(self.remote, None, directory=self.secrets)
+
     def test_a_local_password_is_generated_and_kept_and_a_remote_one_is_supplied(self):
         with self.assertRaisesRegex(Invalid, "Supply irc-password in the engineer secrets directory"):
             self.snapshot(self.remote, None)
@@ -185,14 +191,13 @@ class SettingsTests(unittest.TestCase):
         home = Path("/var/lib/subspace-fleet/engineer")
         irc = runtime.service_irc(cfg, "example-engineer", "#example-fleet-starbase", "fixture-engineer-password")
         with tempfile.TemporaryDirectory() as folder, \
-                patch.object(engineer_install, "BOOTSTRAP_CHECKOUT", Path(folder)):
+                patch.object(engineer_install.engineer_model, "BOOTSTRAP_CHECKOUT", Path(folder)):
             payload = {"repo": "https://git.example.com/example/subspace.git", "commit": "2" * 40}
             (Path(folder) / "source.json").write_text(json.dumps(payload))
             settings = engineer_install.settings(
                 cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"], etc=runtime.ETC, app=runtime.APP,
                 stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"), origin=runtime.payload_source(),
                 model=runtime.harness_model(cfg["engineer"]["model"]), operators=[1700],
-                proxy_key="fixture-proxy-key",
                 session_model=runtime.session_model(cfg["engineer"]["model"]))
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
@@ -256,7 +261,7 @@ class SettingsTests(unittest.TestCase):
             with (patch.object(runtime, "ETC", etc), patch.object(runtime, "SYSTEMD", etc), patch.object(runtime, "APP", etc),
                   patch.object(runtime, "write", write), patch.object(runtime, "account", return_value=etc / "home"),
                   patch.object(runtime, "payload_source", return_value={"repo": None, "ref": None})):
-                runtime.engineer_units(cfg, {"engineer": {"irc-password": "fixture-password"}}, [])
+                runtime.engineer_units(cfg, {"engineer": {"irc-password": "fixture-password"}}, [], {1700})
                 settings = json.loads((etc / "engineer.json").read_text())
                 profile = json.loads((etc / "engineer-opencode.json").read_text())
                 choice = cfg["engineer"]["model"]
@@ -267,6 +272,7 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(profile["shell"], str(runtime.APP / "lib/engineer-shell"))
                 self.assertEqual((profile["plugins"], profile["mcp"]), ([], {"servers": {}}))
                 key = cfg["proxy"]["key"]
+                self.assertEqual(settings["requestOperatorUids"], [0, 1700])
                 self.assertEqual((settings["opencodeConfig"], settings["proxyKey"], settings["proxyKeyEnv"]),
                                  (str(etc / "engineer-opencode.json"), key, "CLIPROXYAPI_API_KEY"))
                 # The profile reads the key from the variable engineer.json names, and never holds it.
@@ -281,11 +287,20 @@ class SettingsTests(unittest.TestCase):
                                  ["engineer-opencode.json", "engineer.json"])
                 # A rotated key reaches the Engineer at the next install.
                 rotated = {**cfg, "proxy": {**cfg["proxy"], "key": "fixture-rotated-proxy-key"}}
-                runtime.engineer_units(rotated, {"engineer": {"irc-password": "fixture-password"}}, [])
+                runtime.engineer_units(rotated, {"engineer": {"irc-password": "fixture-password"}}, [], {1700})
                 self.assertEqual(json.loads((etc / "engineer.json").read_text())["proxyKey"],
                                  "fixture-rotated-proxy-key")
-                runtime.engineer_units({**cfg, "engineer": None}, {}, [])
+                runtime.engineer_units({**cfg, "engineer": None}, {}, [], set())
                 self.assertEqual(list(etc.glob("engineer*.json")), [])
+
+    def test_operators_are_looked_up_once_before_anything_is_written(self):
+        with patch.object(runtime, "check_crew_ids"), patch.object(runtime, "write") as write, \
+                patch.object(runtime, "provision_accounts") as provision, \
+                patch.object(runtime, "operator_uids", side_effect=Invalid("fixture operators")):
+            with self.assertRaisesRegex(Invalid, "fixture operators"):
+                runtime.render_fleet(enabled(), {}, False, install=False)
+        write.assert_not_called()
+        provision.assert_not_called()
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
         cfg = enabled()
@@ -297,9 +312,10 @@ class SettingsTests(unittest.TestCase):
                   patch.object(runtime, "SYSTEMD", path), patch.object(runtime.network, "resolvers", return_value=[]),
                   patch.object(runtime, "write", lambda target, text, *_: target.write_text(text)),
                   patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uids[user]))):
-                runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098})
+                operators = runtime.operator_uids(cfg)
+                runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098}, operators)
                 before = (path / "firewall.nft").read_text().splitlines()
-                runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098})
+                runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, operators)
                 after = (path / "firewall.nft").read_text().splitlines()
         self.assertEqual(len(before), len(after))
         change, = [(old, new) for old, new in zip(before, after) if old != new]
@@ -404,17 +420,33 @@ class SudoTests(unittest.TestCase):
         self.drop_ins.symlink_to(real, target_is_directory=True)
         cfg = enabled()
         with patch.object(runtime, "STATE", self.root):
-            # The registered account, the same UID and home: this fleet's.
-            with patch.object(runtime.pwd, "getpwnam", lambda _user: SimpleNamespace(pw_uid=990, pw_dir=home)):
-                self.assertTrue(runtime.engineer_identity_ok())
-            # Deleted and made again by someone else, with another UID: the rule names it, so it goes first.
+            # The registered account, the same UID and home, or none yet, passes; the symlinked drop-in directory
+            # is what stops these renders.
+            for account in (lambda _user: SimpleNamespace(pw_uid=990, pw_dir=home), KeyError("ss-fleet-engineer")):
+                with patch.object(runtime.pwd, "getpwnam", side_effect=account), \
+                        self.assertRaisesRegex(Invalid, "needs the directory"):
+                    runtime.render(cfg, {})
+            # Deleted and made again by someone else, with another UID: a dry run refuses it and changes nothing; a
+            # real run removes the rule first, as it names the account.
             with patch.object(runtime.pwd, "getpwnam", lambda _user: SimpleNamespace(pw_uid=1234, pw_dir=home)):
-                self.assertFalse(runtime.engineer_identity_ok())
+                with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
+                    runtime.engineer_preflight(real=False)
+                self.assertTrue(self.rule.exists())
                 with self.assertRaisesRegex(Invalid, "outside this fleet, so its sudo rule was removed"):
                     runtime.render(cfg, {})
             self.assertFalse(self.rule.exists())
-            with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError("ss-fleet-engineer")):
-                self.assertTrue(runtime.engineer_identity_ok(), "not created yet: account() makes it later")
+
+    def test_only_an_unreadable_sudoers_path_is_left_to_the_real_run(self):
+        self.drop_ins.rmdir()
+        for real in (False, True):
+            with self.subTest(real=real), self.assertRaisesRegex(Invalid, "needs the directory"):
+                engineer_install.preflight(real=real)
+        self.drop_ins.mkdir()
+        self.assertFalse(engineer_install.preflight(real=False))
+        with patch.object(engineer_install.os, "access", lambda path, _mode: path != self.drop_ins):
+            self.assertTrue(engineer_install.preflight(real=False))
+            with self.assertRaisesRegex(Invalid, "Cannot read"):
+                engineer_install.preflight(real=True)
 
     def test_a_render_without_the_engineer_revokes_its_sudo_before_anything_can_fail(self):
         self.rule.write_text(RULE)
@@ -463,7 +495,7 @@ class PrepareTests(unittest.TestCase):
                     if on:
                         sudoers.touch()
                         for argv in (prepare, plan):
-                            with patch.object(runtime, "engineer_identity_ok", return_value=True), \
+                            with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError("ss-fleet-engineer")), \
                                     patch.object(engineer_install, "check_sudoers", side_effect=Invalid("fixture sudoers")), \
                                     self.assertRaisesRegex(Invalid, "fixture sudoers"):
                                 runtime.main(argv)

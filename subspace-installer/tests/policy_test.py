@@ -8,7 +8,6 @@ import json
 import os
 import pwd
 import re
-import shutil
 import ssl
 import stat
 import subprocess
@@ -251,9 +250,9 @@ class SiteTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
                     patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
-                runtime.render_firewall(cfg, {"example": 4096})
+                runtime.render_firewall(cfg, {"example": 4096}, runtime.operator_uids(cfg))
                 # Without anything to serve, the web server has no rule of its own.
-                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096})
+                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, runtime.operator_uids(cfg))
                 # A management site's API origin is allowed on HTTPS at the address it resolves to; one that does not
                 # resolve is reported and left out.
                 destinations = runtime.network.destinations
@@ -268,8 +267,8 @@ class SiteTests(unittest.TestCase):
                            for host in ("api.example.com", "missing.example.com")]
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
-                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096})
-                runtime.render_firewall(cfg, {"example": 4096}, collector_uid=708)
+                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096}, runtime.operator_uids(cfg))
+                runtime.render_firewall(cfg, {"example": 4096}, runtime.operator_uids(cfg), collector_uid=708)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
@@ -468,7 +467,7 @@ class AgentEgressTests(unittest.TestCase):
                     patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
-                runtime.render_firewall(cfg, {})
+                runtime.render_firewall(cfg, {}, runtime.operator_uids(cfg))
         resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
         rendered = write.call_args_list[0].args[1]
         self.assertIn("meta skuid { 701, 702 } jump officer_destinations", rendered)
@@ -478,10 +477,12 @@ class AgentEgressTests(unittest.TestCase):
             self.assertLess(rendered.index(allowance), reject)
 
 
-def copy_installer_lib(copy):
-    """The installer's lib/, whose runtime.py a dry run validates the fleet with."""
-    shutil.copytree(Path(__file__).resolve().parents[1] / "lib", copy / "lib",
-                    ignore=shutil.ignore_patterns("__pycache__"))
+def copy_installer_payload(copy):
+    """The installer's required payload, as dispatch.py ships it, whose runtime.py a dry run validates with."""
+    package = Path(__file__).resolve().parents[1]
+    for name, _, _ in payload_entries(optional=False):
+        (copy / name).parent.mkdir(parents=True, exist_ok=True)
+        (copy / name).write_bytes((package / name).read_bytes())
 
 
 class FleetPolicyTests(unittest.TestCase):
@@ -625,14 +626,14 @@ class FleetPolicyTests(unittest.TestCase):
                     patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
                 saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), runtime.operator_uids(cfg))
                 initial = firewall.read_text()
                 unit = (root / runtime.FIREWALL).read_text()
                 self.assertIn(f"ExecReload=/usr/sbin/nft -f {firewall}\n", unit)
                 # The web server still serves an operator site after OfficerCode is disabled.
                 cfg = {**cfg, "officerCode": None, "sites": [{"upstream": "dashboard", "target": 8070}]}
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), runtime.operator_uids(cfg))
                 updated = firewall.read_text()
                 self.assertEqual(json.loads(saved.read_text())["retired"], 4096)
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4103}))
@@ -1423,7 +1424,7 @@ class FleetPolicyTests(unittest.TestCase):
             copy.mkdir()
             script = copy / "install.sh"
             script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
-            copy_installer_lib(copy)
+            copy_installer_payload(copy)
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
             secrets.chmod(0o600)
@@ -1449,7 +1450,7 @@ class FleetPolicyTests(unittest.TestCase):
             copy.mkdir()
             script = copy / "install.sh"
             script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
-            copy_installer_lib(copy)
+            copy_installer_payload(copy)
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
             secrets.chmod(0o600)
@@ -1462,7 +1463,8 @@ class FleetPolicyTests(unittest.TestCase):
             self.assertTrue(commands)
             self.assertFalse([line for line in trace[:moved] if line.startswith("+ python3")])
             # The relative --config still names the fleet's file after the move, so its agent listener is seen.
-            self.assertIn(f"{os.path.realpath(directory)}/fleet.json", commands[0])
+            plan = next(line for line in commands if "runtime.py" in line)
+            self.assertIn(f"{os.path.realpath(directory)}/fleet.json", plan)
             self.assertIn(f"subspace-fleet: {roles.API_SKILL_MISSING}", trace)
             self.assertNotEqual(result.returncode, 0)
 
@@ -4338,6 +4340,26 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertEqual((app / "lib/agent-skills/subspace-tracker/SKILL.md").read_text(), "Fixture API skill\n")
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
 
+    def test_an_incomplete_payload_stops_the_installer_before_any_change(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        rows = script.index('rows=$(python3 "$here/lib/payload.py")')
+        for later in ('if "$dry_run"; then', "acquire_install_lock /run", '"$runtime" prepare',
+                      'install_payload_files "$rows"'):
+            self.assertLess(rows, script.index(later), later)
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / "subspace-installer"
+            copy_installer_payload(copy)
+            (copy / "lib/web.py").unlink()
+            fleet = Path(directory) / "fleet.json"
+            fleet.write_text(json.dumps(example_config()))
+            result = subprocess.run(["bash", str(copy / "install.sh"), "--config", str(fleet), "--dry-run"],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("payload is incomplete: lib/web.py missing", result.stderr)
+            self.assertEqual(result.stdout, "")
+            with self.assertRaisesRegex(ValueError, "lib/web.py missing"):
+                payload_entries(base=copy)
+
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]
         self.assertIn('rows=$(python3 "$here/lib/payload.py")', (package / "install.sh").read_text())
@@ -4347,6 +4369,8 @@ class PayloadInstallTests(unittest.TestCase):
             here = Path(folder) / "installer"
             (here / "lib").mkdir(parents=True)
             (here / "lib/payload.py").write_bytes((package / "lib/payload.py").read_bytes())
+            for name in ("lib/a.py", "install.sh"):
+                (here / name).write_text("fixture\n")
             listing = here / "lib/payload.list"
 
             def read_rows(text):

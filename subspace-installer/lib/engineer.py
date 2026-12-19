@@ -16,9 +16,9 @@ import time
 
 from engineer_journal import Journal
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
-                            IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP, REPORTED_CHECKS,
-                            SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus,
-                            ScanResult)
+                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP,
+                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair,
+                            RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
 from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, flags, show, transient, unit_state
@@ -330,7 +330,7 @@ class Engineer:
         lock = self.fleet.installer_lock()
         if lock is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
-            self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"))
+            self.observe_only(Fault(INSTALLER_CHECK, "failed", "could not check the installer locks"))
             return
         if lock is LockState.HELD or self.fleet.reapply_busy():
             self.defer()
