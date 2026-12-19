@@ -43,3 +43,22 @@ fn persistent_handles_write_multiple_lines_and_rotate_across_days_with_pruning()
         assert_eq!(mode, 0o600);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn renamed_or_replaced_dated_log_is_reopened_at_current_path() {
+    let fixture = Fixture::new(100, 5);
+    let mut writer = fixture.open();
+    writer.append(b"{\"n\":1}\n").unwrap();
+
+    let dated = fixture.dated("2026-01-01");
+    let renamed = fixture.live.with_file_name("app.log.2026-01-01.moved");
+    fs::rename(&dated, &renamed).unwrap();
+    // Place a distinct regular file of the same byte length at the dated path
+    // so only path-identity validation catches the swap.
+    fs::write(&dated, b"{\"n\":0}\n").unwrap();
+
+    writer.append(b"{\"n\":2}\n").unwrap();
+    assert_eq!(fs::read(&renamed).unwrap(), b"{\"n\":1}\n");
+    assert_eq!(fs::read(&dated).unwrap(), b"{\"n\":0}\n{\"n\":2}\n");
+}

@@ -219,4 +219,6 @@ fn prefix(text: &str, bytes: usize) -> String {
 }
 
 #[cfg(test)]
+mod revalidate_tests;
+#[cfg(test)]
 mod tests;

@@ -118,7 +118,7 @@ impl RunDayLog {
         let current = generation(&self.live)?;
         if self.active != Some(date)
             || self.generation.as_deref() != current.as_deref()
-            || !self.handles_linked(date)?
+            || !self.handles_match(date, dated)?
         {
             self.handles = None;
         }
@@ -138,14 +138,15 @@ impl RunDayLog {
         self.restore(state.date, dated)
     }
 
-    fn handles_linked(&self, date: NaiveDate) -> io::Result<bool> {
+    fn handles_match(&self, date: NaiveDate, dated: &Path) -> io::Result<bool> {
         let Some(handles) = &self.handles else {
             return Ok(false);
         };
         if handles.date != date {
             return Ok(false);
         }
-        Ok(files::is_linked(&handles.live)? && files::is_linked(&handles.dated)?)
+        Ok(files::matches_path(&handles.live, &self.live)?
+            && files::matches_path(&handles.dated, dated)?)
     }
 
     fn current_sizes(&self, date: NaiveDate, dated: &Path) -> io::Result<(u64, u64)> {

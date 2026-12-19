@@ -1,0 +1,237 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use crate::{
+    Document, Hit, IndexMetadata, Policy, Reference, ReferenceIdentity, ReferenceMatch,
+    RelatedQuery, Scope, Service, Target, database,
+};
+
+use super::revalidate::{BoardSnapshot, revalidate_with_revisions};
+
+fn scope(board: &str) -> Scope {
+    Scope {
+        app: "app".into(),
+        board: board.into(),
+        account: "acct".into(),
+        endpoint: "https://example.com".into(),
+        tenant: "tenant".into(),
+    }
+}
+
+fn doc(id: &str, title: &str) -> Document {
+    Document {
+        id: id.into(),
+        kind: "item".into(),
+        title: title.into(),
+        body: format!("body for {title}"),
+        metadata: String::new(),
+        url: None,
+        navigation: String::new(),
+        payload: None,
+        refreshed_at: crate::now(),
+        parent_id: None,
+    }
+}
+
+fn board_snapshot(service: &Service, board: &str, refreshed_at: i64) -> BoardSnapshot {
+    let store = service.lock_store(board).unwrap();
+    let (_, generation) = database::selected(&store.connection).unwrap();
+    let observed = store.revision.observed();
+    BoardSnapshot {
+        generation,
+        observed,
+        earliest_expiry: refreshed_at + 86_400,
+        latest_refreshed: refreshed_at,
+    }
+}
+
+fn make_hit(scope: &Scope, document: Document) -> Hit {
+    Hit {
+        target: Target {
+            scope: scope.clone(),
+            id: document.id.clone(),
+        },
+        document,
+        excerpt: String::new(),
+        score: 1.0,
+    }
+}
+
+fn setup_two_boards() -> (tempfile::TempDir, Service, Scope, Scope) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::open(
+        dir.path().join("search"),
+        "app".into(),
+        vec!["alpha".into(), "beta".into()],
+    )
+    .unwrap();
+    let alpha = scope("alpha");
+    let beta = scope("beta");
+    let enabled = Policy {
+        enabled: true,
+        ..Policy::default()
+    };
+    for (name, board_scope) in [("alpha", &alpha), ("beta", &beta)] {
+        service.set_policy(name, enabled.clone()).unwrap();
+        service.activate(board_scope).unwrap();
+    }
+    (dir, service, alpha, beta)
+}
+
+#[test]
+fn revalidate_without_revisions_returns_sql_validated_hits_and_drops_stale_ones() {
+    let (_dir, service, alpha, _) = setup_two_boards();
+    let kept_doc = doc("a-1", "kept");
+    let stale_doc = doc("a-2", "before update");
+    service
+        .upsert(&alpha, &[kept_doc.clone(), stale_doc.clone()])
+        .unwrap();
+    let snapshots = BTreeMap::from([(
+        "alpha".into(),
+        board_snapshot(&service, "alpha", kept_doc.refreshed_at),
+    )]);
+    let mut updated = doc("a-2", "after update");
+    updated.refreshed_at = stale_doc.refreshed_at;
+    service.upsert(&alpha, &[updated]).unwrap();
+    let hits = vec![make_hit(&alpha, kept_doc), make_hit(&alpha, stale_doc)];
+
+    let validated = revalidate_with_revisions(&service, &hits, &snapshots, false).unwrap();
+    let ids: Vec<&str> = validated.iter().map(|h| h.target.id.as_str()).collect();
+    assert_eq!(ids, ["a-1"]);
+
+    service.remove(&alpha, &["a-2".into()]).unwrap();
+    assert!(
+        revalidate_with_revisions(&service, &hits, &snapshots, false)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn revalidate_keeps_sql_validated_hits_when_writer_flag_stays_set() {
+    let (_dir, service, alpha, _) = setup_two_boards();
+    let kept_doc = doc("a-1", "survives active writer");
+    service
+        .upsert(&alpha, std::slice::from_ref(&kept_doc))
+        .unwrap();
+    let snapshots = BTreeMap::from([(
+        "alpha".into(),
+        board_snapshot(&service, "alpha", kept_doc.refreshed_at),
+    )]);
+    let revision = service.revision("alpha").unwrap();
+    let _stuck_writer = crate::revision::Mutation::begin(revision);
+
+    let hits = vec![make_hit(&alpha, kept_doc)];
+    let validated = revalidate_with_revisions(&service, &hits, &snapshots, true).unwrap();
+    assert_eq!(validated.len(), 1);
+    assert_eq!(validated[0].target.id, "a-1");
+}
+
+#[test]
+fn multi_board_revalidation_drops_board_cleared_while_another_board_rechecks() {
+    let (_dir, service, alpha, beta) = setup_two_boards();
+    let a_doc = doc("a-1", "alpha item");
+    let b_doc = doc("b-1", "beta item");
+    service
+        .upsert(&alpha, std::slice::from_ref(&a_doc))
+        .unwrap();
+    service.upsert(&beta, std::slice::from_ref(&b_doc)).unwrap();
+    let mut b_snap = board_snapshot(&service, "beta", b_doc.refreshed_at);
+    b_snap.observed = b_snap.observed.wrapping_sub(1);
+    let snapshots = BTreeMap::from([
+        (
+            "alpha".into(),
+            board_snapshot(&service, "alpha", a_doc.refreshed_at),
+        ),
+        ("beta".into(), b_snap),
+    ]);
+    let hits = vec![make_hit(&alpha, a_doc), make_hit(&beta, b_doc)];
+
+    let held_beta = service.lock_store("beta").unwrap();
+    let worker_service = service.clone();
+    let handle = std::thread::spawn(move || {
+        revalidate_with_revisions(&worker_service, &hits, &snapshots, true)
+    });
+    std::thread::sleep(Duration::from_millis(25));
+    service.clear("alpha").unwrap();
+    drop(held_beta);
+
+    let validated = handle.join().unwrap().unwrap();
+    let ids: Vec<&str> = validated.iter().map(|h| h.target.id.as_str()).collect();
+    assert_eq!(ids, ["b-1"]);
+}
+
+#[test]
+fn sources_and_read_recheck_board_visibility_after_store_lock() {
+    let (_dir, service, alpha, _) = setup_two_boards();
+    let a_doc = doc("a-1", "hidden while blocked");
+    service
+        .upsert(&alpha, std::slice::from_ref(&a_doc))
+        .unwrap();
+    let target = Target {
+        scope: alpha,
+        id: "a-1".into(),
+    };
+
+    let held_alpha = service.lock_store("alpha").unwrap();
+    let src_service = service.clone();
+    let src_handle = std::thread::spawn(move || src_service.sources());
+    let read_service = service.clone();
+    let read_target = target.clone();
+    let read_handle = std::thread::spawn(move || read_service.read(&read_target));
+    std::thread::sleep(Duration::from_millis(25));
+    service
+        .set_active_boards(BTreeSet::from(["beta".into()]))
+        .unwrap();
+    drop(held_alpha);
+
+    let sources = src_handle.join().unwrap().unwrap();
+    assert!(sources.iter().all(|source| source.board != "alpha"));
+    assert!(read_handle.join().unwrap().unwrap().is_none());
+}
+
+#[test]
+fn metadata_write_advances_revision_and_related_locks_boards_atomically() {
+    let (_dir, service, alpha, _beta) = setup_two_boards();
+    let a_doc = doc("a-1", "alpha item");
+    service
+        .upsert(&alpha, std::slice::from_ref(&a_doc))
+        .unwrap();
+    let reference = ReferenceIdentity::repository("acme/app").unwrap();
+    let before = service.revision("alpha").unwrap().observed();
+    let meta = IndexMetadata {
+        project: None,
+        references: vec![Reference {
+            identity: reference.clone(),
+            relation_type: "touches".into(),
+            matched: ReferenceMatch::Exact,
+        }],
+    };
+    service.index_metadata(&alpha, "a-1", &meta).unwrap();
+    if crate::revision::Revision::SUPPORTED {
+        assert_ne!(before, service.revision("alpha").unwrap().observed());
+    }
+
+    let query = RelatedQuery {
+        limit: 10,
+        ..RelatedQuery::default()
+    };
+    let held_beta = service.lock_store("beta").unwrap();
+    let rel_service = service.clone();
+    let rel_ref = reference.clone();
+    let rel_query = query.clone();
+    let rel_handle = std::thread::spawn(move || rel_service.related_items(&rel_ref, &rel_query));
+    std::thread::sleep(Duration::from_millis(25));
+    drop(held_beta);
+    assert_eq!(rel_handle.join().unwrap().unwrap().len(), 1);
+
+    service
+        .index_metadata(&alpha, "a-1", &IndexMetadata::default())
+        .unwrap();
+    assert!(
+        service
+            .related_items(&reference, &query)
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -1,37 +1,22 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Mutex, MutexGuard, RwLock};
 
 use rusqlite::params;
 
 use crate::{
     ReferenceIdentity, ReferenceMatch, RelatedItem, RelatedQuery, Scope, Target, database,
-    hidden::Rules, revision::Revision, storage_error,
+    hidden::Rules, storage_error,
 };
 
 const MAX_RELATION_TYPE: usize = 128;
 const MAX_RELATED: usize = 100;
 const MAX_FILTERS: usize = 32;
-const MAX_RELATED_RECHECKS: usize = 3;
 const ID_COLUMN: usize = 0;
 const DOCUMENT_COLUMN: usize = 1;
 const RELATION_COLUMN: usize = 2;
 const EXACT_COLUMN: usize = 3;
 const EVIDENCE_COLUMN: usize = 4;
 const CONFIDENCE_COLUMN: usize = 5;
-
-struct BoardBatch<'a> {
-    board: &'a str,
-    observed: u64,
-    items: Vec<RelatedItem>,
-}
-
-struct RelatedContext<'a> {
-    stores: &'a BTreeMap<String, Mutex<database::Store>>,
-    revisions: &'a BTreeMap<String, Arc<Revision>>,
-    rules: &'a RwLock<Rules>,
-    reference: &'a ReferenceIdentity,
-    query: &'a RelatedQuery,
-}
 
 struct RelatedRow {
     id: String,
@@ -44,9 +29,12 @@ struct RelatedRow {
 
 /// The documents related to `reference`, without those a board's current
 /// visibility rules hide, which never count towards the limits.
+///
+/// Acquires candidate board locks in `BTreeMap` board order so multi-board
+/// traversals observe an atomic cross-board snapshot on every platform without
+/// risking lock-order inversion.
 pub(crate) fn related(
     stores: &BTreeMap<String, Mutex<database::Store>>,
-    revisions: &BTreeMap<String, Arc<Revision>>,
     rules_lock: &RwLock<Rules>,
     reference: &ReferenceIdentity,
     query: &RelatedQuery,
@@ -55,98 +43,37 @@ pub(crate) fn related(
     for board in &query.boards {
         crate::service::require_board(stores, board)?;
     }
-    let ctx = RelatedContext {
-        stores,
-        revisions,
-        rules: rules_lock,
-        reference,
-        query,
-    };
-    let mut batches: Vec<BoardBatch<'_>> = Vec::new();
-    for (board, store_lock) in stores
-        .iter()
-        .filter(|(board, _)| query.boards.is_empty() || query.boards.contains(board))
-    {
-        if let Some(batch) = read_board_batch(&ctx, board, store_lock)? {
-            batches.push(batch);
-        }
-    }
-    let mut batches = revalidate_related_batches(&ctx, batches)?;
-    batches.sort_by_key(|batch| batch.board);
-    let final_rules = snapshot_rules(rules_lock)?;
-    let mut items: Vec<RelatedItem> = batches
-        .into_iter()
-        .flat_map(|batch| batch.items)
-        .filter(|item| {
-            !crate::hidden::hides(&final_rules, &item.hit.target.scope, &item.hit.document)
-        })
-        .collect();
-    items.truncate(query.limit);
-    Ok(items)
-}
-
-fn read_board_batch<'a>(
-    ctx: &RelatedContext<'a>,
-    board: &'a str,
-    store_lock: &Mutex<database::Store>,
-) -> Result<Option<BoardBatch<'a>>, String> {
-    if !snapshot_rules(ctx.rules)?.includes(board) {
-        return Ok(None);
-    }
-    let store = store_lock.lock().map_err(storage_error)?;
-    let observed = store.revision.observed();
-    let rules = snapshot_rules(ctx.rules)?;
-    if !rules.includes(board) {
-        return Ok(None);
-    }
+    let locked = lock_candidate_stores(stores, &query.boards)?;
+    let rules = rules_lock.read().map_err(storage_error)?.clone();
     let shown = |item: &RelatedItem| {
         !crate::hidden::hides(&rules, &item.hit.target.scope, &item.hit.document)
     };
-    let items = board_related(&store, &shown, ctx.reference, ctx.query)?;
-    Ok((!items.is_empty()).then_some(BoardBatch {
-        board,
-        observed,
-        items,
-    }))
+    let mut items = Vec::new();
+    for (board, store) in &locked {
+        if !rules.includes(board) {
+            continue;
+        }
+        items.extend(board_related(store, &shown, reference, query)?);
+        if items.len() >= query.limit {
+            items.truncate(query.limit);
+            break;
+        }
+    }
+    Ok(items)
 }
 
-fn revalidate_related_batches<'a>(
-    ctx: &RelatedContext<'a>,
-    mut batches: Vec<BoardBatch<'a>>,
-) -> Result<Vec<BoardBatch<'a>>, String> {
-    if !Revision::SUPPORTED || batches.len() <= 1 {
-        return Ok(batches);
-    }
-    for _ in 0..MAX_RELATED_RECHECKS {
-        let (mut valid, stale): (Vec<_>, Vec<_>) = batches.into_iter().partition(|batch| {
-            ctx.revisions
-                .get(batch.board)
-                .is_some_and(|revision| revision.current(batch.observed))
-        });
-        if stale.is_empty() {
-            return Ok(valid);
-        }
-        for batch in stale {
-            if let Some(store_lock) = ctx.stores.get(batch.board)
-                && let Some(fresh) = read_board_batch(ctx, batch.board, store_lock)?
-            {
-                valid.push(fresh);
-            }
-        }
-        batches = valid;
-    }
-    Ok(batches
-        .into_iter()
-        .filter(|batch| {
-            ctx.revisions
-                .get(batch.board)
-                .is_some_and(|revision| revision.current(batch.observed))
+fn lock_candidate_stores<'a>(
+    stores: &'a BTreeMap<String, Mutex<database::Store>>,
+    boards: &[String],
+) -> Result<Vec<(&'a str, MutexGuard<'a, database::Store>)>, String> {
+    stores
+        .iter()
+        .filter(|(board, _)| boards.is_empty() || boards.contains(board))
+        .map(|(board, store_lock)| {
+            let guard = store_lock.lock().map_err(storage_error)?;
+            Ok((board.as_str(), guard))
         })
-        .collect())
-}
-
-fn snapshot_rules(rules: &RwLock<Rules>) -> Result<Rules, String> {
-    Ok(rules.read().map_err(storage_error)?.clone())
+        .collect()
 }
 
 fn board_related(

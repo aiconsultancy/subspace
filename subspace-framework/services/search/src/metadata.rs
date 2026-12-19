@@ -27,6 +27,7 @@ pub(crate) fn write(
     }
     let transaction = store.connection.transaction().map_err(storage_error)?;
     require_eligible(&transaction, scope)?;
+    let _mutation = crate::revision::Mutation::begin(&store.revision);
     let scope_key = database::key(scope)?;
     for (id, metadata) in entries {
         write_one(&transaction, &scope_key, id, metadata)?;

@@ -93,16 +93,30 @@ pub(super) fn replace(path: &Path, chunk: &[u8]) -> io::Result<()> {
     file.flush()
 }
 
-pub(super) fn is_linked(file: &File) -> io::Result<bool> {
+pub(super) fn matches_path(file: &File, path: &Path) -> io::Result<bool> {
+    let Some(path_meta) = regular(path)? else {
+        return Ok(false);
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        Ok(file.metadata()?.nlink() > 0)
+        let handle_meta = file.metadata()?;
+        Ok(handle_meta.nlink() > 0
+            && handle_meta.dev() == path_meta.dev()
+            && handle_meta.ino() == path_meta.ino())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = file;
-        Ok(true)
+        let _ = path_meta;
+        let Some(opened) = open_optional(path)? else {
+            return Ok(false);
+        };
+        Ok(crate::file_id::FileId::of(file)? == crate::file_id::FileId::of(&opened)?)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (file, path_meta);
+        Ok(false)
     }
 }
 

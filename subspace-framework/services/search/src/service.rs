@@ -252,13 +252,7 @@ impl Service {
         reference: &crate::ReferenceIdentity,
         query: &crate::RelatedQuery,
     ) -> Result<Vec<crate::RelatedItem>, String> {
-        crate::metadata::related(
-            &self.inner.stores,
-            &self.inner.revisions,
-            &self.inner.rules,
-            reference,
-            query,
-        )
+        crate::metadata::related(&self.inner.stores, &self.inner.rules, reference, query)
     }
 
     pub fn remove(&self, scope: &Scope, ids: &[String]) -> Result<(), String> {
@@ -308,16 +302,21 @@ impl Service {
 
     pub fn sources(&self) -> Result<Vec<SourceStatus>, String> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let rules = self.rules()?;
-        self.inner
-            .stores
-            .iter()
-            .filter(|(board, _)| rules.includes(board))
-            .map(|(board, store_lock)| {
-                let mut store = store_lock.lock().map_err(storage_error)?;
-                crate::sources::source(board, &mut store, deadline)
-            })
-            .collect()
+        let initial_rules = self.rules()?;
+        let mut statuses = Vec::new();
+        for (board, store_lock) in &self.inner.stores {
+            if !initial_rules.includes(board) {
+                continue;
+            }
+            let mut store = store_lock.lock().map_err(storage_error)?;
+            if !self.rules()?.includes(board) {
+                continue;
+            }
+            statuses.push(crate::sources::source(board, &mut store, deadline)?);
+        }
+        let final_rules = self.rules()?;
+        statuses.retain(|status| final_rules.includes(&status.board));
+        Ok(statuses)
     }
 
     pub fn set_reranker(&self, reranker: Arc<dyn Reranker>) {

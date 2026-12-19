@@ -24,6 +24,20 @@ pub(super) fn revalidate(
     hits: &[Hit],
     snapshots: &BTreeMap<String, BoardSnapshot>,
 ) -> Result<Vec<Hit>, String> {
+    revalidate_with_revisions(
+        service,
+        hits,
+        snapshots,
+        crate::revision::Revision::SUPPORTED,
+    )
+}
+
+pub(super) fn revalidate_with_revisions(
+    service: &Service,
+    hits: &[Hit],
+    snapshots: &BTreeMap<String, BoardSnapshot>,
+    use_revisions: bool,
+) -> Result<Vec<Hit>, String> {
     let mut by_board: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (index, hit) in hits.iter().enumerate() {
         by_board
@@ -33,6 +47,10 @@ pub(super) fn revalidate(
     }
     let mut keep = vec![false; hits.len()];
     let mut active = collect_board_batches(by_board, snapshots)?;
+    if !use_revisions {
+        keep_sql_validated(service, &active, hits, &mut keep)?;
+        return Ok(collect_kept(hits, &keep));
+    }
     for _ in 0..MAX_RECHECK_PASSES {
         let (still_fast, changed) = partition_fast(service, active, crate::now());
         if changed.is_empty() {
@@ -47,9 +65,24 @@ pub(super) fn revalidate(
         }
         active = next;
     }
-    let (still_fast, _) = partition_fast(service, active, crate::now());
+    let (still_fast, changed) = partition_fast(service, active, crate::now());
     mark_kept(&still_fast, &mut keep);
+    keep_sql_validated(service, &changed, hits, &mut keep)?;
     Ok(collect_kept(hits, &keep))
+}
+
+fn keep_sql_validated(
+    service: &Service,
+    batches: &[PendingBoard<'_>],
+    hits: &[Hit],
+    keep: &mut [bool],
+) -> Result<(), String> {
+    for batch in batches {
+        if let Some(refreshed) = revalidate_board_batch(service, batch, hits)? {
+            mark_kept(&[refreshed], keep);
+        }
+    }
+    Ok(())
 }
 
 fn collect_kept(hits: &[Hit], keep: &[bool]) -> Vec<Hit> {
