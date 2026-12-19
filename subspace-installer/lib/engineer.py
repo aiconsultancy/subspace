@@ -22,7 +22,7 @@ from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDEN
                             RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
-from fleet_validate import UNIT, Invalid, absolute, checked_name, mapping, require
+from fleet_validate import COMMIT_SHA, UNIT, Invalid, absolute, checked_name, mapping, require
 from irc_client import IrcError, IrcSettings, connection
 
 
@@ -42,7 +42,6 @@ LOCKED_REPAIR = ('reset=$1; shift; if [ -n "$reset" ]; then "$1" reset-failed --
                  '"$@"; code=$?; if [ "$code" -eq 75 ]; then exit 1; fi; exit "$code"')
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
               "NeedDaemonReload,UnitFileState,TimeoutStartUSec")
-SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 # How long a repaired unit must keep its restart count and state-change time before it counts as restored.
 SETTLE_SECONDS = 10
 # After this long with an installer's lock held across passes, the Engineer reports it once.
@@ -385,7 +384,7 @@ def load_config(path):
     for name, component in components.items():
         component = mapping(component, f"components.{name}")
         ref = component.get("ref", "")
-        require(ref is None or isinstance(ref, str) and SHA.fullmatch(ref),
+        require(ref is None or isinstance(ref, str) and COMMIT_SHA.fullmatch(ref),
                 f"components.{name}.ref must be a full lowercase commit SHA or null")
         if component.get("checkout") is not None:
             path = Path(absolute(component["checkout"], f"components.{name}.checkout"))

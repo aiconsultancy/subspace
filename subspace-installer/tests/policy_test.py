@@ -8,6 +8,7 @@ import json
 import os
 import pwd
 import re
+import shutil
 import ssl
 import stat
 import subprocess
@@ -4331,12 +4332,15 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertEqual((app / "lib/agent-skills/subspace-tracker/SKILL.md").read_text(), "Fixture API skill\n")
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
 
-    def test_an_incomplete_payload_stops_the_installer_before_any_change(self):
+    def test_an_incomplete_payload_stops_before_plan_prepare_or_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        rows = script.index('rows=$(python3 "$here/lib/payload.py")')
-        for later in ('if "$dry_run"; then', "acquire_install_lock /run", '"$runtime" prepare',
-                      'install_payload_files "$rows"'):
-            self.assertLess(rows, script.index(later), later)
+        dry, real = (match.start() for match in re.finditer(r"\brows=\$\(payload_rows\)", script))
+        self.assertLess(script.index("Install python3 to validate a dry run"), dry)
+        self.assertLess(dry, script.index('python3 "$runtime" "${plan[@]}"'))
+        for package in ("python3", "git", "openssl"):
+            self.assertLess(script.index(f"ensure_packages {package}\n"), real)
+        for later in ('"$runtime" prepare', '|| revoke_engineer_sudo', 'install_payload_files "$rows"'):
+            self.assertLess(real, script.index(later), later)
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
             copy_installer_payload(copy)
@@ -4351,9 +4355,27 @@ class PayloadInstallTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "lib/web.py missing"):
                 payload_entries(base=copy)
 
+    def test_dry_run_on_a_host_without_python_names_the_missing_prerequisite(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            bin_ = root / "bin"
+            bin_.mkdir()
+            for name in ("dirname", "realpath", "dpkg"):
+                (bin_ / name).symlink_to(shutil.which(name))
+            # The installer normally pins PATH; substitute only that line to emulate a minimal host.
+            fixture = root / "install.sh"
+            fixture.write_text(re.sub(r"^export PATH=.*$", "export PATH", script, count=1, flags=re.M))
+            config = root / "fleet.json"
+            config.write_text("{}")
+            result = subprocess.run([shutil.which("bash"), fixture, "--config", config, "--dry-run"],
+                                    env={**os.environ, "PATH": str(bin_)}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stderr, "subspace-fleet: Install python3 to validate a dry run.\n")
+
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]
-        self.assertIn('rows=$(python3 "$here/lib/payload.py")', (package / "install.sh").read_text())
+        self.assertIn('payload_rows() { python3 "$here/lib/payload.py"; }', (package / "install.sh").read_text())
         text = ("# A comment\n\n    # an indented comment\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
                 "../skill/SKILL.md lib/SKILL.md 0644 optional\n")
         with tempfile.TemporaryDirectory() as folder:
