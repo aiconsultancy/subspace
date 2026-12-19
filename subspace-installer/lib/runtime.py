@@ -30,7 +30,7 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_install
-from engineer_model import ENGINEER_USER, IRC_ACCOUNT as ENGINEER_IRC_ACCOUNT
+from engineer_model import ENGINEER_USER, PROXY_KEY_ENV, IRC_ACCOUNT as ENGINEER_IRC_ACCOUNT
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -2684,7 +2684,6 @@ def session_model(harness):
 
 
 # The environment variable an OpenCode model profile reads the fleet's proxy client key from.
-PROXY_KEY_ENV = "CLIPROXYAPI_API_KEY"
 
 
 def model_provider(cfg, family, models):
@@ -5020,10 +5019,10 @@ def engineer_units(cfg, extra, others):
     settings = engineer_install.settings(
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), origin=payload_source(), model=profile["model"],
-        session_model=session_model(choice), operators=operator_uids(cfg), proxy_key=cfg["proxy"]["key"],
-        proxy_key_env=PROXY_KEY_ENV)
+        session_model=session_model(choice), operators=operator_uids(cfg), proxy_key=cfg["proxy"]["key"])
     save_settings(engineer_install.SETTINGS, settings, ENGINEER_USER)
     save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), ENGINEER_USER)
+    write(APP / "lib/engineer-shell", engineer_install.model_shell(), 0o755)
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)
     return list(files)

@@ -7,17 +7,18 @@ import re
 import secrets
 import subprocess
 
-from engineer import BOOTSTRAP_CHECKOUT, SUDO
-from engineer_model import ENGINEER_SERVICE, ENGINEER_USER, MODEL_AGENT, MODEL_STEPS, TOOL_OUTPUT
+from engineer_model import BOOTSTRAP_CHECKOUT, ENGINEER_SERVICE, ENGINEER_USER, PROXY_KEY_ENV
+from engineer_systemd import SUDO
 from fleet_validate import require
 
-# Optional password file in the installer's private secrets directory.
-IRC_PASSWORD = ("engineer", "irc-password")
+IRC_PASSWORD = ("engineer", "irc-password")  # Optional file in the installer's secrets directory.
 # Both JSON files are root's and readable by the Engineer's group alone.
 SETTINGS = "engineer"
 PROFILE = "engineer-opencode"
 FILES = (SETTINGS, PROFILE)
 RUNTIME_DIRECTORY = "subspace-fleet-engineer"
+MODEL_AGENT, MODEL_STEPS = "engineer", 8
+TOOL_OUTPUT = {"max_lines": 200, "max_bytes": 16384}
 MODEL_POLICY = (
     "Restore the current service on this fleet VM only. Diagnose with local read-only checks first; prefer "
     "reversible repairs in the owning configuration, using sudo -n if needed. Do not change access, discard "
@@ -121,8 +122,12 @@ def model_profile(profile, app):
             "update": "disable", "snapshots": False, "formatter": False, "lsp": False}
 
 
+def model_shell():
+    return f'#!/bin/sh\nunset {PROXY_KEY_ENV}\nexec /bin/bash "$@"\n'
+
+
 def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, model, session_model, operators,
-             proxy_key, proxy_key_env):
+             proxy_key):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
     make requests, and the model: its reference, the expected sessionModel identity, its OpenCode profile, and the
     proxy key with the environment variable the profile reads it from."""
@@ -145,6 +150,6 @@ def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, mode
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": model,
         "sessionModel": session_model,
-        "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": proxy_key, "proxyKeyEnv": proxy_key_env,
+        "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": proxy_key, "proxyKeyEnv": PROXY_KEY_ENV,
         "requestAccounts": engineer["requestAccounts"], "requestOperatorUids": sorted({0, *operators}),
     }

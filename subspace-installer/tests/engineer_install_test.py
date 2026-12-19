@@ -191,7 +191,7 @@ class SettingsTests(unittest.TestCase):
                 cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"], etc=runtime.ETC, app=runtime.APP,
                 stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"), origin=runtime.payload_source(),
                 model=runtime.harness_model(cfg["engineer"]["model"]), operators=[1700],
-                proxy_key="fixture-proxy-key", proxy_key_env=runtime.PROXY_KEY_ENV,
+                proxy_key="fixture-proxy-key",
                 session_model=runtime.session_model(cfg["engineer"]["model"]))
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
@@ -225,13 +225,14 @@ class SettingsTests(unittest.TestCase):
         cfg = enabled(requestAccounts=["operator"])
         with tempfile.TemporaryDirectory() as folder:
             etc = Path(folder)
+            (etc / "lib").mkdir()
             written = {}
 
             def write(path, content, mode, group="root"):
                 path.write_text(content)
                 written[path.name] = mode, group
 
-            with (patch.object(runtime, "ETC", etc), patch.object(runtime, "SYSTEMD", etc),
+            with (patch.object(runtime, "ETC", etc), patch.object(runtime, "SYSTEMD", etc), patch.object(runtime, "APP", etc),
                   patch.object(runtime, "write", write), patch.object(runtime, "account", return_value=etc / "home"),
                   patch.object(runtime, "payload_source", return_value={"repo": None, "ref": None})):
                 runtime.engineer_units(cfg, {"engineer": {"irc-password": "fixture-password"}}, [])
@@ -243,7 +244,7 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(settings["sessionModel"], runtime.session_model(choice))
                 self.assertEqual(profile["agents"]["engineer"]["steps"], 8)
                 self.assertEqual(profile["shell"], str(runtime.APP / "lib/engineer-shell"))
-                shell = Path(engineer_install.__file__).with_name("engineer-shell")
+                shell = etc / "lib/engineer-shell"
                 self.assertIn(f"unset {runtime.PROXY_KEY_ENV}", shell.read_text().splitlines())
                 self.assertEqual((profile["plugins"], profile["mcp"]), ([], {"servers": {}}))
                 key = cfg["proxy"]["key"]
@@ -256,6 +257,7 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(settings["model"], profile["model"])
                 self.assertEqual(written, {"engineer.json": (0o640, "ss-fleet-engineer"),
                                            "engineer-opencode.json": (0o640, "ss-fleet-engineer"),
+                                           "engineer-shell": (0o755, "root"),
                                            **{unit: (0o644, "root") for unit in settings["units"]}})
                 self.assertEqual(sorted(path.name for path in etc.glob("engineer*")),
                                  ["engineer-opencode.json", "engineer.json"])

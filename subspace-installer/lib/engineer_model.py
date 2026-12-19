@@ -12,14 +12,13 @@ import re
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
+BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
+PROXY_KEY_ENV = "CLIPROXYAPI_API_KEY"
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
-MODEL_AGENT = "engineer"
-MODEL_STEPS = 8
-TOOL_OUTPUT = {"max_lines": 200, "max_bytes": 16384}
 # The Engineer's IRC SASL account: an IRC account that is also a fleet slug, so lower case and no underscore.
 IRC_ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 # The Engineer's own units, which it never repairs.
@@ -87,13 +86,13 @@ class RepairStatus(Enum):
 
 
 class ModelStatus(str, Enum):
-    VERIFIED = "verified"
-    UNVERIFIED = "unverified"
-    UNAVAILABLE = "unavailable"
-    PROVIDER_UNAVAILABLE = "provider_unavailable"
-    SYSTEMD_FAILED = "systemd_failed"
-    CONFLICT = "conflict"
-    STOPPED = "stopped"
+    VERIFIED = "verified"  # The session ended normally and its exported model matches.
+    UNVERIFIED = "unverified"  # A receipt or model result could not be verified.
+    UNAVAILABLE = "unavailable"  # Required settings or credentials were unavailable before inference.
+    PROVIDER_UNAVAILABLE = "provider_unavailable"  # The provider failed before any output or tool use.
+    SYSTEMD_FAILED = "systemd_failed"  # Recovery proved no child claimed the attempt.
+    CONFLICT = "conflict"  # A conflicting project or managed configuration prevents isolation.
+    STOPPED = "stopped"  # The child claimed the attempt but left no receipt.
 
     @property
     def retryable(self):

@@ -5,7 +5,6 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
-import subprocess
 from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
@@ -17,24 +16,6 @@ from irc_client import server_socket
 INVALID_LOAD = {"not-found", "bad-setting", "error"}
 ENABLED = {"enabled", "enabled-runtime"}
 DISABLED = {"disabled", "masked", "masked-runtime"}
-ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading"}
-SYSTEMCTL = "/usr/bin/systemctl"
-
-
-def command(*args, timeout=8, capture=False, input=None):
-    try:
-        return subprocess.run(args, timeout=timeout, check=False, input=input, text=True,
-                              stdin=subprocess.DEVNULL if input is None else None,
-                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                              stderr=subprocess.PIPE if capture else subprocess.DEVNULL, errors="replace")
-    except (OSError, subprocess.TimeoutExpired):
-        return subprocess.CompletedProcess(args, 125, "")
-
-
-def unit_state(unit, run=command):
-    """The active state systemd reports, or None when the unprivileged query fails."""
-    result = run(SYSTEMCTL, "show", "--property=ActiveState", "--value", unit, capture=True)
-    return (result.stdout or "").strip() if result.returncode == 0 else None
 
 
 class Skip:

@@ -4,6 +4,7 @@
 from contextlib import redirect_stderr
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ sys.path.insert(0, str(LIB))
 import engineer_install  # noqa: E402
 import engineer_launcher as launcher  # noqa: E402
 from engineer_model import ModelStatus  # noqa: E402
-from runtime import PROXY_KEY_ENV  # noqa: E402
+from engineer_model import PROXY_KEY_ENV  # noqa: E402
 
 
 PINNED_CLI = Path("/opt/subspace-fleet/bin/opencode")
@@ -41,6 +42,7 @@ assert config["agents"]["engineer"]["steps"] == 8
 assert config["mcp"] == {"servers": {}} and config["plugins"] == []
 assert "--standalone" in args
 if "run" in args:
+    assert args[args.index("--agent") + 1] == config["default_agent"]
     assert key and key == settings["proxyKey"]
     assert key not in json.dumps(config)
     diagnostics = Path(args[args.index("--file") + 1])
@@ -52,9 +54,11 @@ if "run" in args:
         sys.exit(0)
     if mode == "home-result":
         (home / "result.json").write_text("not a launcher receipt")
-    if mode in {"provider", "provider-after-tool"}:
+    if mode in {"provider", "provider-after-tool", "provider-noise"}:
         if mode == "provider-after-tool":
             print(json.dumps({"type": "tool_use", "sessionID": sid}))
+        if mode == "provider-noise":
+            print("[diagnostic] provider request could not begin")
         print(json.dumps({"type": "error", "sessionID": sid, "error": {"type": "provider.auth"}}))
         sys.exit(1)
     answer = "é界" * 2000 if mode == "unicode" else f"Gateway responding. password={key} Diagnosis complete."
@@ -77,20 +81,22 @@ class LauncherTest(unittest.TestCase):
         (app / "lib").mkdir()
         self.script = app / "lib/engineer_launcher.py"
         shutil.copyfile(LIB / self.script.name, self.script)
+        self.shell = app / "lib/engineer-shell"
+        self.shell.write_text(engineer_install.model_shell())
+        self.shell.chmod(0o755)
         cli = app / "bin/opencode"
         cli.write_text(f"#!{sys.executable}\n" + STUB)
         cli.chmod(0o700)
         self.secret = "synthetic-example-provider-secret"
         template = self.state / "engineer-opencode.json"
         model = "openai-proxy/example-model#medium"
-        template.write_text(json.dumps(engineer_install.model_profile({"model": model, "providers": {}}, LIB.parent)))
+        template.write_text(json.dumps(engineer_install.model_profile({"model": model, "providers": {}}, app)))
         self.settings = self.state / "engineer.json"
         self.settings.write_text(json.dumps({"opencodeConfig": str(template), "model": model, "proxyKey": self.secret,
                                              "proxyKeyEnv": PROXY_KEY_ENV, "sessionModel": {
                                                  "providerID": "openai-proxy", "id": "example-model", "variant": "medium"}}))
         self.transients = []
         self.active = False
-        self.enterContext(patch.object(launcher, "unit_state", side_effect=self.unit_state))
         self.context = {"operatorRequest": "Check the fixture service"}
 
     def run_child(self, args):
@@ -100,9 +106,12 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         return result
 
-    def unit_state(self, unit):
-        self.assertEqual(unit, launcher.unit_name(4))
-        return "active" if self.active else "inactive"
+    def run_systemctl(self, *args, **kwargs):
+        self.assertEqual(args, ("/usr/bin/systemctl", "show", "--property=ActiveState,LoadState", "--",
+                                "subspace-fleet-engineer-attempt-4.service"))
+        self.assertTrue(kwargs["capture"])
+        return (subprocess.CompletedProcess(args, 0, "ActiveState=active\nLoadState=loaded\n") if self.active else
+                subprocess.CompletedProcess(args, 1, "ActiveState=inactive\nLoadState=not-found\n"))
 
     def root(self, *args, **kwargs):
         self.transients.append(args)
@@ -118,7 +127,7 @@ class LauncherTest(unittest.TestCase):
         if self.behaviour == "interrupted":
             self.active = True
             raise InterruptedError("fixture worker restarted")
-        if self.behaviour == "stopped":
+        if self.behaviour == "no-child":
             return subprocess.CompletedProcess(args, 0)
         if self.behaviour == "launch-failed":
             return subprocess.CompletedProcess(args, 125)
@@ -130,14 +139,15 @@ class LauncherTest(unittest.TestCase):
     def run_model(self, behaviour="success", sleep=lambda _: None):
         self.behaviour = behaviour
         (self.state / "behaviour").write_text(behaviour)
-        return launcher.model_run(self.settings, self.state, self.context, 4, self.root, sleep=sleep)
+        return launcher.model_run(self.settings, self.state, self.context, 4, self.root, run=self.run_systemctl, sleep=sleep)
 
     def discard(self):
         shutil.rmtree(launcher.attempt_path(self.state, 4))
 
     def test_runs_and_exports_one_verified_session_with_key_only_for_inference(self):
         result = self.run_model()
-        self.assertEqual(result, launcher.ModelResult(ModelStatus.VERIFIED, "Gateway responding. [redacted] Diagnosis complete."))
+        self.assertEqual(result, launcher.ModelResult(ModelStatus.VERIFIED,
+                                                      "Gateway responding. password=[redacted] Diagnosis complete."))
         calls = [json.loads(line) for line in (self.state / "calls").read_text().splitlines()]
         self.assertEqual([call["hasKey"] for call in calls], [True, False])
         self.assertNotIn(self.secret, json.dumps(calls))
@@ -166,6 +176,17 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(self.run_model(behaviour).status, ModelStatus.UNVERIFIED)
                 self.discard()
 
+    def test_non_json_output_does_not_hide_a_provider_failure(self):
+        status = self.run_model("provider-noise").status
+        self.assertEqual(status, ModelStatus.PROVIDER_UNAVAILABLE)
+        self.assertTrue(status.retryable)
+        provider_error = b'{"type":"error","error":{"type":"provider.auth"}}'
+        self.assertIs(launcher.classify(b'{"type":"tool_use"\n' + provider_error, 1), ModelStatus.UNVERIFIED)
+
+    def test_sanitise_keeps_credential_labels_and_plain_diagnostics(self):
+        text = f"API key; token expired. password={self.secret}"
+        self.assertEqual(launcher.sanitise(text, self.secret), "API key; token expired. password=[redacted]")
+
     def test_oversized_receipt_is_not_accepted(self):
         self.run_model()
         path = launcher.attempt_path(self.state, 4) / "result.json"
@@ -182,10 +203,10 @@ class LauncherTest(unittest.TestCase):
         self.assertLessEqual(len(receipt), launcher.RECEIPT_LIMIT)
         self.assertEqual(self.run_model().answer, answer)
 
-    def test_transient_stopped_before_receipt_is_not_retryable(self):
-        status = self.run_model("stopped").status
-        self.assertEqual(status, ModelStatus.STOPPED)
-        self.assertFalse(status.retryable)
+    def test_unit_exit_without_a_claim_uses_the_same_recovery_as_a_launch_failure(self):
+        status = self.run_model("no-child").status
+        self.assertEqual(status, ModelStatus.SYSTEMD_FAILED)
+        self.assertTrue(status.retryable)
         self.assertEqual(self.run_model().status, status)
         self.assertEqual(len(self.transients), 1)
 
@@ -200,6 +221,19 @@ class LauncherTest(unittest.TestCase):
         status = self.run_model("unit-timed-out").status
         self.assertEqual(status, ModelStatus.STOPPED)
         self.assertFalse(status.retryable)
+
+    def test_worker_restarted_between_publish_and_launch_claims_the_attempt(self):
+        private = launcher.attempt_path(self.state, 4)
+        private.parent.mkdir()
+        self.assertTrue(launcher.publish_attempt(private, self.context))
+        result = self.run_model()
+        self.assertEqual(result.status, ModelStatus.SYSTEMD_FAILED)
+        self.assertFalse(self.transients)
+        # If the original unit arrives late, it cannot run inference or overwrite the parent's receipt.
+        with patch.object(launcher, "attempt") as inference:
+            launcher.main(private, self.settings)
+        inference.assert_not_called()
+        self.assertEqual(launcher.read_receipt(private), result)
 
     def test_result_file_in_the_model_home_is_not_a_receipt(self):
         result = self.run_model("home-result")
@@ -224,15 +258,33 @@ class LauncherTest(unittest.TestCase):
         self.assertFalse(launcher.attempt_path(self.state, 4).exists())
         self.assertFalse(self.transients)
 
+    def test_publishing_sweeps_stale_drafts_without_touching_recent_ones(self):
+        private = launcher.attempt_path(self.state, 4)
+        private.parent.mkdir()
+        stale, recent = (private.parent / name for name in (".4-stale", ".4-recent"))
+        for directory in (stale, recent):
+            directory.mkdir()
+        os.utime(stale, (0, 0))
+        self.assertTrue(launcher.publish_attempt(private, self.context))
+        self.assertFalse(stale.exists())
+        self.assertTrue(recent.exists())
+
     def test_missing_key_and_project_config_are_detected_inside_attempt(self):
         settings = json.loads(self.settings.read_text())
         self.settings.write_text(json.dumps({**settings, "proxyKey": ""}))
+        self.assertEqual(self.run_model().status, ModelStatus.UNAVAILABLE)
+        self.discard()
+        self.settings.write_text(json.dumps({**settings, "proxyKeyEnv": "OTHER_PROXY_KEY"}))
         self.assertEqual(self.run_model().status, ModelStatus.UNAVAILABLE)
         self.discard()
         self.settings.write_text(json.dumps(settings))
         (self.state / ".claude").mkdir()
         self.assertEqual(self.run_model().status, ModelStatus.CONFLICT)
         self.assertFalse((self.state / "calls").exists())
+
+    def test_unreadable_project_settings_count_as_a_conflict(self):
+        with patch.object(Path, "lstat", side_effect=PermissionError):
+            self.assertTrue(launcher.project_config_conflict(self.state))
 
     @unittest.skipUnless(PINNED_CLI.is_file(), "needs the installed, pinned OpenCode")
     def test_pinned_harness_recognises_rendered_agent_and_limits(self):
@@ -246,7 +298,12 @@ class LauncherTest(unittest.TestCase):
             document, = [source["info"] for source in json.loads(result.stdout) if source.get("path") == str(profile)]
             self.assertEqual(document["agents"]["engineer"]["steps"], 8)
             self.assertEqual(document["tool_output"], {"max_lines": 200, "max_bytes": 16384})
-            self.assertEqual(document["shell"], str(LIB / "engineer-shell"))
+            self.assertEqual(document["shell"], str(self.shell))
+            self.assertEqual(document["default_agent"], engineer_install.MODEL_AGENT)
+            self.assertEqual(document["permissions"], engineer_install.MODEL_PERMISSIONS)
+            self.assertEqual(document["plugins"], [])
+            self.assertIn(document.get("mcp"), (None, {"servers": {}}))  # The pinned CLI omits empty MCP settings.
+            self.assertEqual((document["update"], document["snapshots"]), ("disable", False))
 
 
 if __name__ == "__main__":

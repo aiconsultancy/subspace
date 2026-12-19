@@ -15,20 +15,16 @@ import sys
 import time
 
 from engineer_journal import Journal
-from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT, IRC_CHECK,
-                            NEXT_STEP, NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS,
-                            Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
-from engineer_probes import (ACTIVE_UNIT_STATES, INVALID_LOAD, SKIP, SYSTEMCTL, Probes, classify, command, fleet_input,
-                             irc_reachable, live_units, unit_state)
+from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
+                            IRC_ACCOUNT, IRC_CHECK, NEXT_STEP, NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS,
+                            SELF, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
+from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
+from engineer_systemd import ACTIVE_UNIT_STATES, SUDO, SYSTEMCTL, command, transient, unit_state
 from fleet_validate import UNIT, Invalid, absolute, channel, checked_name, host, mapping, port, require
 from irc_client import IrcError, IrcSettings, connection
 
 
-# Guided setup's copy of the setup payload: the installer tree a reapply runs when engineer.json names no other
-# checkout. Either tree must match the installed payload's manifest before it runs.
-BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
-SUDO = ("/usr/bin/sudo", "-n")
 # Take a lock without waiting. 75 (EX_TEMPFAIL) is also what install.sh --no-wait exits with when its lock is held.
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
 INSTALLER_BUSY = 75
@@ -181,11 +177,9 @@ class Fleet:
         # Do not run guided setup (it can resolve newer releases). Use installed inputs, without pruning.
         # A transient service survives a restart of the calling Engineer during activation. Its output goes to the
         # fleet's root-only journal namespace, never to a report.
-        result = self.root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + REAPPLY,
-                           "--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal",
-                           "--property=StandardError=journal", *TRY_LOCK, SETUP_LOCK,
-                           installer / "install.sh", "upgrade", "--no-wait", "--config", self.config.fleet_config,
-                           timeout=None)
+        result = transient(self.root, REAPPLY, (*TRY_LOCK, SETUP_LOCK, installer / "install.sh",
+                                               "upgrade", "--no-wait", "--config", self.config.fleet_config),
+                           "StandardOutput=journal")
         if result.returncode == INSTALLER_BUSY:
             return Repair(RepairStatus.BUSY, "installer busy")
         if result.returncode:

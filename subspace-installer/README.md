@@ -3141,13 +3141,9 @@ proxy and no other fleet service. The fleet's proxy client key is in
 a rotated key reaches the Engineer. `engineer.json` also names the
 environment variable its model profile reads the key from.
 `/etc/subspace-fleet/engineer-opencode.json` holds its model, provider
-settings and repair agent, with no key, MCP servers or plugins. The
-transient launcher keeps a per-job receipt under the Engineer's state
-directory for the runner to recover after a restart. systemd enforces the
-five-minute deadline with `RuntimeMaxSec`. The launcher refuses to
-run with managed OpenCode configuration in `/etc/opencode`, or with
-`.git`, `.opencode`, `.claude`, `opencode.json`, `opencode.jsonc`, `AGENTS.md`
-or `CLAUDE.md` in its working directory or any parent.
+settings and repair agent, with no key, MCP servers or plugins. The launcher
+keeps receipts for recovery; systemd enforces the deadline with `RuntimeMaxSec`.
+It refuses managed OpenCode config and project files in its directory or parents.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.

@@ -87,7 +87,7 @@ class FleetVM:
         elif exe == "systemctl":
             if args[1] == "show":
                 if args[-1] == engineer.REAPPLY:
-                    output = "active\n" if self.reapply_active else "inactive\n"
+                    output = "ActiveState=" + ("active" if self.reapply_active else "inactive") + "\n"
                 elif self.show_rc is not None:
                     rc = self.show_rc
                 elif args[-1] == engineer.GATEWAY and self.gateway_properties:
