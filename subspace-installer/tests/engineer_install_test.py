@@ -514,6 +514,9 @@ class PrepareTests(unittest.TestCase):
                     self.assertIn(f"Chief Engineer: {'on' if on else 'off'}", output.getvalue())
                     self.assertEqual("stock %sudo/%admin rules" in output.getvalue(), on)
                     if on:
+                        self.assertLess(output.getvalue().index("Chief Engineer: on"),
+                                        output.getvalue().index("stock %sudo/%admin rules"))
+                    if on:
                         sudoers.touch()
                         for argv in (prepare, plan):
                             with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError("ss-fleet-engineer")), \
