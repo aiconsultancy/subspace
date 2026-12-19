@@ -345,12 +345,10 @@ def member(value):
     string(value["name"], "member name")
     # An officer's IRC account: its ID in a fleet with plain names, where it may be left out (validate()).
     if "account" in value:
-        try:
-            irc_account(value["account"])
-        except Invalid:
-            raise Invalid(f"Invalid SASL account for member {value['id']}: start with a letter and use at most "
-                          f"{standard_channels.MAX_ACCOUNT} letters, digits, hyphens or underscores, the IRC limit for "
-                          "accounts and nicks.") from None
+        irc_account(value["account"], message=(
+            f"Invalid SASL account for member {value['id']}: start with a letter and use at most "
+            f"{standard_channels.MAX_ACCOUNT} letters, digits, hyphens or underscores, the IRC limit for accounts and "
+            "nicks."))
     # A member's channel, if given, must be its standard channel; validate() checks it against the roster.
     if "git" in value:
         git = fields(value["git"], "git", "email signingKey")
