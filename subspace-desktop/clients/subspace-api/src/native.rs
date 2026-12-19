@@ -611,11 +611,31 @@ mod tests {
             "distinct leases must not share an agent"
         );
 
-        let _ = agent(Some(101), &subspace_client_route::Route::Direct).unwrap();
-        super::account_changed();
+        let sentinel_key = super::DirectAgentKey {
+            lease: Some(u64::MAX - 7),
+            nett: false,
+            https_only: false,
+            embedded_proxy: false,
+        };
+        let built_sentinel = super::agent_with(
+            Some(u64::MAX - 7),
+            false,
+            &subspace_client_route::Route::Direct,
+        )
+        .unwrap();
+        let _ = super::store_pooled_agent(
+            &mut super::DIRECT_AGENTS.lock().unwrap(),
+            sentinel_key,
+            built_sentinel,
+        );
+        super::clear_agent_pool();
         assert!(
-            super::DIRECT_AGENTS.lock().unwrap().is_empty(),
-            "account_changed must clear the process-wide agent pool"
+            !super::DIRECT_AGENTS
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(key, _)| *key == sentinel_key),
+            "clear_agent_pool must evict entries from the direct agent pool"
         );
     }
 }

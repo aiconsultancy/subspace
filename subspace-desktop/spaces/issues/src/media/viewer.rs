@@ -150,6 +150,10 @@ impl Issues {
             });
             viewer.waiting_next = false;
         }
+        let id = super::key(&image.media);
+        if self.media.full_res.get(&id) == Some(&false) {
+            self.media.full_res.remove(&id);
+        }
         self.ensure_image(image.media, cx);
     }
 

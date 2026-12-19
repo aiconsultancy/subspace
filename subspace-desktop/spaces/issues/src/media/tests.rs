@@ -194,9 +194,7 @@ fn gallery_expand_overlays_thumbnail_and_restores_focus(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn oversized_previews_do_not_fetch_and_hidden_boards_release_decoded_memory(
-    cx: &mut TestAppContext,
-) {
+fn oversized_previews_do_not_fetch_and_deactivating_keeps_cache_untouched(cx: &mut TestAppContext) {
     use subspace_framework::dashboard::Dashboard as _;
     let (fixture, board, cx) = opened(cx);
     let mut too_large: subspace_api_client::model::IssueMedia =
