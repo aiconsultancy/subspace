@@ -3,7 +3,6 @@
 import subprocess
 
 SYSTEMCTL = "/usr/bin/systemctl"
-SUDO = ("/usr/bin/sudo", "-n")
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading"}
 STOPPED_UNIT_STATES = {"inactive", "failed"}
 

@@ -3150,8 +3150,10 @@ The installer creates the `ss-fleet-engineer` account, with its state in
 **The account has general, passwordless sudo on the VM and is
 root-equivalent.** Its firewall rule and file modes limit only what the
 Engineer does without sudo. The installer installs `sudo` if missing. Plan
-and prepare check the account and drop-in directory if `/etc/sudoers` exists;
-render checks again and grants the `visudo`-checked rule (mode `0440`) last.
+and prepare refuse an account that is not this fleet's and check an existing
+`/etc/sudoers`; a dry run without root leaves what it cannot read to the real
+run. Render checks again and grants the `visudo`-checked rule (mode `0440`)
+last.
 An install with the Engineer off removes its rule as soon as input
 preparation succeeds, before installing fleet packages or fetching checkouts.
 `install.sh uninstall` removes the rule first. The installer adds no account

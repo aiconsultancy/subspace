@@ -46,8 +46,8 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import Invalid, absolute, account as irc_account, channel, host, port, require
-from fleet_validate import member_id as validate_member_id, slug as fleet_slug
+from fleet_validate import (PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id, fleet_slug, host,
+                            irc_account_name, port, require)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -235,8 +235,7 @@ def fields(value, label, allowed, required=(), hint=""):
 
 
 def pattern(value, expression, label):
-    require(isinstance(value, str) and re.fullmatch(expression, value), f"Invalid {label}.")
-    return value
+    return checked_name(value, expression, label)
 
 
 def string(value, label, maximum=100, minimum=1):
@@ -271,7 +270,7 @@ def irc_account_list(value, label, limit=50):
     differ only in case are one account twice."""
     require(isinstance(value, list) and len(value) <= limit, f"List up to {limit} {label}s.")
     for name in value:
-        irc_account(name, label)
+        irc_account_name(name, label)
     require(len({name.lower() for name in value}) == len(value), f"{label[0].upper()}{label[1:]}s must be unique.")
     return value
 
@@ -285,9 +284,9 @@ def reserved_irc_accounts(irc, agents, others=()):
     return {account.lower() for account in reserved}
 
 
-def dedicated_irc_account(value, role, irc, agents, others=()):
+def dedicated_irc_account(value, role, expression, irc, agents, others=()):
     """A service account's IRC account, which no officer, allowed person, IRC operator or other service uses."""
-    name = pattern(value, ERGO_ACCOUNT, f"{role} IRC account")
+    name = pattern(value, expression, f"{role} IRC account")
     reserved = reserved_irc_accounts(irc, agents, others) | {account.lower() for account in irc["allowedAccounts"]}
     require(name not in reserved, f"Use a dedicated {role} IRC account.")
     return name
@@ -354,7 +353,7 @@ def member(value):
     require(not isinstance(value, dict) or "crewGitHubApps" not in value,
             "Remove crewGitHubApps: crew run as their captain and commit and push with the captain's githubApp.")
     value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling serviceTokenClientId sessionRoot slack memory", ["id", "name"])
-    validate_member_id(value["id"])
+    fleet_member_id(value["id"], "member ID")
     require(not value["id"].startswith("fleet-"), "Member IDs cannot start with fleet-.")
     require(value["id"] not in {SENTRY_TOKEN[0], ENGINEER_IRC_PASSWORD[0]},
             f"The {value['id']} member ID is reserved for integration credentials.")
@@ -362,7 +361,7 @@ def member(value):
     string(value["name"], "member name")
     # An officer's IRC account: its ID in a fleet with plain names, where it may be left out (validate()).
     if "account" in value:
-        irc_account(value["account"], message=(
+        irc_account_name(value["account"], "SASL account", message=(
             f"Invalid SASL account for member {value['id']}: start with a letter and use at most "
             f"{standard_channels.MAX_ACCOUNT} letters, digits, hyphens or underscores, the IRC limit for accounts and "
             "nicks."))
@@ -1387,9 +1386,9 @@ def engineer_config(value, irc, agents, medical):
     if not boolean(value.get("enabled", False)):
         return None
     require("account" in value, "engineer.account is required when the Chief Engineer is on.")
-    pattern(value["account"], ENGINEER_IRC_ACCOUNT.pattern, "engineer IRC account")
     medical_accounts = [medical["account"]] if medical else []
-    account_name = dedicated_irc_account(value["account"], "engineer", irc, agents, medical_accounts)
+    account_name = dedicated_irc_account(value["account"], "engineer", ENGINEER_IRC_ACCOUNT, irc, agents,
+                                         medical_accounts)
     accounts = irc_account_list(value.get("requestAccounts", []), "engineer request account")
     folded = {name.lower() for name in accounts}
     require(not folded & reserved_irc_accounts(irc, agents, [account_name, *medical_accounts]),
@@ -1400,7 +1399,8 @@ def engineer_config(value, irc, agents, medical):
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
     repository = value.get("deploymentRepository")
-    return {"account": account_name, "channel": channel(value.get("channel", irc["starbaseChannel"])),
+    return {"account": account_name,
+            "channel": channel(value.get("channel", irc["starbaseChannel"]), "engineer.channel"),
             "checkIntervalSeconds": interval,
             "model": parse_model_ref(value["model"], "engineer model") if "model" in value
             else dict(OFFICER_DEFAULTS["captain"]),
@@ -1429,7 +1429,7 @@ def medical_config(value, irc, agents):
         tag = pattern(value["http5xxTag"], r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,31}", "Sentry HTTP status tag")
     interval = value.get("intervalSeconds", 10800)
     require(type(interval) is int and 300 <= interval <= 86400, "Medical intervalSeconds must be between 300 and 86400.")
-    account_name = dedicated_irc_account(value["account"], "medical", irc, agents)
+    account_name = dedicated_irc_account(value["account"], "medical", ERGO_ACCOUNT, irc, agents)
     target = None
     room = irc["starbaseChannel"]
     if "target" in value:
@@ -1814,7 +1814,7 @@ def require_reply_dispatch(dispatch, audit_channel):
 
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
     cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical engineer irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites loopbackGateway impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
-    slug = fleet_slug(cfg["slug"])
+    slug = fleet_slug(cfg["slug"], "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
     naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
                      "officerNames (plain or prefixed)")
@@ -1917,7 +1917,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     if "embed" in view_options:
         view["embed"] = boolean(view_options["embed"])
     proxy = fields(cfg.get("proxy", {}), "proxy", "port requestRetries")
-    proxy_port = port(proxy.get("port", 8317), "proxy.port")
+    proxy_port = port(proxy.get("port", PROXY_PORT), "proxy.port")
     retries = proxy.get("requestRetries", 2)
     require(type(retries) is int and 0 <= retries <= 10, "Proxy requestRetries must be between 0 and 10.")
     stargate = fields(cfg.get("stargate", {}), "stargate", "repo ref api")
@@ -2326,10 +2326,10 @@ def extra_sources(cfg, directory, partial=False):
         # Each service's credentials, and whether the directory may be left out: the Engineer's IRC password can be
         # generated (engineer_install.credentials).
         services = (("medical", (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD), False), ("engineer", (ENGINEER_IRC_PASSWORD,), True))
-        for service, paths, optional in services:
+        for service, paths, generated in services:
             if not cfg[service]:
                 continue
-            optional = partial or optional
+            optional = partial or generated
             with private_directory(service, root) as service_dir:
                 require(optional or service_dir is not None, f"Supply credentials in the {service} secrets directory.")
                 if service_dir is not None:
@@ -5029,20 +5029,24 @@ def engineer_units(cfg, extra, others):
 
 
 def engineer_identity_ok():
-    """Whether ss-fleet-engineer, if it exists, is still this fleet's account; read-only, unlike account()."""
+    """Whether ss-fleet-engineer, if it exists, is still this fleet's account, or None if unreadable; read-only."""
     try:
         current = pwd.getpwnam(ENGINEER_USER)
     except KeyError:
         return True
-    return account_matches(ENGINEER_USER, STATE / "engineer", current)
+    try:
+        return account_matches(ENGINEER_USER, STATE / "engineer", current)
+    except PermissionError:
+        return None
 
 
-def medical_units(cfg, credentials, after):
+def medical_units(cfg, extra, after):
     path = ETC / "medical.json"
     medical = cfg["medical"]
     if medical is None:
         path.unlink(missing_ok=True)
         return []
+    credentials = extra["medical"]
     irc = service_irc(cfg, medical["account"], medical["channel"], credentials[MEDICAL_IRC_PASSWORD[-1]])
     settings = {key: medical[key] for key in ("baseUrl", "permalinkHost", "organisation", "projects", "environment", "http5xxTag")}
     settings.update(irc=irc, token=credentials[SENTRY_TOKEN[-1]],
@@ -5322,25 +5326,25 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def engineer_sudo_gate(cfg, *, revoke):
-    """The Engineer's sudo rule before anything else changes. An ss-fleet-engineer that is no longer this fleet's
-    account, as when someone else deleted and made it again, is refused; with revoke its rule goes first, as the rule
-    names the account. With revoke and the Engineer off, the rule goes. plan passes revoke=False and changes
-    nothing."""
-    if cfg["engineer"] and not engineer_identity_ok():
-        if revoke:
-            engineer_install.revoke_sudo()
-            raise Invalid(f"Linux user {ENGINEER_USER} is outside this fleet, so its sudo rule was removed. "
-                          "Resolve the account collision.")
-        raise Invalid(f"Linux user {ENGINEER_USER} is outside this fleet. Resolve the account collision.")
-    if revoke and not cfg["engineer"]:
+def refuse_foreign_engineer(*, revoke):
+    """Refuse an ss-fleet-engineer that is not this fleet's account, removing its rule first with revoke. False if its
+    registration cannot be read, which only a run with revoke refuses."""
+    ok = engineer_identity_ok()
+    if ok is False and revoke:
         engineer_install.revoke_sudo()
+        raise Invalid(f"Linux user {ENGINEER_USER} is outside this fleet, so its sudo rule was removed. "
+                      "Resolve the account collision.")
+    require(ok is not False, f"Linux user {ENGINEER_USER} is outside this fleet. Resolve the account collision.")
+    require(ok is not None or not revoke, f"Cannot read the registration of Linux user {ENGINEER_USER}.")
+    return ok is not None
 
 
 def render(cfg, extra, prune=False, *, install=True):
-    engineer_sudo_gate(cfg, revoke=True)
     if engineer := cfg["engineer"]:
+        refuse_foreign_engineer(revoke=True)
         engineer_install.check_sudo()
+    else:
+        engineer_install.revoke_sudo()
     render_fleet(cfg, extra, prune, install=install)
     if engineer:
         engineer_install.grant_sudo(write)
@@ -5497,7 +5501,7 @@ def render_fleet(cfg, extra, prune, *, install):
         units.append(local_unit)
         after.append(local_unit)
         medical_after.append(local_unit)
-    units.extend(medical_units(cfg, extra.get("medical", {}), medical_after))
+    units.extend(medical_units(cfg, extra, medical_after))
     groups = {}
     rear = cfg["members"][0]
     default_group = "gateway" if gateway_account(rear)[0] == GATEWAY else "gateway-opencode"
@@ -5644,14 +5648,14 @@ def render_fleet(cfg, extra, prune, *, install):
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
     units.extend(engineer_units(cfg, extra, units))
-    retire_units(units, previous_units, replaced)
+    retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
 
 
-def retire_units(units, previous_units, replaced):
+def retire_units(units, unit_file, previous_units, replaced):
     """Record the units kept and retired. A retired unit leaves the units file, whose write marks the install
     pending, so install.sh reloads systemd after deleting it."""
-    unit_file, retired_path = ETC / "units", ETC / "retired-units"
+    retired_path = ETC / "retired-units"
     retired = set(retired_path.read_text().splitlines()) if retired_path.exists() else set()
     removed = (retired | set(previous_units) | set(replaced)) - set(units)
     if removed:
@@ -5890,9 +5894,10 @@ def main(args):
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
         if verb != "render" and cfg["engineer"]:
-            engineer_sudo_gate(cfg, revoke=verb == "prepare")
-            if engineer_install.SUDOERS.exists():
-                engineer_install.check_sudoers()
+            real = verb == "prepare"
+            account_read = refuse_foreign_engineer(revoke=real)
+            if not (engineer_install.preflight(sudo_required=real) and account_read):
+                print(f"The real run checks {ENGINEER_USER}'s registration and sudo configuration.")
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")

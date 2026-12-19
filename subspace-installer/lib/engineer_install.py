@@ -7,8 +7,7 @@ import re
 import secrets
 import subprocess
 
-from engineer_model import BOOTSTRAP_CHECKOUT, ENGINEER_SERVICE, ENGINEER_USER, PROXY_KEY_ENV
-from engineer_systemd import SUDO
+from engineer_model import BOOTSTRAP_CHECKOUT, DAILY_CHECK, ENGINEER_SERVICE, ENGINEER_USER, PROXY_KEY_ENV, SUDO
 from fleet_validate import require
 
 IRC_PASSWORD = ("engineer", "irc-password")  # Optional file in the installer's secrets directory.
@@ -73,6 +72,18 @@ def check_sudoers():
     rule()
 
 
+def preflight(*, sudo_required):
+    """check_sudoers() if /etc/sudoers exists (render checks a new one). False if it cannot be read, which a real run,
+    with sudo_required, refuses."""
+    if not SUDOERS.exists():
+        return True
+    if not (os.access(SUDOERS, os.R_OK) and os.access(SUDOERS_D, os.R_OK | os.X_OK)):
+        require(not sudo_required, f"Cannot read {SUDOERS} and {SUDOERS_D} to check the Chief Engineer's rule.")
+        return False
+    check_sudoers()
+    return True
+
+
 def check_sudo():
     for program in (VISUDO, SUDO[0]):
         require(os.access(program, os.X_OK), f"The Chief Engineer needs sudo: {program} is not executable.")
@@ -98,7 +109,7 @@ def grant_sudo(write):
 def unit_files(home, etc, app):
     """{unit: text} for the Engineer's service and daily check. The service depends on no other fleet unit and has
     no sandbox that would stop sudo, so it runs whatever else has failed."""
-    daily = ENGINEER_SERVICE.removesuffix(".service") + "-daily"
+    daily = DAILY_CHECK.removesuffix(".service")
     command = f"/usr/bin/python3 {app}/lib/engineer.py {{}} --config {etc / f'{SETTINGS}.json'}"
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]

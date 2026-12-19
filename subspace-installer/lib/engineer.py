@@ -16,12 +16,13 @@ import time
 
 from engineer_journal import Journal
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
-                            IRC_ACCOUNT, IRC_CHECK, NEXT_STEP, NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS,
-                            SELF, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
+                            IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP, REPORTED_CHECKS,
+                            SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus,
+                            ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
-from engineer_systemd import ACTIVE_UNIT_STATES, SUDO, SYSTEMCTL, command, transient, unit_state
-from fleet_validate import UNIT, Invalid, absolute, channel, checked_name, host, mapping, port, require
+from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, transient, unit_state
+from fleet_validate import UNIT, Invalid, absolute, checked_name, mapping, require
 from irc_client import IrcError, IrcSettings, connection
 
 
@@ -66,11 +67,12 @@ class EngineerConfig:
 class Fleet:
     """The Engineer's view of the VM: systemd, installed inputs and endpoints in, repairs out."""
 
-    def __init__(self, config, run=command, irc_probe=irc_reachable, clock=time.monotonic):
+    def __init__(self, config, run=command, irc_probe=irc_reachable, clock=time.monotonic, sleep=time.sleep):
         self.config = config
         self.run = run
         self.irc_probe = irc_probe
         self.clock = clock
+        self.sleep = sleep
 
     def root(self, *args, **kwargs):
         return self.run(*SUDO, *map(str, args), **kwargs)
@@ -117,6 +119,8 @@ class Fleet:
     def repair(self, fault):
         if fault.action is Action.REAPPLY:
             return self.reapply()
+        if fault.action not in SYSTEMCTL_VERBS:
+            raise ValueError(f"No repair carries out {fault.action.value}: it only records and reports.")
         # A daemon-reload takes no unit; every other repair acts on its unit and resets its failed state first.
         verb = SYSTEMCTL_VERBS[fault.action]
         if fault.action is Action.RELOAD:
@@ -136,11 +140,25 @@ class Fleet:
         code = self.root(*INSTALLER_LOCKS, "/usr/bin/true").returncode
         return {0: LockState.FREE, INSTALLER_BUSY: LockState.HELD}.get(code, LockState.UNKNOWN)
 
-    def stays_up(self, unit, sleep):
+    def verify(self, fault, repair):
+        """The pass after a repair that was carried out. Units can start before their sockets open, so an applied
+        repair gets a short grace period first. A repaired unit that is up must also stay up for a while: if it does
+        not, the pass says so, so the verdict, status and report all see the same failure."""
+        applied = repair.status is RepairStatus.APPLIED
+        if applied:
+            self.sleep(2)
+        scan = self.scan()
+        target = fault.key
+        if applied and scan.units.get(target) and target not in scan.faults and not self.stays_up(target):
+            scan = scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair",
+                                         fault.action))
+        return scan
+
+    def stays_up(self, unit):
         """Whether a just-repaired unit keeps running: its restart count and state-change time hold still."""
         keys = ("ActiveState", "NRestarts", "StateChangeTimestampMonotonic")
         before = self.unit_properties(unit)
-        sleep(SETTLE_SECONDS)
+        self.sleep(SETTLE_SECONDS)
         after = self.unit_properties(unit)
         return after.get("ActiveState") == "active" and all(before.get(key) == after.get(key) for key in keys)
 
@@ -188,9 +206,8 @@ class Fleet:
 
 
 def backoff(fault, outcome, attempts, recovered):
-    """Seconds before fault's action may be tried on its target again, after attempts earlier tries."""
-    if outcome is Outcome.DEFERRED:
-        return 0  # Nothing was tried; the next pass may try.
+    """Seconds before fault's action may be tried on its target again, after attempts earlier tries. A deferred run
+    tried nothing and has no backoff."""
     if recovered:
         return 60
     if fault.action is Action.RELOAD and outcome is Outcome.UNRESOLVED:
@@ -202,9 +219,9 @@ class Engineer:
     """The repair policy: which action each fault gets, when a repair counts as done, and what is reported. The
     journal (engineer_journal.py) keeps the record and the Fleet does the work."""
 
-    def __init__(self, db, fleet, config, connect=connection, clock=time.time, sleep=time.sleep):
+    def __init__(self, db, fleet, config, connect=connection, clock=time.time):
         self.fleet, self.config = fleet, config
-        self.connect, self.clock, self.sleep = connect, clock, sleep
+        self.connect, self.clock = connect, clock
         self.journal = Journal(db, clock)
 
     def verdict(self, fault, scan, repair=None):
@@ -225,7 +242,7 @@ class Engineer:
 
     def report(self, run, fault, outcome, after, scan, repair=None):
         unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if check not in scan.endpoints]
-        return report_line(run, fault, outcome, after, scan, self.config.irc.channel, NEXT_STEPS[outcome],
+        return report_line(run, fault, outcome, after, scan, self.config.irc.channel, REPORT_NEXT_STEP[outcome],
                            repair.reason if repair else None, unverified)
 
     def reconcile(self, scan):
@@ -240,11 +257,11 @@ class Engineer:
         """Extension point for diagnosis without a known safe repair."""
 
     def next_fault(self, fault):
-        """The fault with the first action on its ladder (NEXT_STEP) that has not already failed for its target."""
+        """The fault with the first action on its ladder (LADDER) that has not already failed for its target."""
         failed = self.journal.failed_actions(fault.key)
         action, previous = fault.action, None
-        while action in NEXT_STEP and action.value in failed:
-            previous, action = action, NEXT_STEP[action]
+        while action in LADDER and action.value in failed:
+            previous, action = action, LADDER[action]
         if previous is None:
             return fault
         return replace(fault, cause=f"{previous.value} did not restore the unit", action=action)
@@ -263,22 +280,13 @@ class Engineer:
             self.novel_fault(fault)
         else:
             repair = self.fleet.repair(fault)
-            # Units can start before their sockets open. Verify the actual service after a short grace period.
-            if repair.status is RepairStatus.APPLIED:
-                self.sleep(2)
             if repair.status is not RepairStatus.BUSY:
-                scan = self.fleet.scan()
-                # A unit that is up now may still crash moments later: it must also hold still for a while. If it
-                # does not, the pass says so, so the verdict, status and report all see the same failure.
-                if (repair.status is RepairStatus.APPLIED and scan.units.get(target) and target not in scan.faults
-                        and not self.fleet.stays_up(target, self.sleep)):
-                    scan = replace(scan, units={**scan.units, target: False}, faults={**scan.faults, target: Fault(
-                        target, "restarted again", "unit did not stay up after the repair", action)})
+                scan = self.fleet.verify(fault, repair)
         outcome, after, verification = self.verdict(fault, scan, repair)
         deferred = outcome is Outcome.DEFERRED
         self.journal.settle(run, fault, outcome, verification,
                             report=None if deferred else self.report(run, fault, outcome, after, scan, repair),
-                            retry_after=backoff(fault, outcome, attempts, recovered=False))
+                            retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
         return scan, deferred
 
     def record_pass(self, scan, **extra):
@@ -371,14 +379,8 @@ def load_config(path):
                 require(path != path.parent and ".." not in path.parts,
                         "components.subspace.checkout must name a non-root directory without '..'")
                 checkout = path
-    irc = mapping(data.get("irc"), "irc")
-    name = checked_name(irc.get("account"), IRC_ACCOUNT, "irc.account")
-    password, tls = irc.get("password"), irc.get("tls")
-    require(isinstance(password, str) and password, "irc.password must be set")
-    require(type(tls) is bool, "irc.tls must be true or false")
-    irc_settings = IrcSettings(host(irc.get("host"), "irc.host"), port(irc.get("port"), "irc.port"), tls, name, password,
-                               channel(irc.get("channel"), "irc.channel"),
-                               absolute(irc["caFile"], "irc.caFile") if "caFile" in irc else None)
+    irc_settings = IrcSettings.from_mapping(data.get("irc"))
+    checked_name(irc_settings.account, IRC_ACCOUNT, "irc.account")
     units = data.get("units")
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
