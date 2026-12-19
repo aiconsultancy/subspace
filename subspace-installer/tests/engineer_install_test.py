@@ -145,6 +145,8 @@ class SettingsTests(unittest.TestCase):
     def test_units_run_unsandboxed_and_independent_with_a_daily_check(self):
         home = Path("/var/lib/subspace-fleet/engineer")
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"))
+        self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
+                                      "subspace-fleet-engineer-daily.timer"})
         service, daily, timer = (files[name] for name in ("subspace-fleet-engineer.service",
                                                            "subspace-fleet-engineer-daily.service",
                                                            "subspace-fleet-engineer-daily.timer"))
@@ -223,7 +225,11 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual((settings["opencodeConfig"], settings["proxyKeyCredential"]),
                                  (str(etc / "engineer-opencode.json"), "proxy-key"))
                 choice = cfg["engineer"]["model"]
-                self.assertEqual(template, runtime.opencode_models(cfg, choice, {"claude": [choice["model"]]}))
+                self.assertEqual({name: template[name] for name in ("model", "providers")},
+                                 runtime.opencode_models(cfg, choice, {"claude": [choice["model"]]}))
+                self.assertEqual(template["agents"]["engineer"]["steps"], 8)
+                self.assertEqual(template["shell"], str(runtime.APP / "lib/engineer-shell"))
+                self.assertEqual((template["plugins"], template["mcp"]), ([], {"servers": {}}))
                 self.assertEqual(settings["model"], template["model"])
                 key = cfg["proxy"]["key"]
                 self.assertEqual((etc / "engineer-proxy-key").read_text(), key + "\n")

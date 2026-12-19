@@ -4966,7 +4966,7 @@ def engineer_units(cfg, extra, others):
     settings = engineer_install.settings(cfg, home, irc, [*others, *files], ETC, APP,
                                          stargate_checkout(cfg["stargate"]["ref"]), origin, profile["model"], operator_uids(cfg))
     write(ETC / engineer_install.SETTINGS, json_text(settings), 0o640, engineer_install.USER)
-    for path, (text, mode, owner) in engineer_install.model_files(ETC, json_text(profile), cfg["proxy"]["key"]).items():
+    for path, (text, mode, owner) in engineer_install.model_files(ETC, profile, cfg["proxy"]["key"], APP).items():
         write(path, text, mode, owner)
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)

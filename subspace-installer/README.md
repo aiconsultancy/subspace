@@ -3137,9 +3137,10 @@ proxy and provider, as the officers do. Its firewall rule lets it reach the
 proxy and no other fleet service. systemd gives its service the fleet's
 proxy client key as a credential, from root-only
 `/etc/subspace-fleet/engineer-proxy-key`, which each install rewrites from
-the installed key. `/etc/subspace-fleet/engineer-opencode.json` holds its
-model and the proxy provider settings, and names no agents, MCP servers or
-plugins.
+the installed key. `/etc/subspace-fleet/engineer-opencode.json` holds the
+model, proxy settings and repair agent profile, with no MCP servers or
+plugins. The installer prepares a five-minute transient launcher; the
+runner will call it when model repair becomes active.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.

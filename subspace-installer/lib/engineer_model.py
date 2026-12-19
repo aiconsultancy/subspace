@@ -15,6 +15,7 @@ GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
+ENGINEER_USER = "ss-fleet-engineer"
 # The Engineer's own units, which it never repairs.
 SELF = {ENGINEER_SERVICE, REAPPLY}
 # The names of a pass's checks, as the journal, status and reports show them.
