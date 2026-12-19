@@ -1,7 +1,7 @@
 """The Chief Engineer's shared vocabulary: its units, the names of its checks, and the types of a pass and a repair.
 
 The service (engineer.py), its probes, its journal and the installer's side (engineer_install.py) all use these, so
-none of them depends on another for them. Standard library only.
+none of them depends on another for them.
 """
 
 from dataclasses import dataclass, replace
@@ -9,6 +9,7 @@ from enum import Enum
 from pathlib import Path
 import re
 
+from fleet_validate import UNIT
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
@@ -84,13 +85,16 @@ class Outcome(str, Enum):
     ANSWERED = "answered"
     CLEARED = "cleared"
     BACKOFF = "backoff"
+    HELD = "held"
+    FAILED = "failed"
 
 
 # What a report says comes next after each outcome.
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
                     Outcome.DEFERRED: "retry after installer exits", Outcome.CLEARED: "monitor",
-                    Outcome.ANSWERED: "read the request result", Outcome.BACKOFF: "retry after model backoff"}
+                    Outcome.ANSWERED: "read the request result", Outcome.BACKOFF: "retry after model backoff",
+                    Outcome.HELD: "inspect now", Outcome.FAILED: "inspect now"}
 
 
 class JobKind(str, Enum):
@@ -106,6 +110,30 @@ class JobState(str, Enum):
     FAILED = "failed"  # a request that cannot be answered; final, like DONE
 
 
+FINAL = frozenset({JobState.DONE, JobState.FAILED})
+OPEN = frozenset(JobState) - FINAL
+
+
+@dataclass(frozen=True)
+class Request:
+    caller: str
+    request_id: str
+    text: str
+    target: str | None = None
+
+    def __post_init__(self):
+        for field, value, limit in (("caller", self.caller, None), ("ID", self.request_id, 128),
+                                    ("text", self.text, 2000)):
+            try:
+                encoded = value.encode() if isinstance(value, str) else b""
+            except UnicodeEncodeError:
+                encoded = b""
+            if not encoded or not value.strip() or b"\0" in encoded or (limit is not None and len(encoded) > limit):
+                raise ValueError(f"Invalid Engineer request {field}")
+        if self.target is not None and (not isinstance(self.target, str) or not UNIT.fullmatch(self.target)):
+            raise ValueError("Invalid Engineer request target")
+
+
 @dataclass(frozen=True)
 class Job:
     id: int
@@ -116,6 +144,7 @@ class Job:
     attempts: int
     started: int | None
     scan_failures: int
+    version: int = 0
 
 
 @dataclass(frozen=True)

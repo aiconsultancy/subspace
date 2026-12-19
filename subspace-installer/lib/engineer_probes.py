@@ -69,7 +69,7 @@ def classify(name, props, now):
 @dataclass(frozen=True)
 class Probe:
     check: str
-    ok: bool
+    ok: bool | None
     fault: Fault | None = None
 
 
@@ -175,12 +175,14 @@ class Probes:
         return Probe(GATEWAY_CHECK, ok, fault)
 
     def proxy(self, installed):
+        if installed is None:
+            return Probe(PROXY_CHECK, None)
         # This health probe uses the key from root's proxy.json, not the Engineer's model settings.
         key = self.read(ETC / "proxy.json", proxy_credential, "proxy.json")
-        ok = bool(installed and key and self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
+        ok = bool(key and self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
                                                   header=f"Authorization: Bearer {key}\n", privileged=True))
         fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART) if not ok else None
-        return Probe(PROXY_CHECK, ok, fault if installed else None)
+        return Probe(PROXY_CHECK, ok, fault)
 
     def officer(self, installed) -> Probe | None:
         if installed.enrolment:

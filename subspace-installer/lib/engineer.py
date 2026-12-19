@@ -237,7 +237,7 @@ class Engineer:
         self.journal = Journal(db, clock)
 
     def report(self, run, fault, outcome, after, scan, repair=None):
-        unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if check not in scan.endpoints]
+        unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if scan.endpoints.get(check) is None]
         return report_line(run, fault, outcome, after, scan, self.config.irc.channel, REPORT_NEXT_STEP[outcome],
                            repair.reason if repair else None, unverified)
 

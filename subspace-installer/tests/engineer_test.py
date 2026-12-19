@@ -348,6 +348,13 @@ class FleetIntegrationTest(unittest.TestCase):
                 self.assertFalse(scan.config_ok)
                 self.assertIn(Path(path).name, scan.faults[engineer.CONFIG].cause)
 
+    def test_proxy_health_is_unknown_when_fleet_input_cannot_be_read(self):
+        self.vm.files[self.vm.config["fleetConfig"]] = "[]"
+        scan = self.job.fleet.scan()
+        self.assertIsNone(scan.endpoints["model proxy"])
+        self.assertNotIn(engineer.PROXY, scan.faults)
+        self.assertTrue(scan.restored(engineer.PROXY))
+
     def test_live_unit_list_wins_over_the_snapshot(self):
         unit = "example-added.timer"
         self.vm.files[str(engineer.ETC / "units")] = unit + "\n"

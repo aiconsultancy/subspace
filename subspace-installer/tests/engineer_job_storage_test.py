@@ -12,7 +12,7 @@ import engineer  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
 from engineer_launcher import ModelResult  # noqa: E402
 from engineer_model import (GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, Action, Fault, Job,  # noqa: E402
-                            JobKind, JobState, ModelStatus, Outcome, RepairStatus, Repair, ScanResult)
+                            JobKind, JobState, ModelStatus, Outcome, RepairStatus, Repair, Request, ScanResult)
 from engineer_settlement import retirement, scan_retry_after, settle  # noqa: E402
 
 
@@ -36,18 +36,18 @@ class SettlementTest(unittest.TestCase):
             # A restored fault is done; HELD is only for giving up.
             (JobKind.FAULT, 1, VERIFIED, UP, (JobState.DONE, 0, Outcome.RESTORED)),
             (JobKind.FAULT, 1, INTERRUPTED, UP, (JobState.DONE, 0, Outcome.CLEARED)),
-            (JobKind.FAULT, 1, VERIFIED, None, (JobState.HELD, 0, Outcome.UNRESOLVED)),
+            (JobKind.FAULT, 1, VERIFIED, None, (JobState.HELD, 0, Outcome.HELD)),
             (JobKind.FAULT, 1, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 300, Outcome.BACKOFF)),
             (JobKind.FAULT, 2, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 900, Outcome.BACKOFF)),
             (JobKind.FAULT, 3, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 3600, Outcome.BACKOFF)),
-            (JobKind.FAULT, 4, PROVIDER_DOWN, DOWN, (JobState.HELD, 0, Outcome.UNRESOLVED)),
-            (JobKind.FAULT, 1, UNVERIFIED, DOWN, (JobState.HELD, 0, Outcome.UNRESOLVED)),
-            (JobKind.FAULT, 1, INTERRUPTED, DOWN, (JobState.HELD, 0, Outcome.UNRESOLVED)),
+            (JobKind.FAULT, 4, PROVIDER_DOWN, DOWN, (JobState.HELD, 0, Outcome.HELD)),
+            (JobKind.FAULT, 1, UNVERIFIED, DOWN, (JobState.HELD, 0, Outcome.HELD)),
+            (JobKind.FAULT, 1, INTERRUPTED, DOWN, (JobState.HELD, 0, Outcome.HELD)),
             (request, 2, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 900, Outcome.BACKOFF)),
-            (request, 2, UNVERIFIED, DOWN, (JobState.FAILED, 0, Outcome.UNRESOLVED)),
-            (request, 1, INTERRUPTED, UP, (JobState.FAILED, 0, Outcome.UNRESOLVED)),
+            (request, 2, UNVERIFIED, DOWN, (JobState.FAILED, 0, Outcome.FAILED)),
+            (request, 1, INTERRUPTED, UP, (JobState.FAILED, 0, Outcome.FAILED)),
             (request, 1, VERIFIED, None, (JobState.DONE, 0, Outcome.ANSWERED)),
-            (request, 1, ModelResult(ModelStatus.VERIFIED), UP, (JobState.FAILED, 0, Outcome.UNRESOLVED)),
+            (request, 1, ModelResult(ModelStatus.VERIFIED), UP, (JobState.FAILED, 0, Outcome.FAILED)),
         ):
             with self.subTest(kind=kind, attempts=attempts, result=result):
                 settlement = settle(job(kind, attempts, "fixture request" if kind is request else None), result, scan)
@@ -64,24 +64,28 @@ class SettlementTest(unittest.TestCase):
         unwatched, unknown = ScanResult({}, {}, True, {}), ScanResult({}, {}, None, {})
         for kind, state, scan, expected in (
             (JobKind.FAULT, JobState.QUEUED, UP, "cleared before launch"),
-            (JobKind.FAULT, JobState.HELD, UP, "cleared before launch"),
+            (JobKind.FAULT, JobState.HELD, UP, "cleared"),
             (JobKind.FAULT, JobState.QUEUED, unwatched, "target no longer watched"),
             (JobKind.FAULT, JobState.QUEUED, unknown, None),
             (JobKind.FAULT, JobState.QUEUED, DOWN, None),
             (JobKind.FAULT, JobState.RUNNING, UP, None),
             (JobKind.FAULT, JobState.DONE, UP, None),
+            (JobKind.FAULT, JobState.FAILED, UP, None),
             (JobKind.REQUEST, JobState.QUEUED, UP, None),
         ):
             with self.subTest(kind=kind, state=state, scan=scan):
                 self.assertEqual(retirement(job(kind, state=state), scan), expected)
 
     def test_running_unit_with_failed_endpoint_is_not_restored(self):
-        for unit, check in ((GATEWAY, GATEWAY_CHECK), (GATEWAY, OFFICER_CHECK), (PROXY, PROXY_CHECK)):
-            with self.subTest(unit=unit, check=check):
-                scan = ScanResult({unit: True}, {check: False}, True, {})
-                self.assertFalse(scan.restored(unit))
+        for unit, check, ok, expected in ((GATEWAY, GATEWAY_CHECK, False, Outcome.HELD),
+                                           (GATEWAY, OFFICER_CHECK, False, Outcome.HELD),
+                                           (PROXY, PROXY_CHECK, False, Outcome.HELD),
+                                           (PROXY, PROXY_CHECK, None, Outcome.RESTORED)):
+            with self.subTest(unit=unit, check=check, ok=ok):
+                scan = ScanResult({unit: True}, {check: ok}, ok is not None, {})
+                self.assertEqual(scan.restored(unit), expected is Outcome.RESTORED)
                 self.assertIs(settle(Job(1, JobKind.FAULT, unit, None, JobState.RUNNING, 1, 1000, 0), VERIFIED, scan)
-                              .outcome, Outcome.UNRESOLVED)
+                              .outcome, expected)
 
     def test_a_repair_verdict_and_the_job_policy_agree_on_an_activating_gateway(self):
         # systemd reports the gateway active, but its endpoint does not answer yet.
@@ -89,7 +93,7 @@ class SettlementTest(unittest.TestCase):
         restart = Fault(GATEWAY, "inactive", "service stopped", Action.RESTART)
         outcome, _, _ = engineer.verdict(restart, activating, Repair(RepairStatus.APPLIED))
         self.assertIs(outcome, Outcome.UNRESOLVED)
-        self.assertIs(settle(job(), VERIFIED, activating).outcome, Outcome.UNRESOLVED)
+        self.assertIs(settle(job(), VERIFIED, activating).state, JobState.HELD)
         self.assertIs(engineer.verdict(restart, UP, Repair(RepairStatus.APPLIED))[0], Outcome.RESTORED)
         self.assertIs(settle(job(), VERIFIED, UP).outcome, Outcome.RESTORED)
 
@@ -142,7 +146,7 @@ class StorageTest(unittest.TestCase):
     def test_status_shows_model_jobs_per_state(self):
         self.assertEqual(self.journal.summary()["modelJobs"], {})
         self.journal.begin_escalation(ESCALATION)
-        self.journal.enqueue_request("fixture", "request-1", "Check this fixture")
+        self.journal.enqueue_request(Request("fixture", "request-1", "Check this fixture"))
         self.journal.claim(self.journal.due_job())
         self.assertEqual(Journal.summary_at(self.path)["modelJobs"], {"queued": 1, "running": 1})
 
@@ -162,9 +166,10 @@ class StorageTest(unittest.TestCase):
         self.assertIsNone(self.journal.claim(queued))
 
     def test_deferral_is_queued_only_and_an_unstarted_claim_is_uncharged(self):
-        self.journal.enqueue_request("fixture", "request-1", "Check this fixture")
+        self.journal.enqueue_request(Request("fixture", "request-1", "Check this fixture"))
         queued = self.journal.due_job()
         self.assertTrue(self.journal.defer_job(queued, 300, scan_failed=True))
+        self.assertFalse(self.second().defer_job(queued, 300, scan_failed=True))
         self.assertIsNone(self.journal.due_job())
         self.now += 300
         journal = self.second()
@@ -213,7 +218,7 @@ class StorageTest(unittest.TestCase):
 
     def test_retire_job_closes_only_an_unchanged_job_with_its_reason(self):
         self.journal.begin_escalation(ESCALATION)
-        self.journal.enqueue_request("fixture", "request-1", "Check this fixture")
+        self.journal.enqueue_request(Request("fixture", "request-1", "Check this fixture"))
         unwatched = ScanResult({}, {}, True, {})
         retired = [(job, reason) for job in self.journal.open_jobs() if (reason := retirement(job, unwatched))]
         self.assertEqual([(job.kind, reason) for job, reason in retired], [(JobKind.FAULT, "target no longer watched")])
@@ -222,26 +227,43 @@ class StorageTest(unittest.TestCase):
         self.assertFalse(self.journal.retire_job(stale, reason), "the job changed since it was read")
         running, = self.journal.running_jobs()
         self.journal.requeue_unstarted(running, 0)
+        self.assertFalse(self.second().retire_job(stale, reason), "requeue must not restore the old version")
         fresh = next(job for job in self.journal.open_jobs() if job.kind is JobKind.FAULT)
         self.assertTrue(self.journal.retire_job(fresh, reason))
         self.assertEqual(self.db.execute("SELECT state, cause FROM model_jobs WHERE kind='fault'").fetchone(),
                          ("done", "target no longer watched"))
         self.assertEqual(self.journal.job_counts(), {"done": 1, "queued": 1})
 
+    def test_same_second_reclaim_does_not_restore_the_old_settlement_version(self):
+        self.journal.begin_escalation(ESCALATION)
+        stale = self.journal.claim(self.journal.due_job())
+        other = self.second()
+        self.assertTrue(other.requeue_unstarted(stale, 0))
+        fresh = other.claim(other.due_job())
+        self.assertEqual((stale.attempts, stale.started), (fresh.attempts, fresh.started))
+        self.assertFalse(self.journal.settle_job(stale, settle(stale, VERIFIED, UP), {}, str))
+        self.assertEqual(self.journal.pending_reports(), [])
+        self.assertEqual(self.journal.open_jobs(), [fresh])
+        self.assertTrue(other.settle_job(fresh, settle(fresh, VERIFIED, UP), {}))
+
     def test_a_request_belongs_to_its_caller_alone(self):
         text = "Why is this captain offline?"
-        id_ = self.journal.enqueue_request("fixture", "request-1", text, GATEWAY)
+        id_ = self.journal.enqueue_request(Request("fixture", "request-1", text, GATEWAY))
         journal = self.second()
-        self.assertEqual(journal.enqueue_request("fixture", "request-1", text, GATEWAY), id_)
-        self.assertNotEqual(journal.enqueue_request("fixture2", "request-1", text, GATEWAY), id_)
+        self.assertEqual(journal.enqueue_request(Request("fixture", "request-1", text, GATEWAY)), id_)
+        self.assertNotEqual(journal.enqueue_request(Request("fixture2", "request-1", text, GATEWAY)), id_)
         with self.assertRaisesRegex(ValueError, "reused with different input"):
-            journal.enqueue_request("fixture", "request-1", "Different request")
-        for caller, key, body, target in (("", "request-1", text, None), ("fixture", "", text, None),
-                                          ("fixture", "é" * 65, text, None), ("fixture", "request-2", 5, None),
-                                          ("fixture", "request-2", text, "not a unit"), ("fixture", "r", text, 7)):
+            journal.enqueue_request(Request("fixture", "request-1", "Different request"))
+        for caller, key, body, target, field in (("", "request-1", text, None, "caller"),
+                                                   ("fixture", "", text, None, "ID"),
+                                                   ("fixture", "é" * 65, text, None, "ID"),
+                                                   ("fixture", "request-2", 5, None, "text"),
+                                                   ("fixture", "request-2", "\ud800", None, "text"),
+                                                   ("fixture", "request-2", text, "not a unit", "target"),
+                                                   ("fixture", "r", text, 7, "target")):
             with self.subTest(caller=caller, key=key, body=body, target=target), \
-                    self.assertRaisesRegex(ValueError, "Invalid Engineer request"):
-                journal.enqueue_request(caller, key, body, target)
+                    self.assertRaisesRegex(ValueError, f"Invalid Engineer request {field}$"):
+                Request(caller, key, body, target)
         claimed = journal.claim(journal.due_job())
         self.assertIs(claimed.kind, JobKind.REQUEST)
         journal.settle_job(claimed, settle(claimed, VERIFIED, None), {})
@@ -256,11 +278,13 @@ class StorageTest(unittest.TestCase):
         self.assertEqual((run["observed"], run["cause"]), ("operator request", "model verified"))
 
     def test_a_failed_request_ends_failed_with_its_cause_and_no_answer(self):
-        id_ = self.journal.enqueue_request("fixture", "request-1", "Check this fixture")
+        request = Request("fixture", "request-1", "Check this fixture")
+        id_ = self.journal.enqueue_request(request)
         claimed = self.journal.claim(self.journal.due_job())
         self.assertTrue(self.journal.settle_job(claimed, settle(claimed, UNVERIFIED, DOWN), {}))
         receipt = self.journal.request_result("fixture", id_)
         self.assertEqual((receipt["state"], receipt["answer"], receipt["cause"]), ("failed", None, "model unverified"))
+        self.assertEqual(self.journal.enqueue_request(request), id_, "a final request still reserves its key")
         self.assertIsNone(self.journal.due_job())
 
 
