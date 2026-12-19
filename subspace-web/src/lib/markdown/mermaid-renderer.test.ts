@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   MERMAID_CACHE_LIMIT,
@@ -197,43 +197,48 @@ describe("renderMermaid", () => {
     expect(sandbox.requests).toHaveLength(MERMAID_CACHE_LIMIT + 2);
   });
 
-  it("aborts an in-flight render immediately on clearMermaidCache without hanging or repopulating the cache", async () => {
+  it("aborts an in-flight decode immediately on clearMermaidCache and unblocks the queue", async () => {
     const controller = new AbortController();
 
     const decodeStarted = Promise.withResolvers<void>();
     const decodeRelease = Promise.withResolvers<void>();
 
-    Object.defineProperty(HTMLImageElement.prototype, "decode", {
-      configurable: true,
-      value: async () => {
+    const decodeSpy = vi
+      .spyOn(HTMLImageElement.prototype, "decode")
+      .mockImplementationOnce(async () => {
         decodeStarted.resolve();
         await decodeRelease.promise;
-      },
-    });
+      })
+      .mockResolvedValue(undefined);
 
-    const pending = renderMermaid(
+    const first = renderMermaid(
       "graph TD\nA-->SLOW",
       "dark",
       controller.signal,
     );
 
-    // Wait for image.decode() to start.
+    const queuedBeforeReset = renderMermaid(
+      "graph TD\nA-->QUEUED",
+      "dark",
+      controller.signal,
+    );
+
     await decodeStarted.promise;
 
-    // Sign-out / access reset while decode is in flight.
+    // Sign-out / access reset while decode is in flight and another diagram is queued.
     clearMermaidCache();
-    decodeRelease.resolve();
 
-    const result = await pending;
+    // Both the active decode and the pre-reset queued diagram must settle to null
+    // BEFORE the hung decode promise ever resolves.
+    const [firstResult, queuedResult] = await Promise.all([
+      first,
+      queuedBeforeReset,
+    ]);
 
-    expect(result).toBeNull();
+    expect(firstResult).toBeNull();
+    expect(queuedResult).toBeNull();
 
-    // Subsequent render must miss the cache (the stale decode must not have repopulated it).
-    Object.defineProperty(HTMLImageElement.prototype, "decode", {
-      configurable: true,
-      value: async () => undefined,
-    });
-
+    // A fresh post-reset render completes even while the old decode is still hung.
     const afterReset = await renderMermaid(
       "graph TD\nA-->SLOW",
       "dark",
@@ -242,23 +247,42 @@ describe("renderMermaid", () => {
 
     expect(afterReset?.title).toBe("dark:graph TD\nA-->SLOW");
     expect(sandbox.requests).toHaveLength(2);
+
+    decodeRelease.resolve();
+    decodeSpy.mockRestore();
   });
 
-  it("aborts a hanging iframe immediately when clearMermaidCache is called", async () => {
+  it("aborts a hanging iframe immediately when clearMermaidCache or component signal aborts", async () => {
     sandbox.setHandler(() => {
-      // Never reply; clearMermaidCache must settle the render immediately.
       queueMicrotask(() => {
         clearMermaidCache();
       });
     });
 
-    const result = await renderMermaid(
+    const resetResult = await renderMermaid(
       "graph TD\nA-->HANG",
       "dark",
       new AbortController().signal,
     );
 
-    expect(result).toBeNull();
+    expect(resetResult).toBeNull();
+    expect(document.body.querySelectorAll("iframe")).toHaveLength(0);
+
+    const controller = new AbortController();
+
+    sandbox.setHandler(() => {
+      queueMicrotask(() => {
+        controller.abort();
+      });
+    });
+
+    const abortedResult = await renderMermaid(
+      "graph TD\nA-->COMPONENT_ABORT",
+      "dark",
+      controller.signal,
+    );
+
+    expect(abortedResult).toBeNull();
     expect(document.body.querySelectorAll("iframe")).toHaveLength(0);
   });
 });

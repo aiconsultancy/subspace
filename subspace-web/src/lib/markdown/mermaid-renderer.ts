@@ -81,10 +81,9 @@ async function requestSvg(
   frame.src = framePath;
 
   let channelPort: MessagePort | null = null;
-  let booted = false;
 
-  const timeout = setTimeout(() => {
-    finish(booted ? null : "unavailable");
+  let timeout = setTimeout(() => {
+    finish("unavailable");
   }, renderTimeout);
 
   function finish(result: FrameResult) {
@@ -122,7 +121,10 @@ async function requestSvg(
     )
       return;
 
-    booted = true;
+    clearTimeout(timeout);
+    timeout = setTimeout(() => {
+      finish(null);
+    }, renderTimeout);
     globalThis.removeEventListener("message", onReady);
     channelPort = port;
     port.addEventListener("message", onReply, { once: true });
@@ -141,6 +143,43 @@ async function requestSvg(
 // A failed startup only affects previews already waiting for this renderer.
 const queue = { pending: Promise.resolve(), size: 0, unavailable: false };
 
+async function runDecode(
+  image: HTMLImageElement,
+  resolve: (value: boolean) => void,
+) {
+  try {
+    await image.decode();
+    resolve(true);
+  } catch {
+    resolve(false);
+  }
+}
+
+async function decodeImage(
+  image: HTMLImageElement,
+  signal: AbortSignal,
+  resetSignal: AbortSignal,
+): Promise<boolean> {
+  if (isAborted(signal) || isAborted(resetSignal)) return false;
+
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+
+  function onAbort() {
+    resolve(false);
+  }
+
+  signal.addEventListener("abort", onAbort, { once: true });
+  resetSignal.addEventListener("abort", onAbort, { once: true });
+  void runDecode(image, resolve);
+
+  try {
+    return await promise;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    resetSignal.removeEventListener("abort", onAbort);
+  }
+}
+
 /** Returns a decoded image URL and its labels. The SVG stays outside the app DOM. */
 export async function renderMermaid(
   source: string,
@@ -155,6 +194,8 @@ export async function renderMermaid(
 
   if (cached !== undefined) return cached;
 
+  const generation = getMermaidCacheGeneration();
+  const resetSignal = activeReset.signal;
   const previous = queue.pending;
   const { promise, resolve } = Promise.withResolvers<void>();
 
@@ -163,10 +204,14 @@ export async function renderMermaid(
   await previous;
 
   try {
-    if (isAborted(signal) || queue.unavailable) return null;
+    if (
+      isAborted(signal) ||
+      isAborted(resetSignal) ||
+      generation !== getMermaidCacheGeneration() ||
+      queue.unavailable
+    )
+      return null;
 
-    const generation = getMermaidCacheGeneration();
-    const resetSignal = activeReset.signal;
     const queuedHit = getCachedDiagram(key);
 
     if (queuedHit !== undefined) return queuedHit;
@@ -191,9 +236,11 @@ export async function renderMermaid(
     const image = new Image();
 
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(diagram.svg)}`;
-    await image.decode();
+
+    const decoded = await decodeImage(image, signal, resetSignal);
 
     if (
+      !decoded ||
       isAborted(signal) ||
       isAborted(resetSignal) ||
       generation !== getMermaidCacheGeneration()

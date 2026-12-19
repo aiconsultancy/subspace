@@ -338,11 +338,12 @@ export const MAX_THREAD_REPLY_CONCURRENCY = 4;
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
-  mapper: (item: T) => Promise<R>,
+  mapper: (item: T, signal: AbortSignal) => Promise<R>,
 ): Promise<R[]> {
   if (items.length === 0) return [];
 
   const results: R[] = Array.from({ length: items.length });
+  const controller = new AbortController();
 
   const state: { nextIndex: number; failure: { error: unknown } | null } = {
     nextIndex: 0,
@@ -362,9 +363,10 @@ async function mapWithConcurrency<T, R>(
 
     if (item !== undefined) {
       try {
-        results[current] = await mapper(item);
+        results[current] = await mapper(item, controller.signal);
       } catch (error) {
         state.failure ??= { error };
+        controller.abort();
 
         return;
       }
@@ -382,17 +384,27 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-async function fetchReplies(api: ApiClient, reference: string, root: string) {
-  const { items } = await collectPages(async (page) =>
-    api.unwrap(
+async function fetchReplies(
+  api: ApiClient,
+  reference: string,
+  root: string,
+  signal: AbortSignal,
+) {
+  const { items } = await collectPages(async (page) => {
+    if (signal.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+
+    return api.unwrap(
       api.client.GET("/api/v1/issues/{reference}/comments/{root}/replies", {
         params: {
           path: { reference, root },
           query: page,
         },
+        signal,
       }),
-    ),
-  );
+    );
+  });
 
   return items;
 }
@@ -420,10 +432,10 @@ export async function fetchThreads(
   const threads = await mapWithConcurrency(
     rootComments,
     MAX_THREAD_REPLY_CONCURRENCY,
-    async (root) => ({
+    async (root, signal) => ({
       root,
       replies: root.hasReplies
-        ? await fetchReplies(api, reference, root.id)
+        ? await fetchReplies(api, reference, root.id, signal)
         : [],
     }),
   );

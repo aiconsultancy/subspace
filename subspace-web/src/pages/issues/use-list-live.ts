@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 
+import type { QueryClient } from "@tanstack/react-query";
+
 import { useServices } from "@/app/services-context.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
@@ -9,6 +11,23 @@ import {
 
 /** Cooldown window for coalescing bursts of SSE issue events into batched invalidations. */
 const coalesceMs = 80;
+
+async function cancelAndMarkStale(queryClient: QueryClient) {
+  await Promise.all([
+    queryClient.cancelQueries({ queryKey: issueKeys.lists }),
+    queryClient.cancelQueries({ queryKey: issueKeys.counts }),
+  ]);
+  await Promise.all([
+    queryClient.invalidateQueries({
+      queryKey: issueKeys.lists,
+      refetchType: "none",
+    }),
+    queryClient.invalidateQueries({
+      queryKey: issueKeys.counts,
+      refetchType: "none",
+    }),
+  ]);
+}
 
 /**
  * Keeps a list current: a change in a watched project reads the rows and
@@ -59,14 +78,7 @@ export function useListLive(
       clearPending();
 
       if (hadPending) {
-        void queryClient.invalidateQueries({
-          queryKey: issueKeys.lists,
-          refetchType: "none",
-        });
-        void queryClient.invalidateQueries({
-          queryKey: issueKeys.counts,
-          refetchType: "none",
-        });
+        void cancelAndMarkStale(queryClient);
       }
     };
   }, [clearPending, queryClient]);

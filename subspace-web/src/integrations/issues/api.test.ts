@@ -78,4 +78,66 @@ describe("fetchThreads", () => {
     expect(threads[0]?.root.id).toBe("root-09");
     expect(threads.at(-1)?.root.id).toBe("root-00");
   });
+
+  it("aborts sibling reply fetches and rejects with the first error when one thread fails", async () => {
+    const roots = Array.from({ length: 6 }, (_, i) => ({
+      id: `root-${String(i).padStart(2, "0")}`,
+      issueId: "issue-1",
+      parentCommentId: null,
+      authorType: "user",
+      authorId: "user-1",
+      authorName: "Ada Kim",
+      body: `Root ${i}`,
+      hasReplies: true,
+      replyCount: 1,
+      createdAt: `2026-12-04T09:0${String(i)}:00Z`,
+      updatedAt: `2026-12-04T09:0${String(i)}:00Z`,
+    }));
+
+    const requested: string[] = [];
+    let abortedSiblings = 0;
+
+    server.use(
+      http.get("*/api/v1/issues/PLAT-98/comments", () =>
+        HttpResponse.json({ items: roots, nextCursor: null }),
+      ),
+      http.get("*/api/v1/issues/PLAT-98/comments/root-00/replies", () => {
+        requested.push("root-00");
+
+        return HttpResponse.json(
+          { message: "Replies unavailable" },
+          { status: 500 },
+        );
+      }),
+      http.get(
+        "*/api/v1/issues/PLAT-98/comments/:root/replies",
+        async ({ params, request }) => {
+          requested.push(String(params["root"]));
+
+          const gate = Promise.withResolvers<never>();
+
+          request.signal.addEventListener(
+            "abort",
+            () => {
+              abortedSiblings += 1;
+              gate.reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true },
+          );
+
+          return await gate.promise;
+        },
+      ),
+    );
+
+    const services = createTestServices();
+
+    await signInAs(services, "admin");
+
+    await expect(fetchThreads(services.api, "PLAT-98")).rejects.toThrow(
+      /The request failed/u,
+    );
+    expect(abortedSiblings).toBeGreaterThan(0);
+    expect(requested.length).toBeLessThanOrEqual(MAX_THREAD_REPLY_CONCURRENCY);
+  });
 });
