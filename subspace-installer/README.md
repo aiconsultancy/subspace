@@ -3132,26 +3132,20 @@ On the VM, the local intake lets root and `operatorUsers` submit requests
 through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
 its socket there, and it checks the caller's Linux user on each connection.
-If the listener cannot start it retries with backoff, and `engineer.py status`
-shows its state as `localIntake` (`listening`, `retrying` or `off`).
-
-Run these commands on the VM as root or as a configured `operatorUsers`
-account. They do not need IRC, Stargate or the Subspace API:
+A failed listener retries with backoff; `engineer.py status` shows `localIntake`
+(`listening` while its socket is there, else `retrying` or `stopped`). As root
+or an `operatorUsers` account, without IRC, Stargate or the Subspace API:
 
 ```sh
 /opt/subspace-fleet/lib/engineer.py request 'Why is example-captain offline?'
 /opt/subspace-fleet/lib/engineer.py request-status 1
 ```
 
-Put `--` before request text that starts with `-`. A request is at most
-2,000 bytes of UTF-8 text.
-
-Use the returned request number in place of `1`. If admission is unconfirmed,
-retry with the same text and the `--request-id` UUID printed by the client.
-The Engineer returns the original request number if it already queued it.
-`request-status` returns the sanitised model answer when available. Operators
-can inspect only their own local requests; root can inspect all local requests.
-Do not include credentials in a request.
+A request is at most 2,000 bytes of UTF-8 text; put `--` before text that
+starts with `-`. If admission is unconfirmed, retry with the same text and the
+printed `--request-id`, which returns the same number. `request-status` shows
+the sanitised answer; operators see only their own requests, root all local
+ones. Do not include credentials in a request.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the

@@ -31,7 +31,7 @@ class Fleet:
         irc = IrcSettings("irc.example.com", 6697, True, "example-engineer", "fixture-password", "#example-engineering")
         self.config = engineer.EngineerConfig(path, str(path / "fleet.json"), 15, irc,
                                               {"subspace": {"checkout": None, "ref": "a" * 40}},
-                                              (GATEWAY,), ())
+                                              (GATEWAY,), (), frozenset({0}))
         self.action = Action.ESCALATE
         self.repairs = []
         self.active = False

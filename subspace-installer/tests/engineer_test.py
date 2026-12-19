@@ -1,6 +1,7 @@
 """Exercise the local Engineer without invoking sudo or any fleet service."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -21,7 +22,9 @@ from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
 
-MODEL_SETTINGS = {"opencodeConfig": "/etc/example/engineer-opencode.json", "proxyKey": "fixture-proxy-key",
+# engineer.json's model settings and local request operators, which every Engineer's settings carry.
+MODEL_SETTINGS = {"requestOperatorUids": [0], "opencodeConfig": "/etc/example/engineer-opencode.json",
+                  "proxyKey": "fixture-proxy-key",
                   "proxyKeyEnv": engineer.PROXY_KEY_ENV, "model": "example-proxy/example-model#medium",
                   "sessionModel": {"providerID": "example-proxy", "id": "example-model", "variant": "medium"}}
 
@@ -426,16 +429,39 @@ class FleetIntegrationTest(unittest.TestCase):
                 with self.assertRaisesRegex(Invalid, "full lowercase commit SHA"):
                     engineer.load_config(config_path)
 
+    def test_run_takes_local_requests_and_check_does_not(self):
+        config_path = self.path / "engineer.json"
+        config_path.write_text(json.dumps(self.vm.config))
+        for verb, started in (("run", True), ("check", False)):
+            with self.subTest(verb=verb), patch.object(engineer.requests, "start") as start, \
+                    patch.object(engineer, "run_passes") as passes, patch.object(engineer.os, "umask"):
+                engineer.main([verb, "--config", str(config_path)])
+            self.assertEqual(start.called, started)
+            if started:
+                start.assert_called_once_with(self.path / "engineer.sqlite3", frozenset({0}))
+            self.assertEqual(passes.call_args.kwargs.get("once", False), verb == "check")
+
+    def test_status_shows_a_dead_listener_as_stopped(self):
+        config_path = self.path / "engineer.json"
+        config_path.write_text(json.dumps(self.vm.config))
+        engineer_journal.Journal(self.db).set_status("localIntake", {"state": "listening", "at": 1})
+        absent = self.path / "absent.sock"
+        with patch.object(engineer.requests, "SOCKET", absent), redirect_stdout(io.StringIO()) as out:
+            engineer.main(["status", "--config", str(config_path)])
+        self.assertEqual(json.loads(out.getvalue())["localIntake"], {"state": "stopped", "at": 1})
+
     def test_local_request_operators_come_from_the_installer_alone(self):
         config_path = self.path / "engineer.json"
-        for value, expected in (([0, 1700, 1700], frozenset({0, 1700})), ([], frozenset()), (None, None)):
+        for value, expected in (([0, 1700, 1700], frozenset({0, 1700})), ([], frozenset())):
             with self.subTest(value=value):
-                config = {**self.vm.config, "requestOperatorUids": value}
-                if value is None:
-                    del config["requestOperatorUids"]
-                config_path.write_text(json.dumps(config))
+                config_path.write_text(json.dumps({**self.vm.config, "requestOperatorUids": value}))
                 # Root is an operator only if the installer listed it.
                 self.assertEqual(engineer.load_config(config_path).request_operator_uids, expected)
+        config = dict(self.vm.config)
+        del config["requestOperatorUids"]
+        config_path.write_text(json.dumps(config))
+        with self.assertRaisesRegex(Invalid, "requestOperatorUids must be a list of Linux user IDs"):
+            engineer.load_config(config_path)
 
     def test_irc_probe_connects_to_the_normalised_configured_host(self):
         self.vm.config["irc"].update(host="IRC.Example.com.", tls=False)
@@ -593,7 +619,8 @@ class EngineerTest(unittest.TestCase):
                                          IrcSettings(host="irc.example.com", port=6697, tls=True,
                                                      account="example-engineer", password="fixture-password",
                                                      channel="#example-fleet"),
-                                         {"subspace": {"checkout": None, "ref": None}}, tuple(self.fleet.units), ())
+                                         {"subspace": {"checkout": None, "ref": None}}, tuple(self.fleet.units), (),
+                                         frozenset({0}))
         self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now)
 
     def rows(self, query):

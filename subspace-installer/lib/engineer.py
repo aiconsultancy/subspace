@@ -2,7 +2,7 @@
 """Diagnose and restore the installed fleet without depending on its services."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 import json
 import os
@@ -12,11 +12,12 @@ import sqlite3
 import stat
 import sys
 import time
+from types import SimpleNamespace
 import uuid
 
 import engineer_jobs as jobs
 import engineer_requests as requests
-from engineer_journal import Journal, connect
+from engineer_journal import LOCAL_INTAKE, Journal, connect
 from engineer_lock import pass_lock
 from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFIG, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT,
                             IRC_CHECK, LADDER, OBSERVED, PROXY, PROXY_KEY_ENV, REAPPLY, REPORTED_CHECKS, SELF, SUDO,
@@ -64,8 +65,8 @@ class EngineerConfig:
     components: dict
     units: tuple
     skipped_units: tuple
-    # Who may make local requests, as the installer decides (root among them), or None: local intake is off.
-    request_operator_uids: frozenset | None = None
+    # Who may make local requests, as the installer decides: root among them.
+    request_operator_uids: frozenset
 
     @property
     def checkout(self):
@@ -401,12 +402,10 @@ def load_config(path):
     model = f"{session['providerID']}/{session['id']}" + (f"#{session['variant']}" if "variant" in session else "")
     require(data.get("model") == model, "model must match sessionModel")
     operators = data.get("requestOperatorUids")
-    require(operators is None or isinstance(operators, list)
-            and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in operators),
+    require(isinstance(operators, list) and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in operators),
             "requestOperatorUids must be a list of Linux user IDs")
     return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, components,
-                          tuple(unit for unit in supported if unit not in SELF), skipped,
-                          None if operators is None else frozenset(operators))
+                          tuple(unit for unit in supported if unit not in SELF), skipped, frozenset(operators))
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
@@ -425,42 +424,60 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
         sleep(engineer.config.interval if acquired else 1)
 
 
-def service(args):
-    """run, check, status and model-worker: the Engineer's own verbs, on its configuration and journal."""
+@contextmanager
+def opened(args, lock=True):
+    """What run, check and model-worker share: the configuration and its path, the journal and the pass lock."""
     os.umask(0o077)
-    config = load_config(args.config)
-    directory = config.state_dir
-    database = directory / "engineer.sqlite3"
-    if args.verb == "status":
-        print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
-        return
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if args.verb == "model-worker":
-        with closing(connect(database)) as db:
-            jobs.ModelWorker(Journal(db), Fleet(config), config, args.config.resolve()).loop()
-        return
-    with (directory / "check.lock").open("a") as lock, closing(connect(database)) as db:
-        engineer = Engineer(db, Fleet(config), config)
-        if args.verb == "run":  # Only the long-running service takes local requests, never the daily check.
-            requests.start(database, config.request_operator_uids)
-        run_passes(engineer, lock, once=args.verb == "check")
+    settings = args.config.resolve()
+    config = load_config(settings)
+    database = config.state_dir / "engineer.sqlite3"
+    config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(connect(database)) as db, \
+            ((config.state_dir / "check.lock").open("a") if lock else nullcontext()) as pass_file:
+        yield SimpleNamespace(config=config, settings=settings, db=db, lock=pass_file, database=database)
+
+
+def status(args):
+    """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
+    config = load_config(args.config.resolve())
+    summary = Journal.summary_at(config.state_dir / "engineer.sqlite3")
+    summary[LOCAL_INTAKE] = requests.intake_state(summary[LOCAL_INTAKE], requests.SOCKET)
+    print(json.dumps({"skippedUnits": list(config.skipped_units), **summary}))
+
+
+def run(args):
+    """The long-running service: local request intake beside the repair passes. Only it takes requests."""
+    with opened(args) as state:
+        requests.start(state.database, state.config.request_operator_uids)
+        run_passes(Engineer(state.db, Fleet(state.config), state.config), state.lock)
+
+
+def check(args):
+    """One repair pass, as the daily check runs it; it takes no requests."""
+    with opened(args) as state:
+        run_passes(Engineer(state.db, Fleet(state.config), state.config), state.lock, once=True)
+
+
+def model_worker(args):
+    with opened(args, lock=False) as state:
+        jobs.ModelWorker(Journal(state.db), Fleet(state.config), state.config, state.settings).loop()
 
 
 def parser():
     top = argparse.ArgumentParser(description=__doc__)
     verbs = top.add_subparsers(dest="verb", required=True)
-    for name in ("run", "check", "status", "model-worker"):
+    for name, handler in (("run", run), ("check", check), ("status", status), ("model-worker", model_worker)):
         verb = verbs.add_parser(name)
         verb.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
-        verb.set_defaults(handler=service)
+        verb.set_defaults(handler=handler)
     # The request verbs read no configuration: an operator cannot read engineer.json, only reach the socket.
     request = verbs.add_parser("request", help="ask the Engineer to do something; put -- before text starting -")
     request.add_argument("text", type=requests.request_text)
     request.add_argument("--request-id", type=uuid.UUID, help="the UUID printed when admission was not confirmed")
     request.set_defaults(handler=lambda args: requests.submit(args.text, args.request_id))
-    status = verbs.add_parser("request-status", help="show one of your requests")
-    status.add_argument("number", type=requests.request_number)
-    status.set_defaults(handler=lambda args: requests.lookup(args.number))
+    lookup = verbs.add_parser("request-status", help="show one of your requests")
+    lookup.add_argument("number", type=requests.request_number)
+    lookup.set_defaults(handler=lambda args: requests.lookup(args.number))
     return top
 
 

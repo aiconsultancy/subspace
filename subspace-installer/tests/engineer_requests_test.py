@@ -63,7 +63,7 @@ class Fixture(unittest.TestCase):
             return db.execute(sql).fetchall()
 
     def start_server(self):
-        stop = threading.Event()
+        stop = requests.Stop()
         server = threading.Thread(target=requests.serve, args=(self.database, {os.geteuid()}, self.socket, stop),
                                   daemon=True)
         server.start()
@@ -106,6 +106,7 @@ class RequestsTest(Fixture):
         for body in (submission(text="å" * (limit // 2 + 1)), submission(text="   "), submission(text="nul\0"),
                      submission(text=5), submission(requestID="not-a-uuid"), submission(requestID=7),
                      {"op": "status", "id": True}, {"op": "status", "id": "1"}, {"op": "status", "id": 0},
+                     {"op": "status", "id": 2**63},
                      {"op": "delete"}):
             with self.subTest(body=body):
                 _, sent = self.handle(body)
@@ -120,6 +121,9 @@ class RequestsTest(Fixture):
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
         # Every spelling uuid reads is one request ID.
         self.assertEqual(engineer_journal.canonical_request_id("{" + REQUEST_ID.upper() + "}"), REQUEST_ID)
+        self.assertTrue(engineer_journal.valid_request_number(2**63 - 1))
+        for number in (2**63, 0, True, "1", 1.0):
+            self.assertFalse(engineer_journal.valid_request_number(number))
 
     def test_duplicate_returns_same_id_and_reused_id_with_other_text_is_refused(self):
         _, first = self.handle(submission())
@@ -189,7 +193,7 @@ class RequestsTest(Fixture):
         handle.assert_called_once()
 
     def test_a_listener_that_cannot_start_retries_with_backoff_and_says_so(self):
-        stop = threading.Event()
+        stop = requests.Stop()
         sleeps = []
 
         def sleep(seconds):
@@ -202,14 +206,43 @@ class RequestsTest(Fixture):
         with redirect_stderr(StringIO()) as errors:
             requests.serve(self.database, {OPERATOR}, missing, stop, sleep)
         self.assertEqual(sleeps, [2, 4, 8])
-        self.assertIn("listener unavailable: FileNotFoundError", errors.getvalue())
+        self.assertIn("listener unavailable: [Errno 2] No such file or directory", errors.getvalue())
 
-    def test_intake_off_without_operators_is_recorded_not_started(self):
-        with patch.object(requests.threading, "Thread") as thread, redirect_stderr(StringIO()) as errors:
-            self.assertIsNone(requests.start(self.database, None))
-        thread.assert_not_called()
-        self.assertIn("local requests are off", errors.getvalue())
-        self.assertEqual(self.intake()["state"], "off")
+    def test_any_failure_is_recorded_as_retrying_and_the_listener_comes_back(self):
+        stop = requests.Stop()
+        calls = []
+
+        def accept_forever(*_args):
+            calls.append(len(calls))
+            self.assertEqual(self.intake()["state"], "listening")
+            if len(calls) == 1:
+                raise RuntimeError("fixture listener fault")
+            stop.set()
+
+        def sleep(_seconds):
+            self.assertEqual(self.intake()["state"], "retrying")
+
+        with patch.object(requests, "accept_forever", accept_forever), redirect_stderr(StringIO()) as errors:
+            requests.serve(self.database, {OPERATOR}, self.socket, stop, sleep)
+        self.assertEqual(calls, [0, 1])
+        self.assertIn("listener unavailable: fixture listener fault", errors.getvalue())
+
+    def test_status_shows_listening_only_while_the_socket_exists(self):
+        stop, thread = self.start_server()
+        recorded = self.intake()
+        self.assertEqual(requests.intake_state(recorded, self.socket)["state"], "listening")
+        # A listener that died without recording it, as after a crash, no longer counts as listening.
+        stop.set()
+        thread.join(4)
+        self.assertEqual(self.intake()["state"], "listening")
+        self.assertEqual(requests.intake_state(self.intake(), self.socket)["state"], "stopped")
+        self.assertIsNone(requests.intake_state(None, self.socket))
+
+    def test_start_always_starts_the_listener(self):
+        with patch.object(requests.threading, "Thread") as thread:
+            requests.start(self.database, frozenset())
+        thread.assert_called_once_with(target=requests.serve, args=(self.database, frozenset()), daemon=True)
+        thread.return_value.start.assert_called_once()
 
     def test_worker_answer_is_available_to_the_requester_without_an_irc_report(self):
         self.start_server()
@@ -263,6 +296,7 @@ class CommandLineTest(Fixture):
                               (("request", "text", "--request-id", "nope"), "invalid UUID value"),
                               (("request-status", "0"), "positive Engineer request number"),
                               (("request-status", "+1"), "positive Engineer request number"),
+                              (("request-status", str(2**63)), "positive Engineer request number"),
                               (("request-status", "1", "--request-id", REQUEST_ID), "unrecognized arguments"),
                               (("status", "extra"), "unrecognized arguments")):
             with self.subTest(argv=argv):

@@ -19,9 +19,8 @@
     journal.due_job() / journal.claim(job)        inspect due work; atomically admit one attempt
     journal.settle_job(...) / journal.retire_jobs(scan)  store model outcomes or close restored faults
     journal.enqueue_request(identity, text) / journal.request_result(id, scope)   caller-scoped request receipts
-    connect(path)                                 a connection that waits out a busy journal
-    request_identity(origin, owner, key) / request_scope(origin, owner)   one rule for every request intake
-    valid_request(text) / canonical_request_id(key)   what any intake admits, up to REQUEST_TEXT_LIMIT bytes
+    connect(path), request_identity/request_scope, valid_request, canonical_request_id, valid_request_number
+                                                  the busy-tolerant connection and every intake's one set of rules
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
 action, how often it was tried, when it may be tried again and how the last try ended. Standard library only.
@@ -54,10 +53,8 @@ VERSION = 1
 REPAIR_IN_PROGRESS = ("SELECT 1 FROM runs WHERE outcome=? AND action NOT IN ("
                       + ",".join("?" for _ in OBSERVED) + ") LIMIT 1")
 BUSY_MS = 5000
-# Operator request text, in UTF-8 bytes, as every intake admits it.
-REQUEST_TEXT_LIMIT = 2000
-# The local request listener's state, shown by engineer.py status.
-LOCAL_INTAKE = "localIntake"
+REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every intake admits it
+LOCAL_INTAKE = "localIntake"  # the local request listener's state, shown by engineer.py status
 
 
 class RequestReused(ValueError):
@@ -72,8 +69,7 @@ def connect(path):
 
 
 def valid_request(text):
-    """Whether text is a request any intake admits: non-blank UTF-8, without NUL, at most REQUEST_TEXT_LIMIT bytes.
-    A lone surrogate, which an undecodable command line yields, is not UTF-8."""
+    """Whether text is non-blank UTF-8 (no lone surrogate), without NUL, of at most REQUEST_TEXT_LIMIT bytes."""
     try:
         size = len(text.encode()) if isinstance(text, str) else None
     except UnicodeEncodeError:
@@ -81,19 +77,21 @@ def valid_request(text):
     return size is not None and 0 < size <= REQUEST_TEXT_LIMIT and bool(text.strip()) and "\0" not in text
 
 
+def valid_request_number(value):
+    """Whether value is a request number: an int (not a bool) that SQLite's integer ID can hold."""
+    return type(value) is int and 1 <= value < 2**63
+
+
 def canonical_request_id(key):
-    """The request ID key, a UUID or its text in any form uuid reads, in canonical form. Raises ValueError."""
-    if isinstance(key, uuid.UUID):
-        return str(key)
+    """The request ID key, a UUID's text in any form uuid reads, in canonical form. Raises ValueError."""
     if not isinstance(key, str):
         raise ValueError("A request ID must be a UUID")
     return str(uuid.UUID(key))
 
 
 def request_identity(origin, owner, key):
-    """A request's durable identity: the intake it came through, the caller who owns it there, and the caller's
-    key, so that two callers' keys never collide and a retry finds its own request."""
-    return f"{origin}:{owner}:{key}"
+    """A request's durable identity: its intake, the caller who owns it there and the caller's key."""
+    return request_scope(origin, owner) + key
 
 
 def request_scope(origin, owner=None):
