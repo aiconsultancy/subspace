@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault)
-from fleet_validate import UNIT, account, member_id, port, require
+from fleet_validate import UNIT, account, mapping, member_id, port, require
 from irc_client import server_socket
 
 
@@ -71,11 +71,6 @@ class Probe:
     check: str
     ok: bool
     fault: Fault | None = None
-
-
-def mapping(value, label="health input"):
-    require(isinstance(value, dict), f"{label} must be an object")
-    return value
 
 
 def web_url(value):

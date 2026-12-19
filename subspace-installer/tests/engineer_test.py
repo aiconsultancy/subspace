@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
+import engineer_report  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
@@ -72,7 +73,7 @@ class FleetVM:
                 return CompletedProcess(args, 75, "", "")
             if args[0] == "/bin/sh":
                 assert args[1:4] == ("-c", engineer.LOCKED_REPAIR, "engineer-unit-repair")
-                args = args[4:]
+                args = args[5:]
             exe = Path(args[0]).name
         if exe in {"cat", "test"}:
             self.assert_root(root)
@@ -231,7 +232,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.unit_properties[disabled] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
         self.job.check()
         self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, *engineer.INSTALLER_LOCKS, "/bin/sh", "-c",
-                                             engineer.LOCKED_REPAIR, "engineer-unit-repair", engineer.SYSTEMCTL,
+                                             engineer.LOCKED_REPAIR, "engineer-unit-repair", unit, engineer.SYSTEMCTL,
                                              "start", "--", unit) for unit in (timer, daily)])
         status = json.loads(check_output([sys.executable, "-B", engineer.__file__, "status", "--config", config_path]))
         self.assertEqual(status["skippedUnits"], ["example-cleanup.socket", "example.target", "--bad.service"])
@@ -298,8 +299,8 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.gateway_setting_broken = False
         self.job.check()
         self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, *engineer.INSTALLER_LOCKS, "/bin/sh", "-c",
-                                             engineer.LOCKED_REPAIR, "engineer-unit-repair", engineer.SYSTEMCTL,
-                                             "restart", "--", engineer.GATEWAY)])
+                                             engineer.LOCKED_REPAIR, "engineer-unit-repair", engineer.GATEWAY,
+                                             engineer.SYSTEMCTL, "restart", "--", engineer.GATEWAY)])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
 
     def test_proxy_endpoint_fault_is_not_marked_healthy_by_active_unit(self):
@@ -370,20 +371,27 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertEqual(self.job.fleet.reapply().status, engineer.RepairStatus.APPLIED)
         self.assertEqual(self.job.fleet.repair(fault(action=Action.RELOAD)).status,
                          engineer.RepairStatus.APPLIED)
-        self.assertEqual(self.vm.commands[-1], (*engineer.SUDO, *engineer.INSTALLER_LOCKS, "/bin/sh", "-c",
-                                                engineer.LOCKED_REPAIR, "engineer-unit-repair", engineer.SYSTEMCTL,
-                                                "daemon-reload"))
+        # Python alone knows which actions take a unit: a reload resets none, a restart resets its own.
+        locked = (*engineer.SUDO, *engineer.INSTALLER_LOCKS, "/bin/sh", "-c", engineer.LOCKED_REPAIR,
+                  "engineer-unit-repair")
+        self.assertEqual(self.vm.commands[-1], (*locked, "", engineer.SYSTEMCTL, "daemon-reload"))
+        self.assertEqual(self.job.fleet.repair(fault()).status, engineer.RepairStatus.APPLIED)
+        self.assertEqual(self.vm.commands[-1], (*locked, GATEWAY, engineer.SYSTEMCTL, "restart", "--", GATEWAY))
         self.vm.installer_locked = engineer.INSTALL_LOCK
         self.assertEqual(self.job.fleet.repair(fault()).status,
                          engineer.RepairStatus.BUSY)
 
     def test_locked_command_does_not_pass_through_a_childs_exit_75(self):
         child = self.path / "systemctl"
-        child.write_text("#!/bin/sh\nexit 75\n")
+        log = self.path / "calls"
+        child.write_text(f'#!/bin/sh\necho "$*" >> {log}\nexit 75\n')
         child.chmod(0o755)
-        for args in (("daemon-reload",), ("restart", "--", GATEWAY)):
-            result = subprocess.run(["sh", "-c", engineer.LOCKED_REPAIR, "repair", child, *args], check=False)
+        for reset, args in (("", ("daemon-reload",)), (GATEWAY, ("restart", "--", GATEWAY))):
+            log.unlink(missing_ok=True)
+            result = subprocess.run(["sh", "-c", engineer.LOCKED_REPAIR, "repair", reset, child, *args], check=False)
             self.assertEqual(result.returncode, 1)
+            resets = [f"reset-failed -- {reset}"] if reset else []
+            self.assertEqual(log.read_text().splitlines(), [*resets, " ".join(args)])
 
     def test_mismatched_bootstrap_manifest_prevents_reapply(self):
         self.bad_gateway_unit()
@@ -761,6 +769,18 @@ class EngineerTest(unittest.TestCase):
         self.job.check()
         self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None), (Action.START, TIMER)])
 
+    def test_backoff_is_policy(self):
+        restart, reload = fault(), fault(action=Action.RELOAD)
+        cases = ((restart, engineer.Outcome.DEFERRED, 3, False, 0), (restart, engineer.Outcome.UNRESOLVED, 0, True, 60),
+                 (reload, engineer.Outcome.UNRESOLVED, 2, False, 0), (reload, engineer.Outcome.RESTORED, 0, False, 60),
+                 (restart, engineer.Outcome.UNRESOLVED, 0, False, 60), (restart, engineer.Outcome.UNRESOLVED, 1, False, 120),
+                 (restart, engineer.Outcome.RESTORED, 5, False, 1920), (restart, engineer.Outcome.UNRESOLVED, 6, False, 3600),
+                 (restart, engineer.Outcome.UNRESOLVED, 40, False, 3600),
+                 (fault(action=Action.ESCALATE), engineer.Outcome.OBSERVED, 0, False, 60))
+        for item, outcome, attempts, recovered, delay in cases:
+            with self.subTest(action=item.action, outcome=outcome, attempts=attempts, recovered=recovered):
+                self.assertEqual(engineer.backoff(item, outcome, attempts, recovered), delay)
+
     def test_every_outcome_has_its_next_step(self):
         self.assertEqual(set(engineer.NEXT_STEPS), set(engineer.Outcome))
 
@@ -768,7 +788,7 @@ class EngineerTest(unittest.TestCase):
         item = engineer.Fault("x" * 155 + ".service", "failed", "restart did not restore the unit", Action.REAPPLY)
         channel = "#" + "c" * 49
         scan = engineer.ScanResult({item.key: False}, {"IRC": True}, True, {})
-        message = engineer_journal.report_line(4, item, engineer.Outcome.RESTORED, "responding", scan, channel, "monitor")
+        message = engineer_report.report_line(4, item, engineer.Outcome.RESTORED, "responding", scan, channel, "monitor")
         self.assertIn("restart did not restore the unit", message)
         self.assertIn("installer reapply: restored", message)
         self.assertIn("passed: IRC;", message)
