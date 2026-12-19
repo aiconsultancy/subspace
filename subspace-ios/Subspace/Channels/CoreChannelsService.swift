@@ -13,13 +13,13 @@ enum CoreChannelsServiceError: Error, Equatable {
 @MainActor
 final class CoreChannelsService: ChannelsService {
     /// Lines held for a conversation before the reader asks for more.
-    static let initialWindow = 200
+    nonisolated static let initialWindow = 200
     /// Lines added by each "load earlier" and fetched per catch-up page.
-    static let page = 100
+    nonisolated static let page = 100
     /// The core returns at most this many lines per call.
-    static let maxCall = 500
+    nonisolated static let maxCall = 500
     /// The most lines kept for one conversation.
-    static let maxWindow = 2_000
+    nonisolated static let maxWindow = 2_000
 
     private let client: any ChannelsClientProtocol
     private let worker: CoreChannelsWorker
