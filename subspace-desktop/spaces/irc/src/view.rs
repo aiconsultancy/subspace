@@ -79,7 +79,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         seen_groups: Default::default(),
         selection_group: None,
         hub: None,
-        hub_subscription: None,
+        hub_subscriptions: Vec::new(),
         networks: Vec::new(),
         active: false,
         find_revision: 0,
@@ -107,9 +107,12 @@ pub(crate) fn bind_hub(board: &mut Irc, cx: &mut Context<Irc>) {
     if current == board.hub {
         return;
     }
-    board.hub_subscription = current
-        .as_ref()
-        .map(|hub| cx.observe(hub, |board, _, cx| sync(board, cx)));
+    board.hub_subscriptions = current.as_ref().map_or_else(Vec::new, |hub| {
+        vec![
+            cx.observe(hub, |board, _, cx| sync(board, cx)),
+            cx.subscribe(hub, |board, _, _: &hub::HubEvent, cx| sync(board, cx)),
+        ]
+    });
     board.hub = current;
     inspector::activity::close(board, cx);
     board.watch.forget_hub();

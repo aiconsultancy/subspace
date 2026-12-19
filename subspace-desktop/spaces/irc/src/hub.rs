@@ -2,12 +2,11 @@
 //! independent of product windows, so connections and notifications stay
 //! up while the board is hidden.
 
-use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task};
 use subspace_api_client::initiatives::Catalog;
 use subspace_client_irc::{BufferKey, Command, Event, NetworkConfig, NetworkId, Runtime, Update};
 use subspace_framework::dashboard::{Services, full_text_service, notifications, prefs};
@@ -94,43 +93,21 @@ pub(crate) struct Hub {
     _settings: Option<Subscription>,
 }
 
-/// On-screen conversations, notification targets, and notify revisions.
+/// On-screen conversations and notification targets.
 #[derive(Default)]
 struct Delivery {
     shown: Vec<BufferKey>,
     targets: Vec<BufferKey>,
-    revisions: NotifyRevisions,
 }
 
-/// Tracks buffer-scoped vs global notifications so open conversations skip
-/// redundant syncs when only unrelated buffers change.
-#[derive(Default)]
-struct NotifyRevisions {
-    scoped_epoch: u64,
-    global_epoch: u64,
-    buffers: HashMap<BufferKey, u64>,
+/// Buffer-scoped hub updates emitted instead of a global [`Context::notify`] so
+/// unrelated open conversations and tooltips skip redundant syncs without ever
+/// masking coalesced global notifications.
+pub(crate) enum HubEvent {
+    Buffers(Vec<BufferKey>),
 }
 
-impl NotifyRevisions {
-    fn stamp(&self, buffer: &BufferKey) -> (u64, u64, u64) {
-        (
-            self.scoped_epoch,
-            self.global_epoch,
-            self.buffers.get(buffer).copied().unwrap_or(0),
-        )
-    }
-
-    fn bump_buffers(&mut self, buffers: &[BufferKey]) {
-        self.scoped_epoch += 1;
-        for key in buffers {
-            *self.buffers.entry(key.clone()).or_insert(0) += 1;
-        }
-    }
-
-    fn bump_global(&mut self) {
-        self.global_epoch += 1;
-    }
-}
+impl EventEmitter<HubEvent> for Hub {}
 
 impl Hub {
     /// The fleet roles on `network`, from the initiatives catalogue.
@@ -352,7 +329,7 @@ impl Hub {
             self.tiles.forget(buffer);
             self.comms.refresh(&self.state);
             self.save_removed(cx);
-            notify_buffers(self, std::slice::from_ref(buffer), cx);
+            cx.emit(HubEvent::Buffers(vec![buffer.clone()]));
         }
     }
 
@@ -414,7 +391,7 @@ impl Hub {
         };
         let now = Utc::now();
         if crate::thread::references::new_interval(self.now, now) {
-            notify_global(self, cx);
+            cx.notify();
         }
         self.now = now;
         receive(self, updates, now, cx);
@@ -458,7 +435,7 @@ impl Hub {
         for command in commands {
             self.send(command);
         }
-        notify_global(self, cx);
+        cx.notify();
     }
 
     /// Takes agent tool calls from `requests`, as a test's own link sends them.
@@ -507,9 +484,9 @@ impl Hub {
                 if let Some(buffer) = read {
                     buffers.push(buffer);
                 }
-                notify_buffers(self, &buffers, cx);
+                cx.emit(HubEvent::Buffers(buffers));
             }
-            _ => notify_global(self, cx),
+            _ => cx.notify(),
         }
     }
 
@@ -565,7 +542,7 @@ impl Hub {
         self.visible = buffer;
         self.delivery.shown = shown;
         self.read_visible();
-        notify_global(self, cx);
+        cx.notify();
     }
 
     /// Marks everything in `buffer` read, here and on the server.
@@ -575,7 +552,7 @@ impl Hub {
                 buffer: buffer.clone(),
                 time,
             });
-            notify_buffers(self, std::slice::from_ref(buffer), cx);
+            cx.emit(HubEvent::Buffers(vec![buffer.clone()]));
         }
     }
 
@@ -650,32 +627,12 @@ pub(crate) fn receive(
     }
     if !events.is_empty() {
         hub.ingest(events, now, cx);
+        if changed {
+            cx.notify();
+        }
     } else if hub.state.expire_typing(now) || changed {
-        notify_global(hub, cx);
+        cx.notify();
     }
-}
-
-/// Current revision stamp for `buffer`.
-pub(crate) fn buffer_stamp(hub: &Hub, buffer: &BufferKey) -> (u64, u64, u64) {
-    hub.delivery.revisions.stamp(buffer)
-}
-
-/// Whether a conversation observing `buffer` must re-sync after a hub
-/// notification. Returns `false` only when every notification since `seen`
-/// was explicitly scoped to other buffers.
-pub(crate) fn buffer_sync_needed(hub: &Hub, buffer: &BufferKey, seen: (u64, u64, u64)) -> bool {
-    let current = hub.delivery.revisions.stamp(buffer);
-    current.1 != seen.1 || current.2 != seen.2 || current.0 == seen.0
-}
-
-fn notify_buffers(hub: &mut Hub, buffers: &[BufferKey], cx: &mut Context<Hub>) {
-    hub.delivery.revisions.bump_buffers(buffers);
-    cx.notify();
-}
-
-fn notify_global(hub: &mut Hub, cx: &mut Context<Hub>) {
-    hub.delivery.revisions.bump_global();
-    cx.notify();
 }
 
 /// If every event in `events` is strictly local to a single buffer, returns

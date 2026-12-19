@@ -108,7 +108,6 @@ pub(crate) struct Conversation {
 struct SyncCache {
     replies: Rc<transcript::replies::Counts>,
     mentions: Rc<Mentions>,
-    hub_stamp: (u64, u64, u64),
 }
 
 impl EventEmitter<ConversationEvent> for Conversation {}
@@ -131,7 +130,10 @@ impl Conversation {
             cx.on_focus_in(&focus, window, |_, _, cx| {
                 cx.emit(ConversationEvent::Focused)
             }),
-            cx.observe_in(&hub, window, on_hub_notify),
+            cx.observe_in(&hub, window, |this: &mut Self, _, window, cx| {
+                this.sync(window, cx);
+            }),
+            cx.subscribe_in(&hub, window, on_hub_event),
             cx.observe(&draft.entity, compose::presence),
             cx.subscribe_in(&draft.entity, window, |this, _, event, window, cx| {
                 compose::handle(this, event, window, cx);
@@ -213,7 +215,6 @@ impl Conversation {
 
     /// Shows the buffer from its latest line.
     fn show_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.synced.hub_stamp = crate::hub::buffer_stamp(self.hub.read(cx), &self.buffer);
         self.refresh_roster(cx);
         refresh_mentions(self, cx);
         self.refresh_replies(cx);
@@ -531,15 +532,15 @@ impl Conversation {
     }
 }
 
-fn on_hub_notify(
+fn on_hub_event(
     this: &mut Conversation,
-    hub: Entity<Hub>,
+    _: &Entity<Hub>,
+    event: &crate::hub::HubEvent,
     window: &mut Window,
     cx: &mut Context<Conversation>,
 ) {
-    let needed = crate::hub::buffer_sync_needed(hub.read(cx), &this.buffer, this.synced.hub_stamp);
-    this.synced.hub_stamp = crate::hub::buffer_stamp(hub.read(cx), &this.buffer);
-    if needed {
+    let crate::hub::HubEvent::Buffers(buffers) = event;
+    if buffers.contains(&this.buffer) {
         this.sync(window, cx);
     }
 }

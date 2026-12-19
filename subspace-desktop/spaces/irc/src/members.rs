@@ -9,8 +9,6 @@
 //! scrolling. Choosing a member asks the host to open a private conversation
 //! ([`MemberListEvent`]).
 
-use std::rc::Rc;
-
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,8 +23,11 @@ use subspace_framework::dashboard::avatar::{AgentIcons, FleetUniverse};
 use subspace_framework::dashboard::{Tokens, avatar, truncated, workspace};
 
 use crate::fleet::{self, Roster};
-use crate::hub::Hub;
+use crate::hub::{Hub, HubEvent};
 use crate::state::Statuses;
+
+mod cache;
+use cache::Cached;
 
 /// Prefix ranks: operators of any level, then voiced, then everyone else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -110,12 +111,8 @@ pub(crate) struct MemberList {
     me: WeakEntity<Self>,
     buffer: BufferKey,
     hub: Entity<Hub>,
-    members: Vec<Member>,
-    sections: Vec<(Rank, Vec<Member>)>,
-    own: Option<String>,
-    statuses: Statuses,
-    roster: Rc<Roster>,
-    _subscription: Subscription,
+    cached: Cached,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<MemberListEvent> for MemberList {}
@@ -126,59 +123,29 @@ impl MemberList {
     }
 
     pub fn new(buffer: BufferKey, hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.observe(&hub, |this: &mut Self, _, cx| {
-            if this.refresh(cx) {
-                cx.notify();
-            }
-        });
         let mut list = Self {
             me: cx.entity().downgrade(),
             buffer,
-            hub,
-            members: Vec::new(),
-            sections: Vec::new(),
-            own: None,
-            statuses: Statuses::default(),
-            roster: Rc::default(),
-            _subscription: subscription,
+            hub: hub.clone(),
+            cached: Cached::default(),
+            _subscriptions: [
+                cx.observe(&hub, |this: &mut Self, _, cx| this.on_change(cx)),
+                cx.subscribe(&hub, |this: &mut Self, _, event: &HubEvent, cx| {
+                    let HubEvent::Buffers(buffers) = event;
+                    if buffers.contains(&this.buffer) {
+                        this.on_change(cx);
+                    }
+                }),
+            ],
         };
-        list.refresh(cx);
+        list.cached.refresh(list.hub.read(cx), &list.buffer, cx);
         list
     }
 
-    fn refresh(&mut self, cx: &App) -> bool {
-        let hub = self.hub.read(cx);
-        let next_members = hub
-            .state
-            .buffer(&self.buffer)
-            .map_or(&[][..], |h| &h.members);
-        let network = hub.state.network(&self.buffer.network);
-        let next_own = network.map(|n| n.nick.as_str());
-        let next_statuses = network.map(|n| &n.statuses);
-        let next_roster = hub.roster(&self.buffer.network, cx);
-        let members_changed = self.members.as_slice() != next_members;
-        let own_changed = self.own.as_deref() != next_own;
-        let statuses_changed = next_statuses.map_or(self.statuses != Statuses::default(), |s| {
-            &self.statuses != s
-        });
-        let roster_changed = *self.roster != *next_roster;
-        if !(members_changed || own_changed || statuses_changed || roster_changed) {
-            return false;
+    fn on_change(&mut self, cx: &mut Context<Self>) {
+        if self.cached.refresh(self.hub.read(cx), &self.buffer, cx) {
+            cx.notify();
         }
-        if members_changed {
-            self.members = next_members.to_vec();
-            self.sections = owned_groups(&self.members);
-        }
-        if own_changed {
-            self.own = next_own.map(str::to_owned);
-        }
-        if statuses_changed {
-            self.statuses = next_statuses.cloned().unwrap_or_default();
-        }
-        if roster_changed {
-            self.roster = next_roster;
-        }
-        true
     }
 
     /// How many members the channel has, for the host's heading.
@@ -191,26 +158,20 @@ impl MemberList {
     }
 }
 
-fn owned_groups(members: &[Member]) -> Vec<(Rank, Vec<Member>)> {
-    groups(members)
-        .into_iter()
-        .map(|(rank, list)| (rank, list.into_iter().cloned().collect()))
-        .collect()
-}
-
 impl Render for MemberList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Tokens::current(cx);
         let ours = Ours {
             owner: &self.me,
-            nick: self.own.as_deref(),
-            statuses: &self.statuses,
-            roster: &self.roster,
+            nick: self.cached.own.as_deref(),
+            statuses: &self.cached.statuses,
+            roster: &self.cached.roster,
             tokens: &tokens,
             icons: AgentIcons::current(cx),
             universe: FleetUniverse::current(cx),
         };
         let sections: Vec<AnyElement> = self
+            .cached
             .sections
             .iter()
             .map(|(rank, list)| section(&ours, *rank, list, cx))

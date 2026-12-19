@@ -110,7 +110,7 @@ pub struct Irc {
     /// folded group the selection moves into opens.
     selection_group: Option<SharedString>,
     hub: Option<Entity<hub::Hub>>,
-    hub_subscription: Option<Subscription>,
+    hub_subscriptions: Vec<Subscription>,
     /// The networks as last synced, for panels that read without a context.
     networks: Vec<state::Network>,
     active: bool,
