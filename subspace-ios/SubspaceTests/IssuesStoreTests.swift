@@ -314,6 +314,31 @@ final class IssuesStoreTests: XCTestCase {
         XCTAssertEqual(service.requestCount, before)
     }
 
+    func testDetailCacheEvictsLeastRecentlyUsedAndNeverEvictsTheOpenIssue() async throws {
+        let localService = GatedIssuesService(pageSize: 20)
+        localService.setPassThrough(true)
+        let bounded = IssuesStore(service: localService, drafts: DraftStore(), debounce: .zero, maxCachedDetails: 2)
+        await bounded.select(tab: .all)
+        let ids = bounded.snapshot.rows.prefix(3).map(\.id)
+        XCTAssertEqual(ids.count, 3)
+
+        await bounded.open(ids[0])
+        await bounded.open(ids[1])
+        XCTAssertEqual(Set(bounded.snapshot.details.keys), Set([ids[0], ids[1]]))
+
+        // Re-opening ids[0] refreshes its recency so ids[1] is evicted next.
+        await bounded.open(ids[0])
+        await bounded.open(ids[2])
+        XCTAssertEqual(bounded.snapshot.details.count, 2)
+        XCTAssertNotNil(bounded.snapshot.details[ids[0]], "recently visited issue stays cached")
+        XCTAssertNotNil(bounded.snapshot.details[ids[2]], "currently open issue stays cached")
+        XCTAssertNil(bounded.snapshot.details[ids[1]], "least recently used issue was evicted")
+
+        bounded.end()
+        XCTAssertTrue(bounded.snapshot.details.isEmpty)
+        XCTAssertTrue(bounded.snapshot.detailOrder.isEmpty)
+    }
+
     // MARK: Helpers
 
     private func select(_ tab: IssueListTab) async throws {

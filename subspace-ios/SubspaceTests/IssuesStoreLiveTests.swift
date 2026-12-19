@@ -204,6 +204,46 @@ final class IssuesStoreLiveTests: XCTestCase {
         XCTAssertTrue(store.snapshot.rows.contains { $0.id == created.id })
     }
 
+    func testBurstOfIssueChangesForClosedIssuesCoalescesWithoutDetailReadFanOut() async throws {
+        // Cache a second issue, then return to issue-sub-101 as the open issue.
+        let others = store.snapshot.rows.filter { $0.id != "issue-sub-101" }.prefix(3)
+        XCTAssertEqual(others.count, 3)
+        service.setPassThrough(true)
+        await store.open(others[0].id)
+        await store.open("issue-sub-101")
+        service.setPassThrough(false)
+        XCTAssertNotNil(store.snapshot.details[others[0].id])
+
+        let readsBefore = service.calls("read")
+        let cataloguesBefore = service.calls("catalogue")
+        for row in others {
+            service.send(.issueChanged(IssueChangedEvent(
+                projectKey: row.projectKey,
+                issueId: row.id,
+                identifier: row.identifier,
+                parentIdentifier: nil,
+                version: row.version + 1,
+                action: "updated"
+            )))
+        }
+        try await waitFor("list")
+        XCTAssertNil(
+            store.snapshot.details[others[0].id],
+            "stale cached detail for a closed issue is evicted instead of fanned out"
+        )
+        XCTAssertEqual(
+            service.calls("read"),
+            readsBefore,
+            "closed issues must not fan out full detail reads"
+        )
+        await serve(until: { !self.store.snapshot.listLoading })
+        XCTAssertEqual(
+            service.calls("catalogue"),
+            cataloguesBefore + 1,
+            "burst of closed-issue changes coalesces into one list reload"
+        )
+    }
+
     func testEndingTheStoreEndsItsSubscription() async throws {
         service.send(.resyncRequired)
         try await waitFor("list")

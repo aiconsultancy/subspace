@@ -34,7 +34,7 @@ are passed to it.
 
 - **Listing, filtering and paging.** `IssuesWorkspaceView` renders `IssuesStore.snapshot`. The list groups issues by project workflow state (`stateId` set) when filtered to one project and by `IssueStateKind` across all projects, matching `subspace_api_client::ListQuery`. Users can switch tabs (`My issues`, `Active`, `Backlog` and `All issues`), filter by **Assigned to me**, project, state and search text, and load subsequent pages with `IssuePageRequest`. Terminal groups (`Done`, `Cancelled` and `Duplicate`) start folded as `.unread` and load their first page on demand.
 - **Offline and error states.** Network, offline and unknown failures retain previously loaded content and drafts. Initial failures and account-level failures show an error; only account-level failures clear cached content.
-- **Detail, Markdown and writes.** `IssueDetailView` reads the issue from the snapshot and binds its editor and comment field to `DraftStore` through `IssuesStore.edit(for:)`. It displays the identifier, project, parent reference, state, assignee, priority, wrapping label pills, structured Markdown description and comments (`IssueMarkdownView` escapes raw HTML tag openers outside code spans and code blocks). Title, description, state, assignee and comment writes update UI state only after `IssuesService` confirms them, and respect `IssueProject.canEditWork`.
+- **Detail, Markdown and writes.** `IssueDetailView` reads the issue from the snapshot and binds its editor and comment field to `DraftStore` through `IssuesStore.edit(for:)`. It displays the identifier, project, parent reference, state, assignee, priority, wrapping label pills, structured Markdown description and comments (`IssueMarkdownView` escapes raw HTML tag openers outside code spans and code blocks). Comments render in a `LazyVStack`, and `IssueMarkdownView` caches parsed blocks by `(id, revision)` in a bounded `IssueMarkdownCache` while parsing cache misses off `@MainActor`. Title, description, state, assignee and comment writes update UI state only after `IssuesService` confirms them, and respect `IssueProject.canEditWork`.
 - **Foreground live updates and conflict recovery.** The paired session reports the scene phase to the store, as it does to Channels, whatever screen shows; the store owns the `IssuesService.updates(projectKeys:)` subscription (`GET /api/v1/updates`), as described under the store below. Adapters bound their event buffers and emit `resyncRequired` after overflow. When a write fails with `IssueServiceError.staleVersion`, the store caches the latest server issue and comments while keeping the user's unsent title, description or comment text; see the store below.
 - **Access and the end of the session.** See the store below. The workspace
   clears its selection, and with it the detail pane, when the open issue
@@ -81,7 +81,10 @@ paging, Quick Jump, the open issue and writes.
   again, once for that row version; if the reread is older too, it shows. A
   reload's list replaces rows as it finds them.
 - Nothing caches an issue whose project the catalogue no longer shows; an
-  open one becomes unavailable rather than loading for ever.
+  open one becomes unavailable rather than loading for ever. Cached issue
+  details are bounded by an LRU cap (`defaultMaxCachedDetails = 64`), never
+  evicting the currently open issue, and are cleared when the account is
+  refused or the store ends.
 
 Writes go through the same gateway: saving an edit, the state and assignee
 quick changes, comments and creating an issue. A save sends only the fields
@@ -108,12 +111,13 @@ the edit changed, against the version the edit was made on.
 - An `accessChanged` event starts a new scope at once, ending the old one's
   subscription; the new scope follows the new projects once it has read its
   catalogue, before its list.
-  `resyncRequired` reloads within the scope. `issueChanged` rereads a listed
-  or shown issue when the event is newer, and asks for a list reload when the
-  reread moves the issue to another state or assignee, or when the list does
-  not show the issue (created elsewhere, or moved into this tab). A list of
-  one project ignores other projects' events, and nothing is asked for before
-  the first list has landed.
+  `resyncRequired` reloads within the scope. `issueChanged` rereads the
+  currently open issue when the event is newer (and asks for a list reload when
+  the reread moves its state or assignee, or when the open issue is not in the
+  current list). For closed issues, `issueChanged` evicts any stale cached
+  detail and coalesces into one debounced list reload instead of fanning out
+  concurrent detail reads. A list of one project ignores other projects'
+  events, and nothing is asked for before the first list has landed.
 - A live reload never cancels a list read that is running. The first request
   waits for the search debounce, and requests during that wait join it rather
   than extending it; if a list read is running then, the reload waits for it

@@ -43,6 +43,8 @@ struct IssuesSnapshot: Equatable, Sendable {
     /// When the list last loaded.
     fileprivate(set) var lastReadAt: Date?
     fileprivate(set) var details: [String: IssueDetail] = [:]
+    /// Issue IDs in least-recently-used to most-recently-used order for bounded cache eviction.
+    fileprivate(set) var detailOrder: [String] = []
     fileprivate(set) var openIssue: OpenIssue?
     fileprivate(set) var quickJump: QuickJump?
     fileprivate(set) var saving: Set<String> = []
@@ -75,12 +77,16 @@ struct IssuesSnapshot: Equatable, Sendable {
 @MainActor
 @Observable
 final class IssuesStore {
+    /// Default upper bound on cached `IssueDetail` values kept in memory.
+    static let defaultMaxCachedDetails = 64
+
     private(set) var snapshot = IssuesSnapshot()
 
     @ObservationIgnored private let service: any IssuesService
     /// The unsent text the detail, editor and create screens bind to.
     @ObservationIgnored let drafts: DraftStore
     @ObservationIgnored private let debounce: Duration
+    @ObservationIgnored private let maxCachedDetails: Int
     /// Only asks for the identity check: whether to end the session is decided there.
     @ObservationIgnored private let onRevoked: @MainActor () -> Void
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
@@ -96,12 +102,14 @@ final class IssuesStore {
         service: any IssuesService,
         drafts: DraftStore,
         debounce: Duration = .milliseconds(250),
+        maxCachedDetails: Int = defaultMaxCachedDetails,
         onRevoked: @escaping @MainActor () -> Void = {},
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.service = service
         self.drafts = drafts
         self.debounce = debounce
+        self.maxCachedDetails = max(1, maxCachedDetails)
         self.onRevoked = onRevoked
         self.sleep = sleep
     }
@@ -237,7 +245,10 @@ final class IssuesStore {
 
     func open(_ id: String) async {
         guard scope != nil else { return }
-        mutate { $0.openIssue = .init(id: id, status: $0.details[id] == nil ? .loading : .loaded) }
+        mutate {
+            $0.openIssue = .init(id: id, status: $0.details[id] == nil ? .loading : .loaded)
+            if $0.details[id] != nil { $0.touchDetail(id) }
+        }
         await startRead(id)?.value
     }
 
@@ -373,9 +384,18 @@ final class IssuesStore {
             if case .project(let key) = snapshot.filters.projectScope, change.projectKey != key { return }
             guard max(snapshot.details[id]?.fields.version ?? .min, snapshot.row(id)?.version ?? .min) < change.version
             else { return }
-            if snapshot.shows(id) || snapshot.row(id) != nil { _ = startRead(id) }
-            // Not listed here: created elsewhere, or moved into this tab.
-            if snapshot.row(id) == nil { requestLiveReload() }
+            if snapshot.shows(id) {
+                _ = startRead(id)
+                // An open issue that is not listed here may have moved into this tab.
+                if snapshot.row(id) == nil { requestLiveReload() }
+            } else {
+                // Evict stale cached detail for closed issues rather than fanning out full
+                // detail reads across the blocking pool, and coalesce list updates into one reload.
+                if snapshot.details[id] != nil {
+                    mutate { $0.evictCachedDetail(id) }
+                }
+                requestLiveReload()
+            }
         }
     }
 
@@ -444,10 +464,11 @@ final class IssuesStore {
         let confirm = Effect<IssueDetail>(confirmed: { [drafts] _ in drafts.confirmComment(id, submitted: text) }) { [drafts] in
             drafts.discard(id, unchangedSince: sent)
         }
+        let maxCachedDetails = maxCachedDetails
         await start(.comment(id), .issue(id), effect: confirm) { service in
             try await service.addComment(IssueCommentCreateRequest(issueId: id, body: body))
         } apply: { state, updated in
-            state.store(updated)
+            state.store(updated, maxCachedDetails: maxCachedDetails)
         } otherwise: { state, error in
             state.setNotice(id, error.writeMessage)
         }?.value
@@ -479,11 +500,12 @@ final class IssuesStore {
         }) { [drafts] in
             if drafts.newIssue == draft { drafts.newIssue = .init() }
         }
+        let maxCachedDetails = maxCachedDetails
         await start(.create, .project, effect: confirm) { service in
             try await service.createIssue(IssueCreateRequest(projectId: projectId, title: title, description: description))
         } apply: { state, created in
             // The workspace decides whether to select it; the open issue stays the member's.
-            state.store(created)
+            state.store(created, maxCachedDetails: maxCachedDetails)
         } otherwise: { state, error in
             state.createError = error.writeMessage
         }?.value
@@ -503,14 +525,15 @@ final class IssuesStore {
         }) { [drafts] in
             drafts.discard(id, unchangedSince: sent)
         }
+        let maxCachedDetails = maxCachedDetails
         await start(.update(id), .issue(id), effect: confirm) { service in
             try await service.updateIssue(request)
         } apply: { state, saved in
-            state.store(saved)
+            state.store(saved, maxCachedDetails: maxCachedDetails)
         } otherwise: { state, error in
             guard case .staleVersion(let latest) = error else { return state.setNotice(id, error.writeMessage) }
             state.setNotice(id, "This issue was updated elsewhere. Your unsent text is still here.")
-            if let latest { state.store(latest) }
+            if let latest { state.store(latest, maxCachedDetails: maxCachedDetails) }
         }?.value
         // A confirmed state change can move the row to another group, or out of this tab.
         if let stateId = request.stateId, snapshot.details[id]?.fields.state.id == stateId {
@@ -642,10 +665,11 @@ final class IssuesStore {
     // MARK: Helpers
 
     private func startRead(_ id: String) -> Task<Void, Never>? {
-        start(.detail(id), .issue(id)) { service in
+        let maxCachedDetails = maxCachedDetails
+        return start(.detail(id), .issue(id)) { service in
             try await service.readIssue(id: id)
         } apply: { state, detail in
-            state.store(detail)
+            state.store(detail, maxCachedDetails: maxCachedDetails)
         } otherwise: { state, error in
             if state.openIssue?.id == id { state.openIssue?.status = .failed(error.readFailure) }
         }
@@ -811,7 +835,7 @@ private final class Scope {
 private extension IssuesSnapshot {
     /// Drops one issue the API no longer lets this device read.
     mutating func forget(_ id: String, because failure: IssueFailure) {
-        details[id] = nil
+        evictCachedDetail(id)
         for index in groups.indices {
             groups[index].rows.removeAll { $0.id == id }
         }
@@ -821,9 +845,20 @@ private extension IssuesSnapshot {
         }
     }
 
+    mutating func evictCachedDetail(_ id: String) {
+        details[id] = nil
+        detailOrder.removeAll { $0 == id }
+        rereads[id] = nil
+    }
+
+    mutating func touchDetail(_ id: String) {
+        detailOrder.removeAll { $0 == id }
+        detailOrder.append(id)
+    }
+
     /// Caches a detail and shows it in its row and when open, unless the catalogue no longer
     /// shows its project or a newer version is cached or listed.
-    mutating func store(_ detail: IssueDetail) {
+    mutating func store(_ detail: IssueDetail, maxCachedDetails: Int) {
         if let catalogue, !catalogue.projects.contains(where: { $0.id == detail.fields.projectId }) {
             if openIssue?.id == detail.id { openIssue = .init(id: detail.id, status: .unavailable(.forbidden)) }
             return
@@ -832,6 +867,13 @@ private extension IssuesSnapshot {
         // An older detail waits for one reread of the row's version, then shows.
         if let row = row(detail.id), row.version > detail.fields.version, rereads[detail.id] != row.version { return }
         details[detail.id] = detail
+        touchDetail(detail.id)
+        while details.count > maxCachedDetails {
+            guard let evictIndex = detailOrder.firstIndex(where: { $0 != openIssue?.id }) else { break }
+            let evicted = detailOrder.remove(at: evictIndex)
+            details[evicted] = nil
+            rereads[evicted] = nil
+        }
         replaceRow(detail.fields)
         if openIssue?.id == detail.id { openIssue?.status = .loaded }
     }
@@ -841,7 +883,6 @@ private extension IssuesSnapshot {
     }
 
     func shows(_ id: String) -> Bool {
-        if details[id] != nil { return true }
         guard let openIssue, openIssue.id == id else { return false }
         if case .unavailable = openIssue.status { return false }
         return true

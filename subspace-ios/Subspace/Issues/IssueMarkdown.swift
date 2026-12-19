@@ -10,10 +10,84 @@ private struct IssueURLOpenerKey: EnvironmentKey {
     static let defaultValue: (any IssueURLOpening)? = nil
 }
 
+private struct IssueMarkdownCacheKey: EnvironmentKey {
+    static let defaultValue = IssueMarkdownCache.shared
+}
+
 extension EnvironmentValues {
     var issueURLOpener: (any IssueURLOpening)? {
         get { self[IssueURLOpenerKey.self] }
         set { self[IssueURLOpenerKey.self] = newValue }
+    }
+
+    var issueMarkdownCache: IssueMarkdownCache {
+        get { self[IssueMarkdownCacheKey.self] }
+        set { self[IssueMarkdownCacheKey.self] = newValue }
+    }
+}
+
+/// Bounded, thread-safe LRU cache of parsed Markdown blocks keyed by item ID and revision.
+public final class IssueMarkdownCache: @unchecked Sendable {
+    public struct Key: Hashable, Sendable {
+        public let id: String
+        public let revision: Int64
+
+        public init(id: String, revision: Int64) {
+            self.id = id
+            self.revision = revision
+        }
+    }
+
+    private struct Entry {
+        let source: String
+        let blocks: [IssueMarkdownBlock]
+    }
+
+    public static let defaultMaxEntries = 512
+    public static let shared = IssueMarkdownCache()
+
+    private let lock = NSLock()
+    private let maxEntries: Int
+    private var entries: [Key: Entry] = [:]
+    private var order: [Key] = []
+
+    public init(maxEntries: Int = defaultMaxEntries) {
+        self.maxEntries = max(1, maxEntries)
+    }
+
+    public var count: Int {
+        lock.withLock { entries.count }
+    }
+
+    public func blocks(for key: Key, markdown: String) -> [IssueMarkdownBlock]? {
+        lock.withLock {
+            guard let entry = entries[key], entry.source == markdown else { return nil }
+            touchLocked(key)
+            return entry.blocks
+        }
+    }
+
+    public func store(_ blocks: [IssueMarkdownBlock], for key: Key, markdown: String) {
+        lock.withLock {
+            entries[key] = Entry(source: markdown, blocks: blocks)
+            touchLocked(key)
+            while entries.count > maxEntries, let evicted = order.first {
+                order.removeFirst()
+                entries[evicted] = nil
+            }
+        }
+    }
+
+    public func removeAll() {
+        lock.withLock {
+            entries.removeAll()
+            order.removeAll()
+        }
+    }
+
+    private func touchLocked(_ key: Key) {
+        order.removeAll { $0 == key }
+        order.append(key)
     }
 }
 
@@ -262,25 +336,63 @@ public enum IssueMarkdownRenderer {
 }
 
 /// Accessible, Dynamic Type-aware SwiftUI Markdown block renderer.
+///
+/// Looks up parsed blocks in `issueMarkdownCache` by `(id, revision)` on hit,
+/// and parses off `@MainActor` on miss so long comment lists never block scrolling.
 public struct IssueMarkdownView: View {
-    public let markdown: String
-    @Environment(\.issueURLOpener) private var urlOpener
+    private struct ParseTaskID: Equatable {
+        let key: IssueMarkdownCache.Key
+        let markdown: String
+    }
 
-    public init(markdown: String) {
+    public let markdown: String
+    public let cacheKey: IssueMarkdownCache.Key?
+    @Environment(\.issueURLOpener) private var urlOpener
+    @Environment(\.issueMarkdownCache) private var markdownCache
+    @State private var parsedBlocks: [IssueMarkdownBlock]?
+
+    public init(markdown: String, cacheKey: IssueMarkdownCache.Key? = nil) {
         self.markdown = markdown
+        self.cacheKey = cacheKey
+    }
+
+    private var effectiveKey: IssueMarkdownCache.Key {
+        cacheKey ?? IssueMarkdownCache.Key(id: "inline:\(markdown.hashValue)", revision: 0)
     }
 
     public var body: some View {
-        let blocks = IssueMarkdownRenderer.parseBlocks(markdown)
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                blockView(block)
+        let key = effectiveKey
+        let blocks = parsedBlocks ?? markdownCache.blocks(for: key, markdown: markdown)
+        Group {
+            if let blocks {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                        blockView(block)
+                    }
+                }
+            } else {
+                Text(markdown)
+                    .font(.body)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.openURL, OpenURLAction { url in
             IssueLinkPolicy.open(url, using: urlOpener) ? .handled : .discarded
         })
+        .task(id: ParseTaskID(key: key, markdown: markdown)) {
+            if let cached = markdownCache.blocks(for: key, markdown: markdown) {
+                parsedBlocks = cached
+                return
+            }
+            let source = markdown
+            let cache = markdownCache
+            let rendered = await Task.detached(priority: .userInitiated) {
+                IssueMarkdownRenderer.parseBlocks(source)
+            }.value
+            guard !Task.isCancelled else { return }
+            cache.store(rendered, for: key, markdown: source)
+            parsedBlocks = rendered
+        }
     }
 
     @ViewBuilder

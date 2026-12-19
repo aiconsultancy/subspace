@@ -56,6 +56,37 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(blocks[3].plainText, "let a = 1 < 2")
     }
 
+    func testMarkdownCacheCachesByKeyAndRevisionWithBoundedLRUEviction() {
+        let cache = IssueMarkdownCache(maxEntries: 2)
+        let firstKey = IssueMarkdownCache.Key(id: "comment:1", revision: 1)
+        let secondKey = IssueMarkdownCache.Key(id: "comment:2", revision: 1)
+        let thirdKey = IssueMarkdownCache.Key(id: "comment:3", revision: 1)
+
+        let firstBlocks = IssueMarkdownRenderer.parseBlocks("**one**")
+        let secondBlocks = IssueMarkdownRenderer.parseBlocks("**two**")
+        let thirdBlocks = IssueMarkdownRenderer.parseBlocks("**three**")
+
+        cache.store(firstBlocks, for: firstKey, markdown: "**one**")
+        cache.store(secondBlocks, for: secondKey, markdown: "**two**")
+        XCTAssertEqual(cache.count, 2)
+        XCTAssertEqual(cache.blocks(for: firstKey, markdown: "**one**"), firstBlocks)
+        XCTAssertNil(
+            cache.blocks(for: firstKey, markdown: "**changed**"),
+            "mismatched source text misses even for the same key"
+        )
+        XCTAssertNil(
+            cache.blocks(for: .init(id: "comment:1", revision: 2), markdown: "**one**"),
+            "newer revision misses"
+        )
+
+        // Accessing firstKey refreshed its recency, so storing thirdKey evicts secondKey.
+        cache.store(thirdBlocks, for: thirdKey, markdown: "**three**")
+        XCTAssertEqual(cache.count, 2)
+        XCTAssertNotNil(cache.blocks(for: firstKey, markdown: "**one**"))
+        XCTAssertNil(cache.blocks(for: secondKey, markdown: "**two**"))
+        XCTAssertEqual(cache.blocks(for: thirdKey, markdown: "**three**"), thirdBlocks)
+    }
+
     func testSampleDataUsesExampleDotComIdentitiesOnly() async throws {
         let service = FakeIssuesService.sample()
         let response = try await service.catalogue()
