@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Chief Engineer acceptance on a disposable fleet VM (installer README, "Chief Engineer acceptance").
 
-Run as root on the VM. It uses the Engineer's own installed modules from /opt/subspace-fleet/lib and reads its
-state database directly. Evidence goes to /root/engineer-acceptance/<timestamp>-<scenario>.<suffix>/, redacted,
+Run as root on the VM. It uses the Engineer's own installed modules and opens its journal read-only.
+Evidence goes to /root/engineer-acceptance/<timestamp>-<scenario>.<suffix>/, redacted,
 and its path is printed.
 
   engineer_acceptance.py break-gateway --yes [--minutes N] [--keep NAME]...
@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import runpy
 import shutil
 import signal
 import socket
@@ -37,17 +38,30 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-LIB = Path("/opt/subspace-fleet/lib") if __name__ == "__main__" else Path(__file__).resolve().parents[1] / "lib"
-sys.path.insert(0, str(LIB))
-import engineer  # noqa: E402
-import engineer_install  # noqa: E402
-from engineer_journal import QUEUED, SENT, UNCERTAIN, Journal  # noqa: E402
-import engineer_model as model  # noqa: E402
-import engineer_probes as probes  # noqa: E402
+try:
+    lib = Path(__file__).resolve().parents[1] / "lib"
+    if __name__ == "__main__":
+        # Use the source model only to locate the installation, never as a fallback for installed modules.
+        lib = runpy.run_path(str(lib / "engineer_model.py"))["APP"] / "lib"
+    sys.path.insert(0, str(lib))
+    import engineer
+    from engineer_install import SUDOERS_D, USER as ENGINEER_ACCOUNT
+    from engineer_journal import Journal
+    import engineer_model as model
+    from engineer_model import ReportState
+    import engineer_probes as probes
+
+    for owner, attrs in ((Journal, ("read_only", "status", "runs_since", "reports_since", "totals")),
+                         (engineer.Engineer, ("healthy_since",))):
+        for attr in attrs:
+            getattr(owner, attr)
+except (ImportError, AttributeError):
+    if __name__ != "__main__":
+        raise
+    sys.exit("engineer-acceptance: missing or outdated Engineer libraries; reinstall the fleet before retrying")
 
 
 NFT_TABLE = "engineer_acceptance"
-ENGINEER_ACCOUNT = engineer_install.USER
 ENGINEER_UNIT = model.ENGINEER_SERVICE
 # journald's message IDs for a unit that finished starting and for a new login session.
 UNIT_STARTED = "39f53479d3a045ac8e11786248231fbf"
@@ -57,7 +71,8 @@ FIXED = re.compile(r"ss-fleet-[a-z]+(?:-[a-z]+)*|subspace-fleet-(?:gateway-agent
                    r"engineer-reapply|engineer|proxy|irc|web|firewall|medical|repo-refresh|crew-mapping|view|usage|"
                    r"maintenance)(?=[.@-]|\b)")
 SECRET_WORDS = {"password", "passwd", "token", "secret", "key", "apikey", "credential", "credentials", "bearer"}
-ASSIGNMENT = re.compile(r"(?P<key>[A-Za-z][A-Za-z0-9_-]*)(?P<sep>[\"']?\s*[:=]\s*[\"']?)(?P<value>[^\s\"',}]+)")
+ASSIGNMENT = re.compile(r'''\b(?P<key>[A-Za-z][A-Za-z0-9_-]*)["']?\s*[:=]\s*''')
+VALUE = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'}]+''')
 IP_TEXT = re.compile(r"(?<![\w.:])(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![\w.:])")
 
 
@@ -73,7 +88,7 @@ class Skipped(Exception):
 class Paths:
     out: Path = Path("/root/engineer-acceptance")
     marker: Path = Path("/etc/subspace-disposable")
-    sudoers: Path = engineer_install.SUDOERS_D / ENGINEER_ACCOUNT
+    sudoers: Path = SUDOERS_D / ENGINEER_ACCOUNT
 
 
 def mode_owner(path):
@@ -110,14 +125,21 @@ def secret_key(key):
     return any(word.lower() in SECRET_WORDS for word in words) or key.lower() in SECRET_WORDS
 
 
-def redact_text(text, names):
+def redact_text(text, names, literals=()):
     """text without URL credentials, secret values, IP addresses or the given names; fixed installer names stay."""
+    parts, end = [], 0
+    for key in ASSIGNMENT.finditer(text):
+        if key.start() >= end and secret_key(key["key"]) and (value := VALUE.match(text, key.end())):
+            quote = value[0][0] if value[0][0] in "\"'" else ""
+            parts.extend((text[end:value.start()], quote + "<redacted>" + quote))
+            end = value.end()
+    text = "".join((*parts, text[end:]))
+    for literal in filter(None, literals):
+        text = text.replace(literal, "<redacted>")
     kept = []
     text = FIXED.sub(lambda m: kept.append(m.group(0)) or f"\0{len(kept) - 1}\0", text)
     text = re.sub(r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@", r"\1", text)
     text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s\"']+", r"\1 <redacted>", text)
-    text = ASSIGNMENT.sub(lambda m: m.group("key") + m.group("sep") + "<redacted>"
-                          if secret_key(m.group("key")) else m.group(0), text)
 
     def address(match):
         try:
@@ -136,6 +158,7 @@ class Harness:
                  poll=15):
         self.scenario, self.minutes, self.keep, self.paths = scenario, minutes, set(keep), paths
         self.clock, self.sleep, self.poll = clock, sleep, poll
+        self.t0 = int(clock())
         self.config = engineer.load_config(model.ETC / "engineer.json")
         self.database = self.config.state_dir / "engineer.sqlite3"
         paths.out.mkdir(parents=True, exist_ok=True)
@@ -193,8 +216,9 @@ class Harness:
         names |= {(fleet.get("irc") or {}).get("host"), urlsplit((fleet.get("api") or {}).get("url") or "").hostname}
         names |= {entry.pw_name for entry in pwd.getpwall() if (entry.pw_uid >= 1000 and entry.pw_name != "nobody")
                   or entry.pw_name.startswith("ss-")}
-        return {name for name in names if isinstance(name, str) and name and not name.startswith("ss-fleet-")
-                and name not in self.keep | {"root", ENGINEER_ACCOUNT}}
+        names = {name for name in names if isinstance(name, str) and name and not name.startswith("ss-fleet-")
+                 and name not in self.keep | {"root", ENGINEER_ACCOUNT}}
+        return names, (self.config.irc.password,)
 
     def officer_check(self):
         """Read the route once, then make the actual officer request on each verification."""
@@ -216,9 +240,7 @@ class Harness:
         active, dashboard, officer = self.active(model.GATEWAY), self.probes.gateway().ok, officer_ok()
         with Journal.read_only(self.database) as journal:
             restored = journal.runs_since(self.t0, target=model.GATEWAY, outcome=model.Outcome.RESTORED)
-            last = journal.status("lastPass") or {}
-        healthy = (last.get("at", 0) >= self.t0 and last.get("checks", {}).get(model.GATEWAY) is True
-                   and "deferred" not in last)
+            healthy = engineer.Engineer.healthy_since(journal.status("lastPass"), model.GATEWAY, self.t0)
         return [label for label, ok in (("gateway active", active), ("dashboard endpoint", dashboard),
                                         ("officer request", officer), ("restored run", restored),
                                         ("fresh health pass", healthy)) if not ok]
@@ -387,30 +409,31 @@ class Harness:
 
     def queued_report(self):
         officer_ok = self.officer_check()
+        report_id = None
 
         def queued():
+            nonlocal report_id
             with Journal.read_only(self.database) as journal:
-                return [] if journal.reports_since(self.t0, QUEUED, target=model.GATEWAY) else ["queued gateway report"]
+                reports = journal.reports_since(self.t0, state=ReportState.QUEUED, target=model.GATEWAY)
+            if not reports:
+                return ["queued gateway report"]
+            report_id = reports[0]["run"]
+            return []
 
         with self.irc_blocked(), self.gateway_stopped():
             self.wait_for("a gateway repair report is queued while IRC is unreachable", queued)
-            with Journal.read_only(self.database) as journal:
-                reports = journal.reports_since(self.t0, QUEUED, target=model.GATEWAY)
-            if not reports:
-                raise Failure("the queued gateway report disappeared")
-            report_id = reports[0]["run"]
 
         def delivered():
             unmet = self.gateway_restored(officer_ok)
             with Journal.read_only(self.database) as journal:
-                sent = journal.reports_since(self.t0, SENT, target=model.GATEWAY)
+                sent = journal.reports_since(self.t0, state=ReportState.SENT, target=model.GATEWAY)
             if not any(report["run"] == report_id for report in sent):
                 unmet.append(f"report {report_id} sent")
             return unmet
 
         self.wait_for(f"report {report_id} is sent and the gateway is restored", delivered)
         with Journal.read_only(self.database) as journal:
-            if journal.reports_since(self.t0, UNCERTAIN):
+            if journal.reports_since(self.t0, state=ReportState.UNCERTAIN):
                 raise Failure("a report is uncertain: IRC delivery could not be confirmed")
         self.log(f"report {report_id} queued, then sent, with no report left uncertain")
 
@@ -430,10 +453,10 @@ class Harness:
         result = self.out / "outcome.txt"
         result.write_text(outcome + "\n")
         self.log(f"{self.scenario}: {outcome}")
-        names = self.terms()
+        names, literals = self.terms()
         for path in self.out.rglob("*"):
             if path.is_file():
-                path.write_text(redact_text(path.read_text(errors="replace"), names))
+                path.write_text(redact_text(path.read_text(errors="replace"), names, literals))
         print(f"{self.scenario}: {result.read_text().strip()}")
         print(f"Evidence: {self.out}")
 
@@ -443,7 +466,6 @@ class Harness:
         self.failures.append(prefix + reason)
 
     def main(self):
-        self.t0 = int(self.clock())
         outcome = "passed"
         try:
             self.log(f"scenario {self.scenario}")

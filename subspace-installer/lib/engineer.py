@@ -15,11 +15,11 @@ import subprocess
 import sys
 import time
 
-from engineer_journal import SENT, SENDING, UNCERTAIN, Journal
+from engineer_journal import Journal
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
                             IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP, REPORTED_CHECKS,
                             SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus,
-                            ScanResult)
+                            ReportState, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
 from fleet_validate import UNIT, Invalid, absolute, checked_name, mapping, require
@@ -307,6 +307,12 @@ class Engineer:
         self.journal.set_status("lastPass", {"at": int(self.clock()), "checks": scan.checks(),
                                              "faults": list(scan.faults), **extra})
 
+    @staticmethod
+    def healthy_since(last_pass, key, since):
+        """Whether lastPass records fresh, non-deferred health for key."""
+        return (last_pass is not None and last_pass["at"] >= since and "deferred" not in last_pass
+                and last_pass.get("checks", {}).get(key) is True)
+
     def observe_only(self, fault, config_ok=None, **extra):
         """Record fault without changing anything, report it once, and send any queued reports."""
         scan, _ = self.attempt(fault, ScanResult({}, {}, config_ok, {fault.key: fault}))
@@ -323,11 +329,11 @@ class Engineer:
                 for run, message in queued:
                     # IRC has no idempotency key. After a send without a confirmed echo, hold the
                     # receipt for inspection instead of duplicating a possibly published report.
-                    self.journal.mark_report(run, SENDING)
+                    self.journal.mark_report(run, state=ReportState.SENDING)
                     irc.announce(config.channel, message)
-                    self.journal.mark_report(run, SENT)
+                    self.journal.mark_report(run, state=ReportState.SENT)
         except (OSError, IrcError):
-            self.journal.mark_report(None, UNCERTAIN)
+            self.journal.mark_report(None, state=ReportState.UNCERTAIN)
 
     def defer(self):
         """A pass an installer, maintenance or a reapply holds off. Held across passes past HELD_LIMIT, it is

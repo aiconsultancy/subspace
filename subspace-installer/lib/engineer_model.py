@@ -66,6 +66,13 @@ class Fault:
     action: Action = Action.OBSERVE
 
 
+class ReportState(str, Enum):
+    QUEUED = "queued"
+    SENDING = "sending"
+    SENT = "sent"
+    UNCERTAIN = "uncertain"
+
+
 class Outcome(str, Enum):
     """How a run ended, as the journal stores it."""
     STARTED = "started"  # Not yet ended: a crash left it, and the next pass settles it.
