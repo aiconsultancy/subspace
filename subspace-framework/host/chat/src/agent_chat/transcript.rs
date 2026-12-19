@@ -149,15 +149,9 @@ impl ChatPanel {
     }
 
     /// Copilot's reply: full-width Markdown with no heading above it.
-    fn render_reply(
-        &self,
-        index: usize,
-        entry_id: &str,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn render_reply(&self, index: usize, id: &str, text: &str, cx: &mut Context<Self>) -> Div {
         let complete = reply_is_complete(index, self.tab().entries.len(), self.tab().is_busy());
-        let prepared = markdown_cache::prepare(&self.tab().markdown_cache, entry_id, text);
+        let prepared = markdown_cache::prepare(&self.tab().markdown_cache, id, text);
         v_flex()
             .gap_1()
             .child(rich_text_prevalidated(("chat-markdown", index), prepared))

@@ -135,7 +135,6 @@ struct PiActor {
     order: Vec<ChatId>,
     active: ChatId,
     library: Library,
-    library_dirty: bool,
     incoming: mpsc::Receiver<PiMessage>,
     sender: mpsc::Sender<PiMessage>,
 }
@@ -193,7 +192,6 @@ impl PiActor {
             order: Vec::new(),
             active: 1,
             library,
-            library_dirty: false,
             incoming,
             sender,
         })
@@ -527,18 +525,18 @@ impl PiActor {
             created_at: chat.created_at.clone(),
         };
         self.library.items.insert(session.to_owned(), item);
-        self.library_dirty = true;
+        self.library.dirty = true;
         if metadata_changed || flush {
             self.flush_library();
         }
     }
 
     fn flush_library(&mut self) {
-        if !self.library_dirty {
+        if !self.library.dirty {
             return;
         }
         if save_library(&self.library, &self.files.library_file).is_ok() {
-            self.library_dirty = false;
+            self.library.dirty = false;
         }
     }
 
@@ -583,7 +581,7 @@ impl PiActor {
             .ok_or_else(|| "That Pi chat is not in Subspace's library.".to_string())?;
         item.title = name;
         save_library(&self.library, &self.files.library_file)?;
-        self.library_dirty = false;
+        self.library.dirty = false;
         self.publish_library().await
     }
 
@@ -603,7 +601,7 @@ impl PiActor {
             .ok_or_else(|| "That Pi chat is not in Subspace's library.".to_string())?;
         remove_session_file(&item.path, &self.files.sessions_dir)?;
         save_library(&self.library, &self.files.library_file)?;
-        self.library_dirty = false;
+        self.library.dirty = false;
         self.publish_library().await
     }
 

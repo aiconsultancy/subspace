@@ -93,7 +93,6 @@ pub(super) fn test_actor(dir: &std::path::Path, tools: Catalog) -> PiActor {
         order: Vec::new(),
         active: 1,
         library: Library::default(),
-        library_dirty: false,
         incoming,
         sender,
     }

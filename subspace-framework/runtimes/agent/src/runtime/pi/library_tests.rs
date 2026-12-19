@@ -39,12 +39,12 @@ async fn streaming_deltas_skip_disk_writes_while_metadata_changes_persist() {
         .await;
     let after_state = std::fs::read_to_string(&actor.files.library_file).unwrap();
     assert!(after_state.contains("Initial Title"));
-    assert!(!actor.library_dirty);
+    assert!(!actor.library.dirty);
 
     for chunk in ["hello", " ", "world", "!"] {
         actor.receive_record(1, delta_record(chunk)).await;
     }
-    assert!(actor.library_dirty);
+    assert!(actor.library.dirty);
     assert_eq!(
         std::fs::read_to_string(&actor.files.library_file).unwrap(),
         after_state
@@ -56,7 +56,7 @@ async fn streaming_deltas_skip_disk_writes_while_metadata_changes_persist() {
             json!({"type": "session_info_changed", "name": "Renamed Session"}),
         )
         .await;
-    assert!(!actor.library_dirty);
+    assert!(!actor.library.dirty);
     let after_rename = std::fs::read_to_string(&actor.files.library_file).unwrap();
     assert!(after_rename.contains("Renamed Session"));
     actor.shutdown().await;
@@ -75,7 +75,7 @@ async fn turn_completion_and_shutdown_flush_dirty_library_state() {
     let initial = std::fs::read_to_string(&actor.files.library_file).unwrap();
 
     actor.receive_record(1, delta_record("more")).await;
-    assert!(actor.library_dirty);
+    assert!(actor.library.dirty);
     assert_eq!(
         std::fs::read_to_string(&actor.files.library_file).unwrap(),
         initial
@@ -84,10 +84,10 @@ async fn turn_completion_and_shutdown_flush_dirty_library_state() {
     actor
         .receive_record(1, json!({"type": "agent_settled"}))
         .await;
-    assert!(!actor.library_dirty);
+    assert!(!actor.library.dirty);
 
     actor.receive_record(1, delta_record("tail")).await;
-    assert!(actor.library_dirty);
+    assert!(actor.library.dirty);
     actor.shutdown().await;
-    assert!(!actor.library_dirty);
+    assert!(!actor.library.dirty);
 }
