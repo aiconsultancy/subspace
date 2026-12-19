@@ -343,5 +343,39 @@ class PrepareTests(unittest.TestCase):
                 self.assertEqual(staged.get("irc-password"), "fixture-engineer-password" if on else None)
 
 
+    def test_prepare_removes_a_re_created_accounts_rule_and_plan_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            config = example_config()
+            config["engineer"] = {"enabled": True, "account": "example-engineer"}
+            (work / "fleet.json").write_text(json.dumps(config))
+            (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
+            (work / "fleet.secrets.json").chmod(0o600)
+            (work / "stage").mkdir()
+            (work / "state/identity").mkdir(parents=True)
+            (work / "state/identity/ss-fleet-engineer").write_text("990\n")
+            drop_ins = work / "sudoers.d"
+            drop_ins.mkdir()
+            rule = drop_ins / "ss-fleet-engineer"
+            rule.write_text(RULE)
+            (work / "sudoers").write_text(f"@includedir {drop_ins}\n")
+            inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
+            # Deleted and made again by someone else: same name and home, another UID.
+            stranger = SimpleNamespace(pw_uid=1234, pw_dir=str(work / "state/engineer"))
+            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(runtime, "readable_without_credentials", return_value=True), \
+                    patch.object(runtime, "require_officer_tool_sources"), \
+                    patch.object(engineer_install, "SUDOERS", work / "sudoers"), \
+                    patch.object(engineer_install, "SUDOERS_D", drop_ins), \
+                    patch.object(runtime.pwd, "getpwnam", lambda _user: stranger), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
+                    runtime.main(["plan", *inputs, "", "false", "no-systemd"])
+                self.assertEqual(rule.read_text(), RULE)
+                with self.assertRaisesRegex(Invalid, "outside this fleet, so its sudo rule was removed"):
+                    runtime.main(["prepare", *inputs, str(work / "stage"), "", "false"])
+                self.assertFalse(rule.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

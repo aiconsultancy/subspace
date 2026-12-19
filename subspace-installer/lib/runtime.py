@@ -5221,17 +5221,27 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def render(cfg, extra, prune=False, *, install=True):
-    if cfg["engineer"]:
-        if not engineer_identity_ok():
+def engineer_sudo_gate(cfg, *, revoke):
+    """The Engineer's sudo rule before anything else changes. An ss-fleet-engineer that is no longer this fleet's
+    account, as when someone else deleted and made it again, is refused; with revoke its rule goes first, as the rule
+    names the account. With revoke and the Engineer off, the rule goes. plan passes revoke=False and changes
+    nothing."""
+    if cfg["engineer"] and not engineer_identity_ok():
+        if revoke:
             engineer_install.revoke_sudo()
             raise Invalid(f"Linux user {engineer_install.USER} is outside this fleet, so its sudo rule was removed. "
                           "Resolve the account collision.")
-        engineer_install.check_sudo()
-    else:
+        raise Invalid(f"Linux user {engineer_install.USER} is outside this fleet. Resolve the account collision.")
+    if revoke and not cfg["engineer"]:
         engineer_install.revoke_sudo()
+
+
+def render(cfg, extra, prune=False, *, install=True):
+    engineer_sudo_gate(cfg, revoke=True)
+    if engineer := cfg["engineer"]:
+        engineer_install.check_sudo()
     render_fleet(cfg, extra, prune, install=install)
-    if cfg["engineer"]:
+    if engineer:
         engineer_install.grant_sudo(write)
 
 
@@ -5778,9 +5788,10 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
-        if verb != "render" and cfg["engineer"] and engineer_install.SUDOERS.exists():
-            require(engineer_identity_ok(), f"Linux user {engineer_install.USER} is outside this fleet. Resolve the account collision.")
-            engineer_install.check_sudoers()
+        if verb != "render" and cfg["engineer"]:
+            engineer_sudo_gate(cfg, revoke=verb == "prepare")
+            if engineer_install.SUDOERS.exists():
+                engineer_install.check_sudoers()
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
