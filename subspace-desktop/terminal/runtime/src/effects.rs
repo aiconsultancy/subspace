@@ -178,9 +178,13 @@ impl Default for ReplyBuffer {
 
 impl ReplyBuffer {
     fn push(&mut self, data: &[u8]) {
+        if self.overflowed {
+            return;
+        }
         if self.bytes.len().saturating_add(data.len()) > self.cap {
             // Keep already-accepted replies intact so unrelated buffered responses
-            // are not lost when a subsequent reply exceeds the foreground cap.
+            // are not lost when a subsequent reply exceeds the foreground cap,
+            // while refusing further replies until the overflow is surfaced.
             self.overflowed = true;
             return;
         }
@@ -351,37 +355,51 @@ fn written_text(request: &ClipboardWrite<'_>) -> Option<String> {
         .next()
 }
 
-/// Answer a program's clipboard read: the offered text when the policy
-/// allows reads and the encoded response fits the reply cap, and a protocol
-/// denial otherwise (REQ-24).
-fn answer_read(effects: &Rc<RefCell<ClipboardEffects>>, request: ClipboardRead<'_>) {
-    let offered = read_answer(effects);
-    // The borrow is over before the reply, which writes to the
-    // pseudo-terminal through the pty-write callback.
-    let Some(text) = offered else {
-        request.reply(Err(ClipboardReadError::Denied), &[], false);
-        return;
-    };
-    let contents = [ClipboardReplyContent::new(TEXT_PLAIN, text.as_bytes())];
-    request.reply(Ok(&contents), &[], false);
+enum ReadAnswer {
+    Denied,
+    Oversized,
+    Text(String),
 }
 
-/// The text a read is answered with, and nothing for a refused or oversized read.
-fn read_answer(effects: &Rc<RefCell<ClipboardEffects>>) -> Option<String> {
+/// Answer a program's clipboard read: the offered text when the policy
+/// allows reads and the encoded response fits the reply cap, a complete empty
+/// response when an allowed clipboard exceeds the reply cap, and a silent
+/// protocol denial when policy refuses reads (REQ-24).
+fn answer_read(effects: &Rc<RefCell<ClipboardEffects>>, request: ClipboardRead<'_>) {
+    let answer = read_answer(effects);
+    // The borrow is over before the reply, which writes to the
+    // pseudo-terminal through the pty-write callback.
+    match answer {
+        ReadAnswer::Denied => request.reply(Err(ClipboardReadError::Denied), &[], false),
+        ReadAnswer::Oversized => {
+            let empty = [ClipboardReplyContent::new(TEXT_PLAIN, b"")];
+            request.reply(Ok(&empty), &[], false);
+        }
+        ReadAnswer::Text(text) => {
+            let contents = [ClipboardReplyContent::new(TEXT_PLAIN, text.as_bytes())];
+            request.reply(Ok(&contents), &[], false);
+        }
+    }
+}
+
+/// Resolve policy and size cap for a clipboard read while holding the borrow.
+fn read_answer(effects: &Rc<RefCell<ClipboardEffects>>) -> ReadAnswer {
     let effects = effects.borrow();
     if !effects.policy.allows_program_read() {
-        return None;
+        return ReadAnswer::Denied;
     }
-    let text = effects.read.text.as_ref()?;
+    let Some(text) = effects.read.text.as_ref() else {
+        return ReadAnswer::Denied;
+    };
     let encoded_len = text
         .len()
         .div_ceil(BASE64_INPUT_BYTES)
         .saturating_mul(BASE64_OUTPUT_BYTES)
         .saturating_add(OSC52_REPLY_OVERHEAD_BYTES);
     if encoded_len > effects.replies.cap {
-        return None;
+        return ReadAnswer::Oversized;
     }
-    Some(text.clone())
+    ReadAnswer::Text(text.clone())
 }
 
 /// Whether a location names the primary selection, which only Linux has.
@@ -568,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn oversized_clipboard_read_is_denied_without_dropping_prior_replies() {
+    fn oversized_clipboard_read_returns_empty_osc52_without_dropping_prior_replies() {
         let (mut terminal, effects) =
             terminal(policy(ClipboardAccess::Allow, ClipboardAccess::Allow));
         crate::effects::set_reply_cap(&mut effects.borrow_mut(), 64);
@@ -581,15 +599,11 @@ mod tests {
 
         assert!(
             !overflowed,
-            "oversized clipboard read must be denied cleanly without overflowing the reply buffer"
+            "oversized clipboard read must emit an empty OSC 52 reply without overflowing"
         );
-        assert!(
-            replies.starts_with(b"\x1b[1;1R"),
-            "unrelated buffered replies must be preserved: {replies:?}"
-        );
-        assert!(
-            !String::from_utf8_lossy(&replies).contains("eHh4"),
-            "oversized clipboard payload must not be emitted"
+        assert_eq!(
+            replies, b"\x1b[1;1R\x1b]52;c;\x07",
+            "prior buffered replies must stay intact followed by a complete empty OSC 52 reply"
         );
     }
 

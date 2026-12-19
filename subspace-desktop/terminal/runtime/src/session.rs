@@ -896,7 +896,7 @@ mod tests {
                 },
             )
             .expect("session with bounded output capacity should start");
-            let payload = large_paste_payload();
+            let payload = repeated_paste_payload(1_024);
 
             let write_done = Arc::new(AtomicBool::new(false));
             let timed_out = Arc::new(AtomicBool::new(false));
@@ -958,7 +958,7 @@ mod tests {
                 },
             )
             .expect("session should start");
-            let payload = large_paste_payload();
+            let payload = repeated_paste_payload(1_024);
             session.write_paste_checked(&payload, false).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             while (blocked_sends.load(Ordering::SeqCst) == 0
@@ -1007,7 +1007,7 @@ mod tests {
                     },
                 )
                 .expect("sleep session should start");
-                let payload = large_paste_payload();
+                let payload = repeated_paste_payload(5_000);
                 session.write_paste_checked(&payload, false).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while !blocked_writes.load(Ordering::SeqCst) && Instant::now() < deadline {
@@ -1066,8 +1066,9 @@ mod tests {
             .expect("shell session should start");
             // Give /bin/sh a moment to launch `sleep 30` so the foreground job ignores stdin.
             std::thread::sleep(Duration::from_millis(100));
-            let mut paste = Vec::new();
-            for _ in 0..512 {
+            // Exceed both macOS TTYHOG (~1 KiB) and Linux PTY flip-buffer limits (~640 KiB).
+            let mut paste = Vec::with_capacity(64 * 1_024 * 18);
+            for _ in 0..64 * 1_024 {
                 paste.extend_from_slice(b"LEAKED_PASTE_LINE\n");
             }
             session.write_paste_checked(&paste, false).unwrap();
@@ -1123,7 +1124,7 @@ mod tests {
                     },
                 )
                 .expect("sleep session should start");
-                let large_reply = large_paste_payload();
+                let large_reply = repeated_paste_payload(5_000);
                 session.write_reply_checked(&large_reply).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while !blocked_writes.load(Ordering::SeqCst) && Instant::now() < deadline {
@@ -1149,10 +1150,77 @@ mod tests {
                 .expect("control-reply interrupt thread must not panic");
         }
 
-        fn large_paste_payload() -> Vec<u8> {
+        #[test]
+        fn noflsh_two_ctrl_c_interrupts_preserve_bracketed_paste_closing_marker() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                run_noflsh_two_interrupts_check();
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .expect("two-interrupt NOFLSH bracketed paste check must not hang");
+            handle
+                .join()
+                .expect("NOFLSH two-interrupt thread must not panic");
+        }
+
+        fn wait_blocked(flag: &std::sync::atomic::AtomicBool, message: &str) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !flag.load(std::sync::atomic::Ordering::SeqCst)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(crate::session::tests::POLL);
+            }
+            assert!(flag.load(std::sync::atomic::Ordering::SeqCst), "{message}");
+        }
+
+        fn run_noflsh_two_interrupts_check() {
+            let blocked_writes = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let wait = std::time::Duration::from_secs(5);
+            let mut session = Session::start_with_probes(
+                &command_options(
+                    "/bin/sh -c 'stty noflsh -echo; count=0; trap \"count=\\$((count + 1)); printf \\\"INT_%d\\\\n\\\" \\\"\\$count\\\"\" INT; printf \"READY\\n\"; while [ \"$count\" -lt 2 ]; do /bin/sleep 30; done; while IFS= read -r line; do safe=$(printf \"%s\" \"$line\" | tr \"\\033\" \"E\"); printf \"LINE:%s\\n\" \"$safe\"; case \"$safe\" in *AFTER_MARKER*) break ;; esac; done'",
+                ),
+                crate::grid::SessionSize::default(),
+                &Fake::default(),
+                crate::launch::LaunchProbes {
+                    blocked_writes: Some(std::sync::Arc::clone(&blocked_writes)),
+                    ..crate::launch::LaunchProbes::default()
+                },
+            )
+            .expect("NOFLSH shell session should start");
+            assert!(drain_until_text(&mut session, "READY", wait));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+
+            let mut paste = b"\x1b[200~".to_vec();
+            paste.extend_from_slice(&b"PASTE_BODY\n".repeat(80 * 1_024));
+            paste.extend_from_slice(b"\x1b[201~");
+            session.write_paste_checked(&paste, true).unwrap();
+            wait_blocked(&blocked_writes, "bracketed paste must block under NOFLSH");
+
+            // First Ctrl+C sends SIGINT without flushing and requeues ESC[201~.
+            session.write(b"\x03").unwrap();
+            assert!(drain_until_text(&mut session, "INT_1", wait));
+            wait_blocked(&blocked_writes, "requeued ESC[201~ must stay blocked");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+
+            // Second Ctrl+C must deliver SIGINT without dropping ESC[201~.
+            session.write(b"\x03").unwrap();
+            assert!(drain_until_text(&mut session, "INT_2", wait));
+            session.write(b"AFTER_MARKER\n").unwrap();
+            assert!(drain_until_text(&mut session, "AFTER_MARKER", wait));
+            let shown = screen(&session);
+            assert!(
+                shown.contains("E[201~AFTER_MARKER"),
+                "bracketed paste closing marker must survive both interrupts:\n{shown}"
+            );
+        }
+
+        fn repeated_paste_payload(lines: usize) -> Vec<u8> {
             let line = format!("{}\n", "x".repeat(256));
-            let mut payload = Vec::with_capacity(line.len() * 1_024 + 32);
-            for _ in 0..1_024 {
+            let mut payload = Vec::with_capacity(line.len() * lines + 32);
+            for _ in 0..lines {
                 payload.extend_from_slice(line.as_bytes());
             }
             payload.extend_from_slice(b"PASTE_DONE_SENTINEL\n");

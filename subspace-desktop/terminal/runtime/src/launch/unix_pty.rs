@@ -57,10 +57,24 @@ impl Read for UnixPtyReader {
     }
 }
 
+/// Result of attempting an out-of-band `SIGINT` fallback when the PTY master
+/// write returns `WouldBlock`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InterruptOutcome {
+    /// Out-of-band `SIGINT` was not sent (`ISIG` disabled, `VINTR != 0x03`,
+    /// `NOFLSH` clear while slave input flush failed, or `killpg` failed).
+    /// Callers must leave `0x03` on the normal PTY write path.
+    NotSent,
+    /// `SIGINT` was delivered after flushing unread slave input (`NOFLSH` clear).
+    SentAndFlushed,
+    /// `SIGINT` was delivered with `NOFLSH` set (unread input intentionally kept).
+    SentNoFlush,
+}
+
 /// Non-blocking PTY master writer paired with an atomic-CLOEXEC waiter.
 ///
-/// `waiter` is declared before `file` so on Apple platforms the `kqueue`
-/// closes before the PTY descriptor it watches.
+/// Closing `file` removes any `kqueue` write registration on Apple platforms
+/// even if a cloned `UnixWake` still holds the `kqueue` descriptor.
 pub(crate) struct UnixPtyWriter {
     waiter: UnixWaiter,
     file: File,
@@ -89,45 +103,48 @@ impl UnixPtyWriter {
     }
 
     /// Deliver `SIGINT` directly to the PTY's foreground process group when
-    /// `ISIG` is enabled and `VINTR` is `0x03` (`Ctrl+C`), flushing unread
-    /// slave input first unless `NOFLSH` is set so cancelled paste bytes
-    /// never leak into a surviving shell.
-    pub(crate) fn signal_foreground_interrupt(&self) -> bool {
+    /// `ISIG` is enabled and `VINTR` is `0x03` (`Ctrl+C`).
+    ///
+    /// When `NOFLSH` is clear, unread slave input must be flushed via `TCIFLUSH`
+    /// before signalling; if flushing fails, no signal is sent so `Ctrl+C` stays
+    /// on the normal PTY path instead of leaving cancelled paste bytes behind.
+    pub(crate) fn signal_foreground_interrupt(&self) -> InterruptOutcome {
         let Ok(termios) = tcgetattr(self.file.as_fd()) else {
-            return false;
+            return InterruptOutcome::NotSent;
         };
         let modes = termios.local_modes.bits();
         let isig_ctrl_c = (modes & LocalModes::ISIG.bits()) != 0
             && termios.special_codes[SpecialCodeIndex::VINTR] == CTRL_C_BYTE;
-        if !isig_ctrl_c {
-            return false;
-        }
         let Ok(fg_pgrp) = tcgetpgrp(self.file.as_fd()) else {
-            return false;
+            return InterruptOutcome::NotSent;
         };
-        if (modes & LocalModes::NOFLSH.bits()) == 0
-            && let Some(path) = self.slave_path.as_deref()
-        {
-            let base_flags = OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            let opened = rustix::fs::openat(
-                rustix::fs::CWD,
-                path,
-                OFlags::RDWR | base_flags,
-                SLAVE_OPEN_MODE,
-            )
-            .or_else(|_| {
-                rustix::fs::openat(
-                    rustix::fs::CWD,
-                    path,
-                    OFlags::RDONLY | base_flags,
-                    SLAVE_OPEN_MODE,
-                )
-            });
-            if let Ok(slave_fd) = opened {
-                let _ = tcflush(slave_fd.as_fd(), QueueSelector::IFlush);
-            }
+        if !isig_ctrl_c {
+            return InterruptOutcome::NotSent;
         }
-        kill_process_group(fg_pgrp, Signal::INT).is_ok()
+        let noflsh = (modes & LocalModes::NOFLSH.bits()) != 0;
+        let flushed = noflsh
+            || self.slave_path.as_deref().is_some_and(|path| {
+                let flags = OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+                rustix::fs::openat(rustix::fs::CWD, path, OFlags::RDWR | flags, SLAVE_OPEN_MODE)
+                    .or_else(|_| {
+                        rustix::fs::openat(
+                            rustix::fs::CWD,
+                            path,
+                            OFlags::RDONLY | flags,
+                            SLAVE_OPEN_MODE,
+                        )
+                    })
+                    .and_then(|fd| tcflush(fd.as_fd(), QueueSelector::IFlush))
+                    .is_ok()
+            });
+        if !flushed || kill_process_group(fg_pgrp, Signal::INT).is_err() {
+            return InterruptOutcome::NotSent;
+        }
+        if noflsh {
+            InterruptOutcome::SentNoFlush
+        } else {
+            InterruptOutcome::SentAndFlushed
+        }
     }
 }
 
@@ -180,5 +197,60 @@ fn wait_readable(fd: BorrowedFd<'_>) -> io::Result<()> {
             Err(rustix::io::Errno::INTR) => continue,
             Err(err) => return Err(io::Error::from(err)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CString;
+    use std::time::Duration;
+
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+
+    use super::{InterruptOutcome, open_nonblocking_channels};
+
+    #[test]
+    fn signal_foreground_interrupt_refuses_when_slave_flush_fails() {
+        let pair = native_pty_system()
+            .openpty(PtySize::default())
+            .expect("pty pair should open");
+        let mut command = CommandBuilder::new("/bin/sleep");
+        command.arg("30");
+        let mut child = pair
+            .slave
+            .spawn_command(command)
+            .expect("sleep should spawn");
+        drop(pair.slave);
+        std::thread::sleep(Duration::from_millis(50));
+
+        let mut channels = open_nonblocking_channels(&*pair.master, None)
+            .expect("channels should open")
+            .expect("unix pty should provide raw fd");
+
+        channels.writer.slave_path = None;
+        assert_eq!(
+            channels.writer.signal_foreground_interrupt(),
+            InterruptOutcome::NotSent,
+            "missing slave path must refuse out-of-band SIGINT when NOFLSH is clear"
+        );
+        assert!(
+            child.try_wait().expect("try_wait").is_none(),
+            "foreground child must not be signalled without flushing unread input"
+        );
+
+        channels.writer.slave_path =
+            Some(CString::new("/nonexistent/subspace-pty-slave").expect("cstring"));
+        assert_eq!(
+            channels.writer.signal_foreground_interrupt(),
+            InterruptOutcome::NotSent,
+            "unopenable slave path must refuse out-of-band SIGINT when NOFLSH is clear"
+        );
+        assert!(
+            child.try_wait().expect("try_wait").is_none(),
+            "foreground child must stay alive when slave reopen fails"
+        );
+
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

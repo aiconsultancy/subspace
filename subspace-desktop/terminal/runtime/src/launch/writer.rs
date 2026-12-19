@@ -70,6 +70,7 @@ struct QueuedBatch {
     bytes: Vec<u8>,
     control: bool,
     bracketed: bool,
+    closing_marker: bool,
     epoch: u64,
 }
 
@@ -254,6 +255,7 @@ impl SessionWriter {
             bytes: CTRL_C.to_vec(),
             control: true,
             bracketed: false,
+            closing_marker: false,
             epoch,
         };
         if cancel_pending {
@@ -283,6 +285,7 @@ impl SessionWriter {
             bytes: bytes.to_vec(),
             control,
             bracketed,
+            closing_marker: false,
             epoch,
         });
         self.state.1.notify_one();

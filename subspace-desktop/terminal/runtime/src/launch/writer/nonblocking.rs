@@ -3,7 +3,7 @@
 use std::io;
 use std::sync::{Condvar, Mutex};
 
-use super::super::unix_pty::UnixPtyWriter;
+use super::super::unix_pty::{InterruptOutcome, UnixPtyWriter};
 use super::{CTRL_C, CancelReason, ChunkStep, QueuedBatch, WriterQueue, record_io_error};
 
 pub(super) fn write_nonblocking_chunk(
@@ -60,29 +60,65 @@ fn try_signal_blocked_write(
     reason: CancelReason,
 ) -> Option<ChunkStep> {
     if reason == CancelReason::FinishUtf8 {
-        if has_pending_interrupt(state) && unix_writer.signal_foreground_interrupt() {
-            consume_pending_interrupt(state);
-            return Some(ChunkStep::Cancelled);
-        }
-        return None;
+        return try_signal_finish_utf8(unix_writer, state);
     }
     if !batch.control {
         return None;
     }
-    if batch.bytes == CTRL_C && unix_writer.signal_foreground_interrupt() {
-        return Some(ChunkStep::Wrote(slice_len));
+    if batch.bytes == CTRL_C {
+        return match unix_writer.signal_foreground_interrupt() {
+            InterruptOutcome::NotSent => None,
+            InterruptOutcome::SentAndFlushed | InterruptOutcome::SentNoFlush => {
+                Some(ChunkStep::Wrote(slice_len))
+            }
+        };
     }
-    if has_pending_interrupt(state) && unix_writer.signal_foreground_interrupt() {
-        consume_pending_interrupt(state);
-        return Some(ChunkStep::Aborted);
+    if !has_pending_interrupt(state) {
+        return None;
     }
-    None
+    match unix_writer.signal_foreground_interrupt() {
+        InterruptOutcome::NotSent => None,
+        InterruptOutcome::SentAndFlushed => {
+            consume_pending_interrupt(state);
+            Some(ChunkStep::Aborted)
+        }
+        InterruptOutcome::SentNoFlush => {
+            consume_pending_interrupt(state);
+            // Keep bracketed-paste closing markers pending when NOFLSH leaves
+            // the reader's paste state active across repeated interrupts.
+            Some(if batch.closing_marker {
+                ChunkStep::Retry
+            } else {
+                ChunkStep::Aborted
+            })
+        }
+    }
+}
+
+fn try_signal_finish_utf8(
+    unix_writer: &UnixPtyWriter,
+    state: &(Mutex<WriterQueue>, Condvar),
+) -> Option<ChunkStep> {
+    if !has_pending_interrupt(state) {
+        return None;
+    }
+    match unix_writer.signal_foreground_interrupt() {
+        InterruptOutcome::NotSent => None,
+        InterruptOutcome::SentAndFlushed => {
+            consume_pending_interrupt(state);
+            Some(ChunkStep::Aborted)
+        }
+        InterruptOutcome::SentNoFlush => {
+            consume_pending_interrupt(state);
+            Some(ChunkStep::Cancelled)
+        }
+    }
 }
 
 enum SuffixStep {
     Wrote(usize),
     Retry,
-    Requeued,
+    Done,
     Error,
 }
 
@@ -92,15 +128,14 @@ pub(super) fn write_nonblocking_suffix(
     suffix: &[u8],
 ) -> bool {
     let mut pos = 0;
-    let mut signalled = false;
     while pos < suffix.len() {
         if is_closed(state) {
             return false;
         }
-        match step_nonblocking_suffix(unix_writer, state, &suffix[pos..], &mut signalled) {
+        match step_nonblocking_suffix(unix_writer, state, &suffix[pos..]) {
             SuffixStep::Wrote(n) => pos += n,
             SuffixStep::Retry => continue,
-            SuffixStep::Requeued => return true,
+            SuffixStep::Done => return true,
             SuffixStep::Error => return false,
         }
     }
@@ -117,7 +152,6 @@ fn step_nonblocking_suffix(
     unix_writer: &mut UnixPtyWriter,
     state: &(Mutex<WriterQueue>, Condvar),
     remaining: &[u8],
-    signalled: &mut bool,
 ) -> SuffixStep {
     match unix_writer.try_write(remaining) {
         Ok(0) => {
@@ -127,7 +161,7 @@ fn step_nonblocking_suffix(
         Ok(written) => SuffixStep::Wrote(written),
         Err(error) if error.kind() == io::ErrorKind::Interrupted => SuffixStep::Retry,
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-            handle_suffix_would_block(unix_writer, state, remaining, signalled)
+            handle_suffix_would_block(unix_writer, state, remaining)
         }
         Err(error) => {
             record_io_error(state, &error);
@@ -140,18 +174,24 @@ fn handle_suffix_would_block(
     unix_writer: &mut UnixPtyWriter,
     state: &(Mutex<WriterQueue>, Condvar),
     remaining: &[u8],
-    signalled: &mut bool,
 ) -> SuffixStep {
-    if !*signalled && has_pending_interrupt(state) && unix_writer.signal_foreground_interrupt() {
-        consume_pending_interrupt(state);
-        *signalled = true;
-        return SuffixStep::Retry;
-    }
-    if *signalled {
-        // Input buffer stayed full (e.g., NOFLSH); keep the closing marker
-        // queued ahead of subsequent input rather than dropping it.
-        requeue_closing_suffix(state, remaining);
-        return SuffixStep::Requeued;
+    if has_pending_interrupt(state) {
+        match unix_writer.signal_foreground_interrupt() {
+            InterruptOutcome::NotSent => (),
+            InterruptOutcome::SentAndFlushed => {
+                // Kernel-equivalent input flush discarded the unread paste; do not
+                // leave a stray closing marker behind for the next reader.
+                consume_pending_interrupt(state);
+                return SuffixStep::Done;
+            }
+            InterruptOutcome::SentNoFlush => {
+                // NOFLSH preserved unread input; keep the closing marker queued
+                // ahead of subsequent input and protected from future interrupts.
+                consume_pending_interrupt(state);
+                requeue_closing_suffix(state, remaining);
+                return SuffixStep::Done;
+            }
+        }
     }
     match unix_writer.wait_writable_or_wake() {
         Ok(()) => SuffixStep::Retry,
@@ -201,6 +241,7 @@ fn requeue_closing_suffix(state: &(Mutex<WriterQueue>, Condvar), suffix: &[u8]) 
             bytes: suffix.to_vec(),
             control: true,
             bracketed: false,
+            closing_marker: true,
             epoch,
         });
     }
