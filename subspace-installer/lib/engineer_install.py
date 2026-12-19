@@ -4,7 +4,6 @@ passes in its helpers and paths as a Kit, so this module imports nothing from it
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import pwd
 import re
 import secrets
 import subprocess
@@ -24,18 +23,25 @@ SUDO = "/usr/bin/sudo"
 # Where guided setup (vm/fleet_setup.py) keeps the fleet's answers, and the payload it installs from.
 SETUP_INPUTS = Path("/root/fleet")
 SETUP_PAYLOAD = Path("/opt/subspace/bootstrap")
-# Its model access and local request path: a root-only copy of the proxy client key, which systemd gives its service
-# as a credential, and the directory where it makes its request socket, made again at every boot.
-PROXY_KEY = "engineer-proxy-key"
-SOCKETS = Path("/run/subspace-fleet-engineer")
-TMPFILES = Path("/etc/tmpfiles.d/subspace-fleet-engineer.conf")
+# Its files: its settings, its OpenCode template for model repair, and a root-only copy of the proxy client key,
+# which systemd gives its service as the credential PROXY_CREDENTIAL. Written together and removed together.
+ETC = Path("/etc/subspace-fleet")
+SETTINGS = ETC / "engineer.json"
+TEMPLATE = ETC / "engineer-opencode.json"
+PROXY_KEY = ETC / "engineer-proxy-key"
+FILES = (SETTINGS, TEMPLATE, PROXY_KEY)
+PROXY_CREDENTIAL = "proxy-key"
+# Its service's runtime directory, /run/subspace-fleet-engineer: systemd makes it at each start, owned by the
+# Engineer. 0711 lets root and the operators reach the request socket it makes there, which authorises each caller
+# by SO_PEERCRED, without listing the directory.
+RUNTIME = "subspace-fleet-engineer"
+SELECTOR = r"([a-z]+-proxy)/([^/#]+)(?:#([^/#]+))?"
 
 
 @dataclass(frozen=True)
 class Kit:
     """runtime.py's helpers and paths, built when used so tests can give plain fakes instead."""
     write: Callable
-    account: Callable
     json_text: Callable
     read_json: Callable
     require: Callable
@@ -44,21 +50,24 @@ class Kit:
     boolean: Callable
     channel: Callable
     dedicated_irc_account: Callable
+    reserved_irc_accounts: Callable
     irc_password: Callable
     service_irc: Callable
     stargate_checkout: Callable
+    model_choice: Callable
+    model_ref: Callable
+    model_provider: Callable
+    operator_uids: Callable
     git_url: str
-    model: str
-    default_model: str
+    selector: str
+    sasl_account: str
+    providers: dict
+    default_model: dict
     etc: Path
     state: Path
     systemd: Path
     app: Path
     prefix: str
-    directory: Callable
-    model_provider: Callable
-    providers: dict
-    ergo_account: str
 
 
 def config(kit, value, irc, agents, medical):
@@ -73,27 +82,41 @@ def config(kit, value, irc, agents, medical):
     interval = value.get("checkIntervalSeconds", 300)
     kit.require(type(interval) is int and 60 <= interval <= 86400,
                 "Engineer checkIntervalSeconds must be between 60 and 86400.")
-    model = kit.pattern(value.get("model", kit.default_model), kit.model, "engineer model")
-    # Model repair goes through the fleet's own proxy, so the model is one of its providers' models.
-    provider, _, name = model.partition("#")[0].partition("/")
-    kit.require(provider in kit.providers.values() and name, "The engineer model must be claude-proxy/<model> or "
-                "openai-proxy/<model>, with an optional #effort.")
-    # The IRC accounts whose requests the Engineer takes; none turns IRC requests off.
-    requesters = value.get("requestAccounts", [])
-    kit.require(isinstance(requesters, list) and len(requesters) <= 50, "engineer.requestAccounts must list up to 50 "
-                "IRC accounts.")
-    requesters = [kit.pattern(name, kit.ergo_account, "engineer request account") for name in requesters]
-    kit.require(len(set(requesters)) == len(requesters), "engineer.requestAccounts must be unique.")
-    services = {person["account"].lower() for person in agents} | {account_name}
-    if medical:
-        services.add(medical["account"])
-    kit.require(not services & set(requesters), "engineer.requestAccounts must name people, not fleet officers or "
-                "service accounts.")
     repository = value.get("deploymentRepository")
     return {"account": account_name, "channel": kit.channel(value.get("channel", irc["starbaseChannel"])),
-            "checkIntervalSeconds": interval, "model": model, "requestAccounts": requesters,
+            "checkIntervalSeconds": interval, "model": model(kit, value.get("model")),
+            "requestAccounts": requesters(kit, value.get("requestAccounts", []), irc, agents,
+                                          [account_name, *([medical["account"]] if medical else [])]),
             "deploymentRepository": None if repository is None else kit.pattern(
                 repository, kit.git_url, "engineer deploymentRepository Git URL")}
+
+
+def model(kit, selector):
+    """The model for repairs, through the fleet's own proxy as an OpenCode provider/model#effort selector, checked as
+    an officer's is: {family, model, effort}. The default is a captain's."""
+    if selector is None:
+        return dict(kit.default_model)
+    match = re.fullmatch(SELECTOR, kit.pattern(selector, kit.selector, "engineer model"))
+    families = {provider: family for family, provider in kit.providers.items()}
+    kit.require(match and match[1] in families, "The engineer model must be claude-proxy/<model> or "
+                "openai-proxy/<model>, with an optional #effort.")
+    family, name, effort = kit.model_choice("opencode", families[match[1]], match[2], match[3])
+    return {"family": family, "model": name, "effort": effort}
+
+
+def requesters(kit, names, irc, agents, services):
+    """The IRC accounts whose requests the Engineer takes; none turns IRC requests off. They are people: no fleet
+    officer or service account, and with standalone IRC permissions, accounts the fleet allows."""
+    kit.require(isinstance(names, list) and len(names) <= 50,
+                "engineer.requestAccounts must list up to 50 IRC accounts.")
+    names = [kit.pattern(name, kit.sasl_account, "engineer request account").lower() for name in names]
+    kit.require(len(set(names)) == len(names), "engineer.requestAccounts must be unique.")
+    kit.require(not set(names) & kit.reserved_irc_accounts(irc, agents, services),
+                "engineer.requestAccounts must name people, not fleet officers or service accounts.")
+    if irc.get("permissionSource") != "subspace":
+        allowed = {name.lower() for name in irc["allowedAccounts"]}
+        kit.require(set(names) <= allowed, "engineer.requestAccounts must be in irc.allowedAccounts.")
+    return names
 
 
 def snapshot(kit, cfg, supplied, previous, prune):
@@ -176,42 +199,25 @@ def payload_source(kit):
     return origin
 
 
-def operator_uids(kit, cfg):
-    """Who may make local requests of the Engineer: root and the fleet's operators, as the kernel names them."""
-    try:
-        return sorted({0, *(pwd.getpwnam(user).pw_uid for user in cfg["operators"])})
-    except KeyError:
-        kit.require(False, "Every operatorUsers entry must name an existing Linux account.")
-
-
-def model_access(kit, cfg, model):
-    """The Engineer's model settings, its proxy key and its request socket directory.
-
-    The OpenCode template names only the fleet's proxy provider for its model, with the key from the environment:
-    no agents, MCP servers or plugins. The key is a root-only file that systemd gives the service as the proxy-key
-    credential, rewritten with each render, so it follows the installed key. The socket directory is root's, with
-    group ss-fleet-engineer and mode 0731: the Engineer's group may create and remove its socket there (wx) and
-    nobody may list it, while others may only pass through (x) to connect to the known socket, which the Engineer
-    makes connectable and authorises by SO_PEERCRED."""
-    provider, _, name = model.partition("#")[0].partition("/")
-    family = next(key for key, value in kit.providers.items() if value == provider)
-    template = {"model": model, "providers": {provider: kit.model_provider(cfg, family, [name])}}
-    kit.write(kit.etc / "engineer-opencode.json", kit.json_text(template), 0o640, USER)
-    kit.write(kit.etc / PROXY_KEY, cfg["proxy"]["key"] + "\n", 0o600)
-    kit.directory(SOCKETS, 0o731, "root", USER)
-    kit.write(TMPFILES, f"d {SOCKETS} 0731 root {USER} -\n", 0o644)
+def model_access(kit, cfg, choice):
+    """The OpenCode template names only the fleet's proxy provider for the model, with the key from the environment:
+    no agents, MCP servers or plugins. The key file is rewritten each render, so it follows the installed key."""
+    family = choice["family"]
+    template = {"model": kit.model_ref(**choice),
+                "providers": {kit.providers[family]: kit.model_provider(cfg, family, [choice["model"]])}}
+    kit.write(TEMPLATE, kit.json_text(template), 0o640, USER)
+    kit.write(PROXY_KEY, cfg["proxy"]["key"] + "\n", 0o600)
 
 
 def units(kit, cfg, credentials, others):
     """The Engineer's settings and units, or nothing while it is off; its account and state stay. Its service depends
     on no other fleet unit and has no sandbox that would stop sudo, so it runs whatever else has failed."""
-    path = kit.etc / "engineer.json"
     engineer = cfg["engineer"]
     if engineer is None:
-        for stale in (path, kit.etc / "engineer-opencode.json", kit.etc / PROXY_KEY, TMPFILES):
+        for stale in FILES:
             stale.unlink(missing_ok=True)
         return []
-    home = kit.account(USER, kit.state / "engineer")
+    home = kit.state / "engineer"  # runtime.py's provision_accounts makes the account.
     stargate = cfg["stargate"]
     components = {
         "subspace": {"checkout": str(SETUP_PAYLOAD), **payload_source(kit)},
@@ -224,7 +230,7 @@ def units(kit, cfg, credentials, others):
                              "ref": compose["ref"]}
     repository = engineer["deploymentRepository"]
     service, daily = f"{kit.prefix}engineer.service", f"{kit.prefix}engineer-daily"
-    command = f"/usr/bin/python3 {kit.app}/lib/engineer.py {{}} --config {path}"
+    command = f"/usr/bin/python3 {kit.app}/lib/engineer.py {{}} --config {SETTINGS}"
     settings = {
         "fleet": cfg["slug"], "stateDir": str(home), "fleetConfig": str(kit.etc / "fleet.json"),
         # Guided setup's answers, there only on a fleet it set up.
@@ -234,18 +240,19 @@ def units(kit, cfg, credentials, others):
         "deploymentRepositoryUrl": repository, "components": components,
         "units": [*others, service, f"{daily}.service", f"{daily}.timer"],
         "irc": kit.service_irc(cfg, engineer["account"], engineer["channel"], credentials[IRC_PASSWORD[-1]]),
-        "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": engineer["model"],
-        "modelProxyPort": cfg["proxy"]["port"], "requestAccounts": engineer["requestAccounts"],
-        "requestOperatorUids": operator_uids(kit, cfg),
+        "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": kit.model_ref(**engineer["model"]),
+        "opencodeConfig": str(TEMPLATE), "proxyKeyCredential": PROXY_CREDENTIAL,
+        "requestAccounts": engineer["requestAccounts"], "requestOperatorUids": sorted({0, *kit.operator_uids(cfg)}),
     }
-    kit.write(path, kit.json_text(settings), 0o640, USER)
+    kit.write(SETTINGS, kit.json_text(settings), 0o640, USER)
     model_access(kit, cfg, engineer["model"])
     common = [f"User={USER}", f"WorkingDirectory={home}", "UMask=0077",
               "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-              f"LoadCredential=proxy-key:{kit.etc / PROXY_KEY}"]
+              f"LoadCredential={PROXY_CREDENTIAL}:{PROXY_KEY}"]
     kit.write(kit.systemd / service, "\n".join([
         "[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
         "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
+        f"RuntimeDirectory={RUNTIME}", "RuntimeDirectoryMode=0711",
         f"ExecStart={command.format('run')}", "", "[Install]", "WantedBy=multi-user.target", "",
     ]), 0o644)
     kit.write(kit.systemd / f"{daily}.service", "\n".join([
