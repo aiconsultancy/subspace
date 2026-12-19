@@ -69,6 +69,13 @@ class RepairStatus(Enum):
     BUSY = "busy"  # Another installer held its lock; nothing was changed and no attempt is used.
 
 
+class LockState(Enum):
+    """Whether an installer holds its lock, so the Engineer and its model worker leave the VM alone."""
+    FREE = "free"
+    HELD = "held"
+    UNKNOWN = "unknown"  # The check itself failed, for example sudo refused or timed out.
+
+
 @dataclass(frozen=True)
 class Repair:
     status: RepairStatus
