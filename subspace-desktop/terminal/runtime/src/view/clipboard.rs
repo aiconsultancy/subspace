@@ -85,11 +85,9 @@ pub(crate) fn offers_menu(view: &TerminalView) -> bool {
     pointer::offers_menu(&view.state.borrow())
 }
 
-/// Carry everything between the session and GPUI's clipboard, once per
-/// drain: what a program may read, what it asked to write, the replies it
-/// is waiting for and what a finished selection copies (REQ-23, REQ-24).
+/// Carry pending clipboard writes, query replies, and finished copy-on-select
+/// results between the session and GPUI's clipboard (REQ-23, REQ-24).
 pub(crate) fn exchange(view: &TerminalView, cx: &mut App) {
-    offer(view, cx);
     apply_writes(view, cx);
     send_replies(view);
     copy_on_select(view, cx);
@@ -121,17 +119,6 @@ fn send(view: &TerminalView, text: &str) {
         Ok(bytes) => state.failure = state.session.write(&bytes).err(),
         Err(error) => state.failure = Some(error),
     }
-}
-
-/// Offer the clipboard to the program, and only while the configuration
-/// allows it to read one (REQ-24).
-fn offer(view: &TerminalView, cx: &App) {
-    let effects = Rc::clone(&view.state.borrow().clipboard);
-    let offers = effects.borrow().offers_reads();
-    let text = offers
-        .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
-        .flatten();
-    effects.borrow_mut().offer(text);
 }
 
 /// Put what the program wrote on the real clipboard (REQ-24).

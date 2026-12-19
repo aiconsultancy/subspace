@@ -2,10 +2,14 @@
 //! confirmation a paste that could run a command asks for, and the
 //! sequences a program sends itself (REQ-22, REQ-24).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use gpui_kit::{ClipboardItem, Pixels, Size, TestAppContext, WindowHandle, px, size};
 use subspace_ghostty_config::{ClipboardAccess, GhosttyConfig};
 
 use crate::command::SessionOptions;
+use crate::launch::Update;
 use crate::view::TerminalView;
 use crate::view::clipboard;
 use crate::view_tests::{UNCHANGED, drain_for, drain_until, open_session};
@@ -196,11 +200,54 @@ fn a_programs_clipboard_read_is_refused_unless_the_configuration_allows_it(
 fn read_reply(window: &WindowHandle<TerminalView>, cx: &mut TestAppContext) -> String {
     window
         .update(cx, |view, _window, cx| {
-            clipboard::exchange(view, cx);
-            view.session_mut().terminal.vt_write(b"\x1b]52;c;?\x07");
             let state = view.state();
+            state.borrow_mut().apply_updates_with_clipboard(
+                vec![Update::Output(b"\x1b]52;c;?\x07".to_vec())],
+                || cx.read_from_clipboard().and_then(|item| item.text()),
+            );
             let replies = state.borrow().clipboard.borrow_mut().take_replies();
             String::from_utf8_lossy(&replies).into_owned()
         })
         .expect("the view should report the reply")
+}
+
+#[gpui_kit::test]
+fn idle_and_normal_drains_never_poll_os_clipboard_until_osc52_query(cx: &mut TestAppContext) {
+    let allowed = GhosttyConfig {
+        clipboard_read: ClipboardAccess::Allow,
+        ..GhosttyConfig::default()
+    };
+    let window = session(&allowed, cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("secret".to_owned()));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let reads_clone = Arc::clone(&reads);
+
+    let reply = window
+        .update(cx, |view, _window, cx| {
+            let state = view.state();
+            let mut state = state.borrow_mut();
+            let mut read_cb = || {
+                reads_clone.fetch_add(1, Ordering::SeqCst);
+                cx.read_from_clipboard().and_then(|item| item.text())
+            };
+            // Idle drain and normal text output must not read the OS clipboard.
+            state.drain_with_clipboard(&mut read_cb);
+            state.apply_updates_with_clipboard(
+                vec![Update::Output(b"plain output\r\n".to_vec())],
+                &mut read_cb,
+            );
+            assert_eq!(reads_clone.load(Ordering::SeqCst), 0);
+
+            // Explicit OSC 52 query reads the OS clipboard exactly once.
+            state.apply_updates_with_clipboard(
+                vec![Update::Output(b"\x1b]52;c;?\x07".to_vec())],
+                &mut read_cb,
+            );
+            let replies = state.clipboard.borrow_mut().take_replies();
+            String::from_utf8_lossy(&replies).into_owned()
+        })
+        .expect("the view should drain");
+
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert!(reply.contains(SECRET), "{reply:?}");
 }

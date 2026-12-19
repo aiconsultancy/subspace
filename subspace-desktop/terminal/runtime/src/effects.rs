@@ -48,14 +48,83 @@ pub(crate) struct ClipboardWriteRequest {
     pub(crate) text: String,
 }
 
+/// Incremental byte scanner that detects OSC 52 clipboard-read queries
+/// (`ESC ] 52 ; <targets> ; ?` or C1 `0x9d 52 ; <targets> ; ?`) across chunk
+/// boundaries so the foreground reads the OS clipboard only on demand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Osc52ScanState {
+    #[default]
+    Ground,
+    Escape,
+    Osc5,
+    Osc52,
+    Osc52Semi,
+    Osc52Targets,
+    Osc52PayloadStart,
+    Osc52Ignore,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Osc52ReadDetector {
+    state: Osc52ScanState,
+}
+
+impl Osc52ReadDetector {
+    /// Feed one output slice and return `true` if it contains an OSC 52
+    /// clipboard-read query (`?`).
+    pub(crate) fn scan(&mut self, bytes: &[u8]) -> bool {
+        let mut saw_query = false;
+        for &byte in bytes {
+            let (next, matched) = step_osc52_scan(self.state, byte);
+            self.state = next;
+            if matched {
+                saw_query = true;
+            }
+        }
+        saw_query
+    }
+}
+
+fn step_osc52_scan(state: Osc52ScanState, byte: u8) -> (Osc52ScanState, bool) {
+    match byte {
+        0x1b => (Osc52ScanState::Escape, false),
+        0x9d => (Osc52ScanState::Osc5, false),
+        0x07 | 0x9c => (Osc52ScanState::Ground, false),
+        _ => step_osc52_data(state, byte),
+    }
+}
+
+fn step_osc52_data(state: Osc52ScanState, byte: u8) -> (Osc52ScanState, bool) {
+    match (state, byte) {
+        (Osc52ScanState::Escape, b']') => (Osc52ScanState::Osc5, false),
+        (Osc52ScanState::Osc5, b'5') => (Osc52ScanState::Osc52, false),
+        (Osc52ScanState::Osc52, b'2') => (Osc52ScanState::Osc52Semi, false),
+        (Osc52ScanState::Osc52Semi, b';') => (Osc52ScanState::Osc52Targets, false),
+        (Osc52ScanState::Osc52Targets, b';') => (Osc52ScanState::Osc52PayloadStart, false),
+        (Osc52ScanState::Osc52Targets, _) => (Osc52ScanState::Osc52Targets, false),
+        (Osc52ScanState::Osc52PayloadStart, b'?') => (Osc52ScanState::Osc52Ignore, true),
+        (Osc52ScanState::Osc52PayloadStart | Osc52ScanState::Osc52Ignore, _) => {
+            (Osc52ScanState::Osc52Ignore, false)
+        }
+        _ => (Osc52ScanState::Ground, false),
+    }
+}
+
+/// On-demand OSC 52 read state: the incremental byte scanner and the text
+/// offered for the current batch.
+#[derive(Default)]
+struct ReadOffer {
+    text: Option<String>,
+    scanner: Osc52ReadDetector,
+}
+
 /// What a session's clipboard callbacks and its view share.
 #[derive(Default)]
 pub(crate) struct ClipboardEffects {
     /// The policy both callbacks answer by, which a reload replaces.
     policy: TerminalClipboard,
-    /// The clipboard text a program may read, which the view fills before a
-    /// drain and only while the policy allows reads.
-    offered: Option<String>,
+    /// On-demand clipboard read state for OSC 52 queries.
+    read: ReadOffer,
     /// The writes a program asked for, for the view to apply.
     writes: Vec<ClipboardWriteRequest>,
     /// The bytes libghostty wrote for the program, for the view to send.
@@ -75,18 +144,25 @@ impl ClipboardEffects {
     /// (REQ-33).
     pub(crate) fn restyle(&mut self, policy: TerminalClipboard) {
         self.policy = policy;
-        self.offered = None;
+        self.read.text = None;
     }
 
-    /// Whether a program may read the clipboard at all, which decides
-    /// whether the view reads the real one before a drain (REQ-24).
+    /// Whether a program may read the clipboard at all (REQ-24).
+    #[cfg(test)]
     pub(crate) fn offers_reads(&self) -> bool {
         self.policy.allows_program_read()
     }
 
     /// Hold the clipboard text a program may read during the next drain.
     pub(crate) fn offer(&mut self, text: Option<String>) {
-        self.offered = text;
+        self.read.text = text;
+    }
+
+    /// Scan an incoming PTY output slice for an OSC 52 read query and report
+    /// whether the OS clipboard should be read under the active policy.
+    pub(crate) fn should_read_clipboard(&mut self, bytes: &[u8]) -> bool {
+        let saw_query = self.read.scanner.scan(bytes);
+        saw_query && self.policy.allows_program_read()
     }
 
     /// Take the writes a program asked for.
@@ -185,7 +261,7 @@ fn read_answer(effects: &Rc<RefCell<ClipboardEffects>>) -> Option<String> {
     if !effects.policy.allows_program_read() {
         return None;
     }
-    effects.offered.clone()
+    effects.read.text.clone()
 }
 
 /// Whether a location names the primary selection, which only Linux has.
@@ -307,5 +383,23 @@ mod tests {
             !String::from_utf8_lossy(&replies).contains("aGk="),
             "{replies:?}"
         );
+    }
+
+    #[test]
+    fn osc52_detector_triggers_only_on_read_queries_including_split_chunks() {
+        let mut detector = crate::effects::Osc52ReadDetector::default();
+
+        assert!(!detector.scan(b"plain terminal output\r\n"));
+        assert!(!detector.scan(b"\x1b[32mgreen\x1b[0m\x1b]0;title\x07"));
+        assert!(!detector.scan(WRITE_HI));
+
+        assert!(detector.scan(READ));
+        assert!(detector.scan(b"\x1b]52;;?\x07"));
+        assert!(detector.scan(b"\x9d52;cp;?\x9c"));
+
+        // Split across arbitrary chunk boundaries.
+        assert!(!detector.scan(b"\x1b]52;c;"));
+        assert!(detector.scan(b"?\x07"));
+        assert!(!detector.scan(b"trailing text"));
     }
 }

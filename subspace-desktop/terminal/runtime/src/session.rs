@@ -83,7 +83,7 @@ pub struct Session {
     pub(crate) terminal: Terminal<'static, 'static>,
     master: Option<Box<dyn MasterPty + Send>>,
     writer: Option<Box<dyn Write + Send>>,
-    output: Receiver<Update>,
+    output: Option<Receiver<Update>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
     exited: Arc<AtomicBool>,
@@ -121,7 +121,7 @@ impl Session {
             terminal: started.terminal,
             master: Some(started.master),
             writer: Some(started.writer),
-            output: started.output,
+            output: Some(started.output),
             killer: started.killer,
             pid: started.pid,
             exited: started.exited,
@@ -158,10 +158,21 @@ impl Session {
 
     /// Apply everything the reader thread has sent, then report whether a
     /// repaint is worth asking for.
+    // qual:api (direct callers drain a headless session without a TerminalView)
     pub fn drain_output(&mut self) -> Drained {
+        let updates = self.take_pending_updates();
+        self.apply(updates)
+    }
+
+    /// Take pending updates from the reader thread without applying them yet.
+    pub(crate) fn take_pending_updates(&mut self) -> Vec<Update> {
         #[cfg(windows)]
         self.close_console_after_exit();
-        let updates = self.take_updates();
+        self.take_updates()
+    }
+
+    /// Apply updates previously returned by [`Self::take_pending_updates`].
+    pub(crate) fn apply_updates(&mut self, updates: Vec<Update>) -> Drained {
         self.apply(updates)
     }
 
@@ -209,9 +220,12 @@ impl Session {
 
     /// Everything the reader thread has sent, up to one frame's worth.
     fn take_updates(&mut self) -> Vec<Update> {
+        let Some(output) = self.output.as_ref() else {
+            return Vec::new();
+        };
         let mut updates = Vec::new();
         while updates.len() < MAX_DRAIN_BATCHES {
-            match self.output.try_recv() {
+            match output.try_recv() {
                 Ok(update) => updates.push(update),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
@@ -262,6 +276,9 @@ impl Session {
 
     /// Close the pseudo-terminal and end the program (REQ-10, REQ-11).
     fn shutdown(&mut self) {
+        // Drop the bounded channel receiver first so a reader thread blocked on
+        // backpressure unblocks immediately instead of stalling teardown.
+        drop(self.output.take());
         self.close_pseudo_terminal();
         self.end_program();
     }

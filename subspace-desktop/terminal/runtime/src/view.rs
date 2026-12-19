@@ -191,7 +191,10 @@ impl TerminalView {
     /// Apply the session's output, exchange what the program and GPUI's
     /// clipboard owe each other, and repaint once (REQ-09, REQ-24).
     fn drain(&mut self, cx: &mut Context<Self>) {
-        let changed = self.state.borrow_mut().drain();
+        let changed = self
+            .state
+            .borrow_mut()
+            .drain_with_clipboard(|| cx.read_from_clipboard().and_then(|item| item.text()));
         clipboard::exchange(self, cx);
         if changed {
             cx.notify();

@@ -24,6 +24,7 @@ use crate::error::SessionError;
 use crate::font::measure_cell;
 use crate::grid::SessionSize;
 use crate::input::Typing;
+use crate::launch::Update;
 use crate::metrics::{CellMetrics, Viewport, fit_grid, session_size};
 use crate::scroll::{page_rows, row_at, thumb, wheel_rows};
 use crate::session::Session;
@@ -171,14 +172,60 @@ impl TerminalState {
         measure_cell(&self.style.fonts, window)
     }
 
-    /// Apply everything the reader thread has sent, and report whether a
-    /// repaint is worth asking for (REQ-09).
+    /// Apply pending reader output in headless tests without a clipboard.
+    #[cfg(test)]
     pub(crate) fn drain(&mut self) -> bool {
-        if !self.session.drain_output().changed() {
+        self.drain_with_clipboard(|| None)
+    }
+
+    /// Apply pending reader output, reading the OS clipboard lazily only when
+    /// the policy allows reads and the incoming bytes carry an OSC 52 query.
+    pub(crate) fn drain_with_clipboard(
+        &mut self,
+        read_clipboard: impl FnMut() -> Option<String>,
+    ) -> bool {
+        let updates = self.session.take_pending_updates();
+        if updates.is_empty() {
             return false;
         }
-        self.read_title();
-        true
+        self.apply_updates_with_clipboard(updates, read_clipboard)
+    }
+
+    /// Feed updates to the emulator, offering the OS clipboard only if the
+    /// incoming bytes carry an OSC 52 read query and policy allows reads.
+    pub(crate) fn apply_updates_with_clipboard(
+        &mut self,
+        updates: Vec<Update>,
+        read_clipboard: impl FnMut() -> Option<String>,
+    ) -> bool {
+        self.prepare_clipboard_read(&updates, read_clipboard);
+        let changed = self.session.apply_updates(updates).changed();
+        self.clipboard.borrow_mut().offer(None);
+        if changed {
+            self.read_title();
+        }
+        changed
+    }
+
+    /// Offer the OS clipboard for the current batch only if an OSC 52 read
+    /// query is present and the configured policy allows program reads.
+    fn prepare_clipboard_read(
+        &self,
+        updates: &[Update],
+        mut read_clipboard: impl FnMut() -> Option<String>,
+    ) {
+        let mut effects = self.clipboard.borrow_mut();
+        let mut needs_read = false;
+        for update in updates {
+            if let Update::Output(bytes) = update
+                && effects.should_read_clipboard(bytes)
+            {
+                needs_read = true;
+            }
+        }
+        if needs_read {
+            effects.offer(read_clipboard());
+        }
     }
 
     /// Show the other half of the blink cycle, and report whether the last

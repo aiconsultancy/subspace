@@ -19,6 +19,7 @@
 
 // qual:allow(coupling, max_instability=0.91) reason: "The element is the crate's one painter and the one place GPUI allows input wiring: it draws the frame, the fonts, the sprites, the palette, the metrics and the scrollbar of a session and registers its pointer and input-method listeners, and only the view and its own cursor module depend on it. Every dependency points at a leaf module, which is the direction the stable-dependencies principle asks for."
 
+mod coalesce;
 mod cursor;
 
 use std::cell::RefCell;
@@ -32,6 +33,7 @@ use gpui_kit::{
 };
 use subspace_ghostty_config::Rgb;
 
+use crate::element::coalesce::coalesce_paint_runs;
 use crate::element::cursor::paint_cursor;
 use crate::font::text_run;
 use crate::frame::{BackgroundSpan, CellLook, SpriteSpan, TextRunSpan};
@@ -210,8 +212,8 @@ fn paint_view(
         blink_shows: state.painted.blink_shows,
     };
     for row in &state.painted.frame.rows {
-        for run in &row.runs {
-            paint_run(run, row.row, &runs, window, cx);
+        for run in coalesce_paint_runs(&row.runs, &row.sprites) {
+            paint_run(&run, row.row, &runs, window, cx);
         }
         for span in &row.sprites {
             paint_sprite(span, row.row, &runs, window);

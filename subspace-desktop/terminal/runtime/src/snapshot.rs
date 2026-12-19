@@ -11,16 +11,20 @@
 //! `graphemes_len` plus `graphemes_utf8` carry the capacity (libghostty-rs
 //! issue 70).
 
+mod cache;
+mod cells;
+
 use gpui_kit::Hsla;
 use libghostty_vt::Terminal;
 use libghostty_vt::render::{
-    CellIteration, CellIterator, CursorVisualStyle, Dirty, RenderState, RowIteration, RowIterator,
-    RowSelection, Snapshot,
+    CellIterator, CursorVisualStyle, Dirty, RenderState, RowIteration, RowIterator, Snapshot,
 };
 
 use crate::error::{SessionError, emulator_error};
-use crate::frame::{CellFacts, FrameDefaults, FrameRow, RowCell, group_row, look_from};
+use crate::frame::{FrameDefaults, FrameRow, RowCell, group_row};
 use crate::palette::{TerminalPalette, paint_color, to_hsla};
+use crate::snapshot::cache::RowCache;
+use crate::snapshot::cells::read_cells_with_selection;
 
 /// Where the cursor is and what it looks like (REQ-15).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +89,14 @@ pub(crate) struct FrameReader {
     state: RenderState<'static>,
     rows: RowIterator<'static>,
     cells: CellIterator<'static>,
+    cache: RowCache,
+}
+
+/// Borrowed handles passed into frame building without borrowing `state`.
+struct ReadContext<'a> {
+    rows: &'a mut RowIterator<'static>,
+    cells: &'a mut CellIterator<'static>,
+    cache: &'a mut RowCache,
 }
 
 /// The rows a read produced, with the glyph the cursor sits on.
@@ -100,7 +112,13 @@ impl FrameReader {
             state: RenderState::new().map_err(emulator_error)?,
             rows: RowIterator::new().map_err(emulator_error)?,
             cells: CellIterator::new().map_err(emulator_error)?,
+            cache: RowCache::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_read_rows(&self) -> usize {
+        self.cache.last_read_rows()
     }
 }
 
@@ -116,12 +134,20 @@ pub(crate) fn read_frame(
     selection: SelectionColors,
     force: bool,
 ) -> Result<Option<TerminalFrame>, SessionError> {
-    let FrameReader { state, rows, cells } = reader;
+    let FrameReader {
+        state,
+        rows,
+        cells,
+        cache,
+    } = reader;
     let snapshot = state.update(terminal).map_err(emulator_error)?;
-    if !force && snapshot.dirty().map_err(emulator_error)? == Dirty::Clean {
+    let dirty = snapshot.dirty().map_err(emulator_error)?;
+    if !force && dirty == Dirty::Clean {
         return Ok(None);
     }
-    let frame = build_frame(&snapshot, rows, cells, selection)?;
+    let mut ctx = ReadContext { rows, cells, cache };
+    let full_rebuild = force || dirty == Dirty::Full;
+    let frame = build_frame(&snapshot, &mut ctx, selection, full_rebuild)?;
     snapshot.clean().map_err(emulator_error)?;
     Ok(Some(frame))
 }
@@ -129,13 +155,13 @@ pub(crate) fn read_frame(
 /// Build one frame from a snapshot of the render state.
 fn build_frame(
     snapshot: &Snapshot<'static, '_>,
-    rows: &mut RowIterator<'static>,
-    cells: &mut CellIterator<'static>,
+    ctx: &mut ReadContext<'_>,
     selection: SelectionColors,
+    full_rebuild: bool,
 ) -> Result<TerminalFrame, SessionError> {
     let defaults = frame_defaults(snapshot, selection)?;
     let cursor = cursor_position(snapshot)?;
-    let read = read_rows(rows, cells, snapshot, &defaults, cursor)?;
+    let read = read_rows(snapshot, ctx, &defaults, cursor, full_rebuild)?;
     Ok(TerminalFrame {
         rows: read.rows,
         cursor: frame_cursor(snapshot, cursor, read.cursor_text)?,
@@ -186,28 +212,91 @@ fn frame_cursor(
     }))
 }
 
-/// Read every row of the viewport into grouped spans.
+/// Read viewport rows into grouped spans, reusing cached rows on
+/// `Dirty::Partial` snapshots when a row's dirty flag and selection are
+/// unchanged.
 fn read_rows(
-    rows: &mut RowIterator<'static>,
-    cells: &mut CellIterator<'static>,
     snapshot: &Snapshot<'static, '_>,
+    ctx: &mut ReadContext<'_>,
+    defaults: &FrameDefaults,
+    cursor: Option<(u16, u16)>,
+    full_rebuild: bool,
+) -> Result<ReadRows, SessionError> {
+    let viewport_rows = usize::from(snapshot.rows().map_err(emulator_error)?);
+    if ctx
+        .cache
+        .can_update_incrementally(defaults, viewport_rows, full_rebuild)
+    {
+        update_dirty_rows(snapshot, ctx, defaults, cursor)
+    } else {
+        rebuild_all_rows(snapshot, ctx, defaults, cursor)
+    }
+}
+
+fn rebuild_all_rows(
+    snapshot: &Snapshot<'static, '_>,
+    ctx: &mut ReadContext<'_>,
     defaults: &FrameDefaults,
     cursor: Option<(u16, u16)>,
 ) -> Result<ReadRows, SessionError> {
-    let mut iteration = rows.update(snapshot).map_err(emulator_error)?;
-    let mut read = ReadRows {
-        rows: Vec::new(),
-        cursor_text: String::new(),
-    };
+    let mut iteration = ctx.rows.update(snapshot).map_err(emulator_error)?;
+    let mut rows = Vec::new();
+    let mut selections = Vec::new();
+    let mut cursor_text = String::new();
     while let Some(row) = iteration.next() {
         let Some(index) = viewport_row(row)? else {
             continue;
         };
-        let row_cells = read_cells(cells, row, defaults)?;
-        take_cursor_glyph(&mut read.cursor_text, &row_cells, cursor, index);
-        read.rows.push(group_row(index, &row_cells));
+        let selection = row.selection().map_err(emulator_error)?;
+        let row_cells = read_cells_with_selection(ctx.cells, row, selection, defaults)?;
+        take_cursor_glyph(&mut cursor_text, &row_cells, cursor, index);
+        rows.push(group_row(index, &row_cells));
+        selections.push(selection);
     }
-    Ok(read)
+    let rows = ctx
+        .cache
+        .store_full(*defaults, rows, selections, cursor, cursor_text.clone());
+    Ok(ReadRows { rows, cursor_text })
+}
+
+fn update_dirty_rows(
+    snapshot: &Snapshot<'static, '_>,
+    ctx: &mut ReadContext<'_>,
+    defaults: &FrameDefaults,
+    cursor: Option<(u16, u16)>,
+) -> Result<ReadRows, SessionError> {
+    let mut iteration = ctx.rows.update(snapshot).map_err(emulator_error)?;
+    let mut cursor_text = ctx.cache.initial_cursor_text(cursor);
+    #[cfg(test)]
+    let mut read_count = 0usize;
+    while let Some(row) = iteration.next() {
+        let Some(index) = viewport_row(row)? else {
+            continue;
+        };
+        let selection = row.selection().map_err(emulator_error)?;
+        let row_dirty = row.dirty().map_err(emulator_error)?;
+        if !ctx
+            .cache
+            .row_needs_read(index, selection, row_dirty, cursor)
+        {
+            continue;
+        }
+        let row_cells = read_cells_with_selection(ctx.cells, row, selection, defaults)?;
+        take_cursor_glyph(&mut cursor_text, &row_cells, cursor, index);
+        ctx.cache
+            .update_row(index, group_row(index, &row_cells), selection);
+        #[cfg(test)]
+        {
+            read_count += 1;
+        }
+    }
+    let rows = ctx.cache.finish_incremental(
+        cursor,
+        cursor_text.clone(),
+        #[cfg(test)]
+        read_count,
+    );
+    Ok(ReadRows { rows, cursor_text })
 }
 
 /// A row's place in the viewport, and `None` for a row outside it. No
@@ -231,88 +320,14 @@ fn take_cursor_glyph(text: &mut String, cells: &[RowCell], cursor: Option<(u16, 
     }
 }
 
-/// Read one row's cells, resolving each cell's colours and attributes.
-fn read_cells(
-    cells: &mut CellIterator<'static>,
-    row: &RowIteration<'static, '_>,
-    defaults: &FrameDefaults,
-) -> Result<Vec<RowCell>, SessionError> {
-    let selection = row.selection().map_err(emulator_error)?;
-    let mut iteration = cells.update(row).map_err(emulator_error)?;
-    let mut read = Vec::new();
-    let mut text = String::new();
-    while let Some(cell) = iteration.next() {
-        let column = read.len();
-        read.push(read_cell(
-            cell,
-            defaults,
-            selected(selection, column),
-            &mut text,
-        )?);
-    }
-    Ok(read)
-}
-
-/// Whether a column is inside the row's selected range, which libghostty
-/// reports with both ends included.
-fn selected(selection: Option<RowSelection>, column: usize) -> bool {
-    selection.is_some_and(|range| {
-        usize::from(range.start_x) <= column && column <= usize::from(range.end_x)
-    })
-}
-
-/// One cell: its grapheme cluster and the look its colours and style produce.
-fn read_cell(
-    cell: &CellIteration<'static, '_>,
-    defaults: &FrameDefaults,
-    selected: bool,
-    text: &mut String,
-) -> Result<RowCell, SessionError> {
-    let facts = cell_facts(cell)?;
-    read_text(cell, text)?;
-    Ok(RowCell {
-        text: text.clone(),
-        look: look_from(&facts, defaults, selected),
-    })
-}
-
-/// What the emulator reports for one cell.
-fn cell_facts(cell: &CellIteration<'static, '_>) -> Result<CellFacts, SessionError> {
-    Ok(CellFacts {
-        foreground: cell.fg_color().map_err(emulator_error)?.map(to_hsla),
-        background: cell.bg_color().map_err(emulator_error)?.map(to_hsla),
-        style: cell_style(cell)?,
-    })
-}
-
-/// A cell's style, and the default style for a cell with no styling of its
-/// own, which saves the style lookup on most cells.
-fn cell_style(
-    cell: &CellIteration<'static, '_>,
-) -> Result<libghostty_vt::style::Style, SessionError> {
-    if !cell.has_styling().map_err(emulator_error)? {
-        return Ok(libghostty_vt::style::Style::default());
-    }
-    cell.style().map_err(emulator_error)
-}
-
-/// A cell's whole grapheme cluster, and nothing for a cell with no text: a
-/// blank, or the spacer that follows a double-width character (REQ-13).
-fn read_text(cell: &CellIteration<'static, '_>, text: &mut String) -> Result<(), SessionError> {
-    if cell.graphemes_len().map_err(emulator_error)? == 0 {
-        text.clear();
-        return Ok(());
-    }
-    cell.graphemes_utf8(text).map_err(emulator_error)
-}
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::{Hsla, rgb};
     use libghostty_vt::Terminal;
     use libghostty_vt::render::RowSelection;
 
-    use crate::snapshot::{FrameReader, SelectionColors, read_frame, selected};
+    use crate::snapshot::cells::selected;
+    use crate::snapshot::{FrameReader, SelectionColors, read_frame};
 
     /// The selection colours a test reads with.
     const SELECTION: SelectionColors = SelectionColors {
@@ -422,5 +437,62 @@ mod tests {
         assert!(selected(Some(range), 2));
         assert!(selected(Some(range), 4));
         assert!(!selected(Some(range), 5));
+    }
+
+    #[test]
+    fn incremental_dirty_row_snapshot_matches_full_rebuild_and_skips_clean_rows() {
+        let mut terminal = Terminal::new(20, 6).expect("a terminal");
+        terminal.vt_write(b"row0\r\nrow1\r\nrow2\r\nrow3\r\nrow4\r\nrow5");
+        let mut incremental = FrameReader::new().expect("incremental reader");
+
+        let initial = read_frame(&mut incremental, &terminal, SELECTION, false)
+            .expect("initial")
+            .expect("dirty");
+        assert_eq!(incremental.last_read_rows(), 6);
+        let initial_full = read_frame(
+            &mut FrameReader::new().expect("fresh reader"),
+            &terminal,
+            SELECTION,
+            true,
+        )
+        .expect("full initial")
+        .expect("forced");
+        assert_eq!(initial, initial_full);
+
+        // Mutate only row 1 (1-indexed CSI 2;1H).
+        terminal.vt_write(b"\x1b[2;1HEDIT");
+        let updated = read_frame(&mut incremental, &terminal, SELECTION, false)
+            .expect("updated")
+            .expect("partial dirty");
+        assert!(
+            incremental.last_read_rows() < 6,
+            "incremental update should skip clean rows, read {} of 6",
+            incremental.last_read_rows()
+        );
+        let updated_full = read_frame(
+            &mut FrameReader::new().expect("fresh reader"),
+            &terminal,
+            SELECTION,
+            true,
+        )
+        .expect("full updated")
+        .expect("forced");
+        assert_eq!(updated, updated_full);
+
+        // Move cursor onto a clean row (row 4, col 2 -> CSI 5;3H) without editing it.
+        terminal.vt_write(b"\x1b[5;3H");
+        let moved = read_frame(&mut incremental, &terminal, SELECTION, false)
+            .expect("moved")
+            .expect("cursor dirty");
+        let moved_full = read_frame(
+            &mut FrameReader::new().expect("fresh reader"),
+            &terminal,
+            SELECTION,
+            true,
+        )
+        .expect("full moved")
+        .expect("forced");
+        assert_eq!(moved, moved_full);
+        assert_eq!(moved.cursor.expect("cursor").text, "w");
     }
 }

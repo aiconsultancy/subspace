@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 
 use libghostty_vt::Terminal;
 use portable_pty::{
@@ -23,6 +23,10 @@ use crate::program::ProgramName;
 
 /// The reader thread's buffer size.
 const READ_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Maximum number of output batches buffered between the PTY reader thread and
+/// the foreground drain loop before applying natural backpressure.
+pub(crate) const OUTPUT_CHANNEL_CAPACITY: usize = 256;
 
 /// What the reader thread sends.
 pub(crate) enum Update {
@@ -141,7 +145,7 @@ fn start_reader(
     let killer = child.clone_killer();
     let pid = child.process_id();
     let exited = Arc::new(AtomicBool::new(false));
-    let (sender, output) = mpsc::channel();
+    let (sender, output) = mpsc::sync_channel(OUTPUT_CHANNEL_CAPACITY);
     let status = spawn_waiter_thread(child, Arc::clone(&exited))?;
     spawn_reader_thread(reader, status, sender)?;
     Ok(Reader {
@@ -180,7 +184,7 @@ fn wait_for_exit(
 fn spawn_reader_thread(
     reader: Box<dyn Read + Send>,
     status: Receiver<SessionExit>,
-    sender: Sender<Update>,
+    sender: SyncSender<Update>,
 ) -> Result<(), SessionError> {
     std::thread::Builder::new()
         .name("subspace-terminal-reader".to_owned())
@@ -193,40 +197,64 @@ fn spawn_reader_thread(
 fn read_until_exit(
     mut reader: Box<dyn Read + Send>,
     status: &Receiver<SessionExit>,
-    sender: &Sender<Update>,
+    sender: &SyncSender<Update>,
 ) {
-    send_output(reader.as_mut(), sender);
+    if !send_output(reader.as_mut(), sender) {
+        return;
+    }
     let exit = status.recv().unwrap_or(SessionExit::Code(-1));
     let _ = sender.send(Update::Exit(exit));
 }
 
 /// Send every batch the pseudo-terminal produces until the stream ends.
 ///
+/// Returns `true` when the stream ended normally or errored, and `false` when
+/// the receiver disconnected so the reader thread can exit without waiting.
+///
 /// Never `vt/io::to_reader`: this owns its buffer and sends only the bytes the
 /// read filled (libghostty-rs issue 102).
-fn send_output(reader: &mut dyn Read, sender: &Sender<Update>) {
+fn send_output(reader: &mut dyn Read, sender: &SyncSender<Update>) -> bool {
     let mut buffer = [0u8; READ_BUFFER_BYTES];
     loop {
         match reader.read(&mut buffer) {
-            Ok(0) => return,
+            Ok(0) => return true,
             Ok(count) => {
                 if sender
                     .send(Update::Output(buffer[..count].to_vec()))
                     .is_err()
                 {
-                    return;
+                    return false;
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => (),
-            Err(_) => return,
+            Err(_) => return true,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
     use crate::command::DEFAULT_SCROLLBACK_LIMIT_BYTES;
-    use crate::launch::scrollback_limit;
+    use crate::launch::{Update, scrollback_limit, send_output};
+
+    struct CountingFlood {
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl Read for CountingFlood {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let len = buf.len().min(16);
+            buf[..len].fill(b'y');
+            Ok(len)
+        }
+    }
 
     #[test]
     fn the_scrollback_limit_defaults_to_the_ghostty_value() {
@@ -236,5 +264,33 @@ mod tests {
     #[test]
     fn a_configured_scrollback_limit_is_used_as_given() {
         assert_eq!(scrollback_limit(Some(2_048)), Some(2_048));
+    }
+
+    #[test]
+    fn bounded_output_channel_applies_backpressure_and_unblocks_on_drop() {
+        let (sender, receiver) = mpsc::sync_channel::<Update>(2);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut flood = CountingFlood {
+            reads: Arc::clone(&reads),
+        };
+        let handle = std::thread::spawn(move || send_output(&mut flood, &sender));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while reads.load(Ordering::SeqCst) < 3 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Capacity 2 + 1 blocked in send() => reader cannot run unboundedly ahead.
+        assert!(
+            reads.load(Ordering::SeqCst) <= 4,
+            "bounded channel must apply backpressure: reads={}",
+            reads.load(Ordering::SeqCst)
+        );
+
+        drop(receiver);
+        let completed_normally = handle.join().expect("reader thread must not deadlock");
+        assert!(
+            !completed_normally,
+            "dropping receiver must unblock send_output with disconnected status"
+        );
     }
 }
