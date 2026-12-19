@@ -18,6 +18,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import engineer_acceptance as acceptance  # noqa: E402
+from engineer_test import FakeFleet, Inbox  # noqa: E402
 
 GATEWAY = "subspace-fleet-gateway.service"
 SECRETS = ("vm-private-host", "10.20.30.40", "hunter2-synthetic", "user:tok@", "atlas", "Rigel", "irc.private.test")
@@ -36,17 +37,28 @@ class FakeVM:
         self.polls, self.repair_after, self.nft_delete_code, self.officer_code = 0, 2, 0, 0
         self.nft_install_code, self.nft_batches, self.start_code = 0, [], 0
         self.getent_code, self.unit_list_code, self.sudo_code = 0, 0, 0
+        self.inbox = Inbox()
+        self.fleet = FakeFleet(self.inbox)
+        self.fleet.units = [GATEWAY]
+        self.repair_works = True
         self.journal = {}
 
-    def engineer(self, report="sent"):
-        now = int(self.test.clock())
-        self.test.settings.chmod(0o640)
-        self.gateway_up = True
-        with sqlite3.connect(self.test.db) as db:
-            run = db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) VALUES "
-                             "(?, ?, 'inactive', 'service stopped', 'restart', 'restored')", (GATEWAY, now)).lastrowid
-            db.execute("INSERT INTO reports VALUES (?, 'Engineer report', ?)", (run, report))
-            db.execute("INSERT OR REPLACE INTO status VALUES ('lastPass', ?)", (json.dumps({"at": now}),))
+    def engineer(self):
+        self.inbox.up = not self.blocked
+        self.fleet.works = dict.fromkeys(acceptance.engineer.Action, self.repair_works)
+        self.fleet.faults.clear()
+        if self.blocked:
+            self.fleet.faults["IRC"] = acceptance.engineer.Fault("IRC", "unreachable", "request did not succeed")
+        if not self.gateway_up:
+            self.fleet.faults[GATEWAY] = acceptance.engineer.Fault(
+                GATEWAY, "inactive", "service stopped", acceptance.engineer.Action.RESTART)
+        config = acceptance.engineer.load_config(self.test.config_path)
+        with contextlib.closing(sqlite3.connect(self.test.db)) as db:
+            job = acceptance.engineer.Engineer(db, self.fleet, config, self.inbox.connect, self.test.clock, lambda _: None)
+            job.check()
+        if not self.gateway_up and GATEWAY not in self.fleet.faults:
+            self.test.settings.chmod(0o640)
+            self.gateway_up = True
 
     def __call__(self, *args, timeout=8, capture=False, input=None):
         args = [str(arg) for arg in args]
@@ -58,8 +70,7 @@ class FakeVM:
             if args[1] == "stop":
                 self.gateway_up = False
                 if self.blocked:
-                    self.engineer(report="queued")
-                    self.gateway_up = False
+                    self.engineer()
             elif args[1] == "start":
                 if self.start_code == 0:
                     self.gateway_up = True
@@ -70,7 +81,8 @@ class FakeVM:
                     self.engineer()
                 return done(0 if self.gateway_up else 3)
             elif args[1] == "show":
-                return done(0, "ActiveState=active\nUnitFileState=enabled\nSubState=running\n")
+                state = "inactive" if args[-1] == GATEWAY and not self.gateway_up else "active"
+                return done(0, f"ActiveState={state}\nUnitFileState=enabled\nSubState=running\n")
             elif args[1] == "list-unit-files":
                 return done(self.unit_list_code, f"{GATEWAY} enabled enabled\nsubspace-fleet-engineer.service enabled enabled\n")
             return done()
@@ -86,12 +98,16 @@ class FakeVM:
             entries = self.journal.get(match, [])
             return done(0, "\n".join(json.dumps({"__MONOTONIC_TIMESTAMP": str(at)}) for at in entries))
         if name == "nft":
+            if args[1:] == ["-j", "list", "tables"]:
+                tables = [{"table": {"family": "inet", "name": acceptance.NFT_TABLE}}] if self.blocked else []
+                return done(0, json.dumps({"nftables": tables}))
             if args[1] == "delete":
                 if self.nft_delete_code == 0:
                     self.blocked = False
-                    with sqlite3.connect(self.test.db) as db:
-                        db.execute("UPDATE reports SET state='sent' WHERE state='queued'")
-                    self.gateway_up = True
+                    self.engineer()
+                    if self.inbox.echo_lost:
+                        self.inbox.echo_lost = False
+                        self.engineer()
                 return done(self.nft_delete_code)
             if args[1:] == ["-f", "-"]:
                 self.nft_batches.append(input)
@@ -122,27 +138,23 @@ class AcceptanceDryRun(unittest.TestCase):
         for path in (app / "lib", etc, state):
             path.mkdir(parents=True)
         self.db = state / "engineer.sqlite3"
-        with sqlite3.connect(self.db) as db:
-            db.executescript("""
-                CREATE TABLE runs (id INTEGER PRIMARY KEY, target TEXT NOT NULL, started INTEGER NOT NULL,
-                    observed TEXT NOT NULL, cause TEXT NOT NULL, action TEXT NOT NULL, verification TEXT,
-                    outcome TEXT NOT NULL);
-                CREATE TABLE reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT 'queued');
-                CREATE TABLE status (key TEXT PRIMARY KEY, value TEXT);""")
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            acceptance.engineer.prepare(db)
         self.settings = etc / "stargate.json"
         self.gateway_data = root / "gateway-data"
         self.settings.write_text(json.dumps({"dashboard": True, "dataDirectory": str(self.gateway_data)}))
         self.settings.chmod(0o640)
         self.fleet = etc / "fleet.json"
         self.write_fleet({})
-        (etc / "engineer.json").write_text(json.dumps({
+        self.config_path = etc / "engineer.json"
+        self.config_path.write_text(json.dumps({
             "fleet": "example-fleet", "checkIntervalSeconds": 300, "stateDir": str(state),
             "fleetConfig": str(self.fleet), "setupInputs": str(root / "inputs"), "units": [GATEWAY],
             "components": {"subspace": {"checkout": "/opt/subspace/bootstrap", "ref": None}},
             "irc": {"host": "irc.private.test", "port": 6697, "tls": True, "account": "example-engineer",
-                    "password": "hunter2-synthetic", "channel": "#example"}}))
+                    "password": "hunter2-synthetic", "channel": "#example-fleet"}}))
         sudoers = root / "sudoers"
-        sudoers.write_text("ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n")
+        sudoers.write_text(acceptance.engineer_install.SUDO_RULE)
         self.marker = root / "disposable"
         self.marker.write_text("")
         self.paths = acceptance.Paths(out=root / "evidence", marker=self.marker, sudoers=sudoers)
@@ -220,12 +232,20 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("timed out", outcome)
 
     def test_timeout_restores_the_settings_and_starts_the_gateway(self):
-        self.vm.repair_after = 0  # the Engineer never repairs it
+        self.vm.repair_after = 1
+        self.vm.repair_works = False
         status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual(status, 1)
         self.assertTrue(outcome.startswith("failed: timed out"))
+        self.assertIn("restored run", outcome)
+        self.assertIn("settings mode/owner", outcome)
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
-        self.assertEqual(self.vm.calls[-1], f"/usr/bin/systemctl start -- {GATEWAY}")
+        self.assertIn(f"/usr/bin/systemctl start -- {GATEWAY}", self.vm.calls)
+        evidence = next(self.paths.out.iterdir())
+        runs = json.loads((evidence / "engineer-runs.json").read_text())
+        self.assertTrue(runs)
+        self.assertTrue(all(run["target"] == GATEWAY and run["outcome"] == "unresolved" for run in runs))
+        self.assertIn("ActiveState=active", (evidence / "gateway-after.out").read_text())
         self.assertIn("cleaned up: restored the settings file's mode and owner", text)
         self.assertIn("cleaned up: started the gateway", text)
 
@@ -292,11 +312,30 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertNotIn("hunter2-synthetic", output.getvalue())
         self.assertIn("redaction failed", output.getvalue())
 
+    def test_unparseable_fleet_file_fails_redaction_closed(self):
+        self.fleet.write_text("{")
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
+            status = acceptance.main(["inventory"], self.paths, require_root=False, run=self.vm)
+        self.assertEqual(status, 1)
+        self.assertEqual(list(self.paths.out.iterdir()), [])
+        self.assertNotIn("Evidence:", output.getvalue())
+
+    def test_invalid_engineer_config_reports_one_line_without_traceback(self):
+        self.config_path.write_text("{")
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            status = acceptance.main(["inventory"], self.paths, require_root=False, run=self.vm)
+        self.assertEqual(status, 1)
+        self.assertEqual(len(output.getvalue().splitlines()), 1)
+        self.assertIn("could not read Engineer settings", output.getvalue())
+        self.assertEqual(self.vm.calls, [])
+
     def test_a_stale_last_pass_is_not_a_restoration(self):
         original = self.vm.engineer
 
-        def stale(report="sent"):
-            original(report)
+        def stale():
+            original()
             with sqlite3.connect(self.db) as db:
                 db.execute("UPDATE status SET value=? WHERE key='lastPass'", (json.dumps({"at": 1}),))
         self.vm.engineer = stale
@@ -366,8 +405,8 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertEqual((status, outcome), (1, "failed: sudo changed"))
 
     def test_reinstall_fails_when_the_engineers_journal_goes_back(self):
-        with sqlite3.connect(self.db) as db:
-            db.execute("INSERT INTO runs VALUES (5, ?, 1, 'x', 'y', 'restart', NULL, 'restored')", (GATEWAY,))
+        self.vm.gateway_up = False
+        self.vm.engineer()
         original = self.vm.__call__
 
         def shrinking(*args, **kwargs):
@@ -390,18 +429,6 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("queued, then sent, with no report left uncertain", text)
 
     def test_queued_report_waits_for_the_gateways_report_not_an_earlier_irc_one(self):
-        original = self.vm.engineer
-
-        def irc_first(report="sent"):
-            # Blocked IRC is itself a fault: its report is queued before the gateway repair's.
-            with sqlite3.connect(self.db) as db:
-                db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) VALUES "
-                           "('IRC', ?, 'unreachable', 'request did not succeed', 'observe', 'observed')",
-                           (int(self.clock()),))
-                irc = db.execute("SELECT max(id) FROM runs").fetchone()[0]
-                db.execute("INSERT INTO reports VALUES (?, 'Engineer IRC report', 'queued')", (irc,))
-            original(report)
-        self.vm.engineer = irc_first
         status, outcome, text = self.run_scenario("queued-report", "--yes")
         self.assertEqual((status, outcome), (0, "passed"), text)
         with sqlite3.connect(self.db) as db:
@@ -412,17 +439,7 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn(f"waiting up to 1 min: report {gateway_run} is sent", text)
 
     def test_queued_report_fails_if_an_earlier_irc_report_is_uncertain(self):
-        original = self.vm.engineer
-
-        def earlier_uncertain(report="sent"):
-            with sqlite3.connect(self.db) as db:
-                run = db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) VALUES "
-                                 "('IRC', ?, 'unreachable', 'request failed', 'observe', 'observed')",
-                                 (int(self.clock()),)).lastrowid
-                db.execute("INSERT INTO reports VALUES (?, 'Engineer IRC report', 'uncertain')", (run,))
-            original(report)
-
-        self.vm.engineer = earlier_uncertain
+        self.vm.inbox.echo_lost = True
         status, outcome, _ = self.run_scenario("queued-report", "--yes")
         self.assertEqual(status, 1)
         self.assertIn("a report is uncertain", outcome)
@@ -448,7 +465,8 @@ class AcceptanceDryRun(unittest.TestCase):
         status, outcome, _ = self.run_scenario("queued-report", "--yes")
         self.assertEqual((status, outcome), (1, "failed: could not install the nftables block"))
         self.assertFalse(self.vm.blocked)
-        self.assertEqual(self.vm.calls, ["nft -f -"])
+        self.assertEqual([call for call in self.vm.calls if call.startswith("nft")], ["nft -f -"])
+        self.assertFalse(any(f"systemctl stop -- {GATEWAY}" in call for call in self.vm.calls))
 
     def test_a_missing_sudoers_rule_fails_reinstall_with_a_reason(self):
         self.paths.sudoers.unlink()
@@ -473,6 +491,9 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("could not remove the nftables table", outcome)
         self.assertIn("cleanup: could not remove the nftables table", outcome)
         self.assertEqual(sum(call.startswith("nft delete") for call in self.vm.calls), 2)
+        evidence = next(self.paths.out.iterdir())
+        self.assertEqual(sorted(path.name for path in evidence.glob("nft-delete-*.out")),
+                         ["nft-delete-1.out", "nft-delete-2.out"])
 
     def test_scenario_and_multiple_cleanup_failures_are_kept(self):
         self.vm.engineer = lambda **_: None
@@ -502,13 +523,15 @@ class AcceptanceDryRun(unittest.TestCase):
 
 class RedactionTests(unittest.TestCase):
     def test_names_ips_and_secrets(self):
-        names = {"atlas", "gateway", "vm-private-host"}
+        names = {"atlas", "gateway", "dashboard", "vm-private-host"}
         text = acceptance.redact_text(
-            "subspace-fleet-gateway-agent-atlas.service subspace-fleet-gateway.service ss-atlas ss-fleet-engineer "
+            "subspace-fleet-gateway-agent-atlas.service subspace-fleet-gateway.service "
+            "subspace-fleet-dashboard.service ss-atlas ss-fleet-engineer "
             "vm-private-host 10.20.30.40 fe80::1 999.1.1.1 20:24:29 ircPassword=hunter2 \"apiKey\": \"abc\" "
             "Authorization: Bearer xyz https://user:tok@git.example.com/a", names)
         self.assertIn("subspace-fleet-gateway-agent-<name-", text)
         self.assertIn("subspace-fleet-gateway.service", text)
+        self.assertIn("subspace-fleet-dashboard.service", text)
         self.assertIn("ss-<name-", text)
         self.assertIn("ss-fleet-engineer", text)
         for gone in ("atlas", "vm-private-host", "10.20.30.40", "fe80::1", "hunter2", "abc", "xyz", "user:tok@"):
