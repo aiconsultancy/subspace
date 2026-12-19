@@ -6,6 +6,7 @@
 //! syntax and HTML are escaped, each line break is kept, and references
 //! become links the app opens. Pure, so every rule is tested without a UI.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::nick::is_mention_nick;
@@ -64,7 +65,7 @@ impl Ref {
 /// and the issues of the board that answers the `issues` contract.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mentions {
-    nicks: Vec<String>,
+    nicks: HashSet<String>,
     issues: IssueKeys,
     decisions: bool,
 }
@@ -94,9 +95,12 @@ impl Mentions {
         if self.issues != other.issues || self.decisions != other.decisions {
             return None;
         }
-        let a: std::collections::HashSet<_> = self.nicks.iter().map(String::as_str).collect();
-        let b: std::collections::HashSet<_> = other.nicks.iter().map(String::as_str).collect();
-        Some(a.symmetric_difference(&b).copied().collect())
+        Some(
+            self.nicks
+                .symmetric_difference(&other.nicks)
+                .map(String::as_str)
+                .collect(),
+        )
     }
 
     /// The member `nick` names, ignoring case.
@@ -228,6 +232,22 @@ pub fn refs(text: &str, mentions: &Mentions) -> Vec<(Range<usize>, Ref)> {
             }
         })
         .collect()
+}
+
+/// The distinct issue identifiers in `found`, in order.
+pub fn issues_from(found: &[Ref]) -> Vec<String> {
+    distinct_issues(found.iter().filter_map(|item| match item {
+        Ref::Issue(identifier) => Some(identifier.clone()),
+        _ => None,
+    }))
+}
+
+/// The distinct pull request keys in `found`, in order.
+pub fn pull_requests_from(found: &[Ref]) -> Vec<String> {
+    distinct_issues(found.iter().filter_map(|item| match item {
+        Ref::PullRequest(pr) => Some(pr.key.clone()),
+        _ => None,
+    }))
 }
 
 /// The distinct issue identifiers message `text` refers to, in order.

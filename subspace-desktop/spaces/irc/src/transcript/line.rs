@@ -60,8 +60,8 @@ pub(crate) struct RowContext {
     pub reply_link: Option<crate::text::ReplyLink>,
     pub conversation: WeakEntity<crate::conversation::Conversation>,
     pub virtual_row: Option<(gpui_kit::base::TextSelectionScopeId, u64)>,
-    /// Who the channel's messages may mention.
-    pub mentions: Mentions,
+    /// Who the channel's messages may mention, shared across visible rows.
+    pub mentions: Rc<Mentions>,
     /// The local date that day pills call `Today`.
     pub today: NaiveDate,
     pub claim: Claim,
@@ -204,42 +204,6 @@ fn rank_mark(entry: &Entry, rank: Rank, universe: FleetUniverse) -> Pill {
         Some(tone) => pill.hue(tone),
         None => pill.tone(PillTone::Muted),
     }
-}
-
-/// The message text as one selectable text view: formatted text rewritten
-/// as safe Markdown, or plain and mIRC-coded text shown exactly as sent,
-/// with references. mIRC codes keep the IRC reading, so Markdown characters
-/// beside them stay as typed.
-fn body(
-    entry: &Entry,
-    rendered: Option<&Rendered>,
-    context: &RowContext,
-    tokens: &Tokens,
-    cx: &App,
-) -> subspace_framework::dashboard::rich::RichText {
-    let view = style::message_view(entry, &context.mentions);
-    let styled = marks::marked(entry, view.styled, rendered, context, cx);
-    let id = SharedString::from(format!("irc-line:{}:text", entry.seq));
-    let shown = rendered
-        .cloned()
-        .unwrap_or_else(|| text::literal(&styled, tokens));
-    text::prepared(
-        id,
-        shown,
-        view.base,
-        Some(marks::handlers(
-            context,
-            rendered.is_none().then_some(styled),
-            context.threads && entry.line.reply_to.is_some(),
-        )),
-        cx,
-    )
-    .when_some(context.virtual_row, text::virtual_row)
-    .w_full()
-    .min_w_0()
-    .text_size(tokens.row_font)
-    .text_color(tokens.tone(view.base))
-    .when(view.italic, |body| body.italic())
 }
 
 /// The gutter of a message: the time on hover when it continues its

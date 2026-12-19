@@ -74,7 +74,8 @@ pub(crate) struct Conversation {
     pub(crate) buffer: BufferKey,
     pub(crate) hub: Entity<Hub>,
     scroll: Scroller,
-    replies: Rc<transcript::replies::Counts>,
+    /// Per-sync derived caches (replies, mention targets, hub stamp).
+    synced: SyncCache,
     statuses: clock::Lines,
     /// Reactions on the held messages and what reacting waits to hear.
     pub(crate) reacting: reacting::Reacting,
@@ -103,6 +104,13 @@ pub(crate) struct Conversation {
     _subscriptions: Vec<Subscription>,
 }
 
+#[derive(Default)]
+struct SyncCache {
+    replies: Rc<transcript::replies::Counts>,
+    mentions: Rc<Mentions>,
+    hub_stamp: (u64, u64, u64),
+}
+
 impl EventEmitter<ConversationEvent> for Conversation {}
 
 impl Conversation {
@@ -123,9 +131,7 @@ impl Conversation {
             cx.on_focus_in(&focus, window, |_, _, cx| {
                 cx.emit(ConversationEvent::Focused)
             }),
-            cx.observe_in(&hub, window, |this: &mut Self, _, window, cx| {
-                this.sync(window, cx);
-            }),
+            cx.observe_in(&hub, window, on_hub_notify),
             cx.observe(&draft.entity, compose::presence),
             cx.subscribe_in(&draft.entity, window, |this, _, event, window, cx| {
                 compose::handle(this, event, window, cx);
@@ -136,16 +142,15 @@ impl Conversation {
             .reactions
             .refusal(&buffer)
             .map_or(0, |refusal| refusal.serial);
-        let reacting = reacting::Reacting::new(seen_refusal, cx);
         let mut conversation = Self {
             brief: Default::default(),
             me: cx.entity().downgrade(),
             buffer,
             hub,
             scroll: Scroller::new(cx),
-            replies: Rc::default(),
+            synced: SyncCache::default(),
             statuses: clock::Lines::default(),
-            reacting,
+            reacting: reacting::Reacting::new(seen_refusal, cx),
             roster: Rc::default(),
             tiles: Rc::default(),
             decision_questions: Default::default(),
@@ -208,7 +213,9 @@ impl Conversation {
 
     /// Shows the buffer from its latest line.
     fn show_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.synced.hub_stamp = crate::hub::buffer_stamp(self.hub.read(cx), &self.buffer);
         self.refresh_roster(cx);
+        refresh_mentions(self, cx);
         self.refresh_replies(cx);
         self.refresh_statuses(cx);
         reacting::refresh(self, cx);
@@ -258,8 +265,9 @@ impl Conversation {
 
     /// Re-reads the buffer after the hub changed, keeping the reader's place.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = (self.replies.clone(), self.statuses.shown.clone());
+        let previous = (self.synced.replies.clone(), self.statuses.shown.clone());
         let ranks_changed = self.refresh_roster(cx);
+        refresh_mentions(self, cx);
         self.sync_briefing(cx);
         self.refresh_replies(cx);
         self.refresh_statuses(cx);
@@ -300,7 +308,7 @@ impl Conversation {
         crate::uploads::outgoing::follow(self, cx);
         crate::uploads::viewer::follow(self, cx);
         cx.notify();
-        if previous.0 != self.replies || previous.1 != self.statuses.shown {
+        if previous.0 != self.synced.replies || previous.1 != self.statuses.shown {
             // The thread inspector sits outside the dock's cached
             // transcript. Paint both from the updated buffer in one frame.
             window.refresh();
@@ -320,8 +328,12 @@ impl Conversation {
             .buffer(&self.buffer)
             .map(|held| {
                 let entries = &held.entries;
-                let mut changed =
-                    transcript::replies::changed_rows(rows, entries, replies, &*self.replies);
+                let mut changed = transcript::replies::changed_rows(
+                    rows,
+                    entries,
+                    replies,
+                    &*self.synced.replies,
+                );
                 changed.extend(transcript::replies::changed_rows(
                     rows,
                     entries,
@@ -355,7 +367,7 @@ impl Conversation {
             .buffer(&self.buffer)
             .map(|held| transcript::replies::counts(&self.buffer, held))
             .unwrap_or_default();
-        self.replies = Rc::new(counts);
+        self.synced.replies = Rc::new(counts);
     }
 
     /// Rebuilds the request status lines; markers held from before the
@@ -380,7 +392,7 @@ impl Conversation {
             conversation: self.me.clone(),
             virtual_row: None,
             reply_link: None,
-            mentions: mentions(self, cx),
+            mentions: Rc::clone(&self.synced.mentions),
             today: Local::now().date_naive(),
             claim: claim(self, cx),
             upload: crate::uploads::viewer::claim(&self.me),
@@ -391,7 +403,7 @@ impl Conversation {
             card: self.keyboard.at.and(self.keyboard.card.clone()),
             upload_focus: keys::focused_upload(self, cx),
             // Shared counts, not copies: each row takes a reference.
-            replies: Rc::clone(&self.replies),
+            replies: Rc::clone(&self.synced.replies),
             statuses: Rc::clone(&self.statuses.shown),
             now: chrono::Utc::now(),
             roster: Rc::clone(&self.roster),
@@ -516,6 +528,26 @@ impl Conversation {
             )))
             .children(activity)
             .into_any_element()
+    }
+}
+
+fn on_hub_notify(
+    this: &mut Conversation,
+    hub: Entity<Hub>,
+    window: &mut Window,
+    cx: &mut Context<Conversation>,
+) {
+    let needed = crate::hub::buffer_sync_needed(hub.read(cx), &this.buffer, this.synced.hub_stamp);
+    this.synced.hub_stamp = crate::hub::buffer_stamp(hub.read(cx), &this.buffer);
+    if needed {
+        this.sync(window, cx);
+    }
+}
+
+fn refresh_mentions(this: &mut Conversation, cx: &App) {
+    let next = mentions_in(this.hub.read(cx), &this.buffer, cx);
+    if *this.synced.mentions != next {
+        this.synced.mentions = Rc::new(next);
     }
 }
 
