@@ -187,14 +187,20 @@ final class IssuesStore {
             self?.activeReconciliationPlans = read.plans
             state.catalogue = read.catalogue
             state.filters = read.filters
-            state.groups = Self.mergeAndDeduplicate(
+            let merged = Self.mergeAndDeduplicate(
                 incoming: read.list.groups,
                 previous: state.rows,
-                details: state.details
+                details: state.details,
+                tab: read.tab,
+                filters: read.filters
             )
+            state.groups = merged.groups
             state.listLoading = false
             state.lastReadAt = Date()
             state.phase = .ready
+            if merged.needsRevalidation {
+                self?.requestLiveReload()
+            }
             // Rows from before an access change stay until this list replaces them; details and
             // Quick Jump matches go with their project.
             let allowed = Set(read.catalogue.projects.map(\.id))
@@ -209,81 +215,6 @@ final class IssuesStore {
             for index in state.groups.indices where state.groups[index].more == .loading {
                 state.groups[index].more = .failed
             }
-        }
-    }
-
-    /// Merges fresher same-state rows already held on screen or in the detail
-    /// cache into `incoming` and deduplicates across all workflow groups by
-    /// issue ID and version.
-    private static func mergeAndDeduplicate(
-        incoming: [IssueGroup],
-        previous: [IssueListItem],
-        details: [String: IssueDetail]
-    ) -> [IssueGroup] {
-        let mergedGroups = incoming.map { group in
-            var updated = group
-            updated.rows = mergeFreshRows(group.rows, previousRows: previous, details: details)
-            return updated
-        }
-        return deduplicateGroups(mergedGroups)
-    }
-
-    /// Substitutes fresher same-state versions already held on screen or in the
-    /// detail cache so a delayed list or continuation page never regresses a
-    /// confirmed save or newer detail read.
-    private static func mergeFreshRows(
-        _ incoming: [IssueListItem],
-        previousRows: [IssueListItem],
-        details: [String: IssueDetail]
-    ) -> [IssueListItem] {
-        var freshestByID = Dictionary(
-            previousRows.map { ($0.id, $0) },
-            uniquingKeysWith: { a, b in a.version >= b.version ? a : b }
-        )
-        for detail in details.values {
-            let candidate = detail.fields
-            if let existing = freshestByID[candidate.id] {
-                if candidate.version > existing.version {
-                    freshestByID[candidate.id] = candidate
-                }
-            } else {
-                freshestByID[candidate.id] = candidate
-            }
-        }
-        return incoming.map { row in
-            if let newer = freshestByID[row.id],
-               newer.version > row.version,
-               newer.state.id == row.state.id
-            {
-                return newer
-            }
-            return row
-        }
-    }
-
-    /// Keeps only the highest-version occurrence of each issue across all workflow
-    /// groups so an issue moved between states during multi-page reconciliation
-    /// never appears in two groups at once.
-    private static func deduplicateGroups(_ groups: [IssueGroup]) -> [IssueGroup] {
-        var winnerByID: [String: (groupIndex: Int, version: Int64)] = [:]
-        for (groupIndex, group) in groups.enumerated() {
-            for row in group.rows {
-                if let existing = winnerByID[row.id] {
-                    if row.version >= existing.version {
-                        winnerByID[row.id] = (groupIndex, row.version)
-                    }
-                } else {
-                    winnerByID[row.id] = (groupIndex, row.version)
-                }
-            }
-        }
-        return groups.enumerated().map { groupIndex, group in
-            var updated = group
-            var seenInGroup = Set<String>()
-            updated.rows = group.rows.filter { row in
-                winnerByID[row.id]?.groupIndex == groupIndex && seenInGroup.insert(row.id).inserted
-            }
-            return updated
         }
     }
 
@@ -337,7 +268,9 @@ final class IssuesStore {
                               origin.isCurrent(.reconcilePagination, token)
                         else { return }
                         if self.manualPageGroups.contains(groupKey) { continue }
-                        self.applyReconciledPage(page, to: groupKey, replaces: true)
+                        if self.applyReconciledPage(page, to: groupKey, replaces: true) {
+                            self.requestLiveReload()
+                        }
                         pagesFetched += 1
                         totalPagesFetched += 1
                     }
@@ -365,7 +298,9 @@ final class IssuesStore {
                               origin.isCurrent(.reconcilePagination, token)
                         else { return }
                         if self.manualPageGroups.contains(groupKey) { break }
-                        self.applyReconciledPage(page, to: groupKey, replaces: false)
+                        if self.applyReconciledPage(page, to: groupKey, replaces: false) {
+                            self.requestLiveReload()
+                        }
                         pagesFetched += 1
                         totalPagesFetched += 1
                     }
@@ -396,36 +331,23 @@ final class IssuesStore {
         origin.hold(.reconcilePagination, task)
     }
 
-    private func applyReconciledPage(_ page: IssuePageResponse, to groupKey: String, replaces: Bool) {
+    private func applyReconciledPage(_ page: IssuePageResponse, to groupKey: String, replaces: Bool) -> Bool {
+        var needsRevalidation = false
         mutate { state in
-            Self.applyPage(page, to: groupKey, replaces: replaces, in: &state)
+            let result = Self.applyPage(
+                page,
+                to: groupKey,
+                replaces: replaces,
+                groups: state.groups,
+                previousRows: state.rows,
+                details: state.details,
+                tab: state.tab,
+                filters: state.filters
+            )
+            state.groups = result.groups
+            needsRevalidation = result.needsRevalidation
         }
-    }
-
-    private static func applyPage(
-        _ page: IssuePageResponse,
-        to groupKey: String,
-        replaces: Bool,
-        in state: inout IssuesSnapshot
-    ) {
-        guard let index = state.groups.firstIndex(where: { $0.key == groupKey }) else { return }
-        let mergedItems = mergeFreshRows(page.items, previousRows: state.rows, details: state.details)
-        if replaces {
-            state.groups[index].rows = mergedItems
-        } else {
-            for item in mergedItems {
-                if let existingIndex = state.groups[index].rows.firstIndex(where: { $0.id == item.id }) {
-                    if item.version > state.groups[index].rows[existingIndex].version {
-                        state.groups[index].rows[existingIndex] = item
-                    }
-                } else {
-                    state.groups[index].rows.append(item)
-                }
-            }
-        }
-        state.groups[index].more = page.more
-        state.groups[index].nextCursor = page.nextCursor
-        state.groups = deduplicateGroups(state.groups)
+        return needsRevalidation
     }
 
     func select(tab: IssueListTab) async {
@@ -449,27 +371,69 @@ final class IssuesStore {
     }
 
     func loadMore(group key: String) async {
-        guard scope != nil, !snapshot.listLoading,
+        guard let origin = scope, !snapshot.listLoading,
               let index = snapshot.groups.firstIndex(where: { $0.key == key }),
               [.available, .unread, .failed].contains(snapshot.groups[index].more)
         else { return }
-        let group = snapshot.groups[index]
-        let replaces = group.more == .unread
+        let initialReplaces = snapshot.groups[index].more == .unread
+        let targetCount = activeReconciliationPlans[key]?.targetCount ?? 0
+        let tab = snapshot.tab
+        let filters = snapshot.filters
         manualPageGroups.insert(key)
         mutate { $0.groups[index].more = .loading }
-        let request = IssuePageRequest(
-            groupKey: key, stateId: group.stateId, stateKind: group.kind,
-            cursor: group.nextCursor, tab: snapshot.tab, filters: snapshot.filters
-        )
-        await start(.page(key), .account) { service in
-            try await service.loadMoreIssues(request)
-        } apply: { state, page in
-            Self.applyPage(page, to: key, replaces: replaces, in: &state)
-        } otherwise: { state, _ in
-            if let index = state.groups.firstIndex(where: { $0.key == key }) {
-                state.groups[index].more = .failed
+        let token = origin.claim(.page(key))
+        let service = service
+        let task = Task { [weak self] in
+            defer {
+                if origin.finish(.page(key), token), origin === self?.scope {
+                    self?.activeReconciliationPlans.removeValue(forKey: key)
+                }
             }
-        }?.value
+            guard let self else { return }
+            var replaces = initialReplaces
+            var pagesFetched = 0
+            let maxPagesPerGroup = 10
+            while pagesFetched < maxPagesPerGroup,
+                  !Task.isCancelled,
+                  origin === self.scope,
+                  origin.isCurrent(.page(key), token),
+                  let group = self.snapshot.groups.first(where: { $0.key == key }),
+                  pagesFetched == 0 || (group.rows.count < targetCount && group.more == .available)
+            {
+                let request = IssuePageRequest(
+                    groupKey: key, stateId: group.stateId, stateKind: group.kind,
+                    cursor: replaces ? nil : group.nextCursor, tab: tab, filters: filters
+                )
+                do {
+                    let page = try await service.loadMoreIssues(request)
+                    guard !Task.isCancelled, origin === self.scope, origin.isCurrent(.page(key), token) else { return }
+                    if self.applyReconciledPage(page, to: key, replaces: replaces) {
+                        self.requestLiveReload()
+                    }
+                    replaces = false
+                    pagesFetched += 1
+                } catch is CancellationError {
+                    return
+                } catch let error as IssueServiceError where error == .failure(.deviceRevoked) {
+                    if self.scope != nil { self.onRevoked() }
+                    return
+                } catch let error as IssueServiceError where error == .failure(.forbidden) {
+                    if origin === self.scope, origin.isCurrent(.page(key), token) { self.refuse() }
+                    return
+                } catch {
+                    if origin === self.scope, origin.isCurrent(.page(key), token) {
+                        self.mutate { state in
+                            if let idx = state.groups.firstIndex(where: { $0.key == key }) {
+                                state.groups[idx].more = .failed
+                            }
+                        }
+                    }
+                    return
+                }
+            }
+        }
+        origin.hold(.page(key), task)
+        await task.value
     }
 
     func quickJump(_ query: String) async {

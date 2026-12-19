@@ -654,6 +654,119 @@ final class IssuesStoreLiveTests: XCTestCase {
         pagedStore.end()
     }
 
+    func testManualLoadMoreDuringReconciliationPreservesRestoredDepth() async throws {
+        let pagedService = GatedIssuesService(pageSize: 1)
+        let pagedStore = IssuesStore(
+            service: pagedService,
+            drafts: DraftStore(),
+            debounce: .zero,
+            sleep: { _ in }
+        )
+        pagedService.setPassThrough(true)
+        await pagedStore.select(tab: .all)
+
+        let pagedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
+        // Load all available pages in the group (at least 2 rows; load up to 3 if present).
+        var loadedDepth = 1
+        while loadedDepth < 3,
+              pagedStore.snapshot.groups.first(where: { $0.key == pagedGroup.key })?.more == .available
+        {
+            await pagedStore.loadMore(group: pagedGroup.key)
+            loadedDepth = pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count ?? loadedDepth
+        }
+        XCTAssertGreaterThanOrEqual(loadedDepth, 2)
+        let targetRow = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.first)
+
+        pagedStore.setForeground(true)
+        await eventually { !pagedService.openSubscriptions.isEmpty }
+
+        // Start a live reload and hold background reconciliation on its first continuation page.
+        let edit = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: targetRow.id, title: "Live refresh"))
+        pagedService.setPassThrough(false)
+        pagedService.send(.issueChanged(change(edit, version: edit.fields.version)))
+        let heldPage = await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "list")
+            return !pagedStore.snapshot.listLoading && pagedService.pending.contains { $0.kind == "page" }
+        }
+        XCTAssertTrue(heldPage)
+
+        // Tap "Load more" manually while background reconciliation is blocked; release everything afterwards.
+        let manualTask = Task { await pagedStore.loadMore(group: pagedGroup.key) }
+        pagedService.setPassThrough(true)
+        for pending in pagedService.pending { pagedService.release(pending.id) }
+        await manualTask.value
+
+        let finalCount = pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count ?? 0
+        XCTAssertGreaterThanOrEqual(
+            finalCount,
+            loadedDepth,
+            "tapping Load more during reconciliation must preserve the previously loaded page depth"
+        )
+        pagedStore.end()
+    }
+
+    func testDelayedPageDoesNotReinsertReassignedIssueIntoAssignedToMeList() async throws {
+        let pagedService = GatedIssuesService(pageSize: 1)
+        let pagedStore = IssuesStore(
+            service: pagedService,
+            drafts: DraftStore(),
+            debounce: .zero,
+            sleep: { _ in }
+        )
+        pagedService.setPassThrough(true)
+        // Use the My issues tab (assigned-to-me filter) with at least two rows in one group.
+        await pagedStore.select(tab: .all)
+        var assignedFilter = pagedStore.snapshot.filters
+        assignedFilter.assignedToMe = true
+        await pagedStore.setFilters(assignedFilter)
+
+        let group = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
+        await pagedStore.loadMore(group: group.key)
+        let rows = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == group.key }?.rows)
+        XCTAssertGreaterThanOrEqual(rows.count, 2)
+        let pageOneRow = rows[0]
+        let pageTwoRow = rows[1]
+        await pagedStore.open(pageTwoRow.id)
+
+        pagedStore.setForeground(true)
+        await eventually { !pagedService.openSubscriptions.isEmpty }
+
+        // Capture page 2 while pageTwoRow is still assigned to the current user, then unassign it before page 2 lands.
+        let edit = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: pageOneRow.id, title: "Assigned refresh"))
+        pagedService.setSnapshotPagesBeforeGate(true)
+        pagedService.setPassThrough(false)
+        pagedService.send(.issueChanged(change(edit, version: edit.fields.version)))
+        let sawPage = await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "list")
+            return pagedService.pending.contains { $0.kind == "page" }
+        }
+        XCTAssertTrue(sawPage)
+        let pendingPageIDs = pagedService.pending.filter { $0.kind == "page" }.map(\.id)
+
+        let reassignTask = Task { await pagedStore.changeAssignee(pageTwoRow.id, to: nil) }
+        let sawWrite = await eventually { pagedService.pending.contains { $0.kind == "write" } }
+        XCTAssertTrue(sawWrite)
+        pagedService.release(kind: "write")
+        await reassignTask.value
+        XCTAssertNil(pagedStore.snapshot.details[pageTwoRow.id]?.fields.assignee)
+
+        // Release the delayed page-2 response captured before reassignment; it must NOT insert the unassigned issue.
+        for id in pendingPageIDs { pagedService.release(id) }
+        await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "list")
+            pagedService.release(kind: "page")
+            return pagedService.pending.isEmpty && !pagedStore.snapshot.listLoading
+        }
+        XCTAssertNil(
+            pagedStore.snapshot.rows.first { $0.id == pageTwoRow.id },
+            "delayed page must not insert a reassigned issue into an assigned-to-me list"
+        )
+        pagedStore.end()
+    }
+
     func testStaleWriteDoesNotEvictFreshlyReopenedClosedDetail() async throws {
         let target = try XCTUnwrap(store.snapshot.rows.first { $0.id != "issue-sub-101" })
         service.setPassThrough(true)
