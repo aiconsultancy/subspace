@@ -104,16 +104,14 @@ esac
 arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
 runtime=$here/lib/runtime.py
-# The payload's rows, checked complete before anything changes, and installed from below.
-if [[ $action != uninstall ]]; then
-    rows=$(python3 "$here/lib/payload.py")
-fi
+payload_rows() { python3 "$here/lib/payload.py"; }
 
 if "$dry_run"; then
     command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
+        rows=$(payload_rows)
         plan=(plan "$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
@@ -205,7 +203,11 @@ disable_units() {
     fi
 }
 
-revoke_engineer_sudo() { rm -f -- /etc/sudoers.d/ss-fleet-engineer; }
+revoke_engineer_sudo() {
+    local path=/etc/sudoers.d/ss-fleet-engineer
+    [[ -L $path || ! -d $path ]] || die "$path is a directory, not the Chief Engineer's rule."
+    rm -f -- "$path"
+}
 
 uninstall() {
     local unit
@@ -473,6 +475,7 @@ fi
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
+rows=$(payload_rows)
 python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
 [[ -e $scratch/engineer-sudo ]] || revoke_engineer_sudo
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
