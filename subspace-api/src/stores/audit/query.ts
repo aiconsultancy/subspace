@@ -1,11 +1,17 @@
 import {
   and,
+  asc,
+  desc,
   eq,
+  gt,
   gte,
   inArray,
   isNotNull,
+  lt,
   lte,
   notInArray,
+  or,
+  sql,
   type SQL,
   type SQLWrapper,
 } from "drizzle-orm";
@@ -16,18 +22,34 @@ import type { AuditFilter, AuditStore } from "./contract";
 
 type AuditColumns = Pick<
   typeof postgres.auditLogs | typeof sqlite.auditLogs,
-  "organisationId" | "projectId" | "action" | "entityType" | "entityId" | "actorId" | "occurredAt"
+  | "id"
+  | "organisationId"
+  | "projectId"
+  | "action"
+  | "entityType"
+  | "entityId"
+  | "actorId"
+  | "occurredAt"
 >;
+
+export type AuditReadPlan = {
+  readonly where: SQL | undefined;
+  readonly orderBy: readonly [SQL, SQL];
+  readonly limit: number | undefined;
+};
 
 /** Share the query predicates; the native columns still encode parameters for their own engine. */
 export function auditSelection(
   logs: AuditColumns,
-  read: (where: SQL | undefined) => ReturnType<AuditStore["select"]>,
+  read: (plan: AuditReadPlan) => ReturnType<AuditStore["select"]>,
   readableProjects: (filter: AuditFilter, policy: InitiativePolicy) => SQLWrapper,
+  milliseconds = sql`${logs.occurredAt}`,
 ): AuditStore["select"] {
-  return (filter) =>
-    read(
-      and(
+  return (filter) => {
+    const after = filter.after;
+    const afterTime = after ? sql.param(after.createdAt, logs.occurredAt) : undefined;
+    return read({
+      where: and(
         eq(logs.organisationId, filter.organisationId),
         filter.agentVisibleOnly ? isNotNull(logs.projectId) : undefined,
         filter.hiddenActions.length
@@ -44,6 +66,12 @@ export function auditSelection(
         filter.actorId ? eq(logs.actorId, filter.actorId) : undefined,
         filter.from ? gte(logs.occurredAt, filter.from) : undefined,
         filter.to ? lte(logs.occurredAt, filter.to) : undefined,
+        after && afterTime
+          ? or(lt(milliseconds, afterTime), and(eq(milliseconds, afterTime), gt(logs.id, after.id)))
+          : undefined,
       ),
-    );
+      orderBy: [desc(milliseconds), asc(logs.id)],
+      limit: filter.limit,
+    });
+  };
 }

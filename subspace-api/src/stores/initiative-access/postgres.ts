@@ -59,8 +59,11 @@ export function postgresInitiativeAuthorisation(db: Reader) {
   });
 }
 
-export const { readableProjects: readableProjectIds, readableIssues: readableIssueIds } =
-  readableIds(projects, issues);
+export const {
+  readableProjects: readableProjectIds,
+  readableIssues: readableIssueIds,
+  readableIssueExists,
+} = readableIds(projects, issues);
 
 export function lookupReadableIssuePostgres(
   db: Reader,

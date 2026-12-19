@@ -508,6 +508,33 @@ describe("SQLite file lifecycle", () => {
     });
   });
 
+  test("an ordinary open applies WAL memory PRAGMAs without changing durability", async () => {
+    await withDirectory(async (dir) => {
+      const path = join(dir, "subspace.db");
+      const folder = join(dir, "migrations");
+      await writeMigrations(folder, [items]);
+      await migrate(path, folder);
+      const pragmas = await runScoped(
+        Effect.gen(function* () {
+          const db = yield* openSqlite(path);
+          const [journal] = yield* db.all<{ journal_mode: string }>(sql`PRAGMA journal_mode`);
+          const [cacheSize] = yield* db.all<{ cache_size: number }>(sql`PRAGMA cache_size`);
+          const [tempStore] = yield* db.all<{ temp_store: number }>(sql`PRAGMA temp_store`);
+          return {
+            journalMode: journal?.journal_mode,
+            cacheSize: cacheSize?.cache_size,
+            tempStore: tempStore?.temp_store,
+          };
+        }),
+      );
+      expect(pragmas).toEqual({
+        journalMode: "wal",
+        cacheSize: -65536,
+        tempStore: 2,
+      });
+    });
+  });
+
   test("a rolled back transaction keeps its rows out and runs no commit callback", async () => {
     await withDirectory(async (dir) => {
       const path = join(dir, "subspace.db");

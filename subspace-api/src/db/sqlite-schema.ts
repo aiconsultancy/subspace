@@ -1288,6 +1288,7 @@ export const issueActivity = sqliteTable(
       t.issueId,
       t.createdAt,
     ),
+    index("issue_activity_head_idx").on(t.organisationId, t.issueId, t.createdAt, t.id),
     foreignKey({
       columns: [t.organisationId, t.issueId],
       foreignColumns: [issues.organisationId, issues.id],
@@ -2026,6 +2027,9 @@ export const issueNotifications = sqliteTable(
       t.createdAt,
       t.id,
     ),
+    index("issue_notifications_unread_idx")
+      .on(t.organisationId, t.userId, t.createdAt, t.id)
+      .where(sql`${t.readAt} is null`),
     enumCheck("issue_notifications", t.type, notificationTypes),
     foreignKey({
       columns: [t.organisationId, t.userId],

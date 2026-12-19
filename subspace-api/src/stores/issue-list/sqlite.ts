@@ -21,19 +21,23 @@ const terminalStateTypes: ReadonlySet<string> = new Set(["completed", "canceled"
 const stateOrder = (state: typeof sqlite.states.$inferSelect) =>
   `${sqlite.stateTypes.indexOf(state.type)}:${String(state.position).padStart(8, "0")}`;
 
+export function countIssuesSqliteInTx(
+  tx: Pick<SqliteDatabase, "all" | "select">,
+  member: Member,
+  filters: IssueFilter,
+) {
+  return Effect.gen(function* () {
+    const parent = yield* resolveParentSqlite(tx, member, filters.parent);
+    const { where } = yield* issueConditionsSqlite(tx, member, filters, parent);
+    const [row] = yield* tx.all<{ count: number }>(
+      boundedIssueCount(sqlite, member.organisationId, where),
+    );
+    return row!.count;
+  });
+}
+
 export function countIssuesSqlite(db: SqliteDatabase, member: Member, filters: IssueFilter) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) =>
-      Effect.gen(function* () {
-        const parent = yield* resolveParentSqlite(tx, member, filters.parent);
-        const { where } = yield* issueConditionsSqlite(tx, member, filters, parent);
-        const [row] = yield* tx.all<{ count: number }>(
-          boundedIssueCount(sqlite, member.organisationId, where),
-        );
-        return row!.count;
-      }),
-    ),
-  );
+  return sqliteReadSnapshot(db.transaction((tx) => countIssuesSqliteInTx(tx, member, filters)));
 }
 
 export function listIssuesSqlite(

@@ -102,6 +102,9 @@ function openWritable(path: AbsolutePath): Effect.Effect<SqliteDatabase, SqliteE
     );
     if (pragma?.foreign_keys !== 1)
       return yield* Effect.fail(new SqliteError({ reason: "ForeignKeysOff" }));
+    // Effect's writable SQLite client enables WAL mode; tune per-connection memory without weakening durability.
+    yield* client`PRAGMA cache_size = -65536`.pipe(Effect.mapError(connectionFailure));
+    yield* client`PRAGMA temp_store = MEMORY`.pipe(Effect.mapError(connectionFailure));
     return yield* makeWithDefaults().pipe(Effect.provideService(SqliteClient, client));
   });
 }

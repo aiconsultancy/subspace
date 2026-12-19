@@ -26,7 +26,11 @@ type Db = (typeof Database)["Service"];
  */
 export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentStore {
   const org = member.organisationId;
-  const query = commentQueries({ comments, users, issueActivity, decisions }, org);
+  const query = commentQueries(
+    { comments, users, issueActivity, decisions },
+    org,
+    sql`date_trunc('milliseconds', ${issueActivity.createdAt})`,
+  );
   const { scoped } = postgresInitiativeAuthorisation(db);
   const commentSelection = () =>
     db
@@ -43,6 +47,10 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectPostgres(db, organisationId, reference, policy),
     commentRows: (issueId, commentId) => commentSelection().where(query.rows(issueId, commentId)),
+    commentRowsByIds: (issueId, commentIds) =>
+      commentIds.length
+        ? commentSelection().where(query.rowsByIds(issueId, commentIds))
+        : Effect.succeed([]),
     discussionRows: (issueId, archived) =>
       commentSelection().where(query.discussion(issueId, archived)),
     threadRows: (issueId, rootId) => commentSelection().where(query.thread(issueId, rootId)),
@@ -60,12 +68,15 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
         .pipe(Effect.map((rows) => rows[0]?.count ?? 0)),
     mentionPeople: (ids) => mentionPeople(db, member, [...ids]),
     media: (issueId, body, strict) => localMedia(db, member, issueId, body, strict),
-    timeline: (issueId) =>
-      db
+    timeline: (issueId, page) => {
+      const base = db
         .select({ event: issueActivity, actor: users })
         .from(issueActivity)
         .leftJoin(users, query.actorJoin)
-        .where(query.timeline(issueId)),
+        .where(query.timeline(issueId, page?.after))
+        .orderBy(...query.timelineOrder);
+      return page?.limit === undefined ? base : base.limit(page.limit);
+    },
     visibleTimelineData: (projectId, entries) =>
       Effect.flatMap(scoped(member), (policy) =>
         scopeWorkReferences(

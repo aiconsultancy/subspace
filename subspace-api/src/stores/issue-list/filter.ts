@@ -32,8 +32,6 @@ export function issueConditionsSqlite(
         {
           tables: sqlite,
           calendar: alias(sqlite.cycles, "calendar"),
-          // Wrap the column to compare unencoded text rather than binding through the UUID codec.
-          textId: (column) => sql`${column}`,
           cycleNumber: sql`cast(${sqlite.cycles.number} as text)`,
           stateName: sqlite.states.nameKey,
           search: sqliteLiteralSearch,

@@ -1,5 +1,5 @@
 import { decisionDetailWith } from "./answer-history";
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
@@ -33,7 +33,8 @@ import {
   decisionNotFound,
   decisionViewWith,
   groupDecisionLinks,
-  pageRevisions,
+  paginateRevisionsWith,
+  preloadDecisionListReads,
   relatedDecisionIds,
   requireNotWaiting,
   revisionDetailWith,
@@ -274,6 +275,7 @@ export function listDecisionsSqlite(
           access.policy,
         );
         const related = yield* relatedSummariesSqlite(tx, member, items, access.policy);
+        yield* preloadDecisionListReads(access.reads, items);
         const last = items.at(-1);
         return {
           items: yield* Effect.forEach(items, (row) =>
@@ -340,8 +342,38 @@ export function listRevisionsSqlite(
     db.transaction((tx) =>
       Effect.gen(function* () {
         const access = yield* loadAccessSqlite(tx, member);
-        const { current, rows } = yield* revisionsSqlite(tx, member, access, id);
-        return yield* pageRevisions(member, current, rows, query);
+        const { row, links, related } = yield* currentDecisionProjection(tx, member, access, id);
+        const current = yield* decisionViewWith(access, row, links, related);
+        const baseWhere = decisionQueries(schema, member.organisationId).revisions(current.id);
+        return yield* paginateRevisionsWith(
+          member,
+          current,
+          query,
+          (afterNumber, pageLimit) =>
+            tx
+              .select({
+                id: decisionRevisions.id,
+                number: decisionRevisions.number,
+                savedAt: decisionRevisions.savedAt,
+                changedFields: decisionRevisions.changedFields,
+                savedBy: decisionRevisions.savedBy,
+              })
+              .from(decisionRevisions)
+              .where(
+                afterNumber === undefined
+                  ? baseWhere
+                  : and(baseWhere, lt(decisionRevisions.number, afterNumber)),
+              )
+              .orderBy(desc(decisionRevisions.number))
+              .limit(pageLimit),
+          () =>
+            tx
+              .select({ id: decisionRevisions.id })
+              .from(decisionRevisions)
+              .where(baseWhere)
+              .limit(1)
+              .pipe(Effect.map(([found]) => Boolean(found))),
+        );
       }),
     ),
   );

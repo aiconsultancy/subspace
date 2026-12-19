@@ -1,9 +1,10 @@
 import type { AnswerChangeItem } from "./answer-history";
 import { Effect } from "effect";
+import { approvalTarget } from "../../decision-choices";
 import { withQuotedEvidenceNull } from "../../decision-provenance";
 import { type Member, memberKind } from "../../identity";
-import { page } from "../../paging";
-import { validationProblem } from "../../problems";
+import { cursorAfter, cursorAnchor } from "../../paging";
+import { problem, validationProblem } from "../../problems";
 import type { decisions, projects } from "../../schema";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
 import {
@@ -134,10 +135,40 @@ export type DecisionAccess = {
   readonly actionPolicy: InitiativePolicy | null;
 };
 
-export function decisionAccessWith(
+export function preloadDecisionListReads<
+  R extends ApprovalReads & {
+    readonly preloadMembers: (ids: readonly string[]) => Effect.Effect<void, unknown>;
+    readonly preloadDocumentTypes: (
+      refs: readonly NonNullable<ReturnType<typeof approvalTarget>>["target"][],
+    ) => Effect.Effect<void, unknown>;
+    readonly preloadPlacements: (initiativeIds: readonly string[]) => Effect.Effect<void, unknown>;
+  },
+>(reads: R, items: readonly DecisionJoin[]) {
+  return Effect.gen(function* () {
+    const memberIds: string[] = [];
+    const targetRefs: NonNullable<ReturnType<typeof approvalTarget>>["target"][] = [];
+    const initiativeIds: string[] = [];
+    for (const { decision, project } of items) {
+      if (decision.assigneeId) memberIds.push(decision.assigneeId);
+      for (const userId of Object.values(project.humanApprovalApprovers)) memberIds.push(userId);
+      const approval = approvalTarget(decision.choices);
+      if (approval) {
+        targetRefs.push(approval.target);
+        if (project.initiativeId && decision.status === "proposed" && !project.archivedAt) {
+          initiativeIds.push(project.initiativeId);
+        }
+      }
+    }
+    if (memberIds.length) yield* reads.preloadMembers(memberIds);
+    if (targetRefs.length) yield* reads.preloadDocumentTypes(targetRefs);
+    if (initiativeIds.length) yield* reads.preloadPlacements(initiativeIds);
+  });
+}
+
+export function decisionAccessWith<R extends ApprovalReads>(
   member: DecisionScope,
   authorisation: ReturnType<typeof initiativeAuthorisation>,
-  reads: ApprovalReads,
+  reads: R,
 ) {
   return Effect.gen(function* () {
     const policy = yield* authorisation.scoped(member);
@@ -419,7 +450,12 @@ export function decisionCounts(
   return counts;
 }
 
-export function revisionItem(row: RevisionRecord): RevisionItem {
+export type RevisionSummaryRow = Pick<
+  RevisionRecord,
+  "id" | "number" | "savedAt" | "changedFields" | "savedBy"
+>;
+
+export function revisionItem(row: RevisionSummaryRow): RevisionItem {
   return {
     id: row.id,
     number: row.number,
@@ -429,41 +465,84 @@ export function revisionItem(row: RevisionRecord): RevisionItem {
   };
 }
 
+export function syntheticRevision(current: DecisionDto): RevisionRecord {
+  return {
+    id: current.id,
+    number: current.revisionNumber,
+    savedAt: new Date(current.updatedAt),
+    savedBy: current.recordedBy,
+    snapshot: current,
+    changedFields: [],
+  };
+}
+
 /** Saved revisions in ascending order, or the current decision as the only revision when none were saved. */
 export function revisionHistory(
   current: DecisionDto,
   rows: readonly RevisionRecord[],
 ): readonly RevisionRecord[] {
-  if (rows.length) return rows;
-  return [
-    {
-      id: current.id,
-      number: current.revisionNumber,
-      savedAt: new Date(current.updatedAt),
-      savedBy: current.recordedBy,
-      snapshot: current,
-      changedFields: [],
-    },
-  ];
+  return rows.length ? rows : [syntheticRevision(current)];
 }
 
-export function pageRevisions(
+const revisionScope = (scope: DecisionScope, decisionId: string) => ({
+  org: scope.organisationId,
+  decisionId,
+});
+
+const revisionKey = (number: number) => String(2147483647 - number).padStart(10, "0");
+
+export function readRevisionCursor(scope: DecisionScope, decisionId: string, cursor?: string) {
+  return Effect.flatMap(cursorAnchor(revisionScope(scope, decisionId), cursor), (anchor) => {
+    if (anchor === undefined) return Effect.succeed(undefined);
+    if (/^\d{10}$/u.test(anchor)) {
+      const revision = 2147483647 - Number(anchor);
+      if (revision >= -2147483648 && revision <= 2147483647) {
+        return Effect.succeed(revision);
+      }
+    }
+    return Effect.fail(problem(400, "The cursor is invalid for these filters."));
+  });
+}
+
+function revisionPage(
   scope: DecisionScope,
-  current: { readonly id: string },
-  rows: readonly RevisionRecord[],
-  query: { readonly limit?: number; readonly cursor?: string },
+  decisionId: string,
+  rows: readonly RevisionSummaryRow[],
+  limit = 50,
 ) {
-  const key = (row: RevisionRecord) => String(2147483647 - row.number).padStart(10, "0");
-  return Effect.map(
-    page(
-      [...rows].reverse(),
-      { org: scope.organisationId, decisionId: current.id },
-      key,
-      query.limit,
-      query.cursor,
-    ),
-    (result) => ({ ...result, items: result.items.map(revisionItem) }),
-  );
+  const items = rows.slice(0, limit);
+  const last = items.at(-1);
+  return {
+    items: items.map(revisionItem),
+    nextCursor:
+      last !== undefined && rows.length > limit
+        ? cursorAfter(revisionScope(scope, decisionId), revisionKey(last.number))
+        : null,
+  };
+}
+
+export function paginateRevisionsWith<E, R>(
+  scope: DecisionScope,
+  current: DecisionDto,
+  query: { readonly limit?: number; readonly cursor?: string },
+  readPage: (
+    afterNumber: number | undefined,
+    limit: number,
+  ) => Effect.Effect<readonly RevisionSummaryRow[], E, R>,
+  hasSaved: () => Effect.Effect<boolean, E, R>,
+) {
+  return Effect.gen(function* () {
+    const afterNumber = yield* readRevisionCursor(scope, current.id, query.cursor);
+    const limit = query.limit ?? 50;
+    const rows = yield* readPage(afterNumber, limit + 1);
+    if (rows.length > 0) return revisionPage(scope, current.id, rows, limit);
+    if (afterNumber === undefined || current.revisionNumber < afterNumber) {
+      if (!(yield* hasSaved())) {
+        return revisionPage(scope, current.id, [syntheticRevision(current)], limit);
+      }
+    }
+    return revisionPage(scope, current.id, [], limit);
+  });
 }
 
 /**

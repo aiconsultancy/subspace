@@ -2,6 +2,7 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { Member } from "../../identity";
 import type { mediaDescriptor } from "../../issue-media";
+import type { InboxCursorAnchor } from "../../paging";
 import type { problem } from "../../problems";
 import type { comments, decisions, issueActivity, issues, users } from "../../schema";
 import type { AuditFields } from "../audit/contract";
@@ -44,6 +45,11 @@ export type IssueCommentReadStore = {
   readonly issueByReference: (reference: string) => Query<CommentIssue | undefined, ScopeProblem>;
   /** The comments on an issue, or the one comment with `commentId`, each with its author. */
   readonly commentRows: (issueId?: string, commentId?: string) => Query<readonly CommentRecord[]>;
+  /** A batch of comments on one issue by ID, each with its author. */
+  readonly commentRowsByIds: (
+    issueId: string,
+    commentIds: readonly string[],
+  ) => Query<readonly CommentRecord[]>;
   /** All comments in the active or archived discussion on an issue. */
   readonly discussionRows: (issueId: string, archived: boolean) => Query<readonly CommentRecord[]>;
   /** A root and its direct replies, including removed comments, each with its author. */
@@ -59,7 +65,10 @@ export type IssueCommentReadStore = {
     body: string | null | undefined,
     strict: boolean,
   ) => Effect.Effect<readonly CommentMedia[], EffectDrizzleQueryError | MediaProblem>;
-  readonly timeline: (issueId: string) => Query<readonly CommentTimelineEntry[]>;
+  readonly timeline: (
+    issueId: string,
+    page?: { readonly after?: InboxCursorAnchor; readonly limit?: number },
+  ) => Query<readonly CommentTimelineEntry[]>;
   readonly visibleTimelineData: (
     projectId: string,
     entries: readonly CommentTimelineEntry[],

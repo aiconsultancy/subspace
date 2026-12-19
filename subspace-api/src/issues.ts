@@ -284,20 +284,22 @@ export const listIssuesPostgres = (db: Db, member: Member, query: typeof IssueQu
     );
   });
 
+export const countIssuesPostgresInTx = (tx: Db, member: Member, filters: IssueFilter) =>
+  Effect.gen(function* () {
+    const parent = yield* resolveParent(tx, member, filters.parent);
+    const { where } = yield* issueConditions(tx, member, filters, parent);
+    const [row] = yield* tx.execute<{ count: number }>(
+      boundedIssueCount({ issues, projects, states, cycles }, member.organisationId, where),
+      "objects",
+    );
+    return row!.count;
+  });
+
 export const countIssuesPostgres = (db: Db, member: Member, filters: IssueFilter) =>
-  db.transaction(
-    (tx) =>
-      Effect.gen(function* () {
-        const parent = yield* resolveParent(tx, member, filters.parent);
-        const { where } = yield* issueConditions(tx, member, filters, parent);
-        const [row] = yield* tx.execute<{ count: number }>(
-          boundedIssueCount({ issues, projects, states, cycles }, member.organisationId, where),
-          "objects",
-        );
-        return row!.count;
-      }),
-    { isolationLevel: "repeatable read", accessMode: "read only" },
-  );
+  db.transaction((tx) => countIssuesPostgresInTx(tx, member, filters), {
+    isolationLevel: "repeatable read",
+    accessMode: "read only",
+  });
 
 export const listIssues = (member: Member, query: typeof IssueQuery.Type) =>
   onBackend({

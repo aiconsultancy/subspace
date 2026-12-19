@@ -6,7 +6,7 @@ import { waitingForInitiative } from "./initiative-policy";
 import { Version } from "./initiative-contract";
 import { IssueFilter } from "./issue-contract";
 import type { IssueFilter as IssueFilters } from "./issue-filter";
-import { countIssuesPostgres } from "./issues";
+import { countIssuesPostgresInTx } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
@@ -22,7 +22,8 @@ import {
   type ViewRecord,
 } from "./stores/issue-views/contract";
 import type { InitiativePolicy } from "./stores/initiative-access/policy";
-import { countIssuesSqlite } from "./stores/issue-list/sqlite";
+import { sqliteReadSnapshot } from "./db/sqlite";
+import { countIssuesSqliteInTx } from "./stores/issue-list/sqlite";
 import { IssueCountLimit } from "./stores/issue-list/query";
 import { issueViewReadsPostgres, issueViewStorePostgres } from "./stores/issue-views/postgres";
 import { issueViewReadsSqlite, issueViewStoreSqlite } from "./stores/issue-views/sqlite";
@@ -311,6 +312,76 @@ function viewDto(
   });
 }
 
+function preloadViewReferences(
+  reads: IssueViewReads,
+  member: Member,
+  policy: InitiativePolicy | null,
+  definitions: readonly ViewDefinition[],
+) {
+  return Effect.gen(function* () {
+    const groups = new Map<
+      string,
+      {
+        readonly filter: ReferenceFilter;
+        readonly projectId: string | undefined;
+        readonly ids: Set<string>;
+      }
+    >();
+    const add = (filter: ReferenceFilter, projectId: string | undefined, id: string) => {
+      const key = `${filter}:${projectId ?? ""}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = { filter, projectId, ids: new Set() };
+        groups.set(key, group);
+      }
+      group.ids.add(id);
+    };
+    for (const definition of definitions) {
+      if (definition.projectId) add("projects", undefined, definition.projectId);
+      const filters = definition.filters;
+      if (!filters) continue;
+      for (const filter of referenceFilters) {
+        const values = filters[filter];
+        if (!values) continue;
+        for (const value of values) {
+          if (isUuid(value)) add(filter, definition.projectId, value);
+        }
+      }
+    }
+    const cache = new Map<string, Map<string, ReferenceOption>>();
+    for (const [key, group] of groups) {
+      const rows = yield* reads.references(
+        member,
+        policy,
+        group.filter,
+        [...group.ids],
+        group.projectId,
+      );
+      cache.set(
+        key,
+        new Map(
+          rows.map((row) => [group.filter === "projects" ? row.id.toLowerCase() : row.id, row]),
+        ),
+      );
+    }
+    const cachedReads: IssueViewReads = {
+      ...reads,
+      references: (scope, scopePolicy, filter, ids, projectId) => {
+        const key = `${filter}:${projectId ?? ""}`;
+        const bucket = cache.get(key);
+        if (!bucket) return reads.references(scope, scopePolicy, filter, ids, projectId);
+        return Effect.succeed(
+          ids.flatMap((id) => {
+            const found = bucket.get(filter === "projects" ? id.toLowerCase() : id);
+            return found ? [found] : [];
+          }),
+        );
+      },
+    };
+    return cachedReads;
+  });
+}
+
 export function listViewsWith<E, R>(
   reads: IssueViewReads,
   member: Member,
@@ -329,9 +400,13 @@ export function listViewsWith<E, R>(
       query.limit,
       query.cursor,
     );
+    const definitions = yield* Effect.forEach(result.items, ({ row }) =>
+      Schema.decodeUnknownEffect(Definition)(row.definition),
+    );
+    const batchedReads = yield* preloadViewReferences(reads, member, policy, definitions);
     const items = yield* Effect.forEach(result.items, ({ row, owner }) =>
       Effect.gen(function* () {
-        const view = yield* viewDto(reads, member, policy, row, owner);
+        const view = yield* viewDto(batchedReads, member, policy, row, owner);
         const { matchesNone, query: filters } = issueFilter(member, view.effectiveDefinition);
         const empty = matchesNone || view.resolution.unavailable.some((ref) => ref.wholeFilter);
         const matches = empty ? 0 : yield* count(member, filters);
@@ -459,12 +534,20 @@ function viewAudit(tx: IssueViewEdits, member: Member, row: ViewRecord, action: 
 export const listViews = (member: Member, query: { limit?: number; cursor?: string }) =>
   onBackend({
     postgres: (db) =>
-      listViewsWith(issueViewReadsPostgres(db), member, query, (scope, filters) =>
-        countIssuesPostgres(db, scope, filters),
+      db.transaction(
+        (tx) =>
+          listViewsWith(issueViewReadsPostgres(tx), member, query, (scope, filters) =>
+            countIssuesPostgresInTx(tx, scope, filters),
+          ),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
     sqlite: ({ db }) =>
-      listViewsWith(issueViewReadsSqlite(db), member, query, (scope, filters) =>
-        countIssuesSqlite(db, scope, filters),
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          listViewsWith(issueViewReadsSqlite(tx), member, query, (scope, filters) =>
+            countIssuesSqliteInTx(tx, scope, filters),
+          ),
+        ),
       ),
   });
 

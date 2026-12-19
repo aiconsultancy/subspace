@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { readableProjectIds, scopedInitiativePolicy } from "../../initiative-policy";
@@ -24,8 +25,16 @@ export function postgresAuditStore(db: EffectPgDatabase): AuditStore {
       ),
     select: auditSelection(
       auditLogs,
-      (where) => db.select().from(auditLogs).where(where),
+      ({ where, orderBy, limit }) => {
+        const base = db
+          .select()
+          .from(auditLogs)
+          .where(where)
+          .orderBy(...orderBy);
+        return limit === undefined ? base : base.limit(limit);
+      },
       readableProjectIds,
+      sql`date_trunc('milliseconds', ${auditLogs.occurredAt})`,
     ),
     workReferences: postgresWorkReferenceStore(db),
   };

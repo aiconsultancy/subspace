@@ -9,7 +9,7 @@ import type {
   ResolveComment,
 } from "../../issue-contract";
 import { validatedMentionsWith } from "../../mentions";
-import { byKey, cursorAfter, page } from "../../paging";
+import { byKey, cursorAfter, encodeInboxCursor, page, readInboxCursor } from "../../paging";
 import { problem } from "../../problems";
 import { person } from "../../projects";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
@@ -20,7 +20,6 @@ import { activityDto } from "../issue-summary/summary";
 import type {
   CommentRecord,
   CommentRow,
-  CommentTimelineEntry,
   CommentUpdate,
   IssueCommentReadStore,
   IssueCommentStore,
@@ -40,9 +39,6 @@ export type CommentQuery = {
 
 export const commentKey = ({ comment }: Pick<CommentRecord, "comment">) =>
   `${dateTime(comment.createdAt)}:${comment.id}`;
-
-const timelineKey = ({ event }: CommentTimelineEntry) =>
-  `${String(Number.MAX_SAFE_INTEGER - event.createdAt.valueOf()).padStart(16, "0")}:${event.id}`;
 
 function requireIssue(store: Pick<IssueCommentReadStore, "issueByReference">, reference: string) {
   return Effect.gen(function* () {
@@ -218,15 +214,17 @@ export function issueTimelineWith(
 ) {
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
-    const rows = yield* store.timeline(issue.id);
-    const result = yield* page(
-      [...rows].sort(byKey(timelineKey)),
-      { org: member.organisationId, timeline: issue.id },
-      timelineKey,
-      query.limit,
-      query.cursor,
-    );
-    const data = yield* store.visibleTimelineData(issue.projectId, result.items);
+    const scope = { org: member.organisationId, timeline: issue.id };
+    const after = yield* readInboxCursor(scope, query.cursor);
+    const limit = query.limit ?? 50;
+    const rows = yield* store.timeline(issue.id, { after, limit: limit + 1 });
+    const pagedItems = rows.slice(0, limit);
+    const last = pagedItems.at(-1);
+    const nextCursor =
+      last !== undefined && rows.length > limit
+        ? encodeInboxCursor(scope, { createdAt: last.event.createdAt, id: last.event.id })
+        : null;
+    const data = yield* store.visibleTimelineData(issue.projectId, pagedItems);
     const ids = [
       ...new Set(
         data.flatMap(({ decisionId }) =>
@@ -235,25 +233,78 @@ export function issueTimelineWith(
       ),
     ];
     const decisions = ids.length ? yield* store.decisionRefs(ids) : [];
-    const items = yield* Effect.forEach(result.items, ({ event, actor }, index) =>
-      Effect.gen(function* () {
-        const commentId = event.data.commentId;
-        const [row] =
-          event.kind !== "comment.archived" &&
-          event.kind !== "comment.restored" &&
-          typeof commentId === "string" &&
-          isUuid(commentId)
-            ? yield* store.commentRows(issue.id, commentId)
-            : [];
-        const comment = row ? yield* commentDtoWith(store, row.comment, row.author, 0) : null;
-        return {
-          ...activityDto({ ...event, data: data[index]! }, actor),
-          displayAt: dateTime(event.createdAt),
-          comment,
-        };
-      }),
+    const timelineCommentId = (event: {
+      readonly kind: string;
+      readonly data: Record<string, unknown>;
+    }) => {
+      const commentId = event.data.commentId;
+      return event.kind !== "comment.archived" &&
+        event.kind !== "comment.restored" &&
+        typeof commentId === "string" &&
+        isUuid(commentId)
+        ? commentId
+        : undefined;
+    };
+    const commentIds = [
+      ...new Set(
+        pagedItems.flatMap(({ event }) => {
+          const id = timelineCommentId(event);
+          return id ? [id] : [];
+        }),
+      ),
+    ];
+    const commentRecords = commentIds.length
+      ? yield* store.commentRowsByIds(issue.id, commentIds)
+      : [];
+    const { people, contents } = commentRecords.length
+      ? yield* commentContentsWith(
+          store.mentionPeople,
+          commentRecords.map(({ comment }) => comment),
+          commentRecords.flatMap(({ comment }) =>
+            comment.resolvedById ? [comment.resolvedById] : [],
+          ),
+        )
+      : { people: new Map<string, Member>(), contents: [] };
+    const commentsById = new Map(
+      yield* Effect.forEach(commentRecords, ({ comment: row, author }, idx) =>
+        Effect.gen(function* () {
+          const media = row.deletedAt ? [] : yield* store.media(row.issueId, row.body, false);
+          return [
+            row.id.toLowerCase(),
+            {
+              id: row.id,
+              issueId: row.issueId,
+              parentCommentId: row.parentCommentId,
+              ...contents[idx]!,
+              version: row.version,
+              actualAuthor: person(author)!,
+              createdAt: dateTime(row.createdAt),
+              displayCreatedAt: dateTime(row.createdAt),
+              editedAt: dateTimeOrNull(row.editedAt),
+              deletedAt: dateTimeOrNull(row.deletedAt),
+              archivedAt: dateTimeOrNull(row.archivedAt),
+              resolved: Boolean(row.resolvedAt),
+              resolvedBy: row.resolvedById ? person(people.get(row.resolvedById)) : null,
+              resolvedAt: dateTimeOrNull(row.resolvedAt),
+              replyCount: 0,
+              hasReplies: false,
+              provenance: null,
+              relayedCrew: row.relayedCrew,
+              media,
+            },
+          ] as const;
+        }),
+      ),
     );
-    return { ...result, items, references: { decisions } };
+    const items = pagedItems.map(({ event, actor }, index) => {
+      const commentId = timelineCommentId(event);
+      return {
+        ...activityDto({ ...event, data: data[index]! }, actor),
+        displayAt: dateTime(event.createdAt),
+        comment: commentId ? (commentsById.get(commentId.toLowerCase()) ?? null) : null,
+      };
+    });
+    return { nextCursor, items, references: { decisions } };
   });
 }
 

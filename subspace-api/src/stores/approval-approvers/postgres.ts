@@ -11,7 +11,8 @@ import type { Member } from "../../identity";
 import { initiativeMemberships, initiatives, initiativeStakeholders, users } from "../../schema";
 import { approvalCandidateQueries } from "./query";
 import {
-  type ApprovalCandidateReads,
+  type ApprovalPlacement,
+  type CachedApprovalCandidateReads,
   approvalCandidatesWith,
   validateApprovalApproversWith,
 } from "./policy";
@@ -26,12 +27,48 @@ const candidates = approvalCandidateQueries({
 });
 
 export function approvalCandidateReadsPostgres(db: Db, member: Member) {
+  let cachedMode: "organisation" | "scoped" | undefined;
+  const cachedPlacements = new Map<string, ApprovalPlacement | undefined>();
+  let cachedScopedRows: Effect.Success<ReturnType<typeof loadInitiativePolicy>>["rows"] | undefined;
   return {
-    placement: (initiativeId) =>
-      initiativePlacements(db, member.organisationId, { id: initiativeId }).pipe(
-        Effect.map(([row]) => row && { archived: row.archived, ancestorIds: row.ancestorIds }),
-      ),
-    mode: () => initiativeMode(db, member),
+    preloadPlacements: (initiativeIds: readonly string[]) => {
+      const missing = [...new Set(initiativeIds.map((id) => id.toLowerCase()))].filter(
+        (id) => !cachedPlacements.has(id),
+      );
+      if (!missing.length) return Effect.void;
+      return initiativePlacements(db, member.organisationId, { ids: missing }).pipe(
+        Effect.map((rows) => {
+          const found = new Map(
+            rows.map((row) => [
+              row.id.toLowerCase(),
+              { archived: row.archived, ancestorIds: row.ancestorIds },
+            ]),
+          );
+          for (const id of missing) cachedPlacements.set(id, found.get(id));
+        }),
+      );
+    },
+    placement: (initiativeId) => {
+      const key = initiativeId.toLowerCase();
+      if (cachedPlacements.has(key)) return Effect.succeed(cachedPlacements.get(key));
+      return initiativePlacements(db, member.organisationId, { id: initiativeId }).pipe(
+        Effect.map(([row]) => {
+          const value = row && { archived: row.archived, ancestorIds: row.ancestorIds };
+          cachedPlacements.set(key, value);
+          return value;
+        }),
+      );
+    },
+    mode: () =>
+      cachedMode !== undefined
+        ? Effect.succeed(cachedMode)
+        : initiativeMode(db, member).pipe(
+            Effect.tap((value) =>
+              Effect.sync(() => {
+                cachedMode = value;
+              }),
+            ),
+          ),
     people: ({ initiativeId, ancestorIds, onlyUserId, administratorsOnly }) =>
       db
         .select()
@@ -46,21 +83,23 @@ export function approvalCandidateReadsPostgres(db: Db, member: Member) {
         )
         .orderBy(asc(users.displayName), asc(users.id)),
     writable: (initiativeId, people, projectId) =>
-      loadInitiativePolicy(db, member, undefined, "scoped").pipe(
-        Effect.flatMap(({ rows }) =>
-          usersInInitiativeScope(
-            db,
-            member.organisationId,
-            rows,
-            people,
-            new Set(projectId ? [] : [initiativeId]),
-            false,
-            true,
-            projectId ? [{ id: projectId, initiativeId }] : [],
-          ),
-        ),
-      ),
-  } satisfies ApprovalCandidateReads<typeof users.$inferSelect>;
+      Effect.gen(function* () {
+        if (!cachedScopedRows) {
+          const { rows } = yield* loadInitiativePolicy(db, member, undefined, "scoped");
+          cachedScopedRows = rows;
+        }
+        return yield* usersInInitiativeScope(
+          db,
+          member.organisationId,
+          cachedScopedRows,
+          people,
+          new Set(projectId ? [] : [initiativeId]),
+          false,
+          true,
+          projectId ? [{ id: projectId, initiativeId }] : [],
+        );
+      }),
+  } satisfies CachedApprovalCandidateReads<typeof users.$inferSelect>;
 }
 
 export function activeApprovalUserPostgres(db: Db, member: Member, id: string) {

@@ -8,7 +8,7 @@ import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import {
   lookupReadableIssueSqlite,
-  readableIssueIdsSqlite,
+  readableIssueExistsSqlite,
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
@@ -37,7 +37,7 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
             sqlite.issueDocuments.originalProjectId,
             readableProjectIdsSqlite(member, policy),
           ),
-          inArray(sqlite.issueDocuments.issueId, readableIssueIdsSqlite(member, policy)),
+          readableIssueExistsSqlite(member, policy, sqlite.issueDocuments.issueId),
         )
       : undefined;
   const documents = () =>

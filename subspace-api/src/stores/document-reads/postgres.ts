@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
 import {
-  readableIssueIds,
+  readableIssueExists,
   readableProjectIds,
   type InitiativePolicy,
 } from "../../initiative-policy";
@@ -32,7 +32,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
     policy
       ? and(
           inArray(issueDocuments.originalProjectId, readableProjectIds(member, policy)),
-          inArray(issueDocuments.issueId, readableIssueIds(member, policy)),
+          readableIssueExists(member, policy, issueDocuments.issueId),
         )
       : undefined;
   const documents = () =>

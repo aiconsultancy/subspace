@@ -24,12 +24,15 @@ export function projectUpdatesSqlite(tx: SqliteTransaction): ProjectUpdateStore 
     ...projectAccessSqlite(tx),
     projectLookup: (organisation, reference, policy) =>
       lookupProjectSqlite(tx, organisation, reference, policy),
-    updates: (organisationId, projectId) =>
-      tx
+    updates: (organisationId, projectId, page) => {
+      const base = tx
         .select({ row: sqlite.projectUpdates, author: sqlite.users })
         .from(sqlite.projectUpdates)
         .innerJoin(sqlite.users, query.authorJoin(organisationId))
-        .where(query.scope(organisationId, projectId)),
+        .where(query.listWhere(organisationId, projectId, page))
+        .orderBy(...query.order);
+      return page?.limit === undefined ? base : base.limit(page.limit);
+    },
     mentionPeople: (member, ids) => mentionPeopleSqlite(tx, member.organisationId, ids),
     insert: (organisationId, projectId, authorId, fields) =>
       tx

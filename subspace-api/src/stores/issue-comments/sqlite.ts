@@ -53,6 +53,10 @@ export function sqliteIssueCommentReadStore(
         lookupReadableIssueSqlite(tx, member, policy, reference),
       ),
     commentRows: (issueId, commentId) => commentSelection().where(query.rows(issueId, commentId)),
+    commentRowsByIds: (issueId, commentIds) =>
+      commentIds.length
+        ? commentSelection().where(query.rowsByIds(issueId, commentIds))
+        : Effect.succeed([]),
     discussionRows: (issueId, archived) =>
       commentSelection().where(query.discussion(issueId, archived)),
     threadRows: (issueId, rootId) => commentSelection().where(query.thread(issueId, rootId)),
@@ -70,12 +74,15 @@ export function sqliteIssueCommentReadStore(
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
     mentionPeople: (ids) => mentionPeopleSqlite(tx, org, [...ids]),
     media: (issueId, body, strict) => localMediaSqlite(tx, member, issueId, body, strict),
-    timeline: (issueId) =>
-      tx
+    timeline: (issueId, page) => {
+      const base = tx
         .select({ event: sqlite.issueActivity, actor: sqlite.users })
         .from(sqlite.issueActivity)
         .leftJoin(sqlite.users, query.actorJoin)
-        .where(query.timeline(issueId)),
+        .where(query.timeline(issueId, page?.after))
+        .orderBy(...query.timelineOrder);
+      return page?.limit === undefined ? base : base.limit(page.limit);
+    },
     visibleTimelineData: (projectId, entries) =>
       Effect.flatMap(scoped(member), (policy) =>
         scopeWorkReferencesWith(
