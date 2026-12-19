@@ -1,15 +1,16 @@
 //! View-level tests for non-deadlocking control-reply retries and reply-buffer caps.
 
-use gpui_kit::{TestAppContext, px, size};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext, px, size};
 use subspace_ghostty_config::GhosttyConfig;
 
 use crate::command::SessionOptions;
 use crate::launch::wait_flag;
 use crate::view::clipboard;
-use crate::view_tests::open_session;
 use crate::view_tests::writer::{
     echo_window, gated_writer, install_writer, release_flag, wait_until,
 };
+use crate::view_tests::{open_session, screen};
 
 #[gpui_kit::test]
 fn pending_control_replies_keep_draining_output_and_flush(cx: &mut TestAppContext) {
@@ -42,16 +43,19 @@ fn pending_control_replies_keep_draining_output_and_flush(cx: &mut TestAppContex
         .unwrap();
     wait_flag(&entered);
 
-    let mut drained_output = false;
+    // Verify the child's actual output marker lands on screen while the control
+    // reply is still waiting for writer headroom (breaking the output/reply cycle).
     assert!(wait_until(|| {
-        window
+        let saw_marker = window
             .update(cx, |view, _, cx| {
-                let changed = view.state().borrow_mut().drain_with_clipboard(|| None);
+                let _ = view.state().borrow_mut().drain_with_clipboard(|| None);
                 let _ = clipboard::exchange(view, cx);
-                drained_output |= changed;
-                drained_output
+                screen(view).contains("OUTPUT_UNDER_REPLY_BACKPRESSURE")
             })
-            .unwrap()
+            .unwrap();
+        cx.update_window(window.into(), |_root, window, cx| window.render_frame(cx))
+            .unwrap();
+        saw_marker
     }));
     let pending_len = window
         .update(cx, |view, _, _| {
@@ -68,9 +72,9 @@ fn pending_control_replies_keep_draining_output_and_flush(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn control_reply_overflow_caps_buffer_and_surfaces_error(cx: &mut TestAppContext) {
+fn control_reply_overflow_preserves_accepted_replies_and_surfaces_error(cx: &mut TestAppContext) {
     let window = echo_window(cx);
-    let (sink, gate, entered, _) = gated_writer(true);
+    let (sink, gate, entered, written) = gated_writer(true);
     install_writer(&window, cx, sink, 16, None);
     let (overflow_failed, overflow_len, failure_msg) = window
         .update(cx, |view, _, cx| {
@@ -82,6 +86,10 @@ fn control_reply_overflow_caps_buffer_and_surfaces_error(cx: &mut TestAppContext
                     .write_reply_checked(b"0123456789abcdefghij")
                     .unwrap();
                 crate::effects::set_reply_cap(&mut state.clipboard.borrow_mut(), 16);
+                assert!(!crate::effects::restore_replies(
+                    &mut state.clipboard.borrow_mut(),
+                    b"\x1b[1;1R".to_vec(),
+                ));
                 for _ in 0..8 {
                     state.session.terminal.vt_write(b"\x1b[6n");
                 }
@@ -92,12 +100,16 @@ fn control_reply_overflow_caps_buffer_and_surfaces_error(cx: &mut TestAppContext
         })
         .unwrap();
     wait_flag(&entered);
-    release_flag(&gate);
-    assert!(overflow_failed && overflow_len == 0);
+    assert!(overflow_failed && overflow_len > 0 && overflow_len <= 16);
     assert!(
         failure_msg
             .as_deref()
             .is_some_and(|m| m.contains("overflow")),
         "expected reply overflow failure banner, got {failure_msg:?}"
     );
+    release_flag(&gate);
+    assert!(wait_until(|| {
+        window.update(cx, |view, _, cx| view.drain(cx)).unwrap();
+        written.lock().unwrap().ends_with(b"\x1b[1;1R")
+    }));
 }

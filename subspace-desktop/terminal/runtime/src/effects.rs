@@ -151,7 +151,13 @@ struct ReadOffer {
 
 /// Maximum pending emulator control reply bytes held in foreground memory
 /// while the PTY writer is busy before recording an overflow error.
-pub(crate) const MAX_PENDING_REPLY_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_PENDING_REPLY_BYTES: usize = 1024 * 1024;
+
+/// Framing overhead reserved when estimating the encoded size of an OSC 52
+/// clipboard read response before emitting it.
+const OSC52_REPLY_OVERHEAD_BYTES: usize = 32;
+const BASE64_INPUT_BYTES: usize = 3;
+const BASE64_OUTPUT_BYTES: usize = 4;
 
 /// Bounded buffer for emulator control replies waiting to be sent to the PTY.
 struct ReplyBuffer {
@@ -172,11 +178,9 @@ impl Default for ReplyBuffer {
 
 impl ReplyBuffer {
     fn push(&mut self, data: &[u8]) {
-        if self.overflowed {
-            return;
-        }
         if self.bytes.len().saturating_add(data.len()) > self.cap {
-            self.bytes.clear();
+            // Keep already-accepted replies intact so unrelated buffered responses
+            // are not lost when a subsequent reply exceeds the foreground cap.
             self.overflowed = true;
             return;
         }
@@ -187,14 +191,18 @@ impl ReplyBuffer {
         if unsent.is_empty() {
             return self.overflowed;
         }
-        if self.overflowed || unsent.len().saturating_add(self.bytes.len()) > self.cap {
-            self.bytes.clear();
+        if unsent.len().saturating_add(self.bytes.len()) > self.cap {
+            // Preserve the older accepted FIFO replies and drop only the excess
+            // newer bytes that do not fit within the cap.
+            if unsent.len() <= self.cap {
+                self.bytes = unsent;
+            }
             self.overflowed = true;
             return true;
         }
         unsent.extend_from_slice(&self.bytes);
         self.bytes = unsent;
-        false
+        self.overflowed
     }
 }
 
@@ -344,7 +352,8 @@ fn written_text(request: &ClipboardWrite<'_>) -> Option<String> {
 }
 
 /// Answer a program's clipboard read: the offered text when the policy
-/// allows reads, and nothing at all otherwise (REQ-24).
+/// allows reads and the encoded response fits the reply cap, and a protocol
+/// denial otherwise (REQ-24).
 fn answer_read(effects: &Rc<RefCell<ClipboardEffects>>, request: ClipboardRead<'_>) {
     let offered = read_answer(effects);
     // The borrow is over before the reply, which writes to the
@@ -357,13 +366,22 @@ fn answer_read(effects: &Rc<RefCell<ClipboardEffects>>, request: ClipboardRead<'
     request.reply(Ok(&contents), &[], false);
 }
 
-/// The text a read is answered with, and nothing for a refused read.
+/// The text a read is answered with, and nothing for a refused or oversized read.
 fn read_answer(effects: &Rc<RefCell<ClipboardEffects>>) -> Option<String> {
     let effects = effects.borrow();
     if !effects.policy.allows_program_read() {
         return None;
     }
-    effects.read.text.clone()
+    let text = effects.read.text.as_ref()?;
+    let encoded_len = text
+        .len()
+        .div_ceil(BASE64_INPUT_BYTES)
+        .saturating_mul(BASE64_OUTPUT_BYTES)
+        .saturating_add(OSC52_REPLY_OVERHEAD_BYTES);
+    if encoded_len > effects.replies.cap {
+        return None;
+    }
+    Some(text.clone())
 }
 
 /// Whether a location names the primary selection, which only Linux has.
@@ -546,6 +564,32 @@ mod tests {
         assert!(
             String::from_utf8_lossy(&replies).contains("aGk="),
             "OSC 5522 read must reply with clipboard contents: {replies:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_clipboard_read_is_denied_without_dropping_prior_replies() {
+        let (mut terminal, effects) =
+            terminal(policy(ClipboardAccess::Allow, ClipboardAccess::Allow));
+        crate::effects::set_reply_cap(&mut effects.borrow_mut(), 64);
+        let _ = crate::effects::restore_replies(&mut effects.borrow_mut(), b"\x1b[1;1R".to_vec());
+        effects.borrow_mut().offer(Some("x".repeat(200)));
+
+        terminal.vt_write(READ);
+        let overflowed = crate::effects::take_reply_overflow(&mut effects.borrow_mut());
+        let replies = effects.borrow_mut().take_replies();
+
+        assert!(
+            !overflowed,
+            "oversized clipboard read must be denied cleanly without overflowing the reply buffer"
+        );
+        assert!(
+            replies.starts_with(b"\x1b[1;1R"),
+            "unrelated buffered replies must be preserved: {replies:?}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&replies).contains("eHh4"),
+            "oversized clipboard payload must not be emitted"
         );
     }
 

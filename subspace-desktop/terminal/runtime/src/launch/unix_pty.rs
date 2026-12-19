@@ -1,10 +1,12 @@
-//! Unix non-blocking PTY I/O, poll wake-pipe, and termios interrupt helpers.
+//! Unix non-blocking PTY I/O, atomic-CLOEXEC wake waiting, and termios interrupt helpers.
 //!
-//! Keeping PTY reads and writes non-blocking behind `poll(2)` lets tab close
-//! and `Ctrl+C` wake a stalled writer thread immediately instead of waiting
-//! inside a blocking `write(2)` syscall while the kernel PTY input buffer is
-//! full.
+//! Keeping PTY reads and writes non-blocking lets tab close and `Ctrl+C` wake
+//! a stalled writer thread immediately instead of waiting inside a blocking
+//! `write(2)` syscall while the kernel PTY input buffer is full.
 
+mod wake;
+
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
@@ -13,35 +15,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use portable_pty::MasterPty;
 use rustix::event::{PollFd, PollFlags};
-use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Signal, kill_process_group};
-use rustix::termios::{LocalModes, SpecialCodeIndex, tcgetattr, tcgetpgrp};
+use rustix::termios::{LocalModes, QueueSelector, SpecialCodeIndex, tcflush, tcgetattr, tcgetpgrp};
+
+pub(crate) use wake::UnixWake;
+use wake::{UnixWaiter, create_wait_pair};
 
 use crate::error::{SessionError, reader_error};
-
-/// Stack buffer size used to drain pending wake-pipe notifications.
-const WAKE_DRAIN_BYTES: usize = 64;
 
 /// ASCII ETX (`Ctrl+C`) matched against the PTY's configured `VINTR` byte.
 const CTRL_C_BYTE: u8 = 0x03;
 
+/// File creation mode argument for opening an existing PTY slave path (`O_CREAT` is not set).
+const SLAVE_OPEN_MODE: Mode = Mode::empty();
+
 /// Non-blocking reader, cancellable writer, and wake handle backed by
-/// independent duplicated descriptors on the PTY master.
+/// independent atomic-CLOEXEC duplicated descriptors on the PTY master.
 pub(crate) struct UnixPtyChannels {
     pub(crate) writer: UnixPtyWriter,
     pub(crate) wake: UnixWake,
     pub(crate) reader: UnixPtyReader,
-}
-
-/// Handle used by the foreground thread to wake the writer's `poll(2)` wait.
-#[derive(Clone)]
-pub(crate) struct UnixWake(Arc<OwnedFd>);
-
-impl UnixWake {
-    pub(crate) fn wake(&self) {
-        let _ = rustix::io::write(&*self.0, &[1u8]);
-    }
 }
 
 /// Reader wrapper that polls on `WouldBlock` so sharing `O_NONBLOCK` on the
@@ -63,10 +57,14 @@ impl Read for UnixPtyReader {
     }
 }
 
-/// Non-blocking PTY master writer paired with a self-pipe wake read end.
+/// Non-blocking PTY master writer paired with an atomic-CLOEXEC waiter.
+///
+/// `waiter` is declared before `file` so on Apple platforms the `kqueue`
+/// closes before the PTY descriptor it watches.
 pub(crate) struct UnixPtyWriter {
+    waiter: UnixWaiter,
     file: File,
-    wake_read: OwnedFd,
+    slave_path: Option<CString>,
     blocked: Option<Arc<AtomicBool>>,
 }
 
@@ -83,38 +81,58 @@ impl UnixPtyWriter {
         if let Some(flag) = &self.blocked {
             flag.store(true, Ordering::SeqCst);
         }
-        let result = poll_writable_or_wake(self.file.as_fd(), self.wake_read.as_fd());
+        let result = self.waiter.wait_writable_or_wake(self.file.as_fd());
         if let Some(flag) = &self.blocked {
             flag.store(false, Ordering::SeqCst);
         }
-        if result? {
-            drain_wake_pipe(self.wake_read.as_fd());
-        }
-        Ok(())
-    }
-
-    /// Whether the kernel PTY line discipline currently translates `0x03` into
-    /// `SIGINT` for the foreground process group.
-    pub(crate) fn isig_ctrl_c_enabled(&self) -> bool {
-        isig_ctrl_c_enabled(self.file.as_fd())
+        result
     }
 
     /// Deliver `SIGINT` directly to the PTY's foreground process group when
-    /// `ISIG` is enabled and `VINTR` is `0x03` (`Ctrl+C`), breaking a full
-    /// kernel PTY input buffer that would otherwise refuse `0x03`.
+    /// `ISIG` is enabled and `VINTR` is `0x03` (`Ctrl+C`), flushing unread
+    /// slave input first unless `NOFLSH` is set so cancelled paste bytes
+    /// never leak into a surviving shell.
     pub(crate) fn signal_foreground_interrupt(&self) -> bool {
-        if !self.isig_ctrl_c_enabled() {
+        let Ok(termios) = tcgetattr(self.file.as_fd()) else {
+            return false;
+        };
+        let modes = termios.local_modes.bits();
+        let isig_ctrl_c = (modes & LocalModes::ISIG.bits()) != 0
+            && termios.special_codes[SpecialCodeIndex::VINTR] == CTRL_C_BYTE;
+        if !isig_ctrl_c {
             return false;
         }
         let Ok(fg_pgrp) = tcgetpgrp(self.file.as_fd()) else {
             return false;
         };
+        if (modes & LocalModes::NOFLSH.bits()) == 0
+            && let Some(path) = self.slave_path.as_deref()
+        {
+            let base_flags = OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let opened = rustix::fs::openat(
+                rustix::fs::CWD,
+                path,
+                OFlags::RDWR | base_flags,
+                SLAVE_OPEN_MODE,
+            )
+            .or_else(|_| {
+                rustix::fs::openat(
+                    rustix::fs::CWD,
+                    path,
+                    OFlags::RDONLY | base_flags,
+                    SLAVE_OPEN_MODE,
+                )
+            });
+            if let Ok(slave_fd) = opened {
+                let _ = tcflush(slave_fd.as_fd(), QueueSelector::IFlush);
+            }
+        }
         kill_process_group(fg_pgrp, Signal::INT).is_ok()
     }
 }
 
-/// Duplicate the master PTY descriptor into independent non-blocking reader
-/// and writer handles with a wake pipe for cancellable writes.
+/// Duplicate the master PTY descriptor atomically with `FD_CLOEXEC` into
+/// independent non-blocking reader and writer handles.
 pub(crate) fn open_nonblocking_channels(
     master: &dyn MasterPty,
     blocked: Option<Arc<AtomicBool>>,
@@ -125,14 +143,16 @@ pub(crate) fn open_nonblocking_channels(
     let writer_fd = dup_raw_cloexec(raw_fd)?;
     let reader_fd = dup_raw_cloexec(raw_fd)?;
     set_nonblocking(writer_fd.as_fd())?;
-    let (wake_read, wake_write) = create_wake_pipe()?;
+    let slave_path = rustix::pty::ptsname(writer_fd.as_fd(), Vec::new()).ok();
+    let (waiter, wake) = create_wait_pair()?;
     Ok(Some(UnixPtyChannels {
         writer: UnixPtyWriter {
+            waiter,
             file: File::from(writer_fd),
-            wake_read,
+            slave_path,
             blocked,
         },
-        wake: UnixWake(Arc::new(wake_write)),
+        wake,
         reader: UnixPtyReader {
             file: File::from(reader_fd),
         },
@@ -141,26 +161,15 @@ pub(crate) fn open_nonblocking_channels(
 
 fn dup_raw_cloexec(raw_fd: RawFd) -> Result<OwnedFd, SessionError> {
     // SAFETY: Caller borrows `MasterPty`, which owns `raw_fd` for the duration
-    // of this call; `dup` immediately produces an independent `OwnedFd`.
-    let dup =
-        unsafe { rustix::io::dup(BorrowedFd::borrow_raw(raw_fd)) }.map_err(errno_to_session)?;
-    fcntl_setfd(dup.as_fd(), FdFlags::CLOEXEC).map_err(errno_to_session)?;
-    Ok(dup)
+    // of this call; `F_DUPFD_CLOEXEC` atomically produces an independent `OwnedFd`.
+    unsafe { rustix::io::fcntl_dupfd_cloexec(BorrowedFd::borrow_raw(raw_fd), 0) }
+        .map_err(|err| reader_error(&io::Error::from(err)))
 }
 
 fn set_nonblocking(fd: BorrowedFd<'_>) -> Result<(), SessionError> {
-    let flags = fcntl_getfl(fd).map_err(errno_to_session)?;
-    fcntl_setfl(fd, flags | OFlags::NONBLOCK).map_err(errno_to_session)?;
+    let flags = fcntl_getfl(fd).map_err(|err| reader_error(&io::Error::from(err)))?;
+    fcntl_setfl(fd, flags | OFlags::NONBLOCK).map_err(|err| reader_error(&io::Error::from(err)))?;
     Ok(())
-}
-
-fn create_wake_pipe() -> Result<(OwnedFd, OwnedFd), SessionError> {
-    let (read_end, write_end) = rustix::pipe::pipe().map_err(errno_to_session)?;
-    for fd in [read_end.as_fd(), write_end.as_fd()] {
-        fcntl_setfd(fd, FdFlags::CLOEXEC).map_err(errno_to_session)?;
-        set_nonblocking(fd)?;
-    }
-    Ok((read_end, write_end))
 }
 
 fn wait_readable(fd: BorrowedFd<'_>) -> io::Result<()> {
@@ -172,42 +181,4 @@ fn wait_readable(fd: BorrowedFd<'_>) -> io::Result<()> {
             Err(err) => return Err(io::Error::from(err)),
         }
     }
-}
-
-fn poll_writable_or_wake(pty_fd: BorrowedFd<'_>, wake_fd: BorrowedFd<'_>) -> io::Result<bool> {
-    let mut fds = [
-        PollFd::new(&pty_fd, PollFlags::OUT),
-        PollFd::new(&wake_fd, PollFlags::IN),
-    ];
-    loop {
-        match rustix::event::poll(&mut fds, None) {
-            Ok(_) => return Ok(fds[1].revents().contains(PollFlags::IN)),
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(err) => return Err(io::Error::from(err)),
-        }
-    }
-}
-
-fn drain_wake_pipe(wake_fd: BorrowedFd<'_>) {
-    let mut scratch = [0u8; WAKE_DRAIN_BYTES];
-    loop {
-        match rustix::io::read(wake_fd, &mut scratch) {
-            Ok(0) => break,
-            Ok(_) => continue,
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(_) => break,
-        }
-    }
-}
-
-fn isig_ctrl_c_enabled(fd: BorrowedFd<'_>) -> bool {
-    let Ok(termios) = tcgetattr(fd) else {
-        return false;
-    };
-    termios.local_modes.contains(LocalModes::ISIG)
-        && termios.special_codes[SpecialCodeIndex::VINTR] == CTRL_C_BYTE
-}
-
-fn errno_to_session(err: rustix::io::Errno) -> SessionError {
-    reader_error(&io::Error::from(err))
 }

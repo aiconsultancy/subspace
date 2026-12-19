@@ -1033,6 +1033,122 @@ mod tests {
                 .expect("sleep interrupt thread must not panic");
         }
 
+        #[test]
+        fn ctrl_c_flushes_cancelled_paste_before_surviving_shell_reads() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                run_surviving_shell_flush_check();
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .expect("surviving shell flush check must not hang");
+            handle.join().expect("shell flush thread must not panic");
+        }
+
+        fn run_surviving_shell_flush_check() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::time::{Duration, Instant};
+
+            let blocked_writes = Arc::new(AtomicBool::new(false));
+            let mut session = Session::start_with_probes(
+                &command_options(
+                    "/bin/sh -c 'trap : INT; /bin/sleep 30; printf \"SHELL_SURVIVED\\n\"; while IFS= read -r line; do printf \"READ:%s\\n\" \"$line\"; done'",
+                ),
+                crate::grid::SessionSize::default(),
+                &Fake::default(),
+                crate::launch::LaunchProbes {
+                    blocked_writes: Some(Arc::clone(&blocked_writes)),
+                    ..crate::launch::LaunchProbes::default()
+                },
+            )
+            .expect("shell session should start");
+            // Give /bin/sh a moment to launch `sleep 30` so the foreground job ignores stdin.
+            std::thread::sleep(Duration::from_millis(100));
+            let mut paste = Vec::new();
+            for _ in 0..512 {
+                paste.extend_from_slice(b"LEAKED_PASTE_LINE\n");
+            }
+            session.write_paste_checked(&paste, false).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !blocked_writes.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(crate::session::tests::POLL);
+            }
+            assert!(
+                blocked_writes.load(Ordering::SeqCst),
+                "paste into sleeping foreground job must block PTY writer"
+            );
+            session.write(b"\x03").unwrap();
+            assert!(
+                drain_until_text(&mut session, "SHELL_SURVIVED", Duration::from_secs(5)),
+                "surviving shell must continue after Ctrl+C interrupts sleep"
+            );
+            session.write(b"CLEAN_AFTER_CTRL_C\n").unwrap();
+            assert!(
+                drain_until_text(
+                    &mut session,
+                    "READ:CLEAN_AFTER_CTRL_C",
+                    Duration::from_secs(5),
+                ),
+                "post-interrupt input must reach surviving shell reader"
+            );
+            let shown = screen(&session);
+            let after_survived = shown
+                .split_once("SHELL_SURVIVED")
+                .map_or("", |(_, rest)| rest);
+            assert!(
+                !shown.contains("READ:LEAKED_PASTE_LINE")
+                    && !after_survived.contains("LEAKED_PASTE_LINE"),
+                "cancelled paste bytes must be flushed and never reach surviving shell:\n{shown}"
+            );
+        }
+
+        #[test]
+        fn ctrl_c_interrupts_child_even_when_control_reply_blocks_writer() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                use std::sync::Arc;
+                use std::sync::atomic::{AtomicBool, Ordering};
+                use std::time::{Duration, Instant};
+
+                let blocked_writes = Arc::new(AtomicBool::new(false));
+                let mut session = Session::start_with_probes(
+                    &command_options("/bin/sleep 30"),
+                    crate::grid::SessionSize::default(),
+                    &Fake::default(),
+                    crate::launch::LaunchProbes {
+                        blocked_writes: Some(Arc::clone(&blocked_writes)),
+                        ..crate::launch::LaunchProbes::default()
+                    },
+                )
+                .expect("sleep session should start");
+                let large_reply = large_paste_payload();
+                session.write_reply_checked(&large_reply).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !blocked_writes.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::thread::sleep(crate::session::tests::POLL);
+                }
+                assert!(
+                    blocked_writes.load(Ordering::SeqCst),
+                    "large control reply into non-reading child must block PTY writer"
+                );
+                session.write(b"\x03").unwrap();
+                assert!(
+                    drain_until(&mut session, |s| s.exit().is_some()),
+                    "Ctrl+C must interrupt child even while a control reply is stalled"
+                );
+                assert!(matches!(session.exit(), Some(SessionExit::Signal(_))));
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("Ctrl+C behind stalled control reply must not hang");
+            handle
+                .join()
+                .expect("control-reply interrupt thread must not panic");
+        }
+
         fn large_paste_payload() -> Vec<u8> {
             let line = format!("{}\n", "x".repeat(256));
             let mut payload = Vec::with_capacity(line.len() * 1_024 + 32);

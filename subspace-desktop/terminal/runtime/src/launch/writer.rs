@@ -5,8 +5,11 @@
 //! bounded chunks lets closing a tab or pressing Ctrl+C abort an in-flight bulk
 //! write between chunks instead of continuing to stream megabytes to the child.
 
+#[cfg(unix)]
+mod nonblocking;
+
 use std::collections::VecDeque;
-use std::io::{self, Write};
+use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 
 #[cfg(unix)]
@@ -338,11 +341,14 @@ enum CancelReason {
     None,
     Closed,
     Interrupted,
+    FinishUtf8,
 }
 
 enum ChunkStep {
     Wrote(usize),
     Retry,
+    Cancelled,
+    Aborted,
     Error,
 }
 
@@ -353,17 +359,18 @@ fn write_batch(
 ) -> bool {
     let mut offset = 0;
     while offset < batch.bytes.len() {
-        match cancel_reason(state, batch) {
-            CancelReason::Closed => {
-                release_bytes(
-                    state,
-                    batch.bytes.len() - offset,
-                    batch.control,
-                    batch.epoch,
-                );
-                return false;
+        let reason = cancel_reason(state, batch, offset);
+        if let Some(done) = finish_on_cancel(sink, state, batch, offset, reason) {
+            return done;
+        }
+        let end = next_chunk_end(&batch.bytes, offset, reason);
+        match write_chunk(sink, state, batch, &batch.bytes[offset..end], reason) {
+            ChunkStep::Wrote(written) => {
+                offset += written;
+                release_bytes(state, written, batch.control, batch.epoch);
             }
-            CancelReason::Interrupted => {
+            ChunkStep::Retry => continue,
+            ChunkStep::Cancelled => {
                 release_bytes(
                     state,
                     batch.bytes.len() - offset,
@@ -372,23 +379,55 @@ fn write_batch(
                 );
                 return finish_cancelled_paste(sink, state, batch, offset);
             }
-            CancelReason::None => {}
-        }
-        let end = chunk_end(&batch.bytes, offset);
-        match write_chunk(sink, state, batch, &batch.bytes[offset..end]) {
-            ChunkStep::Wrote(written) => {
-                offset += written;
-                release_bytes(state, written, batch.control, batch.epoch);
+            ChunkStep::Aborted => {
+                release_bytes(
+                    state,
+                    batch.bytes.len() - offset,
+                    batch.control,
+                    batch.epoch,
+                );
+                return true;
             }
-            ChunkStep::Retry => continue,
             ChunkStep::Error => return false,
         }
     }
-    if let Err(error) = flush_sink(sink) {
-        record_io_error(state, &error);
-        return false;
+    flush_batch(sink, state)
+}
+
+fn finish_on_cancel(
+    sink: &mut WriterSink,
+    state: &(Mutex<WriterQueue>, Condvar),
+    batch: &QueuedBatch,
+    offset: usize,
+    reason: CancelReason,
+) -> Option<bool> {
+    let remaining = batch.bytes.len() - offset;
+    match reason {
+        CancelReason::Closed => {
+            release_bytes(state, remaining, batch.control, batch.epoch);
+            Some(false)
+        }
+        CancelReason::Interrupted => {
+            release_bytes(state, remaining, batch.control, batch.epoch);
+            Some(finish_cancelled_paste(sink, state, batch, offset))
+        }
+        CancelReason::FinishUtf8 | CancelReason::None => None,
     }
-    true
+}
+
+fn flush_batch(sink: &mut WriterSink, state: &(Mutex<WriterQueue>, Condvar)) -> bool {
+    let result = match sink {
+        WriterSink::Blocking(writer) => writer.flush(),
+        #[cfg(unix)]
+        WriterSink::NonBlocking(unix_writer) => unix_writer.flush(),
+    };
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            record_io_error(state, &error);
+            false
+        }
+    }
 }
 
 fn write_chunk(
@@ -396,6 +435,7 @@ fn write_chunk(
     state: &(Mutex<WriterQueue>, Condvar),
     batch: &QueuedBatch,
     slice: &[u8],
+    reason: CancelReason,
 ) -> ChunkStep {
     match sink {
         WriterSink::Blocking(writer) => match writer.write_all(slice) {
@@ -407,48 +447,8 @@ fn write_chunk(
         },
         #[cfg(unix)]
         WriterSink::NonBlocking(unix_writer) => {
-            write_nonblocking_chunk(unix_writer, state, batch, slice)
+            nonblocking::write_nonblocking_chunk(unix_writer, state, batch, slice, reason)
         }
-    }
-}
-
-#[cfg(unix)]
-fn write_nonblocking_chunk(
-    unix_writer: &mut UnixPtyWriter,
-    state: &(Mutex<WriterQueue>, Condvar),
-    batch: &QueuedBatch,
-    slice: &[u8],
-) -> ChunkStep {
-    match unix_writer.try_write(slice) {
-        Ok(0) => {
-            let error = io::Error::new(io::ErrorKind::WriteZero, "pty write returned zero bytes");
-            record_io_error(state, &error);
-            ChunkStep::Error
-        }
-        Ok(written) => ChunkStep::Wrote(written),
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => ChunkStep::Retry,
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-            if batch.control && batch.bytes == CTRL_C && unix_writer.signal_foreground_interrupt() {
-                return ChunkStep::Wrote(slice.len());
-            }
-            if let Err(poll_err) = unix_writer.wait_writable_or_wake() {
-                record_io_error(state, &poll_err);
-                return ChunkStep::Error;
-            }
-            ChunkStep::Retry
-        }
-        Err(error) => {
-            record_io_error(state, &error);
-            ChunkStep::Error
-        }
-    }
-}
-
-fn flush_sink(sink: &mut WriterSink) -> io::Result<()> {
-    match sink {
-        WriterSink::Blocking(writer) => writer.flush(),
-        #[cfg(unix)]
-        WriterSink::NonBlocking(unix_writer) => unix_writer.flush(),
     }
 }
 
@@ -474,53 +474,9 @@ fn finish_cancelled_paste(
         }
         #[cfg(unix)]
         WriterSink::NonBlocking(unix_writer) => {
-            write_nonblocking_suffix(unix_writer, state, suffix)
+            nonblocking::write_nonblocking_suffix(unix_writer, state, suffix)
         }
     }
-}
-
-#[cfg(unix)]
-fn write_nonblocking_suffix(
-    unix_writer: &mut UnixPtyWriter,
-    state: &(Mutex<WriterQueue>, Condvar),
-    suffix: &[u8],
-) -> bool {
-    let mut pos = 0;
-    while pos < suffix.len() {
-        if is_closed(state) {
-            return false;
-        }
-        match unix_writer.try_write(&suffix[pos..]) {
-            Ok(0) => {
-                let error =
-                    io::Error::new(io::ErrorKind::WriteZero, "pty write returned zero bytes");
-                record_io_error(state, &error);
-                return false;
-            }
-            Ok(written) => pos += written,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                // In ISIG mode, avoid stalling on a full PTY input buffer so
-                // the queued Ctrl+C can immediately deliver SIGINT.
-                if unix_writer.isig_ctrl_c_enabled() {
-                    return true;
-                }
-                if let Err(poll_err) = unix_writer.wait_writable_or_wake() {
-                    record_io_error(state, &poll_err);
-                    return false;
-                }
-            }
-            Err(error) => {
-                record_io_error(state, &error);
-                return false;
-            }
-        }
-    }
-    if let Err(error) = unix_writer.flush() {
-        record_io_error(state, &error);
-        return false;
-    }
-    true
 }
 
 fn cancelled_paste_closing_suffix(batch: &QueuedBatch, offset: usize) -> &'static [u8] {
@@ -538,9 +494,16 @@ fn cancelled_paste_closing_suffix(batch: &QueuedBatch, offset: usize) -> &'stati
     &BRACKETED_PASTE_END[already_sent..]
 }
 
-#[cfg(unix)]
-fn is_closed(state: &(Mutex<WriterQueue>, Condvar)) -> bool {
-    state.0.lock().map_or(true, |queue| queue.closed)
+fn next_chunk_end(bytes: &[u8], offset: usize, reason: CancelReason) -> usize {
+    if reason == CancelReason::FinishUtf8 {
+        let limit = (offset + MAX_UTF8_BACKUP).min(bytes.len());
+        let mut end = offset;
+        while end < limit && (bytes[end] & UTF8_CONT_MASK) == UTF8_CONT_TAG {
+            end += 1;
+        }
+        return end;
+    }
+    chunk_end(bytes, offset)
 }
 
 fn chunk_end(bytes: &[u8], offset: usize) -> usize {
@@ -556,14 +519,25 @@ fn chunk_end(bytes: &[u8], offset: usize) -> usize {
     if end == offset { raw_end } else { end }
 }
 
-fn cancel_reason(state: &(Mutex<WriterQueue>, Condvar), batch: &QueuedBatch) -> CancelReason {
+fn cancel_reason(
+    state: &(Mutex<WriterQueue>, Condvar),
+    batch: &QueuedBatch,
+    offset: usize,
+) -> CancelReason {
     let Ok(queue) = state.0.lock() else {
         return CancelReason::Closed;
     };
     if queue.closed {
         CancelReason::Closed
     } else if !batch.control && queue.cancel_epoch != batch.epoch {
-        CancelReason::Interrupted
+        let at_boundary = offset == 0
+            || offset >= batch.bytes.len()
+            || (batch.bytes[offset] & UTF8_CONT_MASK) != UTF8_CONT_TAG;
+        if at_boundary {
+            CancelReason::Interrupted
+        } else {
+            CancelReason::FinishUtf8
+        }
     } else {
         CancelReason::None
     }
@@ -844,7 +818,7 @@ pub(crate) mod tests {
     #[test]
     fn bracketed_paste_cancel_inside_closing_marker_writes_only_unwritten_suffix() {
         let (sink, handles) = BlockingWriter::new();
-        let writer = SessionWriter::spawn_with_limits(Box::new(sink), 16, 16).unwrap();
+        let writer = SessionWriter::spawn_with_limits(Box::new(sink), 4096, 16).unwrap();
         // Place the 6-byte ESC[201~ marker so chunk 1 ends 3 bytes into it (`\x1b[2`).
         let mut paste = b"\x1b[200~".to_vec();
         paste.extend(std::iter::repeat_n(
@@ -856,6 +830,8 @@ pub(crate) mod tests {
 
         writer.write_paste(&paste, true).unwrap();
         wait_flag(&handles.entered);
+        // Queue a trailing normal batch so the test fails if cancellation does not occur.
+        writer.write(b"SHOULD_BE_CANCELLED").unwrap();
         writer.write_with_interrupt_policy(b"\x03", true).unwrap();
         set_flag(&handles.gate);
 
