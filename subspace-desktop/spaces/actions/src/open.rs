@@ -228,12 +228,10 @@ fn job_log(log: &LogState, tokens: &Tokens, cx: &App) -> Option<AnyElement> {
             feedback::loading_line(tokens, "actions-job-log-loading", "Loading the job log…")
                 .into_any_element()
         }
-        LogState::Loaded(text) => div()
-            .id("actions-job-log")
-            .text_color(tokens.fg)
-            .whitespace_normal()
-            .child(text.clone())
-            .into_any_element(),
+        LogState::Loaded(text) => {
+            list::render_body("actions-job-log", &Body::Text(text.clone()), tokens)
+                .into_any_element()
+        }
         LogState::Failed(error) => feedback::empty_line(
             tokens,
             "actions-job-log-error",

@@ -17,6 +17,10 @@ mod panel;
 
 pub use panel::{OnAction, PanelAction, PanelInput, page_sections, panel_extra};
 
+pub(crate) fn clear_comment_markdown_cache() {
+    panel::clear_comment_markdown_cache();
+}
+
 use crate::model::{age, full_date};
 use crate::rows::state_label;
 

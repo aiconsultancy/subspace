@@ -755,6 +755,7 @@ impl Github {
             // A draft belongs to the account it was started under: never let
             // another account send it.
             self.composer = None;
+            detail::clear_comment_markdown_cache();
         }
         references::account_chosen(self, changed, cx);
         search_index::account_changed(self, changed, cx);

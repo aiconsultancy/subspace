@@ -81,6 +81,10 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
+pub(crate) fn clear_comment_markdown_cache() {
+    COMMENT_MARKDOWN_CACHE.with(|cache| cache.borrow_mut().clear());
+}
+
 fn hash_html(body_html: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     body_html.hash(&mut hasher);

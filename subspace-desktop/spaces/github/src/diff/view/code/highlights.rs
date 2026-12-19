@@ -120,6 +120,7 @@ impl DiffView {
         let lines = Arc::clone(lines);
         let generation = self.highlight_generation;
         let theme = Arc::clone(theme);
+        let expected = Arc::clone(&lines);
         cx.spawn(async move |view, cx| {
             let runs = cx
                 .background_spawn(async move {
@@ -133,8 +134,11 @@ impl DiffView {
                     return;
                 }
                 view.context_highlighting.remove(&file);
-                view.context_highlights.insert(file, runs);
-                cx.notify();
+                if matches!(view.texts.get(&file), Some(Text::Ready(cur)) if Arc::ptr_eq(cur, &expected))
+                {
+                    view.context_highlights.insert(file, runs);
+                    cx.notify();
+                }
             });
         })
         .detach();

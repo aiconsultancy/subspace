@@ -5,11 +5,14 @@
 //! ([`subspace_framework::client_github::copilot_agent_sessions`]). It is loaded only when the user
 //! asks for it, kept for one session at a time, and shown as Markdown.
 
-use gpui_kit::{App, AppContext as _, SharedString};
+use std::sync::Mutex;
+
+use gpui_kit::{App, AppContext as _, Context, SharedString};
 use serde::{Deserialize, Serialize};
 use subspace_framework::client_github::copilot_agent_sessions::{LogEntry, SessionLog};
 use subspace_framework::dashboard::{PaletteCommand, Section, full_text, prefs, rich};
 
+use crate::CopilotAgents;
 use crate::dates;
 use crate::keys::ShowLog;
 use crate::ui::toggle_label;
@@ -110,18 +113,34 @@ pub(crate) fn cached(key: &str) -> Option<SessionLog> {
         .map(|entry| entry.log)
 }
 
+static CACHE_LOCK: Mutex<()> = Mutex::new(());
+
 /// The cache file's text for one log; `None` when it cannot be written.
 pub(crate) fn encode(key: &str, log: &SessionLog) -> Option<String> {
+    let _guard = CACHE_LOCK.lock().ok();
     encode_entries(key, log, prefs::read_cache(CACHE_FILE).as_deref())
 }
 
-/// Encodes and writes one freshly fetched session log to the on-disk cache off
-/// the UI thread.
-pub(crate) fn persist_cache(key: String, log: SessionLog, cx: &mut gpui_kit::App) {
-    cx.spawn(async move |cx| {
+/// Serialises and persists one freshly fetched log off the UI thread, only
+/// writing if `board` still shows `expected` when encoding completes.
+pub(crate) fn persist_for_account(
+    key: String,
+    log: SessionLog,
+    expected_account_id: String,
+    cx: &mut Context<CopilotAgents>,
+) {
+    cx.spawn(async move |this, cx| {
         let text = cx.background_spawn(async move { encode(&key, &log) }).await;
         if let Some(text) = text {
-            cx.update(|cx| prefs::write_cache(CACHE_FILE, text, cx));
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .identity
+                    .as_ref()
+                    .is_some_and(|shown| shown.account_id == expected_account_id)
+                {
+                    prefs::write_cache(CACHE_FILE, text, cx);
+                }
+            });
         }
     })
     .detach();
