@@ -51,55 +51,6 @@ where
         .collect()
 }
 
-/// Runs fallible `work` over `items` with at most `limit` concurrent workers,
-/// atomically stopping new reservations once any item returns `Err` and
-/// preserving input order.
-pub(crate) fn try_map_bounded<T, R, E, F>(items: &[T], limit: usize, work: F) -> Result<Vec<R>, E>
-where
-    T: Sync,
-    R: Send,
-    E: Send,
-    F: Fn(&T) -> Result<R, E> + Sync,
-{
-    if items.len() <= 1 || limit <= 1 {
-        return items.iter().map(work).collect();
-    }
-    let workers = items.len().min(limit);
-    let next = AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<Result<R, E>>>> =
-        (0..items.len()).map(|_| Mutex::new(None)).collect();
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| run_try_worker(items, &next, &slots, &work));
-        }
-    });
-    slots
-        .into_iter()
-        .filter_map(|slot| slot.into_inner().ok().flatten())
-        .collect()
-}
-
-fn run_try_worker<T, R, E, F>(
-    items: &[T],
-    next: &AtomicUsize,
-    slots: &[Mutex<Option<Result<R, E>>>],
-    work: &F,
-) where
-    F: Fn(&T) -> Result<R, E>,
-{
-    while let Ok(index) = next.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-        (current < items.len()).then(|| current + 1)
-    }) {
-        let result = work(&items[index]);
-        if result.is_err() {
-            next.store(usize::MAX, Ordering::Release);
-        }
-        if let Ok(mut guard) = slots[index].lock() {
-            *guard = Some(result);
-        }
-    }
-}
-
 pub(super) fn repository(client: &Client, login: &str, repo: &str) -> RepoResult {
     // Keep releases before tags so a newly published release is never paired
     // with an earlier tag snapshot, while running independent reads in parallel.
@@ -183,13 +134,11 @@ fn deployments(
     runs: &[WorkflowRun],
 ) -> Result<Vec<Record>, String> {
     let environments = environments?;
-    let fetched = try_map_bounded(&environments.items, MAX_CONCURRENT_REQUESTS, |env| {
-        client
-            .actions_latest_deployment(login, repo, &env.name)
-            .map_err(|error| error.to_string())
-    })?;
     let mut records = Vec::with_capacity(environments.items.len());
-    for (environment, deployment) in environments.items.iter().zip(fetched) {
+    for environment in &environments.items {
+        let deployment = client
+            .actions_latest_deployment(login, repo, &environment.name)
+            .map_err(|error| error.to_string())?;
         records.push(mapping::environment(repo, environment, deployment.as_ref()));
     }
     if records.is_empty() {
@@ -212,14 +161,11 @@ pub(super) fn approvals(
     repo: &str,
     runs: &[WorkflowRun],
 ) -> Result<Vec<Record>, String> {
-    let active_runs: Vec<&WorkflowRun> = runs.iter().filter(|run| active(&run.status)).collect();
-    let fetched = try_map_bounded(&active_runs, MAX_CONCURRENT_REQUESTS, |run| {
-        client
-            .actions_pending_deployments(login, repo, run.id)
-            .map_err(|error| error.to_string())
-    })?;
     let mut records = Vec::new();
-    for (run, pending) in active_runs.into_iter().zip(fetched) {
+    for run in runs.iter().filter(|run| active(&run.status)) {
+        let pending = client
+            .actions_pending_deployments(login, repo, run.id)
+            .map_err(|error| error.to_string())?;
         records.extend(
             pending
                 .iter()
@@ -276,11 +222,10 @@ fn map_releases(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use super::{map_bounded, run_try_worker, try_map_bounded};
+    use super::map_bounded;
 
     #[test]
     fn map_bounded_preserves_order_and_respects_concurrency_limit() {
@@ -311,59 +256,5 @@ mod tests {
         let empty: Vec<usize> = Vec::new();
         assert!(map_bounded(&empty, 4, |&item| item).is_empty());
         assert_eq!(map_bounded(&[42], 4, |&item| item + 1), vec![43]);
-    }
-
-    #[test]
-    fn try_map_bounded_stops_scheduling_new_work_after_error() {
-        let items: Vec<usize> = (0..20).collect();
-        let next = AtomicUsize::new(0);
-        let started = AtomicUsize::new(0);
-        let gate = std::sync::Barrier::new(2);
-        let slots: Vec<Mutex<Option<Result<usize, &str>>>> =
-            (0..items.len()).map(|_| Mutex::new(None)).collect();
-        let work = |&item: &usize| -> Result<usize, &str> {
-            started.fetch_add(1, Ordering::SeqCst);
-            if item <= 1 {
-                gate.wait();
-                if item == 0 {
-                    return Err("boom");
-                }
-                // Wait deterministically until worker 0 records the atomic stop
-                // sentinel before returning so worker 1 attempts its next claim
-                // strictly after the stop is published.
-                let deadline = std::time::Instant::now() + Duration::from_secs(2);
-                while next.load(Ordering::Acquire) != usize::MAX {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "worker 0 must publish usize::MAX stop sentinel"
-                    );
-                    std::thread::yield_now();
-                }
-            }
-            Ok(item)
-        };
-        std::thread::scope(|scope| {
-            for _ in 0..2 {
-                scope.spawn(|| run_try_worker(&items, &next, &slots, &work));
-            }
-        });
-        let result: Result<Vec<usize>, &str> = slots
-            .into_iter()
-            .filter_map(|slot| slot.into_inner().ok().flatten())
-            .collect();
-        assert_eq!(result, Err("boom"));
-        assert_eq!(
-            started.load(Ordering::SeqCst),
-            2,
-            "once item 0 publishes the stop sentinel, no worker may claim item 2 or later"
-        );
-        // Also verify try_map_bounded itself stops cleanly on error.
-        let single_started = AtomicUsize::new(0);
-        let single: Result<Vec<usize>, &str> = try_map_bounded(&items, 1, |&item| {
-            single_started.fetch_add(1, Ordering::SeqCst);
-            if item == 0 { Err("stop") } else { Ok(item) }
-        });
-        assert_eq!(single, Err("stop"));
-        assert_eq!(single_started.load(Ordering::SeqCst), 1);
     }
 }

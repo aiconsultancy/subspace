@@ -109,6 +109,12 @@ impl ManifestStamp {
             && self.root_target.is_stable(now)
             && self.root_link.is_stable(now)
     }
+
+    fn matches_opened(&self, opened: &OpenedManifest) -> bool {
+        self.canonical_root == opened.canonical_root
+            && self.file_target == opened.fd_before
+            && opened.fd_before == opened.fd_after
+    }
 }
 
 /// Caches the filesystem metadata stamp of an already-verified manifest on Unix
@@ -158,10 +164,21 @@ impl ManifestCache {
     }
 
     /// Verifies the manifest directly from a single opened file descriptor and
-    /// resolved canonical directory, only caching a stamp proven to describe
-    /// that exact canonical directory and opened file descriptor.
+    /// resolved canonical directory, rejecting the current call as well as
+    /// withholding cache population if the folder or file changes mid-read.
     #[cfg(unix)]
     fn revalidate_unix(&mut self, root: &Path, expected_identity: &str, now: SystemTime) -> bool {
+        self.revalidate_unix_with(root, expected_identity, now, || {})
+    }
+
+    #[cfg(unix)]
+    fn revalidate_unix_with(
+        &mut self,
+        root: &Path,
+        expected_identity: &str,
+        now: SystemTime,
+        after_read: impl FnOnce(),
+    ) -> bool {
         let Some(opened) = read_opened_manifest(root) else {
             self.verified = None;
             return self.revalidate_from_disk(root, expected_identity);
@@ -170,10 +187,19 @@ impl ManifestCache {
         {
             self.revalidations += 1;
         }
-        let matches = opened.matches_identity(expected_identity);
-        let after = matches.then(|| ManifestStamp::capture(root)).flatten();
-        self.verified = verified_stamp(after, &opened, now);
-        matches
+        after_read();
+        if !opened.matches_identity(expected_identity) {
+            self.verified = None;
+            return false;
+        }
+        let Some(after) =
+            ManifestStamp::capture(root).filter(|stamp| stamp.matches_opened(&opened))
+        else {
+            self.verified = None;
+            return false;
+        };
+        self.verified = after.is_stable(now).then_some(after);
+        true
     }
 
     fn revalidate_from_disk(&mut self, root: &Path, expected_identity: &str) -> bool {
@@ -221,20 +247,6 @@ fn read_opened_manifest(root: &Path) -> Option<OpenedManifest> {
         fd_before,
         fd_after,
         manifest,
-    })
-}
-
-#[cfg(unix)]
-fn verified_stamp(
-    after: Option<ManifestStamp>,
-    opened: &OpenedManifest,
-    now: SystemTime,
-) -> Option<ManifestStamp> {
-    after.filter(|stamp| {
-        stamp.canonical_root == opened.canonical_root
-            && stamp.file_target == opened.fd_before
-            && opened.fd_before == opened.fd_after
-            && stamp.is_stable(now)
     })
 }
 
@@ -351,14 +363,51 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn manifest_cache_detects_ancestor_symlink_swap() {
+    fn manifest_cache_detects_root_and_ancestor_symlink_swaps() {
+        let host = tempfile::tempdir().expect("host tempdir");
+        let original_parent = host.path().join("parent-a");
+        let replacement_parent = host.path().join("parent-b");
+        let original = original_parent.join("app");
+        let replacement = replacement_parent.join("app");
+        fs::create_dir_all(&original).expect("create original");
+        fs::create_dir_all(&replacement).expect("create replacement");
+        write_manifest(&original, "Demo", "1.0.0");
+        write_manifest(&replacement, "Demo", "1.0.0");
+
+        let parent_link = host.path().join("active-parent");
+        std::os::unix::fs::symlink(&original_parent, &parent_link).expect("symlink parent");
+        let app_via_ancestor = parent_link.join("app");
+
+        let manifest = manifest::read(&app_via_ancestor)
+            .expect("read")
+            .expect("manifest");
+        let identity = manifest.identity(&app_via_ancestor);
+        let mut cache = ManifestCache::new();
+        let stable_now = SystemTime::now() + Duration::from_secs(5);
+        assert!(cache.is_current_at(&app_via_ancestor, &identity, stable_now));
+        assert_eq!(cache.revalidations(), 1);
+
+        // Retarget the ancestor symlink above root to a different folder with identical JSON.
+        fs::remove_file(&parent_link).expect("remove parent link");
+        std::os::unix::fs::symlink(&replacement_parent, &parent_link)
+            .expect("symlink replacement parent");
+        assert!(
+            !cache.is_current_at(&app_via_ancestor, &identity, stable_now),
+            "ancestor symlink swap must invalidate the cached stamp immediately"
+        );
+        assert_eq!(cache.revalidations(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_cache_rejects_current_call_when_folder_swaps_during_revalidation() {
         let host = tempfile::tempdir().expect("host tempdir");
         let original = host.path().join("app-a");
         let replacement = host.path().join("app-b");
         fs::create_dir(&original).expect("create original");
         fs::create_dir(&replacement).expect("create replacement");
         write_manifest(&original, "Demo", "1.0.0");
-        write_manifest(&replacement, "Demo", "1.0.0");
+        write_manifest(&replacement, "Evil", "1.0.0");
 
         let link = host.path().join("active-app");
         std::os::unix::fs::symlink(&original, &link).expect("symlink original");
@@ -367,16 +416,44 @@ mod tests {
         let identity = manifest.identity(&link);
         let mut cache = ManifestCache::new();
         let stable_now = SystemTime::now() + Duration::from_secs(5);
-        assert!(cache.is_current_at(&link, &identity, stable_now));
-        assert_eq!(cache.revalidations(), 1);
 
-        // Retarget the ancestor symlink to a different folder with identical JSON.
-        fs::remove_file(&link).expect("remove link");
-        std::os::unix::fs::symlink(&replacement, &link).expect("symlink replacement");
+        // Swap the folder symlink after the old manifest fd was opened and read,
+        // before the post-read folder check runs.
+        let allowed = cache.revalidate_unix_with(&link, &identity, stable_now, || {
+            fs::remove_file(&link).expect("remove link");
+            std::os::unix::fs::symlink(&replacement, &link).expect("symlink replacement");
+        });
         assert!(
-            !cache.is_current_at(&link, &identity, stable_now),
-            "ancestor symlink swap must invalidate the cached stamp immediately"
+            !allowed,
+            "current call must be rejected when folder changes during revalidation"
         );
-        assert_eq!(cache.revalidations(), 2);
+        assert!(
+            cache.verified.is_none(),
+            "stale stamp must not be cached after mid-revalidation swap"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn matches_opened_rejects_in_place_fd_change_and_target_mismatch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_manifest(dir.path(), "Demo", "1.0.0");
+        let stamp = super::ManifestStamp::capture(dir.path()).expect("stamp");
+        let opened = super::read_opened_manifest(dir.path()).expect("opened");
+        assert!(stamp.matches_opened(&opened));
+
+        let mut modified_in_place = super::read_opened_manifest(dir.path()).expect("opened");
+        modified_in_place.fd_after.len += 1;
+        assert!(
+            !stamp.matches_opened(&modified_in_place),
+            "fd metadata changing during read must be rejected"
+        );
+
+        let mut swapped_target = stamp.clone();
+        swapped_target.file_target.ino = swapped_target.file_target.ino.wrapping_add(1);
+        assert!(
+            !swapped_target.matches_opened(&opened),
+            "path pointing to a different inode than opened fd must be rejected"
+        );
     }
 }

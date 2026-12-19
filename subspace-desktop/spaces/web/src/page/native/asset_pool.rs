@@ -14,7 +14,7 @@ use std::sync::{
 pub(super) const ASSET_WORKERS_PER_VIEW: usize = 4;
 
 /// Maximum queued `app://` requests per view before returning HTTP 503.
-pub(super) const MAX_PENDING_ASSETS: usize = 128;
+pub(super) const MAX_PENDING_ASSETS: usize = 1024;
 
 pub(super) struct AssetPool<T> {
     tx: SyncSender<T>,
@@ -159,5 +159,19 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             "recovered"
         );
+    }
+
+    #[test]
+    fn view_pool_serves_large_asset_burst_without_overload() {
+        let (tx, rx) = mpsc::channel();
+        let pool = AssetPool::for_view(move |index: usize| {
+            let _ = tx.send(index);
+        });
+        for index in 0..256 {
+            pool.try_dispatch(index)
+                .expect("256-asset burst must fit comfortably inside the per-view queue");
+        }
+        drop(pool);
+        assert_eq!(rx.into_iter().count(), 256);
     }
 }

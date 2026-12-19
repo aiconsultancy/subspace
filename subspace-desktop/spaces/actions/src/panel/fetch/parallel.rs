@@ -117,7 +117,7 @@ fn panicked_definition<D>() -> DefinitionResult<D> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::sync::{Arc, Condvar, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
     use subspace_framework::client_github::actions::Definition;
@@ -127,25 +127,50 @@ mod tests {
     #[test]
     fn jobs_error_returns_without_waiting_for_stalled_definition() {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
         let worker_gate = Arc::clone(&gate);
+        let worker_entered = Arc::clone(&entered);
+        let (done_tx, done_rx) = mpsc::channel();
         let started = Instant::now();
-        let result: Result<((), Result<Definition<()>, String>), String> =
-            fetch_jobs_and_definition(
-                || Err("jobs failed immediately".to_owned()),
-                move || {
-                    let mut open = worker_gate.0.lock().unwrap();
-                    while !*open {
-                        open = worker_gate.1.wait(open).unwrap();
-                    }
-                    Ok(Definition::Readable(()))
-                },
-            );
-        assert_eq!(result.unwrap_err(), "jobs failed immediately");
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "jobs failure must not block on a stalled definition request"
-        );
+        let caller = std::thread::spawn(move || {
+            let result: Result<((), Result<Definition<()>, String>), String> =
+                fetch_jobs_and_definition(
+                    || {
+                        let mut guard = worker_entered.0.lock().unwrap();
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while !*guard {
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            if remaining.is_zero() {
+                                break;
+                            }
+                            let (next, _) =
+                                worker_entered.1.wait_timeout(guard, remaining).unwrap();
+                            guard = next;
+                        }
+                        Err("jobs failed immediately".to_owned())
+                    },
+                    move || {
+                        if let Ok(mut guard) = entered.0.lock() {
+                            *guard = true;
+                            entered.1.notify_all();
+                        }
+                        let mut open = worker_gate.0.lock().unwrap();
+                        while !*open {
+                            open = worker_gate.1.wait(open).unwrap();
+                        }
+                        Ok(Definition::Readable(()))
+                    },
+                );
+            let _ = done_tx.send(result);
+        });
+
+        let outcome = done_rx.recv_timeout(Duration::from_secs(1));
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
+        let _ = caller.join();
+
+        let result = outcome.expect("jobs failure must not block on a stalled definition request");
+        assert_eq!(result.unwrap_err(), "jobs failed immediately");
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }
