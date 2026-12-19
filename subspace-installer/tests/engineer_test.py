@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import sqlite3
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, check_output
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -28,8 +28,13 @@ class FleetVM:
         self.settings = {"slug": "example-fleet", "rearAdmiral": {"id": "example-officer"},
                          "api": {"url": "https://api.example.com/api", "enrolment": True}}
         self.gateway_up, self.gateway_config_ok = False, False
+        self.gateway_setting_broken = False
         self.dashboard = True
         self.gateway_properties = None
+        self.unit_properties = {}
+        self.checkout_uid = 0
+        self.checkout_mode = "41ed"
+        self.checkout_unsafe_entry = False
         self.proxy_up, self.api_up, self.officer_up, self.irc_up = True, True, True, True
         self.repair_works = True
         self.echo_lost = False
@@ -57,17 +62,21 @@ class FleetVM:
                     output = "active\n" if self.reapply_active else "inactive\n"
                 elif args[-1] == engineer.GATEWAY and self.gateway_properties:
                     output = self.gateway_properties
+                elif args[-1] in self.unit_properties:
+                    output = self.unit_properties[args[-1]]
                 else:
                     up = self.gateway_up if args[-1] == engineer.GATEWAY else self.proxy_up
                     output = "LoadState=loaded\nActiveState=" + ("active" if up else "failed") + "\n"
-            elif args[1] in ("restart", "reset-failed"):
+            elif args[1] in ("restart", "start", "reset-failed"):
                 self.assert_root(root)
                 if args[1] == "restart" and self.repair_works:
-                    if args[-1] == engineer.GATEWAY:
+                    if args[-1] == engineer.GATEWAY and not self.gateway_setting_broken:
                         self.gateway_up = True
                         self.gateway_properties = None
                     if args[-1] == engineer.PROXY:
                         self.proxy_up = True
+                if args[1] == "start" and self.repair_works:
+                    self.unit_properties[args[-1]] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
             else:
                 raise AssertionError(args)
         elif exe == "runtime.py" and args[1:] == ("check",):
@@ -78,15 +87,36 @@ class FleetVM:
         elif exe == "systemd-run":
             self.assert_root(root)
             assert args[-3:] == ("upgrade", "--config", self.config["fleetConfig"])
-            assert str(engineer.BOOTSTRAP) in args and "/run/subspace-setup.lock" in args
+            checkout = self.config["components"]["subspace"]["checkout"]
+            installer = Path(checkout) / "subspace-installer/install.sh" if checkout else engineer.BOOTSTRAP
+            assert str(installer) in args and "/run/subspace-setup.lock" in args
             if self.repair_works:
                 self.gateway_up = self.gateway_config_ok = True
                 self.gateway_properties = None
+                self.gateway_setting_broken = False
                 self.dashboard = True
             else:
                 rc = 1
         elif exe == "cmp":
             self.assert_root(root)
+        elif exe == "stat":
+            self.assert_root(root)
+            checkout = self.config["components"]["subspace"]["checkout"]
+            assert args[-2:] == (checkout, checkout + "/.git")
+            output = "0 41ed\n" * len(args[3:-2]) + f"{self.checkout_uid} {self.checkout_mode}\n0 41ed\n"
+        elif exe == "find":
+            self.assert_root(root)
+            output = "unsafe" if self.checkout_unsafe_entry else ""
+        elif exe == "env":
+            self.assert_root(root)
+            checkout = self.config["components"]["subspace"]["checkout"]
+            assert args[1:6] == ("-i", "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1",
+                                "GIT_CONFIG_GLOBAL=/dev/null", "/usr/bin/git")
+            assert args[6:15] == ("-c", "safe.directory=" + checkout, "-c", "core.fsmonitor=false",
+                                  "-c", "core.hooksPath=/dev/null", "--no-optional-locks", "-C", checkout)
+            assert args[15:] in (("rev-parse", "HEAD"), ("status", "--porcelain"))
+            if args[15] == "rev-parse":
+                output = self.config["components"]["subspace"]["ref"] + "\n"
         elif exe == "curl":
             url = args[-1]
             if url == "http://stargate/api/fleet":
@@ -128,7 +158,7 @@ class FleetVM:
             raise OSError("Connection lost before echo")
 
     def repairs(self):
-        return [args for args in self.commands if "/usr/bin/systemd-run" in args or "restart" in args]
+        return [args for args in self.commands if "/usr/bin/systemd-run" in args or "restart" in args or "start" in args]
 
 
 class EngineerTest(unittest.TestCase):
@@ -148,6 +178,90 @@ class EngineerTest(unittest.TestCase):
 
     def rows(self, query):
         return self.db.execute(query).fetchall()
+
+    def test_timers_start_and_status_lists_unsupported_units(self):
+        timer = "example-medical.timer"
+        daily = "subspace-fleet-engineer-daily.timer"
+        disabled = "example-disabled.timer"
+        self.vm.config["units"] = [timer, daily, disabled, "example-cleanup.socket", "example.target", "--bad.service"]
+        config_path = self.path / "engineer.json"
+        config_path.write_text(json.dumps(self.vm.config))
+        self.vm.config = engineer.load_config(config_path)
+        self.job.fleet.config = self.vm.config
+        self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
+        self.vm.unit_properties[daily] = "LoadState=loaded\nActiveState=failed\nUnitFileState=enabled-runtime\n"
+        self.vm.unit_properties[disabled] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
+        self.job.check()
+        self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, engineer.SYSTEMCTL, "start", "--", unit)
+                                             for unit in (timer, daily)])
+        status = json.loads(check_output([sys.executable, "-B", engineer.__file__, "status", "--config", config_path]))
+        self.assertEqual(status["skippedUnits"], ["example-cleanup.socket", "example.target", "--bad.service"])
+        self.assertTrue(all(status["lastPass"]["checks"][unit] for unit in (timer, daily)))
+
+    def test_inactive_disabled_gateway_is_left_alone_even_if_endpoint_is_down(self):
+        self.vm.gateway_properties = ("LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
+                                      "NeedDaemonReload=yes\n")
+        self.job.check()
+        self.assertEqual(self.vm.repairs(), [])
+        self.assertNotIn("http://stargate/api/fleet", [args[-1] for args in self.vm.commands])
+        self.vm.gateway_properties = "LoadState=loaded\nActiveState=failed\nUnitFileState=disabled\n"
+        self.vm.gateway_config_ok = True
+        self.job.check()
+        self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, engineer.SYSTEMCTL, "restart", "--", engineer.GATEWAY)])
+
+    def test_inactive_runtime_enabled_gateway_is_restarted(self):
+        self.vm.gateway_config_ok = True
+        self.vm.gateway_properties = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled-runtime\n"
+        self.job.check()
+        self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, engineer.SYSTEMCTL, "restart", "--", engineer.GATEWAY)])
+
+    def test_failed_restart_escalates_to_installed_reapply_on_next_attempt(self):
+        self.vm.gateway_config_ok = True
+        self.vm.gateway_setting_broken = True
+        self.job.check()
+        self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, engineer.SYSTEMCTL, "restart", "--", engineer.GATEWAY)])
+        self.db.close()
+        self.open()
+        self.now += 15
+        self.job.check()
+        self.assertEqual(len(self.vm.repairs()), 1)
+        self.now += 45
+        self.job.check()
+        self.assertIn("/usr/bin/systemd-run", self.vm.repairs()[1])
+        cause, outcome, verification = self.rows("SELECT cause, outcome, verification FROM runs WHERE action='reapply'")[0]
+        self.assertEqual((cause, outcome), ("restart did not restore the unit", "restored"))
+        self.assertIn("restart did not restore the unit", self.vm.inbox[-1])
+        self.assertTrue(json.loads(verification)["checks"]["officer request"])
+
+    def test_exhausted_restart_and_reapply_yield_one_novel_fault(self):
+        self.vm.gateway_config_ok = True
+        self.vm.repair_works = False
+        seen = []
+        self.job.novel_fault = seen.append
+        for self.now in (1000, 1060, 1120, 1180):
+            self.job.check()
+        self.assertEqual(len(self.vm.repairs()), 2)
+        self.assertEqual([(fault.key, fault.action) for fault in seen], [(engineer.GATEWAY, "escalate")])
+
+    def test_unsafe_checkout_is_refused_and_journalled_before_git(self):
+        self.vm.config["components"]["subspace"]["checkout"] = str(self.path / "checkout")
+        for uid, mode, unsafe_entry in ((1000, "41ed", False), (0, "41fd", False),
+                                        (0, "a1ff", False), (0, "41ed", True)):
+            with self.subTest(uid=uid, mode=mode, unsafe_entry=unsafe_entry):
+                self.now += 3600
+                self.vm.checkout_uid, self.vm.checkout_mode, self.vm.checkout_unsafe_entry = uid, mode, unsafe_entry
+                self.job.check()
+                self.assertEqual(self.vm.repairs(), [])
+                self.assertFalse(any("/usr/bin/git" in args for args in self.vm.commands))
+                verification, = self.rows("SELECT verification FROM runs ORDER BY id DESC LIMIT 1")[0]
+                self.assertIn("protected root-owned Git tree", json.loads(verification)["repairError"])
+                self.assertIn("protected root-owned Git tree", self.vm.inbox[-1])
+
+    def test_protected_pinned_checkout_uses_hardened_git(self):
+        self.vm.config["components"]["subspace"]["checkout"] = str(self.path / "checkout")
+        self.job.check()
+        self.assertEqual(len([args for args in self.vm.commands if "/usr/bin/git" in args]), 2)
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
 
     def test_gateway_configuration_reapplied_and_checked(self):
         self.job.check()
