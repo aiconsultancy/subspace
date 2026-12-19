@@ -8,7 +8,8 @@
                                                   fault's model job, in the same transaction
     journal.settle(run, fault, outcome, verification, report=None, *, retry_after)
                                                   finish a run, set its ladder row's next try retry_after seconds
-                                                  on (None for a deferred run, which leaves the ladder alone), and
+                                                  on (None for a run that charges no attempt, which leaves the
+                                                  ladder alone), and
                                                   queue report(run), if given
     journal.recover()                             runs a crash left started, as (run, Fault); unconfirmed sends
                                                   become uncertain, never resent
@@ -100,7 +101,7 @@ class Journal:
     @classmethod
     def summary_at(cls, path):
         if not path.exists():
-            return {"lastPass": None, "lastRun": None, "reports": {}}
+            return {"lastPass": None, "lastRun": None, "reports": {}, "modelJobs": {}}
         with cls.read_only(path) as journal:
             return journal.summary()
 
@@ -111,7 +112,7 @@ class Journal:
         run = dict(row) if row is not None else None
         if run is not None and run["verification"] is not None:
             run["verification"] = json.loads(run["verification"])
-        return {"lastPass": self.status("lastPass"), "lastRun": run,
+        return {"lastPass": self.status("lastPass"), "lastRun": run, "modelJobs": self.job_counts(),
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
     def now(self):
@@ -156,14 +157,14 @@ class Journal:
                                (target,)).fetchall()
 
     def settle(self, run, fault, outcome: Outcome, verification, report=None, *, retry_after):
-        """Only a settled, non-deferred run charges an attempt; a deferred one changes only its run. A restored target
-        clears the rest of its ladder."""
+        """A run without a retry time (deferred, or skipped for a model conflict) charges no attempt and changes only
+        its run. A restored target clears the rest of its ladder."""
         target, action = fault.key, fault.action.value
         with self.db:
             self.finish(run, outcome, verification)
             if report is not None:
                 self.queue_report(run, report(run))
-            if outcome is Outcome.DEFERRED:
+            if retry_after is None:
                 return
             self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
                             ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,

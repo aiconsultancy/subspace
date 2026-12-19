@@ -136,14 +136,15 @@ class JobsTest(unittest.TestCase):
         self.assertFalse(private.exists())
 
     def test_request_survives_restart_and_keeps_its_answer_off_public_irc(self):
-        first = self.journal.enqueue_request("request-1", "Why is this captain offline?", GATEWAY)
+        first = self.journal.enqueue_request("fixture", "request-1", "Why is this captain offline?", GATEWAY)
         self.db.close()
         self.open_db()
-        self.assertEqual(self.journal.enqueue_request("request-1", "Why is this captain offline?", GATEWAY), first)
+        self.assertEqual(self.journal.enqueue_request("fixture", "request-1", "Why is this captain offline?", GATEWAY),
+                         first)
         with self.assertRaises(ValueError):
-            self.journal.enqueue_request("request-1", "Different request")
+            self.journal.enqueue_request("fixture", "request-1", "Different request")
         self.step()
-        self.assertEqual(self.journal.request_result(first, "request-")["result"], VERIFIED.answer)
+        self.assertEqual(self.journal.request_result("fixture", first)["result"], VERIFIED.answer)
         self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(0,)])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("answered",)])
         self.assertNotIn(VERIFIED.answer, str(self.journal.summary()))
@@ -270,7 +271,7 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_bad_postcheck_keeps_verified_request_answer(self):
-        self.journal.enqueue_request("request-1", "Check this fixture")
+        self.journal.enqueue_request("fixture", "request-1", "Check this fixture")
         scan = self.fleet.scan()
         with patch.object(self.fleet, "scan", side_effect=[scan, ValueError("private fixture")]):
             self.step()

@@ -6,13 +6,12 @@ import sys
 import time
 
 from engineer_launcher import active_attempt, discard_attempt, model_run, recover_attempt
-from engineer_model import BAD_INPUT, Action, Fault, JobState, LockState, Outcome, ScanResult
+from engineer_model import BAD_INPUT, Action, Fault, JobKind, JobState, LockState, Outcome, ScanResult
 from engineer_report import report
-from engineer_settlement import settle
+from engineer_settlement import scan_retry_after, settle
 from fleet_validate import UNIT
 
 
-SCAN_BACKOFF = (300, 900, 3600)
 PRELAUNCH_DELAY = 60
 POLL_INTERVAL = 3
 LAUNCH_GRACE = 15  # Bridge the short interval between a durable claim and systemd admitting its unit.
@@ -60,14 +59,14 @@ class ModelWorker:
             return  # Do not release a live or unconfirmed attempt, even if its launcher call failed.
         settlement = settle(job, result, scan)
         checks = scan or ScanResult({}, {}, None, {})
-        fault = Fault(job.target or "operator request", "model repair", settlement.message, Action.MODEL)
         verification = {"job": job.id, "sessionVerified": settlement.verified, "retryAfterSeconds": settlement.delay,
                         "checks": checks.checks()}
         after = "responding" if settlement.outcome in {Outcome.RESTORED, Outcome.CLEARED} else "not verified healthy"
-        line = None if job.request is not None else partial(
-            report, fault=fault, outcome=settlement.outcome, after=after,
-            scan=checks, channel=self.config.irc.channel)
-        if self.journal.settle_job(job, settlement, fault, verification, line):
+        # A fault's outcome is reported to the channel; a request's goes only to whoever asked.
+        line = None if job.kind is JobKind.REQUEST else partial(
+            report, fault=Fault(job.target, "model repair", settlement.message, Action.MODEL),
+            outcome=settlement.outcome, after=after, scan=checks, channel=self.config.irc.channel)
+        if self.journal.settle_job(job, settlement, verification, line):
             if scan is not None:
                 self.journal.retire_jobs(scan)
             self.discard(job)
@@ -90,9 +89,9 @@ class ModelWorker:
             return
         scan = self.scan()
         if scan is None:
-            self.journal.defer_job(job, SCAN_BACKOFF[min(job.scan_failures, len(SCAN_BACKOFF) - 1)], scan_failed=True)
+            self.journal.defer_job(job, scan_retry_after(job), scan_failed=True)
             return
-        if job.request is None and job.target not in scan.faults:
+        if job.kind is JobKind.FAULT and job.target not in scan.faults:
             if not scan.covers(job.target):
                 self.journal.retire_jobs(scan)
             self.journal.defer_job(job, PRELAUNCH_DELAY)
