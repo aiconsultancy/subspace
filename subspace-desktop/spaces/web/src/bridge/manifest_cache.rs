@@ -4,45 +4,45 @@
 //! on every bridge message while preserving immediate invalidation whenever the
 //! manifest file, its symlink, or the canonical app root changes.
 
+#[cfg(unix)]
 use std::fs::{self, Metadata};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::manifest::{self, MANIFEST};
+use crate::manifest;
+#[cfg(unix)]
+use crate::manifest::MANIFEST;
 
 /// Margin before trusting a cached metadata stamp, preventing "racy clean"
 /// misses on filesystems with coarse mtime/ctime granularity (Linux jiffy,
 /// HFS+ 1 s, FAT 2 s).
+#[cfg(unix)]
 const RACY_WINDOW: Duration = Duration::from_secs(2);
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileStamp {
     len: u64,
     modified: Option<SystemTime>,
-    #[cfg(unix)]
     dev: u64,
-    #[cfg(unix)]
     ino: u64,
-    #[cfg(unix)]
     ctime: i64,
-    #[cfg(unix)]
     ctime_nsec: i64,
 }
 
+#[cfg(unix)]
 impl FileStamp {
     fn from_metadata(meta: &Metadata) -> Self {
-        #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
         Self {
             len: meta.len(),
             modified: meta.modified().ok(),
-            #[cfg(unix)]
             dev: meta.dev(),
-            #[cfg(unix)]
             ino: meta.ino(),
-            #[cfg(unix)]
             ctime: meta.ctime(),
-            #[cfg(unix)]
             ctime_nsec: meta.ctime_nsec(),
         }
     }
@@ -57,19 +57,13 @@ impl FileStamp {
         if age < RACY_WINDOW {
             return false;
         }
-        #[cfg(unix)]
-        {
-            let Some(ctime) = unix_system_time(self.ctime, self.ctime_nsec) else {
-                return false;
-            };
-            let Ok(ctime_age) = now.duration_since(ctime) else {
-                return false;
-            };
-            if ctime_age < RACY_WINDOW {
-                return false;
-            }
-        }
-        true
+        let Some(ctime) = unix_system_time(self.ctime, self.ctime_nsec) else {
+            return false;
+        };
+        let Ok(ctime_age) = now.duration_since(ctime) else {
+            return false;
+        };
+        ctime_age >= RACY_WINDOW
     }
 }
 
@@ -80,6 +74,7 @@ fn unix_system_time(secs: i64, nsec: i64) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::new(secs, nsec))
 }
 
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ManifestStamp {
     canonical_root: PathBuf,
@@ -89,6 +84,7 @@ struct ManifestStamp {
     file_target: FileStamp,
 }
 
+#[cfg(unix)]
 impl ManifestStamp {
     fn capture(root: &Path) -> Option<Self> {
         let canonical_root = fs::canonicalize(root).ok()?;
@@ -115,9 +111,12 @@ impl ManifestStamp {
     }
 }
 
-/// Caches the filesystem metadata stamp of an already-verified manifest.
+/// Caches the filesystem metadata stamp of an already-verified manifest on Unix
+/// where `(dev, ino, ctime, mtime, len)` detects in-place and rename swaps.
+/// On non-Unix platforms every check rereads the manifest from disk.
 #[derive(Debug, Default)]
 pub(crate) struct ManifestCache {
+    #[cfg(unix)]
     verified: Option<ManifestStamp>,
     #[cfg(test)]
     revalidations: usize,
@@ -131,12 +130,20 @@ impl ManifestCache {
     }
 
     /// Returns `true` iff the manifest at `root` still matches `expected_identity`.
-    /// Uses fast metadata comparison when unchanged and past the racy-clean window,
-    /// falling back to full disk read + JSON parse + canonicalised SHA-256 verification.
+    /// On Unix, uses fast metadata comparison when unchanged and past the racy-clean
+    /// window; on non-Unix platforms it always performs full disk verification.
     pub(crate) fn is_current(&mut self, root: &Path, expected_identity: &str) -> bool {
-        self.is_current_at(root, expected_identity, SystemTime::now())
+        #[cfg(unix)]
+        {
+            self.is_current_at(root, expected_identity, SystemTime::now())
+        }
+        #[cfg(not(unix))]
+        {
+            self.revalidate_from_disk(root, expected_identity)
+        }
     }
 
+    #[cfg(unix)]
     fn is_current_at(&mut self, root: &Path, expected_identity: &str, now: SystemTime) -> bool {
         let current_stamp = ManifestStamp::capture(root);
         if let Some(ref stamp) = current_stamp
@@ -145,13 +152,7 @@ impl ManifestCache {
         {
             return true;
         }
-        #[cfg(test)]
-        {
-            self.revalidations += 1;
-        }
-        let matches = manifest::read(root).is_ok_and(|current| {
-            current.is_some_and(|manifest| manifest.identity(root) == expected_identity)
-        });
+        let matches = self.revalidate_from_disk(root, expected_identity);
         if matches {
             let after_stamp = ManifestStamp::capture(root);
             self.verified = match (current_stamp, after_stamp) {
@@ -166,6 +167,16 @@ impl ManifestCache {
         matches
     }
 
+    fn revalidate_from_disk(&mut self, root: &Path, expected_identity: &str) -> bool {
+        #[cfg(test)]
+        {
+            self.revalidations += 1;
+        }
+        manifest::read(root).is_ok_and(|current| {
+            current.is_some_and(|manifest| manifest.identity(root) == expected_identity)
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn revalidations(&self) -> usize {
         self.revalidations
@@ -176,6 +187,7 @@ impl ManifestCache {
 mod tests {
     use std::fs;
     use std::path::Path;
+    #[cfg(unix)]
     use std::time::{Duration, SystemTime};
 
     use super::ManifestCache;
@@ -186,6 +198,7 @@ mod tests {
         fs::write(dir.join(MANIFEST), json).expect("write manifest");
     }
 
+    #[cfg(unix)]
     #[test]
     fn manifest_cache_revalidates_fresh_edits_and_hits_once_past_racy_window() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -232,14 +245,27 @@ mod tests {
         write_manifest(dir.path(), "Demo", "1.0.0");
         let manifest = manifest::read(dir.path()).expect("read").expect("manifest");
         let identity = manifest.identity(dir.path());
-        let mut cache = ManifestCache::new();
 
-        // Replace manifest immediately after constructing cache, before first IPC call.
-        write_manifest(dir.path(), "Tampered", "1.0.0");
-        let later = SystemTime::now() + Duration::from_secs(5);
+        // Replace manifest with same-length tampered content BETWEEN identity
+        // calculation and ManifestCache construction (the exact constructor TOCTOU).
+        write_manifest(dir.path(), "Evil", "1.0.0");
+        let mut cache = ManifestCache::new();
+        #[cfg(unix)]
+        let current = cache.is_current_at(
+            dir.path(),
+            &identity,
+            SystemTime::now() + Duration::from_secs(5),
+        );
+        #[cfg(not(unix))]
+        let current = cache.is_current(dir.path(), &identity);
         assert!(
-            !cache.is_current_at(dir.path(), &identity, later),
-            "manifest replaced right after bridge construction must fail first check"
+            !current,
+            "manifest replaced between manifest::read and cache construction must fail first check"
+        );
+        assert_eq!(
+            cache.revalidations(),
+            1,
+            "unverified cache must perform a full disk check on first IPC call"
         );
     }
 

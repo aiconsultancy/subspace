@@ -1,6 +1,6 @@
 //! Blocking read composition. Called only by background tasks.
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use subspace_framework::client_github::actions::ActionsApi as _;
 
@@ -52,7 +52,8 @@ where
 }
 
 /// Runs fallible `work` over `items` with at most `limit` concurrent workers,
-/// stopping new work once any item returns `Err` and preserving input order.
+/// atomically stopping new reservations once any item returns `Err` and
+/// preserving input order.
 pub(crate) fn try_map_bounded<T, R, E, F>(items: &[T], limit: usize, work: F) -> Result<Vec<R>, E>
 where
     T: Sync,
@@ -65,12 +66,11 @@ where
     }
     let workers = items.len().min(limit);
     let next = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
     let slots: Vec<Mutex<Option<Result<R, E>>>> =
         (0..items.len()).map(|_| Mutex::new(None)).collect();
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| run_try_worker(items, &next, &failed, &slots, &work));
+            scope.spawn(|| run_try_worker(items, &next, &slots, &work));
         }
     });
     slots
@@ -82,20 +82,17 @@ where
 fn run_try_worker<T, R, E, F>(
     items: &[T],
     next: &AtomicUsize,
-    failed: &AtomicBool,
     slots: &[Mutex<Option<Result<R, E>>>],
     work: &F,
 ) where
     F: Fn(&T) -> Result<R, E>,
 {
-    while !failed.load(Ordering::Acquire) {
-        let index = next.fetch_add(1, Ordering::Relaxed);
-        let Some(item) = items.get(index) else {
-            break;
-        };
-        let result = work(item);
+    while let Ok(index) = next.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        (current < items.len()).then(|| current + 1)
+    }) {
+        let result = work(&items[index]);
         if result.is_err() {
-            failed.store(true, Ordering::Release);
+            next.store(usize::MAX, Ordering::Release);
         }
         if let Ok(mut guard) = slots[index].lock() {
             *guard = Some(result);
@@ -104,16 +101,30 @@ fn run_try_worker<T, R, E, F>(
 }
 
 pub(super) fn repository(client: &Client, login: &str, repo: &str) -> RepoResult {
-    let (runs, environments, releases_page, tags_page) = std::thread::scope(|scope| {
+    // Keep releases before tags so a newly published release is never paired
+    // with an earlier tag snapshot, while running independent reads in parallel.
+    let (runs, environments, (releases_page, tags_page)) = std::thread::scope(|scope| {
         let environments = scope.spawn(|| client.actions_environments(login, repo));
-        let releases_page = scope.spawn(|| client.actions_releases(login, repo));
-        let tags_page = scope.spawn(|| client.actions_tags(login, repo));
+        let releases_and_tags = scope.spawn(|| {
+            let releases_page = client
+                .actions_releases(login, repo)
+                .map_err(|error| error.to_string());
+            let tags_page = client
+                .actions_tags(login, repo)
+                .map_err(|error| error.to_string());
+            (releases_page, tags_page)
+        });
         let runs = client.actions_runs(login, repo, &RunFilters::default());
+        let releases_and_tags = releases_and_tags.join().unwrap_or_else(|_| {
+            (
+                Err("Failed to join releases fetch".into()),
+                Err("Failed to join tags fetch".into()),
+            )
+        });
         (
             runs,
             join_fetch(environments, "environments"),
-            join_fetch(releases_page, "releases"),
-            join_fetch(tags_page, "tags"),
+            releases_and_tags,
         )
     });
     let known = runs
@@ -305,18 +316,25 @@ mod tests {
     fn try_map_bounded_stops_scheduling_new_work_after_error() {
         let items: Vec<usize> = (0..20).collect();
         let started = AtomicUsize::new(0);
+        let gate = std::sync::Barrier::new(2);
         let result: Result<Vec<usize>, &str> = try_map_bounded(&items, 2, |&item| {
             started.fetch_add(1, Ordering::SeqCst);
-            if item == 0 {
-                return Err("boom");
+            if item <= 1 {
+                // Both initial workers start together; item 0 fails while item 1 waits,
+                // guaranteeing item 0 records STOP before item 1 attempts another claim.
+                gate.wait();
+                if item == 0 {
+                    return Err("boom");
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(Duration::from_millis(20));
             Ok(item)
         });
         assert_eq!(result, Err("boom"));
-        assert!(
-            started.load(Ordering::SeqCst) < items.len(),
-            "fatal error should stop remaining items from starting"
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            2,
+            "once item 0 fails, no worker may claim item 2 or later"
         );
     }
 }
