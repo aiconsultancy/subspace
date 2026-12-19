@@ -15,12 +15,13 @@ import subprocess
 import sys
 import time
 
-from engineer_journal import Journal, report_line
+from engineer_journal import Journal
 from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT, IRC_CHECK,
                             NEXT_STEP, NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS,
                             Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
-from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units, mapping
-from fleet_validate import UNIT, Invalid, absolute, channel, checked_name, host, port, require
+from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
+from engineer_report import report_line
+from fleet_validate import UNIT, Invalid, absolute, channel, checked_name, host, mapping, port, require
 from irc_client import IrcError, IrcSettings, connection
 
 
@@ -33,12 +34,14 @@ SUDO = ("/usr/bin/sudo", "-n")
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
 INSTALLER_BUSY = 75
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
-# install.sh's own (exec 9>…; flock 9), which runtime.py maintain() also holds for the maintenance timers' work, so it
-# can stay held across several passes.
+# install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so
+# it can stay held across several passes.
 INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 INSTALLER_LOCKS = (*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK)
-# Use positional arguments throughout and leave 75 exclusively to flock, even if systemctl itself returns it.
-LOCKED_REPAIR = ('if [ "$2" != daemon-reload ]; then "$1" reset-failed -- "$4"; fi; '
+# A unit repair under the installer locks: $1 is the unit whose failed state to reset first, or empty for none, and
+# the rest is the systemctl command. Use positional arguments throughout and leave 75 exclusively to flock, even if
+# systemctl itself returns it.
+LOCKED_REPAIR = ('reset=$1; shift; if [ -n "$reset" ]; then "$1" reset-failed -- "$reset"; fi; '
                  '"$@"; code=$?; if [ "$code" -eq 75 ]; then exit 1; fi; exit "$code"')
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
               "NeedDaemonReload,UnitFileState,TimeoutStartUSec")
@@ -129,10 +132,13 @@ class Fleet:
     def repair(self, fault):
         if fault.action is Action.REAPPLY:
             return self.reapply()
-        args = (SYSTEMCTL, SYSTEMCTL_VERBS[fault.action])
-        if fault.action is not Action.RELOAD:
-            args += ("--", fault.key)
-        code = self.root(*INSTALLER_LOCKS, "/bin/sh", "-c", LOCKED_REPAIR, "engineer-unit-repair", *args,
+        # A daemon-reload takes no unit; every other repair acts on its unit and resets its failed state first.
+        verb = SYSTEMCTL_VERBS[fault.action]
+        if fault.action is Action.RELOAD:
+            reset, args = "", (SYSTEMCTL, verb)
+        else:
+            reset, args = fault.key, (SYSTEMCTL, verb, "--", fault.key)
+        code = self.root(*INSTALLER_LOCKS, "/bin/sh", "-c", LOCKED_REPAIR, "engineer-unit-repair", reset, *args,
                          timeout=65).returncode
         if code == INSTALLER_BUSY:
             return Repair(RepairStatus.BUSY, "installer busy")
@@ -199,6 +205,17 @@ class Fleet:
         return Repair(RepairStatus.APPLIED)
 
 
+def backoff(fault, outcome, attempts, recovered):
+    """Seconds before fault's action may be tried on its target again, after attempts earlier tries."""
+    if outcome is Outcome.DEFERRED:
+        return 0  # Nothing was tried; the next pass may try.
+    if recovered:
+        return 60
+    if fault.action is Action.RELOAD and outcome is Outcome.UNRESOLVED:
+        return 0  # Systemd definitions were refreshed; a persistent fault can reapply next pass.
+    return min(3600, 60 * 2 ** min(attempts, 6))
+
+
 class Engineer:
     """The repair policy: which action each fault gets, when a repair counts as done, and what is reported. The
     journal (engineer_journal.py) keeps the record and the Fleet does the work."""
@@ -233,8 +250,9 @@ class Engineer:
         # No action is replayed on startup. Observe system state and finish the interrupted run.
         for run, fault in self.journal.recover():
             outcome, after, verification = self.verdict(fault, scan)
-            self.journal.settle(run, fault, outcome, verification,
-                                report=self.report(run, fault, outcome, after, scan), recovered=True)
+            attempts = self.journal.attempts(fault.key, fault.action.value)
+            self.journal.settle(run, fault, outcome, verification, report=self.report(run, fault, outcome, after, scan),
+                                retry_after=backoff(fault, outcome, attempts, recovered=True))
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
@@ -253,7 +271,9 @@ class Engineer:
         target, action = fault.key, fault.action
         attempts = self.journal.attempts(target, action.value)
         observe = action in OBSERVED
-        if self.journal.blocked(target, action.value) or observe and attempts:
+        # One reinstall can cover several broken units, so a reapply is not retried under a new unit name either.
+        shared = Action.REAPPLY.value if action is Action.REAPPLY else None
+        if self.journal.blocked(target, shared) or observe and attempts:
             return scan, False
         run = self.journal.begin(fault)
         repair = None
@@ -275,7 +295,8 @@ class Engineer:
         outcome, after, verification = self.verdict(fault, scan, repair)
         deferred = outcome is Outcome.DEFERRED
         self.journal.settle(run, fault, outcome, verification,
-                            report=None if deferred else self.report(run, fault, outcome, after, scan, repair))
+                            report=None if deferred else self.report(run, fault, outcome, after, scan, repair),
+                            retry_after=backoff(fault, outcome, attempts, recovered=False))
         return scan, deferred
 
     def record_pass(self, scan, **extra):
@@ -333,10 +354,9 @@ class Engineer:
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # Re-scan after each action so one repair cannot cause redundant restarts of other affected units, and
         # attempt each later fault as the latest scan sees it.
-        planned = [(fault, self.next_fault(fault)) for fault in scan.faults.values()]
-        for original, planned_fault in sorted(planned, key=lambda pair: pair[1].action is not Action.REAPPLY):
-            if (current := scan.faults.get(original.key)) is not None:
-                scan, busy = self.attempt(planned_fault if current == original else self.next_fault(current), scan)
+        for key in sorted(scan.faults, key=lambda key: self.next_fault(scan.faults[key]).action is not Action.REAPPLY):
+            if (current := scan.faults.get(key)) is not None:
+                scan, busy = self.attempt(self.next_fault(current), scan)
                 if busy:
                     self.defer()
                     return
