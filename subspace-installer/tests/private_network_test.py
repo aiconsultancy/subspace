@@ -18,6 +18,7 @@ from unittest.mock import patch
 VM = Path(__file__).resolve().parents[1] / "vm"
 sys.path.insert(0, str(VM))
 sys.path.insert(0, str(VM.parent / "lib"))
+from engineer_model import ENGINEER_USER  # noqa: E402
 import fleet_setup  # noqa: E402
 import network  # noqa: E402
 import private_network  # noqa: E402
@@ -1076,7 +1077,7 @@ esac
         self.assertEqual(literal + "\n", runtime.engineer_install.SUDO_RULE)
         self.assertEqual(rule, runtime.engineer_install.SUDO_RULE)
         # install.sh revokes, and the audit checks, the drop-in the installer writes.
-        drop_in = str(runtime.engineer_install.SUDOERS_D / runtime.engineer_install.USER)
+        drop_in = str(runtime.engineer_install.SUDOERS_D / ENGINEER_USER)
         install = (VM.parent / "install.sh").read_text()
         self.assertEqual(re.search(r"^revoke_engineer_sudo\(\) \{ rm -f -- (\S+); \}$", install, re.M).group(1), drop_in)
         self.assertEqual(re.search(r"^engineer_sudoers=(\S+)$", (VM / "audit.sh").read_text(), re.M).group(1), drop_in)

@@ -12,14 +12,15 @@ import re
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
-PROXY_KEY_ENV = "CLIPROXYAPI_API_KEY"
-MODEL_AGENT, MODEL_STEPS = "engineer", 8
+MODEL_AGENT = "engineer"
+MODEL_STEPS = 8
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
+DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
 # Guided setup's copy of the setup payload: the installer tree a reapply runs unless engineer.json names another.
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 SUDO = ("/usr/bin/sudo", "-n")
@@ -30,6 +31,8 @@ SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY}
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
 INSTALLER = "installer locks"
+# A failed check of those locks, with its own record, so it never silences a later report of a held lock.
+INSTALLER_CHECK = "installer lock check"
 GATEWAY_CHECK = "gateway endpoint"
 PROXY_CHECK = "model proxy"
 API_CHECK = "Subspace API"

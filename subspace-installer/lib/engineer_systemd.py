@@ -21,16 +21,15 @@ def flags(output):
     return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
 
 
-def show(unit, properties, run):
+def show(unit, properties, run=command):
     return run(SYSTEMCTL, "show", "--property=" + properties, "--", unit, capture=True)
 
 
 def unit_state(unit, run=command):
     shown = show(unit, "ActiveState,LoadState", run)
-    fields = flags(shown.stdout)
-    if fields.get("LoadState") == "not-found":
-        return "inactive"  # --collect can remove a finished unit before a restarted worker queries it.
-    return fields.get("ActiveState") if shown.returncode == 0 else None
+    fields = flags(shown.stdout) if shown.returncode == 0 else {}
+    # --collect can remove a finished unit before a restarted worker queries it.
+    return "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
 
 
 def transient(root, unit, argv, *properties):
