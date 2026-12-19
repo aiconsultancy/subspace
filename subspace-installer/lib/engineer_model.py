@@ -16,6 +16,8 @@ PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
+MODEL_STEPS = 8
+TOOL_OUTPUT = {"max_lines": 200, "max_bytes": 16384}
 # The Engineer's own units, which it never repairs.
 SELF = {ENGINEER_SERVICE, REAPPLY}
 # The names of a pass's checks, as the journal, status and reports show them.
@@ -78,6 +80,19 @@ class RepairStatus(Enum):
     APPLIED = "applied"
     FAILED = "failed"
     BUSY = "busy"  # Another installer held its lock; nothing was changed and no attempt is used.
+
+
+class ModelStatus(str, Enum):
+    VERIFIED = "verified"
+    UNVERIFIED = "unverified"
+    UNAVAILABLE = "unavailable"
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
+    CONFLICT = "conflict"
+    STOPPED = "stopped"
+
+    @property
+    def retryable(self):
+        return self in {ModelStatus.UNAVAILABLE, ModelStatus.PROVIDER_UNAVAILABLE}
 
 
 class LockState(Enum):

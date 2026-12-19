@@ -3127,6 +3127,7 @@ generated password is never used there. The `engineer` member ID is reserved.
 requests once IRC intake is available. It is empty by default. It cannot
 name an officer, the medical ship or the Engineer.
 With standalone IRC permissions, each must be in `irc.allowedAccounts`.
+Like IRC, both lists compare accounts without case.
 On the VM, the local intake will let root and `operatorUsers` submit requests
 through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
@@ -3134,13 +3135,18 @@ its socket there, and it will check the caller's Linux user on each connection.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
-proxy and no other fleet service. systemd gives its service the fleet's
-proxy client key as a credential, from root-only
-`/etc/subspace-fleet/engineer-proxy-key`, which each install rewrites from
-the installed key. `/etc/subspace-fleet/engineer-opencode.json` holds the
-model, proxy settings and repair agent profile, with no MCP servers or
-plugins. The installer prepares a five-minute transient launcher; the
-runner will call it when model repair becomes active.
+proxy and no other fleet service. The fleet's proxy client key is in
+`/etc/subspace-fleet/engineer.json` beside its IRC password (root's, mode
+`0640`, readable by the Engineer's group), and each install rewrites it, so
+a rotated key reaches the Engineer. `engineer.json` also names the
+environment variable its model profile reads the key from.
+`/etc/subspace-fleet/engineer-opencode.json` holds its model, provider
+settings and repair agent, with no key, MCP servers or plugins. The
+five-minute transient launcher keeps a per-job receipt under the Engineer's
+state directory for the runner to recover after a restart. It refuses to
+run with managed OpenCode configuration in `/etc/opencode`, or with
+`.git`, `.opencode`, `.claude`, `opencode.json`, `opencode.jsonc`, `AGENTS.md`
+or `CLAUDE.md` in its working directory or any parent.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.

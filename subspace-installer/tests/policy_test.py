@@ -3918,6 +3918,15 @@ class OfficerModelTests(unittest.TestCase):
                 self.assertEqual(self.harnesses(self.config({"captain": {"model": model, "effort": effort}}))["ouzel"],
                                  ("claude", model, effort))
 
+    def test_open_code_references_round_trip_without_narrowing_officer_model_ids(self):
+        for choice in ({"family": "codex", "model": "fixture/custom", "effort": None},
+                       {"family": "codex", "model": "gpt-6.2-sol", "effort": "high"}):
+            with self.subTest(choice=choice):
+                self.assertEqual(runtime.parse_model_ref(runtime.model_ref(**choice), "fixture model"), choice)
+                self.assertEqual(runtime.model_choice("opencode", **choice), tuple(choice.values()))
+        with self.assertRaisesRegex(Invalid, "Reasoning effort '' is not available for the fixture model"):
+            runtime.parse_model_ref("openai-proxy/gpt-6.2-sol#", "fixture model")
+
     def test_codex_extra_high_is_explicit_for_supported_models(self):
         for model in ("gpt-5.4", "gpt-6.2-sol"):
             with self.subTest(model):
