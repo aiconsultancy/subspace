@@ -3135,7 +3135,7 @@ its socket there, and it will check the caller's Linux user on each connection.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
-proxy and no other fleet service. The fleet's proxy client key is in
+proxy and no other service the fleet's firewall guards. The fleet's proxy client key is in
 `/etc/subspace-fleet/engineer.json` beside its IRC password (root's, mode
 `0640`, readable by the Engineer's group), and each install rewrites it, so
 a rotated key reaches the Engineer.
@@ -3160,8 +3160,7 @@ to sudo groups. Installing `sudo` activates the distribution's stock
 `%sudo` and `%admin` rules for existing members. The
 [privacy audit](../INSTALL.md#check-that-the-fleet-is-private) flags a present
 rule if it has changed, sudo does not apply it, or the Engineer is off or its
-service is absent. `/etc/subspace-fleet/engineer.json` gives the Engineer its
-components' sources, its units and its IRC sign-in.
+service is absent.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
 and depends on no other fleet service. `subspace-fleet-engineer-daily.timer`
 runs the same check daily, even if the service has stopped.

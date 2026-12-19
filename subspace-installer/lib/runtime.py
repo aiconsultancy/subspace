@@ -988,6 +988,7 @@ HARNESS_HINTS = {
     "no-effort": "The {backend} harness cannot set a reasoning effort for the {family} family. Remove harness effort.",
 }
 # The Engineer's provider/model selector is OpenCode-only; both supported providers offer efforts.
+# parse_model_ref splits the effort off at #, so the variant refusal cannot occur here.
 PROVIDER_HINTS = {
     "id": "{label} ID",
     "family": (f"The {{label}} {{provider}}/{{model}} names the wrong provider: Claude models (claude-*) go through "
