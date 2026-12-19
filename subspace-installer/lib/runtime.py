@@ -5939,7 +5939,7 @@ def main(args):
         unserved = unserved_officers(cfg, accounts)
         require(not unserved, unserved_message(unserved, accounts))
         if verb == "plan":
-            state = f"on — {engineer_install.USER} gets passwordless sudo (root-equivalent)" if cfg["engineer"] else "off"
+            state = f"on — {engineer_model.ENGINEER_USER} gets passwordless sudo (root-equivalent)" if cfg["engineer"] else "off"
             print(f"Chief Engineer: {state}.")
         if cfg["engineer"] and not os.access(engineer_install.SUDO[0], os.X_OK):
             print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")

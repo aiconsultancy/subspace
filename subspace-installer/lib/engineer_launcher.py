@@ -90,15 +90,13 @@ def classify(output, code) -> ModelStatus | Completed:
 
 def project_config_conflict(home):
     """Refuse project or managed config, including paths the child cannot inspect."""
-    for parent in (home, *home.parents):
-        for name in PROJECT_FILES:
-            try:
-                (parent / name).lstat()
-            except FileNotFoundError:
+    for path in (parent / name for parent in (home, *home.parents) for name in PROJECT_FILES):
+        try:
+            path.lstat()
+        except OSError as error:
+            if isinstance(error, FileNotFoundError):
                 continue
-            except OSError:
-                pass  # An unreadable path counts as a conflict, just like a present file.
-            return True
+        return True  # A present or unreadable project file counts as a conflict.
     try:
         return any(Path("/etc/opencode").iterdir())
     except (FileNotFoundError, NotADirectoryError):

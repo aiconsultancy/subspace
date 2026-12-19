@@ -3139,10 +3139,8 @@ proxy and no other service the fleet's firewall guards. The fleet's proxy client
 `/etc/subspace-fleet/engineer.json` beside its IRC password (root's, mode
 `0640`, readable by the Engineer's group), and each install rewrites it, so
 a rotated key reaches the Engineer.
-`/etc/subspace-fleet/engineer-opencode.json` holds its model, provider
-settings and repair agent, with no key, MCP servers or plugins. The launcher
-keeps receipts for recovery; systemd enforces the deadline with `RuntimeMaxSec`.
-It refuses managed OpenCode config and project files in its directory or parents.
+`/etc/subspace-fleet/engineer-opencode.json` holds the model, provider and repair agent, but no credentials.
+The launcher uses a systemd deadline, keeps recovery receipts and rejects managed or project configuration.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
