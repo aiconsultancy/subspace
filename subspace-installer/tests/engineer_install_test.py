@@ -198,7 +198,7 @@ class SettingsTests(unittest.TestCase):
             settings = engineer_install.settings(
                 cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"], etc=runtime.ETC, app=runtime.APP,
                 stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"), origin=runtime.payload_source(),
-                model=runtime.harness_model(cfg["engineer"]["model"]), operators=[1700],
+                operators=[1700],
                 session_model=runtime.session_model(cfg["engineer"]["model"]))
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
@@ -218,8 +218,8 @@ class SettingsTests(unittest.TestCase):
             "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.SUBSPACE_REPO, "ref": "1" * 40})
         self.assertEqual((settings["deploymentRepository"], settings["deploymentRepositoryUrl"]),
                          (str(home / "deployment"), url))
-        self.assertEqual((settings["checkIntervalSeconds"], settings["model"], settings["units"]),
-                         (300, "claude-proxy/claude-opus-5-5#xhigh", ["subspace-fleet-gateway.service"]))
+        self.assertEqual((settings["checkIntervalSeconds"], settings["units"]),
+                         (300, ["subspace-fleet-gateway.service"]))
         self.assertEqual(settings["requestOperatorUids"], [0, 1700])
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "engineer.json"
@@ -248,11 +248,6 @@ class SettingsTests(unittest.TestCase):
         self.assertIn(f"unset {PROXY_KEY_ENV}", (lib / "engineer-shell").read_text().splitlines())
         subprocess.run(["/bin/sh", lib / "engineer-shell", "-c", f'test -z "${{{PROXY_KEY_ENV}+set}}"'],
                        env={PROXY_KEY_ENV: "fixture-proxy-key"}, check=True)
-
-    def test_model_profile_requires_the_shared_proxy_key_reference(self):
-        profile = {"providers": {"example": {"settings": {"apiKey": "fixture-proxy-key"}}}}
-        with self.assertRaisesRegex(Invalid, "read the proxy key from the environment"):
-            engineer_install.model_profile(profile, runtime.APP)
 
     def test_settings_carry_the_proxy_key_beside_the_model_profile_and_each_install_rewrites_it(self):
         cfg = enabled(requestAccounts=["operator"])
@@ -286,7 +281,6 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual({provider["settings"]["apiKey"] for provider in profile["providers"].values()},
                                  {f"{{env:{PROXY_KEY_ENV}}}"})
                 self.assertNotIn(key, (etc / "engineer-opencode.json").read_text())
-                self.assertEqual(settings["model"], profile["model"])
                 self.assertEqual(written, {"engineer.json": (0o640, "ss-fleet-engineer"),
                                            "engineer-opencode.json": (0o640, "ss-fleet-engineer"),
                                            **{unit: (0o644, "root") for unit in settings["units"]}})

@@ -8,8 +8,8 @@ import secrets
 import subprocess
 
 import engineer_model
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, ENGINEER_USER, MODEL_AGENT, MODEL_STEPS, SUDO
-from fleet_proxy import PROXY_KEY_ENV
+from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PATH, ENGINEER_SERVICE, ENGINEER_USER, MODEL_AGENT,
+                            MODEL_STEPS, SUDO)
 from fleet_validate import require, secret_text
 
 IRC_PASSWORD = ("engineer", "irc-password")
@@ -111,7 +111,7 @@ def unit_files(home, etc, app):
     no sandbox that would stop sudo, so it runs whatever else has failed."""
     config = etc / f"{SETTINGS}.json"
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
-              "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+              f"Environment=PATH={ENGINEER_PATH}"]
     return {
         ENGINEER_SERVICE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
                             "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
@@ -128,17 +128,15 @@ def unit_files(home, etc, app):
 
 
 def model_profile(profile, app):
-    require(all(provider["settings"]["apiKey"] == f"{{env:{PROXY_KEY_ENV}}}" for provider in profile["providers"].values()),
-            "The Engineer's model profile must read the proxy key from the environment.")
     return {**profile, "default_agent": MODEL_AGENT, "permissions": MODEL_PERMISSIONS, "plugins": [], "mcp": {"servers": {}},
             "agents": {MODEL_AGENT: {"mode": "primary", "model": profile["model"], "steps": MODEL_STEPS, "system": MODEL_POLICY}},
             "tool_output": TOOL_OUTPUT, "shell": str(app / "lib/engineer-shell"),
             "update": "disable", "snapshots": False, "formatter": False, "lsp": False}
 
 
-def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, model, session_model, operators):
+def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, session_model, operators):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
-    make requests, and the model reference, expected sessionModel identity, OpenCode profile and proxy key."""
+    make requests, and the expected sessionModel identity, OpenCode profile and proxy key."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
         "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **origin},
@@ -156,8 +154,7 @@ def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, mode
         # The Engineer clones the deployment repository here itself.
         "deploymentRepository": str(home / "deployment") if repository else None,
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
-        "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": model,
-        "sessionModel": session_model,
+        "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
         "requestAccounts": engineer["requestAccounts"], "requestOperatorUids": sorted({0, *operators}),
     }

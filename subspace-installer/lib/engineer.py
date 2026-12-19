@@ -354,7 +354,7 @@ class Engineer:
 
 
 def load_config(path):
-    """The Engineer's settings. engineer.json's other keys, such as its model and deployment repository, are not
+    """The Engineer's settings. engineer.json's other keys, such as sessionModel and deployment repository, are not
     the repair service's and are left to whatever reads them. Every component's ref is checked: engineer.json gives
     each as a full commit SHA or null."""
     data = mapping(json.loads(path.read_text()), "Engineer configuration")

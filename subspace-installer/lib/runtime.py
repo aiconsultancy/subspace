@@ -5016,7 +5016,7 @@ def engineer_units(cfg, extra, others, operators):
     # Every install rewrites the proxy key here, so a rotated key reaches the Engineer.
     settings = engineer_install.settings(
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
-        stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), origin=payload_source(), model=profile["model"],
+        stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), origin=payload_source(),
         session_model=session_model(choice), operators=operators)
     save_settings(engineer_install.SETTINGS, settings, engineer_model.ENGINEER_USER)
     save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), engineer_model.ENGINEER_USER)
