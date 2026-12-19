@@ -115,6 +115,8 @@ pub struct Buffer {
     /// The requests this buffer holds and the notices on them, and the
     /// requests that ended, which are also stored.
     pub requests: crate::thread_status::Requests,
+    /// Incremental dedupe index of held entries, maintained on mutation.
+    seen: merge::SeenIndex,
 }
 
 impl Buffer {
