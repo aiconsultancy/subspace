@@ -324,6 +324,14 @@ def shared_fleet_dispatch_ref(release, ref):
     return SHARED_FLEET_DISPATCH_REF if version <= LAST_LEGACY_DISPATCH_RELEASE else ref
 
 
+def is_public_stargate(repo):
+    if not isinstance(repo, str):
+        return False
+    scheme, _, path = repo.partition("://")
+    host, _, project = path.partition("/")
+    return f"{scheme.lower()}://{host.lower()}/{project.rstrip('/').removesuffix('.git')}.git" == STARGATE_REPO
+
+
 def source_repo(repo, label):
     return pattern(repo, r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+", f"{label} Git URL")
 
@@ -1392,12 +1400,12 @@ def require_usage_guard_source(cfg, installed_only=False):
     ref = cfg["stargate"]["ref"]
     repo = cfg["stargate"]["repo"]
     source = stargate_checkout(ref)
-    update = "latest" if repo == STARGATE_REPO else "<compatible commit SHA>"
+    update = "latest" if is_public_stargate(repo) else "<compatible commit SHA>"
     message = ("Usage guard requires a newer Stargate. For a guided fleet, re-run subspace-setup "
                f"--stargate-ref {update} or --no-usage-guard. For a hand-written fleet.json, update "
                "stargate.ref or turn off usageGuard.")
 
-    if not installed_only and (repo, ref) == (STARGATE_REPO, STARGATE_REF):
+    if not installed_only and ref == STARGATE_REF:
         return  # The installer's published pin includes the guard. The checkout is repaired before rendering.
 
     check_stargate_source(source, repo, ref, USAGE_GUARD_SOURCE, message, installed_only)
@@ -1837,6 +1845,9 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     retries = proxy.get("requestRetries", 2)
     require(type(retries) is int and 0 <= retries <= 10, "Proxy requestRetries must be between 0 and 10.")
     stargate = fields(cfg.get("stargate", {}), "stargate", "repo ref api")
+    stargate_repo = stargate.get("repo", STARGATE_REPO)
+    if is_public_stargate(stargate_repo):
+        stargate_repo = STARGATE_REPO
     stargate_api = None
     if "api" in stargate:
         # Stargate's private Fleet API, on loopback for operators and their tunnels or proxies.
@@ -2023,8 +2034,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             require(all(person["harness"]["type"] == "opencode" for person in agents),
                     "Subspace IRC permissions require every officer to share the OpenCode gateway.")
         release = tuple(int(part) for part in re.findall(r"\d+", STARGATE_RELEASE)[:3])
-        selected_pin = (stargate.get("repo", STARGATE_REPO), stargate.get("ref", STARGATE_REF))
-        require(selected_pin != (STARGATE_REPO, STARGATE_REF) or release >= SUBSPACE_AGENTS_RELEASE,
+        require(stargate.get("ref", STARGATE_REF) != STARGATE_REF or release >= SUBSPACE_AGENTS_RELEASE,
                 f"api.enrolment needs a Stargate with its subspaceAgents section, from commit "
                 f"{SUBSPACE_AGENTS_COMMIT[:12]} on; this installer's pinned release, {STARGATE_RELEASE}, has not "
                 "got it. Set stargate.ref (subspace-setup --stargate-ref) to that commit or a later one.")
@@ -2109,8 +2119,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "mockupPreviews": previews, "impeccable": boolean(cfg.get("impeccable", True)),
         "officerCode": officer_web, "sites": sites, "loopbackGateway": local_gateway,
         "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
-        "stargate": {**source({key: stargate[key] for key in ("repo", "ref") if key in stargate},
-                              "Stargate source", STARGATE_REPO, compatible_ref), "api": stargate_api},
+        "stargate": {**source({"repo": stargate_repo, "ref": stargate.get("ref", compatible_ref)},
+                              "Stargate source", STARGATE_REPO), "api": stargate_api},
         "dashboard": dashboard, "agentsview": view, "api": api,
         "agentDispatch": dispatch and {**dispatch, "token": dispatch_token},
         "incidentMonitoring": monitoring, "incidentMonitoringEnv": monitoring_env,

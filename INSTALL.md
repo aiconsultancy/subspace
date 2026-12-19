@@ -1269,9 +1269,11 @@ subnets in the user's virtual network. Run it only when the user asks.
      API's main port, PostgreSQL and the cloud metadata service (agent
      isolation, which never blocks your own login and is never rolled back),
      and lets only the officers' users reach the API's agent listener;
-   - runs the [fleet installer](subspace-installer/README.md): the latest
-     Stargate (its newest `vX.Y.Z` release, looked up on every run and pinned
-     in `fleet.json`; pass `--stargate-ref <SHA>` to stay on one commit),
+   - runs the [fleet installer](subspace-installer/README.md): Stargate
+     (its newest public `vX.Y.Z` release on a fresh install, pinned in
+     `fleet.json` and kept on reruns; pass `--stargate-ref latest` to
+     refresh the public pin, or `--stargate-repo <URL> --stargate-ref <SHA>`
+     to use a fork),
      CLIProxyAPI, OpenCode, optional AgentsView, the dashboard, a Linux user and tmux
      session for the rear admiral and each captain, the crew's worktrees and
      each captain's pinned session, and Ergo IRC;

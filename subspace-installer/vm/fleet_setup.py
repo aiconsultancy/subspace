@@ -376,7 +376,7 @@ def parse_args(argv):
     parser.add_argument("--stargate-repo", metavar="URL",
                         help="Stargate HTTPS Git repository (keeps the installed repository; defaults to public Stargate)")
     parser.add_argument("--stargate-ref", help="a full commit SHA to pin, or 'latest' for the public repository "
-                        "(the public default without a saved pin)")
+                        "(the default on a fresh public install; reruns keep the installed pin)")
     parser.add_argument("--captain-peer-messages", action=argparse.BooleanOptionalAction, default=None,
                         help="Enable cross-ship messages between pinned crew-hosting captains.")
     parser.add_argument("--agent-dispatch", dest="agent_dispatch", action="store_true", default=None,
@@ -1342,7 +1342,7 @@ def docker_ready():
 
 
 def outbound_targets(answers):
-    """What the install downloads from, as (label, URL, proxy): GitHub (pinned tool releases),
+    """What the install downloads from, as (label, URL, proxy): GitHub (public Stargate and pinned tool releases),
     Docker's repository when the VM runs containers and has no Docker yet, the npm registry when it builds the
     API image with the web app, and the package mirrors, probed through apt's own proxy as apt reaches them."""
     targets = [("GitHub", "https://github.com", None)]
@@ -1425,6 +1425,11 @@ def usage_guard_answers(args, answers):
         raise SetupError(str(error)) from None
 
 
+def installed_or_inputs_fleet(inputs):
+    path = FLEET_ETC / "fleet.json"
+    return read_json(path, inputs) if os.access(path, os.R_OK) else inputs
+
+
 def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, stargate_ref=None, history=None):
     # The fleet installer names Starbase, the command channel and the ship channels itself (standard_channels).
     slug = answers["slug"]
@@ -1465,9 +1470,8 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     if "fleetAudit" in answers:
         config["irc"]["fleetAudit"] = answers["fleetAudit"]
     previous = read_json(INPUTS / "fleet.json", {})
-    installed_path = FLEET_ETC / "fleet.json"
-    installed = read_json(installed_path, {}) if os.access(installed_path, os.R_OK) else {}
-    installed_irc = (installed or previous).get("irc", {})
+    installed = installed_or_inputs_fleet(previous)
+    installed_irc = installed.get("irc", {})
     if isinstance(installed_irc, dict) and "permissionSource" in installed_irc:
         if config["irc"]["mode"] != "remote":
             raise SetupError("The fleet uses API-backed IRC permissions. Change the permission source explicitly before switching to local IRC.")
@@ -1596,8 +1600,8 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     operators = previous.get("operatorUsers", [])
     config["operatorUsers"] = list(dict.fromkeys([answers["operator"], *operators]))
     config["usageGuard"] = runtime.usage_guard_config(answers.get("usageGuard", {}))
-    stargate = {"repo": answers["stargateRepo"]}
-    ref = stargate_ref or answers.get("stargateRef")
+    stargate = {"repo": answers["stargate"]["repo"]}
+    ref = stargate_ref or answers["stargate"]["ref"]
     if ref:
         stargate["ref"] = ref
     if stargate_api:
@@ -2272,38 +2276,37 @@ def planned_secrets(config, scratch):
 
 
 def select_stargate_source(args, answers, inputs):
-    # On a rerun prefer the fleet that actually installed, including changes made outside guided setup.
-    path = FLEET_ETC / "fleet.json"
-    fleet = read_json(path, inputs) if os.access(path, os.R_OK) else inputs
-    previous = fleet.get("stargate", {})
+    # Migrate the old split answer, but prefer the fleet's declared pair on a rerun.
+    legacy = {"repo": answers.pop("stargateRepo", runtime.STARGATE_REPO), "ref": answers.pop("stargateRef", None)}
+    fleet = installed_or_inputs_fleet(inputs)
+    previous = fleet.get("stargate", {}) if fleet else answers.get("stargate", legacy)
+    require(isinstance(previous, dict), "The Stargate source settings must be an object.")
     prior_repo = previous.get("repo", runtime.STARGATE_REPO)
     repo = prior_repo if args.stargate_repo is None else args.stargate_repo
-    saved_repo = answers.get("stargateRepo", runtime.STARGATE_REPO)
+    public = runtime.is_public_stargate(repo)
+    same_repo = repo == prior_repo or (public and runtime.is_public_stargate(prior_repo))
     try:
-        answers["stargateRepo"] = runtime.source_repo(repo, "Stargate source (--stargate-repo)")
+        repo = runtime.STARGATE_REPO if public else runtime.source_repo(repo, "Stargate source (--stargate-repo)")
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 
-    ref = args.stargate_ref
-    if ref is None and repo == prior_repo:
-        if repo != runtime.STARGATE_REPO:
-            ref = previous.get("ref")
-        elif saved_repo == repo:
-            ref = answers.get("stargateRef")
-    if repo != runtime.STARGATE_REPO:
-        require(ref not in (None, "latest"), f"Stargate repository {repo} requires --stargate-ref <full SHA>; "
+    ref = previous.get("ref") if same_repo else None
+    if args.stargate_ref is not None:
+        ref = args.stargate_ref
+    if ref == "latest":
+        ref = None
+    if ref is None:
+        require(public, f"Stargate repository {repo} requires --stargate-ref <full SHA>; "
                 "latest release selection is only available for the public repository.")
-    if ref is None or ref == "latest":
-        answers.pop("stargateRef", None)
     else:
         require(isinstance(ref, str) and SHA.fullmatch(ref), "--stargate-ref must be a full 40-character commit SHA.")
-        answers["stargateRef"] = ref
+    answers["stargate"] = {"repo": repo, "ref": ref}
 
 
 def stargate_release(answers):
     """Select the explicit pin or the latest source compatible with this fleet."""
-    if answers.get("stargateRef"):
-        return "pinned", answers["stargateRef"]
+    if ref := answers["stargate"]["ref"]:
+        return "pinned", ref
     tag, ref = latest_stargate()
     return tag, runtime.shared_fleet_dispatch_ref(tag, ref) if answers.get("agentDispatch") else ref
 
@@ -2345,7 +2348,7 @@ def configure_decision_outcome_dms(answers, rear, ref):
                 "Decision outcome DMs need an OpenCode rear admiral. Pass --no-decision-outcome-dms to opt out.")
         return
     try:
-        runtime.require_decision_dm_source(answers["stargateRepo"], ref)
+        runtime.require_decision_dm_source(answers["stargate"]["repo"], ref)
     except runtime.Invalid as error:
         if mode == "on" or isinstance(error, runtime.StargateSourceUnavailable):
             raise SetupError(str(error)) from None
@@ -2365,7 +2368,7 @@ def rear_harness_type(rear):
 
 def check_usage_guard_source(answers, rear, ref):
     previous = read_json(INPUTS / "fleet.json", {})
-    source = {"repo": answers["stargateRepo"], "ref": ref}
+    source = {"repo": answers["stargate"]["repo"], "ref": ref}
     try:
         runtime.require_peer_message_source({
             "captainPeerMessages": answers.get("captainPeerMessages", previous.get("captainPeerMessages")),
@@ -2501,7 +2504,7 @@ def fleet_api_choice(answers, tag, ref):
     if tag != "pinned":
         found = "v0.40.0 or later" if tuple(int(part) for part in tag[1:].split(".")) >= (0, 40, 0) else None
     else:
-        found = fleet_api_server(stargate_files(answers["stargateRepo"], ref))
+        found = fleet_api_server(stargate_files(answers["stargate"]["repo"], ref))
     source = f"Stargate {tag} ({ref[:12]})" if tag != "pinned" else f"Stargate {ref[:12]}"
     require(found or setting != "on", f"--stargate-api on, but {source} has no Fleet API (looked for "
             f"{FLEET_API_LOOKED}). Pass --stargate-api off, or a --stargate-ref that has it (v0.40.0 or later).")
@@ -2852,6 +2855,11 @@ def stargate_agents(repo, ref):
     return runtime.SUBSPACE_AGENTS_FILE in stargate_files(repo, ref)
 
 
+def require_stargate_commit(repo, ref):
+    """Verify a pin even when no optional feature needs to inspect its tree."""
+    stargate_files(repo, ref)
+
+
 @functools.cache
 def stargate_files(repo, ref):
     """The file names in Stargate's commit ref, once per run for each source: from the installed checkout of it
@@ -2869,8 +2877,9 @@ def stargate_files(repo, ref):
             return frozenset(run("git", "-C", work, "ls-tree", "-r", "--name-only", "FETCH_HEAD", capture=True,
                                  timeout=30).splitlines())
         except SetupError:
-            raise SetupError(f"Could not fetch Stargate {ref[:12]} from {repo} to check it. "
-                             "Check the VM's Git access and that the commit is available in that repository.") from None
+            hint = (OUTBOUND_HELP if runtime.is_public_stargate(repo) else
+                    "Check the VM's Git access and that the commit is available in that repository.")
+            raise SetupError(f"Could not fetch Stargate {ref[:12]} from {repo} to check it. {hint}") from None
 
 
 def external_database(answers):
@@ -4287,12 +4296,11 @@ def configure(args, staging):
             "existing PostgreSQL, restore a dump of that database there and set up a fresh VM with "
             "--database-url-file (installer README, 'An existing PostgreSQL').")
     stargate_tag, stargate_ref = stargate_release(answers)
-    stargate_repo = answers["stargateRepo"]
-    title = ("compatible commit" if (stargate_repo, stargate_ref) ==
-             (runtime.STARGATE_REPO, runtime.SHARED_FLEET_DISPATCH_REF) else stargate_tag)
+    stargate_repo = answers["stargate"]["repo"]
+    title = "compatible commit" if stargate_ref == runtime.SHARED_FLEET_DISPATCH_REF else stargate_tag
     say(f"installing Stargate {title} ({stargate_ref[:12]}) from {stargate_repo}")
-    if stargate_repo != runtime.STARGATE_REPO:
-        stargate_files(stargate_repo, stargate_ref)
+    if stargate_tag == "pinned":
+        require_stargate_commit(stargate_repo, stargate_ref)
     check_usage_guard_source(answers, rear, stargate_ref)
     members = roster(answers, rear, captains)
     check_officer_tool_source(answers, members, stargate_ref)
