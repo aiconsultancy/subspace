@@ -270,10 +270,12 @@ final class IssuesStoreLiveTests: XCTestCase {
         let countAfterPage = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count)
         XCTAssertGreaterThan(countAfterPage, 1)
 
-        if let terminal = pagedStore.snapshot.groups.first(where: { $0.more == .unread }) {
-            await pagedStore.loadMore(group: terminal.key)
-            XCTAssertNotEqual(pagedStore.snapshot.groups.first { $0.key == terminal.key }?.more, .unread)
-        }
+        let terminal = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .unread })
+        await pagedStore.loadMore(group: terminal.key)
+        let expandedTerminal = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == terminal.key })
+        XCTAssertNotEqual(expandedTerminal.more, .unread)
+        let terminalRowsBefore = expandedTerminal.rows.count
+        XCTAssertGreaterThan(terminalRowsBefore, 0)
 
         pagedStore.setForeground(true)
         await eventually { !pagedService.openSubscriptions.isEmpty }
@@ -290,6 +292,17 @@ final class IssuesStoreLiveTests: XCTestCase {
             reloadedGroup.rows.count,
             countAfterPage,
             "live reload must preserve already-loaded continuation pages"
+        )
+        let reloadedTerminal = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == terminal.key })
+        XCTAssertNotEqual(
+            reloadedTerminal.more,
+            .unread,
+            "live reload must keep previously expanded terminal groups expanded"
+        )
+        XCTAssertGreaterThanOrEqual(
+            reloadedTerminal.rows.count,
+            terminalRowsBefore,
+            "live reload must retain expanded terminal group rows"
         )
         pagedStore.end()
     }
@@ -416,13 +429,16 @@ final class IssuesStoreLiveTests: XCTestCase {
         let pagedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
         await pagedStore.loadMore(group: pagedGroup.key)
         let cachedRow = try XCTUnwrap(pagedStore.snapshot.rows.first)
+        let closedRow = try XCTUnwrap(pagedStore.snapshot.rows.first { $0.id != cachedRow.id })
         await pagedStore.open(cachedRow.id)
         XCTAssertNotNil(pagedStore.snapshot.details[cachedRow.id])
 
         pagedStore.setForeground(true)
         await eventually { !pagedService.openSubscriptions.isEmpty }
 
-        let edited = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: cachedRow.id, title: "Refused live"))
+        // Edit a DIFFERENT closed issue so receive(.issueChanged) schedules a list reload
+        // (and reconciles continuations) while cachedRow stays open and cached.
+        let edited = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: closedRow.id, title: "Refused live"))
         pagedService.setPassThrough(false)
         pagedService.send(.issueChanged(change(edited, version: edited.fields.version)))
         let sawPage = await eventually {
@@ -444,6 +460,7 @@ final class IssuesStoreLiveTests: XCTestCase {
 
     func testDelayedWriteDoesNotRepopulateClosedIssueInvalidatedByLiveEvent() async throws {
         let target = try XCTUnwrap(store.snapshot.rows.first { $0.id != "issue-sub-101" })
+        service.setPassThrough(true)
         await store.open(target.id)
         let loaded = try XCTUnwrap(store.snapshot.details[target.id])
         let newAssignee = loaded.fields.assignee == nil ? "member-2" : nil
@@ -470,6 +487,94 @@ final class IssuesStoreLiveTests: XCTestCase {
         )
 
         await serve(until: { !self.store.snapshot.listLoading })
+    }
+
+    func testConfirmedCommentClearsProtectedStaleClosedDetailAfterLiveInvalidation() async throws {
+        let target = try XCTUnwrap(store.snapshot.rows.first { $0.id != "issue-sub-101" })
+        service.setPassThrough(true)
+        await store.open(target.id)
+        let loaded = try XCTUnwrap(store.snapshot.details[target.id])
+        store.drafts.comments[target.id] = "Closing note"
+
+        service.setPassThrough(false)
+        let commentTask = Task { await self.store.comment(on: target.id) }
+        try await waitFor("comment")
+        let commentCallID = try XCTUnwrap(service.pending.first { $0.kind == "comment" }?.id)
+
+        // Switch away and receive a newer live event while the comment draft still protects target.
+        service.setPassThrough(true)
+        await store.open("issue-sub-101")
+        service.setPassThrough(false)
+        service.send(.issueChanged(change(loaded, version: loaded.fields.version + 2)))
+        try await waitFor("list")
+        XCTAssertNotNil(
+            store.snapshot.details[target.id],
+            "unsent comment draft must keep closed detail cached until the comment settles"
+        )
+
+        // Once the comment confirms and clears the draft, the stale cached detail must be evicted.
+        service.release(commentCallID)
+        await commentTask.value
+        XCTAssertNil(store.drafts.comments[target.id])
+        XCTAssertNil(
+            store.snapshot.details[target.id],
+            "settling the last draft on a live-invalidated closed issue must evict its stale detail"
+        )
+
+        await serve(until: { !self.store.snapshot.listLoading })
+    }
+
+    func testPaginatedLiveReloadPreservesNewerOpenIssueRowUpdate() async throws {
+        let pagedService = GatedIssuesService(pageSize: 1)
+        let pagedStore = IssuesStore(
+            service: pagedService,
+            drafts: DraftStore(),
+            debounce: .zero,
+            sleep: { _ in }
+        )
+        pagedService.setPassThrough(true)
+        await pagedStore.select(tab: .all)
+        let pagedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
+        await pagedStore.loadMore(group: pagedGroup.key)
+        let openRow = try XCTUnwrap(pagedStore.snapshot.rows.first)
+        let closedRow = try XCTUnwrap(pagedStore.snapshot.rows.first { $0.id != openRow.id })
+        await pagedStore.open(openRow.id)
+
+        pagedStore.setForeground(true)
+        await eventually { !pagedService.openSubscriptions.isEmpty }
+
+        // Trigger a paginated live reload via closedRow and pause at its continuation page.
+        let closedEdit = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: closedRow.id, title: "Closed edit"))
+        pagedService.setPassThrough(false)
+        pagedService.send(.issueChanged(change(closedEdit, version: closedEdit.fields.version)))
+        let sawPage = await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "list")
+            return pagedService.pending.contains { $0.kind == "page" }
+        }
+        XCTAssertTrue(sawPage)
+        let pendingPageIDs = pagedService.pending.filter { $0.kind == "page" }.map(\.id)
+
+        // While the continuation page is pending, openRow receives a newer live title edit.
+        let openEdit = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: openRow.id, title: "Newer open title"))
+        pagedService.send(.issueChanged(change(openEdit, version: openEdit.fields.version)))
+        let sawRead = await eventually { pagedService.pending.contains { $0.kind == "read" } }
+        XCTAssertTrue(sawRead)
+        pagedService.release(kind: "read")
+        await eventually { pagedStore.snapshot.rows.first { $0.id == openRow.id }?.title == "Newer open title" }
+
+        // Now let the paginated live reload commit; it must not regress openRow's newer title.
+        for id in pendingPageIDs { pagedService.release(id) }
+        await eventually {
+            pagedService.release(kind: "page")
+            return !pagedStore.snapshot.listLoading
+        }
+        XCTAssertEqual(
+            pagedStore.snapshot.rows.first { $0.id == openRow.id }?.title,
+            "Newer open title",
+            "paginated live reload must not clobber a newer row version from an open detail read"
+        )
+        pagedStore.end()
     }
 
     func testEndingTheStoreEndsItsSubscription() async throws {

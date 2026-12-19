@@ -165,7 +165,23 @@ final class IssuesStore {
         } apply: { state, read in
             state.catalogue = read.catalogue
             state.filters = read.filters
-            state.groups = read.list.groups
+            var mergedGroups = read.list.groups
+            let previousRows = Dictionary(
+                state.rows.map { ($0.id, $0) },
+                uniquingKeysWith: { a, b in a.version >= b.version ? a : b }
+            )
+            for groupIndex in mergedGroups.indices {
+                for rowIndex in mergedGroups[groupIndex].rows.indices {
+                    let incoming = mergedGroups[groupIndex].rows[rowIndex]
+                    if let newer = previousRows[incoming.id],
+                       newer.version > incoming.version,
+                       newer.state.id == incoming.state.id
+                    {
+                        mergedGroups[groupIndex].rows[rowIndex] = newer
+                    }
+                }
+            }
+            state.groups = mergedGroups
             state.listLoading = false
             state.lastReadAt = Date()
             state.phase = .ready
@@ -570,6 +586,8 @@ final class IssuesStore {
         } apply: { [weak self] state, updated in
             if updated.fields.version >= (self?.invalidatedWriteVersions[id] ?? .min) {
                 state.store(updated, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
+            } else if !state.shows(id), !drafts.protectedIssueIDs.contains(id) {
+                state.evictCachedDetail(id)
             }
         } otherwise: { state, error in
             state.setNotice(id, error.writeMessage)
@@ -638,6 +656,8 @@ final class IssuesStore {
         } apply: { [weak self] state, saved in
             if saved.fields.version >= (self?.invalidatedWriteVersions[id] ?? .min) {
                 state.store(saved, maxCachedDetails: maxCachedDetails, protectedIDs: drafts.protectedIssueIDs)
+            } else if !state.shows(id), !drafts.protectedIssueIDs.contains(id) {
+                state.evictCachedDetail(id)
             }
         } otherwise: { [weak self] state, error in
             guard case .staleVersion(let latest) = error else { return state.setNotice(id, error.writeMessage) }
