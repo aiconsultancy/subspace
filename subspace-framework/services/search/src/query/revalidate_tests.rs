@@ -190,6 +190,16 @@ fn sources_and_read_recheck_board_visibility_after_store_lock() {
     assert!(read_handle.join().unwrap().unwrap().is_none());
 }
 
+fn wait_locked(service: &Service, board: &str) {
+    for _ in 0..80 {
+        if service.is_store_locked(board) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("expected {board} store lock to be held");
+}
+
 #[test]
 fn metadata_write_advances_revision_and_related_locks_boards_atomically() {
     let (_dir, service, alpha, _beta) = setup_two_boards();
@@ -218,16 +228,22 @@ fn metadata_write_advances_revision_and_related_locks_boards_atomically() {
     };
     let held_beta = service.lock_store("beta").unwrap();
     let rel_service = service.clone();
-    let rel_ref = reference.clone();
-    let rel_query = query.clone();
+    let (rel_ref, rel_query) = (reference.clone(), query.clone());
     let rel_handle = std::thread::spawn(move || rel_service.related_items(&rel_ref, &rel_query));
-    std::thread::sleep(Duration::from_millis(25));
+    wait_locked(&service, "alpha");
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let (clear_service, clear_scope) = (service.clone(), alpha.clone());
+    let write_handle = std::thread::spawn(move || {
+        clear_service
+            .index_metadata(&clear_scope, "a-1", &IndexMetadata::default())
+            .unwrap();
+        let _ = done_tx.send(());
+    });
+    assert!(done_rx.recv_timeout(Duration::from_millis(40)).is_err());
     drop(held_beta);
     assert_eq!(rel_handle.join().unwrap().unwrap().len(), 1);
-
-    service
-        .index_metadata(&alpha, "a-1", &IndexMetadata::default())
-        .unwrap();
+    write_handle.join().unwrap();
     assert!(
         service
             .related_items(&reference, &query)

@@ -1,6 +1,6 @@
 mod related;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::{
     IndexMetadata, ReferenceMatch, Scope, database, service::require_eligible, storage_error,
@@ -25,7 +25,10 @@ pub(crate) fn write(
     for (id, metadata) in entries {
         validate(metadata, id)?;
     }
-    let transaction = store.connection.transaction().map_err(storage_error)?;
+    let transaction = store
+        .connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
     require_eligible(&transaction, scope)?;
     let _mutation = crate::revision::Mutation::begin(&store.revision);
     let scope_key = database::key(scope)?;

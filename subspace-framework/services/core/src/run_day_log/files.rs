@@ -120,16 +120,40 @@ pub(super) fn matches_path(file: &File, path: &Path) -> io::Result<bool> {
     }
 }
 
-pub(super) fn append_handle(file: &mut File, line: &[u8], limit: u64) -> io::Result<()> {
+pub(super) fn append_handle(
+    path: &Path,
+    file: &mut File,
+    line: &[u8],
+    limit: u64,
+) -> io::Result<()> {
     let before = file.metadata()?.len();
     if before > limit.saturating_sub(line.len() as u64) {
         return Err(io::Error::other("log chunk could not be bounded"));
     }
     if let Err(error) = file.write_all(line).and_then(|()| file.flush()) {
-        let _ = file.set_len(before);
+        rollback_length(path, file, before);
         return Err(error);
     }
     Ok(())
+}
+
+fn rollback_length(path: &Path, file: &File, before: u64) {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        let _ = file.set_len(before);
+    }
+    #[cfg(not(unix))]
+    {
+        // Append-only handles on Windows lack write-data permission for set_len;
+        // reopen with write permission under the log lock to truncate cleanly.
+        let _ = file;
+        if let Ok(Some(_)) = regular(path)
+            && let Ok(writable) = OpenOptions::new().write(true).open(path)
+        {
+            let _ = writable.set_len(before);
+        }
+    }
 }
 
 pub(super) fn read_chunk(path: &Path, limit: u64) -> io::Result<Vec<u8>> {

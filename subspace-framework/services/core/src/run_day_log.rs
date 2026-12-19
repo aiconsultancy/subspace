@@ -93,7 +93,7 @@ impl RunDayLog {
     /// A filesystem failure drops this write; it never enables unbounded appends.
     pub fn append(&mut self, complete_line: &[u8]) -> io::Result<()> {
         validate_line(complete_line, self.limits.max_bytes)?;
-        let _guard = lock::hold(Arc::clone(&self.lock_file))?;
+        let _guard = lock::hold_verified(&self.live, &mut self.lock_file)?;
         let date = (self.clock)();
         let dated = retention::dated_path(&self.live, date);
         self.rotate_day_if_needed(date, &dated)?;
@@ -106,19 +106,26 @@ impl RunDayLog {
     }
 
     fn rotate_day_if_needed(&mut self, date: NaiveDate, dated: &Path) -> io::Result<()> {
-        if self.active == Some(date) {
+        let missing_dated = files::regular(dated)?.is_none();
+        if self.active == Some(date) && !missing_dated {
             return Ok(());
         }
         self.handles = None;
-        files::regular(dated)?;
         retention::prune(&self.live, self.limits.max_dates, Some(date))
     }
 
     fn prepare_chunk(&mut self, date: NaiveDate, dated: &Path, bytes: u64) -> io::Result<()> {
         let current = generation(&self.live)?;
+        let handles_ok = match self.handles_match(date, dated) {
+            Ok(matches) => matches,
+            Err(_) => {
+                self.handles = None;
+                false
+            }
+        };
         if self.active != Some(date)
             || self.generation.as_deref() != current.as_deref()
-            || !self.handles_match(date, dated)?
+            || !handles_ok
         {
             self.handles = None;
         }
@@ -171,8 +178,10 @@ impl RunDayLog {
         let Some(handles) = self.handles.as_mut() else {
             return Err(io::Error::other("log handles unavailable"));
         };
-        let result = files::append_handle(&mut handles.dated, line, self.limits.max_bytes)
-            .and_then(|()| files::append_handle(&mut handles.live, line, self.limits.max_bytes));
+        let result = files::append_handle(dated, &mut handles.dated, line, self.limits.max_bytes)
+            .and_then(|()| {
+                files::append_handle(&self.live, &mut handles.live, line, self.limits.max_bytes)
+            });
         if result.is_err() {
             self.handles = None;
         }

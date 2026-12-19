@@ -78,6 +78,14 @@ impl Service {
         lock_store(&self.inner.stores, board)
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_store_locked(&self, board: &str) -> bool {
+        self.inner
+            .stores
+            .get(board)
+            .is_some_and(|lock| lock.try_lock().is_err())
+    }
+
     pub(crate) fn revision(&self, board: &str) -> Option<&Arc<crate::revision::Revision>> {
         self.inner.revisions.get(board)
     }
@@ -301,11 +309,30 @@ impl Service {
     }
 
     pub fn sources(&self) -> Result<Vec<SourceStatus>, String> {
+        const MAX_SOURCES_RETRIES: usize = 4;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let initial_rules = self.rules()?;
+        let mut statuses = Vec::new();
+        for _ in 0..MAX_SOURCES_RETRIES {
+            let initial_rules = self.rules()?;
+            statuses = self.collect_sources(&initial_rules, deadline)?;
+            let final_rules = self.rules()?;
+            if final_rules.version == initial_rules.version {
+                return Ok(statuses);
+            }
+        }
+        let final_rules = self.rules()?;
+        statuses.retain(|status| final_rules.includes(&status.board));
+        Ok(statuses)
+    }
+
+    fn collect_sources(
+        &self,
+        rules: &crate::hidden::Rules,
+        deadline: std::time::Instant,
+    ) -> Result<Vec<SourceStatus>, String> {
         let mut statuses = Vec::new();
         for (board, store_lock) in &self.inner.stores {
-            if !initial_rules.includes(board) {
+            if !rules.includes(board) {
                 continue;
             }
             let mut store = store_lock.lock().map_err(storage_error)?;
@@ -314,8 +341,6 @@ impl Service {
             }
             statuses.push(crate::sources::source(board, &mut store, deadline)?);
         }
-        let final_rules = self.rules()?;
-        statuses.retain(|status| final_rules.includes(&status.board));
         Ok(statuses)
     }
 

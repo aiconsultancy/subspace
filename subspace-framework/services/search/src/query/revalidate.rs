@@ -48,7 +48,7 @@ pub(super) fn revalidate_with_revisions(
     let mut keep = vec![false; hits.len()];
     let mut active = collect_board_batches(by_board, snapshots)?;
     if !use_revisions {
-        keep_sql_validated(service, &active, hits, &mut keep)?;
+        keep_sql_validated_atomically(service, active, hits, &mut keep)?;
         return Ok(collect_kept(hits, &keep));
     }
     for _ in 0..MAX_RECHECK_PASSES {
@@ -65,20 +65,26 @@ pub(super) fn revalidate_with_revisions(
         }
         active = next;
     }
-    let (still_fast, changed) = partition_fast(service, active, crate::now());
-    mark_kept(&still_fast, &mut keep);
-    keep_sql_validated(service, &changed, hits, &mut keep)?;
+    keep_sql_validated_atomically(service, active, hits, &mut keep)?;
     Ok(collect_kept(hits, &keep))
 }
 
-fn keep_sql_validated(
+/// Acquires every remaining board's store lock together in deterministic
+/// `BTreeMap` board order so multi-board SQL revalidation cannot interleave
+/// with a clear on an already-validated board.
+fn keep_sql_validated_atomically(
     service: &Service,
-    batches: &[PendingBoard<'_>],
+    mut batches: Vec<PendingBoard<'_>>,
     hits: &[Hit],
     keep: &mut [bool],
 ) -> Result<(), String> {
-    for batch in batches {
-        if let Some(refreshed) = revalidate_board_batch(service, batch, hits)? {
+    batches.sort_by_key(|batch| batch.board);
+    let mut locked = Vec::with_capacity(batches.len());
+    for batch in &batches {
+        locked.push((batch, service.lock_store(batch.board)?));
+    }
+    for (batch, store) in &locked {
+        if let Some(refreshed) = revalidate_locked_batch(store, batch, hits)? {
             mark_kept(&[refreshed], keep);
         }
     }
@@ -148,6 +154,14 @@ fn revalidate_board_batch<'a>(
     hits: &[Hit],
 ) -> Result<Option<PendingBoard<'a>>, String> {
     let store = service.lock_store(batch.board)?;
+    revalidate_locked_batch(&store, batch, hits)
+}
+
+fn revalidate_locked_batch<'a>(
+    store: &database::Store,
+    batch: &PendingBoard<'a>,
+    hits: &[Hit],
+) -> Result<Option<PendingBoard<'a>>, String> {
     let observed = store.revision.observed();
     let snapshot = store
         .connection

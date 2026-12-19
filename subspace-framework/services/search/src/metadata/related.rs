@@ -11,6 +11,7 @@ use crate::{
 const MAX_RELATION_TYPE: usize = 128;
 const MAX_RELATED: usize = 100;
 const MAX_FILTERS: usize = 32;
+const MAX_RULE_RETRIES: usize = 4;
 const ID_COLUMN: usize = 0;
 const DOCUMENT_COLUMN: usize = 1;
 const RELATION_COLUMN: usize = 2;
@@ -30,9 +31,10 @@ struct RelatedRow {
 /// The documents related to `reference`, without those a board's current
 /// visibility rules hide, which never count towards the limits.
 ///
-/// Acquires candidate board locks in `BTreeMap` board order so multi-board
-/// traversals observe an atomic cross-board snapshot on every platform without
-/// risking lock-order inversion.
+/// Acquires enabled candidate board locks in `BTreeMap` board order so
+/// multi-board traversals observe an atomic cross-board snapshot on every
+/// platform without risking lock-order inversion, and retries if visibility
+/// rules change during traversal.
 pub(crate) fn related(
     stores: &BTreeMap<String, Mutex<database::Store>>,
     rules_lock: &RwLock<Rules>,
@@ -43,19 +45,51 @@ pub(crate) fn related(
     for board in &query.boards {
         crate::service::require_board(stores, board)?;
     }
-    let locked = lock_candidate_stores(stores, &query.boards)?;
-    let rules = rules_lock.read().map_err(storage_error)?.clone();
+    let mut last_items = Vec::new();
+    for _ in 0..MAX_RULE_RETRIES {
+        let rules_before = snapshot_rules(rules_lock)?;
+        let locked = lock_candidate_stores(stores, &query.boards, &rules_before)?;
+        let rules_locked = snapshot_rules(rules_lock)?;
+        if rules_locked.version != rules_before.version {
+            continue;
+        }
+        let items = collect_locked(&locked, &rules_locked, reference, query)?;
+        let rules_after = snapshot_rules(rules_lock)?;
+        if rules_after.version == rules_locked.version {
+            return Ok(items.into_iter().take(query.limit).collect());
+        }
+        last_items = items;
+    }
+    let final_rules = snapshot_rules(rules_lock)?;
+    Ok(last_items
+        .into_iter()
+        .filter(|item| {
+            !crate::hidden::hides(&final_rules, &item.hit.target.scope, &item.hit.document)
+        })
+        .take(query.limit)
+        .collect())
+}
+
+fn snapshot_rules(rules_lock: &RwLock<Rules>) -> Result<Rules, String> {
+    Ok(rules_lock.read().map_err(storage_error)?.clone())
+}
+
+fn collect_locked(
+    locked: &[(&str, MutexGuard<'_, database::Store>)],
+    rules: &Rules,
+    reference: &ReferenceIdentity,
+    query: &RelatedQuery,
+) -> Result<Vec<RelatedItem>, String> {
     let shown = |item: &RelatedItem| {
-        !crate::hidden::hides(&rules, &item.hit.target.scope, &item.hit.document)
+        !crate::hidden::hides(rules, &item.hit.target.scope, &item.hit.document)
     };
     let mut items = Vec::new();
-    for (board, store) in &locked {
+    for (board, store) in locked {
         if !rules.includes(board) {
             continue;
         }
         items.extend(board_related(store, &shown, reference, query)?);
         if items.len() >= query.limit {
-            items.truncate(query.limit);
             break;
         }
     }
@@ -65,10 +99,11 @@ pub(crate) fn related(
 fn lock_candidate_stores<'a>(
     stores: &'a BTreeMap<String, Mutex<database::Store>>,
     boards: &[String],
+    rules: &Rules,
 ) -> Result<Vec<(&'a str, MutexGuard<'a, database::Store>)>, String> {
     stores
         .iter()
-        .filter(|(board, _)| boards.is_empty() || boards.contains(board))
+        .filter(|(board, _)| rules.includes(board) && (boards.is_empty() || boards.contains(board)))
         .map(|(board, store_lock)| {
             let guard = store_lock.lock().map_err(storage_error)?;
             Ok((board.as_str(), guard))
