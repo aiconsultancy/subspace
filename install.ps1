@@ -483,7 +483,6 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     Say "Copying the installer to $PayloadDir on the VM."
     $scratch = Join-Path ([IO.Path]::GetTempPath()) "subspace-payload-$([Guid]::NewGuid())"
     [IO.Directory]::CreateDirectory($scratch) | Out-Null
-    $archive = Join-Path $scratch 'payload.tar'
     $tarball = Join-Path $scratch 'payload.tgz'
     try {
         Push-Location $Root
@@ -491,34 +490,30 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
             $paths = @('subspace-installer', 'subspace-api', 'subspace-web', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
             $commit = ''
             # A release archive can sit inside somebody else's checkout.
-            if ((Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue)) {
+            $checkout = (Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue) -and
+                ((Invoke-Quiet { & git rev-parse --is-inside-work-tree }) -contains 'true')
+            if ($checkout) {
                 $commit = [string](Invoke-Quiet {
                     $head = & git rev-parse --verify 'HEAD^{commit}'
                     if ($LASTEXITCODE -eq 0) { $head }
                 })
             }
-            $sourceFile = Join-Path $scratch 'source.json'
-            [IO.File]::WriteAllText($sourceFile, (Get-PayloadSource $commit $paths) + "`n")
-            if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-                & chmod 644 $sourceFile
-                if ($LASTEXITCODE -ne 0) { Die 'Could not set the installer source record permissions.' }
-            }
-            if ($commit) {
+            $json = (Get-PayloadSource $commit $paths) + "`n"
+            $sourceB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+            if ($checkout) {
                 $listFile = Join-Path $scratch 'files.txt'
                 & git ls-files --cached --others --exclude-standard -- @paths | Set-Content -Encoding ascii $listFile
-                & tar.exe -cf $archive -T $listFile
+                & tar.exe -czf $tarball -T $listFile
             } else {
-                & tar.exe -cf $archive --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @paths
+                & tar.exe -czf $tarball --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @paths
             }
             if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
-            # Windows has no POSIX chmod. Describe the final member's mode explicitly for bsdtar.
-            $manifest = Join-Path $scratch 'source.mtree'
-            [IO.File]::WriteAllText($manifest, "#mtree`nsource.json type=file mode=0644 contents=source.json`n")
-            & tar.exe -czf $tarball "@$archive" -C $scratch "@$manifest"
-            if ($LASTEXITCODE -ne 0) { Die 'Could not add the source record to the installer payload.' }
         } finally { Pop-Location }
         # The archive goes over SSH's standard input straight into tar, so it never rests in the VM's /tmp.
-        $script = "rm -rf $PayloadDir.new && mkdir -p $PayloadDir.new && tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $PayloadDir.new && chown -R root:root $PayloadDir.new && chmod -R go-w $PayloadDir.new && find $PayloadDir.new -name '*.sh' -exec chmod 755 {} + && chmod 755 $PayloadDir.new/subspace-installer/vm/*.py $PayloadDir.new/subspace-installer/lib/*.py && rm -rf $PayloadDir && mv $PayloadDir.new $PayloadDir"
+        $script = "rm -rf $PayloadDir.new && mkdir -p $PayloadDir.new && tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $PayloadDir.new && " +
+            "printf %s '$sourceB64' | base64 -d > $PayloadDir.new/source.json && chmod 644 $PayloadDir.new/source.json && " +
+            "chown -R root:root $PayloadDir.new && chmod -R go-w $PayloadDir.new && find $PayloadDir.new -name '*.sh' -exec chmod 755 {} + && " +
+            "chmod 755 $PayloadDir.new/subspace-installer/vm/*.py $PayloadDir.new/subspace-installer/lib/*.py && rm -rf $PayloadDir && mv $PayloadDir.new $PayloadDir"
         if ((Send-VmInput $tarball @('sudo', '-n', 'sh', '-c', (Quote-Posix $script))) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
     } finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
 }

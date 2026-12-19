@@ -1,4 +1,4 @@
-"""Check the host installers' payload archives without contacting a VM."""
+"""Check the host installers' payload archives and remote source record without contacting a VM."""
 
 import io
 import json
@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -19,6 +20,7 @@ SANITISED = "https://git.example.com/team/subspace.git"
 BSDTAR = shutil.which("bsdtar")
 ORIGINS = (
     ("https://git.example.com:8443/team/subspace", "https://git.example.com:8443/team/subspace"),
+    ("https://git.example.com/team/subspace's&team.git", "https://git.example.com/team/subspace's&team.git"),
     ("git@git.example.com:team/subspace.git", None),
     ("ssh://fixture-user@git.example.com:2222/team/subspace.git", None),
     ("git://git.example.com/team/subspace.git", None),
@@ -45,14 +47,45 @@ class PayloadTests(unittest.TestCase):
         (target / "target.env").write_text("KIND=remote\nHOST=ops@vm.example.com\nPORT=22\nIDENTITY=\nPROXY=\n")
         (target / "known_hosts").write_text("fixture host key\n")
         self.capture = self.work / "payload.tgz"
-        fake_ssh = """#!/bin/sh
-case "$*" in
-    *'tar '*'-xzf -'*'/opt/subspace/bootstrap.new'*) cat > "$PAYLOAD_CAPTURE" ;;
-    *'/subspace-installer/vm/setup.sh'*|*'subspace-setup audit') : ;;
-    *'/root/irc/summary.env') printf 'SUBSPACE_LOCKDOWN=0\\n' ;;
-    *'subspace-setup irc-server ca') printf 'fixture CA\\n' ;;
-    *) printf 'Unexpected SSH command: %s\\n' "$*" >&2; exit 1 ;;
-esac
+        self.record = self.work / "source.json"
+        fake_ssh = f"#!{sys.executable}\n" + r"""
+import base64
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import sys
+
+command = ' '.join(sys.argv[1:])
+if 'tar ' in command and '-xzf - -C /opt/subspace/bootstrap.new' in command:
+    assert sys.argv[-3:-1] == ['sh', '-c']
+    # SSH's login shell must see one sh -c script. Check its inner quoted argument separately.
+    script, = shlex.split(sys.argv[-1])
+    steps = script.split(' && ')
+    unpack = steps.index('tar --warning=no-unknown-keyword --no-same-owner -xzf - -C /opt/subspace/bootstrap.new')
+    emitter = shlex.split(steps[unpack + 1], posix=False)
+    assert emitter[:2] == ['printf', '%s']
+    assert emitter[3:] == ['|', 'base64', '-d', '>', '/opt/subspace/bootstrap.new/source.json']
+    encoded = emitter[2]
+    assert encoded[0] in ('"', "'") and encoded[-1] == encoded[0], 'source record must be one quoted argument'
+    assert steps[unpack + 2] == 'chmod 644 /opt/subspace/bootstrap.new/source.json'
+    assert steps[unpack + 3] == 'chown -R root:root /opt/subspace/bootstrap.new'
+    assert steps[-1] == 'mv /opt/subspace/bootstrap.new /opt/subspace/bootstrap'
+    source = base64.b64decode(encoded[1:-1], validate=True)
+    assert source.endswith(b'\n')
+    assert set(json.loads(source)) == {'repo', 'commit', 'localChanges'}
+    Path(os.environ['PAYLOAD_SOURCE']).write_bytes(source)
+    with open(os.environ['PAYLOAD_CAPTURE'], 'wb') as archive:
+        shutil.copyfileobj(sys.stdin.buffer, archive)
+elif '/subspace-installer/vm/setup.sh' in command or command.endswith('subspace-setup audit'):
+    pass
+elif command.endswith('/root/irc/summary.env'):
+    print('SUBSPACE_LOCKDOWN=0')
+elif command.endswith('subspace-setup irc-server ca'):
+    print('fixture CA')
+else:
+    sys.exit(f'Unexpected SSH command: {command}')
 """
         for name in ("ssh", "ssh.exe"):
             path = self.tools / name
@@ -81,11 +114,12 @@ esac
 
     def archive(self, *, powershell=False):
         self.capture.unlink(missing_ok=True)
+        self.record.unlink(missing_ok=True)
         command = (["pwsh", "-NoProfile", "-File", str(self.work / "posix-pwsh.ps1"), str(self.root / "install.ps1")]
                    if powershell
                    else ["bash", str(self.root / "install.sh")])
         env = {**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
-               "SUBSPACE_HOME": str(self.home), "PAYLOAD_CAPTURE": str(self.capture)}
+               "SUBSPACE_HOME": str(self.home), "PAYLOAD_CAPTURE": str(self.capture), "PAYLOAD_SOURCE": str(self.record)}
         result = subprocess.run([*command, "irc-server", "--target", "example"], cwd=self.work,
                                 env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -93,13 +127,10 @@ esac
 
     def metadata(self, archive):
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as payload:
-            self.assertEqual(payload.getnames().count("source.json"), 1)
-            self.assertEqual(payload.getnames()[-1], "source.json")
-            self.assertEqual(payload.getmember("source.json").mode, 0o644)
+            self.assertNotIn("source.json", payload.getnames())
             for path in PATHS:
                 self.assertIn(f"{path}/fixture.txt", payload.getnames())
-            source = payload.extractfile("source.json").read()
-        self.assertTrue(source.endswith(b"\n"))
+        source = self.record.read_bytes()
         self.assertNotIn(b"fixture-user", source)
         self.assertNotIn(b"fixture-pass", source)
         self.assertNotIn(b"token=", source)
@@ -110,6 +141,20 @@ esac
         self.git("remote", "add", "origin", ORIGIN)
         self.assertEqual(self.metadata(self.archive()), {"repo": SANITISED, "commit": commit, "localChanges": False})
 
+    def assert_unborn_checkout(self, archive):
+        self.git("init", "--quiet")
+        self.git("remote", "add", "origin", ORIGIN)
+        # A Git checkout honours .gitignore even before its first commit, unlike the release archive path.
+        (self.root / ".gitignore").write_text("ignored.fixture\n")
+        (self.tracked.parent / "ignored.fixture").write_text("not shipped\n")
+        packaged = archive()
+        with tarfile.open(fileobj=io.BytesIO(packaged), mode="r:gz") as payload:
+            self.assertNotIn(f"{PATHS[0]}/ignored.fixture", payload.getnames())
+        self.assertEqual(self.metadata(packaged), {"repo": None, "commit": None, "localChanges": None})
+
+    def test_unborn_checkout_uses_git_file_selection_and_records_nulls(self):
+        self.assert_unborn_checkout(self.archive)
+
     def assert_origins(self, commit, metadata):
         for origin, expected in ORIGINS:
             with self.subTest(origin=origin):
@@ -119,8 +164,8 @@ esac
     def test_only_https_origins_are_recorded(self):
         self.assert_origins(self.init(), lambda: self.metadata(self.archive()))
 
-    def assert_payload_changes(self, commit, archive):
-        expected = {"repo": None, "commit": commit, "localChanges": False}
+    def assert_payload_changes(self, commit, archive, repo=None):
+        expected = {"repo": repo, "commit": commit, "localChanges": False}
         self.outside.write_text("changed outside the payload\n")
         self.assertEqual(self.metadata(archive()), expected)
         untracked = self.tracked.parent / "untracked fixture.txt"
@@ -157,7 +202,7 @@ esac
         self.assertEqual(self.metadata(self.archive()), expected)
 
     @unittest.skipUnless(BSDTAR, "needs libarchive tar (bsdtar)")
-    def test_bsdtar_includes_metadata_and_payload_files(self):
+    def test_bsdtar_sends_metadata_and_payload_files(self):
         (self.tools / "tar").symlink_to(BSDTAR)
         self.assertEqual(self.metadata(self.archive()), {"repo": None, "commit": None, "localChanges": None})
         self.assert_payload_changes(self.init(), self.archive)
@@ -203,10 +248,10 @@ exit $LASTEXITCODE
             return self.metadata(packaged())
 
         self.assertEqual(metadata(), {"repo": None, "commit": None, "localChanges": None})
+        self.assert_unborn_checkout(packaged)
         commit = self.init()
-        self.assert_payload_changes(commit, packaged)
+        self.assert_payload_changes(commit, packaged, repo=SANITISED)
         (self.tracked.parent / "untracked fixture.txt").unlink()
-        self.git("remote", "add", "origin", ORIGIN)
         self.assertEqual(metadata(), {"repo": SANITISED, "commit": commit, "localChanges": False})
         self.assert_origins(commit, metadata)
         self.tracked.write_text("changed\n")

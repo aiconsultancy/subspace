@@ -555,32 +555,29 @@ send_payload() {
     if tar --help 2>&1 | grep -q -- '--no-xattrs'; then tar_opts+=(--no-xattrs); fi
     if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then tar_opts+=(--no-mac-metadata); fi
     (
-        local metadata archive commit=''
+        local checkout=false commit='' source_b64
         cd "$root"
         # A release archive can sit inside somebody else's checkout.
-        if [ -e .git ]; then
+        if [ -e .git ] && [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then
+            checkout=true
             commit=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || commit=
         fi
-        metadata=$(mktemp -d "${TMPDIR:-/tmp}/subspace-source.XXXXXXXX")
-        trap 'rm -rf -- "$metadata"' EXIT
-        payload_source "$commit" "${paths[@]}" > "$metadata/source.json"
-        chmod 644 "$metadata/source.json"
-        archive=$metadata/payload.tar
-        if [ -n "$commit" ]; then
-            git ls-files -z --cached --others --exclude-standard -- "${paths[@]}" |
-                COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} -cf "$archive" --null -T -
-        else
-            COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
-                --exclude subspace-web/dist \
-                -cf "$archive" "${paths[@]}"
-        fi
-        # bsdtar applies the final -C to paths from -T. Append from a separate directory before compressing.
-        COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} -rf "$archive" -C "$metadata" source.json
-        gzip -c "$archive"
-    ) | vm sudo -n sh -c "'rm -rf $destination.new && mkdir -p $destination.new && \
+        # Base64 keeps the JSON a single shell-safe argument across SSH and sh -c.
+        source_b64=$(payload_source "$commit" "${paths[@]}" | base64 | tr -d '\n')
+        {
+            if "$checkout"; then
+                git ls-files -z --cached --others --exclude-standard -- "${paths[@]}" |
+                    COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --null -T - -czf -
+            else
+                COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
+                    --exclude subspace-web/dist -czf - "${paths[@]}"
+            fi
+        } | vm sudo -n sh -c "'rm -rf $destination.new && mkdir -p $destination.new && \
 tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $destination.new && \
+printf %s \"$source_b64\" | base64 -d > $destination.new/source.json && chmod 644 $destination.new/source.json && \
 chown -R root:root $destination.new && chmod -R go-w $destination.new && \
 rm -rf $destination && mv $destination.new $destination'"
+    )
 }
 
 on_target() {
