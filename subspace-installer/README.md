@@ -3125,7 +3125,7 @@ generated password is never used there. The `engineer` member ID is reserved.
 
 `requestAccounts` lists the IRC accounts that may send the Engineer
 requests once IRC intake is available. It is empty by default. It cannot
-name an officer, the medical ship or the Engineer.
+name an officer, the medical ship, the Engineer or the local IRC operator.
 With standalone IRC permissions, each must be in `irc.allowedAccounts`.
 Like IRC, both lists compare accounts without case.
 On the VM, the local intake will let root and `operatorUsers` submit requests

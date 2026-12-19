@@ -118,7 +118,7 @@ def unit_files(home, etc, app):
     }
 
 
-def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, model, operators, proxy_key, proxy_key_env):
+def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, model, operators, proxy_key_env):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
     make requests, and the model: its reference, its OpenCode model profile, and the proxy key with the environment
     variable the profile reads it from."""
@@ -140,6 +140,7 @@ def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, mode
         "deploymentRepository": str(home / "deployment") if repository else None,
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": model,
-        "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": proxy_key, "proxyKeyEnv": proxy_key_env,
+        "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
+        "proxyKeyEnv": proxy_key_env,
         "requestAccounts": engineer["requestAccounts"], "requestOperatorUids": sorted({0, *operators}),
     }

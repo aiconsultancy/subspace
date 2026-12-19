@@ -144,6 +144,8 @@ OFFICER_DEFAULTS = {
     "rear_admiral": {"family": "claude", "model": "claude-fable-5-2", "effort": "high"},
     "captain": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
 }
+# The Engineer repairs with a captain's default model unless engineer.model names another.
+ENGINEER_DEFAULT_MODEL = OFFICER_DEFAULTS["captain"]
 # OpenCode 2.3.2 compacts at the input window minus its default 15% reserve (at least 16,000).
 # An input window of 941,176 yields an 800,000-token ceiling for Opus and Sol.
 # Keep Fable's 750,000-token ceiling and the default reserve on shared engines.
@@ -973,59 +975,50 @@ def permission_rules(rules, label):
     return rules
 
 
-def harness_hint(problem, backend, family, model, effort=None, offered=(), fits=None):
-    """An officer harness's wording for a model_choice problem: the model ID's label ("id"), a model of another
-    family ("family", fits), an OpenCode variant in the model ("variant") or an effort it lacks ("effort")."""
-    if problem == "id":
-        return "CLIProxyAPI model ID"
-    if problem == "family":
-        return (f"Harness model {model} does not belong to the {family} family: Claude models (claude-*) go through "
-                f"the claude family and any other through codex. Set harness family to {fits}, or leave it out.")
-    if problem == "variant":
-        return (f"Harness model {model} names an OpenCode variant: give the model ID alone and the reasoning effort "
-                "as harness effort.")
-    if offered:
-        return (f"Reasoning effort {effort!r} is not available for {model} with the {backend} harness, which offers "
-                f"{', '.join(offered)}.")
-    return f"The {backend} harness cannot set a reasoning effort for the {family} family. Remove harness effort."
+# model_choice's refusals, by problem, for an officer's harness and for a provider/model[#effort] reference such as
+# the Engineer's model. Each is formatted with backend, family, model, effort, label, provider (PROVIDERS[family]),
+# offered and, for "family", fits and fits_provider.
+HARNESS_HINTS = {
+    "id": "CLIProxyAPI model ID",
+    "family": ("Harness model {model} does not belong to the {family} family: Claude models (claude-*) go through "
+               "the claude family and any other through codex. Set harness family to {fits}, or leave it out."),
+    "variant": ("Harness model {model} names an OpenCode variant: give the model ID alone and the reasoning effort "
+                "as harness effort."),
+    "effort": ("Reasoning effort {effort!r} is not available for {model} with the {backend} harness, which offers "
+               "{offered}."),
+    "no-effort": "The {backend} harness cannot set a reasoning effort for the {family} family. Remove harness effort.",
+}
+PROVIDER_HINTS = {
+    "id": "{label} ID",
+    "family": (f"The {{label}} {{provider}}/{{model}} names the wrong provider: Claude models (claude-*) go through "
+               f"{PROVIDERS['claude']} and any other through {PROVIDERS['codex']}. Use {{fits_provider}}/{{model}}."),
+    "effort": ("Reasoning effort {effort!r} is not available for the {label} {provider}/{model}, which offers "
+               "{offered}."),
+    "no-effort": "The {label} {provider}/{model} takes no reasoning effort: remove #{effort}.",
+}
 
 
-def provider_hint(label):
-    """model_choice wording for an OpenCode provider/model[#effort] reference called label, such as the
-    Engineer's model: it names the provider prefix, not an officer's harness family."""
-    def hint(problem, backend, family, model, effort=None, offered=(), fits=None):
-        reference = f"{PROVIDERS.get(family, family)}/{model}"
-        if problem == "id":
-            return f"{label} ID"
-        if problem == "family":
-            return (f"The {label} {reference} names the wrong provider: Claude models (claude-*) go through "
-                    f"{PROVIDERS['claude']} and any other through {PROVIDERS['codex']}. Use {PROVIDERS[fits]}/{model}.")
-        if problem == "variant":
-            return f"The {label} {reference} names more than one #effort."
-        if offered:
-            return (f"Reasoning effort {effort!r} is not available for the {label} {reference}, which offers "
-                    f"{', '.join(offered)}.")
-        return f"The {label} {reference} takes no reasoning effort: remove #{effort}."
-    return hint
-
-
-def model_choice(backend, family, model, effort, hint=harness_hint):
-    """A family, model and reasoning effort that go together on this harness backend. hint words each refusal."""
+def model_choice(backend, family, model, effort, hints=HARNESS_HINTS, label=None):
+    """A family, model and reasoning effort that go together on this harness backend. hints words each refusal."""
     family = pattern(family, r"claude|codex", "model family")
 
     def why(problem, **facts):
-        return hint(problem, backend=backend, family=family, model=model, effort=effort, **facts)
+        return hints[problem].format(backend=backend, family=family, model=model, effort=effort, label=label,
+                                     provider=PROVIDERS[family], **facts)
 
     model = pattern(model, MODEL if backend == "opencode" else r"[a-zA-Z0-9][a-zA-Z0-9._:\[\]-]{0,127}", why("id"))
-    require(model_family(model) == family, why("family", fits=model_family(model)))
-    require("#" not in model, why("variant"))
+    if model_family(model) != family:
+        raise Invalid(why("family", fits=model_family(model), fits_provider=PROVIDERS[model_family(model)]))
+    if "#" in model:
+        raise Invalid(why("variant"))
     if effort is not None:
         offered = EFFORTS.get((backend, family), ())
         if backend == "opencode" and family == "claude":
             offered = claude_efforts(model)
         elif backend == "opencode" and model in CODEX_XHIGH_MODELS:
             offered = (*offered, "xhigh")
-        require(effort in offered, why("effort", offered=offered))
+        if effort not in offered:
+            raise Invalid(why("effort" if offered else "no-effort", offered=", ".join(offered)))
     return family, model, effort
 
 
@@ -1402,7 +1395,7 @@ def engineer_config(value, irc, agents, medical):
             "channel": channel(value.get("channel", irc["starbaseChannel"]), "engineer.channel"),
             "checkIntervalSeconds": interval,
             "model": parse_model_ref(value["model"], "engineer model") if "model" in value
-            else dict(OFFICER_DEFAULTS["captain"]),
+            else dict(ENGINEER_DEFAULT_MODEL),
             "requestAccounts": accounts,
             "deploymentRepository": None if repository is None else pattern(
                 repository, GIT_URL, "engineer deploymentRepository Git URL")}
@@ -2671,7 +2664,7 @@ def parse_model_ref(text, label):
     model, variant, effort = selector.partition("#")
     family = next((family for family, candidate in PROVIDERS.items() if provider == candidate), None)
     require(slash and family, f"The {label} must name the {PROVIDERS['claude']} or {PROVIDERS['codex']} provider.")
-    family, model, effort = model_choice("opencode", family, model, effort if variant else None, provider_hint(label))
+    family, model, effort = model_choice("opencode", family, model, effort if variant else None, PROVIDER_HINTS, label)
     return {"family": family, "model": model, "effort": effort}
 
 
@@ -4113,8 +4106,8 @@ def operator_uids(cfg):
         raise Invalid("Every operatorUsers entry must name an existing Linux account.") from None
 
 
-def render_firewall(cfg, engines, collector_uid=None):
-    admins = operator_uids(cfg)
+def render_firewall(cfg, engines, admins, collector_uid=None):
+    """The fleet's firewall; admins are the operatorUsers' UIDs (operator_uids)."""
     service_ids = {int(path.read_text()) for path in (STATE / "identity").iterdir()}
     require(not admins & service_ids, "Fleet service UIDs cannot be operators.")
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
@@ -4168,9 +4161,12 @@ def render_firewall(cfg, engines, collector_uid=None):
             allowed.update(network.destinations(LOOPBACK, ports["previews"], uid))
     service_clients = {"previews": preview_clients} if preview_clients else {}
     participant_uids = slack_model_proxy_uids(cfg["members"], cfg["operators"])
-    # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
-    engineer_uid = pwd.getpwnam(engineer_install.USER).pw_uid if cfg["engineer"] else None
-    proxy_clients = participant_uids | {uid for uid in (collector_uid, engineer_uid) if uid is not None}
+    proxy_clients = set(participant_uids)
+    if collector_uid is not None:
+        proxy_clients.add(collector_uid)
+    if cfg["engineer"]:
+        # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
+        proxy_clients.add(pwd.getpwnam(engineer_install.USER).pw_uid)
     if proxy_clients:
         service_clients["proxy"] = proxy_clients
     # The web server reaches only the fleet services its sites name that this firewall guards.
@@ -5008,7 +5004,7 @@ def payload_source():
     return origin
 
 
-def engineer_units(cfg, extra, others):
+def engineer_units(cfg, extra, others, operators):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
     if not (engineer := cfg["engineer"]):
         for name in engineer_install.FILES:
@@ -5016,14 +5012,15 @@ def engineer_units(cfg, extra, others):
         return []
     home = account(engineer_install.USER, STATE / "engineer")
     files = engineer_install.unit_files(home, ETC, APP)
-    irc = service_irc(cfg, engineer["account"], engineer["channel"], extra["engineer"][engineer_install.IRC_PASSWORD[-1]])
+    irc = service_irc(cfg, engineer["account"], engineer["channel"],
+                      extra["engineer"][engineer_install.IRC_PASSWORD[-1]])
     choice = engineer["model"]
     profile = opencode_models(cfg, choice, {choice["family"]: [choice["model"]]})
     # Every install rewrites the proxy key here, so a rotated key reaches the Engineer.
     settings = engineer_install.settings(
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), origin=payload_source(), model=profile["model"],
-        operators=operator_uids(cfg), proxy_key=cfg["proxy"]["key"], proxy_key_env=PROXY_KEY_ENV)
+        operators=operators, proxy_key_env=PROXY_KEY_ENV)
     save_settings(engineer_install.SETTINGS, settings, engineer_install.USER)
     save_settings(engineer_install.PROFILE, profile, engineer_install.USER)
     for name, text in files.items():
@@ -5350,6 +5347,7 @@ def render(cfg, extra, prune=False, *, install=True):
 
 def render_fleet(cfg, extra, prune, *, install):
     check_crew_ids(cfg)
+    operators = operator_uids(cfg)  # Before anything is written: every operatorUsers entry must exist.
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5639,13 +5637,13 @@ def render_fleet(cfg, extra, prune, *, install):
         units.append(web_unit)
     # Checkout changes keep the installed listeners and network policy.
     if install:
-        units.insert(0, render_firewall(cfg, ports, collector_uid))
+        units.insert(0, render_firewall(cfg, ports, operators, collector_uid))
     else:
         units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, extra, units))
+    units.extend(engineer_units(cfg, extra, units, operators))
     retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
 

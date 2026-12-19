@@ -195,7 +195,7 @@ class SettingsTests(unittest.TestCase):
                 cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"], etc=runtime.ETC, app=runtime.APP,
                 stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"), origin=runtime.payload_source(),
                 model=runtime.harness_model(cfg["engineer"]["model"]), operators=[1700],
-                proxy_key="fixture-proxy-key", proxy_key_env=runtime.PROXY_KEY_ENV)
+                proxy_key_env=runtime.PROXY_KEY_ENV)
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
             # The record is descriptive: what is not valid is unknown, with one warning, and the install goes on.
@@ -250,10 +250,11 @@ class SettingsTests(unittest.TestCase):
             with (patch.object(runtime, "ETC", etc), patch.object(runtime, "SYSTEMD", etc),
                   patch.object(runtime, "write", write), patch.object(runtime, "account", return_value=etc / "home"),
                   patch.object(runtime, "payload_source", return_value={"repo": None, "ref": None})):
-                runtime.engineer_units(cfg, {"engineer": {"irc-password": "fixture-password"}}, [])
+                runtime.engineer_units(cfg, {"engineer": {"irc-password": "fixture-password"}}, [], {1700})
                 settings = json.loads((etc / "engineer.json").read_text())
                 profile = json.loads((etc / "engineer-opencode.json").read_text())
                 key = cfg["proxy"]["key"]
+                self.assertEqual(settings["requestOperatorUids"], [0, 1700])
                 self.assertEqual((settings["opencodeConfig"], settings["proxyKey"], settings["proxyKeyEnv"]),
                                  (str(etc / "engineer-opencode.json"), key, "CLIPROXYAPI_API_KEY"))
                 # The profile reads the key from the variable engineer.json names, and never holds it.
@@ -270,11 +271,20 @@ class SettingsTests(unittest.TestCase):
                                  ["engineer-opencode.json", "engineer.json"])
                 # A rotated key reaches the Engineer at the next install.
                 rotated = {**cfg, "proxy": {**cfg["proxy"], "key": "fixture-rotated-proxy-key"}}
-                runtime.engineer_units(rotated, {"engineer": {"irc-password": "fixture-password"}}, [])
+                runtime.engineer_units(rotated, {"engineer": {"irc-password": "fixture-password"}}, [], {1700})
                 self.assertEqual(json.loads((etc / "engineer.json").read_text())["proxyKey"],
                                  "fixture-rotated-proxy-key")
-                runtime.engineer_units({**cfg, "engineer": None}, {}, [])
+                runtime.engineer_units({**cfg, "engineer": None}, {}, [], set())
                 self.assertEqual(list(etc.glob("engineer*.json")), [])
+
+    def test_operators_are_looked_up_once_before_anything_is_written(self):
+        with patch.object(runtime, "check_crew_ids"), patch.object(runtime, "write") as write, \
+                patch.object(runtime, "provision_accounts") as provision, \
+                patch.object(runtime, "operator_uids", side_effect=Invalid("fixture operators")):
+            with self.assertRaisesRegex(Invalid, "fixture operators"):
+                runtime.render_fleet(enabled(), {}, False, install=False)
+        write.assert_not_called()
+        provision.assert_not_called()
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
         cfg = enabled()
@@ -286,9 +296,10 @@ class SettingsTests(unittest.TestCase):
                   patch.object(runtime, "SYSTEMD", path), patch.object(runtime.network, "resolvers", return_value=[]),
                   patch.object(runtime, "write", lambda target, text, *_: target.write_text(text)),
                   patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uids[user]))):
-                runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098})
+                operators = runtime.operator_uids(cfg)
+                runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098}, operators)
                 before = (path / "firewall.nft").read_text().splitlines()
-                runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098})
+                runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, operators)
                 after = (path / "firewall.nft").read_text().splitlines()
         self.assertEqual(len(before), len(after))
         change, = [(old, new) for old, new in zip(before, after) if old != new]
