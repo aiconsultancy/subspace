@@ -71,8 +71,9 @@ class Fleet:
     def scan(self):
         self.scans += 1
         healthy = (self.path / "healthy").exists()
-        return ({engineer.GATEWAY: engineer.Fault(engineer.GATEWAY, "stopped", "gateway did not settle", "escalate")}
-                if not healthy else {}, {engineer.GATEWAY: healthy, "gateway endpoint": healthy, "IRC": True})
+        fault = engineer.Fault(engineer.GATEWAY, "stopped", "gateway did not settle", engineer.Action.ESCALATE)
+        return engineer.ScanResult({engineer.GATEWAY: healthy}, {"gateway endpoint": healthy, "IRC": True}, True,
+                                   {engineer.GATEWAY: fault} if not healthy else {})
 
     def installer_busy(self):
         return False
@@ -116,7 +117,7 @@ class JobsTest(unittest.TestCase):
         return self.db.execute(sql).fetchall()
 
     def enqueue(self):
-        fault = self.fleet.scan()[0][engineer.GATEWAY]
+        fault = self.fleet.scan().faults[engineer.GATEWAY]
         with self.db:
             self.engineer.novel_fault(fault)
 
@@ -250,8 +251,10 @@ class JobsTest(unittest.TestCase):
                 self.assertTrue(acquired)
             with sqlite3.connect(self.path / "engineer.sqlite3") as db:
                 self.assertEqual(db.execute("SELECT state, attempts FROM model_jobs").fetchall(), [("running", 1)])
-                self.assertTrue(jobs.conflicts(db, engineer.Fault(engineer.GATEWAY, "failed", "unit stopped", "restart")))
-                self.assertFalse(jobs.conflicts(db, engineer.Fault(engineer.PROXY, "failed", "unit stopped", "restart")))
+                self.assertTrue(jobs.conflicts(db, engineer.Fault(engineer.GATEWAY, "failed", "unit stopped",
+                                                                  engineer.Action.RESTART)))
+                self.assertFalse(jobs.conflicts(db, engineer.Fault(engineer.PROXY, "failed", "unit stopped",
+                                                                   engineer.Action.RESTART)))
             return "model unavailable", True
 
         jobs.work_step(self.engineer, self.lock, engineer.report_line, invoke)

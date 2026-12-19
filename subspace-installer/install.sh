@@ -135,6 +135,14 @@ install_file() {
     fi
 }
 
+# The installed payload: this installer, its pins and every source install_payload copies, relative to $here. An
+# unattended repair checks a bootstrap against it (lib/installer-payload.sha256) before reusing that bootstrap.
+payload=(install.sh lib/releases.tsv)
+install_payload() {
+    install_file "$@"
+    payload+=("$(realpath --relative-to="$here" -- "$1")")
+}
+
 disable_units() {
     local unit
     local -a regular=() instances=()
@@ -491,42 +499,31 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-programs=(runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py engineer.py engineer_probes.py engineer_jobs.py sessions.py standard_channels.py fleet_records.py toolchains.py build_health.py screenshots.py memory.py mockups.py officer_code.py web.py crew_mapping.py fleet_checkout.py)
-for program in "${programs[@]}"; do
-    install_file "$here/lib/$program" "$app/lib/$program" 0755
+for program in runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py irc_client.py medical.py engineer.py engineer_probes.py engineer_jobs.py sessions.py standard_channels.py fleet_records.py toolchains.py build_health.py screenshots.py memory.py mockups.py officer_code.py web.py crew_mapping.py fleet_checkout.py; do
+    install_payload "$here/lib/$program" "$app/lib/$program" 0755
 done
 # The paired CLIProxyAPI panel's sign-in script, which the web server serves for a management site.
-install_file "$here/lib/cliproxy-panel.js" "$app/lib/cliproxy-panel.js" 0644
-install_file "$here/vm/postgres_check.py" "$app/lib/postgres_check.py" 0644
+install_payload "$here/lib/cliproxy-panel.js" "$app/lib/cliproxy-panel.js" 0644
+install_payload "$here/vm/postgres_check.py" "$app/lib/postgres_check.py" 0644
 # The screenshot tools' pinned versions and renderer, which runtime.py render installs from.
 install -d -m 0755 "$app/lib/screenshots"
-assets=(package.json package-lock.json mermaid-render.cjs flint-render.mjs)
-for asset in "${assets[@]}"; do
-    install_file "$here/lib/screenshots/$asset" "$app/lib/screenshots/$asset" 0644
+for asset in package.json package-lock.json mermaid-render.cjs flint-render.mjs; do
+    install_payload "$here/lib/screenshots/$asset" "$app/lib/screenshots/$asset" 0644
 done
 install -d -m 0755 "$app/lib/git-hooks"
-install_file "$here/lib/git-hooks/pre-push" "$app/lib/git-hooks/pre-push" 0755
+install_payload "$here/lib/git-hooks/pre-push" "$app/lib/git-hooks/pre-push" 0755
 # The generic Subspace API skill that officers with the API's agent listener receive (lib/roles.py).
 if [[ -f $api_skill ]]; then
     install -d -m 0755 "$app/lib/agent-skills/subspace-tracker"
-    install_file "$api_skill" "$app/lib/agent-skills/subspace-tracker/SKILL.md" 0644
+    install_payload "$api_skill" "$app/lib/agent-skills/subspace-tracker/SKILL.md" 0644
 fi
 for role in rear-admiral captain crew; do
     install -d -m 0755 "$app/lib/roles/$role"
     for template in "$here/lib/roles/$role/"*.md; do
-        install_file "$template" "$app/lib/roles/$role/${template##*/}" 0644
+        install_payload "$template" "$app/lib/roles/$role/${template##*/}" 0644
     done
 done
-# An unattended repair must reuse this installed payload, not a newly staged
-# bootstrap. Record every source copied into lib, and the installer and pins.
-(
-    cd "$here"
-    payload=(install.sh lib/releases.tsv "${programs[@]/#/lib/}" lib/cliproxy-panel.js
-             vm/postgres_check.py "${assets[@]/#/lib/screenshots/}" lib/git-hooks/pre-push
-             lib/roles/{rear-admiral,captain,crew}/*.md)
-    if [[ -f $api_skill ]]; then payload+=("../agent-skills/opencode/subspace-tracker/SKILL.md"); fi
-    sha256sum -- "${payload[@]}"
-) > "$scratch/installer-payload.sha256"
+(cd "$here" && sha256sum -- "${payload[@]}") > "$scratch/installer-payload.sha256"
 install_file "$scratch/installer-payload.sha256" "$app/lib/installer-payload.sha256" 0644
 if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
     ln -sfnT "$app/lib/fleetctl.py" /usr/local/bin/subspace-fleetctl

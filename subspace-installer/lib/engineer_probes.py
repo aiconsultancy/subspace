@@ -1,12 +1,13 @@
 """Read the installed fleet's health inputs and probe its service endpoints."""
 
 from dataclasses import dataclass
+from enum import Enum
 import json
 from pathlib import Path
 import re
-import socket
-import ssl
 from urllib.parse import urlsplit
+
+from irc_client import server_socket
 
 
 ETC = Path("/etc/subspace-fleet")
@@ -18,6 +19,30 @@ SELF = {"subspace-fleet-engineer.service", REAPPLY}
 UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
 ACCOUNT = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}")
+CONFIG = "fleet config"
+INVALID_LOAD = {"not-found", "bad-setting", "error"}
+ENABLED = {"enabled", "enabled-runtime"}
+DISABLED = {"disabled", "masked", "masked-runtime"}
+
+
+class Action(str, Enum):
+    """What the Engineer does about a fault. The journal stores the value."""
+    RELOAD = "reload"
+    RESTART = "restart"
+    START = "start"
+    REAPPLY = "reapply"
+    ESCALATE = "escalate"
+    OBSERVE = "observe"
+    MODEL = "model"  # Journal action for the separate model worker; not a systemctl verb.
+
+
+# The systemctl verb for each action it carries out on a unit; reload reloads systemd's own definitions.
+SYSTEMCTL_VERBS = {Action.RELOAD: "daemon-reload", Action.RESTART: "restart", Action.START: "start"}
+# The next action once an action has failed to restore its target. A failed reapply escalates to a novel fault.
+NEXT_STEP = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.START: Action.REAPPLY,
+             Action.REAPPLY: Action.ESCALATE}
+# Actions that only record and report: nothing is changed on the VM.
+OBSERVED = {Action.OBSERVE, Action.ESCALATE}
 
 
 @dataclass(frozen=True)
@@ -25,7 +50,82 @@ class Fault:
     key: str
     observed: str
     cause: str
-    action: str = "observe"
+    action: Action = Action.OBSERVE
+
+
+class RepairStatus(Enum):
+    APPLIED = "applied"
+    FAILED = "failed"
+    BUSY = "busy"  # Another installer held its lock; nothing was changed and no attempt is used.
+
+
+@dataclass(frozen=True)
+class Repair:
+    status: RepairStatus
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class ScanResult:
+    """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults."""
+    units: dict
+    endpoints: dict
+    config_ok: bool
+    faults: dict
+
+    def checks(self):
+        return {**self.units, **self.endpoints, CONFIG: self.config_ok}
+
+    def covers(self, key):
+        return key in self.units or key in self.endpoints or key == CONFIG
+
+
+class Skip:
+    """A unit left stopped on purpose: neither healthy nor faulty, and not probed."""
+
+
+SKIP = Skip()
+
+
+def number(value):
+    return int(value) if value and value.isascii() and value.isdecimal() and len(value) < 20 else 0
+
+
+def start_timeout(value):
+    # systemctl formats timespans such as "1min 30s"; zero and infinity disable the deadline.
+    seconds = {"w": 604800, "d": 86400, "h": 3600, "min": 60, "s": 1, "ms": .001, "us": .000001}
+    tokens = re.findall(r"([0-9]{1,12})(w|d|h|min|s|ms|us)(?: |$)", value or "")
+    if " ".join(amount + unit for amount, unit in tokens) != value:
+        return number(value) / 1e6
+    return sum(int(amount) * seconds[unit] for amount, unit in tokens)
+
+
+def classify(name, props, now):
+    """What a unit's systemd properties mean: SKIP, a Fault, or None when it is healthy. now is the monotonic clock
+    in seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not
+    answer."""
+    load, state = props.get("LoadState"), props.get("ActiveState")
+    if state == "inactive" and (props.get("UnitFileState") in DISABLED or props.get("Type") == "oneshot"
+                                or load == "loaded" and props.get("UnitFileState") not in ENABLED):
+        # Do not let a failed endpoint probe override an intentional stop either.
+        return SKIP
+    if props.get("NeedDaemonReload") == "yes":
+        return Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD)
+    if load in INVALID_LOAD:
+        return Fault(name, load, "installed unit missing or invalid", Action.REAPPLY)
+    if load != "loaded":
+        return Fault(name, "unit unavailable", "systemd state unreadable or unit masked")
+    if name.endswith(".timer"):
+        return Fault(name, state, "timer stopped", Action.START) if state in {"failed", "inactive"} else None
+    changed = number(props.get("StateChangeTimestampMonotonic"))
+    timeout = start_timeout(props.get("TimeoutStartUSec"))
+    stuck = props.get("Type") != "oneshot" and changed and timeout and now - changed / 1e6 >= timeout
+    if (props.get("SubState") == "auto-restart" and number(props.get("NRestarts")) >= 2
+            or state == "activating" and stuck):
+        return Fault(name, "activation loop", "unit did not settle", Action.RESTART)
+    if state in {"failed", "inactive"}:
+        return Fault(name, state, "service stopped", Action.RESTART)
+    return None
 
 
 @dataclass(frozen=True)
@@ -35,18 +135,28 @@ class Probe:
     fault: Fault | None = None
 
 
-def require(condition):
+class InputError(ValueError):
+    """An installed input, or the Engineer's own settings, has the wrong shape. The message names only the field."""
+
+
+def require(condition, message="Invalid installed health input"):
     if not condition:
-        raise ValueError("Invalid installed health input")
+        raise InputError(message)
 
 
-def mapping(value):
-    require(isinstance(value, dict))
+def mapping(value, label="health input"):
+    require(isinstance(value, dict), f"{label} must be an object")
     return value
 
 
-def port(value):
-    require(type(value) is int and 1 <= value <= 65535)
+def port(value, label="port"):
+    require(type(value) is int and 1 <= value <= 65535, f"{label} must be a port number")
+    return value
+
+
+def absolute(value, label):
+    require(isinstance(value, str) and Path(value).is_absolute() and "\0" not in value,
+            f"{label} must be an absolute path")
     return value
 
 
@@ -62,20 +172,6 @@ def web_url(value):
 
 def live_units(text):
     return tuple(dict.fromkeys(name for name in text.splitlines() if UNIT.fullmatch(name) and name not in SELF))
-
-
-def gateway_list(text):
-    rows = json.loads(text)
-    require(isinstance(rows, list))
-    names = set()
-    for row in rows:
-        require(isinstance(row, list) and len(row) == 2 and all(isinstance(item, str) for item in row))
-        user, file = row
-        path = Path(file)
-        require(user.startswith("ss-") and path.parent == ETC and path.suffix == ".json"
-                and re.fullmatch(r"gateway(?:-agent-[a-z0-9-]+)?", path.stem))
-        names.add(f"subspace-fleet-{path.stem}.service")
-    return names
 
 
 @dataclass(frozen=True)
@@ -121,14 +217,8 @@ def proxy_credential(text):
 
 def irc_reachable(config):
     try:
-        with socket.create_connection((config["host"], config["port"]), timeout=5) as sock:
-            if config["tls"]:
-                context = ssl.create_default_context()
-                if "caFile" in config:
-                    context.load_verify_locations(cafile=config["caFile"])
-                with context.wrap_socket(sock, server_hostname=config["host"]):
-                    pass
-        return True
+        with server_socket(config, timeout=5):
+            return True
     except OSError:
         return False
 
@@ -164,7 +254,7 @@ class Probes:
         sock = self.read(ETC / "stargate.json", gateway_socket, "stargate.json")
         # The socket is inside the gateway account's private directory.
         ok = sock is not None and self.http("http://stargate/api/fleet", unix=sock, privileged=True)
-        fault = Fault(GATEWAY, "dashboard not responding", "gateway endpoint unavailable", "restart") if not ok else None
+        fault = Fault(GATEWAY, "dashboard not responding", "gateway endpoint unavailable", Action.RESTART) if not ok else None
         return Probe("gateway endpoint", ok, fault)
 
     def proxy(self, installed):
@@ -172,7 +262,7 @@ class Probes:
         # The firewall allows the proxy port to officers and the gateway, not the Engineer (pre-D2b).
         ok = bool(installed and key and self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
                                                   header=f"Authorization: Bearer {key}\n", privileged=True))
-        fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", "restart") if not ok else None
+        fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART) if not ok else None
         return Probe("model proxy", ok, fault if installed else None)
 
     def officer(self, installed) -> Probe | None:

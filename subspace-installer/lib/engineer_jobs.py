@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from engineer_probes import APP, ETC, GATEWAY, UNIT, Fault
+from engineer_probes import APP, ETC, GATEWAY, UNIT, Action, Fault
 
 
 CLI = APP / "bin/opencode"
@@ -65,19 +65,19 @@ def enqueue_request(db, request_id, text, target=None):
 def conflicts(db, fault):
     return db.execute("SELECT 1 FROM model_jobs WHERE state='running' AND (target IS NULL OR target=? OR ? "
                       "OR (target NOT LIKE '%.service' AND target NOT LIKE '%.timer'))",
-                      (fault.key, fault.action in {"reapply", "reload"})).fetchone() is not None
+                      (fault.key, fault.action in {Action.REAPPLY, Action.RELOAD})).fetchone() is not None
 
 
-def healthy(target, faults, checks):
-    return (target is not None and target not in faults and checks.get(target) is True
-            and (target != GATEWAY or checks.get("gateway endpoint") is True
-                 and checks.get("officer request") is not False))
+def healthy(target, scan):
+    return (scan.covers(target) and target not in scan.faults and scan.checks()[target] is True
+            and (target != GATEWAY or scan.endpoints.get("gateway endpoint") is True
+                 and scan.endpoints.get("officer request") is not False))
 
 
-def retire(db, faults, checks):
+def retire(db, scan):
     for id_, target in db.execute("SELECT id, target FROM model_jobs WHERE kind='fault' AND closed=0 "
                                    "AND state IN ('held','done')"):
-        if healthy(target, faults, checks):
+        if healthy(target, scan):
             db.execute("UPDATE model_jobs SET closed=1, state='done', result=coalesce(result,'cleared before launch') WHERE id=?",
                        (id_,))
 
@@ -95,8 +95,8 @@ def pass_lock(lock, *, wait=False):
         fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def diagnostics(engineer, target, request, faults, checks):
-    fault = faults.get(target)
+def diagnostics(engineer, target, request, scan):
+    fault = scan.faults.get(target)
     journal = []
     if target and UNIT.fullmatch(target):
         result = engineer.fleet.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", target,
@@ -115,7 +115,7 @@ def diagnostics(engineer, target, request, faults, checks):
     history = engineer.db.execute("SELECT started, action, outcome FROM runs WHERE target=? ORDER BY id DESC LIMIT 6",
                                   (target,)).fetchall()
     return {"target": target, "operatorRequest": request, "fault": vars(fault) if fault else None,
-            "checks": {name: ok for name, ok in checks.items() if not UNIT.fullmatch(name) or name == target},
+            "checks": {name: ok for name, ok in scan.checks().items() if not UNIT.fullmatch(name) or name == target},
             "recentRuns": history, "installedPins": revisions, "recentJournalMessageIds": journal}
 
 
@@ -237,10 +237,10 @@ def model_run(config, context, *, cli=CLI, template=TEMPLATE, credential=None, t
     return "model session verified", False
 
 
-def finish(engineer, job, response, faults, checks, report_line):
+def finish(engineer, job, response, scan, report_line):
     id_, kind, target, _, _, attempts, started = job
     result, retryable = response
-    ok = healthy(target, faults, checks)
+    ok = healthy(target, scan)
     verified = result == "model session verified"
     delay = BACKOFF[attempts - 1] if retryable and 0 < attempts <= len(BACKOFF) and not ok else 0
     state = "queued" if delay else "done" if ok else "held"
@@ -248,17 +248,17 @@ def finish(engineer, job, response, faults, checks, report_line):
     with engineer.db:
         engineer.db.execute("UPDATE model_jobs SET state=?, due=?, result=?, closed=? WHERE id=?",
                             (state, int(engineer.clock()) + delay, result, int(ok and kind == "fault"), id_))
-        fault = Fault(target or "operator request", "model repair", result, "model")
+        fault = Fault(target or "operator request", "model repair", result, Action.MODEL)
         run = engineer.start(fault)
         engineer.db.execute("UPDATE runs SET started=?, outcome=?, verification=? WHERE id=?",
                             (started or int(engineer.clock()), outcome, json.dumps({"job": id_, "healthy": ok,
-                               "sessionVerified": verified, "retryAfterSeconds": delay, "checks": checks}), run))
+                               "sessionVerified": verified, "retryAfterSeconds": delay, "checks": scan.checks()}), run))
         if kind == "fault":
             # Explicit operator requests must get their receipt through the private intake that admitted them.
             channel = engineer.fleet.config["irc"]["channel"]
             next_check = f"retry in {delay}s" if delay else "held for inspection" if state == "held" else None
             message = report_line(run, fault, "retry scheduled" if delay else "held" if state == "held" else outcome,
-                                  "responding" if ok else "not verified healthy", checks, channel, next_check)
+                                  "responding" if ok else "not verified healthy", scan, channel, next_check)
             engineer.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run, message))
 
 
@@ -273,21 +273,21 @@ def work_step(engineer, lock, report_line, invoke=model_run):
         if job is None or engineer.fleet.installer_busy() or engineer.fleet.reapply_busy():
             return
         id_, kind, target, request, state, attempts, _ = job
-        faults, checks = engineer.fleet.scan()
-        if state == "running" or kind == "fault" and target not in faults:
+        scan = engineer.fleet.scan()
+        if state == "running" or kind == "fault" and target not in scan.faults:
             result = "model attempt interrupted; not replayed" if state == "running" else "fault absent on re-scan"
-            finish(engineer, job, (result, False), faults, checks, report_line)
+            finish(engineer, job, (result, False), scan, report_line)
             return
         with engineer.db:
             engineer.db.execute("UPDATE model_jobs SET state='running', attempts=?, started=? WHERE id=?",
                                 (attempts + 1, now, id_))
     try:
-        response = invoke(engineer.fleet.config, diagnostics(engineer, target, request, faults, checks))
+        response = invoke(engineer.fleet.config, diagnostics(engineer, target, request, scan))
     except (OSError, KeyError, TypeError, ValueError):
         response = "model attempt could not be verified", False
     with pass_lock(lock, wait=True):
-        faults, checks = engineer.fleet.scan()
-        finish(engineer, (id_, kind, target, request, "running", attempts + 1, now), response, faults, checks, report_line)
+        scan = engineer.fleet.scan()
+        finish(engineer, (id_, kind, target, request, "running", attempts + 1, now), response, scan, report_line)
 
 
 def work_forever(engineer, lock, directory, report_line):

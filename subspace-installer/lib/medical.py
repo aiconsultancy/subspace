@@ -1,8 +1,7 @@
 #!/usr/bin/python3
 """Poll Sentry and deliver fleet alerts over IRC."""
 
-import base64
-from contextlib import closing, contextmanager
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from email.utils import parsedate_to_datetime
@@ -11,14 +10,14 @@ from http.client import HTTPException
 import json
 import os
 import re
-import socket
 import sqlite3
-import ssl
 import sys
-from time import monotonic, time
+from time import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from irc_client import IRC, IrcError, connection  # noqa: F401 (IRC is part of this module's interface)
 
 
 PAGE_LIMIT = 3
@@ -36,7 +35,7 @@ POLL_FAILED = "Medical ship: Sentry polling failed. Check the medical service jo
 POLL_RECOVERED = "Medical ship: Sentry polling recovered."
 
 
-class PollError(ValueError):
+class PollError(IrcError):
     def __init__(self, message, retry_at=0):
         super().__init__(message)
         self.retry_at = retry_at
@@ -198,91 +197,8 @@ def parse_issue(config, row, status, cutoff):
         raise PollError("Sentry returned invalid issue data.") from None
 
 
-class IRC:
-    def __init__(self, sock):
-        self.sock = sock
-        self.stream = sock.makefile("rb")
-
-    def send(self, line):
-        if any(char in line for char in ("\r", "\n", "\0")):
-            raise PollError("IRC command contains a line break or NUL.")
-        payload = (line + "\r\n").encode()
-        if len(payload) > 512:
-            raise PollError("IRC command is too long.")
-        self.sock.sendall(payload)
-
-    def wait(self, expected, errors=(), rejected_cap=False):
-        deadline = monotonic() + TIMEOUT
-        while (remaining := deadline - monotonic()) > 0:
-            self.sock.settimeout(remaining)
-            try:
-                line = self.stream.readline(8193).decode("utf-8", errors="replace").rstrip("\r\n")
-            except TimeoutError:
-                break
-            if not line or len(line) > 8192:
-                break
-            if line.startswith("@"):
-                _, _, line = line.partition(" ")
-            sender = ""
-            if line.startswith(":"):
-                prefix, _, line = line.partition(" ")
-                sender = prefix[1:].split("!", 1)[0]
-            verb, _, args = line.partition(" ")
-            if verb == "PING":
-                self.send(f"PONG {args}")
-            elif expected(verb, args, sender):
-                self.sock.settimeout(TIMEOUT)
-                return
-            elif (verb == "ERROR" or verb in errors
-                  or rejected_cap and verb == "CAP" and args.split()[1:2] == ["NAK"]):
-                raise PollError("IRC rejected the medical ship command.")
-        raise PollError("IRC did not confirm the medical ship command.")
-
-    def register(self, account, password, channel):
-        self.nick = account
-        self.send("CAP LS 302")
-        self.send(f"NICK {account}")
-        self.send(f"USER {account} 0 * :Medical ship")
-        self.send("CAP REQ :sasl echo-message")
-        registration_errors = ("410", "421", "431", "432", "433", "436", "437", "461", "462", "464", "465")
-        sasl_errors = (*registration_errors, "902", "904", "905", "906", "907")
-        self.wait(lambda verb, args, _: verb == "CAP" and args.split()[1:2] == ["ACK"]
-                  and {"sasl", "echo-message"} <= set(args.split(" :", 1)[-1].split()),
-                  registration_errors, rejected_cap=True)
-        self.send("AUTHENTICATE PLAIN")
-        self.wait(lambda verb, args, _: (verb, args) == ("AUTHENTICATE", "+"), sasl_errors)
-        encoded = base64.b64encode(f"\0{account}\0{password}".encode()).decode()
-        for start in range(0, len(encoded), 400):
-            self.send(f"AUTHENTICATE {encoded[start:start + 400]}")
-        if len(encoded) % 400 == 0:
-            self.send("AUTHENTICATE +")
-        self.wait(lambda verb, *_: verb == "903", sasl_errors)
-        self.send("CAP END")
-        self.wait(lambda verb, args, _: verb == "001" and args.split()[:1] == [account], registration_errors)
-        self.send(f"JOIN {channel}")
-        self.wait(lambda verb, args, _: verb == "366" and args.split()[1:2] == [channel],
-                  ("403", "405", "437", "451", "461", "471", "473", "474", "475", "476", "477", "489"))
-
-    def announce(self, channel, message):
-        args = f"{channel} :{message}"
-        self.send(f"PRIVMSG {args}")
-        self.wait(lambda verb, reply, sender: verb == "PRIVMSG" and reply == args and sender == self.nick,
-                  ("401", "403", "404", "411", "412", "451", "461"))
-
-
-@contextmanager
 def irc_connection(config):
-    with socket.create_connection((config["host"], config["port"]), timeout=TIMEOUT) as sock:
-        if config["tls"]:
-            context = ssl.create_default_context()
-            if "caFile" in config:
-                context.load_verify_locations(cafile=config["caFile"])
-            sock = context.wrap_socket(sock, server_hostname=config["host"])
-        with sock:
-            irc = IRC(sock)
-            with irc.stream:
-                irc.register(config["account"], config["password"], config["channel"])
-                yield irc
+    return connection(config, "Medical ship")
 
 
 def prepare_receipts(db):
@@ -456,7 +372,7 @@ def main(config_path, database):
         with open(config_path, encoding="utf-8") as stream:
             config = json.load(stream)
         count = poll(config, database)
-    except PollError as error:
+    except IrcError as error:
         sys.exit(f"Medical ship: {error}")
     except (KeyError, AttributeError, TypeError, ValueError, OSError, sqlite3.Error, OverflowError):
         sys.exit("Medical ship: could not read poll settings, issue data, IRC transport or receipts.")
