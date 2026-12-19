@@ -2,7 +2,6 @@ import { waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { projectKeys } from "@/integrations/projects/keys.ts";
-import { apiErrorFor } from "@/lib/api/errors.ts";
 import { projects } from "@/mocks/fixtures/projects.ts";
 import { renderWithProviders } from "@/test/render.tsx";
 import { createTestServices } from "@/test/services.ts";
@@ -55,7 +54,7 @@ function RowsHarness({ onReconnect }: { readonly onReconnect: () => void }) {
 }
 
 describe("useProjectRows", () => {
-  it("skips full invalidation on routine SSE rotation and still refetches after a genuine failure", async () => {
+  it("refetches project progress on reconnect so no events missed during the gap are lost", async () => {
     const { transport, streams } = controllableTransport();
     const services = createTestServices({ transport });
     const invalidateSpy = vi.spyOn(services.queryClient, "invalidateQueries");
@@ -69,7 +68,6 @@ describe("useProjectRows", () => {
     });
 
     streams[0]?.sendReady();
-    // Clean server-side rotation (no error, sawReady was true).
     streams[0]?.end();
 
     await waitFor(() => {
@@ -77,23 +75,6 @@ describe("useProjectRows", () => {
     });
 
     streams[1]?.sendReady();
-
-    expect(onReconnect).not.toHaveBeenCalled();
-    expect(invalidateSpy).not.toHaveBeenCalledWith({
-      queryKey: projectKeys.perProject,
-    });
-
-    // Now simulate a genuine stream failure -> reconnect must refetch all projects.
-    streams[1]?.fail(apiErrorFor(503, null));
-
-    await waitFor(
-      () => {
-        expect(streams).toHaveLength(3);
-      },
-      { timeout: 3000 },
-    );
-
-    streams[2]?.sendReady();
 
     await waitFor(() => {
       expect(onReconnect).toHaveBeenCalledTimes(1);

@@ -14,9 +14,8 @@ import type { RowProgress } from "./components/IssuesCell.tsx";
 /**
  * Issue progress for the projects a table lists, in one parallel round.
  * A change to a listed project re-reads its counts in place; a
- * reconnection after a gap re-reads them all; an access change clears and
- * re-reads. `onReconnect` lets the page refresh its other reads at the
- * same time.
+ * reconnection re-reads them all; an access change clears and re-reads.
+ * `onReconnect` lets the page refresh its other reads at the same time.
  */
 export function useProjectRows(
   projects: readonly Project[],

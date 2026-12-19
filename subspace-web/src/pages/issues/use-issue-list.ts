@@ -36,6 +36,7 @@ export function useIssueListView(
 
   const items = failed ? undefined : rows.data;
   const deferredItems = useDeferredValue(items);
+  const modelItems = items === undefined ? undefined : deferredItems;
 
   const trackers = useTrackers(
     options.trackerProject,
@@ -61,16 +62,16 @@ export function useIssueListView(
 
   const model = useMemo(
     () =>
-      deferredItems === undefined
+      modelItems === undefined
         ? undefined
-        : buildIssueList(deferredItems, {
+        : buildIssueList(modelItems, {
             showSubIssues,
             groupBy,
             states,
             isInitiallyFolded,
             parents,
           }),
-    [deferredItems, showSubIssues, groupBy, states, isInitiallyFolded, parents],
+    [modelItems, showSubIssues, groupBy, states, isInitiallyFolded, parents],
   );
 
   return {
