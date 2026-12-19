@@ -16,16 +16,18 @@ prune_secrets=false
 dry_run=false
 no_systemd=false
 verify_toolchains=false
+wait_for_install_lock=true
 
 usage() {
     cat <<'USAGE'
 Usage: install.sh [install|upgrade|uninstall] [--config FILE] [--secrets FILE]
                   [--secrets-dir DIR] [--prune-secrets] [--dry-run] [--no-systemd]
-                  [--verify-toolchains]
+                  [--verify-toolchains] [--no-wait]
 Config is required for the first install. Upgrade reuses the saved inputs by
 default. Uninstall stops the fleet and retains its accounts and persistent data.
 --verify-toolchains runs each repository's basic check as a crew member would
 after installing, and reports pass or fail per repository without failing.
+--no-wait exits 75 if another fleet installer holds the lock.
 USAGE
 }
 
@@ -41,6 +43,7 @@ while (( $# )); do
         --dry-run) dry_run=true; shift ;;
         --no-systemd) no_systemd=true; shift ;;
         --verify-toolchains) verify_toolchains=true; shift ;;
+        --no-wait) wait_for_install_lock=false; shift ;;
         --help|-h) usage; exit ;;
         *) die "Unknown argument $1" ;;
     esac
@@ -114,7 +117,7 @@ if "$dry_run"; then
 fi
 
 exec 9>/run/lock/subspace-fleet.lock
-flock 9
+if "$wait_for_install_lock"; then flock 9; else flock -n -E 75 9; fi
 if ! "$no_systemd"; then
     [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
 fi
@@ -488,7 +491,8 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-for program in runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py engineer.py sessions.py standard_channels.py fleet_records.py toolchains.py build_health.py screenshots.py memory.py mockups.py officer_code.py web.py crew_mapping.py fleet_checkout.py; do
+programs=(runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py engineer.py engineer_probes.py sessions.py standard_channels.py fleet_records.py toolchains.py build_health.py screenshots.py memory.py mockups.py officer_code.py web.py crew_mapping.py fleet_checkout.py)
+for program in "${programs[@]}"; do
     install_file "$here/lib/$program" "$app/lib/$program" 0755
 done
 # The paired CLIProxyAPI panel's sign-in script, which the web server serves for a management site.
@@ -496,7 +500,8 @@ install_file "$here/lib/cliproxy-panel.js" "$app/lib/cliproxy-panel.js" 0644
 install_file "$here/vm/postgres_check.py" "$app/lib/postgres_check.py" 0644
 # The screenshot tools' pinned versions and renderer, which runtime.py render installs from.
 install -d -m 0755 "$app/lib/screenshots"
-for asset in package.json package-lock.json mermaid-render.cjs flint-render.mjs; do
+assets=(package.json package-lock.json mermaid-render.cjs flint-render.mjs)
+for asset in "${assets[@]}"; do
     install_file "$here/lib/screenshots/$asset" "$app/lib/screenshots/$asset" 0644
 done
 install -d -m 0755 "$app/lib/git-hooks"
@@ -512,6 +517,17 @@ for role in rear-admiral captain crew; do
         install_file "$template" "$app/lib/roles/$role/${template##*/}" 0644
     done
 done
+# An unattended repair must reuse this installed payload, not a newly staged
+# bootstrap. Record every source copied into lib, and the installer and pins.
+(
+    cd "$here"
+    payload=(install.sh lib/releases.tsv "${programs[@]/#/lib/}" lib/cliproxy-panel.js
+             vm/postgres_check.py "${assets[@]/#/lib/screenshots/}" lib/git-hooks/pre-push
+             lib/roles/{rear-admiral,captain,crew}/*.md)
+    if [[ -f $api_skill ]]; then payload+=("../agent-skills/opencode/subspace-tracker/SKILL.md"); fi
+    sha256sum -- "${payload[@]}"
+) > "$scratch/installer-payload.sha256"
+install_file "$scratch/installer-payload.sha256" "$app/lib/installer-payload.sha256" 0644
 if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
     ln -sfnT "$app/lib/fleetctl.py" /usr/local/bin/subspace-fleetctl
 fi
