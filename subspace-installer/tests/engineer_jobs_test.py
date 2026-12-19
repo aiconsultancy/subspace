@@ -94,6 +94,9 @@ class Fleet:
         (self.path / "healthy").touch()
         return engineer.Repair(engineer.RepairStatus.APPLIED)
 
+    def stays_up(self, unit, sleep):
+        return (self.path / "healthy").exists()
+
     def root(self, *args, **kwargs):
         assert "--output-fields=MESSAGE_ID,PRIORITY" in args
         return type("Result", (), {"returncode": 0, "stdout": json.dumps({"MESSAGE_ID": "b" * 32})})()
