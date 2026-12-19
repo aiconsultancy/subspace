@@ -1,8 +1,8 @@
 //! Native credentials stay inside the API transport and are scoped to one origin.
 #[cfg(feature = "gpui")]
 use gpui_kit::App;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use subspace_client_route::Route;
 use subspace_framework::core::Secret;
 use ureq::http::{HeaderValue, Request, Response, StatusCode, Uri, header::AUTHORIZATION};
@@ -186,6 +186,7 @@ const ORGANISATION_MASK: u64 = u32::MAX as u64;
 /// Private state kept per account goes when the account changes: cached
 /// file grants, NETT organisations and their caches.
 fn account_changed() {
+    clear_agent_pool();
     crate::nett::media::forget_grants();
     crate::nett::scope::forget_account();
 }
@@ -227,12 +228,59 @@ pub(crate) fn check_route(
     Ok(())
 }
 
+/// Maximum distinct direct agents kept in the process-wide pool.
+const MAX_POOLED_AGENTS: usize = 4;
+
+/// Cache key for pooled `Route::Direct` agents. Every piece of config baked
+/// into the agent is represented here; bearer tokens are never cached on the
+/// agent and are injected per request by [`authenticate`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DirectAgentKey {
+    lease: Option<u64>,
+    nett: bool,
+    https_only: bool,
+    embedded_proxy: bool,
+}
+
+static DIRECT_AGENTS: Mutex<Vec<(DirectAgentKey, ureq::Agent)>> = Mutex::new(Vec::new());
+
+fn clear_agent_pool() {
+    if let Ok(mut pool) = DIRECT_AGENTS.lock() {
+        pool.clear();
+    }
+}
+
 pub(crate) fn agent(lease: Option<u64>, route: &Route) -> Result<ureq::Agent, Error> {
-    agent_with(
+    let nett = crate::backend::backend() == crate::Backend::Nett;
+    if matches!(route, Route::Direct) {
+        return pooled_direct_agent(lease, nett);
+    }
+    agent_with(lease, nett, route)
+}
+
+fn pooled_direct_agent(lease: Option<u64>, nett: bool) -> Result<ureq::Agent, Error> {
+    let key = DirectAgentKey {
         lease,
-        crate::backend::backend() == crate::Backend::Nett,
-        route,
-    )
+        nett,
+        https_only: origin().is_some_and(|base| base.scheme() == "https"),
+        embedded_proxy: !nett && crate::embedded_proxy::blocking().is_some(),
+    };
+    if let Ok(pool) = DIRECT_AGENTS.lock()
+        && let Some((_, cached)) = pool.iter().find(|(entry, _)| *entry == key)
+    {
+        return Ok(cached.clone());
+    }
+    let built = agent_with(lease, nett, &Route::Direct)?;
+    if let Ok(mut pool) = DIRECT_AGENTS.lock() {
+        if let Some((_, cached)) = pool.iter().find(|(entry, _)| *entry == key) {
+            return Ok(cached.clone());
+        }
+        if pool.len() >= MAX_POOLED_AGENTS {
+            pool.remove(0);
+        }
+        pool.push((key, built.clone()));
+    }
+    Ok(built)
 }
 
 /// The native agent on `route`, with NETT's flow control when `nett`.
@@ -518,6 +566,31 @@ mod tests {
         configure_api_origin(&format!("{FIXTURE_ORIGIN}/")).unwrap();
         assert_eq!(configured_api_origin(), Some(FIXTURE_ORIGIN));
         assert!(configure_api_origin("https://other.example.test/api").is_err());
+    }
+
+    #[test]
+    fn direct_agent_pool_reuses_same_lease_isolates_others_and_clears_on_account_change() {
+        let first = agent(Some(101), &subspace_client_route::Route::Direct).unwrap();
+        let second = agent(Some(101), &subspace_client_route::Route::Direct).unwrap();
+        assert!(
+            std::ptr::eq(first.config(), second.config()),
+            "repeated requests under the same lease share one pooled agent"
+        );
+        assert_eq!(first.config().max_redirects(), 0);
+        assert!(!first.config().http_status_as_error());
+
+        let other = agent(Some(202), &subspace_client_route::Route::Direct).unwrap();
+        assert!(
+            !std::ptr::eq(first.config(), other.config()),
+            "distinct leases must not share an agent"
+        );
+
+        super::clear_agent_pool();
+        let rebuilt = agent(Some(101), &subspace_client_route::Route::Direct).unwrap();
+        assert!(
+            !std::ptr::eq(first.config(), rebuilt.config()),
+            "clearing the pool drops old pooled agents"
+        );
     }
 }
 
