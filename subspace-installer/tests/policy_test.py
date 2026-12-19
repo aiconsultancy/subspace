@@ -4242,7 +4242,6 @@ class IrcCertificateTests(unittest.TestCase):
             self.assertEqual(archive.extractfile(member).read().decode(), supplied)
 
 
-
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
@@ -4250,17 +4249,18 @@ class PayloadInstallTests(unittest.TestCase):
         package = Path(__file__).resolve().parents[1]
         script = (package / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
-                            for name in ("install_file", "install_payload_files", "install_payload_manifest"))
+                            for name in ("install_file", "payload_sources", "install_payload_files",
+                                         "install_payload_manifest"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             here, app, state, scratch = (root / name for name in ("here", "app", "state", "scratch"))
             for directory in (app / "lib", state, scratch):
                 directory.mkdir(parents=True)
-            for line in (package / "lib/payload.list").read_text().splitlines():
-                if line.strip() and not line.startswith("#"):
-                    source = here / line.split()[0]
-                    source.parent.mkdir(parents=True, exist_ok=True)
-                    source.write_bytes((package / line.split()[0]).read_bytes())
+            import dispatch
+            for name, _, _ in dispatch.payload_entries():
+                source = here / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes((package / name).read_bytes())
             program = (f"set -euo pipefail\nhere={here}\napp={app}\nstate={state}\nscratch={scratch}\n"
                        f"api_skill={root / 'absent'}\n{functions}install_payload_files\ninstall_payload_manifest\n")
             manifest = app / "lib/installer-payload.sha256"
@@ -4271,6 +4271,8 @@ class PayloadInstallTests(unittest.TestCase):
             install()
             self.assertTrue((state / "pending").exists())
             self.assertIn("lib/payload.list", manifest.read_text())
+            # The manifest checks the payload it was made from, as a repair checks a bootstrap against it.
+            subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
             self.assertEqual((app / "lib/runtime.py").read_bytes(), (here / "lib/runtime.py").read_bytes())
             for changed in ("install.sh", "lib/releases.tsv"):
                 with self.subTest(changed=changed):
@@ -4285,6 +4287,16 @@ class PayloadInstallTests(unittest.TestCase):
                 stream.write("# a change to an installed program\n")
             install()
             self.assertTrue((state / "pending").exists())
+
+    def test_payload_entries_read_the_list_as_install_sh_does(self):
+        import dispatch
+        text = "# A comment\n\n    # an indented comment\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
+        self.assertEqual(dispatch.payload_entries(text), [("lib/a.py", "lib/a.py", "0755"), ("install.sh", "-", "-")])
+        self.assertEqual(dispatch.FILES, tuple(name for name, _, _ in dispatch.payload_entries()))
+        for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra"):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "line 1: expected"):
+                dispatch.payload_entries(line + "\n")
+
 
 if __name__ == "__main__":
     unittest.main()
