@@ -31,11 +31,10 @@ pub(crate) fn message(
     let id: SharedString = format!("irc-line:{}", entry.seq).into();
     let group: SharedString = format!("{id}:hover").into();
     let mut parsed = parsed::parse_body(original, entry, shown.is_some(), &context.mentions);
-    let has_issues = !parsed.issues.is_empty();
-    let issues = std::mem::take(&mut parsed.issues);
-    let identifiers = identifiers(original, &parsed.refs, issues);
+    let toolbar =
+        crate::transcript::actions::toolbar(entry, !parsed.issues.is_empty(), context, cx);
+    let identifiers = identifiers(original, &parsed.refs, std::mem::take(&mut parsed.issues));
     let refs = crate::tiles::candidates(std::mem::take(&mut parsed.refs));
-    let toolbar = crate::transcript::actions::toolbar(entry, has_issues, context, cx);
     let spoken = spoken(entry, parsed.rendered.as_ref());
     let rank = context
         .roster
