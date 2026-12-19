@@ -87,13 +87,30 @@ struct ManifestStamp {
 #[cfg(unix)]
 impl ManifestStamp {
     fn capture(root: &Path) -> Option<Self> {
-        let canonical_root = fs::canonicalize(root).ok()?;
-        let manifest_path = root.join(MANIFEST);
         let root_link = FileStamp::from_metadata(&fs::symlink_metadata(root).ok()?);
         let root_target = FileStamp::from_metadata(&fs::metadata(root).ok()?);
+        let canonical_root = fs::canonicalize(root).ok()?;
+        let canonical_dir = FileStamp::from_metadata(&fs::metadata(&canonical_root).ok()?);
+        if canonical_dir.dev != root_target.dev || canonical_dir.ino != root_target.ino {
+            return None;
+        }
+        let manifest_path = root.join(MANIFEST);
         let file_link = FileStamp::from_metadata(&fs::symlink_metadata(&manifest_path).ok()?);
         let file_target = FileStamp::from_metadata(&fs::metadata(&manifest_path).ok()?);
         file_target.modified?;
+        // Re-check the configured root after reading manifest metadata so the
+        // stamp cannot combine canonical_root from one directory with metadata
+        // from another.
+        let root_link_after = FileStamp::from_metadata(&fs::symlink_metadata(root).ok()?);
+        let root_target_after = FileStamp::from_metadata(&fs::metadata(root).ok()?);
+        let canonical_after = fs::canonicalize(root).ok()?;
+        if root_link_after != root_link
+            || root_target_after.dev != root_target.dev
+            || root_target_after.ino != root_target.ino
+            || canonical_after != canonical_root
+        {
+            return None;
+        }
         Some(Self {
             canonical_root,
             root_link,
@@ -112,6 +129,8 @@ impl ManifestStamp {
 
     fn matches_opened(&self, opened: &OpenedManifest) -> bool {
         self.canonical_root == opened.canonical_root
+            && self.root_target.dev == opened.dir_before.dev
+            && self.root_target.ino == opened.dir_before.ino
             && self.file_target == opened.fd_before
             && opened.fd_before == opened.fd_after
     }
@@ -177,29 +196,32 @@ impl ManifestCache {
         root: &Path,
         expected_identity: &str,
         now: SystemTime,
-        after_read: impl FnOnce(),
+        mut after_read: impl FnMut(),
     ) -> bool {
-        let Some(opened) = read_opened_manifest(root) else {
-            self.verified = None;
-            return self.revalidate_from_disk(root, expected_identity);
-        };
-        #[cfg(test)]
-        {
-            self.revalidations += 1;
+        const MAX_ATTEMPTS: usize = 2;
+        for _ in 0..MAX_ATTEMPTS {
+            let Some(opened) = read_opened_manifest(root) else {
+                self.verified = None;
+                return self.revalidate_from_disk(root, expected_identity);
+            };
+            #[cfg(test)]
+            {
+                self.revalidations += 1;
+            }
+            after_read();
+            if !opened.matches_identity(expected_identity) {
+                self.verified = None;
+                return false;
+            }
+            if let Some(after) =
+                ManifestStamp::capture(root).filter(|stamp| stamp.matches_opened(&opened))
+            {
+                self.verified = after.is_stable(now).then_some(after);
+                return true;
+            }
         }
-        after_read();
-        if !opened.matches_identity(expected_identity) {
-            self.verified = None;
-            return false;
-        }
-        let Some(after) =
-            ManifestStamp::capture(root).filter(|stamp| stamp.matches_opened(&opened))
-        else {
-            self.verified = None;
-            return false;
-        };
-        self.verified = after.is_stable(now).then_some(after);
-        true
+        self.verified = None;
+        false
     }
 
     fn revalidate_from_disk(&mut self, root: &Path, expected_identity: &str) -> bool {
@@ -221,6 +243,7 @@ impl ManifestCache {
 #[cfg(unix)]
 struct OpenedManifest {
     canonical_root: PathBuf,
+    dir_before: FileStamp,
     fd_before: FileStamp,
     fd_after: FileStamp,
     manifest: Option<manifest::Manifest>,
@@ -238,12 +261,14 @@ impl OpenedManifest {
 #[cfg(unix)]
 fn read_opened_manifest(root: &Path) -> Option<OpenedManifest> {
     let canonical_root = fs::canonicalize(root).ok()?;
+    let dir_before = FileStamp::from_metadata(&fs::metadata(&canonical_root).ok()?);
     let file = File::open(canonical_root.join(MANIFEST)).ok()?;
     let fd_before = FileStamp::from_metadata(&file.metadata().ok()?);
     let manifest = manifest::read_from_file(&file).ok();
     let fd_after = FileStamp::from_metadata(&file.metadata().ok()?);
     Some(OpenedManifest {
         canonical_root,
+        dir_before,
         fd_before,
         fd_after,
         manifest,
@@ -417,11 +442,15 @@ mod tests {
         let mut cache = ManifestCache::new();
         let stable_now = SystemTime::now() + Duration::from_secs(5);
 
-        // Swap the folder symlink after the old manifest fd was opened and read,
-        // before the post-read folder check runs.
+        // Swap the folder symlink to a sibling directory containing a hardlink to the
+        // exact same manifest file after the old fd was opened and read.
+        let mut swapped = false;
         let allowed = cache.revalidate_unix_with(&link, &identity, stable_now, || {
-            fs::remove_file(&link).expect("remove link");
-            std::os::unix::fs::symlink(&replacement, &link).expect("symlink replacement");
+            if !swapped {
+                swapped = true;
+                fs::remove_file(&link).expect("remove link");
+                std::os::unix::fs::symlink(&replacement, &link).expect("symlink replacement");
+            }
         });
         assert!(
             !allowed,
@@ -435,7 +464,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn matches_opened_rejects_in_place_fd_change_and_target_mismatch() {
+    fn manifest_cache_accepts_harmless_same_content_rewrite_during_revalidation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_manifest(dir.path(), "Demo", "1.0.0");
+        let manifest = manifest::read(dir.path()).expect("read").expect("manifest");
+        let identity = manifest.identity(dir.path());
+        let mut cache = ManifestCache::new();
+        let stable_now = SystemTime::now() + Duration::from_secs(5);
+
+        let mut rewrote = false;
+        let allowed = cache.revalidate_unix_with(dir.path(), &identity, stable_now, || {
+            if !rewrote {
+                rewrote = true;
+                let tmp = dir.path().join("manifest.tmp");
+                fs::write(&tmp, fs::read(dir.path().join(MANIFEST)).unwrap()).unwrap();
+                fs::rename(&tmp, dir.path().join(MANIFEST)).unwrap();
+            }
+        });
+        assert!(
+            allowed,
+            "harmless atomic rewrite of identical content must succeed on retry"
+        );
+        assert_eq!(cache.revalidations(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn matches_opened_rejects_fd_change_target_mismatch_and_directory_mismatch() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_manifest(dir.path(), "Demo", "1.0.0");
         let stamp = super::ManifestStamp::capture(dir.path()).expect("stamp");
@@ -454,6 +509,13 @@ mod tests {
         assert!(
             !swapped_target.matches_opened(&opened),
             "path pointing to a different inode than opened fd must be rejected"
+        );
+
+        let mut swapped_dir = stamp.clone();
+        swapped_dir.root_target.ino = swapped_dir.root_target.ino.wrapping_add(1);
+        assert!(
+            !swapped_dir.matches_opened(&opened),
+            "stamp from a different directory inode must be rejected even with same manifest file"
         );
     }
 }

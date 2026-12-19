@@ -163,14 +163,25 @@ mod tests {
 
     #[test]
     fn view_pool_serves_large_asset_burst_without_overload() {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let worker_gate = Arc::clone(&gate);
         let (tx, rx) = mpsc::channel();
         let pool = AssetPool::for_view(move |index: usize| {
+            let mut open = worker_gate.0.lock().unwrap();
+            while !*open {
+                open = worker_gate.1.wait(open).unwrap();
+            }
+            drop(open);
             let _ = tx.send(index);
         });
+        // Gate all workers so all 256 submissions must be held pending at once
+        // (proving queue capacity > 128 rather than relying on worker scheduling).
         for index in 0..256 {
             pool.try_dispatch(index)
-                .expect("256-asset burst must fit comfortably inside the per-view queue");
+                .expect("256 simultaneously pending assets must fit inside the per-view queue");
         }
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
         drop(pool);
         assert_eq!(rx.into_iter().count(), 256);
     }
