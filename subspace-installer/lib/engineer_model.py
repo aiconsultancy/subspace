@@ -78,6 +78,13 @@ class ReportState(str, Enum):
     UNCERTAIN = "uncertain"
 
 
+class OfficerRoute(str, Enum):
+    """How a pass reaches the Subspace API as the rear admiral, as the harness logs it."""
+
+    ENROLMENT = "signed enrolment"
+    AGENT_URL = "the agent URL"
+
+
 class Outcome(str, Enum):
     """How a run ended, as the journal stores it."""
     STARTED = "started"  # Not yet ended: a crash left it, and the next pass settles it.

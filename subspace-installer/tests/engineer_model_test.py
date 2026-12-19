@@ -12,7 +12,7 @@ sys.path.insert(0, str(HERE))
 import engineer  # noqa: E402
 import engineer_probes as probes  # noqa: E402
 from engineer_fixtures import FleetVM  # noqa: E402
-from engineer_model import GATEWAY, LastPass  # noqa: E402
+from engineer_model import GATEWAY, LastPass, OfficerRoute  # noqa: E402
 
 
 class LastPassTest(unittest.TestCase):
@@ -40,12 +40,12 @@ class OfficerRouteTest(unittest.TestCase):
         vm.gateway_up, vm.gateway_setting_broken = True, False
         probe = probes.Probes(vm.run, lambda *args, **kwargs: vm.run(*engineer.SUDO, *args, **kwargs))
         for api, route, command in (({}, None, None),
-                                    ({"enrolment": True}, "signed enrolment", "/usr/sbin/runuser"),
-                                    ({"agentUrl": "http://127.0.0.1:3001"}, "the agent URL", "/usr/bin/curl")):
+                                    ({"enrolment": True}, OfficerRoute.ENROLMENT, "/usr/sbin/runuser"),
+                                    ({"agentUrl": "http://127.0.0.1:3001"}, OfficerRoute.AGENT_URL, "/usr/bin/curl")):
             with self.subTest(route=route):
                 vm.settings["api"] = {**api, "url": "https://api.example.com/api"} if api else {}
                 installed = probes.fleet_input(json.dumps(vm.settings))
-                self.assertEqual(probes.officer_route(installed), route)
+                self.assertIs(probes.officer_route(installed), route)
                 vm.commands.clear()
                 result = probe.officer(installed)
                 if command is None:
@@ -55,6 +55,10 @@ class OfficerRouteTest(unittest.TestCase):
                     self.assertTrue(result.ok)
                     call, = vm.commands
                     self.assertIn(command, call)
+
+    def test_routes_are_named_for_the_harness_log(self):
+        self.assertEqual((OfficerRoute.ENROLMENT.value, OfficerRoute.AGENT_URL.value),
+                         ("signed enrolment", "the agent URL"))
 
 
 if __name__ == "__main__":

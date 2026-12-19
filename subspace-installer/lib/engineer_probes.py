@@ -8,7 +8,7 @@ import re
 from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
-                            Fault)
+                            Fault, OfficerRoute)
 from fleet_validate import PROXY_PORT, UNIT, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 
@@ -103,9 +103,10 @@ class FleetInput:
 
 
 def officer_route(installed):
+    """The OfficerRoute an officer request takes, or None when the fleet has neither."""
     if installed.enrolment:
-        return "signed enrolment"
-    return "the agent URL" if installed.agent_url else None
+        return OfficerRoute.ENROLMENT
+    return OfficerRoute.AGENT_URL if installed.agent_url else None
 
 
 def fleet_input(text):
@@ -190,12 +191,12 @@ class Probes:
 
     def officer(self, installed) -> Probe | None:
         route = officer_route(installed)
-        if route == "signed enrolment":
+        if route is OfficerRoute.ENROLMENT:
             # The signing proxy socket is bound to the officer's UID and is not shared with the Engineer.
             result = self.root("/usr/sbin/runuser", "-u", "ss-" + installed.officer_id, "--",
                                APP / "bin/subspace-request", "/api/v1/me")
             ok = result.returncode == 0
-        elif route == "the agent URL":
+        elif route is OfficerRoute.AGENT_URL:
             ok = self.http(installed.agent_url + "/api/v1/me", header=f"X-Subspace-Agent: {installed.officer_account}\n")
         else:
             return None

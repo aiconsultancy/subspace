@@ -45,8 +45,8 @@ try:
         lib = runpy.run_path(str(lib / "engineer_model.py"))["APP"] / "lib"
     sys.path.insert(0, str(lib))
     import engineer_model as model
-    if not hasattr(model, "LastPass"):
-        raise ImportError("LastPass")
+    # Installed libraries older than this harness lack these, and the harness asks for a reinstall instead.
+    from engineer_model import LastPass, OfficerRoute, ReportState
     import engineer
     from engineer_install import SUDOERS_D, USER as ENGINEER_ACCOUNT
     from engineer_journal import Journal
@@ -150,20 +150,20 @@ def redact_text(text, names, literals=()):
 
 
 class Evidence:
-    def __init__(self, harness):
-        self.harness = harness
+    """A scenario's evidence folder under root: it records, captures once more with on_close(evidence) at the end,
+    redacts everything with terms() and removes the folder if redaction fails. Signals cannot cut that short."""
+
+    def __init__(self, root, scenario, terms, on_close):
+        self.root, self.scenario, self.terms, self.on_close = root, scenario, terms, on_close
         self.failures = []
 
     def __enter__(self):
-        harness = self.harness
-        harness.paths.out.mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        self.out = Path(tempfile.mkdtemp(prefix=f"{stamp}-{harness.scenario}.", dir=harness.paths.out))
-        harness.capture(self)
+        self.out = Path(tempfile.mkdtemp(prefix=f"{stamp}-{self.scenario}.", dir=self.root))
         return self
 
     def __exit__(self, kind, error, _traceback):
-        harness = self.harness
         # A second signal must not leave captured evidence unredacted.
         with defer_interrupts():
             outcome = "passed"
@@ -171,8 +171,7 @@ class Evidence:
                 outcome = f"skipped: {error}"
             elif error is not None:
                 self.failure(error)
-            self.guarded(harness.engineer_record, "evidence: ")
-            self.guarded(lambda: self.record("gateway-after.out", harness.unit_state(model.GATEWAY)), "evidence: ")
+            self.guarded(lambda: self.on_close(self), "evidence: ")
             message = f"failed: {'; '.join(self.failures)}" if self.failures else outcome
             ready = self.guarded(lambda: self.finish(message), "redaction: ")
             if not ready:
@@ -180,7 +179,7 @@ class Evidence:
                     print("Could not remove private acceptance evidence.", file=sys.stderr)
                 print("Acceptance evidence withheld: redaction failed.", file=sys.stderr)
         if ready:
-            print(f"{harness.scenario}: {(self.out / 'outcome.txt').read_text().strip()}")
+            print(f"{self.scenario}: {(self.out / 'outcome.txt').read_text().strip()}")
             print(f"Evidence: {self.out}")
         return isinstance(error, (Exception, KeyboardInterrupt))
 
@@ -211,26 +210,55 @@ class Evidence:
     def finish(self, outcome):
         result = self.out / "outcome.txt"
         result.write_text(outcome + "\n")
-        self.log(f"{self.harness.scenario}: {outcome}")
-        names, literals = self.harness.terms()
+        self.log(f"{self.scenario}: {outcome}")
+        names, literals = self.terms()
         for path in self.out.rglob("*"):
             if path.is_file():
                 path.write_text(redact_text(path.read_text(errors="replace"), names, literals))
 
 
-class Harness:
-    def __init__(self, scenario, minutes, keep, paths=Paths(), run=engineer.command, clock=time.time, sleep=time.sleep,
-                 poll=15):
-        self.scenario, self.minutes, self.keep, self.paths = scenario, minutes, set(keep), paths
-        self.clock, self.sleep, self.poll = clock, sleep, poll
-        self.t0 = int(clock())
-        self.config = engineer.load_config(model.ETC / "engineer.json")
-        self.database = self.config.state_dir / "engineer.sqlite3"
-        self.command = run
+def unit_state(run, unit, properties="ActiveState,SubState,NRestarts"):
+    return run(engineer.SYSTEMCTL, "show", f"--property={properties}", "--", unit, capture=True)
 
-    def capture(self, evidence):
-        self.evidence = evidence
-        self.run = logged_runner(self.command, evidence.out, self.clock)
+
+def redaction_terms(config, keep):
+    """(names, literal secrets) to redact: this VM's and the fleet's names, people's accounts and the Engineer's IRC
+    password, read when evidence is redacted, never cached. Fixed installer names and keep stay."""
+    names = {socket.gethostname(), socket.getfqdn(), config.irc.host, config.irc.account}
+    fleet = json.loads(Path(config.fleet_config).read_text())  # Fail closed if the source is unreadable.
+    for person in [fleet.get("rearAdmiral") or {}, *(fleet.get("captains") or [])]:
+        names |= {person.get(key) for key in ("id", "name", "account")}
+        for key in ("crewNames", "crewIds"):
+            names |= set((person.get(key) or {}).values())
+    names |= set(fleet.get("operatorUsers") or []) | set((fleet.get("irc") or {}).get("allowedAccounts") or [])
+    names |= {(fleet.get("irc") or {}).get("host"), urlsplit((fleet.get("api") or {}).get("url") or "").hostname}
+    names |= {entry.pw_name for entry in pwd.getpwall() if (entry.pw_uid >= 1000 and entry.pw_name != "nobody")
+              or entry.pw_name.startswith("ss-")}
+    names = {name for name in names if isinstance(name, str) and name and not name.startswith("ss-fleet-")
+             and name not in set(keep) | {"root", ENGINEER_ACCOUNT}}
+    return names, (config.irc.password,)
+
+
+def record_engineer(evidence, run, config, since):
+    """The final capture: the Engineer's runs, reports and last pass since the harness started, and the units."""
+    with Journal.read_only(config.state_dir / "engineer.sqlite3") as journal:
+        for name, value in (("runs", journal.runs_since(since)), ("reports", journal.reports_since(since)),
+                            ("last-pass", journal.status("lastPass") or {})):
+            (evidence.out / f"engineer-{name}.json").write_text(json.dumps(value, indent=1))
+    evidence.record("engineer-unit.out", unit_state(run, ENGINEER_UNIT))
+    evidence.record("gateway-after.out", unit_state(run, model.GATEWAY))
+
+
+class Harness:
+    """A scenario's steps on the VM, recording into an open Evidence."""
+
+    def __init__(self, evidence, config, minutes, paths=Paths(), run=engineer.command, clock=time.time,
+                 sleep=time.sleep, poll=15, t0=None):
+        self.evidence, self.config, self.minutes, self.paths = evidence, config, minutes, paths
+        self.clock, self.sleep, self.poll = clock, sleep, poll
+        self.t0 = int(clock()) if t0 is None else t0
+        self.database = config.state_dir / "engineer.sqlite3"
+        self.run = logged_runner(run, evidence.out, clock)
         self.probes = probes.Probes(self.run, self.run)  # On the VM the harness runs as root.
 
     def wait_for(self, description, check):
@@ -252,32 +280,17 @@ class Harness:
         return self.run(engineer.SYSTEMCTL, *args, **kwargs)
 
     def unit_state(self, unit, properties="ActiveState,SubState,NRestarts"):
-        return self.systemctl("show", f"--property={properties}", "--", unit, capture=True)
+        return unit_state(self.run, unit, properties)
 
     @cached_property
     def fleet_text(self):
         return Path(self.config.fleet_config).read_text()
 
-    def terms(self):
-        names = {socket.gethostname(), socket.getfqdn(), self.config.irc.host, self.config.irc.account}
-        fleet = json.loads(self.fleet_text)  # Fail closed if the source of the redaction names is unreadable.
-        for person in [fleet.get("rearAdmiral") or {}, *(fleet.get("captains") or [])]:
-            names |= {person.get(key) for key in ("id", "name", "account")}
-            for key in ("crewNames", "crewIds"):
-                names |= set((person.get(key) or {}).values())
-        names |= set(fleet.get("operatorUsers") or []) | set((fleet.get("irc") or {}).get("allowedAccounts") or [])
-        names |= {(fleet.get("irc") or {}).get("host"), urlsplit((fleet.get("api") or {}).get("url") or "").hostname}
-        names |= {entry.pw_name for entry in pwd.getpwall() if (entry.pw_uid >= 1000 and entry.pw_name != "nobody")
-                  or entry.pw_name.startswith("ss-")}
-        names = {name for name in names if isinstance(name, str) and name and not name.startswith("ss-fleet-")
-                 and name not in self.keep | {"root", ENGINEER_ACCOUNT}}
-        return names, (self.config.irc.password,)
-
     def officer_check(self):
         """Read the route once, then make the actual officer request on each verification."""
         installed = probes.fleet_input(self.fleet_text)
-        route = probes.officer_route(installed)
-        self.evidence.log("officer request: " + (f"checking {route}" if route else "not applicable"))
+        route: OfficerRoute | None = probes.officer_route(installed)
+        self.evidence.log("officer request: " + (f"checking {route.value}" if route else "not applicable"))
         probe = probes.Probes(self.as_engineer, lambda *args, **kwargs: self.as_engineer(*engineer.SUDO, *args, **kwargs))
         return lambda: (p := probe.officer(installed)) is None or p.ok
 
@@ -291,18 +304,11 @@ class Harness:
         active, dashboard, officer = self.active(model.GATEWAY), self.probes.gateway().ok, officer_ok()
         with Journal.read_only(self.database) as journal:
             restored = journal.runs_since(broken_at, target=model.GATEWAY, outcome=model.Outcome.RESTORED)
-            last_pass = model.LastPass.from_status(journal.status("lastPass"))
+            last_pass = LastPass.from_status(journal.status("lastPass"))
             healthy = last_pass is not None and last_pass.healthy(model.GATEWAY, broken_at)
         return [label for label, ok in (("gateway active", active), ("dashboard endpoint", dashboard),
                                         ("officer request", officer), ("restored run", restored),
                                         ("fresh health pass", healthy)) if not ok]
-
-    def engineer_record(self):
-        with Journal.read_only(self.database) as journal:
-            for name, value in (("runs", journal.runs_since(self.t0)), ("reports", journal.reports_since(self.t0)),
-                                ("last-pass", journal.status("lastPass") or {})):
-                (self.evidence.out / f"engineer-{name}.json").write_text(json.dumps(value, indent=1))
-        self.evidence.record("engineer-unit.out", self.unit_state(ENGINEER_UNIT))
 
     # Scenarios -------------------------------------------------------------------------------------------------
 
@@ -470,13 +476,13 @@ class Harness:
 
         def queued():
             with Journal.read_only(self.database) as journal:
-                reports = journal.reports_since(broken_at, state=model.ReportState.QUEUED, target=model.GATEWAY)
+                reports = journal.reports_since(broken_at, state=ReportState.QUEUED, target=model.GATEWAY)
             return ([], reports[0]["run"]) if reports else (["queued gateway report"], None)
 
         def delivered(report_id, broken_at):
             unmet = self.gateway_restored(officer_ok, broken_at)
             with Journal.read_only(self.database) as journal:
-                sent = journal.reports_since(broken_at, state=model.ReportState.SENT, target=model.GATEWAY)
+                sent = journal.reports_since(broken_at, state=ReportState.SENT, target=model.GATEWAY)
             if not any(report["run"] == report_id for report in sent):
                 unmet.append(f"report {report_id} sent")
             return unmet, None
@@ -489,7 +495,7 @@ class Harness:
 
             self.wait_for(f"report {report_id} is sent and the gateway is restored", lambda: delivered(report_id, broken_at))
             with Journal.read_only(self.database) as journal:
-                if journal.reports_since(blocked_at, state=model.ReportState.UNCERTAIN):
+                if journal.reports_since(blocked_at, state=ReportState.UNCERTAIN):
                     raise Failure("a report is uncertain: IRC delivery could not be confirmed")
         self.evidence.log(f"report {report_id} queued, then sent, with no report left uncertain")
 
@@ -514,7 +520,7 @@ SCENARIOS = {"break-gateway": Scenario(Harness.break_gateway), "after-reboot": S
              "inventory": Scenario(Harness.inventory, changes_vm=False)}
 
 
-def main(argv=None, paths=Paths(), require_root=True, **options):
+def main(argv=None, paths=Paths(), require_root=True, run=engineer.command, clock=time.time, sleep=time.sleep, poll=15):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenario", choices=SCENARIOS)
     parser.add_argument("--yes", action="store_true")
@@ -535,9 +541,15 @@ def main(argv=None, paths=Paths(), require_root=True, **options):
 
     previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        harness = Harness(args.scenario, args.minutes, args.keep, paths, **options)
-        with Evidence(harness) as evidence:
+        config = engineer.load_config(model.ETC / "engineer.json")
+        t0 = int(clock())
+        evidence = Evidence(paths.out, args.scenario, terms=lambda: redaction_terms(config, args.keep),
+                            on_close=lambda done: record_engineer(done, logged_runner(run, done.out, clock), config,
+                                                                  t0))
+        with evidence:
             evidence.log(f"scenario {args.scenario}")
+            harness = Harness(evidence, config, args.minutes, paths, run=run, clock=clock, sleep=sleep, poll=poll,
+                              t0=t0)
             SCENARIOS[args.scenario].run(harness)
         return int(bool(evidence.failures))
     except (OSError, TypeError, ValueError, KeyError) as error:

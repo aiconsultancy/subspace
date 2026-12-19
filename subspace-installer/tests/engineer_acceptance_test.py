@@ -20,6 +20,7 @@ import engineer_acceptance as acceptance  # noqa: E402
 import engineer_install  # noqa: E402
 import engineer_journal  # noqa: E402
 from engineer_fixtures import FleetVM, Inbox  # noqa: E402
+from engineer_model import OfficerRoute  # noqa: E402
 
 GATEWAY = "subspace-fleet-gateway.service"
 SECRETS = ("vm-private-host", "10.20.30.40", "hunter2-synthetic", "user:tok@", "atlas", "Rigel", "irc.private.test")
@@ -153,7 +154,9 @@ class AcceptanceDryRun(unittest.TestCase):
         self.marker = root / "disposable"
         self.marker.write_text("")
         self.paths = acceptance.Paths(out=root / "evidence", marker=self.marker, sudoers=sudoers)
-        self.machine = self.vm = FakeVM(self)
+        # self.fake is the fake VM; self.run, the runner the harness gets, which a test may wrap or replace.
+        self.fake = self.run = FakeVM(self)
+        self.addCleanup(vars(self).pop, "run", None)  # unittest.TestCase.run is a method
 
     def tearDown(self):
         self.temp.cleanup()
@@ -169,12 +172,12 @@ class AcceptanceDryRun(unittest.TestCase):
 
     def sleep(self, seconds):
         self.now += max(seconds, 1)
-        self.machine.engineer()
+        self.fake.engineer()
 
     def run_scenario(self, *argv, minutes="2"):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            status = acceptance.main([*argv, "--minutes", minutes], self.paths, require_root=False, run=self.vm,
+            status = acceptance.main([*argv, "--minutes", minutes], self.paths, require_root=False, run=self.run,
                                      clock=self.clock, sleep=self.sleep, poll=15)
         evidence, = self.paths.out.iterdir()
         self.assertIn(f"Evidence: {evidence}", output.getvalue())
@@ -187,11 +190,11 @@ class AcceptanceDryRun(unittest.TestCase):
 
     def test_destructive_scenarios_need_yes_and_a_disposable_vm(self):
         with self.assertRaisesRegex(SystemExit, "pass --yes"):
-            acceptance.main(["break-gateway"], self.paths, require_root=False, run=self.vm)
+            acceptance.main(["break-gateway"], self.paths, require_root=False, run=self.run)
         self.marker.unlink()
         with self.assertRaisesRegex(SystemExit, "not marked disposable"):
-            acceptance.main(["reinstall", "--yes"], self.paths, require_root=False, run=self.vm)
-        self.assertEqual(self.vm.calls, [])
+            acceptance.main(["reinstall", "--yes"], self.paths, require_root=False, run=self.run)
+        self.assertEqual(self.fake.calls, [])
         self.assertFalse(self.paths.out.exists())
 
     def test_minutes_must_be_positive(self):
@@ -199,23 +202,24 @@ class AcceptanceDryRun(unittest.TestCase):
             with self.subTest(minutes=minutes), contextlib.redirect_stderr(io.StringIO()) as error:
                 with self.assertRaises(SystemExit) as exit:
                     acceptance.main(["break-gateway", "--yes", "--minutes", minutes], self.paths,
-                                    require_root=False, run=self.vm)
+                                    require_root=False, run=self.run)
                 self.assertEqual(exit.exception.code, 2)
                 self.assertIn("--minutes must be a positive integer", error.getvalue())
-        self.assertEqual(self.vm.calls, [])
+        self.assertEqual(self.fake.calls, [])
         self.assertFalse(self.paths.out.exists())
 
     def test_break_gateway_with_an_enrolled_officer_request(self):
         self.write_fleet({"url": "https://api.private.test/api", "enrolment": True})
         status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual((status, outcome), (0, "passed"))
-        self.assertIn(f"/usr/bin/systemctl stop -- {GATEWAY}", self.vm.calls)
+        self.assertIn(f"officer request: checking {OfficerRoute.ENROLMENT.value}", text)
+        self.assertIn(f"/usr/bin/systemctl stop -- {GATEWAY}", self.fake.calls)
         self.assertTrue(any(call.startswith(f"/usr/sbin/runuser -u {acceptance.ENGINEER_ACCOUNT} -- /usr/bin/sudo -n ")
-                            and call.endswith("subspace-request /api/v1/me") for call in self.vm.calls))
+                            and call.endswith("subspace-request /api/v1/me") for call in self.fake.calls))
         self.assertIn("subspace-request /api/v1/me", text)
         self.assertIn("http://stargate/api/fleet", text)
-        self.assertIn(f"/usr/bin/cat {self.settings}", self.vm.calls)
-        self.assertTrue(any(f"--unix-socket {self.gateway_data / 'dashboard.sock'}" in call for call in self.vm.calls))
+        self.assertIn(f"/usr/bin/cat {self.settings}", self.fake.calls)
+        self.assertTrue(any(f"--unix-socket {self.gateway_data / 'dashboard.sock'}" in call for call in self.fake.calls))
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
         self.assertIn("passed after", text)
         evidence = next(self.paths.out.iterdir())
@@ -226,19 +230,20 @@ class AcceptanceDryRun(unittest.TestCase):
 
     def test_break_gateway_with_the_agent_url_officer_request(self):
         self.write_fleet({"url": "https://api.private.test/api", "agentUrl": "http://127.0.0.1:3001"})
-        status, outcome, _ = self.run_scenario("break-gateway", "--yes")
+        status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual((status, outcome), (0, "passed"))
-        self.assertTrue(any("http://127.0.0.1:3001/api/v1/me" in call for call in self.vm.calls))
+        self.assertIn(f"officer request: checking {OfficerRoute.AGENT_URL.value}", text)
+        self.assertTrue(any("http://127.0.0.1:3001/api/v1/me" in call for call in self.fake.calls))
 
     def test_officer_request_not_applicable_is_recorded_not_awaited(self):
         status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual((status, outcome), (0, "passed"))
         self.assertIn("officer request: not applicable", text)
-        self.assertFalse(any("/api/v1/me" in call for call in self.vm.calls))
+        self.assertFalse(any("/api/v1/me" in call for call in self.fake.calls))
 
     def test_a_failing_officer_request_keeps_waiting_then_times_out(self):
         self.write_fleet({"url": "https://api.private.test/api", "enrolment": True})
-        self.vm.officer_up = False
+        self.fake.officer_up = False
         with patch.object(acceptance.probes, "fleet_input", wraps=acceptance.probes.fleet_input) as parse:
             status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual(parse.call_count, 1)
@@ -246,14 +251,14 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("officer request", outcome.split("still unmet: ", 1)[1])
 
     def test_timeout_restores_the_settings_and_starts_the_gateway(self):
-        self.vm.repair_works = False
+        self.fake.repair_works = False
         status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual(status, 1)
         self.assertTrue(outcome.startswith("failed: timed out"))
         self.assertIn("restored run", outcome)
         self.assertIn("settings mode/owner", outcome)
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
-        self.assertIn(f"/usr/bin/systemctl start -- {GATEWAY}", self.vm.calls)
+        self.assertIn(f"/usr/bin/systemctl start -- {GATEWAY}", self.fake.calls)
         evidence = next(self.paths.out.iterdir())
         runs = json.loads((evidence / "engineer-runs.json").read_text())
         self.assertTrue(runs)
@@ -272,7 +277,7 @@ class AcceptanceDryRun(unittest.TestCase):
             status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual((status, outcome), (1, "failed: interrupted"))
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
-        self.assertTrue(self.vm.gateway_up)
+        self.assertTrue(self.fake.gateway_up)
         self.assertIn("cleaned up: restored", text)
         self.assertTrue(redact.called)
 
@@ -281,11 +286,11 @@ class AcceptanceDryRun(unittest.TestCase):
         self.sleep = lambda _: signal.raise_signal(signal.SIGTERM)
         status, outcome, _ = self.run_scenario("break-gateway", "--yes")
         self.assertEqual((status, outcome), (1, "failed: interrupted"))
-        self.assertTrue(self.vm.gateway_up)
+        self.assertTrue(self.fake.gateway_up)
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
 
     def test_signal_during_final_capture_still_redacts_evidence(self):
-        vm = self.vm
+        vm = self.fake
 
         def interrupt_capture(*args, **kwargs):
             result = vm(*args, **kwargs)
@@ -303,7 +308,7 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("fixture output: <redacted>", (evidence / "gateway-after.out").read_text())
 
     def test_signal_during_gateway_stop_keeps_both_cleanups(self):
-        vm = self.vm
+        vm = self.fake
 
         def interrupt_after_stop(*args, **kwargs):
             result = vm(*args, **kwargs)
@@ -311,7 +316,7 @@ class AcceptanceDryRun(unittest.TestCase):
                 signal.raise_signal(signal.SIGHUP)
             return result
 
-        self.vm = interrupt_after_stop
+        self.run = interrupt_after_stop
         status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual((status, outcome), (1, "failed: interrupted"))
         self.assertTrue(vm.gateway_up)
@@ -326,13 +331,13 @@ class AcceptanceDryRun(unittest.TestCase):
         self.sleep = failed
         status, outcome, _ = self.run_scenario("break-gateway", "--yes")
         self.assertEqual((status, outcome), (1, "failed: RuntimeError"))
-        self.assertTrue(self.vm.gateway_up)
+        self.assertTrue(self.fake.gateway_up)
 
     def test_redaction_failure_removes_private_evidence_without_printing_path(self):
         output = io.StringIO()
         with (patch.object(acceptance, "redact_text", side_effect=ValueError("hunter2-synthetic")),
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(output)):
-            status = acceptance.main(["break-gateway", "--yes"], self.paths, require_root=False, run=self.vm,
+            status = acceptance.main(["break-gateway", "--yes"], self.paths, require_root=False, run=self.run,
                                      clock=self.clock, sleep=self.sleep)
         self.assertEqual(status, 1)
         self.assertEqual(list(self.paths.out.iterdir()), [])
@@ -344,7 +349,7 @@ class AcceptanceDryRun(unittest.TestCase):
         self.fleet.write_text("{")
         output = io.StringIO()
         with contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
-            status = acceptance.main(["inventory"], self.paths, require_root=False, run=self.vm)
+            status = acceptance.main(["inventory"], self.paths, require_root=False, run=self.run)
         self.assertEqual(status, 1)
         self.assertEqual(list(self.paths.out.iterdir()), [])
         self.assertNotIn("Evidence:", output.getvalue())
@@ -353,11 +358,11 @@ class AcceptanceDryRun(unittest.TestCase):
         self.config_path.write_text("{")
         output = io.StringIO()
         with contextlib.redirect_stderr(output):
-            status = acceptance.main(["inventory"], self.paths, require_root=False, run=self.vm)
+            status = acceptance.main(["inventory"], self.paths, require_root=False, run=self.run)
         self.assertEqual(status, 1)
         self.assertEqual(len(output.getvalue().splitlines()), 1)
         self.assertIn("could not read Engineer settings", output.getvalue())
-        self.assertEqual(self.vm.calls, [])
+        self.assertEqual(self.fake.calls, [])
 
     def test_a_stale_last_pass_is_not_a_restoration(self):
         original = self.sleep
@@ -372,7 +377,7 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertTrue(outcome.endswith("still unmet: fresh health pass"), outcome)
 
     def test_a_healthy_pass_after_harness_start_but_before_stop_is_not_fresh(self):
-        vm = self.vm
+        vm = self.fake
         tick = self.sleep
         before_stop = {"at": int(self.clock()), "checks": {GATEWAY: True}}
 
@@ -388,13 +393,13 @@ class AcceptanceDryRun(unittest.TestCase):
             with contextlib.closing(sqlite3.connect(self.db)) as db:
                 engineer_journal.Journal(db).set_status("lastPass", before_stop)
 
-        self.vm, self.sleep = commands, stale
+        self.run, self.sleep = commands, stale
         status, outcome, _ = self.run_scenario("break-gateway", "--yes")
         self.assertEqual(status, 1)
         self.assertTrue(outcome.endswith("still unmet: fresh health pass"), outcome)
 
     def run_with_pre_break_gateway_repair(self, scenario):
-        vm, tick = self.vm, self.sleep
+        vm, tick = self.fake, self.sleep
 
         def commands(*args, **kwargs):
             if args[1:2] == ("stop",):
@@ -411,7 +416,7 @@ class AcceptanceDryRun(unittest.TestCase):
             vm.gateway_up = True
             tick(seconds)
 
-        self.vm, self.sleep = commands, observe_without_repair
+        self.run, self.sleep = commands, observe_without_repair
         status, outcome, _ = self.run_scenario(scenario, "--yes")
         self.assertEqual(status, 1)
         evidence = next(self.paths.out.iterdir())
@@ -430,11 +435,12 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertTrue(outcome.endswith("still unmet: queued gateway report"), outcome)
 
     def test_an_unhealthy_or_deferred_last_pass_is_not_a_restoration(self):
-        self.vm.gateway_up = False
+        self.fake.gateway_up = False
         self.sleep(1)
-        harness = acceptance.Harness("break-gateway", 2, [], self.paths, run=self.vm, clock=self.clock)
-        with contextlib.redirect_stdout(io.StringIO()), acceptance.Evidence(harness), \
-                contextlib.closing(sqlite3.connect(self.db)) as db:
+        config = acceptance.engineer.load_config(self.config_path)
+        evidence = acceptance.Evidence(self.paths.out, "break-gateway", lambda: (set(), ()), lambda _: None)
+        with contextlib.redirect_stdout(io.StringIO()), evidence, contextlib.closing(sqlite3.connect(self.db)) as db:
+            harness = acceptance.Harness(evidence, config, 2, self.paths, run=self.run, clock=self.clock)
             journal = engineer_journal.Journal(db)
             self.assertEqual(harness.gateway_restored(lambda: True, harness.t0), [])
             for updates in ({"checks": {GATEWAY: False}}, {"deferred": "installer lock held"}):
@@ -442,18 +448,18 @@ class AcceptanceDryRun(unittest.TestCase):
                 self.assertEqual(harness.gateway_restored(lambda: True, harness.t0), ["fresh health pass"])
 
     def test_after_reboot_needs_the_engineer_before_the_first_login(self):
-        self.vm.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [5_000_000],
+        self.fake.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [5_000_000],
                            f"MESSAGE_ID={acceptance.SESSION_STARTED}": [9_000_000]}
         status, outcome, text = self.run_scenario("after-reboot", "--yes")
         self.assertEqual((status, outcome), (0, "passed"))
         self.assertIn("started at boot", text)
-        self.assertTrue(any(call.startswith("/usr/bin/journalctl -b") for call in self.vm.calls))
+        self.assertTrue(any(call.startswith("/usr/bin/journalctl -b") for call in self.fake.calls))
         evidence = next(self.paths.out.iterdir())
         self.assertIn("5000000", (evidence / "journal-engineer-start.out").read_text())
         self.assertIn("9000000", (evidence / "journal-first-login.out").read_text())
 
     def test_after_reboot_fails_when_a_login_came_first(self):
-        self.vm.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [9_000_000],
+        self.fake.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [9_000_000],
                            f"MESSAGE_ID={acceptance.SESSION_STARTED}": [5_000_000]}
         status, outcome, _ = self.run_scenario("after-reboot", "--yes")
         self.assertEqual(status, 1)
@@ -465,7 +471,7 @@ class AcceptanceDryRun(unittest.TestCase):
         with patch.object(acceptance.pwd, "getpwall", return_value=accounts):
             status, outcome, text = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (0, "passed"), text)
-        self.assertTrue(any("systemd-run" in call and "install.sh upgrade" in call for call in self.vm.calls))
+        self.assertTrue(any("systemd-run" in call and "install.sh upgrade" in call for call in self.fake.calls))
         pair = json.loads((next(self.paths.out.iterdir()) / "reinstall.json").read_text())
         before, after = pair["before"], pair["after"]
         self.assertEqual(set(before["state"]), {"runs", "reports"})
@@ -476,38 +482,38 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("getent group", text)
 
     def test_reinstall_never_runs_an_installer_that_differs_from_the_installed_payload(self):
-        self.vm.manifest_ok = False
+        self.fake.manifest_ok = False
         status, outcome, text = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (1, "failed: the installer did not complete"))
         self.assertIn("installer reapply: failed (installer checkout does not match the installed payload)", text)
-        self.assertFalse(any("systemd-run" in call for call in self.vm.calls))
+        self.assertFalse(any("systemd-run" in call for call in self.fake.calls))
 
     def test_reinstall_reports_contention_separately(self):
-        self.vm.reapply_contended = True
+        self.fake.reapply_contended = True
         status, outcome, _ = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (1, "failed: the installer is busy; retry after it exits"))
 
     def test_reinstall_does_not_launch_when_the_reapply_unit_is_active(self):
-        self.vm.reapply_active = True
+        self.fake.reapply_active = True
         status, outcome, _ = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (1, "failed: the installer is busy; retry after it exits"))
-        self.assertFalse(any("systemd-run" in call for call in self.vm.calls))
+        self.assertFalse(any("systemd-run" in call for call in self.fake.calls))
 
     def test_reinstall_fails_before_reapply_when_getent_fails(self):
-        self.vm.exit_codes["getent"] = 2
+        self.fake.exit_codes["getent"] = 2
         status, outcome, text = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (1, "failed: getent group failed"))
         self.assertIn("getent group\texit 2", text)
-        self.assertFalse(any("systemd-run" in call for call in self.vm.calls))
+        self.assertFalse(any("systemd-run" in call for call in self.fake.calls))
 
     def test_reinstall_fails_before_reapply_when_unit_listing_fails(self):
-        self.vm.exit_codes["list-unit-files"] = 1
+        self.fake.exit_codes["list-unit-files"] = 1
         status, outcome, _ = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (1, "failed: systemctl list-unit-files failed"))
-        self.assertFalse(any("systemd-run" in call for call in self.vm.calls))
+        self.assertFalse(any("systemd-run" in call for call in self.fake.calls))
 
     def test_reinstall_detects_a_changed_sudo_exit_code_with_identical_stdout(self):
-        vm = self.vm
+        vm = self.fake
 
         def reapply(*args, **kwargs):
             result = vm(*args, **kwargs)
@@ -515,16 +521,16 @@ class AcceptanceDryRun(unittest.TestCase):
                 vm.exit_codes["sudo -l"] = 1
             return result
 
-        self.vm = reapply
+        self.run = reapply
         accounts = [SimpleNamespace(pw_name=acceptance.ENGINEER_ACCOUNT, pw_uid=1000)]
         with patch.object(acceptance.pwd, "getpwall", return_value=accounts):
             status, outcome, _ = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (1, "failed: sudo changed"))
 
     def test_reinstall_fails_when_the_engineers_journal_goes_back(self):
-        self.vm.gateway_up = False
+        self.fake.gateway_up = False
         self.sleep(1)
-        original = self.vm.__call__
+        original = self.fake.__call__
 
         def shrinking(*args, **kwargs):
             if any("systemd-run" in str(arg) for arg in args):
@@ -533,7 +539,7 @@ class AcceptanceDryRun(unittest.TestCase):
                     engineer_journal.Journal(db)
                 empty.replace(self.db)
             return original(*args, **kwargs)
-        self.vm = shrinking
+        self.run = shrinking
         status, outcome, _ = self.run_scenario("reinstall", "--yes")
         self.assertEqual(status, 1)
         self.assertIn("runs went back", outcome)
@@ -541,14 +547,14 @@ class AcceptanceDryRun(unittest.TestCase):
     def test_queued_report_is_sent_once_irc_returns(self):
         status, outcome, text = self.run_scenario("queued-report", "--yes")
         self.assertEqual((status, outcome), (0, "passed"), text)
-        batch, = self.vm.nft_batches
+        batch, = self.fake.nft_batches
         self.assertIn("create table inet engineer_acceptance", batch)
         self.assertIn("add chain inet engineer_acceptance out", batch)
         self.assertIn("add rule inet engineer_acceptance out meta skuid ss-fleet-engineer tcp dport 6697 reject", batch)
         self.assertIn("queued, then sent, with no report left uncertain", text)
 
     def test_queued_report_does_not_start_the_gateway_until_after_the_second_wait(self):
-        self.vm.repair_works = False
+        self.fake.repair_works = False
         status, outcome, _ = self.run_scenario("queued-report", "--yes", minutes="1")
         self.assertEqual(status, 1)
         self.assertIn("is sent and the gateway is restored; still unmet: gateway active", outcome)
@@ -569,7 +575,7 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn(f"waiting up to 2 min: report {gateway_run} is sent", text)
 
     def test_queued_report_fails_if_an_earlier_irc_report_is_uncertain(self):
-        inbox = self.vm.inbox
+        inbox = self.fake.inbox
         announce = inbox.announce
         inbox.echo_lost = True
 
@@ -583,10 +589,10 @@ class AcceptanceDryRun(unittest.TestCase):
             status, outcome, _ = self.run_scenario("queued-report", "--yes")
         self.assertEqual(status, 1)
         self.assertIn("a report is uncertain", outcome)
-        self.assertTrue(self.vm.gateway_up)
+        self.assertTrue(self.fake.gateway_up)
 
     def test_signal_after_nft_transaction_still_unblocks_egress(self):
-        vm = self.vm
+        vm = self.fake
 
         def interrupt_after_batch(*args, **kwargs):
             result = vm(*args, **kwargs)
@@ -594,19 +600,19 @@ class AcceptanceDryRun(unittest.TestCase):
                 signal.raise_signal(signal.SIGHUP)
             return result
 
-        self.vm = interrupt_after_batch
+        self.run = interrupt_after_batch
         status, outcome, _ = self.run_scenario("queued-report", "--yes")
         self.assertEqual((status, outcome), (1, "failed: interrupted"))
         self.assertFalse(vm.blocked)
         self.assertFalse(any(f"systemctl stop -- {GATEWAY}" in call for call in vm.calls))
 
     def test_failed_atomic_nft_transaction_never_stops_the_gateway(self):
-        self.vm.exit_codes["nft -f"] = 1
+        self.fake.exit_codes["nft -f"] = 1
         status, outcome, _ = self.run_scenario("queued-report", "--yes")
         self.assertEqual((status, outcome), (1, "failed: could not install the nftables block"))
-        self.assertFalse(self.vm.blocked)
-        self.assertEqual([call for call in self.vm.calls if call.startswith("/usr/sbin/nft")], ["/usr/sbin/nft -f -"])
-        self.assertFalse(any(f"systemctl stop -- {GATEWAY}" in call for call in self.vm.calls))
+        self.assertFalse(self.fake.blocked)
+        self.assertEqual([call for call in self.fake.calls if call.startswith("/usr/sbin/nft")], ["/usr/sbin/nft -f -"])
+        self.assertFalse(any(f"systemctl stop -- {GATEWAY}" in call for call in self.fake.calls))
 
     def test_a_missing_sudoers_rule_fails_reinstall_with_a_reason(self):
         self.paths.sudoers.unlink()
@@ -616,18 +622,18 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("sudoers drop-in is unreadable: No such file or directory", text)
 
     def test_a_failed_nft_cleanup_is_reported_and_fails(self):
-        self.vm.exit_codes["nft delete"] = 1
+        self.fake.exit_codes["nft delete"] = 1
         status, outcome, text = self.run_scenario("queued-report", "--yes")
         self.assertEqual(status, 1)
         self.assertIn("could not remove the nftables table", outcome)
         self.assertIn("cleanup: could not remove the nftables table", outcome)
-        self.assertEqual(sum(call.startswith("/usr/sbin/nft delete") for call in self.vm.calls), 1)
+        self.assertEqual(sum(call.startswith("/usr/sbin/nft delete") for call in self.fake.calls), 1)
         evidence = next(self.paths.out.iterdir())
         self.assertTrue((evidence / "nft-delete.out").is_file())
 
     def test_scenario_and_multiple_cleanup_failures_are_kept(self):
         self.sleep = lambda seconds: setattr(self, "now", self.now + seconds)
-        self.vm.exit_codes.update({"start": 1, "nft delete": 1})
+        self.fake.exit_codes.update({"start": 1, "nft delete": 1})
         status, outcome, _ = self.run_scenario("queued-report", "--yes")
         self.assertEqual(status, 1)
         self.assertIn("timed out: a gateway repair report is queued", outcome)
@@ -640,8 +646,8 @@ class AcceptanceDryRun(unittest.TestCase):
         for path in self.paths.out.iterdir():
             shutil.rmtree(path)
         (self.app / "lib/engineer_inventory.py").write_text("")
-        original = self.vm.__call__
-        self.vm = lambda *args, **kwargs: (done(0, json.dumps({"fleet": "example", "irc": "irc.private.test"}),
+        original = self.fake.__call__
+        self.run = lambda *args, **kwargs: (done(0, json.dumps({"fleet": "example", "irc": "irc.private.test"}),
                                                 "warning: irc.private.test unavailable (xhunter2-syntheticy)\n")
                                            if Path(args[0]).name == "runuser" else original(*args, **kwargs))
         status, outcome, _ = self.run_scenario("inventory")
@@ -692,7 +698,9 @@ class InstalledLibraryTests(unittest.TestCase):
             for old_library in (False, True):
                 with self.subTest(old_library=old_library):
                     if old_library:
-                        (install / "lib" / source.name).write_text("# Installed before ReportState was introduced.\n")
+                        # An installed engineer_model.py from before this harness lacks LastPass, OfficerRoute and
+                        # ReportState, so importing them fails.
+                        (install / "lib" / source.name).write_text("# Installed before the acceptance harness.\n")
                     result = subprocess.run([sys.executable, "-IB", script, "--help"], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 1)
                     self.assertEqual(result.stdout, "")
