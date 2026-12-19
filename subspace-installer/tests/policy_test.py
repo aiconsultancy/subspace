@@ -4387,7 +4387,7 @@ class EngineerTests(unittest.TestCase):
             root = Path(folder)
             units, written = self.render(root, cfg)
             daily = ["subspace-fleet-engineer-daily.service", "subspace-fleet-engineer-daily.timer"]
-            self.assertEqual(units, ["subspace-fleet-engineer.service", *daily])
+            self.assertEqual(units, ["subspace-fleet-engineer.service", "subspace-fleet-engineer-model.service", *daily])
             # Only its own drop-in, validated and in place, naming only its own account.
             self.assertEqual(os.listdir(root / "SUDOERS_D"), ["ss-fleet-engineer"])
             rule = root / "SUDOERS_D" / "ss-fleet-engineer"
@@ -4482,7 +4482,7 @@ class EngineerTests(unittest.TestCase):
                         record if isinstance(record, str) else json.dumps(record))
                     with contextlib.redirect_stderr(io.StringIO()) as errors:
                         units, written = self.render(root, cfg)
-                    self.assertEqual(len(units), 3)
+                    self.assertEqual(len(units), 4)
                     self.assertEqual(json.loads(written["engineer.json"][0])["components"]["subspace"],
                                      {"checkout": str(root / "bootstrap"), **origin})
                     lines = errors.getvalue().splitlines()
@@ -4504,19 +4504,27 @@ class EngineerTests(unittest.TestCase):
                               settings["requestOperatorUids"]),
                              (str(root / "ETC" / "engineer-opencode.json"), "proxy-key", ["operator"], [0, 1700]))
             # The key reaches the service only as a credential, from a root-only file.
-            for name in ("engineer.json", "engineer-opencode.json", "subspace-fleet-engineer.service",
-                         "subspace-fleet-engineer-daily.service"):
+            services = ("subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
+                        "subspace-fleet-engineer-model.service")
+            for name in ("engineer.json", "engineer-opencode.json", *services):
                 self.assertNotIn(key, written[name][0], name)
             self.assertEqual(written["engineer-proxy-key"], (key + "\n", 0o600, "root"))
-            for name in ("subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service"):
+            for name in services:
                 self.assertIn(f"LoadCredential=proxy-key:{root / 'ETC' / 'engineer-proxy-key'}",
                               written[name][0].splitlines())
             template, mode, group = written["engineer-opencode.json"]
             self.assertEqual((mode, group), (0o640, "ss-fleet-engineer"))
-            self.assertEqual(json.loads(template), {"model": "claude-proxy/claude-opus-5-5#xhigh", "providers": {
-                "claude-proxy": runtime.model_provider(cfg, "claude", ["claude-opus-5-5"])}})
-            self.assertEqual(json.loads(template)["providers"]["claude-proxy"]["settings"]["apiKey"],
+            harness = json.loads(template)
+            self.assertEqual(harness["model"], settings["model"])
+            self.assertEqual(harness["agents"]["engineer"]["model"], settings["model"])
+            self.assertEqual(harness["agents"]["engineer"]["steps"], 8)
+            self.assertEqual(harness["mcp"], {"servers": {}})
+            self.assertEqual(harness["plugins"], [])
+            self.assertEqual(harness["providers"], {
+                "claude-proxy": runtime.model_provider(cfg, "claude", ["claude-opus-5-5"])})
+            self.assertEqual(harness["providers"]["claude-proxy"]["settings"]["apiKey"],
                              "{env:CLIPROXYAPI_API_KEY}")
+            self.assertIn("model-worker", written[services[2]][0])
             # systemd makes the request socket's directory for the long-running service alone.
             runtime_directory = {"RuntimeDirectory=subspace-fleet-engineer", "RuntimeDirectoryMode=0711"}
             for name, present in (("subspace-fleet-engineer.service", True),

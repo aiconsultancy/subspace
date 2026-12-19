@@ -1,0 +1,4 @@
+#!/bin/sh
+# Keep the proxy credential out of ordinary tool-shell diagnostics.
+unset CLIPROXYAPI_API_KEY
+exec /bin/bash "$@"

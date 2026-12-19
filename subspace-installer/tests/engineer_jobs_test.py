@@ -3,13 +3,14 @@
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
@@ -38,18 +39,15 @@ if "run" in args:
     assert key not in json.dumps(config)
     attachment = Path(args[args.index("--file") + 1])
     context = json.loads(attachment.read_text())
-    assert context["target"] and context["operatorRequest"] is None
+    assert context["target"] or context["operatorRequest"]
     assert key.encode() not in subprocess.check_output([config["shell"], "-c", "env"])
-    if mode == "timeout":
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-        (fixture / "child.pid").write_text(str(child.pid))
-        time.sleep(120)
     if mode in {"provider", "provider-after-tool"}:
         if mode == "provider-after-tool":
             print(json.dumps({"type": "tool_use", "sessionID": sid}))
         print(json.dumps({"type": "error", "sessionID": sid, "error": {"type": "provider.auth", "response": {"secret": key}}}))
         sys.exit(1)
     print(json.dumps({"type": "text", "sessionID": sid, "part": {"text": key}}))
+    print(json.dumps({"type": "text", "sessionID": sid, "part": {"text": "Gateway diagnosis is complete."}}))
     print(json.dumps({"type": "step_finish", "sessionID": sid, "part": {"reason": "stop"}}))
     if mode == "fix":
         (fixture / "healthy").touch()
@@ -66,13 +64,15 @@ class Fleet:
         subspace = {"checkout": None, "ref": "a" * 40}
         self.config = engineer.EngineerConfig(path, str(path / "fleet.json"), 15, {"channel": "#example-engineering"},
                                               subspace, (engineer.GATEWAY,), (), {"subspace": subspace},
-                                              "openai-proxy/example-model#medium", 8317)
+                                              "openai-proxy/example-model#medium", path / "template.json", "proxy-key")
         self.scans = 0
+        self.action = engineer.Action.ESCALATE
+        self.repairs = []
 
     def scan(self):
         self.scans += 1
         healthy = (self.path / "healthy").exists()
-        fault = engineer.Fault(engineer.GATEWAY, "stopped", "gateway did not settle", engineer.Action.ESCALATE)
+        fault = engineer.Fault(engineer.GATEWAY, "stopped", "gateway did not settle", self.action)
         return engineer.ScanResult({engineer.GATEWAY: healthy}, {"gateway endpoint": healthy, "IRC": True}, True,
                                    {engineer.GATEWAY: fault} if not healthy else {})
 
@@ -81,6 +81,15 @@ class Fleet:
 
     def reapply_busy(self):
         return False
+
+    def run(self, *args, **kwargs):
+        assert "show" in args and args[-1].startswith("subspace-fleet-engineer-attempt-")
+        return subprocess.CompletedProcess(args, 0, "inactive\n")
+
+    def start_unit(self, unit, action):
+        self.repairs.append((unit, action))
+        (self.path / "healthy").touch()
+        return engineer.Repair(engineer.RepairStatus.APPLIED)
 
     def root(self, *args, **kwargs):
         assert "--output-fields=MESSAGE_ID,PRIORITY" in args
@@ -99,11 +108,14 @@ class JobsTest(unittest.TestCase):
         self.cli.write_text(f"#!{sys.executable}\n" + STUB)
         self.cli.chmod(0o700)
         self.template = self.path / "template.json"
-        self.template.write_text(json.dumps({"model": self.fleet.config.model, "providers": {"openai-proxy": {
-            "package": "@opencode/ai/providers/openai-compatible/responses",
-            "settings": {"baseURL": "http://127.0.0.1:8317/v1", "apiKey": "{env:CLIPROXYAPI_API_KEY}"},
-            "models": {"example-model": {"name": "example-model"}},
-        }}}))
+        shell = self.path / "engineer-shell"
+        shell.symlink_to(Path(jobs.__file__).with_name("engineer-shell"))
+        self.template.write_text(json.dumps({"model": self.fleet.config.model, "shell": str(shell),
+            "agents": {"engineer": {"steps": 8}}, "mcp": {"servers": {}}, "plugins": []}))
+        env = patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": str(self.path)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.transients = []
         self.key = self.path / "proxy-key"
         self.secret = "synthetic-example-provider-secret"
         self.key.write_text(self.secret + "\n")
@@ -113,7 +125,12 @@ class JobsTest(unittest.TestCase):
     def open_db(self):
         self.db = sqlite3.connect(self.path / "engineer.sqlite3")
         self.addCleanup(self.db.close)
-        self.engineer = engineer.Engineer(self.db, self.fleet, self.fleet.config, clock=lambda: self.now)
+        @contextmanager
+        def disconnected(_):
+            raise OSError("fixture IRC unavailable")
+            yield
+        self.engineer = engineer.Engineer(self.db, self.fleet, self.fleet.config, connect=disconnected,
+                                          clock=lambda: self.now, sleep=lambda _: None)
 
     def rows(self, sql):
         return self.db.execute(sql).fetchall()
@@ -123,13 +140,24 @@ class JobsTest(unittest.TestCase):
         with self.db:
             self.engineer.novel_fault(fault)
 
-    def step(self, mode="fix", timeout=5):
+    def step(self, mode="fix"):
         (self.path / "behaviour").write_text(mode)
+
+        def launch(*args, **kwargs):
+            self.transients.append(args)
+            self.assertIn("--property=RuntimeMaxSec=300", args)
+            self.assertIn("--property=KillMode=control-group", args)
+            self.assertIn(f"--property=LoadCredential=proxy-key:{self.key}", args)
+            self.assertNotIn(self.secret, str(args))
+            if mode == "timeout":
+                return subprocess.CompletedProcess(args, 1)
+            directory, template = map(Path, args[-3:-1])
+            result = jobs.attempt(directory, template, args[-1], cli=self.cli)
+            (directory / "result.json").write_text(json.dumps(vars(result)))
+            return subprocess.CompletedProcess(args, 0)
+
         jobs.work_step(self.engineer, self.lock, engineer.report_line,
-                       lambda config, context: jobs.model_run(config, context, cli=self.cli, template=self.template,
-                                                             credential=self.key, timeout=timeout,
-                                                             terminate=lambda pid: subprocess.run(
-                                                                 ["/usr/bin/kill", "-KILL", "--", f"-{pid}"], check=True)))
+                       lambda config, context, job, _: jobs.model_run(config, context, job, launch))
 
     def calls(self):
         calls = self.path / "calls"
@@ -164,9 +192,10 @@ class JobsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             jobs.enqueue_request(self.db, "request-1", "Different request")
         self.db.commit()
-        jobs.work_step(self.engineer, self.lock, engineer.report_line, lambda *_: ("model unavailable", True))
+        self.step("request")
         self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(0,)])
-        self.assertEqual(self.rows("SELECT result FROM model_jobs"), [("model unavailable",)])
+        self.assertEqual(self.rows("SELECT result, state FROM model_jobs"), [("[redacted] Gateway diagnosis is complete.", "done")])
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("answered",)])
 
     def test_prelaunch_rescan_skips_recovered_fault(self):
         self.enqueue()
@@ -179,12 +208,17 @@ class JobsTest(unittest.TestCase):
         self.enqueue()
         self.key.unlink()
         self.step()
+        self.fleet.action = engineer.Action.RESTART
+        self.engineer.check()
+        self.assertTrue(self.fleet.repairs)
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='restart'"), [("restored",)])
+        (self.path / "healthy").unlink()
         self.template.unlink()
         self.now += jobs.BACKOFF[0]
         self.step()
         self.assertEqual(self.rows("SELECT result, state, attempts FROM model_jobs"), [("model unavailable", "queued", 2)])
         self.assertEqual(self.calls(), [])
-        self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(2,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(3,)])
 
     def test_provider_backoff_then_hold_survives_restart(self):
         self.enqueue()
@@ -228,22 +262,12 @@ class JobsTest(unittest.TestCase):
                     self.db.execute("UPDATE model_jobs SET closed=1")
         self.assertEqual(self.rows("SELECT DISTINCT outcome FROM runs"), [("unresolved",)])
 
-    def test_deadline_kills_process_group_including_child(self):
+    def test_deadline_is_enforced_by_a_transient_systemd_unit(self):
         self.enqueue()
-        self.step("timeout", timeout=1)
-        self.assertEqual(self.rows("SELECT state, result FROM model_jobs"), [("held", "model deadline exceeded")])
-        pid = int((self.path / "child.pid").read_text())
-        proc = Path(f"/proc/{pid}/stat")
-        for _ in range(50):
-            try:
-                if proc.read_text().rsplit(")", 1)[1].split()[0] in {"Z", "X"}:
-                    break
-            except FileNotFoundError:
-                break
-            time.sleep(.02)
-        else:
-            os.kill(pid, 9)
-            self.fail("OpenCode child was left running after its deadline")
+        self.step("timeout")
+        self.assertEqual(self.rows("SELECT state, result FROM model_jobs"), [("held", "model attempt stopped without a receipt")])
+        transient, = self.transients
+        self.assertIn("--property=User=ss-fleet-engineer", transient)
 
     def test_model_does_not_hold_health_pass_lock_and_claim_is_durable(self):
         self.enqueue()
@@ -257,9 +281,55 @@ class JobsTest(unittest.TestCase):
                                                                   engineer.Action.RESTART)))
                 self.assertFalse(jobs.conflicts(db, engineer.Fault(engineer.PROXY, "failed", "unit stopped",
                                                                    engineer.Action.RESTART)))
-            return "model unavailable", True
+            self.fleet.action = engineer.Action.RESTART
+            self.engineer.check()
+            self.assertEqual(self.fleet.repairs, [])
+            return jobs.ModelResult("model unavailable", retryable=True)
 
         jobs.work_step(self.engineer, self.lock, engineer.report_line, invoke)
+
+    def test_only_escalations_enqueue_through_real_health_pass(self):
+        self.fleet.action = engineer.Action.OBSERVE
+        self.engineer.check()
+        self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
+        self.now += 60
+        self.fleet.action = engineer.Action.ESCALATE
+        self.engineer.check()
+        self.assertEqual(self.rows("SELECT target, state FROM model_jobs"), [(engineer.GATEWAY, "queued")])
+
+    def test_retire_reopens_fault_identity_after_observed_recovery(self):
+        self.enqueue()
+        self.step("no-change")
+        (self.path / "healthy").touch()
+        self.engineer.check()
+        self.assertEqual(self.rows("SELECT closed FROM model_jobs"), [(1,)])
+        (self.path / "healthy").unlink()
+        self.engineer.check()
+        self.assertEqual(self.rows("SELECT state FROM model_jobs ORDER BY id"), [("done",), ("queued",)])
+
+    def test_worker_stays_up_after_bad_health_input_and_cleans_stale_state(self):
+        self.enqueue()
+        stale = self.path / "model-12345678"
+        stale.mkdir()
+        with patch.object(self.fleet, "scan", side_effect=ValueError("fixture private input")):
+            def stop_after_pass(_):
+                self.assertEqual(self.rows("SELECT state, result FROM model_jobs"),
+                                 [("held", "model job held: could not check fleet health")])
+                raise KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                jobs.work_forever(self.engineer, self.lock, self.path, engineer.report_line, sleep=stop_after_pass)
+        self.assertFalse(stale.exists())
+        self.assertNotIn("fixture private input", str(self.rows("SELECT message FROM reports")))
+
+    def test_bad_postcheck_preserves_verified_session_receipt(self):
+        self.enqueue()
+        scan = self.fleet.scan()
+        with patch.object(self.fleet, "scan", side_effect=[scan, ValueError("fixture private input")]):
+            self.step()
+        self.assertEqual(self.rows("SELECT state, result FROM model_jobs"),
+                         [("held", "model session verified; fleet re-scan failed")])
+        receipt, = self.rows("SELECT verification FROM runs")[0]
+        self.assertTrue(json.loads(receipt)["sessionVerified"])
 
 
 if __name__ == "__main__":

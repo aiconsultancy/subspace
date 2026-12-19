@@ -3106,11 +3106,9 @@ or failed. It reapplies the installer, with the installed inputs, when a
 unit is missing or invalid, a setting has changed or a restart did not
 restore the service. If reapplying does not restore it either, it records a
 novel fault. It reports each repair to its IRC channel and queues the
-reports while IRC is down. The installer provides the model access and
-request path described below, which the Engineer's model runner, in a
-following SUB-173 change, uses for model repairs and operator requests.
-Model repair is inactive until that runner lands. Preparing updates comes
-in a later release.
+reports while IRC is down. A separate model worker takes novel faults
+and admitted operator requests one at a time. Health checks do not wait
+for model calls. Preparing updates comes in a later release.
 
 Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
@@ -3140,8 +3138,12 @@ proxy and no other fleet service. systemd gives its service the fleet's
 proxy client key as a credential, from root-only
 `/etc/subspace-fleet/engineer-proxy-key`, which each install rewrites from
 the installed key. `/etc/subspace-fleet/engineer-opencode.json` holds its
-model and the proxy provider settings, and names no agents, MCP servers or
-plugins.
+complete OpenCode repair profile: the selected model, one eight-step
+Engineer agent, its tool permissions, and no MCP servers or plugins.
+Each attempt has private session state and a five-minute transient systemd
+unit. The model worker verifies the exported session and checks fleet health
+again before reporting. A provider failure before any tools ran backs off
+for 5, 15 and 60 minutes, then holds; interrupted attempts are not replayed.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.

@@ -508,6 +508,7 @@ for program in runtime.py agentsview.py dashboard.py fleetctl.py github_app.py g
 done
 # The paired CLIProxyAPI panel's sign-in script, which the web server serves for a management site.
 install_payload "$here/lib/cliproxy-panel.js" "$app/lib/cliproxy-panel.js" 0644
+install_payload "$here/lib/engineer-shell" "$app/lib/engineer-shell" 0755
 install_payload "$here/vm/postgres_check.py" "$app/lib/postgres_check.py" 0644
 # The screenshot tools' pinned versions and renderer, which runtime.py render installs from.
 install -d -m 0755 "$app/lib/screenshots"

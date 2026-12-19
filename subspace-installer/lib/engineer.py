@@ -4,12 +4,10 @@
 import argparse
 from contextlib import closing
 from dataclasses import dataclass, field, replace
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
-import signal
 import sqlite3
 import stat
 import subprocess
@@ -72,11 +70,11 @@ class EngineerConfig:
     subspace: dict  # components.subspace: the installer's checkout and pin, for a reapply.
     units: tuple
     skipped_units: tuple
-    # The model worker's: every component's pin for its diagnostics, and its model and proxy port, which
-    # engineer_jobs.config_for checks against the model template.
+    # The model worker's installed harness profile and systemd credential name.
     components: dict = field(default_factory=dict)
     model: str | None = None
-    model_proxy_port: int | None = None
+    opencode_config: Path | None = None
+    proxy_key_credential: str | None = None
 
 
 class Fleet:
@@ -293,7 +291,8 @@ class Engineer:
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
-        jobs.enqueue_fault(self.db, fault.key)
+        if fault.action is Action.ESCALATE:
+            jobs.enqueue_fault(self.db, fault.key)
 
     def next_fault(self, fault):
         """The fault with the first action on its ladder (NEXT_STEP) that has not already failed for its target."""
@@ -432,34 +431,31 @@ def load_config(path):
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
+    template = data.get("opencodeConfig")
+    credential = data.get("proxyKeyCredential")
+    if template is not None:
+        template = Path(absolute(template, "opencodeConfig"))
+    require(credential is None or isinstance(credential, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", credential),
+            "proxyKeyCredential must be a systemd credential name")
     return EngineerConfig(Path(state_dir), fleet_config, interval, irc, dict(components["subspace"]),
                           tuple(unit for unit in supported if unit not in SELF), skipped, dict(components),
-                          data.get("model"), data.get("modelProxyPort"))
+                          data.get("model"), template, credential)
 
 
-def run_passes(engineer, lock, once=False, sleep=time.sleep, worker=None):
+def run_passes(engineer, lock, once=False, sleep=time.sleep):
     while True:
-        if worker is not None and worker.poll() is not None:
-            sys.exit("Engineer model worker stopped; restarting supervision.")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            if once:
+        with jobs.pass_lock(lock) as acquired:
+            if acquired:
+                try:
+                    engineer.check()
+                except (KeyError, TypeError, ValueError):
+                    fault = Fault(CONFIG, "invalid or unreadable", "installed health input was invalid")
+                    scan = ScanResult({}, {}, False, {CONFIG: fault})
+                    engineer.record_pass(engineer.attempt(fault, scan))
+            elif once:
                 print("Engineer pass already running.")
-                return
-        else:
-            try:
-                engineer.check()
-            except (KeyError, TypeError, ValueError):
-                # Never expose malformed input or let it end supervision. As any other fault, it is reported once
-                # and then backs off until a pass succeeds.
-                fault = Fault(CONFIG, "invalid or unreadable", "installed health input was invalid")
-                scan = ScanResult({}, {}, False, {CONFIG: fault})
-                engineer.record_pass(engineer.attempt(fault, scan))
-            finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-            if once:
-                return
+        if once:
+            return
         sleep(engineer.config.interval)
 
 
@@ -490,19 +486,8 @@ def main():
         engineer = Engineer(db, Fleet(config), config)
         if args.verb == "model-worker":
             jobs.work_forever(engineer, lock, directory, report_line)
-        elif args.verb == "check":
-            run_passes(engineer, lock, once=True)
         else:
-            def stop(*_):
-                raise SystemExit(0)
-
-            signal.signal(signal.SIGTERM, stop)
-            worker = subprocess.Popen([sys.executable, __file__, "model-worker", "--config", str(args.config)])
-            try:
-                run_passes(engineer, lock, worker=worker)
-            finally:
-                worker.terminate()
-                worker.wait()
+            run_passes(engineer, lock, once=args.verb == "check")
 
 
 if __name__ == "__main__":
