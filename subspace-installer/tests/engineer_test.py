@@ -850,8 +850,8 @@ class EngineerTest(unittest.TestCase):
 
     def test_status_never_creates_or_upgrades_the_journal(self):
         path = self.path / "absent.sqlite3"
-        self.assertEqual(engineer_journal.Journal.summary_at(path), {"lastPass": None, "lastRun": None,
-                                                                  "reports": {}, "modelJobs": {}})
+        self.assertEqual(engineer_journal.Journal.summary_at(path), {"lastPass": None, "lastRun": None, "reports": {},
+                                                                  "modelJobs": {}})
         self.assertFalse(path.exists())
         path.touch()
         with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):

@@ -3163,8 +3163,8 @@ preparation succeeds, before installing fleet packages or fetching checkouts.
 `install.sh uninstall` removes the rule first. The installer adds no account
 to sudo groups. Installing `sudo` activates the distribution's stock
 `%sudo` and `%admin` rules for existing members. The
-[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) fails if the
-rule has changed, if sudo does not apply it, or if the Engineer is off or its
+[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) flags a present
+rule if it has changed, sudo does not apply it, or the Engineer is off or its
 service is absent. `/etc/subspace-fleet/engineer.json` gives the Engineer its
 components' sources, its units and its IRC sign-in.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it stops

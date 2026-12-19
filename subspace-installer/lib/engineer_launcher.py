@@ -12,7 +12,7 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import time
 
-from engineer_model import ENGINEER_USER, MODEL_STEPS, ModelStatus
+from engineer_model import ENGINEER_PATH, ENGINEER_USER, MODEL_STEPS, ModelStatus
 from engineer_systemd import ACTIVE_UNIT_STATES, STOPPED_UNIT_STATES, command, transient, unit_state
 from fleet_proxy import PROXY_KEY_ENV
 from fleet_validate import absolute, mapping, model_reference, require
@@ -76,7 +76,7 @@ def sanitise(text, key):
 
 
 def harness_env(home, profile):
-    return {"HOME": str(home), "PATH": f"{INSTALL_ROOT}/bin:/usr/sbin:/usr/bin:/bin", "TMPDIR": str(home),
+    return {"HOME": str(home), "PATH": f"{INSTALL_ROOT}/bin:{ENGINEER_PATH}", "TMPDIR": str(home),
             "OPENCODE_CONFIG": str(profile), "OPENCODE_DB": str(home / "session.sqlite"),
             "OPENCODE_DISABLE_AUTOUPDATE": "true", "OPENCODE_DISABLE_MODELS_FETCH": "true",
             **{f"XDG_{kind}_HOME": str(home / kind.lower()) for kind in ("CONFIG", "DATA", "STATE", "CACHE")}}

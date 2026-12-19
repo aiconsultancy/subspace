@@ -20,6 +20,7 @@ REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
+ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
 DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
 # Guided setup's copy of the setup payload: the installer tree a reapply runs unless engineer.json names another.
@@ -117,19 +118,19 @@ class Job:
     state: JobState
     attempts: int
     started: int | None
-    scan_failures: int = 0
+    scan_failures: int
 
 
 @dataclass(frozen=True)
 class Settlement:
-    """A settled job: its next state and delay, the run's outcome, the cause (message), a request's answer, and
-    whether the model session was verified."""
+    """A settled job: its next state and delay, its run's outcome, what the run observed and why (cause), and a
+    request's answer, kept apart from the cause."""
     state: JobState
     delay: int
     outcome: Outcome
-    message: str
+    observed: str
+    cause: str
     answer: str | None = None
-    verified: bool = False
 
 
 class RepairStatus(Enum):

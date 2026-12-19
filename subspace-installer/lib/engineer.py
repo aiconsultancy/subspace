@@ -24,7 +24,7 @@ from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFI
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report
 from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, flags, show, transient, unit_state
-from fleet_validate import UNIT, Invalid, absolute, checked_name, mapping, require
+from fleet_validate import COMMIT_SHA, UNIT, Invalid, absolute, checked_name, mapping, require
 from irc_client import IrcError, IrcSettings, connection
 
 
@@ -43,7 +43,6 @@ LOCKED_REPAIR = ('reset=$1; shift; if [ -n "$reset" ]; then "$1" reset-failed --
                  '"$@"; code=$?; if [ "$code" -eq 75 ]; then exit 1; fi; exit "$code"')
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
               "NeedDaemonReload,UnitFileState,TimeoutStartUSec")
-SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 # How long a repaired unit must keep its restart count and state-change time before it counts as restored.
 SETTLE_SECONDS = 10
 # After this long with an installer's lock held across passes, the Engineer reports it once.
@@ -230,6 +229,23 @@ def backoff(fault, outcome, attempts, recovered):
     return min(3600, 60 * 2 ** min(attempts, 6))
 
 
+def verdict(fault, scan, repair=None):
+    """(outcome, what was seen after, verification) for a run on fault, from the pass after it alone."""
+    target = fault.key
+    remaining = scan.faults.get(target)
+    not_checked = not scan.covers(target)
+    deferred = repair is not None and repair.status is RepairStatus.BUSY
+    # One definition of restored, which the model job policy uses too.
+    outcome = (Outcome.DEFERRED if deferred else Outcome.OBSERVED if fault.action in OBSERVED else
+               Outcome.RESTORED if scan.restored(target) else Outcome.UNRESOLVED)
+    after = remaining.observed if remaining else "not checked" if not_checked else "responding"
+    applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
+    verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
+    if repair and repair.reason:
+        verification["repairError"] = repair.reason
+    return outcome, after, verification
+
+
 class Engineer:
     """The repair policy: which action each fault gets, when a repair counts as done, and what is reported. The
     journal (engineer_journal.py) keeps the record and the Fleet does the work."""
@@ -239,29 +255,14 @@ class Engineer:
         self.connect, self.clock = connect, clock
         self.journal = Journal(db, clock)
 
-    def verdict(self, fault, scan, repair=None):
-        """(outcome, what was seen after, verification) for a run on fault, from the pass after it alone."""
-        target = fault.key
-        remaining = scan.faults.get(target)
-        not_checked = not scan.covers(target)
-        deferred = repair is not None and repair.status is RepairStatus.BUSY
-        # One definition of restored, which the model job policy uses too.
-        outcome = (Outcome.DEFERRED if deferred else Outcome.OBSERVED if fault.action in OBSERVED else
-                   Outcome.RESTORED if scan.restored(target) else Outcome.UNRESOLVED)
-        after = remaining.observed if remaining else "not checked" if not_checked else "responding"
-        applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
-        verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
-        if repair and repair.reason:
-            verification["repairError"] = repair.reason
-        return outcome, after, verification
 
     def reconcile(self, scan):
         # No action is replayed on startup. Observe system state and finish the interrupted run.
         for run, fault in self.journal.recover():
-            outcome, after, verification = self.verdict(fault, scan)
+            outcome, after, verification = verdict(fault, scan)
             attempts = self.journal.attempts(fault.key, fault.action.value)
             self.journal.settle(run, fault, outcome, verification,
-                                report=lambda run: report(run, fault, outcome, after, scan, self.config.irc.channel),
+                                report=report(run, fault, outcome, after, scan, self.config.irc.channel),
                                 retry_after=backoff(fault, outcome, attempts, recovered=True))
 
     def next_fault(self, fault):
@@ -286,7 +287,7 @@ class Engineer:
         # A claim committed before begin wins; later claims see the started repair and wait.
         if not observe and jobs.conflicts(self.journal, self.fleet, fault):
             outcome = Outcome.MODEL_CONFLICT
-            _, _, verification = self.verdict(fault, scan)
+            _, _, verification = verdict(fault, scan)
             self.journal.settle(run, fault, outcome, verification, retry_after=None)
             return scan, outcome
         repair = None
@@ -294,10 +295,10 @@ class Engineer:
             repair = self.fleet.repair(fault)
             if repair.status is not RepairStatus.BUSY:
                 scan = self.fleet.verify(fault, repair)
-        outcome, after, verification = self.verdict(fault, scan, repair)
+        outcome, after, verification = verdict(fault, scan, repair)
         deferred = outcome is Outcome.DEFERRED
         self.journal.settle(run, fault, outcome, verification,
-                            report=None if deferred else lambda run: report(
+                            report=None if deferred else report(
                                 run, fault, outcome, after, scan, self.config.irc.channel,
                                 repair.reason if repair else None),
                             retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
@@ -388,7 +389,7 @@ def load_config(path):
     for name, component in components.items():
         component = mapping(component, f"components.{name}")
         ref = component.get("ref", "")
-        require(ref is None or isinstance(ref, str) and SHA.fullmatch(ref),
+        require(ref is None or isinstance(ref, str) and COMMIT_SHA.fullmatch(ref),
                 f"components.{name}.ref must be a full lowercase commit SHA or null")
         pins[name] = ref
         if component.get("checkout") is not None:
