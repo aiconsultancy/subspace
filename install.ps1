@@ -466,7 +466,8 @@ function Get-PayloadSource([string]$Commit, [string[]]$Paths) {
         # Keep control characters distinct from Git's delimiter, and use the first declared URL.
         $urls = (Invoke-Quiet { & git config --null --get-all remote.origin.url }) -join "`n"
         $origin = if ($urls.Contains("`0")) { ($urls -split "`0", 2)[0] } else { '' }
-        $https = '^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/.*)$'
+        # Only visible ASCII after the host: Windows PowerShell decodes Git's output with the console code page.
+        $https = '^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/[!-~]*)$'
         if ($origin -notmatch '\p{Cc}' -and ($origin -replace '[?#].*', '') -cmatch $https) {
             $source.repo = 'https://' + $Matches[2]
         }
@@ -475,7 +476,8 @@ function Get-PayloadSource([string]$Commit, [string[]]$Paths) {
             if ($LASTEXITCODE -eq 0) { $changes.Count -gt 0 }
         }
     }
-    return ($source | ConvertTo-Json -Compress)
+    # The complete record, with its trailing newline, as install.sh's payload_source writes it.
+    return ($source | ConvertTo-Json -Compress) + "`n"
 }
 
 function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
@@ -498,7 +500,7 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
                     if ($LASTEXITCODE -eq 0) { $head }
                 })
             }
-            $json = (Get-PayloadSource $commit $paths) + "`n"
+            $json = Get-PayloadSource $commit $paths
             $sourceB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
             if ($checkout) {
                 $listFile = Join-Path $scratch 'files.txt'
@@ -511,7 +513,7 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
         } finally { Pop-Location }
         # The archive goes over SSH's standard input straight into tar, so it never rests in the VM's /tmp.
         $script = "rm -rf $PayloadDir.new && mkdir -p $PayloadDir.new && tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $PayloadDir.new && " +
-            "printf %s '$sourceB64' | base64 -d > $PayloadDir.new/source.json && chmod 644 $PayloadDir.new/source.json && " +
+            "printf %s $sourceB64 | base64 -d > $PayloadDir.new/source.json && chmod 644 $PayloadDir.new/source.json && " +
             "chown -R root:root $PayloadDir.new && chmod -R go-w $PayloadDir.new && find $PayloadDir.new -name '*.sh' -exec chmod 755 {} + && " +
             "chmod 755 $PayloadDir.new/subspace-installer/vm/*.py $PayloadDir.new/subspace-installer/lib/*.py && rm -rf $PayloadDir && mv $PayloadDir.new $PayloadDir"
         if ((Send-VmInput $tarball @('sudo', '-n', 'sh', '-c', (Quote-Posix $script))) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }

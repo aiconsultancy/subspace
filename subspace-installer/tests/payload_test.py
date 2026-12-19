@@ -4,13 +4,14 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+
+from install_ps1_fixture import posix_install_ps1
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -30,6 +31,7 @@ ORIGINS = (
     ("https://git.example.com/team/subspace.git?fixture\tvalue", None),
     ("https://git.example.com/team/subspace.git\n", None),
     ("https://git.example.com/team/subspace.git\r", None),
+    ("https://git.example.com/équipe/subspace.git", None),
 )
 
 
@@ -53,6 +55,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import sys
@@ -68,11 +71,11 @@ if 'tar ' in command and '-xzf - -C /opt/subspace/bootstrap.new' in command:
     assert emitter[:2] == ['printf', '%s']
     assert emitter[3:] == ['|', 'base64', '-d', '>', '/opt/subspace/bootstrap.new/source.json']
     encoded = emitter[2]
-    assert encoded[0] in ('"', "'") and encoded[-1] == encoded[0], 'source record must be one quoted argument'
+    assert re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', encoded), 'source record must be one unquoted base64 word'
     assert steps[unpack + 2] == 'chmod 644 /opt/subspace/bootstrap.new/source.json'
     assert steps[unpack + 3] == 'chown -R root:root /opt/subspace/bootstrap.new'
     assert steps[-1] == 'mv /opt/subspace/bootstrap.new /opt/subspace/bootstrap'
-    source = base64.b64decode(encoded[1:-1], validate=True)
+    source = base64.b64decode(encoded, validate=True)
     assert source.endswith(b'\n')
     assert set(json.loads(source)) == {'repo', 'commit', 'localChanges'}
     Path(os.environ['PAYLOAD_SOURCE']).write_bytes(source)
@@ -212,10 +215,7 @@ else:
     def test_powershell_packages_the_same_metadata(self):
         (self.tools / "tar.exe").symlink_to(BSDTAR)
         # As in HostInstallerTests, stub only the Windows-only ACL call on this POSIX host.
-        script = (REPO / "install.ps1").read_text()
-        script = re.sub(r"(?ms)^function Protect-File\b.*?^}\n", "function Protect-File([string]$Path) { }\n",
-                        script, count=1)
-        (self.root / "install.ps1").write_text(script)
+        posix_install_ps1(REPO / "install.ps1", self.root / "install.ps1")
         # Start-Process reads redirected stdin as text on POSIX. Emulate Windows' binary stdin handle;
         # keep the installer's CLI, SSH argument construction and fake SSH process in the test path.
         (self.work / "posix-pwsh.ps1").write_text(r"""
