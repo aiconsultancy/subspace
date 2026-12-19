@@ -18,6 +18,8 @@ pub const DEFAULT_MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 pub const DEFAULT_MAX_FILES: usize = 5;
 /// Initial capacity of the reusable JSON line scratch buffer.
 const INITIAL_LINE_CAPACITY: usize = 256;
+/// Maximum scratch buffer capacity retained after serialising an outlier line.
+const MAX_RETAINED_LINE_CAPACITY: usize = 64 * 1024;
 
 /// Where and how much to log.
 #[derive(Debug, Clone)]
@@ -159,11 +161,14 @@ pub(super) fn emit(level: Level, target: String, message: String, fields: Vec<(S
 /// is dropped: logging must never take the app down.
 fn write(writer: &mut Writer, record: &Record) {
     writer.line_buf.clear();
-    if serde_json::to_writer(&mut writer.line_buf, record).is_err() {
-        return;
+    if serde_json::to_writer(&mut writer.line_buf, record).is_ok() {
+        writer.line_buf.push(b'\n');
+        _ = writer.log.append(&writer.line_buf);
     }
-    writer.line_buf.push(b'\n');
-    _ = writer.log.append(&writer.line_buf);
+    if writer.line_buf.capacity() > MAX_RETAINED_LINE_CAPACITY {
+        writer.line_buf.clear();
+        writer.line_buf.shrink_to(INITIAL_LINE_CAPACITY);
+    }
 }
 
 fn live_path(config: &Config) -> PathBuf {
@@ -228,6 +233,11 @@ mod tests {
         };
         write(&mut writer, &record(1, &"x".repeat(200)));
         assert_eq!(fs::metadata(live_path(&config)).unwrap().len(), 0);
+        write(&mut writer, &record(2, &"y".repeat(100_000)));
+        assert!(
+            writer.line_buf.capacity() <= super::MAX_RETAINED_LINE_CAPACITY,
+            "outlier log records must not permanently pin scratch buffer capacity"
+        );
     }
 
     #[test]

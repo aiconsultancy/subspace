@@ -57,7 +57,7 @@ pub fn stacked_extent(series: &[Series], categories: usize) -> (f64, f64) {
 
 /// The extent of stacked point series: their totals at every x they share.
 fn point_stack_extent(series: &[Series]) -> (f64, f64) {
-    crate::chart::stack::StackedPoints::new(series).extent()
+    crate::chart::stack::point_stack_extent(series)
 }
 
 /// Every x a point series has, in order and without repeats.

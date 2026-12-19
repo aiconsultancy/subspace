@@ -48,7 +48,7 @@ pub(super) const NEW_CHAT: &str = "New chat";
 pub(super) struct CachedMarkdown {
     pub(super) len: usize,
     pub(super) hash: u64,
-    pub(super) prepared: SharedString,
+    pub(super) prepared: subspace_dashboard::rich::PreparedMarkdown,
 }
 
 /// One open conversation. A turn in one tab continues while another is shown.

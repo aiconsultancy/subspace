@@ -159,6 +159,7 @@ pub(super) fn rank_hits(
         b.score
             .total_cmp(&a.score)
             .then_with(|| natural_cmp(&docs[a.index].id, &docs[b.index].id))
+            .then_with(|| a.index.cmp(&b.index))
     });
     hits.truncate(limit);
     hits

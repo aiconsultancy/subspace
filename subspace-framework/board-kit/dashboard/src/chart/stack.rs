@@ -21,32 +21,48 @@ impl StackedPoints {
         let mut seen = vec![0usize; width];
         for (series_idx, one) in series.iter().enumerate() {
             let mut row = rows.last().cloned().unwrap_or_else(|| vec![0.0; width]);
-            let stamp = series_idx + 1;
-            for point in &one.points {
-                let target = if point.x == 0.0 { 0.0 } else { point.x };
-                let found = xs.binary_search_by(|probe| {
-                    let probe = if *probe == 0.0 { 0.0 } else { *probe };
-                    probe.total_cmp(&target)
-                });
-                if let Ok(col) = found
-                    && seen[col] != stamp
-                {
-                    seen[col] = stamp;
-                    row[col] += point.y;
-                }
-            }
+            accumulate_series(&xs, one, series_idx + 1, &mut seen, &mut row);
             rows.push(row);
         }
         Self { xs, rows }
     }
+}
 
-    pub(crate) fn extent(&self) -> (f64, f64) {
-        let Some(last) = self.rows.last() else {
-            return (0.0, 0.0);
-        };
-        last.iter().copied().fold((0.0, 0.0), |(low, high), total| {
-            (low.min(total), high.max(total))
-        })
+/// The extent of stacked point series without materialising a dense `series × x` matrix.
+pub(crate) fn point_stack_extent(series: &[Series]) -> (f64, f64) {
+    if series.is_empty() {
+        return (0.0, 0.0);
+    }
+    let xs = x_positions(series);
+    let mut totals = vec![0.0; xs.len()];
+    let mut seen = vec![0usize; xs.len()];
+    for (series_idx, one) in series.iter().enumerate() {
+        accumulate_series(&xs, one, series_idx + 1, &mut seen, &mut totals);
+    }
+    totals.into_iter().fold((0.0, 0.0), |(low, high), total| {
+        (low.min(total), high.max(total))
+    })
+}
+
+fn accumulate_series(
+    xs: &[f64],
+    one: &Series,
+    stamp: usize,
+    seen: &mut [usize],
+    totals: &mut [f64],
+) {
+    for point in &one.points {
+        let target = if point.x == 0.0 { 0.0 } else { point.x };
+        let found = xs.binary_search_by(|probe| {
+            let probe = if *probe == 0.0 { 0.0 } else { *probe };
+            probe.total_cmp(&target)
+        });
+        if let Ok(col) = found
+            && seen[col] != stamp
+        {
+            seen[col] = stamp;
+            totals[col] += point.y;
+        }
     }
 }
 

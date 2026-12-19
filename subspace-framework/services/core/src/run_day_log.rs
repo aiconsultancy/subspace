@@ -8,7 +8,7 @@ mod migration;
 mod retention;
 
 use std::fs::File;
-use std::io::{self, BufWriter};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -46,8 +46,8 @@ impl Default for Limits {
 
 struct OpenHandles {
     date: NaiveDate,
-    dated: BufWriter<File>,
-    live: BufWriter<File>,
+    dated: File,
+    live: File,
 }
 
 /// One writer, externally synchronized when shared between recorders.
@@ -115,9 +115,12 @@ impl RunDayLog {
     }
 
     fn prepare_chunk(&mut self, date: NaiveDate, dated: &Path, bytes: u64) -> io::Result<()> {
+        let current = generation(&self.live)?;
+        if self.active != Some(date) || self.generation.as_deref() != current.as_deref() {
+            self.handles = None;
+        }
         let (live_size, dated_size) = self.current_sizes(date, dated)?;
         let rollover = exceeds_chunk(dated_size, bytes, self.limits.max_bytes);
-        let current = generation(&self.live)?;
         let state = ChunkState {
             date,
             generation: current,
@@ -136,8 +139,8 @@ impl RunDayLog {
         if let Some(handles) = &self.handles
             && handles.date == date
         {
-            let live_size = handles.live.get_ref().metadata()?.len();
-            let dated_size = handles.dated.get_ref().metadata()?.len();
+            let live_size = handles.live.metadata()?.len();
+            let dated_size = handles.dated.metadata()?.len();
             return Ok((live_size, dated_size));
         }
         Ok((files::size(&self.live)?, files::size(dated)?))
@@ -147,16 +150,16 @@ impl RunDayLog {
         if self.handles.as_ref().is_none_or(|open| open.date != date) {
             self.handles = Some(OpenHandles {
                 date,
-                dated: BufWriter::new(files::open_private(dated)?),
-                live: BufWriter::new(files::open_private(&self.live)?),
+                dated: files::open_private(dated)?,
+                live: files::open_private(&self.live)?,
             });
         }
         let Some(handles) = self.handles.as_mut() else {
             return Err(io::Error::other("log handles unavailable"));
         };
-        let result = files::append_buffered(&mut handles.dated, dated, line, self.limits.max_bytes)
+        let result = files::append_handle(&mut handles.dated, dated, line, self.limits.max_bytes)
             .and_then(|()| {
-                files::append_buffered(&mut handles.live, &self.live, line, self.limits.max_bytes)
+                files::append_handle(&mut handles.live, &self.live, line, self.limits.max_bytes)
             });
         if result.is_err() {
             self.handles = None;
@@ -214,7 +217,8 @@ fn validate_line(line: &[u8], limit: u64) -> io::Result<()> {
 }
 
 /// Clears managed history without unlinking live or allowing legacy reimport.
-/// Writers reopen the dated path on every append, so an open writer can resume.
+/// Resets the generation marker via [`marker::reset`] so open writers drop
+/// cached file handles and recover on their next append.
 pub fn clear(live_path: &Path) -> io::Result<()> {
     if !files::directory(live_path)?.exists() {
         return Ok(());
@@ -232,5 +236,7 @@ fn clear_files(live_path: &Path, dates: Vec<(NaiveDate, PathBuf)>) -> io::Result
     Ok(())
 }
 
+#[cfg(test)]
+mod rollover_tests;
 #[cfg(test)]
 mod tests;

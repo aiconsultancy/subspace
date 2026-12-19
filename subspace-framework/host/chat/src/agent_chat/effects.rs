@@ -236,7 +236,11 @@ impl ChatPanel {
             return;
         };
         if let Some(tab) = self.tabs.get_mut(index) {
+            let confirmed = matches!(update.transcript, Some(subspace_agent::ChatEvent::Entry(_)));
             apply_transcript(&mut tab.entries, update.transcript);
+            if confirmed {
+                super::markdown_cache::prune(&tab.markdown_cache, &tab.entries);
+            }
         }
         let _ = update
             .attention

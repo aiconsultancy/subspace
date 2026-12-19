@@ -65,12 +65,15 @@ impl Service {
     /// retained records and the person's cache policies for re-enabling.
     pub fn set_active_boards(&self, active: BTreeSet<String>) -> Result<(), String> {
         let mut rules = self.inner.rules.write().map_err(storage_error)?;
-        for board in self.board_ids() {
-            if rules.includes(board) != active.contains(board) {
-                self.revoke(board)?;
-            }
-        }
+        let changed: Vec<String> = self
+            .board_ids()
+            .filter(|board| rules.includes(board) != active.contains(*board))
+            .cloned()
+            .collect();
         rules.active = Some(active);
+        for board in &changed {
+            self.revoke(board)?;
+        }
         Ok(())
     }
 

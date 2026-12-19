@@ -252,8 +252,7 @@ impl Service {
         reference: &crate::ReferenceIdentity,
         query: &crate::RelatedQuery,
     ) -> Result<Vec<crate::RelatedItem>, String> {
-        let rules = self.rules()?;
-        crate::metadata::related(&self.inner.stores, &rules, reference, query)
+        crate::metadata::related(&self.inner.stores, &self.inner.rules, reference, query)
     }
 
     pub fn remove(&self, scope: &Scope, ids: &[String]) -> Result<(), String> {

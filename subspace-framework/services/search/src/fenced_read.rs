@@ -31,16 +31,21 @@ impl Service {
             return Err("Search target exceeds size limit".into());
         }
         let store = self.lock_store(&target.scope.board)?;
+        let observed = store.revision.observed();
         let rules = self.rules()?;
-        Ok(read(&store, target)?.filter(|read| !hides(&rules, &target.scope, &read.document)))
+        Ok(read(&store, target, observed)?
+            .filter(|read| !hides(&rules, &target.scope, &read.document) && read.permit.valid()))
     }
 }
 
-pub(crate) fn read(store: &Store, target: &Target) -> Result<Option<CachedRead>, String> {
+pub(crate) fn read(
+    store: &Store,
+    target: &Target,
+    observed: u64,
+) -> Result<Option<CachedRead>, String> {
     if !crate::revision::Revision::SUPPORTED {
         return Err("Fenced cached navigation is unavailable on this platform".into());
     }
-    let observed = store.revision.observed();
     let snapshot = store
         .connection
         .unchecked_transaction()

@@ -85,11 +85,11 @@ fn write_one(
     Ok(())
 }
 
-/// The documents related to `reference`, without those a board's rule in
-/// `rules` hides, which never count towards the limits.
+/// The documents related to `reference`, without those a board's current
+/// visibility rules hide, which never count towards the limits.
 pub(crate) fn related(
     stores: &std::collections::BTreeMap<String, std::sync::Mutex<database::Store>>,
-    rules: &crate::hidden::Rules,
+    rules_lock: &std::sync::RwLock<crate::hidden::Rules>,
     reference: &ReferenceIdentity,
     query: &RelatedQuery,
 ) -> Result<Vec<RelatedItem>, String> {
@@ -98,17 +98,35 @@ pub(crate) fn related(
         crate::service::require_board(stores, board)?;
     }
     let mut items = Vec::new();
-    for (_, store_lock) in stores.iter().filter(|(board, _)| {
-        rules.includes(board) && (query.boards.is_empty() || query.boards.contains(board))
-    }) {
+    for (board, store_lock) in stores
+        .iter()
+        .filter(|(board, _)| query.boards.is_empty() || query.boards.contains(board))
+    {
+        if !snapshot_rules(rules_lock)?.includes(board) {
+            continue;
+        }
         let store = store_lock.lock().map_err(storage_error)?;
+        let rules = snapshot_rules(rules_lock)?;
+        if !rules.includes(board) {
+            continue;
+        }
         let shown = |item: &RelatedItem| {
-            !crate::hidden::hides(rules, &item.hit.target.scope, &item.hit.document)
+            !crate::hidden::hides(&rules, &item.hit.target.scope, &item.hit.document)
         };
         items.extend(board_related(&store, &shown, reference, query)?);
     }
+    let final_rules = snapshot_rules(rules_lock)?;
+    items.retain(|item| {
+        !crate::hidden::hides(&final_rules, &item.hit.target.scope, &item.hit.document)
+    });
     items.truncate(query.limit);
     Ok(items)
+}
+
+fn snapshot_rules(
+    rules: &std::sync::RwLock<crate::hidden::Rules>,
+) -> Result<crate::hidden::Rules, String> {
+    Ok(rules.read().map_err(storage_error)?.clone())
 }
 
 fn board_related(
