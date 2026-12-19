@@ -217,6 +217,16 @@ pub(crate) fn restore_replies(effects: &mut ClipboardEffects, mut unsent: Vec<u8
     effects.replies = unsent;
 }
 
+/// Whether unsent emulator control replies are waiting for writer headroom.
+pub(crate) fn has_pending_replies(effects: &ClipboardEffects) -> bool {
+    !effects.replies.is_empty()
+}
+
+#[cfg(test)]
+pub(crate) fn pending_reply_len(effects: &ClipboardEffects) -> usize {
+    effects.replies.len()
+}
+
 /// Install the three callbacks one session needs, so a program's clipboard
 /// sequences and query replies reach the view (REQ-24).
 pub(crate) fn install(

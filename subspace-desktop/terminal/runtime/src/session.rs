@@ -238,7 +238,23 @@ impl Session {
     /// Send user input and distinguish a temporary full-queue rejection from
     /// permanent failures so interactive paste flows can retain text for retry.
     pub(crate) fn write_checked(&mut self, bytes: &[u8]) -> Result<(), SessionWriteError> {
-        self.map_write_result(self.writer.write(bytes))
+        let cancel_pending = matches!(
+            self.terminal.active_screen(),
+            Ok(libghostty_vt::screen::Screen::Primary)
+        );
+        self.map_write_result(
+            self.writer
+                .write_with_interrupt_policy(bytes, cancel_pending),
+        )
+    }
+
+    /// Send an encoded paste, passing whether bracketed-paste framing was applied.
+    pub(crate) fn write_paste_checked(
+        &mut self,
+        bytes: &[u8],
+        bracketed: bool,
+    ) -> Result<(), SessionWriteError> {
+        self.map_write_result(self.writer.write_paste(bytes, bracketed))
     }
 
     /// Send an emulator control reply using the dedicated control headroom,
@@ -854,6 +870,18 @@ mod tests {
 
         #[test]
         fn large_paste_into_echoing_pty_does_not_deadlock() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                run_large_paste_backpressure_check();
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(25))
+                .expect("large paste scenario must complete without deadlocking");
+            handle.join().expect("large paste thread must not panic");
+        }
+
+        fn run_large_paste_backpressure_check() {
             use std::sync::Arc;
             use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
             use std::time::{Duration, Instant};
@@ -896,6 +924,39 @@ mod tests {
                 drain_until_text(&mut session, "PASTE_DONE_SENTINEL", Duration::from_secs(20)),
                 "echoed sentinel must arrive after draining a large paste"
             );
+        }
+
+        #[test]
+        fn ctrl_c_interrupts_large_echoing_paste_under_real_pty_backpressure() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let mut session = Session::start_with_output_capacity(
+                    &command_options("/bin/cat"),
+                    crate::grid::SessionSize::default(),
+                    &Fake::default(),
+                    2,
+                    None,
+                )
+                .expect("session should start");
+                let payload = large_paste_payload();
+                session.write_paste_checked(&payload, false).unwrap();
+                session.write(b"\x03").unwrap();
+                let exited = drain_until(&mut session, |s| s.exit().is_some());
+                assert!(
+                    exited,
+                    "Ctrl+C must terminate echoing /bin/cat under backpressure"
+                );
+                assert!(
+                    matches!(session.exit(), Some(SessionExit::Signal(_))),
+                    "expected signal exit from Ctrl+C, got {:?}",
+                    session.exit()
+                );
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .expect("Ctrl+C interrupt under backpressure must not hang");
+            handle.join().expect("interrupt test thread must not panic");
         }
 
         fn large_paste_payload() -> Vec<u8> {

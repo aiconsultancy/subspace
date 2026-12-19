@@ -138,9 +138,10 @@ fn bracketed(state: &TerminalState) -> bool {
 /// Write one paste to the program, bracketed when it asked for that mode.
 fn send(view: &TerminalView, text: &str, in_dialog: bool) -> PasteOutcome {
     let mut state = view.state.borrow_mut();
-    let encoded = clipboard::encode_paste(text, bracketed(&state));
+    let is_bracketed = bracketed(&state);
+    let encoded = clipboard::encode_paste(text, is_bracketed);
     match encoded {
-        Ok(bytes) => match state.session.write_checked(&bytes) {
+        Ok(bytes) => match state.session.write_paste_checked(&bytes, is_bracketed) {
             Ok(()) => {
                 state.failure = None;
                 PasteOutcome::Sent

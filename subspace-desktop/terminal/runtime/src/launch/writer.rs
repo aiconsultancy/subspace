@@ -23,11 +23,21 @@ pub(crate) const CONTROL_REPLY_HEADROOM_BYTES: usize = 64 * 1024;
 
 /// Chunk size written per PTY syscall so close or Ctrl+C cancels large pastes
 /// promptly between chunks and releases queue budget incrementally.
-pub(crate) const WRITE_CHUNK_BYTES: usize = 4 * 1024;
+pub(crate) const WRITE_CHUNK_BYTES: usize = 1024;
 
-/// ASCII ETX (`Ctrl+C`), treated as an interrupt that cancels queued/in-flight
-/// bulk input and is delivered even while the ordinary input queue is saturated.
+/// ASCII ETX (`Ctrl+C`), treated as an interrupt that uses control headroom so
+/// a stalled paste cannot drop it.
 const CTRL_C: &[u8] = b"\x03";
+
+/// Bracketed-paste closing sequence written before `Ctrl+C` when an in-flight
+/// bracketed paste is cancelled mid-stream.
+const BRACKETED_PASTE_END: &[u8] = b"\x1b[201~";
+
+/// UTF-8 continuation-byte mask (`10xx_xxxx`) for keeping chunk boundaries on
+/// character boundaries.
+const UTF8_CONT_MASK: u8 = 0b1100_0000;
+const UTF8_CONT_TAG: u8 = 0b1000_0000;
+const MAX_UTF8_BACKUP: usize = 3;
 
 /// Why a non-blocking PTY write could not be queued.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +64,7 @@ impl WriteError {
 struct QueuedBatch {
     bytes: Vec<u8>,
     control: bool,
+    bracketed: bool,
     epoch: u64,
 }
 
@@ -114,20 +125,34 @@ impl SessionWriter {
     }
 
     /// Queue user input to be written to the PTY in strict FIFO order without blocking.
-    ///
-    /// A single `Ctrl+C` (`0x03`) interrupt cancels any queued or in-flight normal
-    /// input chunks and is queued using control headroom so a stalled paste cannot
-    /// block interrupting the program.
+    #[cfg(test)]
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), WriteError> {
+        self.write_with_interrupt_policy(bytes, true)
+    }
+
+    /// Queue user input, treating a single `Ctrl+C` (`0x03`) via control headroom
+    /// and cancelling queued/in-flight normal input only when `cancel_pending` is
+    /// enabled (primary screen).
+    pub(crate) fn write_with_interrupt_policy(
+        &self,
+        bytes: &[u8],
+        cancel_pending: bool,
+    ) -> Result<(), WriteError> {
         if bytes == CTRL_C {
-            return self.enqueue_interrupt();
+            return self.enqueue_interrupt(cancel_pending);
         }
-        self.enqueue(bytes, false)
+        self.enqueue(bytes, false, false)
+    }
+
+    /// Queue an encoded paste, remembering whether bracketed-paste framing was
+    /// applied so mid-paste cancellation can emit the closing `ESC[201~` marker.
+    pub(crate) fn write_paste(&self, bytes: &[u8], bracketed: bool) -> Result<(), WriteError> {
+        self.enqueue(bytes, false, bracketed)
     }
 
     /// Queue an emulator control reply using its dedicated bounded headroom.
     pub(crate) fn write_reply(&self, bytes: &[u8]) -> Result<(), WriteError> {
-        self.enqueue(bytes, true)
+        self.enqueue(bytes, true, false)
     }
 
     /// Mark the writer closed and discard all unsent queued batches while keeping
@@ -153,7 +178,7 @@ impl SessionWriter {
         Some(message)
     }
 
-    fn enqueue_interrupt(&self) -> Result<(), WriteError> {
+    fn enqueue_interrupt(&self, cancel_pending: bool) -> Result<(), WriteError> {
         let Ok(mut queue) = self.state.0.lock() else {
             return Err(WriteError::Failed(
                 "the session writer lock is unavailable".to_owned(),
@@ -168,21 +193,24 @@ impl SessionWriter {
         if next_control > self.control_max_bytes && has_pending_ctrl_c {
             return Err(WriteError::QueueFull);
         }
-        queue.cancel_epoch = queue.cancel_epoch.wrapping_add(1);
-        queue.pending.retain(|batch| batch.control);
-        queue.queued_bytes = 0;
+        if cancel_pending {
+            queue.cancel_epoch = queue.cancel_epoch.wrapping_add(1);
+            queue.pending.retain(|batch| batch.control);
+            queue.queued_bytes = 0;
+        }
         let epoch = queue.cancel_epoch;
         queue.control_bytes = next_control;
         queue.pending.push_back(QueuedBatch {
             bytes: CTRL_C.to_vec(),
             control: true,
+            bracketed: false,
             epoch,
         });
         self.state.1.notify_one();
         Ok(())
     }
 
-    fn enqueue(&self, bytes: &[u8], control: bool) -> Result<(), WriteError> {
+    fn enqueue(&self, bytes: &[u8], control: bool, bracketed: bool) -> Result<(), WriteError> {
         let Ok(mut queue) = self.state.0.lock() else {
             return Err(WriteError::Failed(
                 "the session writer lock is unavailable".to_owned(),
@@ -197,6 +225,7 @@ impl SessionWriter {
         queue.pending.push_back(QueuedBatch {
             bytes: bytes.to_vec(),
             control,
+            bracketed,
             epoch,
         });
         self.state.1.notify_one();
@@ -250,6 +279,13 @@ fn write_until_closed(mut writer: Box<dyn Write + Send>, state: &(Mutex<WriterQu
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CancelReason {
+    None,
+    Closed,
+    Interrupted,
+}
+
 fn write_batch(
     writer: &mut dyn Write,
     state: &(Mutex<WriterQueue>, Condvar),
@@ -257,16 +293,28 @@ fn write_batch(
 ) -> bool {
     let mut offset = 0;
     while offset < batch.bytes.len() {
-        if batch_cancelled(state, batch) {
-            release_bytes(
-                state,
-                batch.bytes.len() - offset,
-                batch.control,
-                batch.epoch,
-            );
-            return true;
+        match cancel_reason(state, batch) {
+            CancelReason::Closed => {
+                release_bytes(
+                    state,
+                    batch.bytes.len() - offset,
+                    batch.control,
+                    batch.epoch,
+                );
+                return false;
+            }
+            CancelReason::Interrupted => {
+                release_bytes(
+                    state,
+                    batch.bytes.len() - offset,
+                    batch.control,
+                    batch.epoch,
+                );
+                return finish_cancelled_paste(writer, state, batch, offset);
+            }
+            CancelReason::None => {}
         }
-        let end = (offset + WRITE_CHUNK_BYTES).min(batch.bytes.len());
+        let end = chunk_end(&batch.bytes, offset);
         if let Err(error) = writer.write_all(&batch.bytes[offset..end]) {
             record_io_error(state, &error);
             return false;
@@ -282,11 +330,49 @@ fn write_batch(
     true
 }
 
-fn batch_cancelled(state: &(Mutex<WriterQueue>, Condvar), batch: &QueuedBatch) -> bool {
-    let Ok(queue) = state.0.lock() else {
+fn finish_cancelled_paste(
+    writer: &mut dyn Write,
+    state: &(Mutex<WriterQueue>, Condvar),
+    batch: &QueuedBatch,
+    offset: usize,
+) -> bool {
+    if !batch.bracketed || offset == 0 {
         return true;
+    }
+    if let Err(error) = writer
+        .write_all(BRACKETED_PASTE_END)
+        .and_then(|()| writer.flush())
+    {
+        record_io_error(state, &error);
+        return false;
+    }
+    true
+}
+
+fn chunk_end(bytes: &[u8], offset: usize) -> usize {
+    let raw_end = (offset + WRITE_CHUNK_BYTES).min(bytes.len());
+    if raw_end == bytes.len() {
+        return raw_end;
+    }
+    let mut end = raw_end;
+    let floor = raw_end.saturating_sub(MAX_UTF8_BACKUP).max(offset);
+    while end > floor && (bytes[end] & UTF8_CONT_MASK) == UTF8_CONT_TAG {
+        end -= 1;
+    }
+    if end == offset { raw_end } else { end }
+}
+
+fn cancel_reason(state: &(Mutex<WriterQueue>, Condvar), batch: &QueuedBatch) -> CancelReason {
+    let Ok(queue) = state.0.lock() else {
+        return CancelReason::Closed;
     };
-    queue.closed || (!batch.control && queue.cancel_epoch != batch.epoch)
+    if queue.closed {
+        CancelReason::Closed
+    } else if !batch.control && queue.cancel_epoch != batch.epoch {
+        CancelReason::Interrupted
+    } else {
+        CancelReason::None
+    }
 }
 
 fn pop_next(state: &(Mutex<WriterQueue>, Condvar)) -> Option<QueuedBatch> {
@@ -521,6 +607,59 @@ pub(crate) mod tests {
         let mut expected = vec![b'p'; WRITE_CHUNK_BYTES];
         expected.push(0x03);
         expected.extend_from_slice(b"0123456789");
+        wait_written(&handles.written, &expected);
+        drop(writer);
+        wait_flag(&handles.dropped);
+    }
+
+    #[test]
+    fn bracketed_paste_cancel_preserves_utf8_and_emits_closing_marker_before_ctrl_c() {
+        let (sink, handles) = BlockingWriter::new();
+        let writer = SessionWriter::spawn_with_limits(Box::new(sink), 16, 16).unwrap();
+        let mut paste = b"\x1b[200~".to_vec();
+        paste.extend(std::iter::repeat_n(
+            b'a',
+            WRITE_CHUNK_BYTES - paste.len() - 1,
+        ));
+        paste.extend_from_slice("🚀".as_bytes());
+        paste.extend(std::iter::repeat_n(b'b', WRITE_CHUNK_BYTES * 2));
+        paste.extend_from_slice(b"\x1b[201~");
+
+        writer.write_paste(&paste, true).unwrap();
+        wait_flag(&handles.entered);
+        writer.write_with_interrupt_policy(b"\x03", true).unwrap();
+        set_flag(&handles.gate);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline
+            && !handles.written.lock().unwrap().ends_with(b"\x1b[201~\x03")
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let written = handles.written.lock().unwrap().clone();
+        assert!(
+            written.ends_with(b"\x1b[201~\x03"),
+            "cancelled bracketed paste must close ESC[201~ before Ctrl+C"
+        );
+        let text = std::str::from_utf8(&written).expect("chunk cut must preserve valid UTF-8");
+        assert!(text.starts_with("\x1b[200~"));
+        drop(writer);
+        wait_flag(&handles.dropped);
+    }
+
+    #[test]
+    fn alt_screen_ctrl_c_does_not_truncate_paste_and_bypasses_full_queue() {
+        let (sink, handles) = BlockingWriter::new();
+        let writer = SessionWriter::spawn_with_limits(Box::new(sink), 16, 16).unwrap();
+        let paste = vec![b'z'; WRITE_CHUNK_BYTES * 2];
+
+        writer.write_paste(&paste, true).unwrap();
+        wait_flag(&handles.entered);
+        writer.write_with_interrupt_policy(b"\x03", false).unwrap();
+        set_flag(&handles.gate);
+
+        let mut expected = paste;
+        expected.push(0x03);
         wait_written(&handles.written, &expected);
         drop(writer);
         wait_flag(&handles.dropped);

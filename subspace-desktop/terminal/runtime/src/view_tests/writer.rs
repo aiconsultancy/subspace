@@ -1,5 +1,5 @@
-//! View-level tests for asynchronous PTY writer failures and bounded-queue
-//! paste retention.
+//! View-level tests for asynchronous PTY writer failures, reply backpressure,
+//! and bounded-queue paste retention.
 
 use std::io::{self, Write};
 use std::sync::{Arc, Condvar, Mutex};
@@ -18,9 +18,11 @@ use crate::view::TerminalView;
 use crate::view::clipboard;
 use crate::view_tests::open_session;
 
+type Flag = Arc<(Mutex<bool>, Condvar)>;
+
 struct GatedWriter {
-    gate: Arc<(Mutex<bool>, Condvar)>,
-    entered: Arc<(Mutex<bool>, Condvar)>,
+    gate: Flag,
+    entered: Flag,
     written: Option<Arc<Mutex<Vec<u8>>>>,
 }
 
@@ -64,14 +66,7 @@ fn release_flag(flag: &(Mutex<bool>, Condvar)) {
     }
 }
 
-fn gated_writer(
-    record: bool,
-) -> (
-    GatedWriter,
-    Arc<(Mutex<bool>, Condvar)>,
-    Arc<(Mutex<bool>, Condvar)>,
-    Arc<Mutex<Vec<u8>>>,
-) {
+fn gated_writer(record: bool) -> (GatedWriter, Flag, Flag, Arc<Mutex<Vec<u8>>>) {
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let entered = Arc::new((Mutex::new(false), Condvar::new()));
     let written = Arc::new(Mutex::new(Vec::new()));
@@ -102,24 +97,26 @@ fn key_a() -> Keystroke {
     }
 }
 
-fn install_saturated_writer(
+fn install_writer(
     window: &WindowHandle<TerminalView>,
     cx: &mut TestAppContext,
-) -> (Arc<(Mutex<bool>, Condvar)>, Arc<Mutex<Vec<u8>>>) {
-    let (sink, gate, entered, written) = gated_writer(true);
+    sink: GatedWriter,
+    limit: usize,
+    seed: Option<&[u8]>,
+) {
     window
         .update(cx, |view, _, _| {
             let state = view.state();
             let mut state = state.borrow_mut();
             state
                 .session
-                .install_test_writer(Box::new(sink), 16)
+                .install_test_writer(Box::new(sink), limit)
                 .unwrap();
-            state.session.write(b"0123456789").unwrap();
+            if let Some(bytes) = seed {
+                state.session.write(bytes).unwrap();
+            }
         })
         .unwrap();
-    wait_flag(&entered);
-    (gate, written)
 }
 
 #[gpui_kit::test]
@@ -128,17 +125,7 @@ fn drain_surfaces_async_write_error_after_teardown_and_banner_occludes_mouse(
 ) {
     let window = echo_window(cx);
     let (sink, gate, entered, _) = gated_writer(false);
-    window
-        .update(cx, |view, _, _| {
-            let state = view.state();
-            let mut state = state.borrow_mut();
-            state
-                .session
-                .install_test_writer(Box::new(sink), 64)
-                .unwrap();
-            state.session.write(b"trigger").unwrap();
-        })
-        .unwrap();
+    install_writer(&window, cx, sink, 64, Some(b"trigger"));
     wait_flag(&entered);
 
     // Close pseudo-terminal BEFORE the in-flight worker I/O fails (Windows teardown order).
@@ -152,8 +139,7 @@ fn drain_surfaces_async_write_error_after_teardown_and_banner_occludes_mouse(
         .unwrap();
     release_flag(&gate);
 
-    let mut surfaced = None;
-    let mut second_error = None;
+    let (mut surfaced, mut second_error) = (None, None);
     assert!(wait_until(|| {
         let (first, second) = window
             .update(cx, |view, _, cx| {
@@ -215,8 +201,22 @@ fn assert_dismiss_banner_blocks_mouse_reports(
         window.update(cx, |view, _, _| view.failure()).unwrap(),
         None
     );
-    assert!(
-        recorded.lock().unwrap().is_empty(),
+    window
+        .update(cx, |view, _, _| {
+            view.state()
+                .borrow_mut()
+                .session
+                .write(b"CLICK_BARRIER")
+                .unwrap();
+        })
+        .unwrap();
+    assert!(wait_until(|| recorded
+        .lock()
+        .unwrap()
+        .ends_with(b"CLICK_BARRIER")));
+    assert_eq!(
+        recorded.lock().unwrap().as_slice(),
+        b"CLICK_BARRIER",
         "clicking dismiss on the failure banner must not send mouse events to the PTY"
     );
 }
@@ -224,7 +224,9 @@ fn assert_dismiss_banner_blocks_mouse_reports(
 #[gpui_kit::test]
 fn confirmed_paste_retains_error_isolated_and_keystroke_clears_queue_full(cx: &mut TestAppContext) {
     let window = echo_window(cx);
-    let (gate, written) = install_saturated_writer(&window, cx);
+    let (sink, gate, entered, written) = gated_writer(true);
+    install_writer(&window, cx, sink, 16, Some(b"0123456789"));
+    wait_flag(&entered);
     cx.write_to_clipboard(ClipboardItem::new_string("line1\nline2".to_owned()));
 
     let (initial_err, retained, retry_err, preserved_failure) = window
@@ -281,14 +283,11 @@ fn confirmed_paste_retains_error_isolated_and_keystroke_clears_queue_full(cx: &m
 fn temporary_full_control_queue_preserves_and_retries_emulator_replies(cx: &mut TestAppContext) {
     let window = echo_window(cx);
     let (sink, gate, entered, written) = gated_writer(true);
+    install_writer(&window, cx, sink, 16, None);
     window
         .update(cx, |view, _, _| {
             let state = view.state();
             let mut state = state.borrow_mut();
-            state
-                .session
-                .install_test_writer(Box::new(sink), 16)
-                .unwrap();
             state
                 .session
                 .write_reply_checked(b"0123456789abcdefghij")
@@ -301,21 +300,28 @@ fn temporary_full_control_queue_preserves_and_retries_emulator_replies(cx: &mut 
         .unwrap();
     wait_flag(&entered);
 
-    let (failed, failure) = window
+    let (failed, failure, len_before) = window
         .update(cx, |view, _, cx| {
-            (clipboard::exchange(view, cx), view.failure())
+            let failed = clipboard::exchange(view, cx);
+            let len = crate::effects::pending_reply_len(&view.state().borrow().clipboard.borrow());
+            (failed, view.failure(), len)
         })
         .unwrap();
-    assert!(!failed);
-    assert_eq!(failure, None);
+    assert!(!failed && failure.is_none() && len_before == b"\x1b[1;1R".len());
+    // While replies wait for headroom, draining pauses PTY output so replies stay bounded.
+    let (changed, len_after) = window
+        .update(cx, |view, _, cx| {
+            let changed = view.state().borrow_mut().drain_with_clipboard(|| None);
+            let _ = clipboard::exchange(view, cx);
+            let len = crate::effects::pending_reply_len(&view.state().borrow().clipboard.borrow());
+            (changed, len)
+        })
+        .unwrap();
+    assert!(!changed && len_after == len_before);
 
     release_flag(&gate);
     assert!(wait_until(|| {
-        window
-            .update(cx, |view, _, cx| {
-                let _ = clipboard::exchange(view, cx);
-            })
-            .unwrap();
+        window.update(cx, |view, _, cx| view.drain(cx)).unwrap();
         written.lock().unwrap().ends_with(b"\x1b[1;1R")
     }));
 }

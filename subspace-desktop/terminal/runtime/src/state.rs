@@ -184,11 +184,18 @@ impl TerminalState {
         &mut self,
         read_clipboard: impl FnMut() -> Option<String>,
     ) -> bool {
-        let updates = self.session.take_pending_updates();
-        let mut changed = if updates.is_empty() {
+        // Pause draining PTY output while unsent control replies are waiting for
+        // writer headroom so the bounded output channel applies natural
+        // backpressure instead of accumulating replies across frames.
+        let mut changed = if effects::has_pending_replies(&self.clipboard.borrow()) {
             false
         } else {
-            self.apply_updates_with_clipboard(updates, read_clipboard)
+            let updates = self.session.take_pending_updates();
+            if updates.is_empty() {
+                false
+            } else {
+                self.apply_updates_with_clipboard(updates, read_clipboard)
+            }
         };
         if let Some(error) = self.session.take_write_error() {
             self.failure = Some(error);
