@@ -3,6 +3,8 @@
 
 // qual:allow(coupling, max_instability=0.84) reason: "Starting a session draws the command, the grid, the program name, the exit mapping and the error type together, and only the session module depends on it. Every dependency points at a leaf module."
 
+#[cfg(unix)]
+mod unix_pty;
 mod writer;
 
 use std::io::Read;
@@ -68,42 +70,51 @@ pub(crate) struct Started {
     pub(crate) exited: Arc<AtomicBool>,
 }
 
+/// Optional channel capacity and backpressure hooks used by PTY tests.
+pub(crate) struct LaunchProbes {
+    pub(crate) output_capacity: usize,
+    pub(crate) blocked_sends: Option<Arc<AtomicUsize>>,
+    pub(crate) blocked_writes: Option<Arc<AtomicBool>>,
+}
+
+impl Default for LaunchProbes {
+    fn default() -> Self {
+        Self {
+            output_capacity: OUTPUT_CHANNEL_CAPACITY,
+            blocked_sends: None,
+            blocked_writes: None,
+        }
+    }
+}
+
 /// Open the pseudo-terminal, start the writer thread, then start the program and reader.
 pub(crate) fn start(
     plan: &Launch,
     size: SessionSize,
     program: &ProgramName,
 ) -> Result<Started, SessionError> {
-    start_with_capacity(plan, size, program, OUTPUT_CHANNEL_CAPACITY, None)
+    start_with_probes(plan, size, program, LaunchProbes::default())
 }
 
-#[cfg(test)]
-pub(crate) fn start_with_output_capacity(
+pub(crate) fn start_with_probes(
     plan: &Launch,
     size: SessionSize,
     program: &ProgramName,
-    output_capacity: usize,
-    blocked_sends: Option<Arc<AtomicUsize>>,
-) -> Result<Started, SessionError> {
-    start_with_capacity(plan, size, program, output_capacity, blocked_sends)
-}
-
-fn start_with_capacity(
-    plan: &Launch,
-    size: SessionSize,
-    program: &ProgramName,
-    output_capacity: usize,
-    blocked_sends: Option<Arc<AtomicUsize>>,
+    probes: LaunchProbes,
 ) -> Result<Started, SessionError> {
     let terminal = create_terminal(size, plan.scrollback_limit_bytes)?;
     let PtyPair { slave, master } = open_pty(size)?;
-    // Take the writer and start its thread before spawning the child so writer
-    // startup failure cannot leave an orphan child running.
-    let raw_writer = master.take_writer().map_err(pseudo_terminal_error)?;
-    let writer = SessionWriter::spawn(raw_writer)?;
+    // Open reader/writer handles and start the writer thread before spawning
+    // the child so startup failure cannot leave an orphan child running.
+    let (writer, reader_stream) = open_streams(master.as_ref(), probes.blocked_writes)?;
     let child = spawn_child(slave.as_ref(), command::build_command(plan), program)?;
     drop(slave);
-    let reader = start_reader(master.as_ref(), child, output_capacity, blocked_sends)?;
+    let reader = start_reader(
+        reader_stream,
+        child,
+        probes.output_capacity,
+        probes.blocked_sends,
+    )?;
     Ok(Started {
         terminal,
         master,
@@ -113,6 +124,21 @@ fn start_with_capacity(
         pid: reader.pid,
         exited: reader.exited,
     })
+}
+
+fn open_streams(
+    master: &dyn MasterPty,
+    #[cfg_attr(not(unix), allow(unused_variables))] blocked_writes: Option<Arc<AtomicBool>>,
+) -> Result<(SessionWriter, Box<dyn Read + Send>), SessionError> {
+    #[cfg(unix)]
+    if let Some(channels) = unix_pty::open_nonblocking_channels(master, blocked_writes)? {
+        let writer = SessionWriter::spawn_unix(channels.writer, channels.wake)?;
+        return Ok((writer, Box::new(channels.reader)));
+    }
+    let raw_writer = master.take_writer().map_err(pseudo_terminal_error)?;
+    let writer = SessionWriter::spawn(raw_writer)?;
+    let reader = master.try_clone_reader().map_err(pseudo_terminal_error)?;
+    Ok((writer, reader))
 }
 
 /// Create the emulator for a grid, with the REQ-16 scrollback limit.
@@ -168,12 +194,11 @@ fn spawn_child(
 /// Windows the session closes it once `exited` is set (see
 /// [`crate::session`]).
 fn start_reader(
-    master: &dyn MasterPty,
+    reader: Box<dyn Read + Send>,
     child: Box<dyn Child + Send + Sync>,
     output_capacity: usize,
     blocked_sends: Option<Arc<AtomicUsize>>,
 ) -> Result<Reader, SessionError> {
-    let reader = master.try_clone_reader().map_err(pseudo_terminal_error)?;
     let killer = child.clone_killer();
     let pid = child.process_id();
     let exited = Arc::new(AtomicBool::new(false));

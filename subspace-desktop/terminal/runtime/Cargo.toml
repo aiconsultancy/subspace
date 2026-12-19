@@ -44,7 +44,7 @@ thiserror = "2"
 # Signals the shell's process group on teardown and checks that a shell is
 # executable. The same version the workspace pins, so the two lockfiles agree.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.6", features = ["fs", "process"] }
+rustix = { version = "1.1.6", features = ["event", "fs", "pipe", "process", "termios"] }
 
 # Resolves the foreground program name from a pid. Linux reads
 # `/proc/<pid>/comm` instead and needs no dependency.

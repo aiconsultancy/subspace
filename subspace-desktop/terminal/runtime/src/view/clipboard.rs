@@ -181,6 +181,10 @@ fn apply_writes(view: &TerminalView, cx: &mut App) {
 /// read and every other query produce (REQ-24).
 fn send_replies(view: &TerminalView) -> bool {
     let mut state = view.state.borrow_mut();
+    if crate::effects::take_reply_overflow(&mut state.clipboard.borrow_mut()) {
+        state.failure = Some(state.session.reply_overflow_error());
+        return true;
+    }
     let replies = state.clipboard.borrow_mut().take_replies();
     if replies.is_empty() {
         return false;
@@ -188,7 +192,13 @@ fn send_replies(view: &TerminalView) -> bool {
     match state.session.write_reply_checked(&replies) {
         Ok(()) => false,
         Err(failure) if failure.temporary => {
-            crate::effects::restore_replies(&mut state.clipboard.borrow_mut(), replies);
+            let overflowed =
+                crate::effects::restore_replies(&mut state.clipboard.borrow_mut(), replies);
+            if overflowed {
+                let _ = crate::effects::take_reply_overflow(&mut state.clipboard.borrow_mut());
+                state.failure = Some(state.session.reply_overflow_error());
+                return true;
+            }
             false
         }
         Err(failure) => {

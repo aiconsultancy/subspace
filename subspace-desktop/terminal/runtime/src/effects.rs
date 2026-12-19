@@ -149,6 +149,55 @@ struct ReadOffer {
     scanner: ClipboardReadDetector,
 }
 
+/// Maximum pending emulator control reply bytes held in foreground memory
+/// while the PTY writer is busy before recording an overflow error.
+pub(crate) const MAX_PENDING_REPLY_BYTES: usize = 256 * 1024;
+
+/// Bounded buffer for emulator control replies waiting to be sent to the PTY.
+struct ReplyBuffer {
+    bytes: Vec<u8>,
+    cap: usize,
+    overflowed: bool,
+}
+
+impl Default for ReplyBuffer {
+    fn default() -> Self {
+        Self {
+            bytes: Vec::new(),
+            cap: MAX_PENDING_REPLY_BYTES,
+            overflowed: false,
+        }
+    }
+}
+
+impl ReplyBuffer {
+    fn push(&mut self, data: &[u8]) {
+        if self.overflowed {
+            return;
+        }
+        if self.bytes.len().saturating_add(data.len()) > self.cap {
+            self.bytes.clear();
+            self.overflowed = true;
+            return;
+        }
+        self.bytes.extend_from_slice(data);
+    }
+
+    fn prepend(&mut self, mut unsent: Vec<u8>) -> bool {
+        if unsent.is_empty() {
+            return self.overflowed;
+        }
+        if self.overflowed || unsent.len().saturating_add(self.bytes.len()) > self.cap {
+            self.bytes.clear();
+            self.overflowed = true;
+            return true;
+        }
+        unsent.extend_from_slice(&self.bytes);
+        self.bytes = unsent;
+        false
+    }
+}
+
 /// What a session's clipboard callbacks and its view share.
 #[derive(Default)]
 pub(crate) struct ClipboardEffects {
@@ -158,8 +207,8 @@ pub(crate) struct ClipboardEffects {
     read: ReadOffer,
     /// The writes a program asked for, for the view to apply.
     writes: Vec<ClipboardWriteRequest>,
-    /// The bytes libghostty wrote for the program, for the view to send.
-    replies: Vec<u8>,
+    /// The bounded bytes libghostty wrote for the program, for the view to send.
+    replies: ReplyBuffer,
 }
 
 impl ClipboardEffects {
@@ -203,28 +252,30 @@ impl ClipboardEffects {
 
     /// Take the bytes libghostty wrote for the program.
     pub(crate) fn take_replies(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.replies)
+        std::mem::take(&mut self.replies.bytes)
     }
 }
 
-/// Re-prepend unsent reply bytes after a temporary full-queue refusal so
-/// the next drain retries them in strict FIFO order without dropping data.
-pub(crate) fn restore_replies(effects: &mut ClipboardEffects, mut unsent: Vec<u8>) {
-    if unsent.is_empty() {
-        return;
-    }
-    unsent.extend_from_slice(&effects.replies);
-    effects.replies = unsent;
+/// Re-prepend unsent reply bytes after a temporary full-queue refusal so the
+/// next drain retries them in FIFO order while staying within the byte cap.
+/// Returns `true` if restoring exceeded the reply buffer cap.
+pub(crate) fn restore_replies(effects: &mut ClipboardEffects, unsent: Vec<u8>) -> bool {
+    effects.replies.prepend(unsent)
 }
 
-/// Whether unsent emulator control replies are waiting for writer headroom.
-pub(crate) fn has_pending_replies(effects: &ClipboardEffects) -> bool {
-    !effects.replies.is_empty()
+/// Return and clear whether accumulated control replies exceeded the cap.
+pub(crate) fn take_reply_overflow(effects: &mut ClipboardEffects) -> bool {
+    std::mem::take(&mut effects.replies.overflowed)
+}
+
+#[cfg(test)]
+pub(crate) fn set_reply_cap(effects: &mut ClipboardEffects, cap: usize) {
+    effects.replies.cap = cap;
 }
 
 #[cfg(test)]
 pub(crate) fn pending_reply_len(effects: &ClipboardEffects) -> usize {
-    effects.replies.len()
+    effects.replies.bytes.len()
 }
 
 /// Install the three callbacks one session needs, so a program's clipboard
@@ -244,7 +295,7 @@ pub(crate) fn install(
     let replies = Rc::clone(effects);
     terminal
         .on_pty_write(move |_terminal, bytes| {
-            replies.borrow_mut().replies.extend_from_slice(bytes);
+            replies.borrow_mut().replies.push(bytes);
         })
         .map_err(emulator_error)?;
     Ok(())

@@ -184,18 +184,15 @@ impl TerminalState {
         &mut self,
         read_clipboard: impl FnMut() -> Option<String>,
     ) -> bool {
-        // Pause draining PTY output while unsent control replies are waiting for
-        // writer headroom so the bounded output channel applies natural
-        // backpressure instead of accumulating replies across frames.
-        let mut changed = if effects::has_pending_replies(&self.clipboard.borrow()) {
+        // Always keep draining PTY output even when control replies are waiting
+        // for writer headroom: pausing output would risk an AB-BA deadlock if
+        // the child writes more output before reading stdin. Pending replies are
+        // bounded directly inside `ClipboardEffects`.
+        let updates = self.session.take_pending_updates();
+        let mut changed = if updates.is_empty() {
             false
         } else {
-            let updates = self.session.take_pending_updates();
-            if updates.is_empty() {
-                false
-            } else {
-                self.apply_updates_with_clipboard(updates, read_clipboard)
-            }
+            self.apply_updates_with_clipboard(updates, read_clipboard)
         };
         if let Some(error) = self.session.take_write_error() {
             self.failure = Some(error);

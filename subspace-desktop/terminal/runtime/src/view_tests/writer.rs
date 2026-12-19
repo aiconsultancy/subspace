@@ -18,9 +18,9 @@ use crate::view::TerminalView;
 use crate::view::clipboard;
 use crate::view_tests::open_session;
 
-type Flag = Arc<(Mutex<bool>, Condvar)>;
+pub(super) type Flag = Arc<(Mutex<bool>, Condvar)>;
 
-struct GatedWriter {
+pub(super) struct GatedWriter {
     gate: Flag,
     entered: Flag,
     written: Option<Arc<Mutex<Vec<u8>>>>,
@@ -46,7 +46,7 @@ impl Write for GatedWriter {
     }
 }
 
-fn echo_window(cx: &mut TestAppContext) -> WindowHandle<TerminalView> {
+pub(super) fn echo_window(cx: &mut TestAppContext) -> WindowHandle<TerminalView> {
     let options = SessionOptions {
         command: Some("/bin/cat".to_owned()),
         ..SessionOptions::default()
@@ -59,14 +59,14 @@ fn echo_window(cx: &mut TestAppContext) -> WindowHandle<TerminalView> {
     )
 }
 
-fn release_flag(flag: &(Mutex<bool>, Condvar)) {
+pub(super) fn release_flag(flag: &(Mutex<bool>, Condvar)) {
     if let Ok(mut value) = flag.0.lock() {
         *value = true;
         flag.1.notify_all();
     }
 }
 
-fn gated_writer(record: bool) -> (GatedWriter, Flag, Flag, Arc<Mutex<Vec<u8>>>) {
+pub(super) fn gated_writer(record: bool) -> (GatedWriter, Flag, Flag, Arc<Mutex<Vec<u8>>>) {
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let entered = Arc::new((Mutex::new(false), Condvar::new()));
     let written = Arc::new(Mutex::new(Vec::new()));
@@ -78,7 +78,7 @@ fn gated_writer(record: bool) -> (GatedWriter, Flag, Flag, Arc<Mutex<Vec<u8>>>) 
     (sink, gate, entered, written)
 }
 
-fn wait_until(mut check: impl FnMut() -> bool) -> bool {
+pub(super) fn wait_until(mut check: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         if check() {
@@ -97,7 +97,7 @@ fn key_a() -> Keystroke {
     }
 }
 
-fn install_writer(
+pub(super) fn install_writer(
     window: &WindowHandle<TerminalView>,
     cx: &mut TestAppContext,
     sink: GatedWriter,
@@ -277,51 +277,4 @@ fn confirmed_paste_retains_error_isolated_and_keystroke_clears_queue_full(cx: &m
         })
         .unwrap();
     assert!(cleared, "successful keystroke must clear transient failure");
-}
-
-#[gpui_kit::test]
-fn temporary_full_control_queue_preserves_and_retries_emulator_replies(cx: &mut TestAppContext) {
-    let window = echo_window(cx);
-    let (sink, gate, entered, written) = gated_writer(true);
-    install_writer(&window, cx, sink, 16, None);
-    window
-        .update(cx, |view, _, _| {
-            let state = view.state();
-            let mut state = state.borrow_mut();
-            state
-                .session
-                .write_reply_checked(b"0123456789abcdefghij")
-                .unwrap();
-            crate::effects::restore_replies(
-                &mut state.clipboard.borrow_mut(),
-                b"\x1b[1;1R".to_vec(),
-            );
-        })
-        .unwrap();
-    wait_flag(&entered);
-
-    let (failed, failure, len_before) = window
-        .update(cx, |view, _, cx| {
-            let failed = clipboard::exchange(view, cx);
-            let len = crate::effects::pending_reply_len(&view.state().borrow().clipboard.borrow());
-            (failed, view.failure(), len)
-        })
-        .unwrap();
-    assert!(!failed && failure.is_none() && len_before == b"\x1b[1;1R".len());
-    // While replies wait for headroom, draining pauses PTY output so replies stay bounded.
-    let (changed, len_after) = window
-        .update(cx, |view, _, cx| {
-            let changed = view.state().borrow_mut().drain_with_clipboard(|| None);
-            let _ = clipboard::exchange(view, cx);
-            let len = crate::effects::pending_reply_len(&view.state().borrow().clipboard.borrow());
-            (changed, len)
-        })
-        .unwrap();
-    assert!(!changed && len_after == len_before);
-
-    release_flag(&gate);
-    assert!(wait_until(|| {
-        window.update(cx, |view, _, cx| view.drain(cx)).unwrap();
-        written.lock().unwrap().ends_with(b"\x1b[1;1R")
-    }));
 }

@@ -18,8 +18,6 @@
 // qual:allow(coupling, max_instability=0.86) reason: "The session is the crate's one orchestrator: it depends on the command, grid, exit, launch, environment and error modules, and only the crate root depends on it. Every dependency points at a leaf module, which is the direction the stable-dependencies principle asks for."
 
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -32,6 +30,8 @@ use crate::environment::{Probe, SystemProbe};
 use crate::error::{SessionError, emulator_error, input_error, pseudo_terminal_error};
 use crate::exit::{SessionExit, exit_marker};
 use crate::grid::SessionSize;
+#[cfg(test)]
+use crate::launch::LaunchProbes;
 use crate::launch::{self, SessionWriter, Started, Update, WriteError};
 use crate::program::ProgramName;
 
@@ -123,23 +123,16 @@ impl Session {
     }
 
     #[cfg(test)]
-    pub(crate) fn start_with_output_capacity(
+    pub(crate) fn start_with_probes(
         options: &SessionOptions,
         size: SessionSize,
         probe: &dyn Probe,
-        output_capacity: usize,
-        blocked_sends: Option<Arc<AtomicUsize>>,
+        probes: LaunchProbes,
     ) -> Result<Self, SessionError> {
         let plan = command::resolve(options, probe);
         let size = size.clamped();
         let program = plan.program.name();
-        let started = launch::start_with_output_capacity(
-            &plan,
-            size,
-            &program,
-            output_capacity,
-            blocked_sends,
-        )?;
+        let started = launch::start_with_probes(&plan, size, &program, probes)?;
         Ok(Self::new(program, started, size))
     }
 
@@ -268,6 +261,11 @@ impl Session {
             temporary: err.is_temporary(),
             error: input_error(&self.program, err.message()),
         })
+    }
+
+    /// Surface an error when emulator control replies exceed the bounded foreground cap.
+    pub(crate) fn reply_overflow_error(&self) -> SessionError {
+        input_error(&self.program, "terminal control reply queue overflowed")
     }
 
     /// Surface an asynchronous error recorded by the dedicated PTY writer thread.
@@ -887,12 +885,15 @@ mod tests {
             use std::time::{Duration, Instant};
 
             let blocked_sends = Arc::new(AtomicUsize::new(0));
-            let mut session = Session::start_with_output_capacity(
+            let mut session = Session::start_with_probes(
                 &command_options("/bin/cat"),
                 crate::grid::SessionSize::default(),
                 &Fake::default(),
-                2,
-                Some(Arc::clone(&blocked_sends)),
+                crate::launch::LaunchProbes {
+                    output_capacity: 2,
+                    blocked_sends: Some(Arc::clone(&blocked_sends)),
+                    blocked_writes: None,
+                },
             )
             .expect("session with bounded output capacity should start");
             let payload = large_paste_payload();
@@ -930,33 +931,106 @@ mod tests {
         fn ctrl_c_interrupts_large_echoing_paste_under_real_pty_backpressure() {
             let (done_tx, done_rx) = std::sync::mpsc::channel();
             let handle = std::thread::spawn(move || {
-                let mut session = Session::start_with_output_capacity(
-                    &command_options("/bin/cat"),
-                    crate::grid::SessionSize::default(),
-                    &Fake::default(),
-                    2,
-                    None,
-                )
-                .expect("session should start");
-                let payload = large_paste_payload();
-                session.write_paste_checked(&payload, false).unwrap();
-                session.write(b"\x03").unwrap();
-                let exited = drain_until(&mut session, |s| s.exit().is_some());
-                assert!(
-                    exited,
-                    "Ctrl+C must terminate echoing /bin/cat under backpressure"
-                );
-                assert!(
-                    matches!(session.exit(), Some(SessionExit::Signal(_))),
-                    "expected signal exit from Ctrl+C, got {:?}",
-                    session.exit()
-                );
+                run_ctrl_c_backpressure_check();
                 let _ = done_tx.send(());
             });
             done_rx
                 .recv_timeout(std::time::Duration::from_secs(15))
                 .expect("Ctrl+C interrupt under backpressure must not hang");
             handle.join().expect("interrupt test thread must not panic");
+        }
+
+        fn run_ctrl_c_backpressure_check() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+            use std::time::{Duration, Instant};
+
+            let blocked_sends = Arc::new(AtomicUsize::new(0));
+            let blocked_writes = Arc::new(AtomicBool::new(false));
+            let mut session = Session::start_with_probes(
+                &command_options("/bin/cat"),
+                crate::grid::SessionSize::default(),
+                &Fake::default(),
+                crate::launch::LaunchProbes {
+                    output_capacity: 2,
+                    blocked_sends: Some(Arc::clone(&blocked_sends)),
+                    blocked_writes: Some(Arc::clone(&blocked_writes)),
+                },
+            )
+            .expect("session should start");
+            let payload = large_paste_payload();
+            session.write_paste_checked(&payload, false).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while (blocked_sends.load(Ordering::SeqCst) == 0
+                || !blocked_writes.load(Ordering::SeqCst))
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(crate::session::tests::POLL);
+            }
+            assert!(
+                blocked_sends.load(Ordering::SeqCst) > 0 && blocked_writes.load(Ordering::SeqCst),
+                "paste must saturate output channel and block PTY writer before Ctrl+C"
+            );
+            session.write(b"\x03").unwrap();
+            let exited = drain_until(&mut session, |s| s.exit().is_some());
+            assert!(
+                exited,
+                "Ctrl+C must terminate echoing /bin/cat even while PTY writer is blocked"
+            );
+            assert!(
+                matches!(session.exit(), Some(SessionExit::Signal(_))),
+                "expected signal exit from Ctrl+C, got {:?}",
+                session.exit()
+            );
+            assert!(
+                !screen(&session).contains("PASTE_DONE_SENTINEL"),
+                "cancelled paste must not echo its tail sentinel after Ctrl+C"
+            );
+        }
+
+        #[test]
+        fn ctrl_c_interrupts_blocked_pty_writer_when_child_ignores_stdin() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                use std::sync::Arc;
+                use std::sync::atomic::{AtomicBool, Ordering};
+                use std::time::{Duration, Instant};
+
+                let blocked_writes = Arc::new(AtomicBool::new(false));
+                let mut session = Session::start_with_probes(
+                    &command_options("/bin/sleep 30"),
+                    crate::grid::SessionSize::default(),
+                    &Fake::default(),
+                    crate::launch::LaunchProbes {
+                        blocked_writes: Some(Arc::clone(&blocked_writes)),
+                        ..crate::launch::LaunchProbes::default()
+                    },
+                )
+                .expect("sleep session should start");
+                let payload = large_paste_payload();
+                session.write_paste_checked(&payload, false).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !blocked_writes.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::thread::sleep(crate::session::tests::POLL);
+                }
+                assert!(
+                    blocked_writes.load(Ordering::SeqCst),
+                    "paste into non-reading child must block PTY writer in poll"
+                );
+                session.write(b"\x03").unwrap();
+                assert!(
+                    drain_until(&mut session, |s| s.exit().is_some()),
+                    "Ctrl+C must interrupt child even when kernel PTY input buffer is full"
+                );
+                assert!(matches!(session.exit(), Some(SessionExit::Signal(_))));
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("Ctrl+C into blocked PTY must not hang");
+            handle
+                .join()
+                .expect("sleep interrupt thread must not panic");
         }
 
         fn large_paste_payload() -> Vec<u8> {
