@@ -91,13 +91,6 @@ caller=$(pwd -P)
 [[ -z $secrets || $secrets == /* ]] || secrets=$caller/$secrets
 [[ -z $app_secrets || $app_secrets == /* ]] || app_secrets=$caller/$app_secrets
 cd /
-# Officers with the API's agent listener get the generic Subspace API skill (lib/roles.py), the payload's optional
-# entry beside the installer. Say which file is missing rather than failing the render later.
-if [[ $action != uninstall ]] &&
-    python3 -c 'import json, sys; sys.exit(0 if (json.load(open(sys.argv[1])).get("api") or {}).get("agentUrl") else 1)' "$config" 2>/dev/null &&
-    missing=$(python3 "$here/lib/payload.py" --missing) && [[ -n $missing ]]; then
-    die "The Subspace API skill ${missing#../} is missing, and api.agentUrl needs it. Copy agent-skills/ beside subspace-installer/, or remove api.agentUrl."
-fi
 if ! "$dry_run"; then
     (( EUID == 0 )) || die 'Run the installer as root.'
 fi
@@ -167,12 +160,7 @@ install_file() {
     fi
 }
 
-# The installed payload's rows (lib/payload.list), sources relative to $here, without absent optional files. An
-# unattended repair checks a bootstrap against lib/installer-payload.sha256 before reusing that bootstrap.
-payload_rows() {
-    python3 "$here/lib/payload.py"
-}
-
+# Each takes the payload's rows (lib/payload.py): <source> <installed path> <mode>, sources relative to $here.
 install_payload_files() {
     local file destination mode
     while read -r file destination mode; do
@@ -182,7 +170,8 @@ install_payload_files() {
     done <<< "$1"
 }
 
-# The manifest only describes the payload, so a new manifest alone, as from a change to install.sh or the pins,
+# The manifest lists every payload file, so an unattended repair can check a bootstrap against it before reusing that
+# bootstrap. It only describes the payload, so a new manifest alone, as from a change to install.sh or the pins,
 # restarts nothing: it is replaced without marking the install pending.
 install_payload_manifest() {
     local -a sources
@@ -556,7 +545,7 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-rows=$(payload_rows)
+rows=$(python3 "$here/lib/payload.py")
 install_payload_files "$rows"
 install_payload_manifest "$rows"
 if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
