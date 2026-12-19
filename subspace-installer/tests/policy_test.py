@@ -8,6 +8,7 @@ import json
 import os
 import pwd
 import re
+import shutil
 import ssl
 import stat
 import subprocess
@@ -477,11 +478,10 @@ class AgentEgressTests(unittest.TestCase):
             self.assertLess(rendered.index(allowance), reject)
 
 
-def copy_payload_list(copy):
-    """The payload list and its reader, which install.sh asks which optional files are missing."""
-    (copy / "lib").mkdir()
-    for name in ("lib/payload.py", "lib/payload.list"):
-        (copy / name).write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
+def copy_installer_lib(copy):
+    """The installer's lib/, whose runtime.py a dry run validates the fleet with."""
+    shutil.copytree(Path(__file__).resolve().parents[1] / "lib", copy / "lib",
+                    ignore=shutil.ignore_patterns("__pycache__"))
 
 
 class FleetPolicyTests(unittest.TestCase):
@@ -1423,7 +1423,10 @@ class FleetPolicyTests(unittest.TestCase):
             copy.mkdir()
             script = copy / "install.sh"
             script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
-            copy_payload_list(copy)
+            copy_installer_lib(copy)
+            secrets = Path(directory) / "fleet.secrets.json"
+            secrets.write_text(json.dumps(api_secrets()))
+            secrets.chmod(0o600)
             fleet = Path(directory) / "fleet.json"
             fleet.write_text(json.dumps(config))
             result = subprocess.run(["bash", str(script), "--config", str(fleet), "--dry-run"],
@@ -1446,7 +1449,10 @@ class FleetPolicyTests(unittest.TestCase):
             copy.mkdir()
             script = copy / "install.sh"
             script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
-            copy_payload_list(copy)
+            copy_installer_lib(copy)
+            secrets = Path(directory) / "fleet.secrets.json"
+            secrets.write_text(json.dumps(api_secrets()))
+            secrets.chmod(0o600)
             (Path(directory) / "fleet.json").write_text(json.dumps(config))
             result = subprocess.run(["bash", "-x", str(script), "--config", "fleet.json", "--dry-run"],
                                     cwd=directory, capture_output=True, text=True)
@@ -4276,7 +4282,7 @@ class PayloadInstallTests(unittest.TestCase):
         package = Path(__file__).resolve().parents[1]
         script = (package / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
-                            for name in ("replace_file", "install_file", "payload_rows", "install_payload_files",
+                            for name in ("replace_file", "install_file", "install_payload_files",
                                          "install_payload_manifest"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -4289,7 +4295,7 @@ class PayloadInstallTests(unittest.TestCase):
                 source.write_bytes((package / name).read_bytes())
             skill = "agent-skills/opencode/subspace-tracker/SKILL.md"
             program = (f"set -euo pipefail\nhere={here}\napp={app}\nstate={state}\nscratch={scratch}\n"
-                       f"{functions}rows=$(payload_rows)\n"
+                       f'{functions}rows=$(python3 "$here/lib/payload.py")\n'
                        'install_payload_files "$rows"\ninstall_payload_manifest "$rows"\n')
             manifest = app / "lib/installer-payload.sha256"
 
@@ -4325,7 +4331,7 @@ class PayloadInstallTests(unittest.TestCase):
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]
-        rows = re.search(r"(?ms)^payload_rows\(\) \{\n.*?^}\n", (package / "install.sh").read_text()).group(0)
+        self.assertIn('rows=$(python3 "$here/lib/payload.py")', (package / "install.sh").read_text())
         text = ("# A comment\n\n    # an indented comment\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
                 "../skill/SKILL.md lib/SKILL.md 0644 optional\n")
         with tempfile.TemporaryDirectory() as folder:
@@ -4333,30 +4339,25 @@ class PayloadInstallTests(unittest.TestCase):
             (here / "lib").mkdir(parents=True)
             (here / "lib/payload.py").write_bytes((package / "lib/payload.py").read_bytes())
             listing = here / "lib/payload.list"
-            program = f'here="$1"\n{rows}payload_rows'
 
-            def read_rows(text, *options):
+            def read_rows(text):
                 listing.write_text(text)
-                return subprocess.run(["bash", "-euc", program if not options else
-                                       f'python3 "$1/lib/payload.py" {" ".join(options)}', "payload-test", str(here)],
-                                      capture_output=True, text=True)
+                return subprocess.run([sys.executable, "-B", str(here / "lib/payload.py")], capture_output=True, text=True)
 
             def rows_of(result):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return [tuple(line.split()) for line in result.stdout.splitlines()]
 
-            # An absent optional file is neither installed nor listed, and --missing names it.
+            # An absent optional file is neither installed nor listed.
             required = [("lib/a.py", "lib/a.py", "0755"), ("install.sh", "-", "-")]
             self.assertEqual(rows_of(read_rows(text)), required)
             self.assertEqual(payload_entries(text, base=here), required)
-            self.assertEqual(rows_of(read_rows(text, "--missing")), [("../skill/SKILL.md",)])
             (here.parent / "skill").mkdir()
             (here.parent / "skill/SKILL.md").write_text("Fixture skill\n")
             present = [*required, ("../skill/SKILL.md", "lib/SKILL.md", "0644")]
             self.assertEqual(rows_of(read_rows(text)), present)
             self.assertEqual(payload_entries(text, base=here), present)
             self.assertEqual(payload_entries(text, base=here, optional=False), required)
-            self.assertEqual(rows_of(read_rows(text, "--missing")), [])
             for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra",
                          "lib/a.py lib/a.py 0644 maybe", "lib/a.py lib/a.py 0644 optional extra"):
                 with self.subTest(line=line):

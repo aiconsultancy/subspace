@@ -60,7 +60,7 @@ class ConfigTests(unittest.TestCase):
                 ({"checkIntervalSeconds": 86401}, "between 60 and 86400"),
                 ({"checkIntervalSeconds": "300"}, "between 60 and 86400"),
                 ({"model": "bad model"}, "engineer model"),
-                ({"channel": "starbase"}, r"^IRC channel must be a channel\.$"),
+                ({"channel": "starbase"}, r"^engineer\.channel must be a channel\.$"),
                 ({"deploymentRepository": "git@example.com:example/deployment.git"}, "deploymentRepository Git URL"),
                 ({"deploymentRepository": "https://user@example.com/example/deployment.git"},
                  "deploymentRepository Git URL"),

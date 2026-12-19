@@ -697,7 +697,7 @@ def gather(args, saved):
         answers.pop("vmHost", None)
     elif args.vm_host is not None:
         try:
-            answers["vmHost"] = runtime.host(args.vm_host.strip().lower())
+            answers["vmHost"] = runtime.host(args.vm_host.strip().lower(), "VM host")
         except runtime.Invalid:
             raise SetupError("--vm-host must be a DNS name or an IP address, such as fleet.example.com.") from None
     if answers.get("apiUrl"):
