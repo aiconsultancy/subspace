@@ -396,15 +396,16 @@ class InstalledFleet(unittest.TestCase):
             real_durable(path, text)
 
         for name, value in (("ETC", self.etc), ("STATE", self.state), ("SYSTEMD", self.systemd),
-                            ("SESSIONS", self.etc / "sessions"), ("SUDOERS_D", root / "sudoers.d")):
+                            ("SESSIONS", self.etc / "sessions")):
             self.start(patch.object(runtime, name, value))
+        self.start(patch.object(runtime.engineer_install, "SUDOERS_D", root / "sudoers.d"))
         # A non-enrolled render removes stale launchers and agent socket rules.
         # Redirect both APP and the paths computed from it at import time.
         self.installed_app = runtime.APP
         self.start(patch.object(runtime, "APP", root / "app"))
         self.start(patch.object(runtime, "SUBSPACE_REQUEST", runtime.APP / "bin/subspace-request"))
         self.start(patch.object(runtime, "AGENT_TMPFILES", root / "tmpfiles.d" / runtime.AGENT_TMPFILES.name))
-        self.start(patch.object(runtime, "ENGINEER_TMPFILES", root / "tmpfiles.d" / runtime.ENGINEER_TMPFILES.name))
+        self.start(patch.object(runtime.engineer_install, "TMPFILES", root / "tmpfiles.d" / "subspace-fleet-engineer.conf"))
         self.start(patch.object(runtime, "OFFICER_EXPORT_TMPFILES",
                                 root / "tmpfiles.d" / runtime.OFFICER_EXPORT_TMPFILES.name))
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))

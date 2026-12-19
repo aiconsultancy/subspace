@@ -1069,8 +1069,8 @@ esac
         rule = "ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n"
         # The audit's literal is the installer's rule, byte for byte.
         literal = re.search(r"^engineer_rule='(.*)'$", (VM / "audit.sh").read_text(), re.M).group(1)
-        self.assertEqual(literal + "\n", runtime.ENGINEER_SUDO_RULE)
-        self.assertEqual(rule, runtime.ENGINEER_SUDO_RULE)
+        self.assertEqual(literal + "\n", runtime.engineer_install.SUDO_RULE)
+        self.assertEqual(rule, runtime.engineer_install.SUDO_RULE)
         expected = "PASS  The Chief Engineer has the passwordless sudo its role needs, from its own drop-in."
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True)
         self.assertIn(expected, result.stdout)

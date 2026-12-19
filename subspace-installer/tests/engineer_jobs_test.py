@@ -63,9 +63,10 @@ else:
 class Fleet:
     def __init__(self, path):
         self.path = path
-        self.config = {"stateDir": str(path), "modelProxyPort": 8317, "model": "openai-proxy/example-model#medium",
-                       "irc": {"channel": "#example-engineering"},
-                       "components": {"subspace": {"ref": "a" * 40}}}
+        subspace = {"checkout": None, "ref": "a" * 40}
+        self.config = engineer.EngineerConfig(path, str(path / "fleet.json"), 15, {"channel": "#example-engineering"},
+                                              subspace, (engineer.GATEWAY,), (), {"subspace": subspace},
+                                              "openai-proxy/example-model#medium", 8317)
         self.scans = 0
 
     def scan(self):
@@ -75,10 +76,11 @@ class Fleet:
         return engineer.ScanResult({engineer.GATEWAY: healthy}, {"gateway endpoint": healthy, "IRC": True}, True,
                                    {engineer.GATEWAY: fault} if not healthy else {})
 
-    def installer_busy(self):
-        return False
+    def installer_lock(self):
+        return engineer.LockState.FREE
 
-    reapply_busy = installer_busy
+    def reapply_busy(self):
+        return False
 
     def root(self, *args, **kwargs):
         assert "--output-fields=MESSAGE_ID,PRIORITY" in args
@@ -97,7 +99,7 @@ class JobsTest(unittest.TestCase):
         self.cli.write_text(f"#!{sys.executable}\n" + STUB)
         self.cli.chmod(0o700)
         self.template = self.path / "template.json"
-        self.template.write_text(json.dumps({"model": self.fleet.config["model"], "providers": {"openai-proxy": {
+        self.template.write_text(json.dumps({"model": self.fleet.config.model, "providers": {"openai-proxy": {
             "package": "@opencode/ai/providers/openai-compatible/responses",
             "settings": {"baseURL": "http://127.0.0.1:8317/v1", "apiKey": "{env:CLIPROXYAPI_API_KEY}"},
             "models": {"example-model": {"name": "example-model"}},
@@ -111,7 +113,7 @@ class JobsTest(unittest.TestCase):
     def open_db(self):
         self.db = sqlite3.connect(self.path / "engineer.sqlite3")
         self.addCleanup(self.db.close)
-        self.engineer = engineer.Engineer(self.db, self.fleet, clock=lambda: self.now)
+        self.engineer = engineer.Engineer(self.db, self.fleet, self.fleet.config, clock=lambda: self.now)
 
     def rows(self, sql):
         return self.db.execute(sql).fetchall()

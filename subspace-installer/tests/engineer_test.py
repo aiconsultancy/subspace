@@ -41,6 +41,8 @@ class FleetVM:
         self.fail_to_join = False
         self.reapply_active = False
         self.installer_locked = None
+        self.lock_check_rc = None  # The lock check's own exit status, as when sudo refuses or times out.
+        self.show_rc = None  # systemctl show's exit status for fleet units, as on a D-Bus error or timeout.
         self.reapply_contended = False
         self.reload_repairs = True
         self.manifest_ok = True
@@ -67,10 +69,14 @@ class FleetVM:
             self.assert_root(root)
             assert {"-n", "-E", "75", engineer.SETUP_LOCK, engineer.INSTALL_LOCK} <= set(args)
             rc = 75 if self.installer_locked in args else 0
+            if self.lock_check_rc is not None:
+                rc = self.lock_check_rc
         elif exe == "systemctl":
             if args[1] == "show":
                 if args[-1] == engineer.REAPPLY:
                     output = "active\n" if self.reapply_active else "inactive\n"
+                elif self.show_rc is not None:
+                    rc = self.show_rc
                 elif args[-1] == engineer.GATEWAY and self.gateway_properties:
                     output = self.gateway_properties
                 elif args[-1] in self.unit_properties:
@@ -196,10 +202,14 @@ class FleetIntegrationTest(unittest.TestCase):
         self.open()
 
     def open(self):
+        """A new Engineer on the same journal, with the settings in self.vm.config as runtime.py would write them."""
         self.db = sqlite3.connect(self.path / "engineer.sqlite3")
         self.addCleanup(self.db.close)
-        fleet = engineer.Fleet(self.vm.config, self.vm.run, lambda _: self.vm.irc_up, lambda: self.now)
-        self.job = engineer.Engineer(self.db, fleet, self.vm.connect, lambda: self.now, lambda _: None)
+        self.config_path = self.path / "engineer.json"
+        self.config_path.write_text(json.dumps(self.vm.config))
+        config = engineer.load_config(self.config_path)
+        fleet = engineer.Fleet(config, self.vm.run, lambda _: self.vm.irc_up, lambda: self.now)
+        self.job = engineer.Engineer(self.db, fleet, config, self.vm.connect, lambda: self.now, lambda _: None)
 
     def rows(self, query):
         return self.db.execute(query).fetchall()
@@ -212,10 +222,8 @@ class FleetIntegrationTest(unittest.TestCase):
         daily = "subspace-fleet-engineer-daily.timer"
         disabled = "example-disabled.timer"
         self.vm.config["units"] = [timer, daily, disabled, "example-cleanup.socket", "example.target", "--bad.service"]
-        config_path = self.path / "engineer.json"
-        config_path.write_text(json.dumps(self.vm.config))
-        self.vm.config = engineer.load_config(config_path)
-        self.job.fleet.config = self.vm.config
+        self.open()
+        config_path = self.config_path
         self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
         self.vm.unit_properties[daily] = "LoadState=loaded\nActiveState=failed\nUnitFileState=enabled-runtime\n"
         self.vm.unit_properties[disabled] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
@@ -228,6 +236,7 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_unsafe_checkout_is_refused_and_journalled_before_git(self):
         self.vm.config["components"]["subspace"]["checkout"] = str(self.path / "checkout")
+        self.open()
         self.bad_gateway_unit()
         for uid, mode, unsafe_entry in ((1000, "41ed", False), (0, "41fd", False),
                                         (0, "a1ff", False), (0, "41ed", True)):
@@ -245,6 +254,7 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_protected_pinned_checkout_uses_hardened_git(self):
         self.vm.config["components"]["subspace"]["checkout"] = str(self.path / "checkout")
+        self.open()
         self.bad_gateway_unit()
         self.job.check()
         self.assertEqual(len([args for args in self.vm.commands if "/usr/bin/git" in args]), 2)
@@ -358,14 +368,38 @@ class FleetIntegrationTest(unittest.TestCase):
         config_path = self.path / "engineer.json"
         self.vm.config.pop("setupInputs")
         component = self.vm.config["components"]["subspace"]
-        for pin in (None, "a" * 40, "b" * 64, "main", "123"):
+        for pin in (None, "a" * 40, "b" * 64, "A" * 40, "main", "123"):
             component["ref"] = pin
             config_path.write_text(json.dumps(self.vm.config))
-            if pin in ("main", "123"):
-                with self.assertRaises(ValueError):
-                    engineer.load_config(config_path)
+            if pin in (None, "a" * 40):
+                self.assertEqual(engineer.load_config(config_path).subspace["ref"], pin)
             else:
-                self.assertEqual(engineer.load_config(config_path)["components"]["subspace"]["ref"], pin)
+                with self.assertRaisesRegex(engineer.InputError, "full lowercase commit SHA"):
+                    engineer.load_config(config_path)
+
+    def test_a_failed_systemctl_show_is_an_unavailable_unit_not_a_crash(self):
+        for code in (1, 125):
+            with self.subTest(code=code):
+                self.vm.show_rc = code
+                item = self.job.fleet.scan().faults[engineer.GATEWAY]
+                self.assertEqual((item.observed, item.action), ("unit unavailable", engineer.Action.OBSERVE))
+
+    def test_a_failed_lock_check_is_reported_once_and_changes_nothing(self):
+        self.vm.lock_check_rc = 1
+        self.job.check()
+        self.now += 60
+        self.job.check()
+        self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"),
+                         [(engineer.INSTALLER, "observe", "observed")])
+        self.assertEqual(len(self.vm.inbox), 1)
+        self.assertIn("could not check the installer locks", self.vm.inbox[0])
+        self.assertEqual(self.vm.repairs(), [])
+        self.assertFalse(any("show" in args for args in self.vm.commands))
+        # Once the check works again, its backoff clears, so a later failure is reported afresh.
+        self.vm.lock_check_rc = None
+        self.now += 3600
+        self.job.check()
+        self.assertEqual(self.rows("SELECT * FROM retry WHERE target='installer locks'"), [])
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 GATEWAY, TIMER = engineer.GATEWAY, "example-medical.timer"
@@ -396,7 +430,6 @@ class FakeFleet:
     """The Engineer's I/O boundary as plain state: the faults present, and whether each kind of repair works."""
 
     def __init__(self, inbox):
-        self.config = {"checkIntervalSeconds": 15, "irc": {"account": "example-engineer", "channel": "#example-fleet"}}
         self.inbox, self.units, self.faults = inbox, [GATEWAY, TIMER], {}
         self.works = dict.fromkeys(Action, True)
         self.status = None  # Every repair returns this status instead, for example BUSY.
@@ -423,8 +456,8 @@ class FakeFleet:
         # One reinstall restores every installed unit.
         return self.repair(Action.REAPPLY, [unit for unit in self.faults if unit in self.units])
 
-    def installer_busy(self):
-        return self.busy
+    def installer_lock(self):
+        return engineer.LockState.HELD if self.busy else engineer.LockState.FREE
 
     def reapply_busy(self):
         return self.reapplying
@@ -449,7 +482,11 @@ class EngineerTest(unittest.TestCase):
     def open(self):
         self.db = sqlite3.connect(self.path / "engineer.sqlite3")
         self.addCleanup(self.db.close)
-        self.job = engineer.Engineer(self.db, self.fleet, self.inbox.connect, lambda: self.now, lambda _: None)
+        config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15,
+                                         {"account": "example-engineer", "channel": "#example-fleet"},
+                                         {"checkout": None, "ref": None}, tuple(self.fleet.units), ())
+        self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now,
+                                     lambda _: None)
         self.novel = []
         self.job.novel_fault = self.novel.append
 
@@ -660,13 +697,13 @@ class LoadConfigTest(unittest.TestCase):
 
     def test_each_wrong_setting_is_named(self):
         cases = [
-            (lambda c: c.update(fleet="Example Fleet"), "fleet must be a fleet slug"),
+            (lambda c: c["components"]["subspace"].update(ref="A" * 40), "full lowercase commit SHA"),
             (lambda c: c.update(checkIntervalSeconds=0), "checkIntervalSeconds must be a positive whole number"),
             (lambda c: c.update(stateDir="relative"), "stateDir must be an absolute path"),
             (lambda c: c.update(components=[]), "components must be an object"),
             (lambda c: c.update(components={}), "components must include subspace"),
-            (lambda c: c["components"]["subspace"].update(ref="main"), "components.subspace.ref must be a full commit"),
-            (lambda c: c["components"]["subspace"].pop("ref"), "components.subspace.ref must be a full commit"),
+            (lambda c: c["components"]["subspace"].update(ref="main"), "components.subspace.ref must be a full lowercase commit"),
+            (lambda c: c["components"]["subspace"].pop("ref"), "components.subspace.ref must be a full lowercase commit"),
             (lambda c: c["components"]["subspace"].update(checkout="relative"),
              "components.subspace.checkout must be an absolute path"),
             (lambda c: c["components"]["subspace"].update(checkout=7), "components.subspace.checkout must be an absolute"),
