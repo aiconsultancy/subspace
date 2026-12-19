@@ -28,6 +28,8 @@ SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY}
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
 INSTALLER = "installer locks"
+# A failed check of those locks, with its own record, so it never silences a later report of a held lock.
+INSTALLER_CHECK = "installer lock check"
 GATEWAY_CHECK = "gateway endpoint"
 PROXY_CHECK = "model proxy"
 API_CHECK = "Subspace API"
