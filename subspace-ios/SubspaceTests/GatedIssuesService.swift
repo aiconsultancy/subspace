@@ -35,6 +35,7 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     private var observesCancellation = false
 
     private var endsStreamsAtOnce = false
+    private var nextCommentResponse: IssueDetail?
 
     init(pageSize: Int = 1) {
         base = FakeIssuesService.sample(pageSize: pageSize)
@@ -170,10 +171,20 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
         return try await base.updateIssue(request)
     }
 
+    func setNextCommentResponse(_ detail: IssueDetail?) {
+        lock.withLock { nextCommentResponse = detail }
+    }
+
     func addComment(_ request: IssueCommentCreateRequest) async throws -> IssueDetail {
         let hidden = try await gate("comment")
         let current = try await base.readIssue(id: request.issueId)
         if hidden.contains(current.fields.projectId) { throw IssueServiceError.failure(.forbidden) }
+        if let fixed = lock.withLock({ () -> IssueDetail? in
+            defer { nextCommentResponse = nil }
+            return nextCommentResponse
+        }) {
+            return fixed
+        }
         return try await base.addComment(request)
     }
 

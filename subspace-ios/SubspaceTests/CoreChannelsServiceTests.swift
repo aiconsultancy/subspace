@@ -204,13 +204,14 @@ final class CoreChannelsServiceTests: XCTestCase {
             "explicit rendered throughSeq must guard against a publish racing ahead of the task"
         )
 
-        // Backfill inserting seq 5 BEFORE the tail line still blocks a receipt for seq 4.
+        // Earlier backfill inserting a higher seq BEFORE the tail line (even outside
+        // the visible window) must NOT block a receipt at the bottom (`throughSeq: 4`).
         core.held[7]?.insert(F.line(5), at: 0)
         core.clearCalls()
         try await service.markRead("7", throughSeq: 4)
-        XCTAssertFalse(
+        XCTAssertTrue(
             core.calls.contains("read 7"),
-            "markRead must skip when a higher-seq backfilled line sits before the tail line"
+            "earlier backfill before the tail line must not block a read receipt at the bottom"
         )
 
         // When a buffer has no rendered lines, markRead without an explicit seq sends nothing.

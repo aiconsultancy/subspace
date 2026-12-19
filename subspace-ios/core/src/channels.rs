@@ -908,9 +908,8 @@ impl ChannelsClient {
             return Err(ChannelsError::BufferNotFound);
         };
         let newest = newest_seq(held);
-        let highest_unread = max_unread_seq(held);
         if let Some(visible) = max_seq
-            && highest_unread.is_some_and(|latest| latest > visible)
+            && has_unread_after(held, visible)
         {
             return Ok(());
         }
@@ -1958,13 +1957,27 @@ fn newest_seq(buffer: &Buffer) -> Option<i64> {
         .map(|entry| entry.seq)
 }
 
-fn max_unread_seq(buffer: &Buffer) -> Option<i64> {
-    buffer
-        .unread_entries
-        .iter()
-        .copied()
-        .filter(|seq| !buffer.folded.contains(seq))
-        .max()
+/// Whether any visible unread entry sits chronologically after `visible_seq`,
+/// or `visible_seq` is no longer present while visible unread entries remain.
+/// Earlier backfill (read or unread, including outside Swift's bounded window)
+/// sits before `visible_seq` and therefore never vetoes a receipt at the bottom.
+fn has_unread_after(buffer: &Buffer, visible_seq: i64) -> bool {
+    if buffer.unread_entries.is_empty() {
+        return false;
+    }
+    let mut saw_unread = false;
+    for entry in buffer.entries.iter().rev() {
+        if buffer.folded.contains(&entry.seq) {
+            continue;
+        }
+        if entry.seq == visible_seq {
+            return saw_unread;
+        }
+        if buffer.unread_entries.contains(&entry.seq) {
+            saw_unread = true;
+        }
+    }
+    saw_unread
 }
 
 fn build_snapshot(model: &mut ChannelsModel) -> ChannelsSnapshot {
@@ -5930,58 +5943,58 @@ mod tests {
             .unwrap();
         assert_eq!(current_buf.unread_count, 0);
 
-        // Deliver m3 at 12:00:05Z (unread = 1, tail = seq 3), then backfill m2 at 12:00:03Z
-        // (after the 12:00:01Z read marker, BEFORE tail m3!). Backfill inserts m2 before m3
-        // with a higher seq without changing the tail line's seq; a receipt for m3's seq must
-        // not clear the backfilled unread line.
+        // Add >200 newer lines plus an UNREAD earlier backfill BEFORE the start of
+        // Swift's 200-line window (whose seq is higher than the tail line):
+        // reaching the bottom (`tail_seq`) must clear the badge instead of getting stuck.
         {
             let mut model = client.inner.model.lock().unwrap();
             let generation = model.configs.values().next().unwrap().generation;
             let key = model.buffers.key(buffer.id).unwrap();
-            super::apply_updates(
-                &mut model,
-                vec![
-                    (
-                        Some(generation),
-                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
-                            make_line("m3", "2026-12-09T12:00:05Z", "latest"),
-                        )),
-                    ),
-                    (
-                        Some(generation),
-                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Backfill {
-                            buffer: key,
-                            lines: vec![make_line(
-                                "m-backfill",
-                                "2026-12-09T12:00:03Z",
-                                "missed earlier",
-                            )],
-                        }),
-                    ),
-                ],
-                chrono::Utc::now(),
-            );
+            let mut updates = Vec::new();
+            for offset in 0..205 {
+                let ts = chrono::DateTime::parse_from_rfc3339("2026-12-09T12:00:05Z")
+                    .unwrap()
+                    .with_timezone(&chrono::Utc)
+                    + chrono::Duration::seconds(offset);
+                updates.push((
+                    Some(generation),
+                    subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
+                        make_line(&format!("m-win-{offset}"), &ts.to_rfc3339(), "window fill"),
+                    )),
+                ));
+            }
+            updates.push((
+                Some(generation),
+                subspace_client_irc::Update::Event(subspace_client_irc::Event::Backfill {
+                    buffer: key,
+                    lines: vec![make_line(
+                        "m-backfill-outside-window",
+                        "2026-12-09T12:00:03Z",
+                        "unread earlier outside 200-line window",
+                    )],
+                }),
+            ));
+            super::apply_updates(&mut model, updates, chrono::Utc::now());
         }
-        let after_backfill = client.lines(buffer.id, IrcLineAnchor::Newest, 10).unwrap();
-        let tail_seq = after_backfill.last().unwrap().seq;
-        let backfill_max_seq = after_backfill.iter().map(|line| line.seq).max().unwrap();
+        let window_200 = client.lines(buffer.id, IrcLineAnchor::Newest, 200).unwrap();
+        let tail_seq = window_200.last().unwrap().seq;
+        let all_lines = client.lines(buffer.id, IrcLineAnchor::Newest, 250).unwrap();
+        let backfill_seq = all_lines
+            .iter()
+            .find(|line| line.msgid.as_deref() == Some("m-backfill-outside-window"))
+            .unwrap()
+            .seq;
         assert!(
-            backfill_max_seq > tail_seq,
-            "backfilled earlier line must have a higher seq than the tail line"
+            backfill_seq > tail_seq,
+            "earlier unread backfill outside the 200-line window has a higher seq than tail"
+        );
+        assert!(
+            !window_200.iter().any(|line| line.seq == backfill_seq),
+            "backfill line must sit outside the 200-line window"
         );
 
+        // Receipt at the bottom (`tail_seq`) succeeds despite the higher-seq earlier unread backfill.
         client.mark_read_through(buffer.id, Some(tail_seq)).unwrap();
-        let still_unread = client
-            .snapshot()
-            .buffers
-            .into_iter()
-            .find(|candidate| candidate.id == buffer.id)
-            .unwrap();
-        assert_eq!(still_unread.unread_count, 2);
-
-        client
-            .mark_read_through(buffer.id, Some(backfill_max_seq))
-            .unwrap();
         let cleared = client
             .snapshot()
             .buffers
@@ -5990,8 +6003,7 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.unread_count, 0);
 
-        // An already-read backfill line (older than the read marker) gets an even higher seq,
-        // yet must NOT veto a receipt for a subsequent visible unread message.
+        // An already-read backfill line (older than the read marker) also never vetoes a receipt.
         {
             let mut model = client.inner.model.lock().unwrap();
             let generation = model.configs.values().next().unwrap().generation;
@@ -6002,7 +6014,7 @@ mod tests {
                     (
                         Some(generation),
                         subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
-                            make_line("m4", "2026-12-09T12:00:10Z", "visible unread"),
+                            make_line("m4", "2026-12-09T12:10:10Z", "visible unread"),
                         )),
                     ),
                     (
@@ -6022,7 +6034,8 @@ mod tests {
         }
         let lines_after_old_backfill = client.lines(buffer.id, IrcLineAnchor::Newest, 10).unwrap();
         let m4_seq = lines_after_old_backfill.last().unwrap().seq;
-        let old_read_seq = lines_after_old_backfill
+        let all_after_old = client.lines(buffer.id, IrcLineAnchor::Newest, 300).unwrap();
+        let old_read_seq = all_after_old
             .iter()
             .find(|line| line.msgid.as_deref() == Some("m-old-read"))
             .unwrap()

@@ -130,8 +130,8 @@ final class CoreChannelsService: ChannelsService {
         let visibleSeq = throughSeq ?? snapshot.networks
             .flatMap(\.buffers)
             .first { $0.id == bufferID }?
-            .lines.compactMap { Int64($0.id) }
-            .max()
+            .lines.last
+            .flatMap { Int64($0.id) }
         guard let visibleSeq else { return }
         try await worker.markRead(bufferID, visibleSeq: visibleSeq)
     }
@@ -213,7 +213,7 @@ private actor CoreChannelsWorker {
 
     func markRead(_ bufferID: String, visibleSeq: Int64?) throws {
         let id = try bufferIDValue(for: bufferID)
-        if let visibleSeq, let held = lastSeq[id], held > visibleSeq {
+        if let visibleSeq, let held = lastSeq[id], held != visibleSeq {
             return
         }
         try client.markReadThrough(buffer: id, maxSeq: visibleSeq)

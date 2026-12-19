@@ -283,8 +283,12 @@ final class IssuesStoreLiveTests: XCTestCase {
         let edited = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: target.id, title: "Updated live"))
         pagedService.send(.issueChanged(change(edited, version: edited.fields.version)))
         await eventually {
-            pagedStore.snapshot.rows.contains { $0.id == target.id && $0.title == "Updated live" }
+            let groupCount = pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count ?? 0
+            let terminalMore = pagedStore.snapshot.groups.first { $0.key == terminal.key }?.more
+            return pagedStore.snapshot.rows.contains { $0.id == target.id && $0.title == "Updated live" }
                 && !pagedStore.snapshot.listLoading
+                && groupCount >= countAfterPage
+                && terminalMore != .unread
         }
 
         let reloadedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == pagedGroup.key })
@@ -404,7 +408,9 @@ final class IssuesStoreLiveTests: XCTestCase {
         for pendingPage in pagedService.pending where pendingPage.kind == "page" {
             pagedService.release(pendingPage.id, .fail(.failure(.offline)))
         }
-        await eventually { !pagedStore.snapshot.listLoading }
+        await eventually {
+            pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.more == .failed
+        }
 
         XCTAssertEqual(pagedStore.snapshot.phase, .ready, "one failed continuation must not discard a fresh list")
         XCTAssertTrue(
@@ -563,17 +569,128 @@ final class IssuesStoreLiveTests: XCTestCase {
         pagedService.release(kind: "read")
         await eventually { pagedStore.snapshot.rows.first { $0.id == openRow.id }?.title == "Newer open title" }
 
-        // Now let the paginated live reload commit; it must not regress openRow's newer title.
+        // Now let the continuation page settle; it must not regress openRow's newer title.
         for id in pendingPageIDs { pagedService.release(id) }
         await eventually {
             pagedService.release(kind: "page")
-            return !pagedStore.snapshot.listLoading
+            return pagedService.pending.isEmpty
+                && (pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count ?? 0) >= 2
         }
         XCTAssertEqual(
             pagedStore.snapshot.rows.first { $0.id == openRow.id }?.title,
             "Newer open title",
             "paginated live reload must not clobber a newer row version from an open detail read"
         )
+        pagedStore.end()
+    }
+
+    func testStaleWriteDoesNotEvictFreshlyReopenedClosedDetail() async throws {
+        let target = try XCTUnwrap(store.snapshot.rows.first { $0.id != "issue-sub-101" })
+        service.setPassThrough(true)
+        await store.open(target.id)
+        let loaded = try XCTUnwrap(store.snapshot.details[target.id])
+        store.drafts.comments[target.id] = "Delayed comment"
+        service.setNextCommentResponse(loaded)
+
+        // Gate the comment write (will return stale version v), switch away, deliver live event
+        // (v+1), reopen target to cache fresh v+1 detail, switch away, then settle the old write.
+        service.setPassThrough(false)
+        let commentTask = Task { await self.store.comment(on: target.id) }
+        try await waitFor("comment")
+        let commentCallID = try XCTUnwrap(service.pending.first { $0.kind == "comment" }?.id)
+
+        service.setPassThrough(true)
+        await store.open("issue-sub-101")
+        service.setPassThrough(false)
+        let freshEdit = try XCTUnwrap(service.base.simulateServerEdit(issueId: target.id, title: "Fresh v+1"))
+        service.send(.issueChanged(change(freshEdit, version: freshEdit.fields.version)))
+        try await waitFor("list")
+
+        service.setPassThrough(true)
+        await store.open(target.id)
+        let reopenedVersion = try XCTUnwrap(store.snapshot.details[target.id]?.fields.version)
+        XCTAssertEqual(reopenedVersion, freshEdit.fields.version)
+        await store.open("issue-sub-101")
+        service.setPassThrough(false)
+
+        service.release(commentCallID)
+        await commentTask.value
+        XCTAssertEqual(
+            store.snapshot.details[target.id]?.fields.version,
+            freshEdit.fields.version,
+            "stale write response must not evict a newer cached detail fetched after invalidation"
+        )
+        await serve(until: { !self.store.snapshot.listLoading })
+    }
+
+    func testLiveReloadPublishesFirstPageImmediatelyAndDeduplicatesMovedIssue() async throws {
+        let pagedService = GatedIssuesService(pageSize: 1)
+        let pagedStore = IssuesStore(
+            service: pagedService,
+            drafts: DraftStore(),
+            debounce: .zero,
+            sleep: { _ in }
+        )
+        pagedService.setPassThrough(true)
+        await pagedStore.select(tab: .all)
+
+        let pagedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
+        await pagedStore.loadMore(group: pagedGroup.key)
+        let terminal = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .unread })
+        await pagedStore.loadMore(group: terminal.key)
+        let terminalState = try XCTUnwrap(
+            pagedStore.snapshot.groups.first { $0.key == terminal.key }?.rows.first?.state
+        )
+
+        pagedStore.setForeground(true)
+        await eventually { !pagedService.openSubscriptions.isEmpty }
+
+        // Trigger a live reload via a closed issue; release catalogue + list while holding pages.
+        let movedRow = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.first)
+        let edited = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: movedRow.id, title: "First page fresh"))
+        pagedService.setPassThrough(false)
+        pagedService.send(.issueChanged(change(edited, version: edited.fields.version)))
+
+        let sawPage = await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "list")
+            return pagedService.pending.contains { $0.kind == "page" }
+        }
+        XCTAssertTrue(sawPage)
+        // Fresh first page must already be published with listLoading == false while continuations wait.
+        XCTAssertFalse(pagedStore.snapshot.listLoading, "first page must publish before continuations finish")
+        XCTAssertTrue(
+            pagedStore.snapshot.rows.contains { $0.id == movedRow.id && $0.title == "First page fresh" },
+            "fresh first page rows must appear immediately"
+        )
+
+        // Move movedRow into the terminal group before its continuation page executes.
+        _ = pagedService.base.simulateServerEdit(issueId: movedRow.id, state: terminalState)
+        pagedService.setPassThrough(true)
+        for pending in pagedService.pending { pagedService.release(pending.id) }
+        await eventually {
+            pagedService.pending.isEmpty
+                && pagedStore.snapshot.groups.first { $0.key == terminal.key }?.more != .unread
+        }
+        // If movedRow sits on a later page of the terminal group, manual loadMore must also
+        // work immediately and deduplicate across workflow groups.
+        while pagedStore.snapshot.groups.first(where: { $0.key == terminal.key })?.rows.contains(where: { $0.id == movedRow.id }) != true,
+              pagedStore.snapshot.groups.first(where: { $0.key == terminal.key })?.more == .available
+        {
+            await pagedStore.loadMore(group: terminal.key)
+        }
+        XCTAssertTrue(
+            pagedStore.snapshot.groups.first { $0.key == terminal.key }?.rows.contains { $0.id == movedRow.id } == true,
+            "moved issue must appear in its destination terminal group"
+        )
+
+        let occurrences = pagedStore.snapshot.rows.filter { $0.id == movedRow.id }
+        XCTAssertEqual(
+            occurrences.count,
+            1,
+            "an issue that moved between groups during pagination must not appear in two groups"
+        )
+        XCTAssertEqual(occurrences.first?.state.id, terminalState.id)
         pagedStore.end()
     }
 

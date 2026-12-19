@@ -224,7 +224,7 @@ final class ChannelsViewModel {
               let buffer = selectedBuffer,
               !buffer.lines.isEmpty,
               buffer.unread > 0 || buffer.mentions > 0 else { return }
-        let throughSeq = buffer.lines.compactMap { Int64($0.id) }.max()
+        let throughSeq = buffer.lines.last.flatMap { Int64($0.id) }
         Task { await markRead(buffer.id, throughSeq: throughSeq) }
     }
 
