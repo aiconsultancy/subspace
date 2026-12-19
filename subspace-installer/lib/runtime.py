@@ -44,7 +44,8 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import Invalid, absolute, channel, host, port, require
+from fleet_validate import Invalid, absolute, account as irc_account, channel, host, port, require
+from fleet_validate import member_id as validate_member_id, slug as fleet_slug
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -132,7 +133,6 @@ STARGATE_MAIN = "src/main.ts"
 ENGINE_PORTS = "engine-ports.json"
 # Matches the Ergo container's service group in subspace-irc/Dockerfile.
 ERGO_GID = 10001
-ACCOUNT = r"[a-zA-Z][a-zA-Z0-9_-]{0,31}"
 ERGO_ACCOUNT = r"[a-z][a-z0-9_-]{0,31}"
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 FAMILIES = {"claude": "claude-sonnet-5-5", "codex": "gpt-5.4"}
@@ -274,9 +274,9 @@ def ip(value):
     return str(ipaddress.ip_address(string(value, "IP address")))
 
 
-def absolute_file(value, check=True):
-    value = absolute(string(value, "absolute file path", 1024), "file path")
-    require(not check or Path(value).is_file(), "Expected an existing absolute file path.")
+def absolute_file(value, label, check=True):
+    value = absolute(string(value, label, 1024), label)
+    require(not check or Path(value).is_file(), f"{label} must name an existing file.")
     return value
 
 
@@ -313,16 +313,19 @@ def member(value):
     require(not isinstance(value, dict) or "crewGitHubApps" not in value,
             "Remove crewGitHubApps: crew run as their captain and commit and push with the captain's githubApp.")
     value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling serviceTokenClientId sessionRoot slack memory", ["id", "name"])
-    pattern(value["id"], r"[a-z][a-z0-9-]{0,19}", "member ID")
+    validate_member_id(value["id"])
     require(not value["id"].startswith("fleet-"), "Member IDs cannot start with fleet-.")
     require(value["id"] != SENTRY_TOKEN[0], "The medical member ID is reserved for integration credentials.")
     require(value["id"] not in {"all", "captain"}, "The member IDs all and captain are reserved for crew messaging.")
     string(value["name"], "member name")
     # An officer's IRC account: its ID in a fleet with plain names, where it may be left out (validate()).
-    require("account" not in value or isinstance(value["account"], str) and re.fullmatch(ACCOUNT, value["account"]),
-            f"Invalid SASL account for member {value['id']}: start with a letter and use at most "
-            f"{standard_channels.MAX_ACCOUNT} letters, digits, hyphens or underscores, the IRC limit for "
-            "accounts and nicks.")
+    if "account" in value:
+        try:
+            irc_account(value["account"])
+        except Invalid:
+            raise Invalid(f"Invalid SASL account for member {value['id']}: start with a letter and use at most "
+                          f"{standard_channels.MAX_ACCOUNT} letters, digits, hyphens or underscores, the IRC limit for "
+                          "accounts and nicks.") from None
     # A member's channel, if given, must be its standard channel; validate() checks it against the roster.
     if "git" in value:
         git = fields(value["git"], "git", "email signingKey")
@@ -380,7 +383,7 @@ def slack_participants(value, label, operators):
     require(not set(settings["users"]) & set(operators), f"{label} and operator users must be disjoint.")
     backend = fields(settings["backend"], f"{label}.backend", "url directory agent model", ["url", "directory"])
     url(backend["url"], f"{label}.backend.url", loopback_http=True, paths=("", "/"))
-    absolute_file(backend["directory"], check=False)
+    absolute_file(backend["directory"], f"{label}.backend.directory", check=False)
     if "agent" in backend:
         string(backend["agent"], f"{label}.backend.agent")
     if "model" in backend:
@@ -594,7 +597,7 @@ def irc_config(value, slug, check_files, plain=False, *, signed_api=False):
     require(isinstance(allowed, list) and (permissions_from_api or allowed) and len(allowed) <= 50,
             "Specify 1 to 50 allowed IRC accounts for standalone permissions.")
     for account in allowed:
-        pattern(account, ACCOUNT, "allowed IRC account")
+        irc_account(account, "allowed IRC account")
     require(len({name.lower() for name in allowed}) == len(allowed), "Allowed IRC accounts must be unique.")
     irc = {
         "mode": mode, "host": server_host, "port": server_port, "tls": tls, "allowedAccounts": allowed,
@@ -607,7 +610,7 @@ def irc_config(value, slug, check_files, plain=False, *, signed_api=False):
             require(value[key] == irc[key], not_standard(slug, label, value[key], irc[key], plain))
     if "caFile" in value:
         require(tls, "IRC caFile requires TLS.")
-        irc["caFile"] = absolute_file(value["caFile"], check_files)
+        irc["caFile"] = absolute_file(value["caFile"], "irc.caFile", check_files)
     if "compose" in value:
         require(mode == "local", "IRC compose settings require local mode.")
     if mode == "local":
@@ -615,7 +618,7 @@ def irc_config(value, slug, check_files, plain=False, *, signed_api=False):
         irc["compose"] = source({key: compose[key] for key in ("repo", "ref") if key in compose}, "IRC source", SUBSPACE_REPO)
         for key in ("tlsCert", "tlsKey", "localApiIrcHook"):
             if key in compose:
-                irc["compose"][key] = absolute_file(compose[key], check_files)
+                irc["compose"][key] = absolute_file(compose[key], f"irc.compose.{key}", check_files)
         bind = ip(compose.get("tlsBind", LOOPBACK))
         require(bind == LOOPBACK or {"tlsCert", "tlsKey", "serverName"} <= compose.keys(), "An exposed IRC TLS listener requires tlsCert, tlsKey and serverName.")
         require(("tlsCert" in compose) == ("tlsKey" in compose), "Specify both IRC TLS files.")
@@ -1217,7 +1220,7 @@ def teams_project_chat(value, channels):
     chat = fields(value, "Teams projectChatAccess", "baseUrl signingKeyPath managedIdentity routes headersEnv",
                   ["baseUrl", "signingKeyPath", "managedIdentity", "routes"])
     url(chat["baseUrl"], "Teams project chat URL")
-    absolute_file(chat["signingKeyPath"], False)
+    absolute_file(chat["signingKeyPath"], "Teams projectChatAccess.signingKeyPath", check=False)
     identity = fields(chat["managedIdentity"], "Teams managed identity", "clientId resource", ["clientId", "resource"])
     pattern(identity["clientId"], UUID, "Teams managed identity client ID")
     string(identity["resource"], "Teams managed identity resource", 1024)
@@ -1706,7 +1709,7 @@ def require_reply_dispatch(dispatch, audit_channel):
 
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
     cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites loopbackGateway impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
-    slug = pattern(cfg["slug"], r"[a-z0-9][a-z0-9-]{0,34}", "fleet slug")
+    slug = fleet_slug(cfg["slug"])
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
     naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
                      "officerNames (plain or prefixed)")

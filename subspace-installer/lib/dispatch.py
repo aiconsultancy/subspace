@@ -13,7 +13,8 @@ import tarfile
 import tempfile
 
 from payload import payload_entries
-from runtime import Invalid, app_keys, extra_sources, fields, pattern, read_json, require, validate
+from fleet_validate import Invalid
+from runtime import app_keys, extra_sources, fields, pattern, read_json, require, validate
 from runtime import IRC_CLIENT_PEM, irc_bundles
 
 

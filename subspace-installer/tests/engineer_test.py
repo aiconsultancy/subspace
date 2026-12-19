@@ -14,6 +14,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
+from fleet_validate import Invalid  # noqa: E402
+from irc_client import IrcSettings  # noqa: E402
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 GATEWAY, TIMER = engineer.GATEWAY, "example-medical.timer"
@@ -69,9 +71,8 @@ class FleetVM:
             if locked:
                 return CompletedProcess(args, 75, "", "")
             if args[0] == "/bin/sh":
-                assert args[1:4] == ("-c", '"$1" reset-failed -- "$3"; exec "$1" "$2" -- "$3"', "engineer-unit-repair")
-                program, verb, unit = args[4:]
-                args = (program, verb, "--", unit)
+                assert args[1:4] == ("-c", engineer.LOCKED_REPAIR, "engineer-unit-repair")
+                args = args[4:]
             exe = Path(args[0]).name
         if exe in {"cat", "test"}:
             self.assert_root(root)
@@ -230,11 +231,12 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.unit_properties[disabled] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
         self.job.check()
         self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, *engineer.INSTALLER_LOCKS, "/bin/sh", "-c",
-                                             engineer.RESET_AND_REPAIR, "engineer-unit-repair", engineer.SYSTEMCTL,
-                                             "start", unit) for unit in (timer, daily)])
+                                             engineer.LOCKED_REPAIR, "engineer-unit-repair", engineer.SYSTEMCTL,
+                                             "start", "--", unit) for unit in (timer, daily)])
         status = json.loads(check_output([sys.executable, "-B", engineer.__file__, "status", "--config", config_path]))
         self.assertEqual(status["skippedUnits"], ["example-cleanup.socket", "example.target", "--bad.service"])
         self.assertTrue(all(status["lastPass"]["checks"][unit] for unit in (timer, daily)))
+        self.assertTrue(status["lastRun"]["verification"]["checks"][daily])
 
     def test_an_unsafe_configured_checkout_is_refused_before_its_manifest(self):
         self.vm.config["components"]["subspace"]["checkout"] = str(self.path / "checkout")
@@ -296,8 +298,8 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.gateway_setting_broken = False
         self.job.check()
         self.assertEqual(self.vm.repairs(), [(*engineer.SUDO, *engineer.INSTALLER_LOCKS, "/bin/sh", "-c",
-                                             engineer.RESET_AND_REPAIR, "engineer-unit-repair", engineer.SYSTEMCTL,
-                                             "restart", engineer.GATEWAY)])
+                                             engineer.LOCKED_REPAIR, "engineer-unit-repair", engineer.SYSTEMCTL,
+                                             "restart", "--", engineer.GATEWAY)])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
 
     def test_proxy_endpoint_fault_is_not_marked_healthy_by_active_unit(self):
@@ -332,6 +334,7 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_wrong_installed_shapes_are_fleet_config_faults(self):
         cases = [(self.vm.config["fleetConfig"], "[]"),
+                 (self.vm.config["fleetConfig"], json.dumps({**self.vm.settings, "rearAdmiral": {"id": "a" * 21}})),
                  (self.vm.config["fleetConfig"], json.dumps({**self.vm.settings, "proxy": {"port": True}})),
                  (self.vm.config["fleetConfig"], json.dumps({**self.vm.settings, "proxy": {"port": 65536}})),
                  (str(engineer.ETC / "stargate.json"), '{"dashboard":true,"dataDirectory":[]}'),
@@ -365,13 +368,22 @@ class FleetIntegrationTest(unittest.TestCase):
                          engineer.Repair(engineer.RepairStatus.FAILED, "installer reapply did not complete"))
         self.vm.repair_works = True
         self.assertEqual(self.job.fleet.reapply().status, engineer.RepairStatus.APPLIED)
-        self.assertEqual(self.job.fleet.start_unit(engineer.GATEWAY, engineer.Action.RELOAD).status,
+        self.assertEqual(self.job.fleet.repair(fault(action=Action.RELOAD)).status,
                          engineer.RepairStatus.APPLIED)
-        self.assertEqual(self.vm.commands[-1], (*engineer.SUDO, *engineer.INSTALLER_LOCKS,
-                                                engineer.SYSTEMCTL, "daemon-reload"))
+        self.assertEqual(self.vm.commands[-1], (*engineer.SUDO, *engineer.INSTALLER_LOCKS, "/bin/sh", "-c",
+                                                engineer.LOCKED_REPAIR, "engineer-unit-repair", engineer.SYSTEMCTL,
+                                                "daemon-reload"))
         self.vm.installer_locked = engineer.INSTALL_LOCK
-        self.assertEqual(self.job.fleet.start_unit(engineer.GATEWAY, engineer.Action.RESTART).status,
+        self.assertEqual(self.job.fleet.repair(fault()).status,
                          engineer.RepairStatus.BUSY)
+
+    def test_locked_command_does_not_pass_through_a_childs_exit_75(self):
+        child = self.path / "systemctl"
+        child.write_text("#!/bin/sh\nexit 75\n")
+        child.chmod(0o755)
+        for args in (("daemon-reload",), ("restart", "--", GATEWAY)):
+            result = subprocess.run(["sh", "-c", engineer.LOCKED_REPAIR, "repair", child, *args], check=False)
+            self.assertEqual(result.returncode, 1)
 
     def test_mismatched_bootstrap_manifest_prevents_reapply(self):
         self.bad_gateway_unit()
@@ -391,7 +403,7 @@ class FleetIntegrationTest(unittest.TestCase):
             if pin in (None, "a" * 40):
                 self.assertEqual(engineer.load_config(config_path).checkout, self.path / "bootstrap")
             else:
-                with self.assertRaisesRegex(engineer.InputError, "full lowercase commit SHA"):
+                with self.assertRaisesRegex(Invalid, "full lowercase commit SHA"):
                     engineer.load_config(config_path)
 
     def test_irc_probe_connects_to_the_normalised_configured_host(self):
@@ -467,7 +479,7 @@ class Inbox:
     @contextmanager
     def connect(self, config, realname):
         assert realname == "Subspace Chief Engineer"
-        assert config["account"] == "example-engineer"
+        assert config.account == "example-engineer"
         if not self.up or self.fail_to_join:
             raise OSError("IRC unavailable")
         yield self
@@ -495,7 +507,7 @@ class FakeFleet:
         units = {unit: unit not in self.faults for unit in self.units}
         return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, dict(self.faults))
 
-    def repair(self, action, targets):
+    def apply(self, action, targets):
         self.repairs.append((action, targets[0] if action is not Action.REAPPLY else None))
         if self.status:
             return engineer.Repair(self.status, "installer busy" if self.status is RepairStatus.BUSY else None)
@@ -505,12 +517,11 @@ class FakeFleet:
             self.faults.pop(target, None)
         return engineer.Repair(RepairStatus.APPLIED)
 
-    def start_unit(self, unit, action):
-        return self.repair(action, [unit])
-
-    def reapply(self):
+    def repair(self, fault):
+        if fault.action is not Action.REAPPLY:
+            return self.apply(fault.action, [fault.key])
         # One reinstall restores every installed unit.
-        repair = self.repair(Action.REAPPLY, [unit for unit in self.faults if unit in self.units])
+        repair = self.apply(Action.REAPPLY, [unit for unit in self.faults if unit in self.units])
         if self.after_reapply:
             self.after_reapply()
         return repair
@@ -545,8 +556,8 @@ class EngineerTest(unittest.TestCase):
         self.db = sqlite3.connect(self.path / "engineer.sqlite3")
         self.addCleanup(self.db.close)
         config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15,
-                                         engineer.IrcSettings("irc.example.com", 6697, True, "example-engineer",
-                                                              "fixture-password", "#example-fleet"),
+                                         IrcSettings("irc.example.com", 6697, True, "example-engineer",
+                                                     "fixture-password", "#example-fleet"),
                                          None, tuple(self.fleet.units), ())
         self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now,
                                      lambda _: None)
@@ -637,10 +648,7 @@ class EngineerTest(unittest.TestCase):
 
     def test_an_interrupted_repair_is_observed_and_not_replayed(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
-        self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) VALUES (?, ?, ?, ?, ?, ?)",
-                        (GATEWAY, 1000, "failed", "drift", "reapply", "started"))
-        self.db.execute("INSERT INTO retry VALUES (?, 'reapply', 1, 1060, 'started')", (GATEWAY,))
-        self.db.commit()
+        self.job.journal.begin(self.fleet.faults[GATEWAY])
         self.fleet.reapplying = True
         self.passes(1120)
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
@@ -649,6 +657,18 @@ class EngineerTest(unittest.TestCase):
         self.assertEqual(self.fleet.repairs, [])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("unresolved",)])
         self.assertEqual(len(self.inbox.messages), 1)
+
+    def test_a_brief_lock_does_not_recharge_an_expired_high_backoff(self):
+        self.fleet.faults[GATEWAY] = fault()
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 7, 999, 'restored')", (GATEWAY,))
+        self.db.commit()
+        self.fleet.status = RepairStatus.BUSY
+        self.passes(1000)
+        self.assertEqual(self.rows("SELECT attempts, after, outcome FROM retry"), [(7, 999, "restored")])
+        self.fleet.status = None
+        self.passes(1001)
+        self.assertEqual(self.rows("SELECT outcome FROM runs ORDER BY id"), [("deferred",), ("restored",)])
+        self.assertEqual(self.rows("SELECT attempts FROM retry"), [(8,)])
 
     def test_offline_repairs_queue_their_reports_until_irc_returns(self):
         self.inbox.up = False
@@ -762,6 +782,19 @@ class EngineerTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
             engineer_journal.prepare(self.db)
 
+    def test_status_never_creates_or_upgrades_the_journal(self):
+        path = self.path / "absent.sqlite3"
+        self.assertEqual(engineer_journal.Journal.summary_at(path), {"lastPass": None, "lastRun": None, "reports": {}})
+        self.assertFalse(path.exists())
+        path.touch()
+        with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
+            engineer_journal.Journal.summary_at(path)
+        self.assertEqual(path.read_bytes(), b"")
+        database = self.path / "engineer.sqlite3"
+        with engineer_journal.Journal.read_only(database) as journal:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+                journal.set_status("fixture", True)
+
 
 class ClassifyTest(unittest.TestCase):
     def test_systemd_properties_map_to_skip_fault_or_health(self):
@@ -848,7 +881,7 @@ class LoadConfigTest(unittest.TestCase):
                     config = self.config()
                     change(config)
                     path.write_text(json.dumps(config))
-                    with self.assertRaisesRegex(engineer.InputError, message):
+                    with self.assertRaisesRegex(Invalid, message):
                         engineer.load_config(path)
             path.write_text(json.dumps({**self.config(), "irc": {**self.config()["irc"], "host": ""}}))
             result = subprocess.run([sys.executable, "-B", engineer.__file__, "status", "--config", path],

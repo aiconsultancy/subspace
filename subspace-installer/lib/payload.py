@@ -1,6 +1,7 @@
 """Parse the fleet installer's payload list without loading the installer. Standard library only."""
 
 from pathlib import Path
+import sys
 
 PAYLOAD_MODES = {"-", "0644", "0755"}
 
@@ -18,3 +19,11 @@ def payload_entries(text=None):
                              "of 0644 or 0755, or - - for a file the installer reads where it is.")
         entries.append(tuple(words))
     return entries
+
+
+if __name__ == "__main__":
+    try:
+        for row in payload_entries():
+            print(*row)
+    except (OSError, ValueError) as error:
+        sys.exit(f"subspace-fleet: {error}")

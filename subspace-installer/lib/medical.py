@@ -17,7 +17,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from irc_client import IrcError, connection
+from irc_client import LINE_LIMIT, IrcError, IrcSettings, connection
 
 
 PAGE_LIMIT = 3
@@ -188,7 +188,7 @@ def parse_issue(config, row, status, cutoff):
         issue = Issue(project, issue_id, last_seen, row["level"], link or "", regression)
         if status == "unresolved":
             wire = f"PRIVMSG {config['irc']['channel']} :{alert_text(config, issue)}\r\n"
-            if len(wire.encode()) > 512:
+            if len(wire.encode()) > LINE_LIMIT:
                 raise PollError("Sentry issue alert exceeded the IRC message limit.")
         return issue
     except PollError:
@@ -286,9 +286,10 @@ def save_state(db, state_key, pending, outage, retry_at):
 def report(db, config, state_key, pending, outage, retry_at, healthy):
     if not pending and outage != "pending" and (outage != "reported" or not healthy):
         return 0
-    room = config["irc"]["channel"]
+    settings = IrcSettings.from_mapping(config["irc"])
+    room = settings.channel
     count = len(pending)
-    with connection(config["irc"], "Medical ship") as irc:
+    with connection(settings, "Medical ship") as irc:
         if outage == "pending":
             irc.announce(room, POLL_FAILED)
             outage = "reported"

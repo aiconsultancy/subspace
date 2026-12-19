@@ -19,7 +19,8 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import irc_client
 import medical
-from runtime import Invalid, integrations_config, medical_config, member
+from fleet_validate import Invalid
+from runtime import integrations_config, medical_config, member
 
 
 ISSUES = "/api/0/organizations/your-org/issues/"
@@ -71,7 +72,8 @@ class MedicalTest(TestCase):
         self.port = self.server.server_port
         self.config = {"baseUrl": f"http://127.0.0.1:{self.port}", "organisation": "your-org",
                        "projects": ["your-project"], "environment": "production", "token": "fixture-read-token",
-                       "irc": {"channel": "#test"}, "target": "example-officer"}
+                       "irc": {"host": "irc.example.com", "port": 6697, "tls": True, "account": "fixture-medical",
+                               "password": "fixture-password", "channel": "#test"}, "target": "example-officer"}
         self.now = time() - 60
         self.messages = []
         self.enterContext(patch.object(medical, "connection", self.connect))
@@ -79,7 +81,7 @@ class MedicalTest(TestCase):
     @contextmanager
     def connect(self, config, realname):
         self.assertEqual(realname, "Medical ship")
-        self.assertEqual(config["channel"], "#test")
+        self.assertEqual(config.channel, "#test")
         yield self
 
     def announce(self, room, message):

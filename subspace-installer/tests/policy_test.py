@@ -31,7 +31,8 @@ from payload import payload_entries
 import roles
 from roles import default_permissions
 import runtime
-from runtime import Invalid, repository_config, toolchain_config, validate
+from fleet_validate import Invalid
+from runtime import repository_config, toolchain_config, validate
 import standard_channels
 import workspaces
 
@@ -4246,11 +4247,28 @@ class IrcCertificateTests(unittest.TestCase):
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
+    def test_exit_75_is_reserved_for_installer_lock_contention(self):
+        import fcntl
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        cleanup = re.search(r"(?ms)^finish_install\(\) \{\n.*?^}\n", script).group(0)
+        start = script.index("exec 9>/run/lock/subspace-fleet.lock")
+        acquire = script[start:script.index('if ! "$no_systemd"', start)]
+        program = ('scratch= impeccable_stage= installer_lock_busy=false wait_for_install_lock=false\n'
+                   + cleanup + "trap finish_install EXIT\n"
+                   + acquire.replace("/run/lock/subspace-fleet.lock", '"$1"') + "exit 75\n")
+        with tempfile.TemporaryDirectory() as folder, (Path(folder) / "lock").open("w") as lock:
+            run = ["bash", "-euc", program, "installer-test", lock.name]
+            self.assertEqual(subprocess.run(run, capture_output=True).returncode, 1)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held = subprocess.run(run, capture_output=True, text=True)
+            self.assertEqual(held.returncode, 75)
+            self.assertIn("installer lock held", held.stderr)
+
     def test_a_change_to_install_sh_or_the_pins_rewrites_the_manifest_without_restarting_the_fleet(self):
         package = Path(__file__).resolve().parents[1]
         script = (package / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
-                            for name in ("install_file", "payload_rows", "install_payload_files",
+                            for name in ("replace_file", "install_file", "payload_rows", "install_payload_files",
                                          "install_payload_manifest"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -4263,7 +4281,8 @@ class PayloadInstallTests(unittest.TestCase):
                 source.write_bytes((package / name).read_bytes())
             skill = "agent-skills/opencode/subspace-tracker/SKILL.md"
             program = (f"set -euo pipefail\nhere={here}\napp={app}\nstate={state}\nscratch={scratch}\n"
-                       f"api_skill={root / skill}\n{functions}install_payload_files\ninstall_payload_manifest\n")
+                       f"api_skill={root / skill}\n{functions}rows=$(payload_rows)\n"
+                       'install_payload_files "$rows"\ninstall_payload_manifest "$rows"\n')
             manifest = app / "lib/installer-payload.sha256"
 
             def install():
@@ -4296,11 +4315,28 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertEqual((app / "lib/agent-skills/subspace-tracker/SKILL.md").read_text(), "Fixture API skill\n")
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
+        package = Path(__file__).resolve().parents[1]
+        rows = re.search(r"(?ms)^payload_rows\(\) \{\n.*?^}\n", (package / "install.sh").read_text()).group(0)
         text = "# A comment\n\n    # an indented comment\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
-        self.assertEqual(payload_entries(text), [("lib/a.py", "lib/a.py", "0755"), ("install.sh", "-", "-")])
-        for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra"):
-            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "line 1: expected"):
-                payload_entries(line + "\n")
+        with tempfile.TemporaryDirectory() as folder:
+            here = Path(folder)
+            (here / "lib").mkdir()
+            (here / "lib/payload.py").write_bytes((package / "lib/payload.py").read_bytes())
+            listing = here / "lib/payload.list"
+            program = f'here="$1"; api_skill="$here/absent"\n{rows}payload_rows'
+
+            def read_rows(text):
+                listing.write_text(text)
+                return subprocess.run(["bash", "-euc", program, "payload-test", str(here)], capture_output=True, text=True)
+
+            result = read_rows(text)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([tuple(line.split()) for line in result.stdout.splitlines()], payload_entries(text))
+            for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra"):
+                with self.subTest(line=line):
+                    result = read_rows(line + "\n")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("line 1: expected", result.stderr)
 
 
 if __name__ == "__main__":

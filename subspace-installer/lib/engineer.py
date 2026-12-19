@@ -19,10 +19,9 @@ from engineer_journal import Journal, report_line
 from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_CHECK, NEXT_STEP,
                             NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS, Action,
                             Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
-from engineer_probes import (INVALID_LOAD, SKIP, SLUG, UNIT, Probes, classify, fleet_input, irc_reachable,
-                             live_units, mapping)
-from fleet_validate import InputError, absolute, channel, host, port, require
-from irc_client import IrcError, connection
+from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units, mapping
+from fleet_validate import UNIT, Invalid, absolute, account, channel, host, port, require, slug
+from irc_client import IrcError, IrcSettings, connection
 
 
 # Guided setup's copy of the setup payload: the installer tree a reapply runs when engineer.json names no other
@@ -38,8 +37,9 @@ SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py S
 # can stay held across several passes.
 INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 INSTALLER_LOCKS = (*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK)
-# Run both operations within the same lock window. The unit and verb are positional arguments, not shell code.
-RESET_AND_REPAIR = '"$1" reset-failed -- "$3"; exec "$1" "$2" -- "$3"'
+# Use positional arguments throughout and leave 75 exclusively to flock, even if systemctl itself returns it.
+LOCKED_REPAIR = ('if [ "$2" != daemon-reload ]; then "$1" reset-failed -- "$4"; fi; '
+                 '"$@"; code=$?; if [ "$code" -eq 75 ]; then exit 1; fi; exit "$code"')
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
               "NeedDaemonReload,UnitFileState,TimeoutStartUSec")
 SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
@@ -61,22 +61,6 @@ def command(*args, timeout=8, capture=False, input=None):
 
 def flags(output):
     return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
-
-
-@dataclass(frozen=True)
-class IrcSettings:
-    host: str
-    port: int
-    tls: bool
-    account: str
-    password: str
-    channel: str
-    ca_file: str | None = None
-
-    def as_mapping(self):
-        return {"host": self.host, "port": self.port, "tls": self.tls, "account": self.account,
-                "password": self.password, "channel": self.channel,
-                **({"caFile": self.ca_file} if self.ca_file is not None else {})}
 
 
 @dataclass(frozen=True)
@@ -134,7 +118,7 @@ class Fleet:
             if (api_ok and (health.get(GATEWAY, False) or not installed.enrolment)
                     and (officer := probes.officer(installed)) is not None):
                 endpoints[officer.check] = officer.ok
-        endpoints[IRC_CHECK] = self.irc_probe(self.config.irc.as_mapping())
+        endpoints[IRC_CHECK] = self.irc_probe(self.config.irc)
         for check in REPORTED_CHECKS:
             if endpoints.get(check) is False:
                 faults[check] = Fault(check, "unreachable", "request did not succeed")
@@ -142,13 +126,14 @@ class Fleet:
             faults[CONFIG] = Fault(CONFIG, "invalid or unreadable", ", ".join(sorted(probes.invalid)))
         return ScanResult(dict(sorted(health.items())), endpoints, not probes.invalid, faults)
 
-    def start_unit(self, unit, action):
-        verb = SYSTEMCTL_VERBS[action]
-        if action is Action.RELOAD:
-            args = (SYSTEMCTL, verb)
-        else:
-            args = ("/bin/sh", "-c", RESET_AND_REPAIR, "engineer-unit-repair", SYSTEMCTL, verb, unit)
-        code = self.root(*INSTALLER_LOCKS, *args, timeout=65).returncode
+    def repair(self, fault):
+        if fault.action is Action.REAPPLY:
+            return self.reapply()
+        args = (SYSTEMCTL, SYSTEMCTL_VERBS[fault.action])
+        if fault.action is not Action.RELOAD:
+            args += ("--", fault.key)
+        code = self.root(*INSTALLER_LOCKS, "/bin/sh", "-c", LOCKED_REPAIR, "engineer-unit-repair", *args,
+                         timeout=65).returncode
         if code == INSTALLER_BUSY:
             return Repair(RepairStatus.BUSY, "installer busy")
         return Repair(RepairStatus.APPLIED if code == 0 else RepairStatus.FAILED)
@@ -248,8 +233,8 @@ class Engineer:
         # No action is replayed on startup. Observe system state and finish the interrupted run.
         for run, fault in self.journal.recover():
             outcome, after, verification = self.verdict(fault, scan)
-            self.journal.settle(run, fault, outcome, verification, int(self.clock()) + 60,
-                                report=self.report(run, fault, outcome, after, scan))
+            self.journal.settle(run, fault, outcome, verification,
+                                report=self.report(run, fault, outcome, after, scan), recovered=True)
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
@@ -270,13 +255,12 @@ class Engineer:
         observe = action in OBSERVED
         if self.journal.blocked(target, action.value) or observe and attempts:
             return scan, False
-        delay = min(3600, 60 * 2 ** min(attempts, 6))
-        run = self.journal.begin(fault, attempts, delay)
+        run = self.journal.begin(fault)
         repair = None
         if observe:
             self.novel_fault(fault)
         else:
-            repair = self.fleet.reapply() if action is Action.REAPPLY else self.fleet.start_unit(target, action)
+            repair = self.fleet.repair(fault)
             # Units can start before their sockets open. Verify the actual service after a short grace period.
             if repair.status is RepairStatus.APPLIED:
                 self.sleep(2)
@@ -289,11 +273,9 @@ class Engineer:
                     scan = replace(scan, units={**scan.units, target: False}, faults={**scan.faults, target: Fault(
                         target, "restarted again", "unit did not stay up after the repair", action)})
         outcome, after, verification = self.verdict(fault, scan, repair)
-        # A reload only refreshes systemd's definitions; a persistent fault can reapply next pass.
-        retry = int(self.clock()) + (0 if action is Action.RELOAD and outcome is Outcome.UNRESOLVED else delay)
         deferred = outcome is Outcome.DEFERRED
-        self.journal.settle(run, fault, outcome, verification, retry, attempts if deferred else attempts + 1,
-                            None if deferred else self.report(run, fault, outcome, after, scan, repair))
+        self.journal.settle(run, fault, outcome, verification,
+                            report=None if deferred else self.report(run, fault, outcome, after, scan, repair))
         return scan, deferred
 
     def record_pass(self, scan, **extra):
@@ -312,7 +294,7 @@ class Engineer:
             return
         config = self.config.irc
         try:
-            with self.connect(config.as_mapping(), "Subspace Chief Engineer") as irc:
+            with self.connect(config, "Subspace Chief Engineer") as irc:
                 for run, message in queued:
                     # IRC has no idempotency key. After a send without a confirmed echo, hold the
                     # receipt for inspection instead of duplicating a possibly published report.
@@ -388,11 +370,11 @@ def load_config(path):
                         "components.subspace.checkout must name a non-root directory without '..'")
                 checkout = path
     irc = mapping(data.get("irc"), "irc")
-    account, password, tls = (irc.get(key) for key in ("account", "password", "tls"))
-    require(isinstance(account, str) and SLUG.fullmatch(account), "irc.account must be an account")
+    name = slug(account(irc.get("account"), "irc.account"), "irc.account")
+    password, tls = irc.get("password"), irc.get("tls")
     require(isinstance(password, str) and password, "irc.password must be set")
     require(type(tls) is bool, "irc.tls must be true or false")
-    irc_settings = IrcSettings(host(irc.get("host"), "irc.host"), port(irc.get("port"), "irc.port"), tls, account, password,
+    irc_settings = IrcSettings(host(irc.get("host"), "irc.host"), port(irc.get("port"), "irc.port"), tls, name, password,
                                channel(irc.get("channel"), "irc.channel"),
                                absolute(irc["caFile"], "irc.caFile") if "caFile" in irc else None)
     units = data.get("units")
@@ -436,17 +418,7 @@ def main():
     directory = config.state_dir
     database = directory / "engineer.sqlite3"
     if args.verb == "status":
-        skipped = {"skippedUnits": list(config.skipped_units)}
-        if not database.exists():
-            print(json.dumps({**skipped, "lastPass": None, "lastRun": None, "reports": {}}))
-            return
-        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-            db.row_factory = sqlite3.Row
-            last = db.execute("SELECT value FROM status WHERE key='lastPass'").fetchone()
-            run = db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
-            print(json.dumps({**skipped, "lastPass": json.loads(last[0]) if last else None,
-                              "lastRun": dict(run) if run else None,
-                              "reports": dict(db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}))
+        print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
         return
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
@@ -456,7 +428,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except InputError as error:
+    except Invalid as error:
         sys.exit(f"Engineer configuration: {str(error).rstrip('.')}.")
     except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
         sys.exit("Engineer could not load its configuration or local state.")
