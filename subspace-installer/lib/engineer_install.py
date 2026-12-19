@@ -1,16 +1,18 @@
 """The installer's side of the Chief Engineer: its IRC credential, settings, units and sudoers rule. Like web.py,
 it returns what to install and runtime.py makes the account and writes the files."""
 
+import json
 import os
 from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
 
 import engineer_model
 from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PATH, ENGINEER_SERVICE, ENGINEER_USER, MODEL_AGENT,
                             MODEL_STEPS, SUDO)
-from fleet_validate import require, secret_text
+from fleet_validate import COMMIT_SHA, GIT_URL, require, secret_text
 
 IRC_PASSWORD = ("engineer", "irc-password")
 # Its settings, with its IRC password and the proxy key, and its OpenCode model profile: <etc>/<name>.json, both
@@ -64,7 +66,6 @@ def rule():
 
 
 def check_sudoers():
-    """Read-only checks on an existing sudoers configuration, before any package is installed."""
     require(SUDOERS_D.is_dir() and not SUDOERS_D.is_symlink(), f"The Chief Engineer needs the directory {SUDOERS_D}.")
     sudoers = SUDOERS.read_text() if SUDOERS.is_file() else ""
     require(re.search(rf"(?m)^[@#]includedir[ \t]+{re.escape(str(SUDOERS_D))}/?[ \t]*$", sudoers),
@@ -134,12 +135,33 @@ def model_profile(profile, app):
             "update": "disable", "snapshots": False, "formatter": False, "lsp": False}
 
 
-def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin, session_model, operators):
+def payload_source():
+    """The host installer's descriptive Subspace source receipt; invalid fields do not stop the install."""
+    path = engineer_model.BOOTSTRAP_CHECKOUT / "source.json"
+    origin = {"repo": None, "ref": None}
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        return origin
+    except (OSError, ValueError):
+        record = None
+    fields = (("repo", "repo", GIT_URL), ("ref", "commit", COMMIT_SHA))
+    if isinstance(record, dict):
+        for key, field, expression in fields:
+            value = record.get(field)
+            if isinstance(value, str) and expression.fullmatch(value):
+                origin[key] = value
+    if not isinstance(record, dict) or any(record.get(field) != origin[key] for key, field, _ in fields):
+        print(f"subspace-fleet: warning: {path} has invalid source data; unreadable fields are unknown.", file=sys.stderr)
+    return origin
+
+
+def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model, operators):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
     make requests, and the expected sessionModel identity, OpenCode profile and proxy key."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
-        "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **origin},
+        "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **payload_source()},
         "stargate": {"checkout": str(stargate_checkout), "repo": stargate["repo"], "ref": stargate["ref"]},
     }
     if cfg["irc"]["mode"] == "local":

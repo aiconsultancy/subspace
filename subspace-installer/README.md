@@ -3107,8 +3107,8 @@ unit is missing or invalid, a setting has changed or a restart did not
 restore the service. If reapplying does not restore it either, it records a
 novel fault. It reports each repair to its IRC channel and queues the
 reports while IRC is down. The installer prepares the model access and
-request path described below. Model repairs and operator requests start
-with the SUB-173 runner; preparing updates comes in a later release.
+request path described below. Model repairs, operator requests and update
+preparation come in a later release.
 
 Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
@@ -3158,8 +3158,8 @@ preparation succeeds, before installing fleet packages or fetching checkouts.
 `install.sh uninstall` removes the rule first. The installer adds no account
 to sudo groups. Installing `sudo` activates the distribution's stock
 `%sudo` and `%admin` rules for existing members. The
-[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) fails if the
-rule has changed, if sudo does not apply it, or if the Engineer is off or its
+[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) flags a present
+rule if it has changed, sudo does not apply it, or the Engineer is off or its
 service is absent. `/etc/subspace-fleet/engineer.json` gives the Engineer its
 components' sources, its units and its IRC sign-in.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
