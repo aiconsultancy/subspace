@@ -424,11 +424,12 @@ else
 fi
 
 # 9. The Chief Engineer's passwordless sudo: its own drop-in, exactly as the installer writes it, and only while
-# the installed units include its service (uninstall removes both).
+# it is enabled in the installed definition and its service is installed.
 engineer_sudoers=/etc/sudoers.d/ss-fleet-engineer
 engineer_rule='ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL'
 if [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
-    if ! grep -qxF subspace-fleet-engineer.service /etc/subspace-fleet/units 2>/dev/null; then
+    if ! jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1 ||
+            ! grep -qxF subspace-fleet-engineer.service /etc/subspace-fleet/units 2>/dev/null; then
         fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off. Remove it or re-run the installer."
     elif [[ -L $engineer_sudoers || $(stat -c '%U:%G %a' "$engineer_sudoers") != 'root:root 440' ]] ||
             ! cmp -s <(printf '%s\n' "$engineer_rule") "$engineer_sudoers"; then

@@ -17,20 +17,27 @@ from runtime import IRC_CLIENT_PEM, irc_bundles
 
 
 PACKAGE = Path(__file__).resolve().parents[1]
-FILES = (
-    "install.sh", "lib/runtime.py", "lib/fleetctl.py", "lib/dashboard.py", "lib/github_app.py", "lib/github_policy.py",
-    "lib/git-hooks/pre-push", "lib/agentsview.py", "lib/crew_mapping.py", "lib/fleet_checkout.py", "lib/irc_accounts.py",
-    "lib/mockups.py", "lib/officer_code.py", "lib/web.py", "lib/cliproxy-panel.js", "vm/postgres_check.py",
-    "lib/agent_files.py", "lib/workspaces.py", "lib/network.py", "lib/roles.py", "lib/irc_client.py", "lib/medical.py",
-    "lib/engineer.py", "lib/engineer_probes.py", "lib/engineer_install.py", "lib/engineer_jobs.py", "lib/engineer-shell", "lib/sessions.py",
-    "lib/standard_channels.py", "lib/fleet_records.py", "lib/toolchains.py", "lib/build_health.py", "lib/screenshots.py",
-    "lib/memory.py",
-    "lib/screenshots/package.json", "lib/screenshots/package-lock.json", "lib/screenshots/mermaid-render.cjs",
-    "lib/screenshots/flint-render.mjs",
-    "lib/releases.tsv",
-    *(f"lib/roles/{role}/{template}" for role in ("rear-admiral", "captain", "crew") for template in ("AGENTS.md", "SKILL.md")),
-    *(f"lib/roles/captain/{name}.md" for name in ("CREW", "MOCKUP", "SESSION-HISTORY", "TOOLS", "WORKSPACE")),
-)
+PAYLOAD_MODES = {"-", "0644", "0755"}
+
+
+def payload_entries(text=None):
+    """(source, installed path, mode) for each entry of lib/payload.list. Like install.sh's read, it skips blank
+    lines and any whose first word starts with #, indented or not."""
+    text = (PACKAGE / "lib/payload.list").read_text() if text is None else text
+    entries = []
+    for number, line in enumerate(text.splitlines(), 1):
+        words = line.split()
+        if not words or words[0].startswith("#"):
+            continue
+        if len(words) != 3 or words[2] not in PAYLOAD_MODES or (words[1] == "-") != (words[2] == "-"):
+            raise ValueError(f"lib/payload.list line {number}: expected <source> <installed path> <mode>, with a mode "
+                             "of 0644 or 0755, or - - for a file the installer reads where it is.")
+        entries.append(tuple(words))
+    return entries
+
+
+# Every file of the installer's payload, as install.sh installs and lists them.
+FILES = tuple(source for source, _, _ in payload_entries())
 REMOTE = """
 set -eu
 umask 077
