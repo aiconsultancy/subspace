@@ -104,6 +104,10 @@ esac
 arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
 runtime=$here/lib/runtime.py
+# The payload's rows, checked complete before anything changes, and installed from below.
+if [[ $action != uninstall ]]; then
+    rows=$(python3 "$here/lib/payload.py")
+fi
 
 if "$dry_run"; then
     command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
@@ -545,7 +549,6 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-rows=$(python3 "$here/lib/payload.py")
 install_payload_files "$rows"
 install_payload_manifest "$rows"
 if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then

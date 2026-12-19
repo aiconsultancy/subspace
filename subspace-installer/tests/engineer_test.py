@@ -485,7 +485,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.now += 60
         self.job.check()
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"),
-                         [(engineer.INSTALLER, "observe", "observed")])
+                         [(engineer.INSTALLER_CHECK, "observe", "observed")])
         self.assertEqual(len(self.inbox.messages), 1)
         self.assertNotIn(engineer.CONFIG, self.last_pass()["checks"])
         self.assertIn("could not check the installer locks", self.inbox.messages[0])
@@ -752,6 +752,18 @@ class EngineerTest(unittest.TestCase):
         self.assertEqual(len(self.rows("SELECT * FROM reports")), 2)
         self.assertNotIn("private error text", " ".join(self.inbox.messages))
         self.assertEqual(json.loads(self.rows("SELECT value FROM status")[0][0])["faults"], [])
+
+    def test_a_failed_lock_check_does_not_silence_a_later_held_lock(self):
+        held = self.fleet.installer_lock
+        self.fleet.installer_lock = lambda: engineer.LockState.UNKNOWN
+        self.passes(1000)
+        self.fleet.installer_lock, self.fleet.busy = held, True
+        self.passes(1060, 1060 + 31 * 60)
+        self.assertEqual(self.rows("SELECT target, outcome FROM runs"),
+                         [(engineer.INSTALLER_CHECK, "observed"), (engineer.INSTALLER, "observed")])
+        self.assertEqual(len(self.inbox.messages), 2)
+        self.assertIn("could not check the installer locks", self.inbox.messages[0])
+        self.assertIn("held for 31 min", self.inbox.messages[1])
 
     def test_a_lock_held_across_passes_stays_in_status_and_is_reported_once(self):
         self.fleet.faults[GATEWAY] = fault()
