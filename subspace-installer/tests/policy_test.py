@@ -8,7 +8,6 @@ import json
 import os
 import pwd
 import re
-import shutil
 import ssl
 import stat
 import subprocess
@@ -478,10 +477,12 @@ class AgentEgressTests(unittest.TestCase):
             self.assertLess(rendered.index(allowance), reject)
 
 
-def copy_installer_lib(copy):
-    """The installer's lib/, whose runtime.py a dry run validates the fleet with."""
-    shutil.copytree(Path(__file__).resolve().parents[1] / "lib", copy / "lib",
-                    ignore=shutil.ignore_patterns("__pycache__"))
+def copy_installer_payload(copy):
+    """The installer's required payload, as dispatch.py ships it, whose runtime.py a dry run validates with."""
+    package = Path(__file__).resolve().parents[1]
+    for name, _, _ in payload_entries(optional=False):
+        (copy / name).parent.mkdir(parents=True, exist_ok=True)
+        (copy / name).write_bytes((package / name).read_bytes())
 
 
 class FleetPolicyTests(unittest.TestCase):
@@ -1423,7 +1424,7 @@ class FleetPolicyTests(unittest.TestCase):
             copy.mkdir()
             script = copy / "install.sh"
             script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
-            copy_installer_lib(copy)
+            copy_installer_payload(copy)
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
             secrets.chmod(0o600)
@@ -1449,7 +1450,7 @@ class FleetPolicyTests(unittest.TestCase):
             copy.mkdir()
             script = copy / "install.sh"
             script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
-            copy_installer_lib(copy)
+            copy_installer_payload(copy)
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
             secrets.chmod(0o600)
@@ -1462,7 +1463,8 @@ class FleetPolicyTests(unittest.TestCase):
             self.assertTrue(commands)
             self.assertFalse([line for line in trace[:moved] if line.startswith("+ python3")])
             # The relative --config still names the fleet's file after the move, so its agent listener is seen.
-            self.assertIn(f"{os.path.realpath(directory)}/fleet.json", commands[0])
+            plan = next(line for line in commands if "runtime.py" in line)
+            self.assertIn(f"{os.path.realpath(directory)}/fleet.json", plan)
             self.assertIn(f"subspace-fleet: {roles.API_SKILL_MISSING}", trace)
             self.assertNotEqual(result.returncode, 0)
 
@@ -4329,6 +4331,26 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertEqual((app / "lib/agent-skills/subspace-tracker/SKILL.md").read_text(), "Fixture API skill\n")
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
 
+    def test_an_incomplete_payload_stops_the_installer_before_any_change(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        rows = script.index('rows=$(python3 "$here/lib/payload.py")')
+        for later in ('if "$dry_run"; then', "acquire_install_lock /run", '"$runtime" prepare',
+                      'install_payload_files "$rows"'):
+            self.assertLess(rows, script.index(later), later)
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / "subspace-installer"
+            copy_installer_payload(copy)
+            (copy / "lib/web.py").unlink()
+            fleet = Path(directory) / "fleet.json"
+            fleet.write_text(json.dumps(example_config()))
+            result = subprocess.run(["bash", str(copy / "install.sh"), "--config", str(fleet), "--dry-run"],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("payload is incomplete: lib/web.py missing", result.stderr)
+            self.assertEqual(result.stdout, "")
+            with self.assertRaisesRegex(ValueError, "lib/web.py missing"):
+                payload_entries(base=copy)
+
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]
         self.assertIn('rows=$(python3 "$here/lib/payload.py")', (package / "install.sh").read_text())
@@ -4338,6 +4360,8 @@ class PayloadInstallTests(unittest.TestCase):
             here = Path(folder) / "installer"
             (here / "lib").mkdir(parents=True)
             (here / "lib/payload.py").write_bytes((package / "lib/payload.py").read_bytes())
+            for name in ("lib/a.py", "install.sh"):
+                (here / name).write_text("fixture\n")
             listing = here / "lib/payload.list"
 
             def read_rows(text):
