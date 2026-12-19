@@ -27,6 +27,7 @@ extension IssuesStore {
         _ page: IssuePageResponse,
         to groupKey: String,
         replaces: Bool,
+        keepLoadingIfBelow: Int? = nil,
         groups: [IssueGroup],
         previousRows: [IssueListItem],
         details: [String: IssueDetail],
@@ -52,9 +53,14 @@ extension IssuesStore {
                 }
             }
         }
-        updated[index].more = page.more
-        updated[index].nextCursor = page.nextCursor
-        return (deduplicateGroups(updated), merged.needsRevalidation)
+        let deduped = deduplicateGroups(updated)
+        var finalGroups = deduped
+        if let finalIndex = finalGroups.firstIndex(where: { $0.key == groupKey }) {
+            let keepLoading = keepLoadingIfBelow.map { finalGroups[finalIndex].rows.count < $0 } ?? false
+            finalGroups[finalIndex].more = (keepLoading && page.more == .available) ? .loading : page.more
+            finalGroups[finalIndex].nextCursor = page.nextCursor
+        }
+        return (finalGroups, merged.needsRevalidation)
     }
 
     private static func freshnessIndex(
@@ -90,7 +96,10 @@ extension IssuesStore {
         if (tab == .myIssues || filters.assignedToMe), newer.assignee?.userId != old.assignee?.userId {
             return false
         }
-        if !filters.searchQuery.isEmpty, newer.title != old.title {
+        if !filters.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Search matches identifier, title, summary, and description (which
+            // IssueListItem does not carry), so any newer version under an active
+            // search cannot be proved to still match and must revalidate.
             return false
         }
         return true

@@ -223,25 +223,40 @@ const MAX_CACHED_GROUPS: usize = 256;
 fn cache_group_descriptors(
     cache: &crate::services::GroupDescriptorCache,
     project: &Option<String>,
-    groups: &[model::IssueGroup],
+    descriptors: Vec<model::IssueGroup>,
 ) {
     let Ok(mut guard) = cache.lock() else {
         return;
     };
     guard.retain(|(cached_project, _), _| cached_project != project);
-    if guard.len().saturating_add(groups.len()) > MAX_CACHED_GROUPS {
+    if guard.len().saturating_add(descriptors.len()) > MAX_CACHED_GROUPS {
         guard.clear();
     }
-    for group in groups {
-        let mut descriptor = group.clone();
-        descriptor.items.clear();
-        descriptor.next_cursor = None;
-        descriptor.count = 0;
+    for descriptor in descriptors {
         guard.insert(
             (project.clone(), group_key(&descriptor).to_owned()),
             descriptor,
         );
     }
+}
+
+fn strip_and_cache_group_descriptors(
+    cache: &crate::services::GroupDescriptorCache,
+    project: &Option<String>,
+    mut groups: Vec<model::IssueGroup>,
+    target_key: &str,
+) -> Option<model::IssueGroup> {
+    let mut found = None;
+    for group in &mut groups {
+        group.items = Vec::new();
+        group.next_cursor = None;
+        group.count = 0;
+        if found.is_none() && group_key(group) == target_key {
+            found = Some(group.clone());
+        }
+    }
+    cache_group_descriptors(cache, project, groups);
+    found
 }
 
 #[uniffi::export]
@@ -258,8 +273,29 @@ impl IssuesClient {
             Ok(client
                 .issue_groups(&filters.query())
                 .map(|groups| {
-                    cache_group_descriptors(&cached_groups, &project, &groups.groups);
-                    groups.groups.into_iter().map(Into::into).collect()
+                    let mut core_groups = Vec::with_capacity(groups.groups.len());
+                    let descriptors: Vec<model::IssueGroup> = groups
+                        .groups
+                        .into_iter()
+                        .map(|mut group| {
+                            let rows = std::mem::take(&mut group.items)
+                                .into_iter()
+                                .map(|item| item.fields.into())
+                                .collect();
+                            let next_cursor = group.next_cursor.take();
+                            core_groups.push(CoreIssueGroup {
+                                key: group_key(&group).to_owned(),
+                                state_type: group.state_type.clone(),
+                                total: group.count,
+                                rows,
+                                next_cursor,
+                            });
+                            group.count = 0;
+                            group
+                        })
+                        .collect();
+                    cache_group_descriptors(&cached_groups, &project, descriptors);
+                    core_groups
                 })
                 .map_err(service_error))
         })
@@ -290,12 +326,12 @@ impl IssuesClient {
                     Some(group) => group,
                     None => {
                         let groups = client.issue_groups(&query).map_err(service_error)?;
-                        cache_group_descriptors(&cached_groups, &filters.project, &groups.groups);
-                        let Some(found) = groups
-                            .groups
-                            .into_iter()
-                            .find(|group| self::group_key(group) == group_key)
-                        else {
+                        let Some(found) = strip_and_cache_group_descriptors(
+                            &cached_groups,
+                            &filters.project,
+                            groups.groups,
+                            &group_key,
+                        ) else {
                             return Err(ServiceError::NotFound);
                         };
                         found
@@ -312,12 +348,12 @@ impl IssuesClient {
                         return Err(ServiceError::Unknown);
                     }
                     let groups = client.issue_groups(&query).map_err(service_error)?;
-                    cache_group_descriptors(&cached_groups, &filters.project, &groups.groups);
-                    let Some(fresh) = groups
-                        .groups
-                        .into_iter()
-                        .find(|candidate| self::group_key(candidate) == group_key)
-                    else {
+                    let Some(fresh) = strip_and_cache_group_descriptors(
+                        &cached_groups,
+                        &filters.project,
+                        groups.groups,
+                        &group_key,
+                    ) else {
                         return Err(ServiceError::NotFound);
                     };
                     let selector_changed = if filters.project.is_some() {

@@ -752,17 +752,178 @@ final class IssuesStoreLiveTests: XCTestCase {
         await reassignTask.value
         XCTAssertNil(pagedStore.snapshot.details[pageTwoRow.id]?.fields.assignee)
 
-        // Release the delayed page-2 response captured before reassignment; it must NOT insert the unassigned issue.
+        // Release the delayed page-2 response captured before reassignment and wait for
+        // the resulting revalidation reload to start and finish before asserting absence.
+        let listCallsBefore = pagedService.calls("list")
         for id in pendingPageIDs { pagedService.release(id) }
-        await eventually {
+        let revalidated = await eventually {
             pagedService.release(kind: "catalogue")
             pagedService.release(kind: "list")
             pagedService.release(kind: "page")
-            return pagedService.pending.isEmpty && !pagedStore.snapshot.listLoading
+            return pagedService.calls("list") > listCallsBefore
+                && pagedService.pending.isEmpty
+                && !pagedStore.snapshot.listLoading
         }
+        XCTAssertTrue(revalidated, "delayed page with reassigned issue must apply and trigger list revalidation")
         XCTAssertNil(
             pagedStore.snapshot.rows.first { $0.id == pageTwoRow.id },
             "delayed page must not insert a reassigned issue into an assigned-to-me list"
+        )
+        pagedStore.end()
+    }
+
+    func testSecondLiveRefreshDuringManualLoadMorePreservesRestoredDepth() async throws {
+        let pagedService = GatedIssuesService(pageSize: 1)
+        let pagedStore = IssuesStore(
+            service: pagedService,
+            drafts: DraftStore(),
+            debounce: .zero,
+            sleep: { _ in }
+        )
+        pagedService.setPassThrough(true)
+        await pagedStore.select(tab: .all)
+
+        let pagedGroup = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
+        var loadedDepth = 1
+        while loadedDepth < 3,
+              pagedStore.snapshot.groups.first(where: { $0.key == pagedGroup.key })?.more == .available
+        {
+            await pagedStore.loadMore(group: pagedGroup.key)
+            loadedDepth = pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count ?? loadedDepth
+        }
+        XCTAssertGreaterThanOrEqual(loadedDepth, 3)
+        let targetRow = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.first)
+
+        pagedStore.setForeground(true)
+        await eventually { !pagedService.openSubscriptions.isEmpty }
+
+        // Reload #1 starts and holds background reconciliation on page 2.
+        let edit1 = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: targetRow.id, title: "Refresh 1"))
+        pagedService.setPassThrough(false)
+        pagedService.send(.issueChanged(change(edit1, version: edit1.fields.version)))
+        let heldReconcile = await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "list")
+            return !pagedStore.snapshot.listLoading && pagedService.pending.contains { $0.kind == "page" }
+        }
+        XCTAssertTrue(heldReconcile)
+        let reconcilePageID = try XCTUnwrap(pagedService.pending.first { $0.kind == "page" }?.id)
+
+        // User taps Load more while reconciliation is in flight; hold the manual page request too.
+        let manualTask = Task { await pagedStore.loadMore(group: pagedGroup.key) }
+        let sawManualPage = await eventually {
+            pagedService.pending.filter { $0.kind == "page" }.count == 2
+        }
+        XCTAssertTrue(sawManualPage)
+        let manualPageID = try XCTUnwrap(
+            pagedService.pending.first { $0.kind == "page" && $0.id != reconcilePageID }?.id
+        )
+
+        // Let background reconciliation exit while the manual request is STILL pending.
+        pagedService.release(reconcilePageID)
+        let reconcileExited = await eventually {
+            !pagedService.pending.contains { $0.id == reconcilePageID }
+                && pagedService.pending.contains { $0.id == manualPageID }
+        }
+        XCTAssertTrue(reconcileExited)
+        try await Task.sleep(for: .milliseconds(25))
+
+        // Reload #2 arrives while manual page 2 is still held; restored depth must stay >= 3.
+        let edit2 = try XCTUnwrap(pagedService.base.simulateServerEdit(issueId: targetRow.id, title: "Refresh 2"))
+        pagedService.send(.issueChanged(change(edit2, version: edit2.fields.version)))
+        let sawSecondReload = await eventually { pagedService.pending.contains { $0.kind == "catalogue" } }
+        XCTAssertTrue(sawSecondReload)
+
+        pagedService.setPassThrough(true)
+        for pending in pagedService.pending { pagedService.release(pending.id) }
+        await manualTask.value
+
+        let restored = await eventually {
+            let count = pagedStore.snapshot.groups.first { $0.key == pagedGroup.key }?.rows.count ?? 0
+            return pagedStore.snapshot.rows.first { $0.id == targetRow.id }?.title == "Refresh 2"
+                && count >= loadedDepth
+        }
+        XCTAssertTrue(
+            restored,
+            "a second live refresh after reconciliation exits during a held manual Load more must preserve full restored depth"
+        )
+        pagedStore.end()
+    }
+
+    func testDelayedPageDoesNotReinsertDescriptionEditedIssueUnderSearch() async throws {
+        let pagedService = GatedIssuesService(pageSize: 1)
+        _ = pagedService.base.simulateServerEdit(
+            issueId: "issue-sub-101",
+            description: "Description carries search-token-xyz only."
+        )
+        _ = pagedService.base.simulateServerEdit(
+            issueId: "issue-sub-102",
+            description: "Second description carries search-token-xyz only."
+        )
+        let pagedStore = IssuesStore(
+            service: pagedService,
+            drafts: DraftStore(),
+            debounce: .zero,
+            sleep: { _ in }
+        )
+        pagedService.setPassThrough(true)
+        await pagedStore.select(tab: .all)
+        await pagedStore.search("search-token-xyz")
+
+        let group = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.more == .available })
+        await pagedStore.loadMore(group: group.key)
+        let rows = try XCTUnwrap(pagedStore.snapshot.groups.first { $0.key == group.key }?.rows)
+        XCTAssertGreaterThanOrEqual(rows.count, 2)
+        let pageOneRow = rows[0]
+        let pageTwoRow = rows[1]
+        await pagedStore.open(pageTwoRow.id)
+
+        pagedStore.setForeground(true)
+        await eventually { !pagedService.openSubscriptions.isEmpty }
+
+        // Hold delayed page 2 captured before pageTwoRow's description drops the search token.
+        let edit = try XCTUnwrap(
+            pagedService.base.simulateServerEdit(
+                issueId: pageOneRow.id,
+                description: "Updated description still carries search-token-xyz."
+            )
+        )
+        pagedService.setSnapshotPagesBeforeGate(true)
+        pagedService.setPassThrough(false)
+        pagedService.send(.issueChanged(change(edit, version: edit.fields.version)))
+        let sawPage = await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "search")
+            return pagedService.pending.contains { $0.kind == "page" }
+        }
+        XCTAssertTrue(sawPage)
+        let pendingPageIDs = pagedService.pending.filter { $0.kind == "page" }.map(\.id)
+
+        // Save a description-only edit (title unchanged!) removing the search token.
+        let openDetail = try XCTUnwrap(pagedStore.snapshot.details[pageTwoRow.id])
+        pagedStore.drafts.beginEditing(openDetail)
+        pagedStore.drafts.edits[pageTwoRow.id]?.description = "Token removed from description."
+        let saveTask = Task { await pagedStore.save(pageTwoRow.id) }
+        let sawWrite = await eventually { pagedService.pending.contains { $0.kind == "write" } }
+        XCTAssertTrue(sawWrite)
+        pagedService.release(kind: "write")
+        await saveTask.value
+
+        // Release the delayed page-2 response and verify it triggers search revalidation and does NOT reinsert pageTwoRow.
+        let searchCallsBefore = pagedService.calls("search")
+        for id in pendingPageIDs { pagedService.release(id) }
+        let revalidated = await eventually {
+            pagedService.release(kind: "catalogue")
+            pagedService.release(kind: "search")
+            pagedService.release(kind: "page")
+            return pagedService.calls("search") > searchCallsBefore
+                && pagedService.pending.isEmpty
+                && !pagedStore.snapshot.listLoading
+        }
+        XCTAssertTrue(revalidated, "delayed page with description-edited issue under search must trigger revalidation")
+        XCTAssertNil(
+            pagedStore.snapshot.rows.first { $0.id == pageTwoRow.id },
+            "delayed page must not reinsert an issue whose description no longer matches the active search"
         )
         pagedStore.end()
     }

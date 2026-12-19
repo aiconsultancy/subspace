@@ -233,8 +233,12 @@ final class IssuesStore {
         let groupKeys = snapshot.groups.map(\.key)
         let task = Task { [weak self] in
             defer {
-                if origin.finish(.reconcilePagination, token), origin === self?.scope {
-                    self?.activeReconciliationPlans.removeAll()
+                if origin.finish(.reconcilePagination, token), origin === self?.scope, let self {
+                    for key in Array(self.activeReconciliationPlans.keys)
+                        where !self.manualPageGroups.contains(key)
+                    {
+                        self.activeReconciliationPlans.removeValue(forKey: key)
+                    }
                 }
             }
             let maxPagesPerGroup = 10
@@ -331,13 +335,19 @@ final class IssuesStore {
         origin.hold(.reconcilePagination, task)
     }
 
-    private func applyReconciledPage(_ page: IssuePageResponse, to groupKey: String, replaces: Bool) -> Bool {
+    private func applyReconciledPage(
+        _ page: IssuePageResponse,
+        to groupKey: String,
+        replaces: Bool,
+        keepLoadingIfBelow: Int? = nil
+    ) -> Bool {
         var needsRevalidation = false
         mutate { state in
             let result = Self.applyPage(
                 page,
                 to: groupKey,
                 replaces: replaces,
+                keepLoadingIfBelow: keepLoadingIfBelow,
                 groups: state.groups,
                 previousRows: state.rows,
                 details: state.details,
@@ -377,15 +387,18 @@ final class IssuesStore {
         else { return }
         let initialReplaces = snapshot.groups[index].more == .unread
         let targetCount = activeReconciliationPlans[key]?.targetCount ?? 0
+        let effectiveTarget = max(targetCount, snapshot.groups[index].rows.count + 1)
         let tab = snapshot.tab
         let filters = snapshot.filters
         manualPageGroups.insert(key)
+        activeReconciliationPlans[key] = PaginationPlan(wasExpanded: true, targetCount: effectiveTarget)
         mutate { $0.groups[index].more = .loading }
         let token = origin.claim(.page(key))
         let service = service
         let task = Task { [weak self] in
             defer {
                 if origin.finish(.page(key), token), origin === self?.scope {
+                    self?.manualPageGroups.remove(key)
                     self?.activeReconciliationPlans.removeValue(forKey: key)
                 }
             }
@@ -393,12 +406,13 @@ final class IssuesStore {
             var replaces = initialReplaces
             var pagesFetched = 0
             let maxPagesPerGroup = 10
+            var hasMore = true
             while pagesFetched < maxPagesPerGroup,
                   !Task.isCancelled,
                   origin === self.scope,
                   origin.isCurrent(.page(key), token),
                   let group = self.snapshot.groups.first(where: { $0.key == key }),
-                  pagesFetched == 0 || (group.rows.count < targetCount && group.more == .available)
+                  pagesFetched == 0 || (group.rows.count < targetCount && hasMore)
             {
                 let request = IssuePageRequest(
                     groupKey: key, stateId: group.stateId, stateKind: group.kind,
@@ -407,33 +421,37 @@ final class IssuesStore {
                 do {
                     let page = try await service.loadMoreIssues(request)
                     guard !Task.isCancelled, origin === self.scope, origin.isCurrent(.page(key), token) else { return }
-                    if self.applyReconciledPage(page, to: key, replaces: replaces) {
+                    let keepTarget = (pagesFetched + 1 < maxPagesPerGroup && page.more == .available) ? targetCount : nil
+                    if self.applyReconciledPage(page, to: key, replaces: replaces, keepLoadingIfBelow: keepTarget) {
                         self.requestLiveReload()
                     }
+                    hasMore = page.more == .available
                     replaces = false
                     pagesFetched += 1
-                } catch is CancellationError {
-                    return
                 } catch let error as IssueServiceError where error == .failure(.deviceRevoked) {
                     if self.scope != nil { self.onRevoked() }
+                    self.markManualPageFailed(key: key, origin: origin, token: token)
                     return
                 } catch let error as IssueServiceError where error == .failure(.forbidden) {
                     if origin === self.scope, origin.isCurrent(.page(key), token) { self.refuse() }
                     return
                 } catch {
-                    if origin === self.scope, origin.isCurrent(.page(key), token) {
-                        self.mutate { state in
-                            if let idx = state.groups.firstIndex(where: { $0.key == key }) {
-                                state.groups[idx].more = .failed
-                            }
-                        }
-                    }
+                    self.markManualPageFailed(key: key, origin: origin, token: token)
                     return
                 }
             }
         }
         origin.hold(.page(key), task)
         await task.value
+    }
+
+    private func markManualPageFailed(key: String, origin: Scope, token: Int) {
+        guard origin === scope, origin.isCurrent(.page(key), token) else { return }
+        mutate { state in
+            if let idx = state.groups.firstIndex(where: { $0.key == key }) {
+                state.groups[idx].more = .failed
+            }
+        }
     }
 
     func quickJump(_ query: String) async {
