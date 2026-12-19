@@ -5,6 +5,7 @@ import argparse
 from contextlib import closing
 from dataclasses import dataclass, replace
 import fcntl
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -15,12 +16,13 @@ import subprocess
 import sys
 import time
 
-from irc_client import LINE_LIMIT, IrcError, connection
-from engineer_probes import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, INVALID_LOAD,
-                             IRC_CHECK, NEXT_STEP, OBSERVED, OFFICER_CHECK, PROXY, REAPPLY, REPORTED_CHECKS, SELF,
-                             SKIP, SLUG, SYSTEMCTL_VERBS, UNIT, Action, Fault, InputError, LockState, Probes, Repair,
-                             RepairStatus, ScanResult, absolute, classify, fleet_input, irc_reachable, live_units,
-                             mapping, port, require)
+from engineer_journal import Journal, report_line
+from engineer_model import (API_CHECK, APP, CONFIG, ETC, GATEWAY, INSTALLER, IRC_CHECK, NEXT_STEP, OBSERVED,
+                            OFFICER_CHECK, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS, Action, Fault,
+                            LockState, Repair, RepairStatus, ScanResult)
+from engineer_probes import (INVALID_LOAD, SKIP, SLUG, UNIT, InputError, Probes, absolute, classify, fleet_input,
+                             irc_reachable, live_units, mapping, port, require)
+from irc_client import IrcError, connection
 
 
 # Guided setup's copy of the setup payload. runtime.py names it as components.subspace.checkout; it carries no Git
@@ -33,13 +35,19 @@ SUDO = ("/usr/bin/sudo", "-n")
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
 INSTALLER_BUSY = 75
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
-INSTALL_LOCK = "/run/lock/subspace-fleet.lock"  # install.sh's own (exec 9>…; flock 9)
+# install.sh's own (exec 9>…; flock 9), which runtime.py maintain() also holds for the maintenance timers' work, so it
+# can stay held across several passes.
+INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
               "NeedDaemonReload,UnitFileState,TimeoutStartUSec")
 SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 CHANNEL = re.compile(r"#[a-zA-Z0-9_-]{1,49}")
-# A report is one IRC line. These bound its variable fields, longest first, so the cause and next step survive.
-TARGET_LIMIT, DETAIL_LIMIT, IMPACT_LIMIT, PASSED_LIMIT = 75, 140, 65, 75
+LABEL = re.compile(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)")
+# How long a repaired unit must keep its restart count and state-change time before it counts as restored.
+SETTLE_SECONDS = 10
+# After this long with an installer's lock held across passes, the Engineer reports it once.
+HELD_LIMIT = 30 * 60
+NEXT_STEPS = {"restored": "monitor", "observed": "check dependency", "deferred": "retry after installer exits"}
 
 
 def command(*args, timeout=8, capture=False, input=None):
@@ -112,8 +120,7 @@ class Fleet:
         if installed and installed.api:
             endpoints[API_CHECK] = api_ok = probes.http(installed.api + "/health")
             # An enrolled officer's request goes through the gateway, so it is checked only once the gateway is up.
-            serving = all(health.get(unit, False) for unit, check in DEPENDENT_CHECKS.items() if check == OFFICER_CHECK)
-            if (api_ok and (serving or not installed.enrolment)
+            if (api_ok and (health.get(GATEWAY, False) or not installed.enrolment)
                     and (officer := probes.officer(installed)) is not None):
                 endpoints[officer.check] = officer.ok
         endpoints[IRC_CHECK] = self.irc_probe(self.config.irc)
@@ -141,10 +148,19 @@ class Fleet:
         code = self.root(*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK, "/usr/bin/true").returncode
         return {0: LockState.FREE, INSTALLER_BUSY: LockState.HELD}.get(code, LockState.UNKNOWN)
 
-    def trusted_checkout(self, path):
-        # A writable ancestor can replace the checkout. Require a real .git directory too;
-        # a gitfile or symlink can point Git at metadata outside the checked tree.
-        paths = (*reversed(path.parents), path, path / ".git")
+    def stays_up(self, unit, sleep):
+        """Whether a just-repaired unit keeps running: its restart count and state-change time hold still."""
+        keys = ("ActiveState", "NRestarts", "StateChangeTimestampMonotonic")
+        before = self.unit_properties(unit)
+        sleep(SETTLE_SECONDS)
+        after = self.unit_properties(unit)
+        return after.get("ActiveState") == "active" and all(before.get(key) == after.get(key) for key in keys)
+
+    def root_owned_tree(self, path, *inside):
+        """Whether root alone can change path: it, every directory above it and the directories inside are root's
+        and writable by nobody else, and nothing under it is another account's, writable by others or special.
+        A writable ancestor could replace the tree."""
+        paths = (*reversed(path.parents), path, *inside)
         result = self.root("/usr/bin/stat", "--format=%u %f", "--", *paths, capture=True)
         rows = (result.stdout or "").splitlines()
         if result.returncode or len(rows) != len(paths):
@@ -158,6 +174,10 @@ class Fleet:
                            "!", "(", "-type", "d", "-o", "-type", "f", ")", ")", "-printf", "unsafe",
                            "-quit", timeout=30, capture=True)
         return result.returncode == 0 and not result.stdout
+
+    def trusted_checkout(self, path):
+        # Require a real .git directory too; a gitfile or symlink can point Git at metadata outside the tree.
+        return self.root_owned_tree(path, path / ".git")
 
     def reapply(self):
         """Reapply the installer with the installed inputs. A failure's reason names no private detail."""
@@ -183,13 +203,17 @@ class Fleet:
             installer = path / "subspace-installer/install.sh"
         else:
             installer = BOOTSTRAP
+            if not self.root_owned_tree(BOOTSTRAP_CHECKOUT):
+                return Repair(RepairStatus.FAILED, "bootstrap is not a protected root-owned tree")
             if self.root("/usr/bin/env", "-C", installer.parent, "/usr/bin/sha256sum", "--check", "--status",
                          APP / "lib/installer-payload.sha256", timeout=30).returncode:
                 return Repair(RepairStatus.FAILED, "bootstrap does not match the installed payload")
         # Do not run guided setup (it can resolve newer releases). Use installed inputs, without pruning.
-        # A transient service survives a restart of the calling Engineer during activation.
+        # A transient service survives a restart of the calling Engineer during activation. Its output goes to the
+        # fleet's root-only journal namespace, never to a report.
         result = self.root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + REAPPLY,
-                           "--property=StandardOutput=null", "--property=StandardError=null", *TRY_LOCK, SETUP_LOCK,
+                           "--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal",
+                           "--property=StandardError=journal", *TRY_LOCK, SETUP_LOCK,
                            installer, "upgrade", "--no-wait", "--config", self.config.fleet_config, timeout=None)
         if result.returncode == INSTALLER_BUSY:
             return Repair(RepairStatus.BUSY, "installer busy")
@@ -198,97 +222,53 @@ class Fleet:
         return Repair(RepairStatus.APPLIED)
 
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS runs (
-    id INTEGER PRIMARY KEY, target TEXT NOT NULL, started INTEGER NOT NULL,
-    observed TEXT NOT NULL, cause TEXT NOT NULL, action TEXT NOT NULL,
-    verification TEXT, outcome TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS retry (
-    target TEXT NOT NULL, action TEXT NOT NULL, attempts INTEGER NOT NULL, after INTEGER NOT NULL,
-    outcome TEXT NOT NULL, PRIMARY KEY (target, action)
-);
-CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT 'queued');
-CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
-"""
-
-
-def prepare(db):
-    db.execute("PRAGMA busy_timeout = 5000")
-    version, = db.execute("PRAGMA user_version").fetchone()
-    if version == 0:
-        db.executescript(SCHEMA + "PRAGMA user_version=1;")
-        version, = db.execute("PRAGMA user_version").fetchone()
-    if version != 1:
-        raise ValueError("Unsupported Engineer journal schema")
-
-
-def report_line(run, fault, outcome, after, scan, channel, repair_error=None):
-    label = {Action.REAPPLY: "installer reapply", Action.ESCALATE: "novel fault"}.get(fault.action, fault.action.value)
-    next_step = {"restored": "monitor", "observed": "check dependency", "deferred": "retry after installer exits"}
-    impact = ", ".join(name for name, ok in scan.checks().items() if not ok)[:IMPACT_LIMIT] or "none observed"
-    if (dependent := DEPENDENT_CHECKS.get(fault.key)) and dependent not in scan.endpoints:
-        impact += f"; {dependent} unverified"
-    passed = ", ".join(name for name, ok in scan.endpoints.items() if ok)[:PASSED_LIMIT]
-    detail = "; ".join(part for part in (fault.cause, repair_error) if part)
-    summary = (f"Engineer #{run}: {fault.key[:TARGET_LIMIT]} {fault.observed}; {detail[:DETAIL_LIMIT]}; {label}: "
-               f"{outcome} ({after}); passed: {passed or 'no endpoint checks'}; impact: {impact}")
-    suffix = f"; next: {next_step.get(outcome, 'inspect after backoff')}."
-    limit = LINE_LIMIT - len(f"PRIVMSG {channel} :\r\n") - len(suffix)
-    return summary[:limit] + suffix
-
-
 class Engineer:
+    """The repair policy: which action each fault gets, when a repair counts as done, and what is reported. The
+    journal (engineer_journal.py) keeps the record and the Fleet does the work."""
+
     def __init__(self, db, fleet, config, connect=irc_connection, clock=time.time, sleep=time.sleep):
-        self.db, self.fleet, self.config = db, fleet, config
+        self.fleet, self.config = fleet, config
         self.connect, self.clock, self.sleep = connect, clock, sleep
-        prepare(db)
+        self.journal = Journal(db, clock)
 
-    def start(self, fault):
-        return self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) "
-                               "VALUES (?, ?, ?, ?, ?, 'started')",
-                               (fault.key, int(self.clock()), fault.observed, fault.cause,
-                                fault.action.value)).lastrowid
-
-    def finish(self, run, fault, scan, repair=None):
-        target, action = fault.key, fault.action
+    def verdict(self, fault, scan, repair=None, stayed_up=True):
+        """(outcome, what was seen after, verification) for a run on fault, given the pass after it."""
+        target = fault.key
         remaining = scan.faults.get(target)
-        dependent_failed = target in DEPENDENT_CHECKS and scan.endpoints.get(DEPENDENT_CHECKS[target]) is False
+        if not stayed_up:
+            remaining = Fault(target, "restarted again", "unit did not stay up after the repair", fault.action)
+        # The gateway serves the officers' requests: it is restored only once an officer request works.
+        officer_failed = target == GATEWAY and scan.endpoints.get(OFFICER_CHECK) is False
         not_checked = not scan.covers(target)
         deferred = repair is not None and repair.status is RepairStatus.BUSY
-        outcome = ("deferred" if deferred else "observed" if action in OBSERVED else
-                   "unresolved" if remaining or dependent_failed or not_checked else "restored")
+        outcome = ("deferred" if deferred else "observed" if fault.action in OBSERVED else
+                   "unresolved" if remaining or officer_failed or not_checked else "restored")
         after = remaining.observed if remaining else "not checked" if not_checked else "responding"
         applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
         verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
-        reason = repair.reason if repair else None
-        if reason:
-            verification["repairError"] = reason
-        self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
-                        (outcome, json.dumps(verification), run))
-        if not deferred:
-            message = report_line(run, fault, outcome, after, scan, self.config.irc["channel"], reason)
-            self.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run, message))
-        return outcome
+        if repair and repair.reason:
+            verification["repairError"] = repair.reason
+        return outcome, after, verification
+
+    def report(self, run, fault, outcome, after, scan, repair=None):
+        unverified = [OFFICER_CHECK] if fault.key == GATEWAY and OFFICER_CHECK not in scan.endpoints else []
+        return report_line(run, fault, outcome, after, scan, self.config.irc["channel"],
+                           NEXT_STEPS.get(outcome, "inspect after backoff"), repair.reason if repair else None,
+                           unverified)
 
     def reconcile(self, scan):
         # No action is replayed on startup. Observe system state and finish the interrupted run.
-        with self.db:
-            self.db.execute("UPDATE reports SET state='uncertain' WHERE state='sending'")
-            for run, target, observed, cause, action in self.db.execute(
-                    "SELECT id, target, observed, cause, action FROM runs WHERE outcome='started'").fetchall():
-                fault = Fault(target, observed, cause, Action(action))
-                outcome = self.finish(run, fault, scan)
-                self.db.execute("UPDATE retry SET outcome=?, after=max(after, ?) WHERE target=? AND action=?",
-                                (outcome, int(self.clock()) + 60, target, action))
+        for run, fault in self.journal.recover():
+            outcome, after, verification = self.verdict(fault, scan)
+            self.journal.settle(run, fault, outcome, verification, int(self.clock()) + 60,
+                                report=self.report(run, fault, outcome, after, scan))
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
 
     def next_fault(self, fault):
         """The fault with the first action on its ladder (NEXT_STEP) that has not already failed for its target."""
-        failed = {action for action, in self.db.execute(
-            "SELECT action FROM retry WHERE target=? AND outcome='unresolved'", (fault.key,))}
+        failed = self.journal.failed_actions(fault.key)
         action, previous = fault.action, None
         while action in NEXT_STEP and action.value in failed:
             previous, action = action, NEXT_STEP[action]
@@ -298,25 +278,13 @@ class Engineer:
 
     def attempt(self, fault, scan):
         target, action = fault.key, fault.action
-        now = int(self.clock())
-        row = self.db.execute("SELECT attempts FROM retry WHERE target=? AND action=?",
-                              (target, action.value)).fetchone()
-        attempts = row[0] if row else 0
+        attempts = self.journal.attempts(target, action.value)
         observe = action in OBSERVED
-        if action is Action.REAPPLY:
-            # One reinstall can cover several broken units. Do not retry it under a new unit name.
-            if self.db.execute("SELECT 1 FROM retry WHERE action='reapply' AND target<>? AND after>?",
-                               (target, now)).fetchone():
-                return scan
-        blocked = self.db.execute("SELECT 1 FROM retry WHERE target=? AND after>?", (target, now)).fetchone()
-        if blocked or observe and attempts:
+        if self.journal.blocked(target, action.value) or observe and attempts:
             return scan
-        with self.db:
-            run = self.start(fault)
-            delay = min(3600, 60 * 2 ** min(attempts, 6))
-            self.db.execute("INSERT OR REPLACE INTO retry VALUES (?, ?, ?, ?, 'started')",
-                            (target, action.value, attempts + 1, now + delay))
-        repair = None
+        delay = min(3600, 60 * 2 ** min(attempts, 6))
+        run = self.journal.begin(fault, attempts, delay)
+        repair, stayed_up = None, True
         if observe:
             self.novel_fault(fault)
         else:
@@ -326,24 +294,28 @@ class Engineer:
                 self.sleep(2)
             if repair.status is not RepairStatus.BUSY:
                 scan = self.fleet.scan()
-        with self.db:
-            outcome = self.finish(run, fault, scan, repair)
-            # A reload only refreshes systemd's definitions; a persistent fault can reapply next pass.
-            after = int(self.clock()) + (0 if action is Action.RELOAD and outcome == "unresolved" else delay)
-            self.db.execute("UPDATE retry SET after=?, outcome=?, attempts=? WHERE target=? AND action=?",
-                            (after, outcome, attempts if outcome == "deferred" else attempts + 1, target,
-                             action.value))
-            if outcome == "restored":
-                self.db.execute("DELETE FROM retry WHERE target=? AND action<>?", (target, action.value))
+                # A unit that is up now may still crash moments later: it must also hold still for a while.
+                if repair.status is RepairStatus.APPLIED and scan.units.get(target) and target not in scan.faults:
+                    stayed_up = self.fleet.stays_up(target, self.sleep)
+        outcome, after, verification = self.verdict(fault, scan, repair, stayed_up)
+        # A reload only refreshes systemd's definitions; a persistent fault can reapply next pass.
+        retry = int(self.clock()) + (0 if action is Action.RELOAD and outcome == "unresolved" else delay)
+        self.journal.settle(run, fault, outcome, verification, retry,
+                            attempts if outcome == "deferred" else attempts + 1,
+                            None if outcome == "deferred" else self.report(run, fault, outcome, after, scan, repair))
         return scan
 
-    def record_pass(self, scan):
-        with self.db:
-            self.db.execute("INSERT OR REPLACE INTO status VALUES ('lastPass', ?)", (json.dumps(
-                {"at": int(self.clock()), "checks": scan.checks(), "faults": list(scan.faults)}),))
+    def record_pass(self, scan, **extra):
+        self.journal.set_status("lastPass", {"at": int(self.clock()), "checks": scan.checks(),
+                                             "faults": list(scan.faults), **extra})
+
+    def observe_only(self, fault, config_ok=True, **extra):
+        """Record fault without changing anything, report it once, and send any queued reports."""
+        self.record_pass(self.attempt(fault, ScanResult({}, {}, config_ok, {fault.key: fault})), **extra)
+        self.flush()
 
     def flush(self):
-        queued = self.db.execute("SELECT run, message FROM reports WHERE state='queued' ORDER BY run LIMIT 10").fetchall()
+        queued = self.journal.pending_reports()
         if not queued:
             return
         config = self.config.irc
@@ -352,40 +324,68 @@ class Engineer:
                 for run, message in queued:
                     # IRC has no idempotency key. After a send without a confirmed echo, hold the
                     # receipt for inspection instead of duplicating a possibly published report.
-                    with self.db:
-                        self.db.execute("UPDATE reports SET state='sending' WHERE run=?", (run,))
+                    self.journal.mark_report(run, "sending")
                     irc.announce(config["channel"], message)
-                    with self.db:
-                        self.db.execute("UPDATE reports SET state='sent' WHERE run=?", (run,))
+                    self.journal.mark_report(run, "sent")
         except (OSError, IrcError):
-            with self.db:
-                self.db.execute("UPDATE reports SET state='uncertain' WHERE state='sending'")
+            self.journal.mark_report(None, "uncertain")
+
+    def defer(self):
+        """A pass an installer, maintenance or a reapply holds off. Held across passes past HELD_LIMIT, it is
+        reported once; the time it was first seen held stays in status until it is free."""
+        now = int(self.clock())
+        since = self.journal.status("installerHeldSince") or now
+        self.journal.set_status("installerHeldSince", since)
+        held = {"deferred": "installer lock held", "heldSince": since}
+        if now - since >= HELD_LIMIT:
+            minutes = (now - since) // 60
+            fault = Fault(INSTALLER, f"held for {minutes} min", "an installer or maintenance has held its lock "
+                          "across passes")
+            self.observe_only(fault, **held)
+        else:
+            self.journal.set_status("lastPass", {"at": now, **held})
 
     def check(self):
         lock = self.fleet.installer_lock()
         if lock is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
-            fault = Fault(INSTALLER, "check failed", "could not check the installer locks")
-            self.record_pass(self.attempt(fault, ScanResult({}, {}, True, {INSTALLER: fault})))
-            self.flush()
+            self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"))
             return
         if lock is LockState.HELD or self.fleet.reapply_busy():
+            self.defer()
             return
+        self.journal.set_status("installerHeldSince", None)
         scan = self.fleet.scan()
         self.reconcile(scan)
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
-        # Re-scan after each action so one repair cannot cause redundant restarts of other affected units.
+        # Re-scan after each action so one repair cannot cause redundant restarts of other affected units, and
+        # attempt each later fault as the latest scan sees it.
         planned = {key: self.next_fault(fault) for key, fault in scan.faults.items()}
         for key in sorted(planned, key=lambda key: planned[key].action is not Action.REAPPLY):
             if key in scan.faults:
-                scan = self.attempt(planned[key], scan)
-        with self.db:
-            for target, action, after in self.db.execute("SELECT target, action, after FROM retry").fetchall():
-                if target not in scan.faults and int(self.clock()) >= after:
-                    self.db.execute("DELETE FROM retry WHERE target=? AND action=?", (target, action))
+                scan = self.attempt(self.next_fault(scan.faults[key]), scan)
+        self.journal.expire(scan.faults)
         self.record_pass(scan)
         if scan.endpoints.get(IRC_CHECK):
             self.flush()
+
+
+def host_name(value):
+    """value if it is an IP address or a host name whose IDNA form has labels of 1 to 63 letters, digits or
+    hyphens, at most 253 characters in all."""
+    require(isinstance(value, str) and value == value.strip() and value, "irc.host must be a host name")
+    try:
+        ipaddress.ip_address(value.strip("[]"))
+        return value
+    except ValueError:
+        pass
+    try:
+        ascii_name = value.rstrip(".").encode("idna").decode("ascii")
+    except UnicodeError:
+        ascii_name = ""
+    require(0 < len(ascii_name) <= 253 and all(LABEL.fullmatch(label) for label in ascii_name.split(".")),
+            "irc.host must be a host name")
+    return value
 
 
 def load_config(path):
@@ -408,7 +408,7 @@ def load_config(path):
     irc = mapping(data.get("irc"), "irc")
     require(isinstance(irc.get("channel"), str) and CHANNEL.fullmatch(irc["channel"]), "irc.channel must be a channel")
     require(isinstance(irc.get("account"), str) and SLUG.fullmatch(irc["account"]), "irc.account must be an account")
-    require(isinstance(irc.get("host"), str) and irc["host"].strip(), "irc.host must be a host name")
+    host_name(irc.get("host"))
     require(type(irc.get("tls")) is bool, "irc.tls must be true or false")
     port(irc.get("port"), "irc.port")
     require(isinstance(irc.get("password"), str) and irc["password"], "irc.password must be set")
@@ -436,9 +436,8 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
             except (KeyError, TypeError, ValueError):
                 # Never expose malformed input or let it end supervision. As any other fault, it is reported once
                 # and then backs off until a pass succeeds.
-                fault = Fault(CONFIG, "invalid or unreadable", "installed health input was invalid")
-                scan = ScanResult({}, {}, False, {CONFIG: fault})
-                engineer.record_pass(engineer.attempt(fault, scan))
+                engineer.observe_only(Fault(CONFIG, "invalid or unreadable", "installed health input was invalid"),
+                                      config_ok=False)
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
             if once:
