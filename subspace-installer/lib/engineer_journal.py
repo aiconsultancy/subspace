@@ -7,7 +7,8 @@
     journal.begin(fault)                          record a started run; returns the run ID
     journal.settle(run, fault, outcome, verification, report=None, *, retry_after)
                                                   finish a run, set its ladder row's next try retry_after seconds
-                                                  on, and queue its report
+                                                  on (None for a deferred run, which leaves the ladder alone), and
+                                                  queue its report
     journal.recover()                             runs a crash left started, as (run, Fault); unconfirmed sends
                                                   become uncertain, never resent
     journal.queue_report(run, message)            queue one report line
@@ -106,7 +107,8 @@ class Journal:
         return run
 
     def settle(self, run, fault, outcome: Outcome, verification, report=None, *, retry_after):
-        """Only a settled, non-deferred run charges an attempt. A restored target clears the rest of its ladder."""
+        """Only a settled, non-deferred run charges an attempt; a deferred one changes only its run. A restored target
+        clears the rest of its ladder."""
         target, action = fault.key, fault.action.value
         with self.db:
             self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
@@ -114,8 +116,6 @@ class Journal:
             if report is not None:
                 self.queue_report(run, report)
             if outcome is Outcome.DEFERRED:
-                self.db.execute("INSERT OR IGNORE INTO retry VALUES (?, ?, 0, ?, ?)",
-                                (target, action, self.now() + retry_after, outcome.value))
                 return
             self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
                             ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,
