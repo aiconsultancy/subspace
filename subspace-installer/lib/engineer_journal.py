@@ -1,4 +1,5 @@
-"""The Chief Engineer's journal: schema, repair history, report outbox and durable model queue.
+"""The Chief Engineer's journal: its SQLite schema and every query on it (repair history, report outbox and durable
+model queue), so policy lives in engineer.py and engineer_settlement.py alone.
 
     journal = Journal(db, clock)                  create the schema, or refuse an unknown version
     journal.failed_actions(target)                actions whose last attempt left target unresolved
@@ -9,7 +10,7 @@
     journal.settle(run, fault, outcome, verification, report=None, *, retry_after)
                                                   finish a run, set its ladder row's next try retry_after seconds
                                                   on (None for a deferred run, which leaves the ladder alone), and
-                                                  queue report(run), if given
+                                                  queue its report text, if given
     journal.recover()                             runs a crash left started, as (run, Fault); unconfirmed sends
                                                   become uncertain, never resent
     journal.queue_report(run, message)            queue one report line
@@ -18,12 +19,14 @@
     journal.expire(faulty)                        drop ladder rows past their backoff whose target is not in faulty
     journal.status(key) / journal.set_status(key, value)   small JSON values, such as the last pass
     journal.repair_in_progress()                  a repair run is started and not yet settled
-    journal.due_job() / journal.running_jobs()    the next job to work on; jobs with an attempt under way
+    journal.due_job() / journal.running_jobs() / journal.open_jobs()   the next due queued job; jobs with an
+                                                  attempt under way; queued and held jobs
     journal.claim(job)                            admit one attempt
     journal.defer_job(job, delay, *, scan_failed=False)   reschedule a queued job
     journal.requeue_unstarted(job, delay)         undo a claim whose attempt never started, uncharged
-    journal.settle_job(job, settlement, verification, report=None)   store a model outcome and its run
-    journal.retire_jobs(scan)                     close fault jobs whose target is restored or no longer watched
+    journal.settle_job(job, settlement, verification, report=None)   store a running job's settlement and its
+                                                  model run, with report(run), if given
+    journal.retire_job(job, reason)               close an unchanged job without an attempt, giving reason
     journal.enqueue_request(caller, request_id, text, target=None) / journal.request_result(caller, job_id)
                                                   a caller's request, once per caller and ID, and its receipt
     journal.job_counts()                          jobs per state
@@ -34,30 +37,31 @@ action, how often it was tried, when it may be tried again and how the last try 
 """
 
 from contextlib import closing, contextmanager
-from dataclasses import replace
+from dataclasses import fields
 import json
 import sqlite3
 import time
 
 from engineer_model import OBSERVED, Action, Fault, Job, JobKind, JobState, Outcome
+from fleet_validate import UNIT
 
 # A model job's identity is (kind, caller, key): for a fault, no caller and its target; for a request, who asked and
 # their request ID. A run's target is NULL for a request that names no unit.
-SCHEMA = ["""CREATE TABLE IF NOT EXISTS runs (
+SCHEMA = ["""CREATE TABLE runs (
     id INTEGER PRIMARY KEY, target TEXT, started INTEGER NOT NULL,
     observed TEXT NOT NULL, cause TEXT NOT NULL, action TEXT NOT NULL,
     verification TEXT, outcome TEXT NOT NULL
-)""", """CREATE TABLE IF NOT EXISTS retry (
+)""", """CREATE TABLE retry (
     target TEXT NOT NULL, action TEXT NOT NULL, attempts INTEGER NOT NULL, after INTEGER NOT NULL,
     outcome TEXT NOT NULL, PRIMARY KEY (target, action)
 )""",
-    "CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT 'queued')",
-    "CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT)",
-    """CREATE TABLE IF NOT EXISTS model_jobs (
+    "CREATE TABLE reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT 'queued')",
+    "CREATE TABLE status (key TEXT PRIMARY KEY, value TEXT)",
+    """CREATE TABLE model_jobs (
     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, caller TEXT NOT NULL DEFAULT '', key TEXT NOT NULL, target TEXT,
     request TEXT, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
-    due INTEGER NOT NULL DEFAULT 0, started INTEGER, result TEXT, scan_failures INTEGER NOT NULL DEFAULT 0
-)""", f"""CREATE UNIQUE INDEX IF NOT EXISTS model_job_identity ON model_jobs(kind, caller, key)
+    due INTEGER NOT NULL DEFAULT 0, started INTEGER, answer TEXT, cause TEXT, scan_failures INTEGER NOT NULL DEFAULT 0
+)""", f"""CREATE UNIQUE INDEX model_job_identity ON model_jobs(kind, caller, key)
     WHERE kind='{JobKind.REQUEST.value}' OR state!='{JobState.DONE.value}'"""]
 VERSION = 1
 MAX_REQUEST_ID = 128  # bytes
@@ -81,9 +85,12 @@ def prepare(db, *, create=True):
         raise ValueError("Unsupported Engineer journal schema")
 
 
+JOB_COLUMNS = ", ".join(field.name for field in fields(Job))
+
+
 def job_row(cursor, values):
-    fields = dict(zip((column[0] for column in cursor.description), values))
-    return Job(**{**fields, "kind": JobKind(fields["kind"]), "state": JobState(fields["state"])})
+    row = dict(zip((column[0] for column in cursor.description), values))
+    return Job(**{**row, "kind": JobKind(row["kind"]), "state": JobState(row["state"])})
 
 
 class Journal:
@@ -162,7 +169,7 @@ class Journal:
         with self.db:
             self.finish(run, outcome, verification)
             if report is not None:
-                self.queue_report(run, report(run))
+                self.queue_report(run, report)
             if outcome is Outcome.DEFERRED:
                 return
             self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
@@ -219,9 +226,11 @@ class Journal:
 
     def enqueue_request(self, caller, request_id, text, target=None):
         """The job ID of caller's request request_id, queued now or by an earlier attempt with the same text and
-        target. Raises ValueError for an invalid request or a request ID reused with other input."""
+        target (None, or a unit). Raises ValueError for an invalid request or a request ID reused with other input."""
         if not (isinstance(caller, str) and caller and isinstance(request_id, str)
-                and 0 < len(request_id.encode()) <= MAX_REQUEST_ID and 0 < len(text.encode()) <= MAX_REQUEST):
+                and 0 < len(request_id.encode()) <= MAX_REQUEST_ID and isinstance(text, str)
+                and 0 < len(text.encode()) <= MAX_REQUEST
+                and (target is None or isinstance(target, str) and UNIT.fullmatch(target))):
             raise ValueError("Invalid Engineer request")
         identity = (JobKind.REQUEST.value, caller, request_id)
         with self.db:
@@ -234,14 +243,14 @@ class Journal:
         return id_
 
     def request_result(self, caller, job_id):
-        """caller's own request job_id, as {id, state, attempts, due, result}, or None; never its text."""
-        row = self.db.execute("SELECT id, state, attempts, due, result FROM model_jobs "
+        """caller's own request job_id, as {id, state, attempts, due, answer, cause}, or None; never its text."""
+        row = self.db.execute("SELECT id, state, attempts, due, answer, cause FROM model_jobs "
                               "WHERE id=? AND kind=? AND caller=?", (job_id, JobKind.REQUEST.value, caller)).fetchone()
         if row is None:
             return None
-        id_, state, attempts, due, result = row
+        id_, state, attempts, due, answer, cause = row
         return {"id": id_, "state": state, "attempts": attempts,
-                "due": due if state == JobState.QUEUED.value and due else None, "result": result}
+                "due": due if state == JobState.QUEUED.value and due else None, "answer": answer, "cause": cause}
 
     def job_counts(self):
         return dict(self.db.execute("SELECT state, COUNT(*) FROM model_jobs GROUP BY state"))
@@ -249,16 +258,17 @@ class Journal:
     def jobs(self, clause, *args):
         cursor = self.db.cursor()
         cursor.row_factory = job_row
-        return cursor.execute("SELECT id, kind, target, request, state, attempts, started, scan_failures "
-                              "FROM model_jobs " + clause, args)
+        return cursor.execute(f"SELECT {JOB_COLUMNS} FROM model_jobs " + clause, args)
 
     def running_jobs(self):
         return self.jobs("WHERE state=?", JobState.RUNNING.value).fetchall()
 
+    def open_jobs(self):
+        return self.jobs("WHERE state IN (?,?) ORDER BY id", JobState.QUEUED.value, JobState.HELD.value).fetchall()
+
     def due_job(self):
-        running = JobState.RUNNING.value
-        return self.jobs("WHERE state=? OR (state=? AND due<=?) ORDER BY state!=?, due, id LIMIT 1",
-                         running, JobState.QUEUED.value, self.now(), running).fetchone()
+        return self.jobs("WHERE state=? AND due<=? ORDER BY due, id LIMIT 1", JobState.QUEUED.value,
+                         self.now()).fetchone()
 
     def claim(self, job):
         """The job, now running with one more attempt, if this caller won it; None if a job is running, a repair is in
@@ -276,62 +286,40 @@ class Journal:
 
     def defer_job(self, job, delay, *, scan_failed=False):
         """Reschedule a queued job without recording a run or using a model attempt. Whether it won."""
-        if job.state is not JobState.QUEUED:
-            return False
         with self.db:
-            return self._defer_queued(job, delay, scan_failed)
-
-    def _defer_queued(self, job, delay, scan_failed):
-        now = self.now()
-        return self.db.execute("UPDATE model_jobs SET due=?, scan_failures=? WHERE id=? AND state=? AND attempts=? "
-                               "AND due<=?", (now + delay, job.scan_failures + 1 if scan_failed else 0, job.id,
-                                              JobState.QUEUED.value, job.attempts, now)).rowcount > 0
+            now = self.now()
+            return self.db.execute("UPDATE model_jobs SET due=?, scan_failures=? WHERE id=? AND state=? AND attempts=? "
+                                   "AND due<=?", (now + delay, job.scan_failures + 1 if scan_failed else 0, job.id,
+                                                  JobState.QUEUED.value, job.attempts, now)).rowcount > 0
 
     def requeue_unstarted(self, job, delay):
-        """Undo this exact claim, without charging its attempt, after recovery finds no published attempt, then defer
-        the queued job by delay. Whether it won."""
+        """Undo this exact claim, without charging its attempt, after recovery finds no published attempt, and queue
+        the job again delay seconds on. Whether it won."""
         with self.db:
-            won = self.db.execute("UPDATE model_jobs SET state=?, attempts=attempts-1, started=NULL "
-                                  "WHERE id=? AND state=? AND attempts=? AND started=?",
-                                  (JobState.QUEUED.value, job.id, JobState.RUNNING.value, job.attempts,
-                                   job.started)).rowcount > 0
-            if won:
-                self._defer_queued(replace(job, state=JobState.QUEUED, attempts=job.attempts - 1, started=None),
-                                   delay, False)
-        return won
+            return self.db.execute("UPDATE model_jobs SET state=?, attempts=attempts-1, started=NULL, due=? "
+                                   "WHERE id=? AND state=? AND attempts=? AND started=?",
+                                   (JobState.QUEUED.value, self.now() + delay, job.id, JobState.RUNNING.value,
+                                    job.attempts, job.started)).rowcount > 0
 
     def settle_job(self, job, settlement, verification, report=None):
-        """Store settlement on job and its model run, started when the attempt began, with report(run) if given, in
-        one transaction. A request's answer is its result; otherwise the result is the cause. Whether it won."""
+        """Store settlement on a running job and its model run, started when the attempt began, with report(run) if
+        given, in one transaction. Whether it won."""
         with self.db:
-            won = self.db.execute("UPDATE model_jobs SET state=?, due=?, result=?, started=NULL "
-                                  "WHERE id=? AND state=? AND attempts=? AND started IS ?",
-                                  (settlement.state.value, self.now() + settlement.delay,
-                                   settlement.answer or settlement.message, job.id, job.state.value, job.attempts,
+            won = self.db.execute("UPDATE model_jobs SET state=?, due=?, answer=?, cause=?, started=NULL "
+                                  "WHERE id=? AND state=? AND attempts=? AND started=?",
+                                  (settlement.state.value, self.now() + settlement.delay, settlement.answer,
+                                   settlement.cause, job.id, JobState.RUNNING.value, job.attempts,
                                    job.started)).rowcount > 0
             if won:
-                observed = "operator request" if job.kind is JobKind.REQUEST else "model repair"
-                run = self.start(job.target, observed, settlement.message, Action.MODEL, job.started or self.now())
+                run = self.start(job.target, settlement.observed, settlement.cause, Action.MODEL, job.started)
                 self.finish(run, settlement.outcome, verification)
                 if report is not None:
                     self.queue_report(run, report(run))
         return won
 
-    def retire_jobs(self, scan):
-        """Close queued or held fault jobs whose target scan shows restored, or no longer watches; never a request
-        or a running attempt. Whether any was closed."""
-        retired = False
+    def retire_job(self, job, reason):
+        """Close job, unchanged since it was read, without an attempt; reason is its cause. Whether it won."""
         with self.db:
-            for job in self.jobs("WHERE kind=? AND state IN (?,?)", JobKind.FAULT.value, JobState.QUEUED.value,
-                                 JobState.HELD.value).fetchall():
-                unwatched = scan.config_ok is True and not scan.covers(job.target)
-                if not (unwatched or scan.restored(job.target)):
-                    continue
-                reason = "target no longer watched" if unwatched else "cleared before launch"
-                if self.db.execute("UPDATE model_jobs SET state=?, result=coalesce(result,?) WHERE id=? AND state=? "
-                                   "AND attempts=?", (JobState.DONE.value, reason, job.id, job.state.value,
-                                                      job.attempts)).rowcount:
-                    retired = True
-                    self.db.execute("DELETE FROM retry WHERE target=? AND action=?",
-                                    (job.target, Action.ESCALATE.value))
-        return retired
+            return self.db.execute("UPDATE model_jobs SET state=?, cause=? WHERE id=? AND state=? AND attempts=? "
+                                   "AND started IS ?", (JobState.DONE.value, reason, job.id, job.state.value,
+                                                        job.attempts, job.started)).rowcount > 0

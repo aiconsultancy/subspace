@@ -114,19 +114,19 @@ class Job:
     state: JobState
     attempts: int
     started: int | None
-    scan_failures: int = 0
+    scan_failures: int
 
 
 @dataclass(frozen=True)
 class Settlement:
-    """A settled job: its next state and delay, the run's outcome, the cause (message), a request's answer, and
-    whether the model session was verified."""
+    """A settled job: its next state and delay, its run's outcome, what the run observed and why (cause), and a
+    request's answer, kept apart from the cause."""
     state: JobState
     delay: int
     outcome: Outcome
-    message: str
+    observed: str
+    cause: str
     answer: str | None = None
-    verified: bool = False
 
 
 class RepairStatus(Enum):
