@@ -439,7 +439,7 @@ def main():
     with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
         engineer = Engineer(db, Fleet(config), config)
         if args.verb == "model-worker":
-            jobs.work_forever(engineer, lock, directory, report_line)
+            jobs.work_forever(engineer, lock, directory)
         else:
             run_passes(engineer, lock, once=args.verb == "check")
 

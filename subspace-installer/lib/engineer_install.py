@@ -9,8 +9,7 @@ import secrets
 import subprocess
 
 from engineer import BOOTSTRAP_CHECKOUT, SUDO
-from engineer_model import ENGINEER_USER as USER, MODEL_WORKER
-from engineer_model import ENGINEER_SERVICE
+from engineer_model import ENGINEER_SERVICE, ENGINEER_USER as USER, MODEL_WORKER
 from toolchains import require
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
@@ -119,7 +118,7 @@ def unit_files(home, etc, app):
 
 
 def model_files(etc, profile, key, app):
-    """The proxy template and its separate systemd credential source, ready for the installer to write."""
+    """The complete model profile and its separate credential source; this does not enable a worker."""
     rules = [{"action": "*", "resource": "*", "effect": "deny"}]
     rules.extend({"action": name, "resource": "*", "effect": "allow"}
                  for name in ("shell", "read", "glob", "grep", "edit", "external_directory"))

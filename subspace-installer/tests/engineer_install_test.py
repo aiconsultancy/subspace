@@ -145,6 +145,8 @@ class SettingsTests(unittest.TestCase):
     def test_units_run_unsandboxed_and_independent_with_a_daily_check(self):
         home = Path("/var/lib/subspace-fleet/engineer")
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"))
+        self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
+                                      "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service"})
         service, daily, timer = (files[name] for name in ("subspace-fleet-engineer.service",
                                                            "subspace-fleet-engineer-daily.service",
                                                            "subspace-fleet-engineer-daily.timer"))
@@ -153,7 +155,8 @@ class SettingsTests(unittest.TestCase):
         for line in ("User=ss-fleet-engineer", "Restart=always", "WantedBy=multi-user.target",
                      "StartLimitIntervalSec=0", f"WorkingDirectory={home}"):
             self.assertIn(line, service.splitlines())
-        for unit in (service, daily):
+        worker = files["subspace-fleet-engineer-model.service"]
+        for unit in (service, daily, worker):
             # Nothing that waits for or stops with another fleet service, nor a sandbox that would stop sudo.
             self.assertNotRegex(unit, r"(?m)^(After|Requires|BindsTo|PartOf|Requisite|Wants)=")
             self.assertNotRegex(unit, r"NoNewPrivileges|CapabilityBoundingSet|RestrictSUIDSGID|ProtectSystem|"
@@ -161,6 +164,9 @@ class SettingsTests(unittest.TestCase):
             self.assertIn("LoadCredential=proxy-key:/srv/example/etc/engineer-proxy-key", unit.splitlines())
         self.assertIn("RuntimeDirectory=subspace-fleet-engineer", service.splitlines())
         self.assertNotIn("RuntimeDirectory=", daily)
+        self.assertNotIn("RuntimeDirectory=", worker)
+        self.assertIn("Restart=always", worker.splitlines())
+        self.assertIn("engineer.py model-worker --config /srv/example/etc/engineer.json", worker)
         self.assertIn("engineer.py check --config", daily)
         self.assertTrue({"OnCalendar=daily", "Persistent=true", "WantedBy=timers.target"} <= set(timer.splitlines()))
 
@@ -226,6 +232,8 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual({name: template[name] for name in ("model", "providers")},
                                  runtime.opencode_models(cfg, choice, {"claude": [choice["model"]]}))
                 self.assertEqual(template["agents"]["engineer"]["steps"], 8)
+                self.assertEqual(template["shell"], str(runtime.APP / "lib/engineer-shell"))
+                self.assertEqual((template["plugins"], template["mcp"]), ([], {"servers": {}}))
                 self.assertEqual(settings["model"], template["model"])
                 key = cfg["proxy"]["key"]
                 self.assertEqual((etc / "engineer-proxy-key").read_text(), key + "\n")

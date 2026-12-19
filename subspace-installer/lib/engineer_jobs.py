@@ -1,35 +1,21 @@
 """Durable, independently supervised model repairs for the Chief Engineer."""
 
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
 import fcntl
 import json
-import os
-from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
-import tempfile
 import time
 
-from engineer_model import APP, ENGINEER_USER, Action, Fault, LockState, Outcome, ScanResult
+from engineer_journal import report_line
+from engineer_launcher import ModelResult, model_run, unit_name
+from engineer_model import Action, Fault, LockState, Outcome, ScanResult
 from engineer_probes import UNIT
 
 
-CLI = APP / "bin/opencode"
-KEY_ENV = "CLIPROXYAPI_API_KEY"
 BACKOFF = (300, 900, 3600)
-OUTPUT_LIMIT = 512 * 1024
 NO_SCAN = ScanResult({}, {}, False, {})
-
-
-@dataclass(frozen=True)
-class ModelResult:
-    message: str
-    verified: bool = False
-    retryable: bool = False
-    answer: str | None = None
 
 
 def enqueue_fault(db, target):
@@ -107,95 +93,7 @@ def diagnostics(engineer, target, request, scan):
             "recentRuns": history, "installedPins": revisions, "recentJournalMessageIds": journal}
 
 
-def bounded(argv, directory, env):
-    # Arguments are positional, never shell source. Stop reading even if the harness produces an oversized receipt.
-    command = ["/bin/bash", "-o", "pipefail", "-c", '"$@" | /usr/bin/env -u CLIPROXYAPI_API_KEY /usr/bin/head -c "$0"',
-               str(OUTPUT_LIMIT + 1), *argv]
-    result = subprocess.run(command, cwd=directory, env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
-    if len(result.stdout) > OUTPUT_LIMIT:
-        raise ValueError("Oversized OpenCode receipt")
-    return result.returncode, result.stdout
-
-
-def sanitise(text, key):
-    text = text.replace(key, "[redacted]")
-    text = re.sub(r"(https?://)[^\s/@]+@", r"\1", text)
-    safe = [line for line in text.splitlines() if not re.search(
-        r"(?i)secret|token|password|credential|api.?key|authorization|private.?key|bearer", line)]
-    return " ".join("".join(c for c in " ".join(safe) if c.isprintable()).split())[:1000] or None
-
-
-def attempt(private, template, credential, cli=CLI):
-    """Inside the transient service; never put the key into an argument, receipt or harness config."""
-    try:
-        model = json.loads(template.read_text())["model"]
-        key = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / credential).read_text().removesuffix("\n")
-        if not re.fullmatch(r"[!-~]+", key):
-            raise ValueError("Invalid proxy credential")
-    except (OSError, KeyError, TypeError, ValueError, AttributeError):
-        return ModelResult("model unavailable", retryable=True)
-    env = {"HOME": str(private), "PATH": "/opt/subspace-fleet/bin:/usr/sbin:/usr/bin:/bin",
-           "OPENCODE_CONFIG": str(template), "OPENCODE_DB": str(private / "session.sqlite"),
-           "OPENCODE_DISABLE_AUTOUPDATE": "true", "OPENCODE_DISABLE_MODELS_FETCH": "true", "TMPDIR": str(private)}
-    env.update({f"XDG_{kind}_HOME": str(private / kind.lower()) for kind in ("CONFIG", "DATA", "STATE", "CACHE")})
-    cli = [str(cli), "--standalone", "--log-level", "none"]
-    try:
-        code, output = bounded([*cli, "run", "--agent", "engineer", "--model", model, "--format", "json",
-                                "--file", str(private / "diagnostics.json"), "--", "Diagnose this Engineer job."],
-                               private, {**env, KEY_ENV: key})
-        events = [json.loads(line) for line in output.splitlines()]
-        errors = [event for event in events if event["type"] == "error"]
-        if (errors and all(str(event.get("error", {}).get("type", "")).startswith("provider.") for event in errors)
-                and all(event["type"] in {"error", "step_start", "step_finish"} for event in events)):
-            return ModelResult("model provider unavailable", retryable=True)
-        steps = [event["part"].get("reason") for event in events if event["type"] == "step_finish"]
-        session, = {event["sessionID"] for event in events}
-        if not code and not errors and steps and steps[-1] == "stop" and re.fullmatch(r"ses_[a-zA-Z0-9]+", session):
-            code, payload = bounded([*cli, "session", "export", session, "--sanitize"], private, env)
-            info = json.loads(payload)["info"]
-            selection, _, effort = model.partition("#")
-            provider, model_id = selection.split("/", 1)
-            if not code and info["id"] == session and info["model"] == {"providerID": provider, "id": model_id, "variant": effort}:
-                answer = " ".join(event["part"]["text"] for event in events if event["type"] == "text")
-                return ModelResult("model session verified", verified=True, answer=sanitise(answer, key))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
-    return ModelResult("model result unverified")
-
-
-def unit_name(job_id):
-    return f"subspace-fleet-engineer-attempt-{job_id}.service"
-
-
-def model_run(config, context, job_id, root):
-    template = config.opencode_config
-    credential = config.proxy_key_credential
-    source = Path(os.environ.get("CREDENTIALS_DIRECTORY", "/nonexistent")) / (credential or "proxy-key")
-    if not template or not template.is_file() or not credential or not source.is_file():
-        return ModelResult("model unavailable", retryable=True)
-    state = config.state_dir.resolve()
-    if (any((parent / name).exists() for parent in (state, *state.parents)
-            for name in (".git", ".opencode", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md"))
-            or Path("/etc/opencode").is_dir() and any(Path("/etc/opencode").iterdir())):
-        return ModelResult("model unavailable: conflicting harness configuration")
-    with tempfile.TemporaryDirectory(prefix="model-", dir=state, ignore_cleanup_errors=True) as name:
-        private = Path(name)
-        (private / "diagnostics.json").write_text(json.dumps(context))
-        result = root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit_name(job_id),
-                      f"--property=User={ENGINEER_USER}", "--property=UMask=0077", "--property=RuntimeMaxSec=300",
-                      "--property=TimeoutStopSec=5", "--property=KillMode=control-group",
-                      "--property=StandardOutput=null", "--property=StandardError=null",
-                      f"--property=LoadCredential={credential}:{source}", sys.executable, __file__, name,
-                      str(template), credential, timeout=None)
-        receipt_path = private / "result.json"
-        if result.returncode or receipt_path.is_symlink() or not receipt_path.is_file():
-            return ModelResult("model attempt stopped without a receipt")
-        with receipt_path.open("rb") as receipt:
-            return ModelResult(**json.loads(receipt.read(4096)))
-
-
-def finish(engineer, job, response, scan, report_line):
+def finish(engineer, job, response, scan):
     id_, kind, target, _, _, attempts, started = job
     ok = kind == "fault" and scan.restored(target)
     delay = BACKOFF[attempts - 1] if response.retryable and 0 < attempts <= len(BACKOFF) and not ok else 0
@@ -225,7 +123,7 @@ def worker_scan(engineer):
         return NO_SCAN
 
 
-def work_step(engineer, lock, report_line, invoke=model_run):
+def work_step(engineer, lock, invoke=model_run):
     db = engineer.journal.db
     with pass_lock(lock) as acquired:
         if not acquired:
@@ -244,27 +142,29 @@ def work_step(engineer, lock, report_line, invoke=model_run):
                 return  # The worker may have died while its separate attempt unit was still active.
         scan = worker_scan(engineer)
         if scan is NO_SCAN:
-            finish(engineer, job, ModelResult("model job held: could not check fleet health"), scan, report_line)
+            finish(engineer, job, ModelResult("model job held: could not check fleet health"), scan)
             return
         if state == "running" or kind == "fault" and target not in scan.faults:
             result = "model attempt interrupted; not replayed" if state == "running" else "fault absent on re-scan"
-            finish(engineer, job, ModelResult(result), scan, report_line)
+            finish(engineer, job, ModelResult(result), scan)
             return
         with db:
             db.execute("UPDATE model_jobs SET state='running', attempts=?, started=? WHERE id=?",
                                 (attempts + 1, now, id_))
     try:
-        response = invoke(engineer.config, diagnostics(engineer, target, request, scan), id_, engineer.fleet.root)
+        cfg = engineer.config
+        response = invoke(cfg.state_dir, cfg.opencode_config, cfg.proxy_key_credential,
+                          diagnostics(engineer, target, request, scan), id_, engineer.fleet.root)
     except Exception:
         response = ModelResult("model attempt could not be verified")
     with pass_lock(lock, wait=True):
         scan = worker_scan(engineer)
         if scan is NO_SCAN and response.verified:
             response = ModelResult("model session verified; fleet re-scan failed", verified=True, answer=response.answer)
-        finish(engineer, (id_, kind, target, request, "running", attempts + 1, now), response, scan, report_line)
+        finish(engineer, (id_, kind, target, request, "running", attempts + 1, now), response, scan)
 
 
-def work_forever(engineer, lock, directory, report_line, *, sleep=time.sleep):
+def work_forever(engineer, lock, directory, *, sleep=time.sleep):
     with (directory / "model.lock").open("a") as worker, pass_lock(worker) as acquired:
         if not acquired:
             return
@@ -278,14 +178,7 @@ def work_forever(engineer, lock, directory, report_line, *, sleep=time.sleep):
                             shutil.rmtree(stale, ignore_errors=True)
                             if stale.exists():
                                 print("Engineer could not remove private model state", file=sys.stderr, flush=True)
-                work_step(engineer, lock, report_line)
+                work_step(engineer, lock)
             except Exception:
                 print("Engineer model worker could not complete its pass", file=sys.stderr, flush=True)
             sleep(3)
-
-
-if __name__ == "__main__":
-    directory, template = map(Path, sys.argv[1:3])
-    result = attempt(directory, template, sys.argv[3])
-    with (directory / "result.json").open("x") as receipt:
-        json.dump(asdict(result), receipt)
