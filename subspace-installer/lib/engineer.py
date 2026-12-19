@@ -3,7 +3,7 @@
 
 import argparse
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import fcntl
 import json
 import os
@@ -16,10 +16,11 @@ import sys
 import time
 
 from irc_client import LINE_LIMIT, IrcError, connection
-from engineer_probes import (APP, CONFIG, ETC, GATEWAY, NEXT_STEP, OBSERVED, PROXY, REAPPLY, SELF, SKIP, SLUG,
-                             SYSTEMCTL_VERBS, UNIT, Action, Fault, InputError, Probes, Repair, RepairStatus,
-                             ScanResult, absolute, classify, fleet_input, irc_reachable, live_units, mapping, port,
-                             require)
+from engineer_probes import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, INVALID_LOAD,
+                             IRC_CHECK, NEXT_STEP, OBSERVED, OFFICER_CHECK, PROXY, REAPPLY, REPORTED_CHECKS, SELF,
+                             SKIP, SLUG, SYSTEMCTL_VERBS, UNIT, Action, Fault, InputError, LockState, Probes, Repair,
+                             RepairStatus, ScanResult, absolute, classify, fleet_input, irc_reachable, live_units,
+                             mapping, port, require)
 
 
 # Guided setup's copy of the setup payload. runtime.py names it as components.subspace.checkout; it carries no Git
@@ -35,7 +36,7 @@ SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py S
 INSTALL_LOCK = "/run/lock/subspace-fleet.lock"  # install.sh's own (exec 9>…; flock 9)
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
               "NeedDaemonReload,UnitFileState,TimeoutStartUSec")
-SHA = re.compile(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}")
+SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 CHANNEL = re.compile(r"#[a-zA-Z0-9_-]{1,49}")
 # A report is one IRC line. These bound its variable fields, longest first, so the cause and next step survive.
 TARGET_LIMIT, DETAIL_LIMIT, IMPACT_LIMIT, PASSED_LIMIT = 75, 140, 65, 75
@@ -59,6 +60,18 @@ def irc_connection(config):
     return connection(config, "Subspace Chief Engineer")
 
 
+@dataclass(frozen=True)
+class EngineerConfig:
+    """The settings the Engineer uses, from engineer.json (runtime.py engineer_units)."""
+    state_dir: Path
+    fleet_config: str
+    interval: int
+    irc: dict
+    subspace: dict  # components.subspace: the installer's checkout and pin, for a reapply.
+    units: tuple
+    skipped_units: tuple
+
+
 class Fleet:
     """The Engineer's view of the VM: systemd, installed inputs and endpoints in, repairs out."""
 
@@ -78,8 +91,8 @@ class Fleet:
 
     def scan(self):
         probes = Probes(self.run, self.root)
-        installed = probes.read(self.config["fleetConfig"], fleet_input, "fleet.json")
-        units = probes.read(ETC / "units", live_units, "units", missing=tuple(self.config["units"])) or ()
+        installed = probes.read(self.config.fleet_config, fleet_input, "fleet.json")
+        units = probes.read(ETC / "units", live_units, "units", missing=self.config.units) or ()
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
         faults, health, endpoints = {}, {}, {}
         now = self.clock()
@@ -97,12 +110,14 @@ class Fleet:
             if fault:
                 faults[unit] = fault
         if installed and installed.api:
-            endpoints["Subspace API"] = api_ok = probes.http(installed.api + "/health")
-            if (api_ok and (endpoints.get("gateway endpoint", False) or not installed.enrolment)
+            endpoints[API_CHECK] = api_ok = probes.http(installed.api + "/health")
+            # An enrolled officer's request goes through the gateway, so it is checked only once the gateway is up.
+            serving = all(health.get(unit, False) for unit, check in DEPENDENT_CHECKS.items() if check == OFFICER_CHECK)
+            if (api_ok and (serving or not installed.enrolment)
                     and (officer := probes.officer(installed)) is not None):
                 endpoints[officer.check] = officer.ok
-        endpoints["IRC"] = self.irc_probe(self.config["irc"])
-        for check in ("IRC", "Subspace API", "officer request"):
+        endpoints[IRC_CHECK] = self.irc_probe(self.config.irc)
+        for check in REPORTED_CHECKS:
             if endpoints.get(check) is False:
                 faults[check] = Fault(check, "unreachable", "request did not succeed")
         if probes.invalid:
@@ -122,8 +137,9 @@ class Fleet:
         result = self.run(SYSTEMCTL, "show", "--property=ActiveState", "--value", REAPPLY, capture=True)
         return (result.stdout or "").strip() in {"active", "activating", "deactivating"}
 
-    def installer_busy(self):
-        return self.root(*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK, "/usr/bin/true").returncode != 0
+    def installer_lock(self):
+        code = self.root(*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK, "/usr/bin/true").returncode
+        return {0: LockState.FREE, INSTALLER_BUSY: LockState.HELD}.get(code, LockState.UNKNOWN)
 
     def trusted_checkout(self, path):
         # A writable ancestor can replace the checkout. Require a real .git directory too;
@@ -147,7 +163,7 @@ class Fleet:
         """Reapply the installer with the installed inputs. A failure's reason names no private detail."""
         # A supplied source pin wins; never fall back to another source on a mismatch. A guided
         # install without a checkout uses its deployed payload, not a freshly downloaded installer.
-        component = self.config["components"]["subspace"]
+        component = self.config.subspace
         checkout, ref = component.get("checkout"), component.get("ref")
         if checkout and Path(checkout) != BOOTSTRAP_CHECKOUT:
             path = Path(checkout)
@@ -174,7 +190,7 @@ class Fleet:
         # A transient service survives a restart of the calling Engineer during activation.
         result = self.root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + REAPPLY,
                            "--property=StandardOutput=null", "--property=StandardError=null", *TRY_LOCK, SETUP_LOCK,
-                           installer, "upgrade", "--no-wait", "--config", self.config["fleetConfig"], timeout=None)
+                           installer, "upgrade", "--no-wait", "--config", self.config.fleet_config, timeout=None)
         if result.returncode == INSTALLER_BUSY:
             return Repair(RepairStatus.BUSY, "installer busy")
         if result.returncode:
@@ -211,8 +227,8 @@ def report_line(run, fault, outcome, after, scan, channel, repair_error=None):
     label = {Action.REAPPLY: "installer reapply", Action.ESCALATE: "novel fault"}.get(fault.action, fault.action.value)
     next_step = {"restored": "monitor", "observed": "check dependency", "deferred": "retry after installer exits"}
     impact = ", ".join(name for name, ok in scan.checks().items() if not ok)[:IMPACT_LIMIT] or "none observed"
-    if fault.key == GATEWAY and "officer request" not in scan.endpoints:
-        impact += "; officer request unverified"
+    if (dependent := DEPENDENT_CHECKS.get(fault.key)) and dependent not in scan.endpoints:
+        impact += f"; {dependent} unverified"
     passed = ", ".join(name for name, ok in scan.endpoints.items() if ok)[:PASSED_LIMIT]
     detail = "; ".join(part for part in (fault.cause, repair_error) if part)
     summary = (f"Engineer #{run}: {fault.key[:TARGET_LIMIT]} {fault.observed}; {detail[:DETAIL_LIMIT]}; {label}: "
@@ -223,8 +239,9 @@ def report_line(run, fault, outcome, after, scan, channel, repair_error=None):
 
 
 class Engineer:
-    def __init__(self, db, fleet, connect=irc_connection, clock=time.time, sleep=time.sleep):
-        self.db, self.fleet, self.connect, self.clock, self.sleep = db, fleet, connect, clock, sleep
+    def __init__(self, db, fleet, config, connect=irc_connection, clock=time.time, sleep=time.sleep):
+        self.db, self.fleet, self.config = db, fleet, config
+        self.connect, self.clock, self.sleep = connect, clock, sleep
         prepare(db)
 
     def start(self, fault):
@@ -236,11 +253,11 @@ class Engineer:
     def finish(self, run, fault, scan, repair=None):
         target, action = fault.key, fault.action
         remaining = scan.faults.get(target)
-        officer_failed = target == GATEWAY and scan.endpoints.get("officer request") is False
+        dependent_failed = target in DEPENDENT_CHECKS and scan.endpoints.get(DEPENDENT_CHECKS[target]) is False
         not_checked = not scan.covers(target)
         deferred = repair is not None and repair.status is RepairStatus.BUSY
         outcome = ("deferred" if deferred else "observed" if action in OBSERVED else
-                   "unresolved" if remaining or officer_failed or not_checked else "restored")
+                   "unresolved" if remaining or dependent_failed or not_checked else "restored")
         after = remaining.observed if remaining else "not checked" if not_checked else "responding"
         applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
         verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
@@ -250,7 +267,7 @@ class Engineer:
         self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
                         (outcome, json.dumps(verification), run))
         if not deferred:
-            message = report_line(run, fault, outcome, after, scan, self.fleet.config["irc"]["channel"], reason)
+            message = report_line(run, fault, outcome, after, scan, self.config.irc["channel"], reason)
             self.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run, message))
         return outcome
 
@@ -329,7 +346,7 @@ class Engineer:
         queued = self.db.execute("SELECT run, message FROM reports WHERE state='queued' ORDER BY run LIMIT 10").fetchall()
         if not queued:
             return
-        config = self.fleet.config["irc"]
+        config = self.config.irc
         try:
             with self.connect(config) as irc:
                 for run, message in queued:
@@ -345,7 +362,14 @@ class Engineer:
                 self.db.execute("UPDATE reports SET state='uncertain' WHERE state='sending'")
 
     def check(self):
-        if self.fleet.installer_busy() or self.fleet.reapply_busy():
+        lock = self.fleet.installer_lock()
+        if lock is LockState.UNKNOWN:
+            # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
+            fault = Fault(INSTALLER, "check failed", "could not check the installer locks")
+            self.record_pass(self.attempt(fault, ScanResult({}, {}, True, {INSTALLER: fault})))
+            self.flush()
+            return
+        if lock is LockState.HELD or self.fleet.reapply_busy():
             return
         scan = self.fleet.scan()
         self.reconcile(scan)
@@ -360,27 +384,28 @@ class Engineer:
                 if target not in scan.faults and int(self.clock()) >= after:
                     self.db.execute("DELETE FROM retry WHERE target=? AND action=?", (target, action))
         self.record_pass(scan)
-        if scan.endpoints.get("IRC"):
+        if scan.endpoints.get(IRC_CHECK):
             self.flush()
 
 
 def load_config(path):
-    config = mapping(json.loads(path.read_text()), "Engineer configuration")
-    require(isinstance(config.get("fleet"), str) and SLUG.fullmatch(config["fleet"]), "fleet must be a fleet slug")
-    interval = config.get("checkIntervalSeconds")
+    """The Engineer's settings. Other keys runtime.py writes, such as the other components, the model and the
+    deployment repository, are for the inventory and later work, and are left to them."""
+    data = mapping(json.loads(path.read_text()), "Engineer configuration")
+    interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
-    for key in ("stateDir", "fleetConfig"):
-        absolute(config.get(key), key)
-    components = mapping(config.get("components"), "components")
+    state_dir, fleet_config = (absolute(data.get(key), key) for key in ("stateDir", "fleetConfig"))
+    components = mapping(data.get("components"), "components")
     require("subspace" in components, "components must include subspace")
+    # The inventory reads every component; a reapply only components.subspace. Each is checked the same way.
     for name, component in components.items():
         component = mapping(component, f"components.{name}")
         ref = component.get("ref", "")
         require(ref is None or isinstance(ref, str) and SHA.fullmatch(ref),
-                f"components.{name}.ref must be a full commit SHA or null")
+                f"components.{name}.ref must be a full lowercase commit SHA or null")
         if component.get("checkout") is not None:
             absolute(component["checkout"], f"components.{name}.checkout")
-    irc = mapping(config.get("irc"), "irc")
+    irc = mapping(data.get("irc"), "irc")
     require(isinstance(irc.get("channel"), str) and CHANNEL.fullmatch(irc["channel"]), "irc.channel must be a channel")
     require(isinstance(irc.get("account"), str) and SLUG.fullmatch(irc["account"]), "irc.account must be an account")
     require(isinstance(irc.get("host"), str) and irc["host"].strip(), "irc.host must be a host name")
@@ -389,13 +414,12 @@ def load_config(path):
     require(isinstance(irc.get("password"), str) and irc["password"], "irc.password must be set")
     if "caFile" in irc:
         absolute(irc["caFile"], "irc.caFile")
-    units = config.get("units")
+    units = data.get("units")
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
-    config["skippedUnits"] = [unit if isinstance(unit, str) else "<invalid unit name>"
-                              for unit in units if unit not in supported]
-    config["units"] = [unit for unit in supported if unit not in SELF]
-    return config
+    skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
+    return EngineerConfig(Path(state_dir), fleet_config, interval, irc, dict(components["subspace"]),
+                          tuple(unit for unit in supported if unit not in SELF), skipped)
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
@@ -419,7 +443,7 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
                 fcntl.flock(lock, fcntl.LOCK_UN)
             if once:
                 return
-        sleep(engineer.fleet.config["checkIntervalSeconds"])
+        sleep(engineer.config.interval)
 
 
 def main():
@@ -429,10 +453,10 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     config = load_config(args.config)
-    directory = Path(config["stateDir"])
+    directory = config.state_dir
     database = directory / "engineer.sqlite3"
     if args.verb == "status":
-        skipped = {"skippedUnits": config["skippedUnits"]}
+        skipped = {"skippedUnits": list(config.skipped_units)}
         if not database.exists():
             print(json.dumps({**skipped, "lastPass": None, "lastRun": None, "reports": {}}))
             return
@@ -446,7 +470,7 @@ def main():
         return
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
-        run_passes(Engineer(db, Fleet(config)), lock, once=args.verb == "check")
+        run_passes(Engineer(db, Fleet(config), config), lock, once=args.verb == "check")
 
 
 if __name__ == "__main__":
