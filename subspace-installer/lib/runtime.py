@@ -4975,6 +4975,35 @@ def engineer_sudoers(enabled):
     mark_install_pending()
 
 
+def payload_source():
+    """The setup payload's own record of its Git source, as far as it is valid: descriptive only, so a missing,
+    unreadable or invalid record, or an origin the Engineer cannot use (such as an SSH URL), is unknown, with a
+    warning, and never stops an install. A null field is a payload from outside a Git checkout."""
+    path = SETUP_PAYLOAD / "source.json"
+    origin = {"repo": None, "ref": None}
+    if not path.exists():
+        return origin
+    try:
+        record = read_json(path)
+    except Invalid:
+        record = None
+    if not isinstance(record, dict):
+        print(f"subspace-fleet: warning: {path} is not a readable JSON object; the Subspace source is unknown.",
+              file=sys.stderr)
+        return origin
+    ignored = []
+    for key, field, expression in (("repo", "repo", GIT_URL), ("ref", "commit", r"[0-9a-f]{40}")):
+        value = record.get(field)
+        if isinstance(value, str) and re.fullmatch(expression, value):
+            origin[key] = value
+        elif value is not None:
+            ignored.append(field)
+    if ignored:
+        print(f"subspace-fleet: warning: {path} has no HTTPS Git URL or full commit SHA in {' and '.join(ignored)}; "
+              "that part of the Subspace source is unknown.", file=sys.stderr)
+    return origin
+
+
 def engineer_units(cfg, credentials, units):
     """The Chief Engineer's account, sudo rule, settings and units; nothing, and no sudo rule, while it is off.
 
@@ -4996,14 +5025,8 @@ def engineer_units(cfg, credentials, units):
     irc.update(account=engineer["account"], channel=engineer["channel"], password=password)
     stargate = cfg["stargate"]
     # The payload's own record of its source, when setup wrote one; otherwise its revision is unknown.
-    payload = SETUP_PAYLOAD / "source.json"
-    origin = {"repo": None, "ref": None}
-    if payload.is_file():
-        record = read_json(payload)
-        require(isinstance(record, dict), f"{payload} must be an object.")
-        origin = source({"repo": record.get("repo"), "ref": record.get("commit")}, "setup payload source", None)
     components = {
-        "subspace": {"checkout": str(SETUP_PAYLOAD), **origin},
+        "subspace": {"checkout": str(SETUP_PAYLOAD), **payload_source()},
         "stargate": {"checkout": str(stargate_checkout(stargate["ref"])), "repo": stargate["repo"],
                      "ref": stargate["ref"]},
     }

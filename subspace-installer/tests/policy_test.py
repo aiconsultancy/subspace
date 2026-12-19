@@ -4408,8 +4408,25 @@ class EngineerTests(unittest.TestCase):
                 "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.SUBSPACE_REPO, "ref": "1" * 40})
             self.assertEqual(settings["deploymentRepository"], str(root / "STATE" / "engineer" / "deployment"))
             self.assertEqual(settings["deploymentRepositoryUrl"], url)
-            with self.assertRaisesRegex(Invalid, "setup payload source"):
-                self.render(root, cfg, payload={"repo": payload["repo"], "commit": "main"})
+            # The record is descriptive: what is not valid is unknown, with one warning, and the install goes on.
+            for record, origin, warned in (
+                    ({"repo": None, "commit": None}, {"repo": None, "ref": None}, False),
+                    ({"repo": "git@git.example.com:example/subspace.git", "commit": "2" * 40},
+                     {"repo": None, "ref": "2" * 40}, True),
+                    ({"repo": payload["repo"], "commit": "main"}, {"repo": payload["repo"], "ref": None}, True),
+                    (["not", "an", "object"], {"repo": None, "ref": None}, True),
+                    ("{not json", {"repo": None, "ref": None}, True)):
+                with self.subTest(record=record):
+                    (root / "bootstrap" / "source.json").write_text(
+                        record if isinstance(record, str) else json.dumps(record))
+                    with contextlib.redirect_stderr(io.StringIO()) as errors:
+                        units, written = self.render(root, cfg)
+                    self.assertEqual(len(units), 3)
+                    self.assertEqual(json.loads(written["engineer.json"][0])["components"]["subspace"],
+                                     {"checkout": str(root / "bootstrap"), **origin})
+                    lines = errors.getvalue().splitlines()
+                    self.assertEqual(len(lines), int(warned))
+                    self.assertTrue(all(line.startswith("subspace-fleet: warning: ") for line in lines))
 
     def test_a_rule_visudo_refuses_is_never_installed(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(runtime, "VISUDO", "/bin/false"):
