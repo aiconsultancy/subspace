@@ -38,6 +38,8 @@ IRC_CHECK = "IRC"
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
 # Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
 DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
+# A job can close only when both the unit and its own endpoint have recovered.
+UNIT_ENDPOINTS = {GATEWAY: GATEWAY_CHECK, PROXY: PROXY_CHECK}
 
 
 class Action(str, Enum):
@@ -48,6 +50,7 @@ class Action(str, Enum):
     REAPPLY = "reapply"
     ESCALATE = "escalate"
     OBSERVE = "observe"
+    MODEL = "model"
 
 
 # The systemctl verb for each action it carries out on a unit; reload reloads systemd's own definitions.
@@ -75,12 +78,48 @@ class Outcome(str, Enum):
     UNRESOLVED = "unresolved"
     OBSERVED = "observed"  # Recorded and reported only.
     DEFERRED = "deferred"  # An installer held its lock: nothing was done.
+    ANSWERED = "answered"
+    CLEARED = "cleared"
+    BACKOFF = "backoff"
 
 
 # What a report says comes next after each outcome.
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
-                    Outcome.DEFERRED: "retry after installer exits"}
+                    Outcome.DEFERRED: "retry after installer exits", Outcome.CLEARED: "monitor",
+                    Outcome.ANSWERED: "read the request result", Outcome.BACKOFF: "retry after model backoff"}
+
+
+class JobState(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    HELD = "held"
+    DONE = "done"
+
+
+@dataclass(frozen=True)
+class Job:
+    id: int
+    target: str | None
+    request: str | None
+    state: JobState
+    attempts: int
+    started: int | None
+    scan_failures: int = 0
+
+    @classmethod
+    def row(cls, cursor, values):
+        fields = dict(zip((column[0] for column in cursor.description), values))
+        return cls(**{**fields, "state": JobState(fields["state"])})
+
+
+@dataclass(frozen=True)
+class Settlement:
+    state: JobState
+    delay: int
+    outcome: Outcome
+    message: str
+    record_started: bool = True
 
 
 class RepairStatus(Enum):
@@ -137,3 +176,8 @@ class ScanResult:
         if key == CONFIG:
             return self.config_ok is not None
         return key in self.units or key in self.endpoints or key in self.faults
+
+    def restored(self, key):
+        return (key not in self.faults and self.checks().get(key) is True
+                and self.endpoints.get(UNIT_ENDPOINTS.get(key)) is not False
+                and all(self.endpoints.get(check) is not False for check in DEPENDENT_CHECKS.get(key, ())))
