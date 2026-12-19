@@ -459,10 +459,42 @@ function Connect-Target {
 
 # Payload, desktop and tunnel ------------------------------------------------
 
+function Get-PayloadSource([bool]$InGit) {
+    $source = @{ repo = $null; commit = $null; localChanges = $null }
+    # A release archive can sit inside somebody else's checkout.
+    if ($InGit -and (Test-Path -LiteralPath '.git')) {
+        $commit = [string](Invoke-Quiet { & git rev-parse --verify 'HEAD^{commit}' })
+        if ($commit) {
+            $source.commit = $commit
+            # Keep control characters distinct from Git's delimiter, and use the first declared URL.
+            $urls = (Invoke-Quiet { & git config --null --get-all remote.origin.url }) -join "`n"
+            $origin = if ($urls.Contains("`0")) { ($urls -split "`0", 2)[0] } else { '' }
+            if ($origin -notmatch '\p{Cc}') {
+                # Match install.sh: convert SSH only for the unambiguous owner/repo form.
+                $hostPattern = '(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)'
+                $project = '([A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*)'
+                if (($origin -replace '[?#].*', '') -cmatch "^https://([^/]*@)?($hostPattern(:[0-9]+)?/.*)$") {
+                    $source.repo = 'https://' + $Matches[2]
+                } elseif ($origin -cmatch "^ssh://([^/]*@)?$hostPattern(:[0-9]+)?/$project$") {
+                    $source.repo = 'https://' + $Matches[2] + '/' + ($Matches[4] -creplace '\.git$', '') + '.git'
+                } elseif ($origin -cmatch "^git@${hostPattern}:$project$") {
+                    $source.repo = 'https://' + $Matches[1] + '/' + ($Matches[2] -creplace '\.git$', '') + '.git'
+                }
+            }
+            $status = Invoke-Quiet { & git --no-optional-locks diff --quiet --no-ext-diff --no-textconv HEAD --; $LASTEXITCODE }
+            if ($status -in 0, 1) { $source.localChanges = ($status -eq 1) }
+        }
+    }
+    return ($source | ConvertTo-Json -Compress)
+}
+
 function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     # The installer goes to /opt/subspace/bootstrap, or a dry run's own directory.
     Say "Copying the installer to $PayloadDir on the VM."
-    $tarball = Join-Path ([IO.Path]::GetTempPath()) "subspace-payload-$PID.tgz"
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) "subspace-payload-$([Guid]::NewGuid())"
+    [IO.Directory]::CreateDirectory($scratch) | Out-Null
+    $archive = Join-Path $scratch 'payload.tar'
+    $tarball = Join-Path $scratch 'payload.tgz'
     try {
         Push-Location $Root
         try {
@@ -471,20 +503,31 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
             if (Get-Command git -ErrorAction SilentlyContinue) {
                 $inGit = (Invoke-Quiet { & git rev-parse --is-inside-work-tree }) -contains 'true'
             }
+            [IO.File]::WriteAllText((Join-Path $scratch 'source.json'), (Get-PayloadSource $inGit))
             if ($inGit) {
-                $listFile = Join-Path ([IO.Path]::GetTempPath()) "subspace-files-$PID.txt"
+                $listFile = Join-Path $scratch 'files.txt'
                 & git ls-files --cached --others --exclude-standard -- @paths | Set-Content -Encoding ascii $listFile
-                & tar.exe -czf $tarball -T $listFile
-                Remove-Item $listFile
+                & tar.exe -cf $archive -T $listFile
             } else {
-                & tar.exe -czf $tarball --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @paths
+                & tar.exe -cf $archive --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @paths
             }
             if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
+            # bsdtar applies the final -C to paths from -T. Append before compressing, as in install.sh.
+            & tar.exe -rf $archive -C $scratch source.json
+            if ($LASTEXITCODE -ne 0) { Die 'Could not add the source record to the installer payload.' }
         } finally { Pop-Location }
+        $inputStream = [IO.File]::OpenRead($archive)
+        try {
+            $outputStream = [IO.File]::Create($tarball)
+            try {
+                $gzip = [IO.Compression.GZipStream]::new($outputStream, [IO.Compression.CompressionMode]::Compress)
+                try { $inputStream.CopyTo($gzip) } finally { $gzip.Dispose() }
+            } finally { $outputStream.Dispose() }
+        } finally { $inputStream.Dispose() }
         # The archive goes over SSH's standard input straight into tar, so it never rests in the VM's /tmp.
         $script = "rm -rf $PayloadDir.new && mkdir -p $PayloadDir.new && tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $PayloadDir.new && chown -R root:root $PayloadDir.new && chmod -R go-w $PayloadDir.new && find $PayloadDir.new -name '*.sh' -exec chmod 755 {} + && chmod 755 $PayloadDir.new/subspace-installer/vm/*.py $PayloadDir.new/subspace-installer/lib/*.py && rm -rf $PayloadDir && mv $PayloadDir.new $PayloadDir"
         if ((Send-VmInput $tarball @('sudo', '-n', 'sh', '-c', (Quote-Posix $script))) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
-    } finally { Remove-Item -Force $tarball -ErrorAction SilentlyContinue }
+    } finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 function Confirm-Lockdown {

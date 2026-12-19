@@ -1261,7 +1261,13 @@ subnets in the user's virtual network. Run it only when the user asks.
    [Create a cloud VM](#create-a-cloud-vm).
 2. Copies `subspace-installer/`, `subspace-api/`, `subspace-web/` and
    `subspace-irc/` to `/opt/subspace/bootstrap` on the VM. The API image is
-   built there and includes the web app.
+   built there and includes the web app. The payload's `source.json` records
+   the Git commit it came from, its HTTPS origin without credentials when known,
+   and whether tracked files differ from that commit. Without Git metadata,
+   all three values are `null`. The host installer converts standard SSH
+   `owner/repo` origins to HTTPS and leaves unsupported origins unknown.
+   This describes the copied payload, not the version of an already running
+   API container.
 3. Runs `subspace-setup` there, which:
    - writes the fleet's settings to `/root/fleet/` and generates every
      password and key on the VM;

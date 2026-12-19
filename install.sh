@@ -528,6 +528,46 @@ remote_connect() {
 
 # Payload --------------------------------------------------------------------
 
+payload_source() {
+    local commit origin repo='' dirty=null status
+    # A release archive can sit inside somebody else's checkout. Only use this root's Git metadata.
+    if [ ! -e .git ] || ! commit=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null); then
+        printf '{"repo":null,"commit":null,"localChanges":null}\n'
+        return
+    fi
+
+    # Read the first declared URL with a NUL delimiter, so Git does not mask a trailing newline in it.
+    IFS= read -r -d '' origin < <(git config --null --get-all remote.origin.url 2>/dev/null) || origin=
+    # Only give the VM HTTPS destinations. Convert SSH only for the unambiguous owner/repo form.
+    local host='(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)'
+    local project='([A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*)'
+    local https="^https://([^/]*@)?(${host}(:[0-9]+)?/.*)$"
+    local ssh="^ssh://([^/]*@)?${host}(:[0-9]+)?/${project}$"
+    local scp="^git@${host}:${project}$"
+    if [[ $origin != *[[:cntrl:]]* ]]; then
+        if [[ ${origin%%[?#]*} =~ $https ]]; then
+            repo=https://${BASH_REMATCH[2]}
+        elif [[ $origin =~ $ssh ]]; then
+            repo=https://${BASH_REMATCH[2]}/${BASH_REMATCH[4]%.git}.git
+        elif [[ $origin =~ $scp ]]; then
+            repo=https://${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}.git
+        fi
+    fi
+    if [ -n "$repo" ]; then
+        repo=${repo//\\/\\\\}
+        repo=${repo//\"/\\\"}
+        repo=\"$repo\"
+    fi
+
+    if git --no-optional-locks diff --quiet --no-ext-diff --no-textconv HEAD -- 2>/dev/null; then
+        dirty=false
+    else
+        status=$?
+        if [ "$status" -eq 1 ]; then dirty=true; fi
+    fi
+    printf '{"repo":%s,"commit":"%s","localChanges":%s}\n' "${repo:-null}" "$commit" "$dirty"
+}
+
 send_payload() {
     # send_payload [DIR]: the installer goes to /opt/subspace/bootstrap, or DIR for a dry run.
     local payload_dir=${1:-$payload_dir}
@@ -536,16 +576,24 @@ send_payload() {
     if tar --help 2>&1 | grep -q -- '--no-xattrs'; then tar_opts+=(--no-xattrs); fi
     if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then tar_opts+=(--no-mac-metadata); fi
     (
+        local metadata archive
         cd "$root"
+        metadata=$(mktemp -d "${TMPDIR:-/tmp}/subspace-source.XXXXXXXX")
+        trap 'rm -rf -- "$metadata"' EXIT
+        payload_source > "$metadata/source.json"
+        archive=$metadata/payload.tar
         if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
             git ls-files -z --cached --others --exclude-standard -- \
                 subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills |
-                COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --null -T - -czf -
+                COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} -cf "$archive" --null -T -
         else
             COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
                 --exclude subspace-web/dist \
-                -czf - subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills
+                -cf "$archive" subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills
         fi
+        # bsdtar applies the final -C to paths from -T. Append from a separate directory before compressing.
+        COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} -rf "$archive" -C "$metadata" source.json
+        gzip -c "$archive"
     ) | vm sudo -n sh -c "'rm -rf $payload_dir.new && mkdir -p $payload_dir.new && \
 tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $payload_dir.new && \
 chown -R root:root $payload_dir.new && chmod -R go-w $payload_dir.new && \
