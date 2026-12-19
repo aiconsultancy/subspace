@@ -38,14 +38,20 @@ pub(crate) fn merge_live_activity(
         };
         let projected = project_activity_turn(turn, now_ms);
         let status = projected.status;
-        upsert_turn(&mut record.turns, projected);
-        if status.is_live() || record.status.is_live() {
+        if upsert_turn(&mut record.turns, projected) {
+            changed = true;
+        }
+        if (status.is_live() || record.status.is_live()) && record.status != status {
             record.status = status;
+            changed = true;
         }
         if let Some(preview) = latest_preview(record) {
-            record.summary = truncate_summary(preview);
+            let next_summary = truncate_summary(preview);
+            if record.summary != next_summary {
+                record.summary = next_summary;
+                changed = true;
+            }
         }
-        changed = true;
     }
     changed
 }
@@ -151,7 +157,7 @@ fn map_item_status(status: &str) -> SessionStatus {
     }
 }
 
-fn upsert_turn(turns: &mut Vec<TranscriptTurn>, mut incoming: TranscriptTurn) {
+fn upsert_turn(turns: &mut Vec<TranscriptTurn>, mut incoming: TranscriptTurn) -> bool {
     if let Some(slot) = turns.iter_mut().find(|turn| turn.id == incoming.id) {
         if incoming.thread_id.is_none() {
             incoming.thread_id = slot.thread_id.clone();
@@ -162,9 +168,14 @@ fn upsert_turn(turns: &mut Vec<TranscriptTurn>, mut incoming: TranscriptTurn) {
             .filter(|item| is_file_edit(item))
             .cloned()
             .collect();
+        incoming.items.append(&mut preserved_edits);
+        if *slot == incoming {
+            return false;
+        }
         *slot = incoming;
-        slot.items.append(&mut preserved_edits);
+        true
     } else {
         turns.push(incoming);
+        true
     }
 }

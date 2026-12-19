@@ -51,6 +51,20 @@ pub(crate) fn copy(view: &TerminalView, cx: &mut App) {
     }
 }
 
+/// A paste waiting for user confirmation and any retryable error from trying
+/// to send it (REQ-22).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingPaste {
+    pub(crate) text: String,
+    pub(crate) error: Option<String>,
+}
+
+enum PasteOutcome {
+    Sent,
+    RetryLater(String),
+    Failed,
+}
+
 /// Send the system clipboard to the program, asking first when the paste
 /// could run a command (REQ-22).
 pub(crate) fn paste(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
@@ -58,17 +72,23 @@ pub(crate) fn paste(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
         return;
     };
     if confirms(view, &text) {
-        view.pending_paste = Some(text);
+        view.pending_paste = Some(PendingPaste { text, error: None });
     } else {
-        send(view, &text);
+        let _ = send(view, &text, false);
     }
     cx.notify();
 }
 
-/// Send the paste the user confirmed (REQ-22).
+/// Send the paste the user confirmed (REQ-22), retaining it for retry if the
+/// bounded input queue is temporarily full.
 pub(crate) fn send_pending(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
-    if let Some(text) = view.pending_paste.take() {
-        send(view, &text);
+    if let Some(pending) = view.pending_paste.take()
+        && let PasteOutcome::RetryLater(error) = send(view, &pending.text, true)
+    {
+        view.pending_paste = Some(PendingPaste {
+            text: pending.text,
+            error: Some(error),
+        });
     }
     cx.notify();
 }
@@ -85,14 +105,16 @@ pub(crate) fn offers_menu(view: &TerminalView) -> bool {
     pointer::offers_menu(&view.state.borrow())
 }
 
-/// Carry everything between the session and GPUI's clipboard, once per
-/// drain: what a program may read, what it asked to write, the replies it
-/// is waiting for and what a finished selection copies (REQ-23, REQ-24).
-pub(crate) fn exchange(view: &TerminalView, cx: &mut App) {
-    offer(view, cx);
+/// Carry pending clipboard writes, query replies, and finished copy-on-select
+/// results between the session and GPUI's clipboard (REQ-23, REQ-24).
+///
+/// Returns `true` when sending a reply recorded a new failure that requires a
+/// repaint.
+pub(crate) fn exchange(view: &TerminalView, cx: &mut App) -> bool {
     apply_writes(view, cx);
-    send_replies(view);
+    let reply_failed = send_replies(view);
     copy_on_select(view, cx);
+    reply_failed
 }
 
 /// Whether this paste has to be confirmed first (REQ-22).
@@ -114,24 +136,33 @@ fn bracketed(state: &TerminalState) -> bool {
 }
 
 /// Write one paste to the program, bracketed when it asked for that mode.
-fn send(view: &TerminalView, text: &str) {
+fn send(view: &TerminalView, text: &str, in_dialog: bool) -> PasteOutcome {
     let mut state = view.state.borrow_mut();
-    let encoded = clipboard::encode_paste(text, bracketed(&state));
+    let is_bracketed = bracketed(&state);
+    let encoded = clipboard::encode_paste(text, is_bracketed);
     match encoded {
-        Ok(bytes) => state.failure = state.session.write(&bytes).err(),
-        Err(error) => state.failure = Some(error),
+        Ok(bytes) => match state.session.write_paste_checked(&bytes, is_bracketed) {
+            Ok(()) => {
+                state.failure = None;
+                PasteOutcome::Sent
+            }
+            Err(failure) if failure.temporary => {
+                let message = failure.error.to_string();
+                if !in_dialog {
+                    state.failure = Some(failure.error);
+                }
+                PasteOutcome::RetryLater(message)
+            }
+            Err(failure) => {
+                state.failure = Some(failure.error);
+                PasteOutcome::Failed
+            }
+        },
+        Err(error) => {
+            state.failure = Some(error);
+            PasteOutcome::Failed
+        }
     }
-}
-
-/// Offer the clipboard to the program, and only while the configuration
-/// allows it to read one (REQ-24).
-fn offer(view: &TerminalView, cx: &App) {
-    let effects = Rc::clone(&view.state.borrow().clipboard);
-    let offers = effects.borrow().offers_reads();
-    let text = offers
-        .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
-        .flatten();
-    effects.borrow_mut().offer(text);
 }
 
 /// Put what the program wrote on the real clipboard (REQ-24).
@@ -148,13 +179,31 @@ fn apply_writes(view: &TerminalView, cx: &mut App) {
 
 /// Send the program the replies libghostty wrote for it, which a clipboard
 /// read and every other query produce (REQ-24).
-fn send_replies(view: &TerminalView) {
+fn send_replies(view: &TerminalView) -> bool {
     let mut state = view.state.borrow_mut();
+    let mut overflowed = crate::effects::take_reply_overflow(&mut state.clipboard.borrow_mut());
     let replies = state.clipboard.borrow_mut().take_replies();
-    if replies.is_empty() {
-        return;
+    let mut failed = false;
+    if !replies.is_empty() {
+        match state.session.write_reply_checked(&replies) {
+            Ok(()) => (),
+            Err(failure) if failure.temporary => {
+                if crate::effects::restore_replies(&mut state.clipboard.borrow_mut(), replies) {
+                    let _ = crate::effects::take_reply_overflow(&mut state.clipboard.borrow_mut());
+                    overflowed = true;
+                }
+            }
+            Err(failure) => {
+                state.failure = Some(failure.error);
+                failed = true;
+            }
+        }
     }
-    state.failure = state.session.write(&replies).err();
+    if overflowed && !failed {
+        state.failure = Some(state.session.reply_overflow_error());
+        failed = true;
+    }
+    failed
 }
 
 /// Copy a finished selection to the clipboards `copy-on-select` names
@@ -198,7 +247,9 @@ pub(crate) fn menu(menu: PopupMenu) -> PopupMenu {
 /// treatment (REQ-22).
 pub(crate) fn confirmation(view: &TerminalView, cx: &mut Context<TerminalView>) -> AnyElement {
     let tokens = Tokens::current(cx);
-    let preview = preview(view.pending_paste.as_deref().unwrap_or_default());
+    let pending = view.pending_paste.as_ref();
+    let preview = preview(pending.map_or("", |paste| paste.text.as_str()));
+    let error = pending.and_then(|paste| paste.error.as_deref());
     let body = dialog::frame(&tokens, DialogWidth::D540, CONFIRM_TITLE)
         .child(div().text_color(tokens.fg).child(CONFIRM_REASON))
         .child(
@@ -209,6 +260,11 @@ pub(crate) fn confirmation(view: &TerminalView, cx: &mut Context<TerminalView>) 
                 .text_color(tokens.muted)
                 .child(preview),
         )
+        .children(error.map(|message| {
+            div()
+                .text_color(tokens.red)
+                .child(SharedString::from(message.to_owned()))
+        }))
         .child(buttons(cx));
     dialog::backdrop(&tokens, body)
 }

@@ -1,5 +1,7 @@
 //! Shared lineage, sub-agent list, preview, and footer helpers for the inspector.
 
+use std::sync::Arc;
+
 use gpui_kit::component::h_flex;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Hsla, IntoElement as _, ParentElement as _, SharedString,
@@ -58,18 +60,17 @@ pub(crate) fn lineage_section(
 fn collect_lineage(
     this: &SessionFlow,
     session: &SessionRecord,
-) -> (Option<SessionRecord>, Vec<SessionRecord>) {
+) -> (Option<Arc<SessionRecord>>, Vec<Arc<SessionRecord>>) {
     let fleet = this.active_fleet();
     let parent = session
         .parent_id
         .as_deref()
-        .and_then(|id| fleet.find_session(id))
-        .cloned();
+        .and_then(|id| fleet.find_session_arc(id));
     let downstream = fleet
         .sessions
         .iter()
         .filter(|candidate| candidate.parent_id.as_deref() == Some(session.id.as_str()))
-        .cloned()
+        .map(Arc::clone)
         .collect();
     (parent, downstream)
 }
@@ -83,9 +84,13 @@ fn hop_label(prefix: &str, session: &SessionRecord) -> String {
     }
 }
 
-fn parent_hop_row(up: SessionRecord, tokens: &Tokens, cx: &mut Context<SessionFlow>) -> AnyElement {
+fn parent_hop_row(
+    up: Arc<SessionRecord>,
+    tokens: &Tokens,
+    cx: &mut Context<SessionFlow>,
+) -> AnyElement {
     let label = hop_label("From", &up);
-    let up_id = up.id;
+    let up_id = up.id.clone();
     let spec = RowSpec::new(format!("sf-hop-up-{up_id}"), &label, "↑", tokens.muted);
     focus_row(
         &spec,
@@ -97,12 +102,12 @@ fn parent_hop_row(up: SessionRecord, tokens: &Tokens, cx: &mut Context<SessionFl
 }
 
 fn child_hop_row(
-    child: SessionRecord,
+    child: Arc<SessionRecord>,
     tokens: &Tokens,
     cx: &mut Context<SessionFlow>,
 ) -> AnyElement {
     let label = hop_label("To", &child);
-    let child_id = child.id;
+    let child_id = child.id.clone();
     let tone = theme::status_color(child.status, tokens);
     let spec = RowSpec::new(
         format!("sf-hop-down-{child_id}"),

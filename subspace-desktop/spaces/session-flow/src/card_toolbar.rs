@@ -1,5 +1,7 @@
 //! Floating `gpui-flow` action toolbar rendered above the selected node.
 
+use std::sync::Arc;
+
 use gpui_flow::FlowNode;
 use gpui_kit::component::h_flex;
 use gpui_kit::{
@@ -53,10 +55,10 @@ fn lookup_toolbar_context(
     id: &str,
     weak: &WeakEntity<SessionFlow>,
     cx: &App,
-) -> Option<(SessionRecord, bool, bool)> {
+) -> Option<(Arc<SessionRecord>, bool, bool)> {
     let board = weak.upgrade()?;
     let this = board.read(cx);
-    let session = this.active_fleet().find_session(id)?.clone();
+    let session = this.active_fleet().find_session_arc(id)?;
     let already_root = this.is_subagents_root(id);
     let sidebar_summary = this.view.docks.sidebar_summary;
     Some((session, already_root, sidebar_summary))

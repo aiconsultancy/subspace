@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 use subspace_framework::dashboard::Tokens;
 
+use crate::diff_runs::{DiffLineKind, DiffRun, MAX_DIFF_LINES, partition_diff_runs};
 use crate::model::TranscriptDetail;
 use crate::records::{TranscriptItem, TranscriptTurn};
 
@@ -216,33 +217,12 @@ fn diff_block(diff: &str, mono: SharedString, tokens: &Tokens) -> Option<AnyElem
     if diff.is_empty() {
         return None;
     }
-    let rows: Vec<AnyElement> = diff
-        .lines()
-        .map(|line| {
-            let (bg, fg): (Option<Hsla>, Hsla) = if line.starts_with("@@") {
-                (Some(tokens.cyan.opacity(DIFF_HUNK_BG_ALPHA)), tokens.cyan)
-            } else if line.starts_with('+') && !line.starts_with("+++") {
-                (Some(tokens.green.opacity(DIFF_ADD_BG_ALPHA)), tokens.green)
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                (Some(tokens.red.opacity(DIFF_DEL_BG_ALPHA)), tokens.red)
-            } else {
-                (None, tokens.fg)
-            };
-            let mut row = div()
-                .w_full()
-                .min_w_0()
-                .px_2()
-                .font_family(mono.clone())
-                .text_size(tokens.mono_font)
-                .line_height(px(DIFF_LINE_HEIGHT_PX))
-                .text_color(fg)
-                .child(line.to_owned());
-            if let Some(fill) = bg {
-                row = row.bg(fill);
-            }
-            row.into_any_element()
-        })
-        .collect();
+    let preview = partition_diff_runs(diff, MAX_DIFF_LINES);
+    let rows = preview
+        .runs
+        .into_iter()
+        .map(|run| render_diff_run(run, mono.clone(), tokens));
+    let truncation = render_diff_truncation_note(preview.omitted_lines, tokens);
 
     Some(
         v_flex()
@@ -255,6 +235,47 @@ fn diff_block(diff: &str, mono: SharedString, tokens: &Tokens) -> Option<AnyElem
             .border_color(tokens.hair)
             .overflow_hidden()
             .children(rows)
+            .children(truncation)
+            .into_any_element(),
+    )
+}
+
+fn render_diff_run(run: DiffRun, mono: SharedString, tokens: &Tokens) -> AnyElement {
+    let (bg, fg): (Option<Hsla>, Hsla) = match run.kind {
+        DiffLineKind::Hunk => (Some(tokens.cyan.opacity(DIFF_HUNK_BG_ALPHA)), tokens.cyan),
+        DiffLineKind::Addition => (Some(tokens.green.opacity(DIFF_ADD_BG_ALPHA)), tokens.green),
+        DiffLineKind::Deletion => (Some(tokens.red.opacity(DIFF_DEL_BG_ALPHA)), tokens.red),
+        DiffLineKind::Context => (None, tokens.fg),
+    };
+    let mut row = div()
+        .w_full()
+        .min_w_0()
+        .px_2()
+        .font_family(mono)
+        .text_size(tokens.mono_font)
+        .line_height(px(DIFF_LINE_HEIGHT_PX))
+        .text_color(fg)
+        .child(run.text);
+    if let Some(fill) = bg {
+        row = row.bg(fill);
+    }
+    row.into_any_element()
+}
+
+fn render_diff_truncation_note(omitted_lines: usize, tokens: &Tokens) -> Option<AnyElement> {
+    if omitted_lines == 0 {
+        return None;
+    }
+    let word = if omitted_lines == 1 { "line" } else { "lines" };
+    Some(
+        div()
+            .w_full()
+            .min_w_0()
+            .px_2()
+            .pt_1()
+            .text_size(tokens.secondary_size())
+            .text_color(tokens.muted)
+            .child(format!("… {omitted_lines} more diff {word} omitted"))
             .into_any_element(),
     )
 }

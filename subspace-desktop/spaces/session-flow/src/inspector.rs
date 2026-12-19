@@ -29,7 +29,7 @@ pub(crate) fn render(
     let close = cx.listener(|this, _: &ClickEvent, _, cx| {
         this.toggle_dock_visibility(workspace::SpaceDock::Inspector, cx);
     });
-    let Some(session) = this.selected_session().cloned() else {
+    let Some(session) = this.selected_session_arc() else {
         let tokens = Tokens::current(cx);
         let empty = feedback::empty_line(
             &tokens,

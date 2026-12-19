@@ -1,6 +1,9 @@
 //! Session, transcript, and thread-rooted conversation records for Session Flow.
 //! Sub-agent sessions can themselves spawn nested child sub-sessions.
 
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
 use crate::model::{AgeFilter, AgentRole, FleetSource, SessionStatus};
 use crate::source_thread::{ThreadRef, extract_thread_from_prompt};
 
@@ -79,7 +82,7 @@ pub(crate) struct SessionRecord {
     pub stream_supported: bool,
     pub turns: Vec<TranscriptTurn>,
     /// Child sub-agent or nested sub-session records (OpenCode supports nested sub-agents).
-    pub subagents: Vec<SessionRecord>,
+    pub subagents: Vec<Arc<SessionRecord>>,
 }
 
 impl SessionRecord {
@@ -90,6 +93,7 @@ impl SessionRecord {
             .sum()
     }
 
+    #[cfg(test)]
     pub(crate) fn find_recursive(&self, target_id: &str) -> Option<&Self> {
         if self.id == target_id {
             return Some(self);
@@ -105,7 +109,7 @@ impl SessionRecord {
         }
         self.subagents
             .iter_mut()
-            .find_map(|child| child.find_recursive_mut(target_id))
+            .find_map(|child| Arc::make_mut(child).find_recursive_mut(target_id))
     }
 
     pub(crate) fn find_by_session_id_mut(&mut self, session_id: &str) -> Option<&mut Self> {
@@ -114,7 +118,7 @@ impl SessionRecord {
         }
         self.subagents
             .iter_mut()
-            .find_map(|child| child.find_by_session_id_mut(session_id))
+            .find_map(|child| Arc::make_mut(child).find_by_session_id_mut(session_id))
     }
 }
 
@@ -177,44 +181,120 @@ pub(crate) struct ConversationThread {
     pub edges: Vec<ConversationEdge>,
 }
 
+/// Lazy O(1) lookup index mapping node IDs to shared `Arc<SessionRecord>` handles.
+/// Invalidated automatically before any mutable fleet lookup so `Arc::make_mut`
+/// mutates in place without cloning.
+#[derive(Default)]
+struct SessionIndex(OnceLock<HashMap<String, Arc<SessionRecord>>>);
+
+impl Clone for SessionIndex {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for SessionIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SessionIndex {}
+
+impl SessionIndex {
+    fn invalidate(&mut self) {
+        *self = Self::default();
+    }
+
+    fn get(&self, sessions: &[Arc<SessionRecord>], id: &str) -> Option<&Arc<SessionRecord>> {
+        self.0.get_or_init(|| build_session_index(sessions)).get(id)
+    }
+}
+
+fn build_session_index(sessions: &[Arc<SessionRecord>]) -> HashMap<String, Arc<SessionRecord>> {
+    fn insert_recursive(
+        session: &Arc<SessionRecord>,
+        index: &mut HashMap<String, Arc<SessionRecord>>,
+    ) {
+        index
+            .entry(session.id.clone())
+            .or_insert_with(|| Arc::clone(session));
+        for child in &session.subagents {
+            insert_recursive(child, index);
+        }
+    }
+
+    let mut index = HashMap::with_capacity(sessions.len());
+    for session in sessions {
+        insert_recursive(session, &mut index);
+    }
+    index
+}
+
 /// Complete session and thread dataset for one fleet (no `Debug`: holds transcripts).
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct FleetData {
     pub source: FleetSource,
     pub fleet_name: String,
     pub source_note: String,
-    pub sessions: Vec<SessionRecord>,
+    pub sessions: Vec<Arc<SessionRecord>>,
     pub conversations: Vec<ConversationThread>,
+    index: SessionIndex,
 }
 
 impl FleetData {
+    pub(crate) fn new(
+        source: FleetSource,
+        fleet_name: String,
+        source_note: String,
+        sessions: Vec<Arc<SessionRecord>>,
+        conversations: Vec<ConversationThread>,
+    ) -> Self {
+        Self {
+            source,
+            fleet_name,
+            source_note,
+            sessions,
+            conversations,
+            index: SessionIndex::default(),
+        }
+    }
+
     pub(crate) fn find_session(&self, id: &str) -> Option<&SessionRecord> {
-        self.sessions
-            .iter()
-            .find_map(|session| session.find_recursive(id))
+        self.index.get(&self.sessions, id).map(Arc::as_ref)
+    }
+
+    pub(crate) fn find_session_arc(&self, id: &str) -> Option<Arc<SessionRecord>> {
+        self.index.get(&self.sessions, id).map(Arc::clone)
     }
 
     pub(crate) fn find_session_mut(&mut self, id: &str) -> Option<&mut SessionRecord> {
+        self.index.invalidate();
         self.sessions
             .iter_mut()
-            .find_map(|session| session.find_recursive_mut(id))
+            .find_map(|session| Arc::make_mut(session).find_recursive_mut(id))
     }
 
     pub(crate) fn find_by_session_id_mut(
         &mut self,
         session_id: &str,
     ) -> Option<&mut SessionRecord> {
+        self.index.invalidate();
         self.sessions
             .iter_mut()
-            .find_map(|session| session.find_by_session_id_mut(session_id))
+            .find_map(|session| Arc::make_mut(session).find_by_session_id_mut(session_id))
     }
 
     pub(crate) fn find_agent_root_mut(&mut self, agent_id: &str) -> Option<&mut SessionRecord> {
-        self.sessions.iter_mut().find(|session| {
-            !session.role.is_mini()
-                && session.member.is_none()
-                && session.agent_id.as_deref() == Some(agent_id)
-        })
+        self.index.invalidate();
+        self.sessions
+            .iter_mut()
+            .find(|session| {
+                !session.role.is_mini()
+                    && session.member.is_none()
+                    && session.agent_id.as_deref() == Some(agent_id)
+            })
+            .map(Arc::make_mut)
     }
 
     pub(crate) fn find_crew_root_mut(
@@ -222,19 +302,27 @@ impl FleetData {
         agent_id: &str,
         member: &str,
     ) -> Option<&mut SessionRecord> {
-        self.sessions.iter_mut().find(|session| {
-            !session.role.is_mini()
-                && session.agent_id.as_deref() == Some(agent_id)
-                && session.member.as_deref() == Some(member)
-        })
+        self.index.invalidate();
+        self.sessions
+            .iter_mut()
+            .find(|session| {
+                !session.role.is_mini()
+                    && session.agent_id.as_deref() == Some(agent_id)
+                    && session.member.as_deref() == Some(member)
+            })
+            .map(Arc::make_mut)
     }
 
     pub(crate) fn streaming_count(&self) -> usize {
         fn count_session(session: &SessionRecord) -> usize {
             let own = usize::from(session.status == SessionStatus::Streaming);
-            own + session.subagents.iter().map(count_session).sum::<usize>()
+            own + session
+                .subagents
+                .iter()
+                .map(|child| count_session(child))
+                .sum::<usize>()
         }
-        self.sessions.iter().map(count_session).sum()
+        self.sessions.iter().map(|s| count_session(s)).sum()
     }
 }
 

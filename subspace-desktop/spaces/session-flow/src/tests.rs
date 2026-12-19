@@ -4,6 +4,7 @@ mod access_and_threads;
 mod live;
 mod live_fixtures;
 mod live_harness;
+mod perf;
 mod refusal_and_switch;
 mod thread_fixtures;
 

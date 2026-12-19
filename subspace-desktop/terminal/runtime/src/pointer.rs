@@ -18,8 +18,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::{
-    DispatchPhase, Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Window,
+    DispatchPhase, Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    NavigationDirection, Pixels, Point, Window,
 };
 use libghostty_vt::mouse::Position;
 
@@ -36,6 +36,47 @@ mod report;
 /// and third clicks of a sequence are the ones that change the granularity.
 const DRAG_BUTTON: MouseButton = MouseButton::Left;
 
+/// Per-button bitmask tracking which pointer buttons were pressed on the
+/// terminal hitbox so overlapping clicks never strand selections or lose releases.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PressedButtons(u8);
+
+const BUTTON_LEFT: u8 = 1 << 0;
+const BUTTON_RIGHT: u8 = 1 << 1;
+const BUTTON_MIDDLE: u8 = 1 << 2;
+const BUTTON_BACK: u8 = 1 << 3;
+const BUTTON_FORWARD: u8 = 1 << 4;
+
+impl PressedButtons {
+    fn mask(button: MouseButton) -> u8 {
+        match button {
+            MouseButton::Left => BUTTON_LEFT,
+            MouseButton::Right => BUTTON_RIGHT,
+            MouseButton::Middle => BUTTON_MIDDLE,
+            MouseButton::Navigate(NavigationDirection::Back) => BUTTON_BACK,
+            MouseButton::Navigate(NavigationDirection::Forward) => BUTTON_FORWARD,
+        }
+    }
+
+    fn insert(&mut self, button: MouseButton) {
+        self.0 |= Self::mask(button);
+    }
+
+    fn remove(&mut self, button: MouseButton) -> bool {
+        clear_bit(&mut self.0, Self::mask(button))
+    }
+
+    pub(super) fn any(self) -> bool {
+        self.0 != 0
+    }
+}
+
+fn clear_bit(bits: &mut u8, bit: u8) -> bool {
+    let was_pressed = (*bits & bit) != 0;
+    *bits &= !bit;
+    was_pressed
+}
+
 /// One session's pointer: the encoder a reporting program reads, the
 /// gestures a selection uses, and what the view still has to act on.
 pub(crate) struct Pointer {
@@ -43,8 +84,10 @@ pub(crate) struct Pointer {
     mouse: MouseWriter,
     /// The selection gestures (REQ-23).
     gestures: Gestures,
-    /// Whether a button is down, which the encoder reports with a motion.
-    pressed: bool,
+    /// Which buttons were pressed on the terminal hitbox, reported with motion
+    /// and checked on release so overlay clicks and overlapping buttons behave
+    /// cleanly.
+    pressed: PressedButtons,
     /// Whether a selection gesture is in progress, so a drag keeps
     /// extending it even if the user lets shift go (REQ-23).
     selecting: bool,
@@ -63,7 +106,7 @@ impl Pointer {
         Ok(Rc::new(RefCell::new(Self {
             mouse: MouseWriter::new()?,
             gestures: Gestures::new()?,
-            pressed: false,
+            pressed: PressedButtons::default(),
             selecting: false,
             dragging_scrollbar: false,
             copied: None,
@@ -159,7 +202,7 @@ fn on_move(session: PointerTarget, hitbox: Hitbox, window: &mut Window) {
 pub(crate) fn press(session: &PointerTarget, event: &MouseDownEvent) -> bool {
     let mut state = session.state.borrow_mut();
     let mut pointer = session.pointer.borrow_mut();
-    pointer.pressed = true;
+    pointer.pressed.insert(event.button);
     if on_scrollbar(&state, event.position) && event.button == DRAG_BUTTON {
         pointer.dragging_scrollbar = true;
         return scroll_to(&mut state, event.position);
@@ -186,7 +229,9 @@ pub(crate) fn press(session: &PointerTarget, event: &MouseDownEvent) -> bool {
 pub(crate) fn release(session: &PointerTarget, event: &MouseUpEvent) -> bool {
     let mut state = session.state.borrow_mut();
     let mut pointer = session.pointer.borrow_mut();
-    pointer.pressed = false;
+    if !pointer.pressed.remove(event.button) {
+        return false;
+    }
     if std::mem::take(&mut pointer.dragging_scrollbar) {
         return false;
     }
