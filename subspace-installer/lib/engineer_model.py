@@ -7,6 +7,7 @@ none of them depends on another for them. Standard library only.
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+import re
 
 
 ETC = Path("/etc/subspace-fleet")
@@ -18,6 +19,8 @@ ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 MODEL_STEPS = 8
 TOOL_OUTPUT = {"max_lines": 200, "max_bytes": 16384}
+# The Engineer's IRC SASL account: an IRC account that is also a fleet slug, so lower case and no underscore.
+IRC_ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 # The Engineer's own units, which it never repairs.
 SELF = {ENGINEER_SERVICE, REAPPLY}
 # The names of a pass's checks, as the journal, status and reports show them.
@@ -113,12 +116,14 @@ class ScanResult:
     """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults."""
     units: dict
     endpoints: dict
-    config_ok: bool
+    config_ok: bool | None
     faults: dict
 
     def checks(self):
-        return {**self.units, **self.endpoints, CONFIG: self.config_ok}
+        return {**self.units, **self.endpoints, **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
 
     def covers(self, key):
         """Whether this pass looked at key, so a key it did not see is reported as not checked."""
-        return key in self.units or key in self.endpoints or key in self.faults or key == CONFIG
+        if key == CONFIG:
+            return self.config_ok is not None
+        return key in self.units or key in self.endpoints or key in self.faults
