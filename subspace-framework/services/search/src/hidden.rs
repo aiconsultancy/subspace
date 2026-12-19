@@ -64,7 +64,6 @@ impl Service {
     /// Limits desktop search to the currently enabled boards, keeping
     /// retained records and the person's cache policies for re-enabling.
     pub fn set_active_boards(&self, active: BTreeSet<String>) -> Result<(), String> {
-        let _stores = self.stores()?;
         let mut rules = self.inner.rules.write().map_err(storage_error)?;
         for board in self.board_ids() {
             if rules.includes(board) != active.contains(board) {

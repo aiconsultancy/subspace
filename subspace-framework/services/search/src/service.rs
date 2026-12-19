@@ -1,4 +1,4 @@
-pub(crate) use crate::stores::{require_eligible, store, store_mut};
+pub(crate) use crate::stores::{lock_store, require_board, require_eligible};
 use crate::stores::{validate_name, validate_policy};
 use crate::{
     Document, Lease, Policy, Reranker, RerankerStatus, Scope, SourceStatus,
@@ -21,7 +21,7 @@ pub(crate) type Hidden = Arc<dyn Fn(&Scope, &Document) -> bool + Send + Sync>;
 
 pub(crate) struct Inner {
     app: String,
-    pub stores: Mutex<BTreeMap<String, Store>>,
+    pub stores: BTreeMap<String, Mutex<Store>>,
     pub reranker: RwLock<Option<Arc<dyn Reranker>>>,
     revisions: BTreeMap<String, Arc<crate::revision::Revision>>,
     pub(crate) rules: RwLock<crate::hidden::Rules>,
@@ -42,19 +42,18 @@ impl Service {
             .canonicalize()
             .map_err(storage_error)?;
         let mut stores = BTreeMap::new();
+        let mut revisions = BTreeMap::new();
         for board in boards {
             validate_name(&board)?;
             let path = files::database_path(&root, &board)?;
-            stores.insert(board, database::open(path)?);
+            let opened = database::open(path)?;
+            revisions.insert(board.clone(), opened.revision.clone());
+            stores.insert(board, Mutex::new(opened));
         }
-        let revisions = stores
-            .iter()
-            .map(|(board, store)| (board.clone(), store.revision.clone()))
-            .collect();
         Ok(Self {
             inner: Arc::new(Inner {
                 app,
-                stores: Mutex::new(stores),
+                stores,
                 reranker: RwLock::new(None),
                 revisions,
                 rules: RwLock::default(),
@@ -75,13 +74,17 @@ impl Service {
         &self.inner.app
     }
 
-    pub(crate) fn stores(&self) -> Result<MutexGuard<'_, BTreeMap<String, Store>>, String> {
-        self.inner.stores.lock().map_err(storage_error)
+    pub(crate) fn lock_store(&self, board: &str) -> Result<MutexGuard<'_, Store>, String> {
+        lock_store(&self.inner.stores, board)
+    }
+
+    pub(crate) fn revision(&self, board: &str) -> Option<&Arc<crate::revision::Revision>> {
+        self.inner.revisions.get(board)
     }
 
     pub fn policy(&self, board: &str) -> Result<Policy, String> {
-        let stores = self.stores()?;
-        database::policy(&store(&stores, board)?.connection)
+        let store = self.lock_store(board)?;
+        database::policy(&store.connection)
     }
 
     /// The person's choice of `board`'s policy, which a board's default never
@@ -89,8 +92,8 @@ impl Service {
     pub fn set_policy(&self, board: &str, policy: Policy) -> Result<(), String> {
         self.revoke(board)?;
         validate_policy(&policy)?;
-        let mut stores = self.stores()?;
-        maintenance::set_policy(store_mut(&mut stores, board)?, &policy, true)
+        let mut store = self.lock_store(board)?;
+        maintenance::set_policy(&mut store, &policy, true)
     }
 
     /// Applies the policy a board declares as its default, until the person
@@ -98,8 +101,8 @@ impl Service {
     /// policy.
     pub fn offer_default(&self, board: &str, policy: Policy) -> Result<bool, String> {
         validate_policy(&policy)?;
-        let mut stores = self.stores()?;
-        let changed = maintenance::offer_default(store_mut(&mut stores, board)?, &policy)?;
+        let mut store = self.lock_store(board)?;
+        let changed = maintenance::offer_default(&mut store, &policy)?;
         if changed {
             self.revoke(board)?;
         }
@@ -113,16 +116,16 @@ impl Service {
 
     /// Background only: durable ticket capture before a routine identity lookup.
     pub fn begin_activation(&self, board: &str) -> Result<crate::ActivationTicket, String> {
-        let mut stores = self.stores()?;
-        selection::begin(store_mut(&mut stores, board)?, false)
+        let mut store = self.lock_store(board)?;
+        selection::begin(&mut store, false)
     }
 
     /// Background only: explicitly detach the old account before a switch lookup.
     // qual:api
     pub fn begin_transition(&self, board: &str) -> Result<crate::ActivationTicket, String> {
         self.revoke(board)?;
-        let mut stores = self.stores()?;
-        selection::begin(store_mut(&mut stores, board)?, true)
+        let mut store = self.lock_store(board)?;
+        selection::begin(&mut store, true)
     }
 
     pub fn prepare_activation(&self, scope: &Scope) -> Result<crate::Activation, String> {
@@ -137,20 +140,20 @@ impl Service {
         scope: &Scope,
     ) -> Result<crate::Activation, String> {
         self.validate_scope(scope)?;
-        let stores = self.stores()?;
-        selection::prepare(store(&stores, &scope.board)?, ticket, scope)
+        let store = self.lock_store(&scope.board)?;
+        selection::prepare(&store, ticket, scope)
     }
 
     pub fn activate_prepared(&self, activation: &crate::Activation) -> Result<(), String> {
         self.validate_scope(&activation.scope)?;
-        let mut stores = self.stores()?;
-        selection::activate(store_mut(&mut stores, &activation.scope.board)?, activation)
+        let mut store = self.lock_store(&activation.scope.board)?;
+        selection::activate(&mut store, activation)
     }
 
     pub fn lease(&self, scope: &Scope) -> Result<Lease, String> {
         self.validate_scope(scope)?;
-        let mut stores = self.stores()?;
-        writes::lease(store_mut(&mut stores, &scope.board)?, scope)
+        let mut store = self.lock_store(&scope.board)?;
+        writes::lease(&mut store, scope)
     }
 
     pub fn upsert(&self, scope: &Scope, documents: &[Document]) -> Result<(), String> {
@@ -162,22 +165,14 @@ impl Service {
     /// remains active. Clear/re-enable and away/back transitions cannot revive it.
     pub fn renew_lease(&self, lease: &Lease) -> Result<Lease, String> {
         self.validate_scope(&lease.scope)?;
-        let mut stores = self.stores()?;
-        writes::lease_generation(
-            store_mut(&mut stores, &lease.scope.board)?,
-            &lease.scope,
-            Some(lease.generation),
-        )
+        let mut store = self.lock_store(&lease.scope.board)?;
+        writes::lease_generation(&mut store, &lease.scope, Some(lease.generation))
     }
 
     pub fn upsert_leased(&self, lease: &Lease, documents: &[Document]) -> Result<(), String> {
         self.validate_scope(&lease.scope)?;
-        let mut stores = self.stores()?;
-        writes::upsert(
-            store_mut(&mut stores, &lease.scope.board)?,
-            lease,
-            documents,
-        )
+        let mut store = self.lock_store(&lease.scope.board)?;
+        writes::upsert(&mut store, lease, documents)
     }
 
     /// Replaces relation identities and the optional project facet for one
@@ -200,8 +195,8 @@ impl Service {
         entries: &[(String, crate::IndexMetadata)],
     ) -> Result<(), String> {
         self.validate_scope(scope)?;
-        let mut stores = self.stores()?;
-        crate::metadata::write(store_mut(&mut stores, &scope.board)?, scope, entries)
+        let mut store = self.lock_store(&scope.board)?;
+        crate::metadata::write(&mut store, scope, entries)
     }
 
     /// A board's own retained documents matching the query's filters, newest
@@ -213,7 +208,8 @@ impl Service {
         query: &crate::RecordQuery,
     ) -> Result<crate::RecordPage, String> {
         self.validate_scope(scope)?;
-        crate::records::page(store(&*self.stores()?, &scope.board)?, scope, query)
+        let store = self.lock_store(&scope.board)?;
+        crate::records::page(&store, scope, query)
     }
 
     /// The parents of a board's retained documents matching `filters`, with
@@ -225,12 +221,8 @@ impl Service {
         limit: usize,
     ) -> Result<Vec<crate::RecordGroup>, String> {
         self.validate_scope(scope)?;
-        crate::records::groups(
-            store(&*self.stores()?, &scope.board)?,
-            scope,
-            filters,
-            limit,
-        )
+        let store = self.lock_store(&scope.board)?;
+        crate::records::groups(&store, scope, filters, limit)
     }
 
     /// Deletes every retained document of the scope matching `filters`, which
@@ -242,8 +234,8 @@ impl Service {
         filters: &crate::Filters,
     ) -> Result<usize, String> {
         let lease = self.lease(scope)?;
-        let mut stores = self.stores()?;
-        crate::records::remove(store_mut(&mut stores, &scope.board)?, &lease, filters)
+        let mut store = self.lock_store(&scope.board)?;
+        crate::records::remove(&mut store, &lease, filters)
     }
 
     pub fn search_filtered(
@@ -260,9 +252,8 @@ impl Service {
         reference: &crate::ReferenceIdentity,
         query: &crate::RelatedQuery,
     ) -> Result<Vec<crate::RelatedItem>, String> {
-        let stores = self.stores()?;
         let rules = self.rules()?;
-        crate::metadata::related(&stores, &rules, reference, query)
+        crate::metadata::related(&self.inner.stores, &rules, reference, query)
     }
 
     pub fn remove(&self, scope: &Scope, ids: &[String]) -> Result<(), String> {
@@ -272,20 +263,20 @@ impl Service {
 
     pub fn remove_leased(&self, lease: &Lease, ids: &[String]) -> Result<(), String> {
         self.validate_scope(&lease.scope)?;
-        let mut stores = self.stores()?;
-        writes::remove(store_mut(&mut stores, &lease.scope.board)?, lease, ids)
+        let mut store = self.lock_store(&lease.scope.board)?;
+        writes::remove(&mut store, lease, ids)
     }
 
     pub fn clear(&self, board: &str) -> Result<(), String> {
         self.revoke(board)?;
-        let mut stores = self.stores()?;
-        maintenance::clear(store_mut(&mut stores, board)?)
+        let mut store = self.lock_store(board)?;
+        maintenance::clear(&mut store)
     }
 
     pub fn sweep(&self) -> Result<(), String> {
-        let mut stores = self.stores()?;
-        for store in stores.values_mut() {
-            maintenance::sweep(store)?;
+        for store_lock in self.inner.stores.values() {
+            let mut store = store_lock.lock().map_err(storage_error)?;
+            maintenance::sweep(&mut store)?;
         }
         Ok(())
     }
@@ -293,8 +284,8 @@ impl Service {
     pub fn invalidate(&self, scope: &Scope) -> Result<(), String> {
         self.revoke(&scope.board)?;
         self.validate_scope(scope)?;
-        let mut stores = self.stores()?;
-        writes::invalidate(store_mut(&mut stores, &scope.board)?, scope)
+        let mut store = self.lock_store(&scope.board)?;
+        writes::invalidate(&mut store, scope)
     }
 
     pub(crate) fn board_ids(&self) -> impl Iterator<Item = &String> {
@@ -312,12 +303,15 @@ impl Service {
 
     pub fn sources(&self) -> Result<Vec<SourceStatus>, String> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut stores = self.stores()?;
         let rules = self.rules()?;
-        stores
-            .iter_mut()
+        self.inner
+            .stores
+            .iter()
             .filter(|(board, _)| rules.includes(board))
-            .map(|(board, store)| crate::sources::source(board, store, deadline))
+            .map(|(board, store_lock)| {
+                let mut store = store_lock.lock().map_err(storage_error)?;
+                crate::sources::source(board, &mut store, deadline)
+            })
             .collect()
     }
 

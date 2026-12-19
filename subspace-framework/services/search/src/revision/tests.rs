@@ -64,8 +64,8 @@ fn reader_cannot_mint_valid_permit_from_old_sql_snapshot_during_writer_transacti
         vec!["board".into()],
     )
     .unwrap();
-    let mut stores = service.stores().unwrap();
-    let store = stores.get_mut("board").unwrap();
+    let mut guard = service.lock_store("board").unwrap();
+    let store = &mut *guard;
     let transaction = store
         .connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -92,8 +92,8 @@ fn child_exits_during_mutation() {
         vec!["board".into()],
     )
     .unwrap();
-    let mut stores = service.stores().unwrap();
-    let store = stores.get_mut("board").unwrap();
+    let mut guard = service.lock_store("board").unwrap();
+    let store = &mut *guard;
     let transaction = store
         .connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

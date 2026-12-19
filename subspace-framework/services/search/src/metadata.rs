@@ -88,23 +88,24 @@ fn write_one(
 /// The documents related to `reference`, without those a board's rule in
 /// `rules` hides, which never count towards the limits.
 pub(crate) fn related(
-    stores: &std::collections::BTreeMap<String, database::Store>,
+    stores: &std::collections::BTreeMap<String, std::sync::Mutex<database::Store>>,
     rules: &crate::hidden::Rules,
     reference: &ReferenceIdentity,
     query: &RelatedQuery,
 ) -> Result<Vec<RelatedItem>, String> {
     validate_query(query)?;
     for board in &query.boards {
-        crate::service::store(stores, board)?;
+        crate::service::require_board(stores, board)?;
     }
     let mut items = Vec::new();
-    for (_, store) in stores.iter().filter(|(board, _)| {
+    for (_, store_lock) in stores.iter().filter(|(board, _)| {
         rules.includes(board) && (query.boards.is_empty() || query.boards.contains(board))
     }) {
+        let store = store_lock.lock().map_err(storage_error)?;
         let shown = |item: &RelatedItem| {
             !crate::hidden::hides(rules, &item.hit.target.scope, &item.hit.document)
         };
-        items.extend(board_related(store, &shown, reference, query)?);
+        items.extend(board_related(&store, &shown, reference, query)?);
     }
     items.truncate(query.limit);
     Ok(items)
