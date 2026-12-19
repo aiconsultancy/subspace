@@ -17,7 +17,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from irc_client import IRC, IrcError, connection  # noqa: F401 (IRC is part of this module's interface)
+from irc_client import IrcError, connection
 
 
 PAGE_LIMIT = 3
@@ -35,7 +35,7 @@ POLL_FAILED = "Medical ship: Sentry polling failed. Check the medical service jo
 POLL_RECOVERED = "Medical ship: Sentry polling recovered."
 
 
-class PollError(IrcError):
+class PollError(ValueError):
     def __init__(self, message, retry_at=0):
         super().__init__(message)
         self.retry_at = retry_at
@@ -372,7 +372,7 @@ def main(config_path, database):
         with open(config_path, encoding="utf-8") as stream:
             config = json.load(stream)
         count = poll(config, database)
-    except IrcError as error:
+    except (PollError, IrcError) as error:
         sys.exit(f"Medical ship: {error}")
     except (KeyError, AttributeError, TypeError, ValueError, OSError, sqlite3.Error, OverflowError):
         sys.exit("Medical ship: could not read poll settings, issue data, IRC transport or receipts.")

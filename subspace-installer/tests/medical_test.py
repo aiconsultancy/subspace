@@ -17,6 +17,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import irc_client
 import medical
 from runtime import Invalid, integrations_config, medical_config, member
 
@@ -303,19 +304,18 @@ class ProtocolTest(TestCase):
                 self.assertIsNone(medical.issue_link(config, url, "sample", "42"))
 
     def test_irc_send_and_command_specific_errors(self):
-        # The shared client (lib/irc_client.py) raises IrcError, which PollError extends.
         client, server = socket.socketpair()
         with client, server:
-            connection = medical.IRC(client)
+            connection = irc_client.IRC(client)
             with connection.stream:
                 for char in ("\r", "\n", "\0"):
-                    with self.assertRaisesRegex(medical.IrcError, "line break or NUL"):
+                    with self.assertRaisesRegex(irc_client.IrcError, "line break or NUL"):
                         connection.send("PRIVMSG #test :first" + char + "second")
                 server.sendall(b":localhost 422 bot :MOTD missing\r\n:localhost 366 bot #test :End of NAMES\r\n")
                 connection.wait(lambda verb, *_: verb == "366", ("403", "473"))
                 for code in (902, 904, 905, 906):
                     server.sendall(f":localhost {code} bot :SASL failure\r\n".encode())
-                    with self.assertRaisesRegex(medical.IrcError, "IRC rejected"):
+                    with self.assertRaisesRegex(irc_client.IrcError, "IRC rejected"):
                         connection.wait(lambda verb, *_: verb == "903", (str(code),))
 
 
