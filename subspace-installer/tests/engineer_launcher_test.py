@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the isolated launcher without a deployed model provider or systemd writes."""
 
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 from pathlib import Path
 import shutil
@@ -8,12 +10,14 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 LIB = Path(__file__).resolve().parents[1] / "lib"
 sys.path.insert(0, str(LIB))
 import engineer_install  # noqa: E402
 import engineer_launcher as launcher  # noqa: E402
 from engineer_model import ModelStatus  # noqa: E402
+from runtime import PROXY_KEY_ENV  # noqa: E402
 
 
 PINNED_CLI = Path("/opt/subspace-fleet/bin/opencode")
@@ -23,7 +27,7 @@ from pathlib import Path
 
 args = sys.argv[1:]
 home = Path(os.environ["HOME"])
-fixture = home.parents[1]
+fixture = home.parents[2]
 config = json.loads(Path(os.environ["OPENCODE_CONFIG"]).read_text())
 settings = json.loads((fixture / "engineer.json").read_text())
 key = os.environ.get(settings["proxyKeyEnv"])
@@ -32,17 +36,22 @@ mode = (fixture / "behaviour").read_text()
 with (fixture / "calls").open("a") as calls:
     calls.write(json.dumps({"args": args, "hasKey": key is not None}) + "\n")
 assert str(home) in os.environ["OPENCODE_DB"] and (home.stat().st_mode & 0o077) == 0
+assert Path.cwd() == home and Path(os.environ["TMPDIR"]) == home
 assert config["agents"]["engineer"]["steps"] == 8
 assert config["mcp"] == {"servers": {}} and config["plugins"] == []
 assert "--standalone" in args
 if "run" in args:
     assert key and key == settings["proxyKey"]
     assert key not in json.dumps(config)
-    assert json.loads((home / "diagnostics.json").read_text())["operatorRequest"] == "Check the fixture service"
+    diagnostics = Path(args[args.index("--file") + 1])
+    assert diagnostics.parent == home.parent and not (home / diagnostics.name).exists()
+    assert json.loads(diagnostics.read_text())["operatorRequest"] == "Check the fixture service"
     assert key.encode() not in subprocess.check_output([config["shell"], "-c", "env"])
     if mode == "oversize":
         print("x" * (1024 * 1024))
         sys.exit(0)
+    if mode == "home-result":
+        (home / "result.json").write_text("not a launcher receipt")
     if mode in {"provider", "provider-after-tool"}:
         if mode == "provider-after-tool":
             print(json.dumps({"type": "tool_use", "sessionID": sid}))
@@ -77,10 +86,11 @@ class LauncherTest(unittest.TestCase):
         template.write_text(json.dumps(engineer_install.model_profile({"model": model, "providers": {}}, LIB.parent)))
         self.settings = self.state / "engineer.json"
         self.settings.write_text(json.dumps({"opencodeConfig": str(template), "model": model, "proxyKey": self.secret,
-                                             "proxyKeyEnv": "CLIPROXYAPI_API_KEY", "sessionModel": {
+                                             "proxyKeyEnv": PROXY_KEY_ENV, "sessionModel": {
                                                  "providerID": "openai-proxy", "id": "example-model", "variant": "medium"}}))
         self.transients = []
         self.active = False
+        self.enterContext(patch.object(launcher, "unit_state", side_effect=self.unit_state))
         self.context = {"operatorRequest": "Check the fixture service"}
 
     def run_child(self, args):
@@ -90,13 +100,17 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         return result
 
+    def unit_state(self, unit):
+        self.assertEqual(unit, launcher.unit_name(4))
+        return "active" if self.active else "inactive"
+
     def root(self, *args, **kwargs):
-        if args[0] == "/usr/bin/systemctl":
-            return subprocess.CompletedProcess(args, 0, "active\n" if self.active else "inactive\n")
         self.transients.append(args)
         self.assertEqual(args[0], "/usr/bin/systemd-run")
         self.assertIn("--property=User=ss-fleet-engineer", args)
         self.assertIn("--property=RuntimeMaxSec=300", args)
+        self.assertIn("--property=LogNamespace=subspace-fleet", args)
+        self.assertIn("--property=StandardError=journal", args)
         self.assertIn("--unit=subspace-fleet-engineer-attempt-4.service", args)
         self.assertNotIn(self.secret, str(args))
         self.assertNotIn("LoadCredential", str(args))
@@ -105,6 +119,11 @@ class LauncherTest(unittest.TestCase):
             self.active = True
             raise InterruptedError("fixture worker restarted")
         if self.behaviour == "stopped":
+            return subprocess.CompletedProcess(args, 0)
+        if self.behaviour == "launch-failed":
+            return subprocess.CompletedProcess(args, 125)
+        if self.behaviour == "unit-timed-out":
+            (Path(args[-2]) / launcher.ATTEMPT_STARTED).touch()
             return subprocess.CompletedProcess(args, 1)
         return self.run_child(args)
 
@@ -170,6 +189,41 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(self.run_model().status, status)
         self.assertEqual(len(self.transients), 1)
 
+    def test_failed_systemd_run_records_a_retryable_status(self):
+        result = self.run_model("launch-failed")
+        self.assertEqual(result.status, ModelStatus.SYSTEMD_FAILED)
+        self.assertTrue(result.status.retryable)
+        self.assertEqual(self.run_model(), result)
+        self.assertEqual(len(self.transients), 1)
+
+    def test_a_started_unit_without_a_receipt_is_not_a_retryable_launch_failure(self):
+        status = self.run_model("unit-timed-out").status
+        self.assertEqual(status, ModelStatus.STOPPED)
+        self.assertFalse(status.retryable)
+
+    def test_result_file_in_the_model_home_is_not_a_receipt(self):
+        result = self.run_model("home-result")
+        private = launcher.attempt_path(self.state, 4)
+        self.assertEqual((private / "home/result.json").read_text(), "not a launcher receipt")
+        self.assertEqual(result.status, ModelStatus.VERIFIED)
+        self.assertEqual(launcher.read_receipt(private), result)
+
+    def test_unexpected_attempt_error_leaves_an_unverified_receipt(self):
+        directory = launcher.attempt_path(self.state, 4)
+        directory.mkdir(parents=True)
+        stderr = StringIO()
+        with patch.object(launcher, "attempt", side_effect=RuntimeError(self.secret)), redirect_stderr(stderr):
+            launcher.main(directory, self.settings)
+        self.assertEqual(launcher.read_receipt(directory).status, ModelStatus.UNVERIFIED)
+        self.assertNotIn(self.secret, stderr.getvalue())
+
+    def test_invalid_context_does_not_publish_a_partial_attempt(self):
+        self.context["notJson"] = object()
+        with self.assertRaises(TypeError):
+            self.run_model()
+        self.assertFalse(launcher.attempt_path(self.state, 4).exists())
+        self.assertFalse(self.transients)
+
     def test_missing_key_and_project_config_are_detected_inside_attempt(self):
         settings = json.loads(self.settings.read_text())
         self.settings.write_text(json.dumps({**settings, "proxyKey": ""}))
@@ -186,10 +240,10 @@ class LauncherTest(unittest.TestCase):
             private = Path(directory)
             profile = self.state / "engineer-opencode.json"
             env = launcher.harness_env(private, profile)
-            code, output = launcher.bounded([str(PINNED_CLI), "--standalone", "debug", "config"],
-                                            private, env, launcher.OUTPUT_LIMIT, timeout=15)
-            self.assertEqual(code, 0)
-            document, = [source["info"] for source in json.loads(output) if source.get("path") == str(profile)]
+            result = subprocess.run([str(PINNED_CLI), "--standalone", "debug", "config"], cwd=private,
+                                    env=env, capture_output=True, timeout=15, check=False)
+            self.assertEqual(result.returncode, 0)
+            document, = [source["info"] for source in json.loads(result.stdout) if source.get("path") == str(profile)]
             self.assertEqual(document["agents"]["engineer"]["steps"], 8)
             self.assertEqual(document["tool_output"], {"max_lines": 200, "max_bytes": 16384})
             self.assertEqual(document["shell"], str(LIB / "engineer-shell"))

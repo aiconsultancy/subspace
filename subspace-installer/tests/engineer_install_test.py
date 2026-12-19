@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
 import engineer_install  # noqa: E402
+from engineer_model import ENGINEER_USER  # noqa: E402
 from policy_test import example_config, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
@@ -59,7 +60,7 @@ class ConfigTests(unittest.TestCase):
                 ({"checkIntervalSeconds": 86401}, "between 60 and 86400"),
                 ({"checkIntervalSeconds": "300"}, "between 60 and 86400"),
                 ({"model": "bad model"}, "engineer model"),
-                ({"channel": "starbase"}, r"^IRC channel must be a channel$"),
+                ({"channel": "starbase"}, r"^IRC channel must be a channel\.$"),
                 ({"deploymentRepository": "git@example.com:example/deployment.git"}, "deploymentRepository Git URL"),
                 ({"deploymentRepository": "https://user@example.com/example/deployment.git"},
                  "deploymentRepository Git URL"),
@@ -221,7 +222,8 @@ class SettingsTests(unittest.TestCase):
             path = Path(folder) / "engineer.json"
             path.write_text(json.dumps(settings))
             loaded = engineer.load_config(path)
-        self.assertEqual((loaded.interval, loaded.irc["account"], loaded.subspace["ref"]), (300, "example-engineer", "2" * 40))
+        self.assertEqual((loaded.interval, loaded.irc.account, loaded.checkout),
+                         (300, "example-engineer", Path(settings["components"]["subspace"]["checkout"])))
 
     def test_settings_carry_the_proxy_key_beside_the_model_profile_and_each_install_rewrites_it(self):
         cfg = enabled(requestAccounts=["operator"])
@@ -245,6 +247,8 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(settings["sessionModel"], runtime.session_model(choice))
                 self.assertEqual(profile["agents"]["engineer"]["steps"], 8)
                 self.assertEqual(profile["shell"], str(runtime.APP / "lib/engineer-shell"))
+                shell = Path(engineer_install.__file__).with_name("engineer-shell")
+                self.assertIn(f"unset {runtime.PROXY_KEY_ENV}", shell.read_text().splitlines())
                 self.assertEqual((profile["plugins"], profile["mcp"]), ([], {"servers": {}}))
                 key = cfg["proxy"]["key"]
                 self.assertEqual((settings["opencodeConfig"], settings["proxyKey"], settings["proxyKeyEnv"]),
@@ -253,9 +257,6 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual({provider["settings"]["apiKey"] for provider in profile["providers"].values()},
                                  {"{env:CLIPROXYAPI_API_KEY}"})
                 self.assertNotIn(key, (etc / "engineer-opencode.json").read_text())
-                choice = cfg["engineer"]["model"]
-                self.assertEqual({name: profile[name] for name in ("model", "providers")},
-                                 runtime.opencode_models(cfg, choice, {"claude": [choice["model"]]}))
                 self.assertEqual(settings["model"], profile["model"])
                 self.assertEqual(written, {"engineer.json": (0o640, "ss-fleet-engineer"),
                                            "engineer-opencode.json": (0o640, "ss-fleet-engineer"),
@@ -272,7 +273,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
         cfg = enabled()
-        uids = {runtime.VIEW: 701, "ss-atlas": 702, "ss-ouzel": 703, runtime.GATEWAY: 704, engineer_install.USER: 790}
+        uids = {runtime.VIEW: 701, "ss-atlas": 702, "ss-ouzel": 703, runtime.GATEWAY: 704, ENGINEER_USER: 790}
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
             (path / "identity").mkdir()
@@ -451,6 +452,40 @@ class PrepareTests(unittest.TestCase):
                 self.assertEqual((work / "stage" / "engineer-sudo").exists(), on)
                 staged = json.loads((work / "stage" / "extra-secrets.json").read_text())["engineer"]
                 self.assertEqual(staged.get("irc-password"), "fixture-engineer-password" if on else None)
+
+
+    def test_prepare_removes_a_re_created_accounts_rule_and_plan_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            config = example_config()
+            config["engineer"] = {"enabled": True, "account": "example-engineer"}
+            (work / "fleet.json").write_text(json.dumps(config))
+            (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
+            (work / "fleet.secrets.json").chmod(0o600)
+            (work / "stage").mkdir()
+            (work / "state/identity").mkdir(parents=True)
+            (work / "state/identity/ss-fleet-engineer").write_text("990\n")
+            drop_ins = work / "sudoers.d"
+            drop_ins.mkdir()
+            rule = drop_ins / "ss-fleet-engineer"
+            rule.write_text(RULE)
+            (work / "sudoers").write_text(f"@includedir {drop_ins}\n")
+            inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
+            # Deleted and made again by someone else: same name and home, another UID.
+            stranger = SimpleNamespace(pw_uid=1234, pw_dir=str(work / "state/engineer"))
+            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(runtime, "readable_without_credentials", return_value=True), \
+                    patch.object(runtime, "require_officer_tool_sources"), \
+                    patch.object(engineer_install, "SUDOERS", work / "sudoers"), \
+                    patch.object(engineer_install, "SUDOERS_D", drop_ins), \
+                    patch.object(runtime.pwd, "getpwnam", lambda _user: stranger), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
+                    runtime.main(["plan", *inputs, "", "false", "no-systemd"])
+                self.assertEqual(rule.read_text(), RULE)
+                with self.assertRaisesRegex(Invalid, "outside this fleet, so its sudo rule was removed"):
+                    runtime.main(["prepare", *inputs, str(work / "stage"), "", "false"])
+                self.assertFalse(rule.exists())
 
 
 if __name__ == "__main__":

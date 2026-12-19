@@ -102,7 +102,7 @@ class ModelWorker:
             return  # Do not release a live or unconfirmed attempt, even if its launcher call failed.
         verified = isinstance(result, ModelResult) and result.status is ModelStatus.VERIFIED
         with pass_lock(self.lock, wait=True):
-            saved = self.journal.settle_job(job, settle(job, result, scan), scan, verified, self.config.irc["channel"])
+            saved = self.journal.settle_job(job, settle(job, result, scan), scan, verified, self.config.irc.channel)
         if saved and job.state is JobState.RUNNING:
             self.discard(job)
 

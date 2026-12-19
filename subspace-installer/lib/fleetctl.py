@@ -12,7 +12,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import fleet_records
 import memory
 import officer_code
-from runtime import APP, ETC, UUID, Invalid, memory_plan, officer_unit, pattern, read_json, require, validate
+from fleet_validate import Invalid
+from runtime import APP, ETC, UUID, memory_plan, officer_unit, pattern, read_json, require, validate
 
 
 class NoRedirect(HTTPRedirectHandler):
