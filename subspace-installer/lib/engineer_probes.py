@@ -19,7 +19,18 @@ SELF = {"subspace-fleet-engineer.service", REAPPLY}
 UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
 ACCOUNT = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}")
+# The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
+INSTALLER = "installer locks"
+GATEWAY_CHECK = "gateway endpoint"
+PROXY_CHECK = "model proxy"
+API_CHECK = "Subspace API"
+OFFICER_CHECK = "officer request"
+IRC_CHECK = "IRC"
+# Endpoint checks whose failure is itself a fault to report.
+REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
+# A unit that is restored only once a further check passes: the gateway serves the officers' requests.
+DEPENDENT_CHECKS = {GATEWAY: OFFICER_CHECK}
 INVALID_LOAD = {"not-found", "bad-setting", "error"}
 ENABLED = {"enabled", "enabled-runtime"}
 DISABLED = {"disabled", "masked", "masked-runtime"}
@@ -59,6 +70,13 @@ class RepairStatus(Enum):
     BUSY = "busy"  # Another installer held its lock; nothing was changed and no attempt is used.
 
 
+class LockState(Enum):
+    """Whether an installer holds its lock, so the Engineer and its model worker leave the VM alone."""
+    FREE = "free"
+    HELD = "held"
+    UNKNOWN = "unknown"  # The check itself failed, for example sudo refused or timed out.
+
+
 @dataclass(frozen=True)
 class Repair:
     status: RepairStatus
@@ -77,7 +95,8 @@ class ScanResult:
         return {**self.units, **self.endpoints, CONFIG: self.config_ok}
 
     def covers(self, key):
-        return key in self.units or key in self.endpoints or key == CONFIG
+        """Whether this pass looked at key, so a key it did not see is reported as not checked."""
+        return key in self.units or key in self.endpoints or key in self.faults or key == CONFIG
 
 
 class Skip:
@@ -255,7 +274,7 @@ class Probes:
         # The socket is inside the gateway account's private directory.
         ok = sock is not None and self.http("http://stargate/api/fleet", unix=sock, privileged=True)
         fault = Fault(GATEWAY, "dashboard not responding", "gateway endpoint unavailable", Action.RESTART) if not ok else None
-        return Probe("gateway endpoint", ok, fault)
+        return Probe(GATEWAY_CHECK, ok, fault)
 
     def proxy(self, installed):
         key = self.read(ETC / "proxy.json", proxy_credential, "proxy.json")
@@ -263,7 +282,7 @@ class Probes:
         ok = bool(installed and key and self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
                                                   header=f"Authorization: Bearer {key}\n", privileged=True))
         fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART) if not ok else None
-        return Probe("model proxy", ok, fault if installed else None)
+        return Probe(PROXY_CHECK, ok, fault if installed else None)
 
     def officer(self, installed) -> Probe | None:
         if installed.enrolment:
@@ -275,4 +294,4 @@ class Probes:
             ok = self.http(installed.agent_url + "/api/v1/me", header=f"X-Subspace-Agent: {installed.officer_account}\n")
         else:
             return None
-        return Probe("officer request", ok)
+        return Probe(OFFICER_CHECK, ok)

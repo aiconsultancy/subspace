@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from engineer_probes import APP, ETC, GATEWAY, UNIT, Action, Fault
+from engineer_probes import APP, DEPENDENT_CHECKS, ETC, GATEWAY, GATEWAY_CHECK, UNIT, Action, Fault, LockState
 
 
 CLI = APP / "bin/opencode"
@@ -70,8 +70,8 @@ def conflicts(db, fault):
 
 def healthy(target, scan):
     return (scan.covers(target) and target not in scan.faults and scan.checks()[target] is True
-            and (target != GATEWAY or scan.endpoints.get("gateway endpoint") is True
-                 and scan.endpoints.get("officer request") is not False))
+            and (target != GATEWAY or scan.endpoints.get(GATEWAY_CHECK) is True
+                 and scan.endpoints.get(DEPENDENT_CHECKS[GATEWAY]) is not False))
 
 
 def retire(db, scan):
@@ -110,7 +110,7 @@ def diagnostics(engineer, target, request, scan):
                         journal.append(row["MESSAGE_ID"])
                 except ValueError:
                     pass
-    revisions = {name: info["ref"] for name, info in engineer.fleet.config["components"].items()
+    revisions = {name: info["ref"] for name, info in engineer.config.components.items()
                  if name in {"subspace", "stargate", "irc"}}
     history = engineer.db.execute("SELECT started, action, outcome FROM runs WHERE target=? ORDER BY id DESC LIMIT 6",
                                   (target,)).fetchall()
@@ -122,8 +122,8 @@ def diagnostics(engineer, target, request, scan):
 def config_for(config, template):
     model = template["model"]
     provider, name, _ = MODEL.fullmatch(model).groups() if isinstance(model, str) and MODEL.fullmatch(model) else (None,) * 3
-    port = config["modelProxyPort"]
-    if not provider or model != config["model"] or type(port) is not int or not 1 <= port <= 65535:
+    port = config.model_proxy_port
+    if not provider or model != config.model or type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("Invalid Engineer model settings")
     selected = template["providers"][provider]
     settings = selected["settings"]
@@ -185,7 +185,7 @@ def model_run(config, context, *, cli=CLI, template=TEMPLATE, credential=None, t
             raise ValueError("Invalid proxy credential")
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
         return "model unavailable", True
-    state = Path(config["stateDir"]).resolve()
+    state = Path(config.state_dir).resolve()
     # Do not let a managed or ancestor project config add tools to the private session.
     if (any((parent / name).exists() for parent in (state, *state.parents)
             for name in (".git", ".opencode", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md"))
@@ -255,7 +255,7 @@ def finish(engineer, job, response, scan, report_line):
                                "sessionVerified": verified, "retryAfterSeconds": delay, "checks": scan.checks()}), run))
         if kind == "fault":
             # Explicit operator requests must get their receipt through the private intake that admitted them.
-            channel = engineer.fleet.config["irc"]["channel"]
+            channel = engineer.config.irc["channel"]
             next_check = f"retry in {delay}s" if delay else "held for inspection" if state == "held" else None
             message = report_line(run, fault, "retry scheduled" if delay else "held" if state == "held" else outcome,
                                   "responding" if ok else "not verified healthy", scan, channel, next_check)
@@ -270,7 +270,7 @@ def work_step(engineer, lock, report_line, invoke=model_run):
         job = engineer.db.execute("SELECT id, kind, target, request, state, attempts, started FROM model_jobs "
                                   "WHERE state='running' OR (state='queued' AND due<=?) "
                                   "ORDER BY state!='running', due, id LIMIT 1", (now,)).fetchone()
-        if job is None or engineer.fleet.installer_busy() or engineer.fleet.reapply_busy():
+        if job is None or engineer.fleet.installer_lock() is not LockState.FREE or engineer.fleet.reapply_busy():
             return
         id_, kind, target, request, state, attempts, _ = job
         scan = engineer.fleet.scan()
@@ -282,7 +282,7 @@ def work_step(engineer, lock, report_line, invoke=model_run):
             engineer.db.execute("UPDATE model_jobs SET state='running', attempts=?, started=? WHERE id=?",
                                 (attempts + 1, now, id_))
     try:
-        response = invoke(engineer.fleet.config, diagnostics(engineer, target, request, scan))
+        response = invoke(engineer.config, diagnostics(engineer, target, request, scan))
     except (OSError, KeyError, TypeError, ValueError):
         response = "model attempt could not be verified", False
     with pass_lock(lock, wait=True):
