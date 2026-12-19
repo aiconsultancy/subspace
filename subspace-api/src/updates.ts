@@ -242,23 +242,10 @@ function resolveIssueWithCachedParent(
   access: Pick<Access, "isAdmin" | "readableProjects">,
   update: IssueUpdate,
 ): IssueChange | undefined {
-  if (access.isAdmin) return update.data;
-  // Move notices routed to the old project carry the destination identifier; verify current placement.
-  if (update.data.action === "issueMoved") return undefined;
-  if (update.currentProjectId !== undefined && update.currentProjectId !== update.projectId) {
-    return undefined;
-  }
-  if (!update.data.parentIdentifier) return { ...update.data, parentIdentifier: null };
-  if (update.parentProjectId !== undefined) {
-    return {
-      ...update.data,
-      parentIdentifier:
-        update.parentProjectId && access.readableProjects.has(update.parentProjectId)
-          ? update.data.parentIdentifier
-          : null,
-    };
-  }
-  return undefined;
+  // Only administrators can bypass current issue-placement revalidation: for scoped members,
+  // an ordinary update queued before the issue moves to an unreadable project must not be
+  // delivered using the project ID captured at publish time.
+  return access.isAdmin ? update.data : undefined;
 }
 
 function scopedAccess<E, R>(
@@ -492,6 +479,9 @@ export function visibleIssueOnBackend(
   });
 }
 
+// Relies on openSqlite() exposing a single serialised SQLite connection per process:
+// in-process revocations bump sqliteIssueActivity.accessRevision() synchronously under that
+// serialised connection, while cross-process writes advance PRAGMA data_version.
 export function readAccessVersionOnBackend(organisationId: string) {
   return onBackend({
     postgres: () => Effect.succeed("0:0"),

@@ -486,7 +486,12 @@ const revisionKey = (number: number) => String(2147483647 - number).padStart(10,
 export function readRevisionCursor(scope: DecisionScope, decisionId: string, cursor?: string) {
   return Effect.flatMap(cursorAnchor(revisionScope(scope, decisionId), cursor), (anchor) => {
     if (anchor === undefined) return Effect.succeed(undefined);
-    if (/^\d{10}$/u.test(anchor)) return Effect.succeed(2147483647 - Number(anchor));
+    if (/^\d{10}$/u.test(anchor)) {
+      const revision = 2147483647 - Number(anchor);
+      if (revision >= -2147483648 && revision <= 2147483647) {
+        return Effect.succeed(revision);
+      }
+    }
     return Effect.fail(problem(400, "The cursor is invalid for these filters."));
   });
 }

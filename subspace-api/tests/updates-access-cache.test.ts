@@ -35,7 +35,7 @@ const issueChange = (overrides: Partial<IssueChange> = {}): IssueChange => ({
 });
 
 describe("SSE subscriber access caching", () => {
-  test("delivers repeated events from cached policy without re-querying access or parent visibility", async () => {
+  test("delivers repeated events from cached policy while revalidating scoped issue placement", async () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
         const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
@@ -64,10 +64,16 @@ describe("SSE subscriber access caching", () => {
               accessReads++;
               return initialAccess;
             }),
-          (update) =>
+          (update, visible) =>
             Effect.sync(() => {
               issueLookups++;
-              return update.data;
+              return {
+                ...update.data,
+                parentIdentifier:
+                  update.parentProjectId && visible.includes(update.parentProjectId)
+                    ? update.data.parentIdentifier
+                    : null,
+              };
             }),
         );
 
@@ -99,7 +105,7 @@ describe("SSE subscriber access caching", () => {
 
         const delivered = yield* Stream.runCollect(stream);
         expect(accessReads).toBe(0);
-        expect(issueLookups).toBe(0);
+        expect(issueLookups).toBe(2);
         return delivered;
       }),
     );
@@ -108,6 +114,61 @@ describe("SSE subscriber access caching", () => {
     expect(events[0]).toContain('"parentIdentifier":"VIS-0"');
     expect(events[1]).toContain('"parentIdentifier":null');
     expect(events[2]).toContain("event: projectEvidenceChanged");
+  });
+
+  test("delivers admin issue updates without access or issue placement lookups", async () => {
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+        const subscriber: StreamSubscriber = {
+          organisationId: ORG,
+          memberId: USER,
+          projects: new Set([VISIBLE_PROJECT]),
+          accessRevision: 0,
+          queue,
+        };
+        const adminAccess: Access = {
+          mode: "scoped",
+          isAdmin: true,
+          fingerprint: "scoped:admin",
+          projects: new Set([VISIBLE_PROJECT]),
+          readableProjects: new Set([VISIBLE_PROJECT, HIDDEN_PROJECT]),
+          data: null,
+        };
+        let accessReads = 0;
+        let issueLookups = 0;
+        const stream = subscriberChangesStream(
+          subscriber,
+          { access: adminAccess, revision: 0 },
+          () =>
+            Effect.sync(() => {
+              accessReads++;
+              return adminAccess;
+            }),
+          (update) =>
+            Effect.sync(() => {
+              issueLookups++;
+              return update.data;
+            }),
+        );
+
+        Queue.offerUnsafe(queue, {
+          event: "issueChanged",
+          projectId: VISIBLE_PROJECT,
+          parentProjectId: HIDDEN_PROJECT,
+          data: issueChange({ version: 2, parentIdentifier: "HID-9" }),
+        });
+        Queue.endUnsafe(queue);
+
+        const delivered = yield* Stream.runCollect(stream);
+        expect(accessReads).toBe(0);
+        expect(issueLookups).toBe(0);
+        return delivered;
+      }),
+    );
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toContain('"parentIdentifier":"HID-9"');
   });
 
   test("invalidates cached policy immediately on accessChanged and stops delivery to revoked subscribers", async () => {
@@ -674,6 +735,134 @@ describe("SSE subscriber access caching", () => {
       );
 
       expect(events).toEqual(["event: accessChanged\ndata: null\n\n"]);
+    } finally {
+      await drop();
+    }
+  });
+
+  test("drops an ordinary issueUpdated queued before the issue moved to an unreadable project", async () => {
+    const { path, drop } = await isolatedSqliteDatabase();
+    try {
+      const events = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            const activity = sqliteIssueActivity(db, () => Effect.void);
+            const selected = { backend: "sqlite" as const, ...activity };
+
+            const VIS_STATE = "00000000-0000-4000-8000-000000000031";
+            const HID_STATE = "00000000-0000-4000-8000-000000000032";
+            yield* db.insert(sqlite.organisations).values({
+              id: ORG,
+              provider: "workos",
+              externalId: ORG,
+            });
+            yield* db.insert(sqlite.users).values({
+              id: USER,
+              organisationId: ORG,
+              subject: "alice",
+              email: "alice@example.com",
+              displayName: "Alice",
+              role: "member",
+            });
+            yield* db.insert(sqlite.projects).values([
+              {
+                id: VISIBLE_PROJECT,
+                organisationId: ORG,
+                key: "VIS",
+                name: "Visible",
+                leadId: USER,
+                createdByUserId: USER,
+                defaultStateId: VIS_STATE,
+              },
+              {
+                id: HIDDEN_PROJECT,
+                organisationId: ORG,
+                key: "HID",
+                name: "Hidden",
+                leadId: USER,
+                createdByUserId: USER,
+                defaultStateId: HID_STATE,
+              },
+            ]);
+            yield* db.insert(sqlite.states).values({
+              id: HID_STATE,
+              organisationId: ORG,
+              projectId: HIDDEN_PROJECT,
+              ...workflowStateNameValues({ name: "Open" }),
+              type: "unstarted",
+              position: 1,
+            });
+            // Issue is now placed in HIDDEN_PROJECT after a move.
+            yield* db.insert(sqlite.issues).values({
+              id: ISSUE_ID,
+              organisationId: ORG,
+              projectId: HIDDEN_PROJECT,
+              identifier: "HID-1",
+              number: 1,
+              ...issueTextValues({ title: "Moved issue", summary: "" }),
+              stateId: HID_STATE,
+              createdById: USER,
+            });
+
+            const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+            const subscriber: StreamSubscriber = {
+              organisationId: ORG,
+              memberId: USER,
+              projects: new Set([VISIBLE_PROJECT]),
+              accessRevision: 0,
+              queue,
+            };
+            const scoped: Access = {
+              mode: "scoped",
+              isAdmin: false,
+              fingerprint: "scoped:vis-only",
+              projects: new Set([VISIBLE_PROJECT]),
+              readableProjects: new Set([VISIBLE_PROJECT]),
+              data: null,
+            };
+            let accessReads = 0;
+            const readVersion = () => readAccessVersionOnBackend(ORG);
+            const initialVersion = yield* readVersion().pipe(
+              Effect.provideService(SelectedDatabase, selected),
+            );
+
+            // Ordinary update queued while the issue was still in VISIBLE_PROJECT.
+            Queue.offerUnsafe(queue, {
+              event: "issueChanged",
+              projectId: VISIBLE_PROJECT,
+              currentProjectId: VISIBLE_PROJECT,
+              parentProjectId: null,
+              data: issueChange({
+                action: "issueUpdated",
+                identifier: "VIS-1",
+                parentIdentifier: null,
+                version: 2,
+              }),
+            });
+            Queue.endUnsafe(queue);
+
+            const stream = subscriberChangesStream(
+              subscriber,
+              { access: scoped, revision: 0, externalVersion: initialVersion },
+              () =>
+                Effect.sync(() => {
+                  accessReads++;
+                  return scoped;
+                }),
+              (update, visible, admin) => visibleIssueOnBackend(ORG, admin, update, visible),
+              readVersion,
+              true,
+            ).pipe(Stream.provideService(SelectedDatabase, selected));
+
+            const delivered = yield* Stream.runCollect(stream);
+            expect(accessReads).toBe(0);
+            return delivered;
+          }),
+        ),
+      );
+
+      expect(events).toEqual([]);
     } finally {
       await drop();
     }
