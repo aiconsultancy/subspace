@@ -17,7 +17,10 @@
     journal.status(key) / journal.set_status(key, value)   small JSON values, such as the last pass
     journal.due_job() / journal.claim(job)        inspect due work; atomically admit one attempt
     journal.settle_job(...) / journal.retire(scan)  store model outcomes or close obsolete faults
-    journal.enqueue_request(...) / journal.request_result(...)  caller-scoped request receipts
+    journal.enqueue_request(identity, text) / journal.request_result(id, scope)   caller-scoped request receipts
+    connect(path)                                 a connection that waits out a busy journal
+    request_identity(origin, owner, key) / request_scope(origin, owner)   one rule for every request intake
+    valid_request(text) / canonical_request_id(key)   what any intake admits, up to REQUEST_TEXT_LIMIT bytes
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
 action, how often it was tried, when it may be tried again and how the last try ended. Standard library only.
@@ -27,6 +30,7 @@ from contextlib import closing, contextmanager
 import json
 import sqlite3
 import time
+import uuid
 
 from engineer_model import Action, Fault, Job, Outcome, ScanResult
 from engineer_report import report
@@ -51,10 +55,56 @@ CREATE TABLE IF NOT EXISTS model_jobs (
 CREATE UNIQUE INDEX IF NOT EXISTS model_job_identity ON model_jobs(identity) WHERE kind='request' OR state!='done';
 """
 VERSION = 1
+BUSY_MS = 5000
+# Operator request text, in UTF-8 bytes, as every intake admits it.
+REQUEST_TEXT_LIMIT = 2000
+# The local request listener's state, shown by engineer.py status.
+LOCAL_INTAKE = "localIntake"
+
+
+class RequestReused(ValueError):
+    """A request ID came back with different text: the caller must choose a new ID."""
+
+
+def connect(path):
+    """A connection to the journal at path that waits up to BUSY_MS for another writer, as prepare() sets."""
+    db = sqlite3.connect(path, timeout=BUSY_MS / 1000)
+    db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
+    return db
+
+
+def valid_request(text):
+    """Whether text is a request any intake admits: non-blank UTF-8, without NUL, at most REQUEST_TEXT_LIMIT bytes.
+    A lone surrogate, which an undecodable command line yields, is not UTF-8."""
+    try:
+        size = len(text.encode()) if isinstance(text, str) else None
+    except UnicodeEncodeError:
+        return False
+    return size is not None and 0 < size <= REQUEST_TEXT_LIMIT and bool(text.strip()) and "\0" not in text
+
+
+def canonical_request_id(key):
+    """The request ID key, a UUID or its text in any form uuid reads, in canonical form. Raises ValueError."""
+    if isinstance(key, uuid.UUID):
+        return str(key)
+    if not isinstance(key, str):
+        raise ValueError("A request ID must be a UUID")
+    return str(uuid.UUID(key))
+
+
+def request_identity(origin, owner, key):
+    """A request's durable identity: the intake it came through, the caller who owns it there, and the caller's
+    key, so that two callers' keys never collide and a retry finds its own request."""
+    return f"{origin}:{owner}:{key}"
+
+
+def request_scope(origin, owner=None):
+    """The identity prefix one caller may inspect, or the whole intake's with no owner (root, locally)."""
+    return f"{origin}:" if owner is None else f"{origin}:{owner}:"
 
 
 def prepare(db, *, create=True):
-    db.execute("PRAGMA busy_timeout = 5000")
+    db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
     if not create:
         version, = db.execute("PRAGMA user_version").fetchone()
         if version not in (VERSION, 2):
@@ -89,7 +139,7 @@ class Journal:
     @classmethod
     def summary_at(cls, path):
         if not path.exists():
-            return {"lastPass": None, "lastRun": None, "reports": {}, "modelJobs": {}}
+            return {"lastPass": None, "lastRun": None, "reports": {}, "modelJobs": {}, LOCAL_INTAKE: None}
         with cls.read_only(path) as journal:
             return journal.summary()
 
@@ -101,6 +151,7 @@ class Journal:
         if run is not None and run["verification"] is not None:
             run["verification"] = json.loads(run["verification"])
         return {"lastPass": self.status("lastPass"), "lastRun": run, "modelJobs": self.job_counts(self.db),
+                LOCAL_INTAKE: self.status(LOCAL_INTAKE),
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
     def now(self):
@@ -199,7 +250,9 @@ class Journal:
                 self.db.execute("INSERT OR REPLACE INTO status VALUES (?, ?)", (key, json.dumps(value)))
 
     def enqueue_request(self, request_id, text, target=None):
-        if not (0 < len(request_id) <= 128 and 0 < len(text.encode()) <= 2000):
+        """The job ID of request_id (a request_identity), queued now or by an earlier attempt with the same text.
+        Raises RequestReused if that ID came with other text, ValueError if the request is invalid."""
+        if not (0 < len(request_id) <= 256 and valid_request(text)):
             raise ValueError("Invalid Engineer request")
         identity = "request:" + request_id
         with self.db:
@@ -208,7 +261,7 @@ class Journal:
             id_, saved_target, saved_text = self.db.execute("SELECT id, target, request FROM model_jobs WHERE identity=?",
                                                            (identity,)).fetchone()
             if (target, text) != (saved_target, saved_text):
-                raise ValueError("Request ID was reused with different input")
+                raise RequestReused("Request ID was reused with different input")
         return id_
 
     def request_result(self, job_id, identity_prefix):

@@ -8,8 +8,8 @@ import secrets
 import subprocess
 
 from engineer import BOOTSTRAP_CHECKOUT, SUDO
-from engineer_model import (ENGINEER_RUNTIME, ENGINEER_SERVICE, ENGINEER_USER, MODEL_AGENT, MODEL_STEPS,
-                            MODEL_WORKER, TOOL_OUTPUT)
+from engineer_model import (ENGINEER_RUNTIME, ENGINEER_SERVICE, ENGINEER_USER, MODEL_AGENT, MODEL_STEPS, MODEL_WORKER,
+                            TOOL_OUTPUT)
 from fleet_validate import require
 
 # Optional password file in the installer's private secrets directory.
@@ -18,6 +18,7 @@ IRC_PASSWORD = ("engineer", "irc-password")
 SETTINGS = "engineer"
 PROFILE = "engineer-opencode"
 FILES = (SETTINGS, PROFILE)
+RUNTIME_DIRECTORY = ENGINEER_RUNTIME
 MODEL_POLICY = (
     "Restore the current service on this fleet VM only. Diagnose with local read-only checks first; prefer "
     "reversible repairs in the owning configuration, using sudo -n if needed. Do not change access, discard "
@@ -106,7 +107,7 @@ def unit_files(home, etc, app):
                           f"ExecStart={command.format(verb)}", "", "[Install]", "WantedBy=multi-user.target", ""])
 
     return {
-        ENGINEER_SERVICE: service("", "run", f"RuntimeDirectory={ENGINEER_RUNTIME}", "RuntimeDirectoryMode=0711"),
+        ENGINEER_SERVICE: service("", "run", f"RuntimeDirectory={RUNTIME_DIRECTORY}", "RuntimeDirectoryMode=0711"),
         MODEL_WORKER: service(" model worker", "model-worker"),
         f"{daily}.service": "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
                                        "Type=oneshot", *common, f"ExecStart={command.format('check')}", ""]),

@@ -415,6 +415,17 @@ class FleetIntegrationTest(unittest.TestCase):
                 with self.assertRaisesRegex(Invalid, "full lowercase commit SHA"):
                     engineer.load_config(config_path)
 
+    def test_local_request_operators_come_from_the_installer_alone(self):
+        config_path = self.path / "engineer.json"
+        for value, expected in (([0, 1700, 1700], frozenset({0, 1700})), ([], frozenset()), (None, None)):
+            with self.subTest(value=value):
+                config = {**self.vm.config, "requestOperatorUids": value}
+                if value is None:
+                    del config["requestOperatorUids"]
+                config_path.write_text(json.dumps(config))
+                # Root is an operator only if the installer listed it.
+                self.assertEqual(engineer.load_config(config_path).request_operator_uids, expected)
+
     def test_irc_probe_connects_to_the_normalised_configured_host(self):
         self.vm.config["irc"].update(host="IRC.Example.com.", tls=False)
         self.open()
@@ -832,7 +843,8 @@ class EngineerTest(unittest.TestCase):
     def test_status_never_creates_or_upgrades_the_journal(self):
         path = self.path / "absent.sqlite3"
         self.assertEqual(engineer_journal.Journal.summary_at(path), {"lastPass": None, "lastRun": None,
-                                                                  "reports": {}, "modelJobs": {}})
+                                                                  "reports": {}, "modelJobs": {},
+                                                                  "localIntake": None})
         self.assertFalse(path.exists())
         path.touch()
         with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
@@ -918,6 +930,9 @@ class LoadConfigTest(unittest.TestCase):
             (lambda c: c["irc"].update(tls="yes"), "irc.tls must be true or false"),
             (lambda c: c["irc"].update(caFile="ca.pem"), "irc.caFile must be an absolute path"),
             (lambda c: c.update(units="all"), "units must be a list"),
+            (lambda c: c.update(requestOperatorUids=[0, True]), "requestOperatorUids must be a list of Linux user IDs"),
+            (lambda c: c.update(requestOperatorUids="0"), "requestOperatorUids must be a list of Linux user IDs"),
+            (lambda c: c.update(requestOperatorUids=[2**32 - 1]), "requestOperatorUids must be a list of Linux user"),
         ]
         for host in ("-irc.example.com", "irc-.example.com", "a" * 64 + ".example.com", "irc example.com",
                      ".", "irc..example.com", "x" * 250 + ".com", " irc.example.com"):

@@ -3132,6 +3132,8 @@ On the VM, the local intake lets root and `operatorUsers` submit requests
 through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
 its socket there, and it checks the caller's Linux user on each connection.
+If the listener cannot start it retries with backoff, and `engineer.py status`
+shows its state as `localIntake` (`listening`, `retrying` or `off`).
 
 Run these commands on the VM as root or as a configured `operatorUsers`
 account. They do not need IRC, Stargate or the Subspace API:
@@ -3140,6 +3142,9 @@ account. They do not need IRC, Stargate or the Subspace API:
 /opt/subspace-fleet/lib/engineer.py request 'Why is example-captain offline?'
 /opt/subspace-fleet/lib/engineer.py request-status 1
 ```
+
+Put `--` before request text that starts with `-`. A request is at most
+2,000 bytes of UTF-8 text.
 
 Use the returned request number in place of `1`. If admission is unconfirmed,
 retry with the same text and the `--request-id` UUID printed by the client.

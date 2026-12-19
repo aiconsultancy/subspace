@@ -3,7 +3,7 @@
 
 import argparse
 from contextlib import closing
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -12,10 +12,11 @@ import sqlite3
 import stat
 import sys
 import time
+import uuid
 
 import engineer_jobs as jobs
 import engineer_requests as requests
-from engineer_journal import Journal
+from engineer_journal import Journal, connect
 from engineer_lock import pass_lock
 from engineer_model import (API_CHECK, APP, CONFIG, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT, IRC_CHECK, MODEL_WORKER,
                             NEXT_STEP, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS,
@@ -68,8 +69,8 @@ class EngineerConfig:
     units: tuple
     skipped_units: tuple
     model_settings: Path | None = None
-    # Malformed operator settings disable local intake, not health supervision.
-    request_operator_uids: object = field(default_factory=list)
+    # Who may make local requests, as the installer decides (root among them), or None: local intake is off.
+    request_operator_uids: frozenset | None = None
 
     @property
     def subspace(self):
@@ -422,9 +423,13 @@ def load_config(path):
         require(all(isinstance(session.get(key), str) and session[key] for key in ("providerID", "id")),
                 "sessionModel must identify a provider and model")
         model_settings = path.resolve()
+    operators = data.get("requestOperatorUids")
+    require(operators is None or isinstance(operators, list)
+            and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in operators),
+            "requestOperatorUids must be a list of Linux user IDs")
     return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, components,
                           tuple(unit for unit in supported if unit not in SELF), skipped, model_settings,
-                          data.get("requestOperatorUids", []))
+                          None if operators is None else frozenset(operators))
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
@@ -443,20 +448,8 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
         sleep(engineer.config.interval if acquired else 1)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("verb", choices=("run", "check", "status", "model-worker", "request", "request-status"))
-    parser.add_argument("argument", nargs="?", help="request text or request number for request-status")
-    parser.add_argument("--request-id", help="reuse this UUID when retrying an unconfirmed request")
-    parser.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
-    args = parser.parse_intermixed_args()
-    if args.verb in {"request", "request-status"}:
-        if args.argument is None or args.verb == "request-status" and args.request_id is not None:
-            parser.error("Expected request text or a request-status number")
-        requests.client(args.verb, args.argument, args.request_id)
-        return
-    if args.argument is not None or args.request_id is not None:
-        parser.error("Request arguments are only valid for local requests")
+def service(args):
+    """run, check, status and model-worker: the Engineer's own verbs, on its configuration and journal."""
     os.umask(0o077)
     config = load_config(args.config)
     directory = config.state_dir
@@ -467,15 +460,37 @@ def main():
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     worker = args.verb == "model-worker"
     with (directory / ("model-claims.lock" if worker else "check.lock")).open("a") as lock, \
-            closing(sqlite3.connect(database)) as db:
+            closing(connect(database)) as db:
         engineer = Engineer(db, Fleet(config), config)
         if worker:
             jobs.ModelWorker(engineer.journal, engineer.fleet, config, lock).loop()
-        elif args.verb == "run":
-            with requests.background(database, config.request_operator_uids):
-                run_passes(engineer, lock)
-        else:
-            run_passes(engineer, lock, once=True)
+            return
+        if args.verb == "run":  # Only the long-running service takes local requests, never the daily check.
+            requests.start(database, config.request_operator_uids)
+        run_passes(engineer, lock, once=args.verb == "check")
+
+
+def parser():
+    top = argparse.ArgumentParser(description=__doc__)
+    verbs = top.add_subparsers(dest="verb", required=True)
+    for name in ("run", "check", "status", "model-worker"):
+        verb = verbs.add_parser(name)
+        verb.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
+        verb.set_defaults(handler=service)
+    # The request verbs read no configuration: an operator cannot read engineer.json, only reach the socket.
+    request = verbs.add_parser("request", help="ask the Engineer to do something; put -- before text starting -")
+    request.add_argument("text", type=requests.request_text)
+    request.add_argument("--request-id", type=uuid.UUID, help="the UUID printed when admission was not confirmed")
+    request.set_defaults(handler=lambda args: requests.submit(args.text, args.request_id))
+    status = verbs.add_parser("request-status", help="show one of your requests")
+    status.add_argument("number", type=requests.request_number)
+    status.set_defaults(handler=lambda args: requests.lookup(args.number))
+    return top
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    args.handler(args)
 
 
 if __name__ == "__main__":
