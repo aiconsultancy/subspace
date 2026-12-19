@@ -26,6 +26,7 @@ final class CoreChannelsService: ChannelsService {
     private let forwarder: ChangeForwarder
     private var changes: Task<Void, Never>?
     private var observers: [UUID: AsyncStream<ChannelSnapshot>.Continuation] = [:]
+    private var publishedGeneration: UInt64 = 0
     private(set) var snapshot = ChannelSnapshot(networks: [])
 
     init(client: any ChannelsClientProtocol) {
@@ -39,7 +40,7 @@ final class CoreChannelsService: ChannelsService {
                 guard let change = forwarder.take() else { continue }
                 let next = await worker.apply(change)
                 if let next {
-                    await self?.publish(next)
+                    await self?.publish(next.snapshot, generation: next.generation)
                 }
             }
         }
@@ -72,11 +73,13 @@ final class CoreChannelsService: ChannelsService {
 
     func apply(_ change: ChannelsChange) async {
         if let next = await worker.apply(change) {
-            publish(next)
+            publish(next.snapshot, generation: next.generation)
         }
     }
 
-    private func publish(_ next: ChannelSnapshot) {
+    private func publish(_ next: ChannelSnapshot, generation: UInt64) {
+        guard generation >= publishedGeneration else { return }
+        publishedGeneration = generation
         snapshot = next
         for observer in observers.values { observer.yield(next) }
     }
@@ -116,7 +119,7 @@ final class CoreChannelsService: ChannelsService {
     /// the server's history, whose arrival refetches the larger window.
     func loadOlder(in bufferID: String) async throws {
         if let next = try await worker.loadOlder(in: bufferID) {
-            publish(next)
+            publish(next.snapshot, generation: next.generation)
         }
     }
 
@@ -135,12 +138,13 @@ private actor CoreChannelsWorker {
     private var lastSeq: [UInt64: Int64] = [:]
     private var limits: [UInt64: Int] = [:]
     private var lastSnapshot = ChannelSnapshot(networks: [])
+    private var generation: UInt64 = 0
 
     init(client: any ChannelsClientProtocol) {
         self.client = client
     }
 
-    func apply(_ change: ChannelsChange) -> ChannelSnapshot? {
+    func apply(_ change: ChannelsChange) -> (generation: UInt64, snapshot: ChannelSnapshot)? {
         var known = Set(core.buffers.map(\.id))
         let unknownBuffer = change.buffers.contains { !known.contains($0.bufferId) }
         if change.reload || change.stateChanged || unknownBuffer {
@@ -163,7 +167,7 @@ private actor CoreChannelsWorker {
         return nextSnapshotIfChanged()
     }
 
-    func loadOlder(in bufferID: String) throws -> ChannelSnapshot? {
+    func loadOlder(in bufferID: String) throws -> (generation: UInt64, snapshot: ChannelSnapshot)? {
         let id = try bufferIDValue(for: bufferID)
         let held = presented[id]?.count ?? 0
         limits[id] = min(max(limits[id, default: CoreChannelsService.initialWindow], held) + CoreChannelsService.page, CoreChannelsService.maxWindow)
@@ -275,7 +279,7 @@ private actor CoreChannelsWorker {
         limits.removeValue(forKey: id)
     }
 
-    private func nextSnapshotIfChanged() -> ChannelSnapshot? {
+    private func nextSnapshotIfChanged() -> (generation: UInt64, snapshot: ChannelSnapshot)? {
         let buffersByNetwork = Dictionary(grouping: core.buffers, by: \.key.networkId)
         let next = ChannelSnapshot(networks: core.networks.map { network in
             let states = buffersByNetwork[network.id] ?? []
@@ -290,7 +294,8 @@ private actor CoreChannelsWorker {
         })
         guard next != lastSnapshot else { return nil }
         lastSnapshot = next
-        return next
+        generation &+= 1
+        return (generation, next)
     }
 }
 

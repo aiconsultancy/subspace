@@ -419,6 +419,7 @@ final class IssuesStore {
         writes.removeAll()
         snapshot = IssuesSnapshot(phase: .ended)
         drafts.removeAll()
+        IssueMarkdownCache.shared.removeAll()
     }
 
     // MARK: Writes

@@ -345,11 +345,16 @@ public struct IssueMarkdownView: View {
         let markdown: String
     }
 
+    private struct ParsedBlocks {
+        let taskID: ParseTaskID
+        let blocks: [IssueMarkdownBlock]
+    }
+
     public let markdown: String
     public let cacheKey: IssueMarkdownCache.Key?
     @Environment(\.issueURLOpener) private var urlOpener
     @Environment(\.issueMarkdownCache) private var markdownCache
-    @State private var parsedBlocks: [IssueMarkdownBlock]?
+    @State private var parsed: ParsedBlocks?
 
     public init(markdown: String, cacheKey: IssueMarkdownCache.Key? = nil) {
         self.markdown = markdown
@@ -362,7 +367,9 @@ public struct IssueMarkdownView: View {
 
     public var body: some View {
         let key = effectiveKey
-        let blocks = parsedBlocks ?? markdownCache.blocks(for: key, markdown: markdown)
+        let taskID = ParseTaskID(key: key, markdown: markdown)
+        let blocks = (parsed?.taskID == taskID ? parsed?.blocks : nil)
+            ?? markdownCache.blocks(for: key, markdown: markdown)
         Group {
             if let blocks {
                 VStack(alignment: .leading, spacing: 10) {
@@ -379,9 +386,9 @@ public struct IssueMarkdownView: View {
         .environment(\.openURL, OpenURLAction { url in
             IssueLinkPolicy.open(url, using: urlOpener) ? .handled : .discarded
         })
-        .task(id: ParseTaskID(key: key, markdown: markdown)) {
+        .task(id: taskID) {
             if let cached = markdownCache.blocks(for: key, markdown: markdown) {
-                parsedBlocks = cached
+                parsed = ParsedBlocks(taskID: taskID, blocks: cached)
                 return
             }
             let source = markdown
@@ -391,7 +398,7 @@ public struct IssueMarkdownView: View {
             }.value
             guard !Task.isCancelled else { return }
             cache.store(rendered, for: key, markdown: source)
-            parsedBlocks = rendered
+            parsed = ParsedBlocks(taskID: taskID, blocks: rendered)
         }
     }
 
