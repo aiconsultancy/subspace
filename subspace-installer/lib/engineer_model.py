@@ -37,10 +37,8 @@ OFFICER_CHECK = "officer request"
 IRC_CHECK = "IRC"
 # Endpoint checks whose failure is itself a fault to report.
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
-# Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
-DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
-# A job can close only when both the unit and its own endpoint have recovered.
-UNIT_ENDPOINTS = {GATEWAY: GATEWAY_CHECK, PROXY: PROXY_CHECK}
+# Checks a unit is restored only once they pass, too: its own endpoint, and for the gateway the officers' requests.
+DEPENDENT_CHECKS = {GATEWAY: (GATEWAY_CHECK, OFFICER_CHECK), PROXY: (PROXY_CHECK,)}
 
 
 class Action(str, Enum):
@@ -91,16 +89,23 @@ REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTO
                     Outcome.ANSWERED: "read the request result", Outcome.BACKOFF: "retry after model backoff"}
 
 
+class JobKind(str, Enum):
+    FAULT = "fault"  # an escalated fault, one open job per target
+    REQUEST = "request"  # an operator request, one per caller and request ID
+
+
 class JobState(str, Enum):
     QUEUED = "queued"
     RUNNING = "running"
     HELD = "held"
     DONE = "done"
+    FAILED = "failed"  # a request that cannot be answered; final, like DONE
 
 
 @dataclass(frozen=True)
 class Job:
     id: int
+    kind: JobKind
     target: str | None
     request: str | None
     state: JobState
@@ -108,19 +113,17 @@ class Job:
     started: int | None
     scan_failures: int = 0
 
-    @classmethod
-    def row(cls, cursor, values):
-        fields = dict(zip((column[0] for column in cursor.description), values))
-        return cls(**{**fields, "state": JobState(fields["state"])})
-
 
 @dataclass(frozen=True)
 class Settlement:
+    """A settled job: its next state and delay, the run's outcome, the cause (message), a request's answer, and
+    whether the model session was verified."""
     state: JobState
     delay: int
     outcome: Outcome
     message: str
-    record_started: bool = True
+    answer: str | None = None
+    verified: bool = False
 
 
 class RepairStatus(Enum):
@@ -137,6 +140,7 @@ class ModelStatus(str, Enum):
     SYSTEMD_FAILED = "systemd_failed"  # Recovery proved no child claimed the attempt.
     CONFLICT = "conflict"  # A conflicting project or managed configuration prevents isolation.
     STOPPED = "stopped"  # The child claimed the attempt but left no receipt.
+    INTERRUPTED = "interrupted"  # An attempt that left nothing to recover; never replayed.
 
     @property
     def retryable(self):
@@ -179,6 +183,6 @@ class ScanResult:
         return key in self.units or key in self.endpoints or key in self.faults
 
     def restored(self, key):
+        """Whether key is restored: no fault, checked healthy, and none of its DEPENDENT_CHECKS failing."""
         return (key not in self.faults and self.checks().get(key) is True
-                and self.endpoints.get(UNIT_ENDPOINTS.get(key)) is not False
                 and all(self.endpoints.get(check) is not False for check in DEPENDENT_CHECKS.get(key, ())))

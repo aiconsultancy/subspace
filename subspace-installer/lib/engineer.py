@@ -224,11 +224,11 @@ class Engineer:
         """(outcome, what was seen after, verification) for a run on fault, from the pass after it alone."""
         target = fault.key
         remaining = scan.faults.get(target)
-        dependent_failed = any(scan.endpoints.get(check) is False for check in DEPENDENT_CHECKS.get(target, ()))
         not_checked = not scan.covers(target)
         deferred = repair is not None and repair.status is RepairStatus.BUSY
+        # One definition of restored, which the model job policy uses too.
         outcome = (Outcome.DEFERRED if deferred else Outcome.OBSERVED if fault.action in OBSERVED else
-                   Outcome.UNRESOLVED if remaining or dependent_failed or not_checked else Outcome.RESTORED)
+                   Outcome.RESTORED if scan.restored(target) else Outcome.UNRESOLVED)
         after = remaining.observed if remaining else "not checked" if not_checked else "responding"
         applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
         verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
@@ -246,7 +246,8 @@ class Engineer:
         for run, fault in self.journal.recover():
             outcome, after, verification = self.verdict(fault, scan)
             attempts = self.journal.attempts(fault.key, fault.action.value)
-            self.journal.settle(run, fault, outcome, verification, report=self.report(run, fault, outcome, after, scan),
+            self.journal.settle(run, fault, outcome, verification,
+                                report=lambda run: self.report(run, fault, outcome, after, scan),
                                 retry_after=backoff(fault, outcome, attempts, recovered=True))
 
     def novel_fault(self, fault):
@@ -281,7 +282,8 @@ class Engineer:
         outcome, after, verification = self.verdict(fault, scan, repair)
         deferred = outcome is Outcome.DEFERRED
         self.journal.settle(run, fault, outcome, verification,
-                            report=None if deferred else self.report(run, fault, outcome, after, scan, repair),
+                            report=None if deferred else
+                            lambda run: self.report(run, fault, outcome, after, scan, repair),
                             retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
         return scan, deferred
 
