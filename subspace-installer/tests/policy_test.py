@@ -27,10 +27,12 @@ import github_app
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository
 from network import ip_address, rules
 import officer_code
+from payload import payload_entries
 import roles
 from roles import default_permissions
 import runtime
-from runtime import Invalid, repository_config, toolchain_config, validate
+from fleet_validate import Invalid
+from runtime import repository_config, toolchain_config, validate
 import standard_channels
 import workspaces
 
@@ -473,6 +475,13 @@ class AgentEgressTests(unittest.TestCase):
         for allowance in ("ip daddr 10.42.0.0/24 tcp dport 5432 return", "ip6 daddr fd12:3456::/64 tcp dport 443 return",
                           "ip daddr 10.42.0.0 tcp dport 8443 return", "ip daddr 169.254.169.254/32 tcp dport 80 return"):
             self.assertLess(rendered.index(allowance), reject)
+
+
+def copy_payload_list(copy):
+    """The payload list and its reader, which install.sh asks which optional files are missing."""
+    (copy / "lib").mkdir()
+    for name in ("lib/payload.py", "lib/payload.list"):
+        (copy / name).write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
 
 
 class FleetPolicyTests(unittest.TestCase):
@@ -1414,6 +1423,7 @@ class FleetPolicyTests(unittest.TestCase):
             copy.mkdir()
             script = copy / "install.sh"
             script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
+            copy_payload_list(copy)
             fleet = Path(directory) / "fleet.json"
             fleet.write_text(json.dumps(config))
             result = subprocess.run(["bash", str(script), "--config", str(fleet), "--dry-run"],
@@ -1436,6 +1446,7 @@ class FleetPolicyTests(unittest.TestCase):
             copy.mkdir()
             script = copy / "install.sh"
             script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
+            copy_payload_list(copy)
             (Path(directory) / "fleet.json").write_text(json.dumps(config))
             result = subprocess.run(["bash", "-x", str(script), "--config", "fleet.json", "--dry-run"],
                                     cwd=directory, capture_output=True, text=True)
@@ -1831,7 +1842,7 @@ class CaptainPolicyTests(unittest.TestCase):
         import dispatch
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in dispatch.FILES:
+            for name, _, _ in payload_entries(optional=False):  # What dispatch.py ships.
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes((dispatch.PACKAGE / name).read_bytes())
@@ -3918,6 +3929,15 @@ class OfficerModelTests(unittest.TestCase):
                 self.assertEqual(self.harnesses(self.config({"captain": {"model": model, "effort": effort}}))["ouzel"],
                                  ("claude", model, effort))
 
+    def test_open_code_references_round_trip_without_narrowing_officer_model_ids(self):
+        for choice in ({"family": "codex", "model": "fixture/custom", "effort": None},
+                       {"family": "codex", "model": "gpt-6.2-sol", "effort": "high"}):
+            with self.subTest(choice=choice):
+                self.assertEqual(runtime.parse_model_ref(runtime.model_ref(**choice), "fixture model"), choice)
+                self.assertEqual(runtime.model_choice("opencode", **choice), tuple(choice.values()))
+        with self.assertRaisesRegex(Invalid, "Reasoning effort '' is not available for the fixture model"):
+            runtime.parse_model_ref("openai-proxy/gpt-6.2-sol#", "fixture model")
+
     def test_codex_extra_high_is_explicit_for_supported_models(self):
         for model in ("gpt-5.4", "gpt-6.2-sol"):
             with self.subTest(model):
@@ -4245,24 +4265,41 @@ class IrcCertificateTests(unittest.TestCase):
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
+    def test_exit_75_is_reserved_for_installer_lock_contention(self):
+        import fcntl
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        cleanup = re.search(r"(?ms)^finish_install\(\) \{\n.*?^}\n", script).group(0)
+        acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
+        self.assertIn("\nacquire_install_lock /run/lock/subspace-fleet.lock\n", script)
+        program = ('scratch= impeccable_stage= installer_lock_busy=false wait_for_install_lock=false\n'
+                   + cleanup + "trap finish_install EXIT\n" + acquire + 'acquire_install_lock "$1"\nexit 75\n')
+        with tempfile.TemporaryDirectory() as folder, (Path(folder) / "lock").open("w") as lock:
+            run = ["bash", "-euc", program, "installer-test", lock.name]
+            self.assertEqual(subprocess.run(run, capture_output=True).returncode, 1)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held = subprocess.run(run, capture_output=True, text=True)
+            self.assertEqual(held.returncode, 75)
+            self.assertIn("installer lock held", held.stderr)
+
     def test_a_change_to_install_sh_or_the_pins_rewrites_the_manifest_without_restarting_the_fleet(self):
         package = Path(__file__).resolve().parents[1]
         script = (package / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
-                            for name in ("install_file", "payload_sources", "install_payload_files",
+                            for name in ("replace_file", "install_file", "payload_rows", "install_payload_files",
                                          "install_payload_manifest"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             here, app, state, scratch = (root / name for name in ("here", "app", "state", "scratch"))
             for directory in (app / "lib", state, scratch):
                 directory.mkdir(parents=True)
-            import dispatch
-            for name, _, _ in dispatch.payload_entries():
+            for name, _, _ in payload_entries(optional=False):
                 source = here / name
                 source.parent.mkdir(parents=True, exist_ok=True)
                 source.write_bytes((package / name).read_bytes())
+            skill = "agent-skills/opencode/subspace-tracker/SKILL.md"
             program = (f"set -euo pipefail\nhere={here}\napp={app}\nstate={state}\nscratch={scratch}\n"
-                       f"api_skill={root / 'absent'}\n{functions}install_payload_files\ninstall_payload_manifest\n")
+                       f"{functions}rows=$(payload_rows)\n"
+                       'install_payload_files "$rows"\ninstall_payload_manifest "$rows"\n')
             manifest = app / "lib/installer-payload.sha256"
 
             def install():
@@ -4270,6 +4307,7 @@ class PayloadInstallTests(unittest.TestCase):
 
             install()
             self.assertTrue((state / "pending").exists())
+            self.assertNotIn(skill, manifest.read_text())
             self.assertIn("lib/payload.list", manifest.read_text())
             # The manifest checks the payload it was made from, as a repair checks a bootstrap against it.
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
@@ -4287,15 +4325,53 @@ class PayloadInstallTests(unittest.TestCase):
                 stream.write("# a change to an installed program\n")
             install()
             self.assertTrue((state / "pending").exists())
+            (root / skill).parent.mkdir(parents=True)
+            (root / skill).write_text("Fixture API skill\n")
+            install()
+            self.assertIn(f"../{skill}", manifest.read_text())
+            self.assertEqual((app / "lib/agent-skills/subspace-tracker/SKILL.md").read_text(), "Fixture API skill\n")
+            subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
-        import dispatch
-        text = "# A comment\n\n    # an indented comment\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
-        self.assertEqual(dispatch.payload_entries(text), [("lib/a.py", "lib/a.py", "0755"), ("install.sh", "-", "-")])
-        self.assertEqual(dispatch.FILES, tuple(name for name, _, _ in dispatch.payload_entries()))
-        for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra"):
-            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "line 1: expected"):
-                dispatch.payload_entries(line + "\n")
+        package = Path(__file__).resolve().parents[1]
+        rows = re.search(r"(?ms)^payload_rows\(\) \{\n.*?^}\n", (package / "install.sh").read_text()).group(0)
+        text = ("# A comment\n\n    # an indented comment\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
+                "../skill/SKILL.md lib/SKILL.md 0644 optional\n")
+        with tempfile.TemporaryDirectory() as folder:
+            here = Path(folder) / "installer"
+            (here / "lib").mkdir(parents=True)
+            (here / "lib/payload.py").write_bytes((package / "lib/payload.py").read_bytes())
+            listing = here / "lib/payload.list"
+            program = f'here="$1"\n{rows}payload_rows'
+
+            def read_rows(text, *options):
+                listing.write_text(text)
+                return subprocess.run(["bash", "-euc", program if not options else
+                                       f'python3 "$1/lib/payload.py" {" ".join(options)}', "payload-test", str(here)],
+                                      capture_output=True, text=True)
+
+            def rows_of(result):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return [tuple(line.split()) for line in result.stdout.splitlines()]
+
+            # An absent optional file is neither installed nor listed, and --missing names it.
+            required = [("lib/a.py", "lib/a.py", "0755"), ("install.sh", "-", "-")]
+            self.assertEqual(rows_of(read_rows(text)), required)
+            self.assertEqual(payload_entries(text, base=here), required)
+            self.assertEqual(rows_of(read_rows(text, "--missing")), [("../skill/SKILL.md",)])
+            (here.parent / "skill").mkdir()
+            (here.parent / "skill/SKILL.md").write_text("Fixture skill\n")
+            present = [*required, ("../skill/SKILL.md", "lib/SKILL.md", "0644")]
+            self.assertEqual(rows_of(read_rows(text)), present)
+            self.assertEqual(payload_entries(text, base=here), present)
+            self.assertEqual(payload_entries(text, base=here, optional=False), required)
+            self.assertEqual(rows_of(read_rows(text, "--missing")), [])
+            for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra",
+                         "lib/a.py lib/a.py 0644 maybe", "lib/a.py lib/a.py 0644 optional extra"):
+                with self.subTest(line=line):
+                    result = read_rows(line + "\n")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("line 1: expected", result.stderr)
 
 
 if __name__ == "__main__":

@@ -15,9 +15,9 @@ import threading
 import time
 import uuid
 
-from engineer_jobs import enqueue_request, request_result
+from engineer_journal import Journal
 from engineer_model import ENGINEER_RUNTIME
-from fleet_validate import InputError, require
+from fleet_validate import Invalid, require
 
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
@@ -57,14 +57,14 @@ def receive(conn):
     raise ValueError("Invalid or oversized request frame")
 
 
-def request_status(db, uid, id_):
+def request_status(journal, uid, id_):
     require(type(id_) is int and 1 <= id_ < 2**63, "Invalid request number")
     # Root can inspect local requests. Other operators can inspect only their own.
     prefix = "local:" if uid == 0 else f"local:{uid}:"
-    return request_result(db, id_, prefix) or {"error": "Request not found"}
+    return journal.request_result(id_, prefix) or {"error": "Request not found"}
 
 
-def handle(conn, db, operators, credentials=peer_uid):
+def handle(conn, journal, operators, credentials=peer_uid):
     conn.settimeout(TIMEOUT)
     try:
         uid = credentials(conn)
@@ -75,15 +75,14 @@ def handle(conn, db, operators, credentials=peer_uid):
         send(conn, {"ready": True})
         request = receive(conn)
         if request.get("op") == "status":
-            response = request_status(db, uid, request.get("id"))
+            response = request_status(journal, uid, request.get("id"))
         elif request.get("op") == "request":
             key, text = request.get("requestID"), request.get("text")
             if (not isinstance(key, str) or len(key) != 36 or str(uuid.UUID(key)) != key
                     or not isinstance(text, str) or not text.strip() or "\0" in text
                     or len(text.encode()) > MAX_TEXT):
                 raise ValueError("Invalid request")
-            with db:
-                id_ = enqueue_request(db, f"local:{uid}:{key}", text)
+            id_ = journal.enqueue_request(f"local:{uid}:{key}", text)
             response = {"id": id_}
         else:
             raise ValueError("Invalid operation")
@@ -133,14 +132,15 @@ def serve(database, operators, stop, path=SOCKET):
         with database.with_name("request.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with listener(path) as server, closing(sqlite3.connect(database, timeout=1)) as db:
+                journal = Journal(db, create=False)
                 while not stop.is_set():
                     try:
                         conn, _ = server.accept()
                     except TimeoutError:
                         continue
                     with conn:
-                        handle(conn, db, operators)
-    except (OSError, sqlite3.Error):
+                        handle(conn, journal, operators)
+    except (OSError, sqlite3.Error, ValueError):
         # Keep health supervision alive if local admission cannot be started.
         print("Engineer local request listener unavailable.", file=sys.stderr, flush=True)
 
@@ -150,7 +150,7 @@ def background(database, operators):
     try:
         require(isinstance(operators, list) and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in operators),
                 "requestOperatorUids must be a list of Linux user IDs")
-    except InputError:
+    except Invalid:
         print("Engineer local request operator list is invalid; intake disabled.", file=sys.stderr, flush=True)
         yield
         return

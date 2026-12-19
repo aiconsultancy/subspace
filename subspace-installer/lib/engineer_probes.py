@@ -5,20 +5,36 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
+import subprocess
 from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault)
-from fleet_validate import port, require
+from fleet_validate import UNIT, account, mapping, member_id, port, require
 from irc_client import server_socket
 
 
-UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
-SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
-ACCOUNT = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}")
 INVALID_LOAD = {"not-found", "bad-setting", "error"}
 ENABLED = {"enabled", "enabled-runtime"}
 DISABLED = {"disabled", "masked", "masked-runtime"}
+ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading"}
+SYSTEMCTL = "/usr/bin/systemctl"
+
+
+def command(*args, timeout=8, capture=False, input=None):
+    try:
+        return subprocess.run(args, timeout=timeout, check=False, input=input, text=True,
+                              stdin=subprocess.DEVNULL if input is None else None,
+                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                              stderr=subprocess.PIPE if capture else subprocess.DEVNULL, errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return subprocess.CompletedProcess(args, 125, "")
+
+
+def unit_state(unit, run=command):
+    """The active state systemd reports, or None when the unprivileged query fails."""
+    result = run(SYSTEMCTL, "show", "--property=ActiveState", "--value", unit, capture=True)
+    return (result.stdout or "").strip() if result.returncode == 0 else None
 
 
 class Skip:
@@ -76,11 +92,6 @@ class Probe:
     fault: Fault | None = None
 
 
-def mapping(value, label="health input"):
-    require(isinstance(value, dict), f"{label} must be an object")
-    return value
-
-
 def web_url(value):
     require(isinstance(value, str) and not any(c.isspace() for c in value))
     parts = urlsplit(value)
@@ -109,15 +120,14 @@ def fleet_input(text):
     data = mapping(json.loads(text))
     api = {} if data.get("api") is None else mapping(data["api"])
     rear = mapping(data["rearAdmiral"])
-    officer, account = rear["id"], rear.get("account", rear["id"])
-    require(isinstance(officer, str) and SLUG.fullmatch(officer)
-            and isinstance(account, str) and ACCOUNT.fullmatch(account))
+    officer = member_id(rear["id"], "rearAdmiral.id")
+    officer_account = account(rear.get("account", officer), "rearAdmiral.account")
     enrolled = api.get("enrolment", False)
     require(type(enrolled) is bool)
     agent_url = web_url(api["agentUrl"]) if "agentUrl" in api else None
     require(not agent_url or not enrolled and urlsplit(agent_url).hostname in {"localhost", "127.0.0.1", "::1"})
     return FleetInput(web_url(api["url"]).removesuffix("/api") if api else None,
-                      agent_url, enrolled, officer, account,
+                      agent_url, enrolled, officer, officer_account,
                       port(mapping(data.get("proxy", {})).get("port", 8317)))
 
 

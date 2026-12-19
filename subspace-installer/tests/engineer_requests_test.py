@@ -9,6 +9,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import stat
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
@@ -22,6 +23,8 @@ import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
 import engineer_requests as requests  # noqa: E402
+from engineer_launcher import ModelResult  # noqa: E402
+from engineer_model import ModelStatus  # noqa: E402
 
 
 REQUEST_ID = "00000000-0000-4000-8000-000000000001"
@@ -48,7 +51,7 @@ class RequestsTest(unittest.TestCase):
         conn.getsockopt.return_value = requests.PEERCRED.pack(1234, uid, 789)
         conn.recv.return_value = raw if raw is not None else json.dumps(body).encode() + b"\n"
         with closing(sqlite3.connect(self.database)) as db:
-            requests.handle(conn, db, {0, OPERATOR})
+            requests.handle(conn, engineer_journal.Journal(db, create=False), {0, OPERATOR})
         sent = [json.loads(call.args[0]) for call in conn.sendall.call_args_list]
         conn.getsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_PEERCRED, requests.PEERCRED.size)
         return conn, sent
@@ -94,7 +97,7 @@ class RequestsTest(unittest.TestCase):
         conn.recv.return_value = json.dumps(submission()).encode() + b"\n"
         conn.sendall.side_effect = [None, BrokenPipeError]
         with closing(sqlite3.connect(self.database)) as db:
-            requests.handle(conn, db, {OPERATOR}, credentials=lambda _: OPERATOR)
+            requests.handle(conn, engineer_journal.Journal(db, create=False), {OPERATOR}, credentials=lambda _: OPERATOR)
         _, sent = self.handle(submission())
         self.assertEqual(sent[-1], {"id": 1})
         self.assertEqual(self.rows("SELECT id, state FROM model_jobs"), [(1, "queued")])
@@ -154,16 +157,18 @@ class RequestsTest(unittest.TestCase):
         self.start_server()
         accepted = requests.exchange(submission(), path=self.socket)
         fleet = SimpleNamespace(installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
-                                scan=lambda: engineer.ScanResult({}, {}, True, {}), root=Mock())
-        config = SimpleNamespace(state_dir=self.path, opencode_config=None, proxy_key_credential=None, components={})
+                                scan=lambda: engineer.ScanResult({}, {}, True, {}), root=Mock(),
+                                run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "inactive\n"))
+        config = SimpleNamespace(state_dir=self.path, model_settings=self.path / "engineer.json", components={},
+                                 irc=SimpleNamespace(channel="#example-engineering"))
 
-        def answer(_state_dir, _template, _credential, context, job_id, _root):
+        def answer(_settings, _state_dir, context, job_id, _root):
             self.assertEqual(job_id, accepted["id"])
             self.assertEqual(context["operatorRequest"], submission()["text"])
-            return jobs.ModelResult("model session verified", verified=True, answer="The fixture gateway is responding.")
+            return ModelResult(ModelStatus.VERIFIED, "The fixture gateway is responding.")
 
-        with closing(sqlite3.connect(self.database)) as db, (self.path / "check.lock").open("a") as lock:
-            jobs.work_step(engineer.Engineer(db, fleet, config), lock, invoke=answer)
+        with closing(sqlite3.connect(self.database)) as db, (self.path / "model-claims.lock").open("a") as lock:
+            jobs.ModelWorker(engineer_journal.Journal(db), fleet, config, lock, invoke=answer).step()
         receipt = requests.exchange({"op": "status", "id": accepted["id"]}, path=self.socket)
         self.assertEqual((receipt["state"], receipt["result"]), ("done", "The fixture gateway is responding."))
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [(engineer.Outcome.ANSWERED.value,)])
