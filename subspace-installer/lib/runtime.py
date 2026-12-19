@@ -46,8 +46,8 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import Invalid, absolute, account as irc_account, channel, host, port, require
-from fleet_validate import member_id as validate_member_id, slug as fleet_slug
+from fleet_validate import (PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id, fleet_slug, host,
+                            irc_account_name, port, require)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -235,8 +235,7 @@ def fields(value, label, allowed, required=(), hint=""):
 
 
 def pattern(value, expression, label):
-    require(isinstance(value, str) and re.fullmatch(expression, value), f"Invalid {label}.")
-    return value
+    return checked_name(value, expression, label)
 
 
 def string(value, label, maximum=100, minimum=1):
@@ -337,7 +336,7 @@ def member(value):
     require(not isinstance(value, dict) or "crewGitHubApps" not in value,
             "Remove crewGitHubApps: crew run as their captain and commit and push with the captain's githubApp.")
     value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling serviceTokenClientId sessionRoot slack memory", ["id", "name"])
-    validate_member_id(value["id"])
+    fleet_member_id(value["id"], "member ID")
     require(not value["id"].startswith("fleet-"), "Member IDs cannot start with fleet-.")
     require(value["id"] not in {SENTRY_TOKEN[0], ENGINEER_IRC_PASSWORD[0]},
             f"The {value['id']} member ID is reserved for integration credentials.")
@@ -345,7 +344,7 @@ def member(value):
     string(value["name"], "member name")
     # An officer's IRC account: its ID in a fleet with plain names, where it may be left out (validate()).
     if "account" in value:
-        irc_account(value["account"], message=(
+        irc_account_name(value["account"], "SASL account", message=(
             f"Invalid SASL account for member {value['id']}: start with a letter and use at most "
             f"{standard_channels.MAX_ACCOUNT} letters, digits, hyphens or underscores, the IRC limit for accounts and "
             "nicks."))
@@ -620,7 +619,7 @@ def irc_config(value, slug, check_files, plain=False, *, signed_api=False):
     require(isinstance(allowed, list) and (permissions_from_api or allowed) and len(allowed) <= 50,
             "Specify 1 to 50 allowed IRC accounts for standalone permissions.")
     for account in allowed:
-        irc_account(account, "allowed IRC account")
+        irc_account_name(account, "allowed IRC account")
     require(len({name.lower() for name in allowed}) == len(allowed), "Allowed IRC accounts must be unique.")
     irc = {
         "mode": mode, "host": server_host, "port": server_port, "tls": tls, "allowedAccounts": allowed,
@@ -1335,7 +1334,8 @@ def engineer_config(value, irc, agents, medical):
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
     repository = value.get("deploymentRepository")
-    return {"account": account_name, "channel": channel(value.get("channel", irc["starbaseChannel"])),
+    return {"account": account_name,
+            "channel": channel(value.get("channel", irc["starbaseChannel"]), "engineer.channel"),
             "checkIntervalSeconds": interval,
             "model": pattern(value.get("model", engineer_install.DEFAULT_MODEL), MODEL, "engineer model"),
             "deploymentRepository": None if repository is None else pattern(
@@ -1747,7 +1747,7 @@ def require_reply_dispatch(dispatch, audit_channel):
 
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
     cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical engineer irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites loopbackGateway impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
-    slug = fleet_slug(cfg["slug"])
+    slug = fleet_slug(cfg["slug"], "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
     naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
                      "officerNames (plain or prefixed)")
@@ -1850,7 +1850,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     if "embed" in view_options:
         view["embed"] = boolean(view_options["embed"])
     proxy = fields(cfg.get("proxy", {}), "proxy", "port requestRetries")
-    proxy_port = port(proxy.get("port", 8317), "proxy.port")
+    proxy_port = port(proxy.get("port", PROXY_PORT), "proxy.port")
     retries = proxy.get("requestRetries", 2)
     require(type(retries) is int and 0 <= retries <= 10, "Proxy requestRetries must be between 0 and 10.")
     stargate = fields(cfg.get("stargate", {}), "stargate", "repo ref api")

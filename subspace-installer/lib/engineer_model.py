@@ -4,7 +4,7 @@ The service (engineer.py), its probes, its journal and the installer's side (eng
 none of them depends on another for them. Standard library only.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 import re
@@ -50,8 +50,9 @@ class Action(str, Enum):
 
 # The systemctl verb for each action it carries out on a unit; reload reloads systemd's own definitions.
 SYSTEMCTL_VERBS = {Action.RELOAD: "daemon-reload", Action.RESTART: "restart", Action.START: "start"}
-# The next action once an action has failed to restore its target. A failed reapply escalates to a novel fault.
-NEXT_STEP = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.START: Action.REAPPLY,
+# The repair ladder: the next action once an action has failed to restore its target. A failed reapply escalates to a
+# novel fault.
+LADDER = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.START: Action.REAPPLY,
              Action.REAPPLY: Action.ESCALATE}
 # Actions that only record and report: nothing is changed on the VM.
 OBSERVED = {Action.OBSERVE, Action.ESCALATE}
@@ -75,9 +76,9 @@ class Outcome(str, Enum):
 
 
 # What a report says comes next after each outcome.
-NEXT_STEPS = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
-              Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
-              Outcome.DEFERRED: "retry after installer exits"}
+REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
+                    Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
+                    Outcome.DEFERRED: "retry after installer exits"}
 
 
 class RepairStatus(Enum):
@@ -109,6 +110,11 @@ class ScanResult:
 
     def checks(self):
         return {**self.units, **self.endpoints, **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
+
+    def with_fault(self, fault):
+        """This pass with fault found as well, its unit, if it watched one, unhealthy."""
+        units = {**self.units, fault.key: False} if fault.key in self.units else self.units
+        return replace(self, units=units, faults={**self.faults, fault.key: fault})
 
     def covers(self, key):
         """Whether this pass looked at key, so a key it did not see is reported as not checked."""
