@@ -816,9 +816,15 @@ class EngineerTest(unittest.TestCase):
     def test_the_journal_is_created_once_and_an_unknown_version_is_refused(self):
         engineer_journal.prepare(self.db)
         self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (1,))
+        self.db.execute("DROP INDEX model_job_identity")
+        self.db.execute("ALTER TABLE model_jobs ADD COLUMN closed INTEGER NOT NULL DEFAULT 0")
+        self.db.execute("CREATE UNIQUE INDEX model_job_identity ON model_jobs(identity) WHERE kind='request' OR closed=0")
+        self.db.execute("INSERT INTO model_jobs (identity, kind, state, closed) VALUES ('fixture', 'fault', 'held', 1)")
+        self.db.commit()
         self.db.execute("PRAGMA user_version=2")
         engineer_journal.prepare(self.db)
         self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (1,))
+        self.assertEqual(self.rows("SELECT identity, state FROM model_jobs"), [("fixture", "done")])
         self.db.execute("PRAGMA user_version=3")
         with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
             engineer_journal.prepare(self.db)

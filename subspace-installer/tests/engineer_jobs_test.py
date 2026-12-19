@@ -18,6 +18,7 @@ import engineer_jobs as jobs  # noqa: E402
 from engineer_launcher import ModelResult, attempt_path  # noqa: E402
 from engineer_lock import pass_lock  # noqa: E402
 from engineer_model import Action, Fault, GATEWAY, Job, JobState, LockState, ModelStatus, Outcome, ScanResult  # noqa: E402
+from irc_client import IrcSettings  # noqa: E402
 
 
 VERIFIED = ModelResult(ModelStatus.VERIFIED, "Gateway diagnosis is complete.")
@@ -28,7 +29,8 @@ UNVERIFIED = ModelResult(ModelStatus.UNVERIFIED)
 class Fleet:
     def __init__(self, path):
         self.path = path
-        self.config = engineer.EngineerConfig(path, str(path / "fleet.json"), 15, {"channel": "#example-engineering"},
+        irc = IrcSettings("irc.example.com", 6697, True, "example-engineer", "fixture-password", "#example-engineering")
+        self.config = engineer.EngineerConfig(path, str(path / "fleet.json"), 15, irc,
                                               {"subspace": {"checkout": None, "ref": "a" * 40}},
                                               (GATEWAY,), (), path / "engineer.json")
         self.action = Action.ESCALATE
@@ -51,8 +53,8 @@ class Fleet:
         assert "show" in args and args[-1].startswith("subspace-fleet-engineer-attempt-")
         return subprocess.CompletedProcess(args, 0, "active\n" if self.active else "inactive\n")
 
-    def start_unit(self, unit, action):
-        self.repairs.append((unit, action))
+    def repair(self, fault):
+        self.repairs.append((fault.key, fault.action))
         (self.path / "healthy").touch()
         return engineer.Repair(engineer.RepairStatus.APPLIED)
 
@@ -81,7 +83,7 @@ class JobsTest(unittest.TestCase):
         self.addCleanup(self.db.close)
 
         @contextmanager
-        def disconnected(_):
+        def disconnected(*_):
             raise OSError("fixture IRC unavailable")
             yield
 
@@ -128,9 +130,11 @@ class JobsTest(unittest.TestCase):
     def test_worker_verifies_restoration_and_keeps_attempt_evidence_until_settlement(self):
         self.enqueue()
         private = attempt_path(self.path, 1)
+        interrupted_stage = private.with_name(".1-fixture1")
 
         def launch(*_):
             private.mkdir(parents=True)
+            interrupted_stage.mkdir()
             (private / "result.json").write_text('{"status":"verified","answer":null}')
             self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("running", 1)])
             (self.path / "healthy").touch()
@@ -140,6 +144,7 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT state FROM model_jobs"), [("done",)])
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='model'"), [("restored",)])
         self.assertFalse(private.exists())
+        self.assertFalse(interrupted_stage.exists())
 
     def test_request_survives_restart_and_keeps_its_answer_off_public_irc(self):
         first = self.journal.enqueue_request("request-1", "Why is this captain offline?", GATEWAY)
