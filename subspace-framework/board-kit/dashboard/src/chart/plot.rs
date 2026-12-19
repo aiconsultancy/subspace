@@ -13,7 +13,7 @@ use gpui_kit::{
 use subspace_charts::{ChartModel, Orientation};
 
 use crate::Tokens;
-use crate::chart::frame::{self, Canvas, Gutters};
+use crate::chart::frame::{self, Canvas, ChartMetrics, FrameBox, Gutters};
 use crate::chart::{layout, marks, paint};
 
 /// The gap a tick label keeps from the plot.
@@ -29,6 +29,8 @@ pub(crate) struct ChartPlot {
     model: Rc<ChartModel>,
     colors: Rc<Vec<Hsla>>,
     tokens: Tokens,
+    /// Model-derived extents and ticks, computed once per plot render.
+    metrics: ChartMetrics,
     /// Measured in `prepaint`, from the labels this chart actually draws.
     gutters: Gutters,
 }
@@ -40,22 +42,27 @@ impl ChartPlot {
         colors: Rc<Vec<Hsla>>,
         tokens: Tokens,
     ) -> Self {
+        let metrics = ChartMetrics::from_model(&model);
         Self {
             id,
             model,
             colors,
             tokens,
+            metrics,
             gutters: Gutters::default(),
         }
     }
 
     fn canvas(&self, bounds: Bounds<Pixels>) -> Canvas<'_> {
-        Canvas::new(
+        Canvas::from_metrics(
             &self.model,
             &self.colors,
             &self.tokens,
-            bounds,
-            self.gutters,
+            &self.metrics,
+            FrameBox {
+                bounds,
+                gutters: self.gutters,
+            },
         )
     }
 }
@@ -79,7 +86,13 @@ impl Plot for ChartPlot {
         window: &mut Window,
         _cx: &mut App,
     ) -> Vec<AnyElement> {
-        self.gutters = measure(&self.model, &self.tokens, bounds, window);
+        self.gutters = measure(
+            &self.model,
+            &self.metrics.ticks,
+            &self.tokens,
+            bounds,
+            window,
+        );
         Vec::new()
     }
 
@@ -246,6 +259,7 @@ fn band_line(canvas: &Canvas, at: Point<Pixels>, width: f32) -> CrossLine {
 // qual:allow(complexity, magic_numbers) reason: "Chart geometry: the numbers are the arithmetic itself - a gutter of two gaps, a share out of one hundred. The gaps, shares and row limit that are choices are named constants."
 fn measure(
     model: &ChartModel,
+    ticks: &[f64],
     tokens: &Tokens,
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -258,7 +272,7 @@ fn measure(
     let horizontal = model.orientation == Orientation::Horizontal && !model.is_point_chart();
     let widest = match horizontal {
         true => widest_text(model.labels.to_vec(), font, window),
-        false => widest_text(tick_texts(model), font, window),
+        false => widest_text(tick_texts(model, ticks), font, window),
     };
     let cap = f32::from(bounds.size.width) * LABEL_SHARE;
     Gutters {
@@ -268,9 +282,8 @@ fn measure(
 }
 
 /// The text of every value tick, which the gutter must hold.
-fn tick_texts(model: &ChartModel) -> Vec<String> {
-    let extent = layout::value_extent(model);
-    layout::ticks(extent, layout::TICK_COUNT)
+fn tick_texts(model: &ChartModel, ticks: &[f64]) -> Vec<String> {
+    ticks
         .iter()
         .map(|tick| layout::format_tick(*tick, &model.format))
         .collect()
@@ -355,7 +368,8 @@ mod tests {
             ..ChartModel::default()
         };
 
-        let texts = tick_texts(&model);
+        let metrics = crate::chart::frame::ChartMetrics::from_model(&model);
+        let texts = tick_texts(&model, &metrics.ticks);
         assert!(texts.contains(&"$0".to_owned()), "{texts:?}");
         assert!(
             texts.iter().any(|text| text.ends_with('k')),

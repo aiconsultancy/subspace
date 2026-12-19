@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{App, Context, Div, InteractiveElement as _, Stateful, Window};
-use subspace_chat::{ChatAttentionKind, OPEN_KEY as CHAT_OPEN_KEY};
+use subspace_chat::{ChatAttentionKind, ChatPanel, OPEN_KEY as CHAT_OPEN_KEY};
 use subspace_dashboard::{
     AddSelectionToChat, AddToChat, AgentContext, ChatRequest, CloudSession, Toast, context_text,
     prefs,
@@ -11,6 +11,35 @@ use subspace_dashboard::{
 
 use super::{SubspaceApp, ToggleChat};
 use crate::notifications::{NotificationPreferences, alert_text, play_sound, show_system_alert};
+
+/// Shell-visible subset of [`ChatPanel`] state used to gate shell-wide redraws
+/// during high-frequency streaming ticks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ChatShellSnapshot {
+    busy: bool,
+    attention: bool,
+    unavailable: bool,
+    disabled: bool,
+    canvas_gallery: bool,
+    pub(super) has_canvas: bool,
+    engine: &'static str,
+    indicator: &'static str,
+}
+
+impl ChatShellSnapshot {
+    pub(super) fn capture(chat: &ChatPanel) -> Self {
+        Self {
+            busy: chat.is_busy(),
+            attention: chat.needs_attention(),
+            unavailable: chat.is_unavailable(),
+            disabled: chat.is_disabled(),
+            canvas_gallery: chat.canvas_gallery(),
+            has_canvas: chat.has_visible_canvas(),
+            engine: chat.engine_label(),
+            indicator: chat.indicator(),
+        }
+    }
+}
 
 /// The toast when nothing is selected to add to the chat.
 const NOTHING_TO_ADD: &str = "Select a row first: there is nothing to add to the chat.";

@@ -393,6 +393,7 @@ impl PiActor {
         if self.active == id {
             self.active = self.order.last().copied().unwrap_or(id);
         }
+        self.flush_library();
         self.save_tabs()
     }
 
@@ -430,7 +431,8 @@ impl PiActor {
             .await;
             return;
         }
-        self.update_library(id);
+        let flush = library_flush_needed(&record);
+        self.update_library(id, flush);
     }
 
     fn call_tool(&self, chat: ChatId, request: Value) {
@@ -501,25 +503,41 @@ impl PiActor {
                 .push(Event::of(id, ChatEvent::Error(message.to_owned())))
                 .await;
             self.events.push(Event::of(id, ChatEvent::TurnDone)).await;
+            self.flush_library();
             let _ = self.save_tabs();
         }
     }
 
-    fn update_library(&mut self, id: ChatId) {
+    fn update_library(&mut self, id: ChatId, flush: bool) {
         let Some(chat) = self.chats.get(&id) else {
             return;
         };
         let Some(session) = chat.session_id.as_deref() else {
             return;
         };
+        let path = chat.session_file.clone().unwrap_or_default();
+        let metadata_changed =
+            library_metadata_changed(self.library.items.get(session), &chat.title, &path);
         let item = LibraryItem {
             title: chat.title.clone(),
-            path: chat.session_file.clone().unwrap_or_default(),
+            path,
             modified_at: chrono::Utc::now().to_rfc3339(),
             created_at: chat.created_at.clone(),
         };
         self.library.items.insert(session.to_owned(), item);
-        let _ = save_library(&self.library, &self.files.library_file);
+        self.library.dirty = true;
+        if metadata_changed || flush {
+            self.flush_library();
+        }
+    }
+
+    fn flush_library(&mut self) {
+        if !self.library.dirty {
+            return;
+        }
+        if save_library(&self.library, &self.files.library_file).is_ok() {
+            self.library.dirty = false;
+        }
     }
 
     fn activate(&mut self, chat: ChatId) -> Result<(), String> {
@@ -563,6 +581,7 @@ impl PiActor {
             .ok_or_else(|| "That Pi chat is not in Subspace's library.".to_string())?;
         item.title = name;
         save_library(&self.library, &self.files.library_file)?;
+        self.library.dirty = false;
         self.publish_library().await
     }
 
@@ -582,6 +601,7 @@ impl PiActor {
             .ok_or_else(|| "That Pi chat is not in Subspace's library.".to_string())?;
         remove_session_file(&item.path, &self.files.sessions_dir)?;
         save_library(&self.library, &self.files.library_file)?;
+        self.library.dirty = false;
         self.publish_library().await
     }
 
@@ -617,6 +637,7 @@ impl PiActor {
     }
 
     async fn shutdown(&mut self) {
+        self.flush_library();
         self.decisions.cancel_all();
         for (_, chat) in self.chats.drain() {
             chat.stop().await;
@@ -1104,6 +1125,14 @@ impl PiChat {
     }
 }
 
+fn library_flush_needed(record: &Value) -> bool {
+    record["type"].as_str() == Some("agent_settled")
+}
+
+fn library_metadata_changed(existing: Option<&LibraryItem>, title: &str, path: &str) -> bool {
+    existing.is_none_or(|known| known.title != title || known.path != path)
+}
+
 fn startup_response(id: Option<&str>) -> Option<u8> {
     match id {
         Some("startup-state") => Some(0b001),
@@ -1162,3 +1191,7 @@ mod confirmation_tests;
 #[cfg(all(test, unix))]
 #[path = "pi/startup_tests.rs"]
 mod startup_tests;
+
+#[cfg(test)]
+#[path = "pi/library_tests.rs"]
+mod library_tests;

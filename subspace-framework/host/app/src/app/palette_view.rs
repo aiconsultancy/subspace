@@ -11,6 +11,7 @@ use subspace_dashboard::{PaletteMode, Search, SubList, Tokens};
 use super::SubspaceApp;
 use super::keys::PALETTE_CONTEXT;
 use super::palette_lines::{group_of, header_element};
+use super::session::CachedItemSearch;
 use super::shell::overlay;
 use crate::palette::{self, Section};
 
@@ -79,15 +80,25 @@ impl SubspaceApp {
         let query = self.palette.read(cx).query(cx).to_string();
         let recent = self.recent.get(dashboard_id).cloned().unwrap_or_default();
         let recent_commands = subspace_dashboard::prefs::get_list(cx, palette::RECENT_COMMANDS_KEY);
-        let sections = palette::sections(&palette::Request {
-            query: &query,
-            mode,
-            sub: sub.as_deref(),
-            commands: &commands,
-            recent_commands: &recent_commands,
-            search: search.as_ref(),
-            recent: &recent,
-        });
+        let cached_items = if sub.is_some() {
+            None
+        } else {
+            self.session.as_mut().and_then(|session| {
+                cached_item_section(&mut session.item_cache, search.as_ref(), &query, &recent)
+            })
+        };
+        let sections = palette::sections_with_items(
+            &palette::Request {
+                query: &query,
+                mode,
+                sub: sub.as_deref(),
+                commands: &commands,
+                recent_commands: &recent_commands,
+                search: search.as_ref(),
+                recent: &recent,
+            },
+            cached_items,
+        );
         let search_label = search
             .as_ref()
             .map_or(SharedString::from("Search"), |s| s.placeholder.clone());
@@ -225,9 +236,105 @@ fn empty_text(query: &str, search_label: &str) -> SharedString {
     }
 }
 
+/// Returns cached item search results when query, index revision and recent
+/// list match; otherwise runs the search and updates the cache.
+fn cached_item_section(
+    cache: &mut Option<CachedItemSearch>,
+    search: Option<&Search>,
+    query: &str,
+    recent: &[String],
+) -> Option<Section> {
+    let search = search?;
+    let trimmed = query.trim();
+    let revision = search.items.revision();
+    if let Some(hit) = cache.as_ref()
+        && hit.index_revision == revision
+        && hit.query == trimmed
+        && (!trimmed.is_empty() || hit.recent == recent)
+    {
+        return Some(hit.section.clone());
+    }
+    let section = palette::item_section(search, trimmed, recent);
+    *cache = Some(CachedItemSearch {
+        query: trimmed.to_owned(),
+        index_revision: revision,
+        recent: if trimmed.is_empty() {
+            recent.to_vec()
+        } else {
+            Vec::new()
+        },
+        section: section.clone(),
+    });
+    Some(section)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MAX_SELECT_TRIES, empty_text, keep_trying};
+    use std::rc::Rc;
+
+    use super::{MAX_SELECT_TRIES, cached_item_section, empty_text, keep_trying};
+    use crate::palette::Entry;
+    use subspace_dashboard::{Glyph, ItemSearch, Row, Search, SearchDoc, Tone};
+
+    fn fixture_search(titles: &[(&str, &str)]) -> Search {
+        let items = titles.iter().map(|(id, title)| {
+            let row = Row {
+                key: (*id).to_string().into(),
+                icon: Glyph::new("■", Tone::Yellow),
+                id: None,
+                title: (*title).to_string().into(),
+                trailing: Vec::new(),
+                done: false,
+                indent: 0,
+            };
+            (SearchDoc::new(*id, *title), row)
+        });
+        Search {
+            placeholder: "Search items".into(),
+            items: Rc::new(ItemSearch::new(items)),
+        }
+    }
+
+    fn item_ids(section: &crate::palette::Section) -> Vec<String> {
+        section
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(id, _) => Some(id.to_string()),
+                Entry::Command(_) | Entry::Option(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    pub(super) fn item_search_cache_reuses_hits_and_invalidates_on_query_or_revision() {
+        let first = fixture_search(&[("1", "Harbour plan"), ("2", "Crew onboarding")]);
+        let mut cache = None;
+
+        let initial = cached_item_section(&mut cache, Some(&first), "harb", &[]).unwrap();
+        assert_eq!(item_ids(&initial), ["1"]);
+        let cached_rev = cache.as_ref().unwrap().index_revision;
+        assert_eq!(cached_rev, first.items.revision());
+
+        // Same query & same index revision reuses cached entry.
+        let repeated = cached_item_section(&mut cache, Some(&first), " harb ", &[]).unwrap();
+        assert_eq!(item_ids(&repeated), ["1"]);
+        assert_eq!(cache.as_ref().unwrap().index_revision, cached_rev);
+
+        // Changed query invalidates cache.
+        let changed_query = cached_item_section(&mut cache, Some(&first), "crew", &[]).unwrap();
+        assert_eq!(item_ids(&changed_query), ["2"]);
+
+        // Rebuilt index with new revision invalidates cache even for the same query.
+        let second = fixture_search(&[("3", "Crew handbook")]);
+        let changed_index = cached_item_section(&mut cache, Some(&second), "crew", &[]).unwrap();
+        assert_eq!(item_ids(&changed_index), ["3"]);
+        assert_eq!(
+            cache.as_ref().unwrap().index_revision,
+            second.items.revision()
+        );
+        assert_ne!(cached_rev, second.items.revision());
+    }
 
     #[test]
     pub(super) fn the_checked_option_is_retried_until_it_sticks() {

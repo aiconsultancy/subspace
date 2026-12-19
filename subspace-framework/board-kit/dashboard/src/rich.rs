@@ -129,6 +129,29 @@ pub fn rich_text_with_links(
     markdown_view(id, source, Arc::new(claim))
 }
 
+/// Markdown already processed by [`prepare_markdown`] and `markdown_guard`,
+/// safe to pass to [`rich_text_prevalidated`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedMarkdown(SharedString);
+
+impl PreparedMarkdown {
+    pub fn as_str(&self) -> &str {
+        self.0.as_ref()
+    }
+}
+
+/// Sanitises and preflights Markdown once so callers can cache the prepared
+/// value across streaming frames and pass it to [`rich_text_prevalidated`].
+pub fn prepare_markdown_safe(source: &str) -> PreparedMarkdown {
+    PreparedMarkdown(markdown_guard::prepare(prepare_markdown(source).into()))
+}
+
+/// Renders Markdown already prepared by [`prepare_markdown_safe`], skipping
+/// per-frame sanitisation and preflight parsing.
+pub fn rich_text_prevalidated(id: impl Into<ElementId>, source: PreparedMarkdown) -> RichText {
+    RichText::new(id.into(), source.0, Arc::new(|_, _, _| false))
+}
+
 /// Markdown the caller has already made safe. Skips `prepare_markdown` while
 /// retaining selectable text, the shared link policy and the data-image guard.
 /// The caller must neutralise raw `<` outside code; `data:` images in the

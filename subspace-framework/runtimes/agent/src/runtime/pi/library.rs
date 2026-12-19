@@ -15,6 +15,8 @@ pub(in crate::runtime) struct LibraryItem {
 pub(in crate::runtime) struct Library {
     #[serde(default)]
     pub(in crate::runtime) items: HashMap<String, LibraryItem>,
+    #[serde(skip)]
+    pub(in crate::runtime) dirty: bool,
 }
 
 impl Library {

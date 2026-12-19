@@ -188,6 +188,11 @@ impl ItemSearch {
     pub fn is_empty(&self) -> bool {
         self.index.is_empty()
     }
+
+    /// Monotonic revision of the underlying search index.
+    pub fn revision(&self) -> u64 {
+        self.index.revision()
+    }
 }
 
 /// What `/` searches in a dashboard.

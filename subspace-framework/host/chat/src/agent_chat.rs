@@ -20,6 +20,7 @@ mod ingestion;
 mod interaction;
 mod lifecycle;
 mod logic;
+mod markdown_cache;
 mod rename;
 mod sessions;
 mod sign_in;
@@ -62,7 +63,6 @@ use subspace_agent::{
 };
 
 use crate::measure;
-use crate::rich::{Format, rich_text};
 use crate::{Tokens, prefs, services};
 
 use crate::{input, shared};

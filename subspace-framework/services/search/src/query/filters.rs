@@ -10,7 +10,7 @@ pub(super) fn sql(
     policy: &Policy,
     filters: &Filters,
 ) -> (String, Vec<Value>) {
-    let mut sql = "SELECT d.json,snippet(text_index,1,'','',' … ',32),bm25(text_index,5.0,1.0,2.0) FROM text_index JOIN documents d ON d.rowid=text_index.rowid WHERE text_index MATCH ? AND d.scope=? AND d.refreshed>=? AND d.refreshed<=?".to_owned();
+    let mut sql = "SELECT d.json,snippet(text_index,1,'','',' … ',32),bm25(text_index,5.0,1.0,2.0),d.refreshed FROM text_index JOIN documents d ON d.rowid=text_index.rowid WHERE text_index MATCH ? AND d.scope=? AND d.refreshed>=? AND d.refreshed<=?".to_owned();
     let mut values = vec![
         expression.to_owned().into(),
         active.to_owned().into(),

@@ -127,6 +127,45 @@ pub(crate) fn read(
         .transpose()
 }
 
+pub(crate) fn read_batch(
+    connection: &rusqlite::Transaction<'_>,
+    scope: &Scope,
+    ids: &[&str],
+) -> Result<std::collections::HashMap<String, Document>, String> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let Some(policy) = eligible(connection, scope)? else {
+        return Ok(std::collections::HashMap::new());
+    };
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let sql = format!(
+        "SELECT id, json FROM documents WHERE scope=? AND refreshed>=? AND refreshed<=? AND id IN ({placeholders})"
+    );
+    const FIXED_BATCH_PARAMS: usize = 3;
+    let mut values: Vec<rusqlite::types::Value> =
+        Vec::with_capacity(ids.len() + FIXED_BATCH_PARAMS);
+    values.push(key(scope)?.into());
+    values.push(cutoff(&policy).into());
+    values.push(now().into());
+    for id in ids {
+        values.push((*id).to_owned().into());
+    }
+    let mut statement = connection.prepare(&sql).map_err(storage_error)?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(storage_error)?;
+    let mut found = std::collections::HashMap::with_capacity(ids.len());
+    for row in rows {
+        let (id, json) = row.map_err(storage_error)?;
+        let document: Document = serde_json::from_str(&json).map_err(storage_error)?;
+        found.insert(id, document);
+    }
+    Ok(found)
+}
+
 pub(crate) struct Pages {
     pub count: u64,
     pub size: u64,
