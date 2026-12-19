@@ -13,11 +13,13 @@ import sys
 from tempfile import TemporaryDirectory
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
+import engineer_journal  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
 import engineer_requests as requests  # noqa: E402
 
@@ -39,7 +41,7 @@ class RequestsTest(unittest.TestCase):
         self.database = self.path / "engineer.sqlite3"
         self.socket = self.path / "request.sock"
         with closing(sqlite3.connect(self.database)) as db:
-            jobs.prepare(db)
+            engineer_journal.prepare(db)
 
     def handle(self, body, uid=OPERATOR, raw=None):
         conn = Mock()
@@ -147,6 +149,30 @@ class RequestsTest(unittest.TestCase):
         status = requests.exchange({"op": "status", "id": first["id"]}, path=self.socket)
         self.assertEqual((status["state"], status["attempts"]), ("queued", 0))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(1,)])
+
+    def test_worker_answer_is_available_to_the_requester_without_an_irc_report(self):
+        self.start_server()
+        accepted = requests.exchange(submission(), path=self.socket)
+        fleet = SimpleNamespace(installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
+                                scan=lambda: engineer.ScanResult({}, {}, True, {}), root=Mock())
+        config = SimpleNamespace(state_dir=self.path, opencode_config=None, proxy_key_credential=None, components={})
+
+        def answer(_state_dir, _template, _credential, context, job_id, _root):
+            self.assertEqual(job_id, accepted["id"])
+            self.assertEqual(context["operatorRequest"], submission()["text"])
+            return jobs.ModelResult("model session verified", verified=True, answer="The fixture gateway is responding.")
+
+        with closing(sqlite3.connect(self.database)) as db, (self.path / "check.lock").open("a") as lock:
+            jobs.work_step(engineer.Engineer(db, fleet, config), lock, invoke=answer)
+        receipt = requests.exchange({"op": "status", "id": accepted["id"]}, path=self.socket)
+        self.assertEqual((receipt["state"], receipt["result"]), ("done", "The fixture gateway is responding."))
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [(engineer.Outcome.ANSWERED.value,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(0,)])
+
+    def test_malformed_operator_list_keeps_intake_disabled(self):
+        with patch.object(requests, "serve") as serve, patch.object(sys, "stderr", StringIO()):
+            with requests.background(self.database, [0, True]):
+                serve.assert_not_called()
 
     def test_cli_client_does_not_open_operator_inaccessible_fleet_config(self):
         self.start_server()

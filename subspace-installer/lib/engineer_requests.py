@@ -15,10 +15,12 @@ import threading
 import time
 import uuid
 
-from engineer_jobs import enqueue_request
+from engineer_jobs import enqueue_request, request_result
+from engineer_model import ENGINEER_RUNTIME
+from fleet_validate import InputError, require
 
 
-SOCKET = Path("/run/subspace-fleet-engineer/request.sock")
+SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 MAX_FRAME = 16 * 1024
 MAX_TEXT = 2000
 TIMEOUT = 2
@@ -56,17 +58,10 @@ def receive(conn):
 
 
 def request_status(db, uid, id_):
-    if type(id_) is not int or not 1 <= id_ < 2**63:
-        raise ValueError("Invalid request number")
+    require(type(id_) is int and 1 <= id_ < 2**63, "Invalid request number")
     # Root can inspect local requests. Other operators can inspect only their own.
-    prefix = "request:local:%" if uid == 0 else f"request:local:{uid}:%"
-    row = db.execute("SELECT id, state, attempts, due, result FROM model_jobs "
-                     "WHERE id=? AND kind='request' AND identity LIKE ?", (id_, prefix)).fetchone()
-    if row is None:
-        return {"error": "Request not found"}
-    id_, state, attempts, due, result = row
-    return {"id": id_, "state": state, "attempts": attempts, "due": due if state == "queued" and due else None,
-            "result": result}
+    prefix = "local:" if uid == 0 else f"local:{uid}:"
+    return request_result(db, id_, prefix) or {"error": "Request not found"}
 
 
 def handle(conn, db, operators, credentials=peer_uid):
@@ -152,7 +147,10 @@ def serve(database, operators, stop, path=SOCKET):
 
 @contextmanager
 def background(database, operators):
-    if not isinstance(operators, list) or not all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in operators):
+    try:
+        require(isinstance(operators, list) and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in operators),
+                "requestOperatorUids must be a list of Linux user IDs")
+    except InputError:
         print("Engineer local request operator list is invalid; intake disabled.", file=sys.stderr, flush=True)
         yield
         return

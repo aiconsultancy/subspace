@@ -1,102 +1,24 @@
-"""Read the installed fleet's health inputs and probe its service endpoints."""
+"""Read the installed fleet's health inputs and probe its service endpoints: classify, the input parsers and
+Probes. The types and names they share with the rest of the Engineer are in engineer_model.py."""
 
 from dataclasses import dataclass
-from enum import Enum
 import json
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
+                            Fault)
+from fleet_validate import port, require
 from irc_client import server_socket
 
 
-ETC = Path("/etc/subspace-fleet")
-APP = Path("/opt/subspace-fleet")
-GATEWAY = "subspace-fleet-gateway.service"
-PROXY = "subspace-fleet-proxy.service"
-REAPPLY = "subspace-fleet-engineer-reapply.service"
-SELF = {"subspace-fleet-engineer.service", REAPPLY}
 UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
 ACCOUNT = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}")
-# The names of a pass's checks, as the journal, status and reports show them.
-CONFIG = "fleet config"
-INSTALLER = "installer locks"
-GATEWAY_CHECK = "gateway endpoint"
-PROXY_CHECK = "model proxy"
-API_CHECK = "Subspace API"
-OFFICER_CHECK = "officer request"
-IRC_CHECK = "IRC"
-# Endpoint checks whose failure is itself a fault to report.
-REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
-# A unit that is restored only once a further check passes: the gateway serves the officers' requests.
-DEPENDENT_CHECKS = {GATEWAY: OFFICER_CHECK}
 INVALID_LOAD = {"not-found", "bad-setting", "error"}
 ENABLED = {"enabled", "enabled-runtime"}
 DISABLED = {"disabled", "masked", "masked-runtime"}
-
-
-class Action(str, Enum):
-    """What the Engineer does about a fault. The journal stores the value."""
-    RELOAD = "reload"
-    RESTART = "restart"
-    START = "start"
-    REAPPLY = "reapply"
-    ESCALATE = "escalate"
-    OBSERVE = "observe"
-    MODEL = "model"  # Journal action for the separate model worker; not a systemctl verb.
-
-
-# The systemctl verb for each action it carries out on a unit; reload reloads systemd's own definitions.
-SYSTEMCTL_VERBS = {Action.RELOAD: "daemon-reload", Action.RESTART: "restart", Action.START: "start"}
-# The next action once an action has failed to restore its target. A failed reapply escalates to a novel fault.
-NEXT_STEP = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.START: Action.REAPPLY,
-             Action.REAPPLY: Action.ESCALATE}
-# Actions that only record and report: nothing is changed on the VM.
-OBSERVED = {Action.OBSERVE, Action.ESCALATE}
-
-
-@dataclass(frozen=True)
-class Fault:
-    key: str
-    observed: str
-    cause: str
-    action: Action = Action.OBSERVE
-
-
-class RepairStatus(Enum):
-    APPLIED = "applied"
-    FAILED = "failed"
-    BUSY = "busy"  # Another installer held its lock; nothing was changed and no attempt is used.
-
-
-class LockState(Enum):
-    """Whether an installer holds its lock, so the Engineer and its model worker leave the VM alone."""
-    FREE = "free"
-    HELD = "held"
-    UNKNOWN = "unknown"  # The check itself failed, for example sudo refused or timed out.
-
-
-@dataclass(frozen=True)
-class Repair:
-    status: RepairStatus
-    reason: str | None = None
-
-
-@dataclass(frozen=True)
-class ScanResult:
-    """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults."""
-    units: dict
-    endpoints: dict
-    config_ok: bool
-    faults: dict
-
-    def checks(self):
-        return {**self.units, **self.endpoints, CONFIG: self.config_ok}
-
-    def covers(self, key):
-        """Whether this pass looked at key, so a key it did not see is reported as not checked."""
-        return key in self.units or key in self.endpoints or key in self.faults or key == CONFIG
 
 
 class Skip:
@@ -154,28 +76,8 @@ class Probe:
     fault: Fault | None = None
 
 
-class InputError(ValueError):
-    """An installed input, or the Engineer's own settings, has the wrong shape. The message names only the field."""
-
-
-def require(condition, message="Invalid installed health input"):
-    if not condition:
-        raise InputError(message)
-
-
 def mapping(value, label="health input"):
     require(isinstance(value, dict), f"{label} must be an object")
-    return value
-
-
-def port(value, label="port"):
-    require(type(value) is int and 1 <= value <= 65535, f"{label} must be a port number")
-    return value
-
-
-def absolute(value, label):
-    require(isinstance(value, str) and Path(value).is_absolute() and "\0" not in value,
-            f"{label} must be an absolute path")
     return value
 
 
