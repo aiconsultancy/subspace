@@ -98,6 +98,12 @@ class CredentialTests(unittest.TestCase):
         return runtime.extra_snapshot(cfg, directory, {"engineer": previous} if previous is not None else {},
                                       prune)["engineer"]
 
+    def test_a_password_that_is_not_text_is_refused_by_its_file_name(self):
+        self.supply("x")
+        (self.secrets / "engineer/irc-password").write_bytes(b"\xff\n")
+        with self.assertRaisesRegex(Invalid, r"^engineer/irc-password is not UTF-8 text\.$"):
+            self.snapshot(self.remote, None, directory=self.secrets)
+
     def test_a_local_password_is_generated_and_kept_and_a_remote_one_is_supplied(self):
         with self.assertRaisesRegex(Invalid, "Supply irc-password in the engineer secrets directory"):
             self.snapshot(self.remote, None)
@@ -153,11 +159,13 @@ class SettingsTests(unittest.TestCase):
         home = Path("/var/lib/subspace-fleet/engineer")
         irc = runtime.service_irc(cfg, "example-engineer", "#example-fleet-starbase", "fixture-engineer-password")
         with tempfile.TemporaryDirectory() as folder, \
-                patch.object(engineer_install, "BOOTSTRAP_CHECKOUT", Path(folder)):
+                patch.object(engineer_install.engineer_model, "BOOTSTRAP_CHECKOUT", Path(folder)):
             payload = {"repo": "https://git.example.com/example/subspace.git", "commit": "2" * 40}
             (Path(folder) / "source.json").write_text(json.dumps(payload))
-            settings = engineer_install.settings(cfg, home, irc, ["subspace-fleet-gateway.service"], runtime.ETC,
-                                                 runtime.APP, Path("/opt/subspace-fleet/src/stargate-x"), runtime.payload_source())
+            settings = engineer_install.settings(cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"],
+                                                 etc=runtime.ETC, app=runtime.APP,
+                                                 stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"),
+                                                 origin=runtime.payload_source())
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
             # The record is descriptive: what is not valid is unknown, with one warning, and the install goes on.

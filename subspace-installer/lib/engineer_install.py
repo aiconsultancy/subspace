@@ -7,8 +7,9 @@ import re
 import secrets
 import subprocess
 
-from engineer_model import BOOTSTRAP_CHECKOUT, DAILY_CHECK, ENGINEER_SERVICE, SUDO
-from fleet_validate import require
+import engineer_model
+from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, SUDO
+from fleet_validate import require, secret_text
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
@@ -33,7 +34,7 @@ def credentials(cfg, supplied, previous, prune):
     engineer = {} if prune and not previous.get("generated") else dict(previous)
     local = cfg["irc"]["mode"] == "local"
     if supplied is not None:
-        engineer = {key: supplied.decode("utf-8").removesuffix("\n").removesuffix("\r"), "generated": False}
+        engineer = {key: secret_text(supplied, f"engineer/{key}"), "generated": False}
     elif engineer.get("generated") and not local:
         engineer = {}
     if local and key not in engineer:
@@ -95,27 +96,27 @@ def grant_sudo(write):
 def unit_files(home, config, app):
     """{unit: text} for the Engineer's service and daily check. The service depends on no other fleet unit and has
     no sandbox that would stop sudo, so it runs whatever else has failed."""
-    daily = DAILY_CHECK.removesuffix(".service")
-    command = f"/usr/bin/python3 {app}/lib/engineer.py {{}} --config {config}"
     common = [f"User={USER}", f"WorkingDirectory={home}", "UMask=0077",
               "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
     return {
         ENGINEER_SERVICE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
                             "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
-                            f"ExecStart={command.format('run')}", "", "[Install]", "WantedBy=multi-user.target", ""]),
-        f"{daily}.service": "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
-                                       "Type=oneshot", *common, f"ExecStart={command.format('check')}", ""]),
-        f"{daily}.timer": "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
-                                     "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
-                                     "[Install]", "WantedBy=timers.target", ""]),
+                            f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py run --config {config}", "",
+                            "[Install]", "WantedBy=multi-user.target", ""]),
+        DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
+                                "Type=oneshot", *common,
+                                f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py check --config {config}", ""]),
+        DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
+                                "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
+                                "[Install]", "WantedBy=timers.target", ""]),
     }
 
 
-def settings(cfg, home, irc, units, etc, app, stargate_checkout, origin):
+def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, origin):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch and the IRC sign-in."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
-        "subspace": {"checkout": str(BOOTSTRAP_CHECKOUT), **origin},
+        "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **origin},
         "stargate": {"checkout": str(stargate_checkout), "repo": stargate["repo"], "ref": stargate["ref"]},
     }
     if cfg["irc"]["mode"] == "local":
