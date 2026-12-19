@@ -23,13 +23,12 @@ BREAKING CHANGE: what changed and what callers or users must do.
 - **One logical change per commit.** A reviewer should be able to revert a
   commit without losing unrelated work. Keep formatting, renames and
   behaviour changes in separate commits.
-- **No merge noise.** Before a pull request's review starts, sync a branch by
-  rebasing, not by repeated merges from its base. Once its review has started,
-  do not rebase, squash or amend it: take in `main` with a merge commit when
-  the branch needs it, so the reviews already made still stand. The one
-  rewrite still required removes content the repository must not hold. See
-  [Pull request review clearance](../../AGENTS.md#pull-request-review-clearance).
-  The other merge commits come from merging pull requests.
+- **No merge noise.** Sync a branch by rebasing, not by repeated merges from
+  its base. If `main` moves and you rebase onto it, rerun the independent
+  review if the diff changed; if the diff did not change, record a short
+  confirmation on the PR that the prior attestation still applies. See
+  [Pull request reviews](../../AGENTS.md#pull-request-reviews). Merge commits
+  come from merging pull requests.
 
 ### Types
 
@@ -85,8 +84,7 @@ it. The repository's pull request template
 (`.github/pull_request_template.md` at the repository root) repeats it.
 
 - [ ] Commits are conventional (`type(scope)!: summary`), one logical change
-  each. Once review has started, the branch takes in `main` by a merge, not a
-  rebase. See [Commits](#commits).
+  each, rebased with no merge noise. See [Commits](#commits).
 - [ ] Pre-push checks pass for the changed projects. See [Gates](#gates).
 - [ ] The change has a record under `docs/changes/<slug>/` with intent, spec,
   delivery and tasks. See [change records](changes/README.md).
@@ -104,22 +102,12 @@ it. The repository's pull request template
   this pull request, with its URL, head commit, checks and the same cards,
   updated in place when the head moves or cards change. Work with nothing
   to show records its checks and their results there instead.
-- [ ] Complete the [thermo-nuclear review](../../AGENTS.md#required-thermo-nuclear-review)
-  and record the outcome and the reviewed head in the PR. The evidence stays
-  valid through clean merges of `main`: merges of `main` for which
-  `git show --remerge-diff --format= <merge commit>` prints nothing. For a
-  documentation-only diff, leave the review box unticked and mark the outcome
-  N/A.
-- [ ] Before merging, two independent reviews from two different allowed models
-  clear every commit on the branch at medium effort or higher. A clean merge
-  of `main` needs no review. Any other merge of `main` and the changed commits
-  after a rewrite need only one of the two reviewers.
-  Record each review's model,
-  method and actual effort under **Reviews**, one row per review run, including
-  any that is not clear. Fresh, isolated read-only
-  subagents and restricted CLI reviewers count.
-  See [Pull request review clearance](../../AGENTS.md#pull-request-review-clearance)
-  for the requirements and exceptions.
+- [ ] Run an independent
+  [thermo-nuclear code quality review](../../AGENTS.md#pull-request-reviews) on
+  the PR's final diff and record an explicit review attestation naming the
+  reviewed head commit, independent reviewer or ephemeral session (including
+  agent/model), findings, and resolution. For a documentation-only diff, leave
+  the review box unticked and mark the outcome N/A.
 - [ ] The screenshots are compared with the shell anatomy image and the
   checklist in the [design guide](../../subspace-framework/docs/design-guide.md#reviewing-a-ui-change):
   the same zones in the same places, one text edge, aligned strips, views in
