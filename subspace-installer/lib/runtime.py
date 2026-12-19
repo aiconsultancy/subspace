@@ -46,8 +46,8 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import (PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id, fleet_slug, host,
-                            irc_account_name, port, require, secret_text)
+from fleet_validate import (COMMIT_SHA, GIT_URL, PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id,
+                            fleet_slug, host, irc_account_name, port, require, secret_text)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -321,13 +321,10 @@ def shared_fleet_dispatch_ref(release, ref):
     return SHARED_FLEET_DISPATCH_REF if version <= LAST_LEGACY_DISPATCH_RELEASE else ref
 
 
-GIT_URL = r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+"
-
-
 def source(value, label, repo, ref=None):
     value = fields(value, label, "repo ref")
     repo = pattern(value.get("repo", repo), GIT_URL, f"{label} Git URL")
-    ref = pattern(value.get("ref", ref), r"[0-9a-f]{40}", f"{label} full commit SHA")
+    ref = pattern(value.get("ref", ref), COMMIT_SHA, f"{label} full commit SHA")
     return {"repo": repo, "ref": ref}
 
 
@@ -1328,7 +1325,7 @@ def engineer_config(value, irc, agents, medical):
     if not boolean(value.get("enabled", False)):
         return None
     require("account" in value, "engineer.account is required when the Chief Engineer is on.")
-    account_name = dedicated_irc_account(value["account"], "engineer", engineer_model.IRC_ACCOUNT.pattern, irc, agents,
+    account_name = dedicated_irc_account(value["account"], "engineer", engineer_model.IRC_ACCOUNT, irc, agents,
                                          [medical["account"]] if medical else [])
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
@@ -2346,10 +2343,10 @@ def extra_snapshot(cfg, directory, previous, prune):
             require(key in medical, f"Supply {key} in the medical secrets directory.")
         pattern(medical[SENTRY_TOKEN[-1]], r"[a-zA-Z0-9._~+/=-]{1,512}", "Sentry bearer token")
         irc_password(medical[MEDICAL_IRC_PASSWORD[-1]], cfg["irc"], "medical IRC password")
-    password = engineer_install.IRC_PASSWORD
-    engineer = engineer_install.credentials(cfg, files.get(password), previous.get("engineer", {}), prune)
+    path = engineer_install.IRC_PASSWORD
+    engineer = engineer_install.credentials(cfg, files.get(path), previous.get("engineer", {}), prune)
     if cfg["engineer"]:
-        irc_password(engineer[password[-1]], cfg["irc"], "engineer IRC password")
+        irc_password(engineer[path[-1]], cfg["irc"], "engineer IRC password")
     active = {person["id"] for person in cfg["members"]}
     cloud = {agent: entries.copy() for agent, entries in previous.get("cloud", {}).items() if not prune or agent not in active}
     for parts, contents in files.items():
@@ -4889,29 +4886,6 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def payload_source():
-    """The host installer's descriptive Subspace source receipt; invalid fields do not stop the install."""
-    path = engineer_model.BOOTSTRAP_CHECKOUT / "source.json"
-    origin = {"repo": None, "ref": None}
-    try:
-        record = json.loads(path.read_text())
-    except FileNotFoundError:
-        return origin
-    except (OSError, ValueError):
-        record = None
-    invalid = not isinstance(record, dict)
-    if not invalid:
-        for key, field, expression in (("repo", "repo", GIT_URL), ("ref", "commit", r"[0-9a-f]{40}")):
-            value = record.get(field)
-            if isinstance(value, str) and re.fullmatch(expression, value):
-                origin[key] = value
-            elif value is not None:
-                invalid = True
-    if invalid:
-        print(f"subspace-fleet: warning: {path} has invalid source data; unreadable fields are unknown.", file=sys.stderr)
-    return origin
-
-
 def engineer_units(cfg, extra, others):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
     path = ETC / "engineer.json"
@@ -4923,8 +4897,7 @@ def engineer_units(cfg, extra, others):
     irc = service_irc(cfg, engineer["account"], engineer["channel"],
                       extra["engineer"][engineer_install.IRC_PASSWORD[-1]])
     settings = engineer_install.settings(cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
-                                         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]),
-                                         origin=payload_source())
+                                         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]))
     write(path, json_text(settings), 0o640, engineer_install.USER)
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)
@@ -5217,14 +5190,12 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def engineer_preflight(*, real):
-    """Refuse an ss-fleet-engineer that is not this fleet's account, removing its rule first in a real run, and check
-    an existing /etc/sudoers. True, deferred, when either cannot be read, which only a real run refuses."""
+def check_engineer_identity(*, real):
     user = engineer_install.USER
     try:
         ours = account_matches(user, STATE / "engineer", pwd.getpwnam(user))
     except KeyError:
-        ours = True  # Not made yet: provision_accounts makes it.
+        return False  # The Engineer's account is created during render.
     except PermissionError:
         require(not real, f"Cannot read the registration of Linux user {user}.")
         ours = None
@@ -5234,12 +5205,17 @@ def engineer_preflight(*, real):
             raise Invalid(f"Linux user {user} is outside this fleet, so its sudo rule was removed. Resolve the "
                           "account collision.")
         raise Invalid(f"Linux user {user} is outside this fleet. Resolve the account collision.")
-    return engineer_install.preflight(real=real) or ours is None
+    return ours is None
+
+
+def engineer_preflight(*, real):
+    deferred = check_engineer_identity(real=real)
+    return engineer_install.preflight(real=real) or deferred
 
 
 def render(cfg, extra, prune=False, *, install=True):
     if engineer := cfg["engineer"]:
-        engineer_preflight(real=True)
+        check_engineer_identity(real=True)
         engineer_install.check_sudo()
     else:
         engineer_install.revoke_sudo()
@@ -5791,8 +5767,10 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
-        if verb != "render" and cfg["engineer"] and engineer_preflight(real=verb == "prepare"):
+        if verb == "plan" and cfg["engineer"] and engineer_preflight(real=False):
             print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
+        if verb == "prepare" and cfg["engineer"]:
+            engineer_preflight(real=True)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5858,6 +5836,8 @@ def main(args):
         accounts = proxy_accounts()
         unserved = unserved_officers(cfg, accounts)
         require(not unserved, unserved_message(unserved, accounts))
+        if cfg["engineer"] and not os.access(engineer_install.SUDO[0], os.X_OK):
+            print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
         if verb == "prepare":
             stage = Path(tail[2])
             if cfg["irc"]["mode"] == "local":
@@ -5906,8 +5886,6 @@ def main(args):
             print(officer_models_line(cfg))
             if cfg["engineer"]:
                 print(f"Chief Engineer: on — {engineer_install.USER} gets passwordless sudo (root-equivalent).")
-                if not os.access(engineer_install.SUDO[0], os.X_OK):
-                    print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
             else:
                 print("Chief Engineer: off.")
             print(f"AgentsView: {'on' if cfg['agentsview']['enabled'] else 'off'}.")

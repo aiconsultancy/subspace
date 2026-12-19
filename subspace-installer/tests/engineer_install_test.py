@@ -164,8 +164,7 @@ class SettingsTests(unittest.TestCase):
             (Path(folder) / "source.json").write_text(json.dumps(payload))
             settings = engineer_install.settings(cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"],
                                                  etc=runtime.ETC, app=runtime.APP,
-                                                 stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"),
-                                                 origin=runtime.payload_source())
+                                                 stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"))
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
             # The record is descriptive: what is not valid is unknown, with one warning, and the install goes on.
@@ -178,7 +177,7 @@ class SettingsTests(unittest.TestCase):
                 with self.subTest(record=record):
                     (Path(folder) / "source.json").write_text(record if isinstance(record, str) else json.dumps(record))
                     with contextlib.redirect_stderr(io.StringIO()) as errors:
-                        self.assertEqual(runtime.payload_source(), origin)
+                        self.assertEqual(engineer_install.payload_source(), origin)
                     self.assertEqual(len(errors.getvalue().splitlines()), int(warned))
         self.assertEqual(settings["components"]["irc"], {
             "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.SUBSPACE_REPO, "ref": "1" * 40})
@@ -315,6 +314,15 @@ class SudoTests(unittest.TestCase):
                     runtime.render(cfg, {})
             self.assertFalse(self.rule.exists())
 
+    def test_render_checks_sudoers_once_after_identity(self):
+        order = []
+        with patch.object(runtime, "check_engineer_identity", side_effect=lambda **_: order.append("identity")), \
+             patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
+             patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
+             patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")):
+            runtime.render(enabled(), {})
+        self.assertEqual(order, ["identity", "sudoers", "render", "grant"])
+
     def test_only_an_unreadable_sudoers_path_is_left_to_the_real_run(self):
         self.drop_ins.rmdir()
         for real in (False, True):
@@ -368,6 +376,9 @@ class PrepareTests(unittest.TestCase):
                     prepare = ["prepare", *inputs, str(work / "stage"), directory, "false"]
                     plan = ["plan", *inputs, directory, "false", "no-systemd"]
                     runtime.main(prepare)
+                    self.assertEqual("stock %sudo/%admin rules" in output.getvalue(), on)
+                    output.truncate(0)
+                    output.seek(0)
                     runtime.main(plan)
                     self.assertIn(f"Chief Engineer: {'on' if on else 'off'}", output.getvalue())
                     self.assertEqual("stock %sudo/%admin rules" in output.getvalue(), on)
