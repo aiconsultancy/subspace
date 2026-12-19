@@ -4,6 +4,30 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.22.1](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.22.0...subspace-framework-v0.22.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **framework:** address review findings in search fencing, RunDayLog, chart extent, and chat cache ([7c2543f](https://github.com/aiconsultancy/subspace/commit/7c2543f7bf4f3c1d408ab8775fc7922076271cbc))
+* **framework:** fix non-unix search revalidation, atomic related locks, sources visibility and log path identity ([0682d82](https://github.com/aiconsultancy/subspace/commit/0682d820377b990af2c502d34d21164d4492dc29))
+* **framework:** harden search revalidation, unlinked log handles and sub-menu palette rows ([5c6ab2d](https://github.com/aiconsultancy/subspace/commit/5c6ab2d499d4079bc7f7c7b81065a542345277a8))
+* **framework:** hold multi-board SQLite snapshots together, keep Windows dated log handles short-lived, verify log permissions and bound SQL budget ([7094a3e](https://github.com/aiconsultancy/subspace/commit/7094a3e9fe4e0688915abdb85cf288260367ecc9))
+* **framework:** lock SQL fallback atomically, use IMMEDIATE metadata txn, retry on rule changes and verify log lockfile ([d281946](https://github.com/aiconsultancy/subspace/commit/d28194633f62fd05e4a82c24eb1569be63c07e1e))
+* **framework:** separate lockfile identity from permission repair, avoid callbacks under rules lock, keep sources atomic and sync SQL snapshot test ([efee172](https://github.com/aiconsultancy/subspace/commit/efee1727c50b8d925d66e186f5eca02324a4975f))
+
+
+### Performance Improvements
+
+* **framework:** batch search revalidation and split store locks per board ([d9ddb2d](https://github.com/aiconsultancy/subspace/commit/d9ddb2d85c349c062362a2c73c1fe5568ec6b80a))
+* **framework:** guard Pi library writes behind a dirty flag ([818393f](https://github.com/aiconsultancy/subspace/commit/818393f79d53df3cc54028277153b921067b3233))
+* **framework:** index search postings and memoise palette results ([36c7a19](https://github.com/aiconsultancy/subspace/commit/36c7a19f3ef3d49cfc587588fa5b08f82942fb6c))
+* **framework:** keep persistent buffered file handles in RunDayLog ([8344f46](https://github.com/aiconsultancy/subspace/commit/8344f4691beb64c691462f100d8d1e5a0cf8a58d))
+* **framework:** memoise shortened text shaping, chat markdown and shell redraws ([dfdbecb](https://github.com/aiconsultancy/subspace/commit/dfdbecb60f1aa1daa8c95704383e6871256e9659))
+* **framework:** move Pi library dirty flag onto Library and trim quality markers ([f49c3dc](https://github.com/aiconsultancy/subspace/commit/f49c3dcc842864d55555cf5c814dc6b869fa5c77))
+* **framework:** optimise code::line_runs and stacked chart rendering ([9b32794](https://github.com/aiconsultancy/subspace/commit/9b327949574d152b7079254df81e65d2aa5f94b1))
+* **framework:** optimise list rendering, search, markdown, media, and HTTP hot paths ([a9b485a](https://github.com/aiconsultancy/subspace/commit/a9b485af466f5dd8361315029a412680e3f08e13))
+
 ## [0.22.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.21.0...subspace-framework-v0.22.0) (2026-12-18)
 
 
