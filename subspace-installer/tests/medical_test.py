@@ -334,7 +334,7 @@ class ConfigTest(TestCase):
             medical_config({**opts, "http5xxTag": "http] :500"}, irc, [])
         parsed = medical_config({**opts, "permalinkHost": "Issues.Example.COM"}, irc, [])
         self.assertEqual(parsed["permalinkHost"], "issues.example.com")
-        with self.assertRaisesRegex(Invalid, "Invalid host"):
+        with self.assertRaisesRegex(Invalid, "host must be a host name"):
             medical_config({**opts, "permalinkHost": "https://issues.example.com"}, irc, [])
         with self.assertRaisesRegex(Invalid, "medical member ID is reserved"):
             member({"id": "medical", "name": "Medical Captain", "account": "member-account"})

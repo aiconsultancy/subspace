@@ -46,6 +46,7 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
+from fleet_validate import absolute, channel, host, port, require
 from toolchains import Invalid
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
@@ -208,11 +209,6 @@ CREW_EFFORT_GRANTS = [{"action": "stargate_model", "resource": operation, "effec
                      for operation in ("inspect", "effort")]
 
 
-def require(condition, message):
-    if not condition:
-        raise Invalid(message)
-
-
 def read_json(path, private=False):
     flags = os.O_RDONLY | os.O_NONBLOCK
     if private:
@@ -288,18 +284,9 @@ def dedicated_irc_account(value, role, irc, agents, expression=ERGO_ACCOUNT, oth
     return name
 
 
-def port(value):
-    require(type(value) is int and 1 <= value <= 65535, "Expected a port from 1 to 65535.")
-    return value
-
-
 def boolean(value):
     require(type(value) is bool, "Expected true or false.")
     return value
-
-
-def channel(value):
-    return pattern(value, r"#[a-z0-9][a-z0-9_-]{0,48}", "IRC channel")
 
 
 def not_standard(slug, label, value, expected, plain=False):
@@ -316,17 +303,9 @@ def ip(value):
     return str(ipaddress.ip_address(string(value, "IP address")))
 
 
-def host(value):
-    name = string(value, "host", 253)
-    try:
-        return ip(name)
-    except ValueError:
-        return pattern(name, r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?", "host").lower()
-
-
 def absolute_file(value, check=True):
-    value = string(value, "absolute file path", 1024)
-    require(Path(value).is_absolute() and (not check or Path(value).is_file()), "Expected an existing absolute file path.")
+    value = absolute(string(value, "absolute file path", 1024), "file path")
+    require(not check or Path(value).is_file(), "Expected an existing absolute file path.")
     return value
 
 
@@ -1342,8 +1321,8 @@ def integrations_config(cfg):
             pattern(teams["socketGroup"], r"[a-z_][a-z0-9_-]{0,31}", "Teams socket group")
         hosts = teams.get("attachmentFileHosts", [])
         require(isinstance(hosts, list) and len(hosts) <= 4, "Teams attachmentFileHosts accepts up to four hosts.")
-        for host in hosts:
-            pattern(host, r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sharepoint\.com", "Teams attachment file host")
+        for name in hosts:
+            pattern(name, r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sharepoint\.com", "Teams attachment file host")
         require(len(set(hosts)) == len(hosts), "Teams attachmentFileHosts must be unique.")
     usage = fields(cfg.get("usage", {}), "usage", "reportChannel families")
     families = fields(usage.get("families", {}), "usage.families", "claude codex")
@@ -4109,11 +4088,11 @@ def render_firewall(cfg, engines, collector_uid=None):
         for number in web_ports & engine_clients.keys():
             engine_clients[number].add(web_uid)
         web_allowed = {row for number in web_ports for row in network.destinations(LOOPBACK, number)}
-        for host in sorted(origins):
+        for origin in sorted(origins):
             try:
-                web_allowed.update(network.destinations(host, 443))
+                web_allowed.update(network.destinations(origin, 443))
             except OSError as error:
-                print(f"subspace-fleet: {host} did not resolve ({error}), so the web server may not reach it on this "
+                print(f"subspace-fleet: {origin} did not resolve ({error}), so the web server may not reach it on this "
                       "host; run the installer again once it does.", file=sys.stderr)
     ports = {service: cfg[service]["port"] for service in ("dashboard", "proxy")}
     if cfg["agentsview"]["enabled"]:
