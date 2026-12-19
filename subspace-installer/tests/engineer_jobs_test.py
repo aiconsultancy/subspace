@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -123,7 +124,9 @@ class JobsTest(unittest.TestCase):
         (self.path / "behaviour").write_text(mode)
         jobs.work_step(self.engineer, self.lock, engineer.report_line,
                        lambda config, context: jobs.model_run(config, context, cli=self.cli, template=self.template,
-                                                             credential=self.key, timeout=timeout))
+                                                             credential=self.key, timeout=timeout,
+                                                             terminate=lambda pid: subprocess.run(
+                                                                 ["/usr/bin/kill", "-KILL", "--", f"-{pid}"], check=True)))
 
     def calls(self):
         calls = self.path / "calls"

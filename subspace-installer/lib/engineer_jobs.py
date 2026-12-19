@@ -140,17 +140,34 @@ def config_for(config, template):
             "update": "disable", "snapshots": False, "formatter": False, "lsp": False}
 
 
-def supervise(argv, directory, env, timeout):
+def kill_group(pid):
+    # A sudo command may have changed UID. Kill the group while its unreaped
+    # leader still reserves this ID, never by a PID recovered from SQLite.
+    result = subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/kill", "-KILL", "--", f"-{pid}"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env={"PATH": "/usr/bin:/bin"}, timeout=5, check=False)
+    if result.returncode:
+        raise OSError("Could not stop the model process group")
+
+
+def supervise(argv, directory, env, timeout, terminate):
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(argv, cwd=directory, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                                    stdout=output, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + timeout
         try:
-            code = process.wait(timeout=timeout)
+            while not os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                time.sleep(min(.05, left))
         finally:
-            # Also kill descendants when the launcher exits before they do.
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+            try:
+                terminate(process.pid)
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                code = process.wait()
         output.seek(0)
         data = output.read(512 * 1024 + 1)
         if len(data) > 512 * 1024:
@@ -158,7 +175,7 @@ def supervise(argv, directory, env, timeout):
         return code, data
 
 
-def model_run(config, context, *, cli=CLI, template=TEMPLATE, credential=None, timeout=300):
+def model_run(config, context, *, cli=CLI, template=TEMPLATE, credential=None, timeout=300, terminate=kill_group):
     try:
         settings = config_for(config, json.loads(template.read_text()))
         if credential is None:
@@ -194,7 +211,7 @@ def model_run(config, context, *, cli=CLI, template=TEMPLATE, credential=None, t
         try:
             code, output = supervise([*cli, "run", "--agent", "engineer", "--model", model, "--format", "json",
                                       "--file", str(attachment), "--", "Diagnose this Engineer job."],
-                                     private, {**env, KEY_ENV: key}, timeout)
+                                     private, {**env, KEY_ENV: key}, timeout, terminate)
             events = [json.loads(line) for line in output.splitlines()]
             errors = [event for event in events if event["type"] == "error"]
             if (errors and all(str(event.get("error", {}).get("type", "")).startswith("provider.") for event in errors)
@@ -207,7 +224,7 @@ def model_run(config, context, *, cli=CLI, template=TEMPLATE, credential=None, t
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return "model deadline exceeded", False
-            code, payload = supervise([*cli, "session", "export", session, "--sanitize"], private, env, remaining)
+            code, payload = supervise([*cli, "session", "export", session, "--sanitize"], private, env, remaining, terminate)
             info = json.loads(payload)["info"]
             provider, model_id, effort = MODEL.fullmatch(model).groups()
             expected = {"providerID": provider, "id": model_id, **({"variant": effort} if effort else {})}
