@@ -3148,10 +3148,14 @@ The installer creates the `ss-fleet-engineer` account with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is turned
 off. **The account has general, passwordless sudo on the VM and is
 root-equivalent.** The rule is `/etc/sudoers.d/ss-fleet-engineer`, mode
-`0440`, which `visudo` checks before the installer puts it in place.
-Turning the Engineer off removes it, and no other account gains sudo. The
-[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) checks that
-the rule is unchanged and is present only while the Engineer is on.
+`0440`, which `visudo` checks before the installer puts it in place, once
+the Engineer's settings and units are written. `/etc/sudoers` must include
+`/etc/sudoers.d`, as Ubuntu's does. Every install without the Engineer
+removes the rule before anything else, as does `install.sh uninstall`, and
+no other account gains sudo. The
+[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) fails if the
+rule has changed, if sudo does not apply it or if it remains while the
+Engineer's service is not installed.
 `/etc/subspace-fleet/engineer.json` tells the Engineer about the fleet: the
 sources of its components, its units and its IRC sign-in.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it

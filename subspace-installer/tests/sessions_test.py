@@ -777,7 +777,9 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(Path, "unlink", unlink):
             self.render(config, secrets)
         self.assertFalse(marker.exists())
-        self.assertEqual(self.events[0], ("unlink", "ouzel.ready"))
+        # Only the revocation of the Chief Engineer's sudo, which writes nothing, may come first.
+        self.assertEqual([event for event in self.events if event != ("unlink", "ss-fleet-engineer")][0],
+                         ("unlink", "ouzel.ready"))
         self.assertEqual(list(self.gateway()[0]), ["atlas"])
 
     def test_zero_crew_or_no_repositories_cannot_drop_a_pin(self):

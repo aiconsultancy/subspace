@@ -4305,11 +4305,12 @@ class EngineerTests(unittest.TestCase):
         self.assertEqual(runtime.extra_snapshot(cfg, None, {"engineer": first}, True)["engineer"], first)
         self.assertEqual(runtime.extra_snapshot({**cfg, "engineer": None}, None, {"engineer": first}, True)["engineer"], {})
 
-    def render(self, root, cfg, units=("subspace-fleet-gateway.service",), payload=None, uids=None):
-        def write(path, content, mode=0o600, group="root", **_options):
-            path.write_text(content)
-            path.chmod(mode)
+    def render(self, root, cfg, units=("subspace-fleet-gateway.service",), payload=None, uids=None, includedir=True):
+        real_write = runtime.write
+
+        def write(path, content, mode=0o600, group="root", **options):
             written[path.name] = (content, mode, group)
+            real_write(path, content, mode, group, **options)
 
         def as_root(path):
             # The fixture's files are the test user's, as the installer's are root's.
@@ -4321,6 +4322,12 @@ class EngineerTests(unittest.TestCase):
             for name in ("ETC", "SYSTEMD", "STATE", "SUDOERS_D"):
                 (root / name).mkdir(exist_ok=True)
                 stack.enter_context(patch.object(runtime, name, root / name))
+            (root / "sudoers").write_text(f"Defaults env_reset\n@includedir {root / 'SUDOERS_D'}\n" if includedir else
+                                          "Defaults env_reset\n")
+            stack.enter_context(patch.object(runtime, "SUDOERS", root / "sudoers"))
+            # The installer's own write(), with every group root's, as the fixture's files are the test user's.
+            stack.enter_context(patch.object(runtime.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=0)))
+            stack.enter_context(patch.object(Path, "stat", lambda path, **_: as_root(path)))
             stack.enter_context(patch.object(runtime, "SETUP_INPUTS", root / "missing"))
             stack.enter_context(patch.object(runtime, "SETUP_PAYLOAD", root / "bootstrap"))
             if payload is not None:
@@ -4337,6 +4344,8 @@ class EngineerTests(unittest.TestCase):
             stack.enter_context(patch.object(runtime, "directory", lambda *args: written.__setitem__("directory", args)))
             stack.enter_context(patch.object(runtime.pwd, "getpwnam",
                                              lambda user: SimpleNamespace(pw_uid=(uids or {})[user])))
+            if not cfg["engineer"]:
+                runtime.engineer_sudo(False)  # As render does first.
             rendered = runtime.engineer_units(cfg, {"irc-password": "fixture-engineer-password"}, list(units))
         return rendered, written
 
@@ -4392,11 +4401,11 @@ class EngineerTests(unittest.TestCase):
             loaded = engineer.load_config(root / "ETC" / "engineer.json")
             self.assertEqual(loaded["skippedUnits"], [])
             self.assertNotIn("subspace-fleet-engineer.service", loaded["units"])
-            # A re-run leaves the rule as it was and renders the same units and settings.
-            before = rule.stat().st_ino
+            # A re-run leaves every file as it was and renders the same units and settings.
+            files = {path: os.stat(path).st_ino for path in root.rglob("*") if path.is_file()}
             (root / "STATE" / "engineer" / "journal").write_text("kept\n")
             self.assertEqual(self.render(root, cfg)[0], units)
-            self.assertEqual(rule.stat().st_ino, before)
+            self.assertEqual({path: os.stat(path).st_ino for path in files}, files)
             self.assertEqual(os.listdir(root / "SUDOERS_D"), ["ss-fleet-engineer"])
             # Off: no rule, settings or units; its state stays.
             units, _ = self.render(root, {**cfg, "engineer": None})
@@ -4511,12 +4520,32 @@ class EngineerTests(unittest.TestCase):
                                     f'        oifname "lo" tcp dport {port} meta skuid != {{ 0, 702, 703, 704, 790 }} '
                                     "reject with tcp reset")])
 
-    def test_a_rule_visudo_refuses_is_never_installed(self):
+    def test_a_rule_visudo_refuses_or_sudo_would_not_read_is_never_installed(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(runtime, "VISUDO", "/bin/false"):
             root = Path(folder)
             with self.assertRaisesRegex(Invalid, "visudo refused"):
                 self.render(root, self.enabled())
             self.assertEqual(os.listdir(root / "SUDOERS_D"), [])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with self.assertRaisesRegex(Invalid, r"needs \S+/sudoers to include \S+/SUDOERS_D"):
+                self.render(root, self.enabled(), includedir=False)
+            self.assertEqual(os.listdir(root / "SUDOERS_D"), [])
+
+    def test_a_render_without_the_engineer_revokes_its_sudo_before_anything_can_fail(self):
+        with tempfile.TemporaryDirectory() as folder:
+            rule = Path(folder) / "ss-fleet-engineer"
+            rule.write_text(runtime.ENGINEER_SUDO_RULE)
+            cfg = validate(example_config(), officer_secrets(), check_files=False)
+            with patch.object(runtime, "SUDOERS_D", Path(folder)), \
+                    patch.object(runtime, "check_crew_ids", side_effect=Invalid("fixture failure")):
+                with self.assertRaisesRegex(Invalid, "fixture failure"):
+                    runtime.render(cfg, {})
+                self.assertFalse(rule.exists())
+                # A directory in its place is reported, not taken for the rule.
+                rule.mkdir()
+                with self.assertRaisesRegex(Invalid, "is a directory, not the Chief Engineer's sudoers rule"):
+                    runtime.render(cfg, {})
 
     def test_no_officer_gains_sudo_and_local_irc_seeds_the_engineer(self):
         config = example_config()
@@ -4525,9 +4554,16 @@ class EngineerTests(unittest.TestCase):
                          "compose": {"operator": "ircop", "ref": "0" * 40}}
         cfg = validate(config, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"},
                        check_files=False)
-        for person in cfg["members"]:
-            grants = json.dumps(runtime.harness_permissions(cfg, person))
-            self.assertNotIn("sudo", grants)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "SUDOERS_D").mkdir()
+            (root / "SUDOERS_D" / "README").write_text("# The operator's own file.\n")
+            if os.access(runtime.VISUDO, os.X_OK):
+                self.render(root, cfg)
+                # Only the Engineer's rule is added, beside what was there.
+                self.assertEqual(sorted(os.listdir(root / "SUDOERS_D")), ["README", "ss-fleet-engineer"])
+                self.assertEqual((root / "SUDOERS_D" / "ss-fleet-engineer").read_text(),
+                                 "ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n")
         written = {}
         with patch.object(runtime, "write", lambda path, content, *_a, **_k: written.__setitem__(path.name, content)), \
                 patch.object(runtime, "directory", lambda *_args: None):
