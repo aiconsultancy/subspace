@@ -116,7 +116,10 @@ impl RunDayLog {
 
     fn prepare_chunk(&mut self, date: NaiveDate, dated: &Path, bytes: u64) -> io::Result<()> {
         let current = generation(&self.live)?;
-        if self.active != Some(date) || self.generation.as_deref() != current.as_deref() {
+        if self.active != Some(date)
+            || self.generation.as_deref() != current.as_deref()
+            || !self.handles_linked(date)?
+        {
             self.handles = None;
         }
         let (live_size, dated_size) = self.current_sizes(date, dated)?;
@@ -133,6 +136,16 @@ impl RunDayLog {
         self.handles = None;
         truncate_if_full(dated, rollover)?;
         self.restore(state.date, dated)
+    }
+
+    fn handles_linked(&self, date: NaiveDate) -> io::Result<bool> {
+        let Some(handles) = &self.handles else {
+            return Ok(false);
+        };
+        if handles.date != date {
+            return Ok(false);
+        }
+        Ok(files::is_linked(&handles.live)? && files::is_linked(&handles.dated)?)
     }
 
     fn current_sizes(&self, date: NaiveDate, dated: &Path) -> io::Result<(u64, u64)> {
@@ -157,10 +170,8 @@ impl RunDayLog {
         let Some(handles) = self.handles.as_mut() else {
             return Err(io::Error::other("log handles unavailable"));
         };
-        let result = files::append_handle(&mut handles.dated, dated, line, self.limits.max_bytes)
-            .and_then(|()| {
-                files::append_handle(&mut handles.live, &self.live, line, self.limits.max_bytes)
-            });
+        let result = files::append_handle(&mut handles.dated, line, self.limits.max_bytes)
+            .and_then(|()| files::append_handle(&mut handles.live, line, self.limits.max_bytes));
         if result.is_err() {
             self.handles = None;
         }

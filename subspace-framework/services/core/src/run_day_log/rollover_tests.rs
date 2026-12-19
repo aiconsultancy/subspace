@@ -27,3 +27,19 @@ fn stale_writer_checks_generation_before_deciding_rollover_after_clear() {
         b"{\"b\":1}\n{\"a\":2}\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unlinked_dated_file_reopens_visible_path_instead_of_writing_orphan_inode() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("app.log");
+    let dated = dir.path().join("app.log.2026-01-01");
+    let day = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    let mut writer =
+        RunDayLog::open_with_clock(&live, Limits::new(100, 5), Arc::new(move || day)).unwrap();
+    writer.append(b"{\"first\":1}\n").unwrap();
+    fs::remove_file(&dated).unwrap();
+    writer.append(b"{\"second\":2}\n").unwrap();
+    assert_eq!(fs::read(&dated).unwrap(), b"{\"second\":2}\n");
+    assert_eq!(fs::read(&live).unwrap(), b"{\"second\":2}\n");
+}

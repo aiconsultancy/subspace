@@ -80,9 +80,13 @@ impl SubspaceApp {
         let query = self.palette.read(cx).query(cx).to_string();
         let recent = self.recent.get(dashboard_id).cloned().unwrap_or_default();
         let recent_commands = subspace_dashboard::prefs::get_list(cx, palette::RECENT_COMMANDS_KEY);
-        let cached_items = self.session.as_mut().and_then(|session| {
-            cached_item_section(&mut session.item_cache, search.as_ref(), &query, &recent)
-        });
+        let cached_items = if sub.is_some() {
+            None
+        } else {
+            self.session.as_mut().and_then(|session| {
+                cached_item_section(&mut session.item_cache, search.as_ref(), &query, &recent)
+            })
+        };
         let sections = palette::sections_with_items(
             &palette::Request {
                 query: &query,

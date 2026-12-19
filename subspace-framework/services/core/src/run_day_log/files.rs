@@ -93,21 +93,26 @@ pub(super) fn replace(path: &Path, chunk: &[u8]) -> io::Result<()> {
     file.flush()
 }
 
-pub(super) fn append_handle(
-    file: &mut File,
-    path: &Path,
-    line: &[u8],
-    limit: u64,
-) -> io::Result<()> {
+pub(super) fn is_linked(file: &File) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(file.metadata()?.nlink() > 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        Ok(true)
+    }
+}
+
+pub(super) fn append_handle(file: &mut File, line: &[u8], limit: u64) -> io::Result<()> {
     let before = file.metadata()?.len();
     if before > limit.saturating_sub(line.len() as u64) {
         return Err(io::Error::other("log chunk could not be bounded"));
     }
     if let Err(error) = file.write_all(line).and_then(|()| file.flush()) {
-        let _ = OpenOptions::new()
-            .write(true)
-            .open(path)
-            .and_then(|file| file.set_len(before));
+        let _ = file.set_len(before);
         return Err(error);
     }
     Ok(())

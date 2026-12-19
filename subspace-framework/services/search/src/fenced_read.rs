@@ -21,8 +21,13 @@ impl Service {
             .connection
             .unchecked_transaction()
             .map_err(storage_error)?;
-        Ok(database::read(&snapshot, &target.scope, &target.id)?
-            .filter(|document| !hides(&rules, &target.scope, document)))
+        let document = database::read(&snapshot, &target.scope, &target.id)?
+            .filter(|document| !hides(&rules, &target.scope, document));
+        let Some(document) = document else {
+            return Ok(None);
+        };
+        let current_rules = self.rules()?;
+        Ok((!hides(&current_rules, &target.scope, &document)).then_some(document))
     }
 
     pub fn read_fenced(&self, target: &Target) -> Result<Option<CachedRead>, String> {

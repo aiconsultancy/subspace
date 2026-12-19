@@ -80,13 +80,15 @@ fn candidates(
             .map_err(storage_error)?;
         let generation = database::selected(&snapshot)?.1;
         let hidden = rules.hidden.get(board.as_str());
-        let (board_hits, earliest_expiry) = find(&snapshot, expression, filters, hidden)?;
+        let (board_hits, earliest_expiry, latest_refreshed) =
+            find(&snapshot, expression, filters, hidden)?;
         snapshots.insert(
             board.clone(),
             BoardSnapshot {
                 generation,
                 observed,
                 earliest_expiry,
+                latest_refreshed,
             },
         );
         hits.extend(board_hits);
@@ -131,14 +133,14 @@ fn find(
     expression: &str,
     filters: &crate::Filters,
     hidden: Option<&crate::service::Hidden>,
-) -> Result<(Vec<Hit>, i64), String> {
+) -> Result<(Vec<Hit>, i64, i64), String> {
     if expression.is_empty() {
-        return Ok((Vec::new(), i64::MAX));
+        return Ok((Vec::new(), i64::MAX, i64::MIN));
     }
     let policy = database::policy(connection)?;
     let (active, _) = database::selected(connection)?;
     let Some(active) = active.filter(|_| policy.enabled) else {
-        return Ok((Vec::new(), i64::MAX));
+        return Ok((Vec::new(), i64::MAX, i64::MIN));
     };
     let scope: Scope = serde_json::from_str(&active).map_err(storage_error)?;
     let (mut sql, values) = filters::sql(expression, &active, &policy, filters);
@@ -158,6 +160,7 @@ fn find(
         .map_err(storage_error)?;
     let retention_secs = i64::from(policy.retention_days).saturating_mul(SECONDS_PER_DAY);
     let mut earliest_expiry = i64::MAX;
+    let mut latest_refreshed = i64::MIN;
     let mut found = Vec::new();
     for row in rows {
         let (json, excerpt, score, refreshed) = row.map_err(storage_error)?;
@@ -166,12 +169,13 @@ fn find(
             continue;
         }
         earliest_expiry = earliest_expiry.min(refreshed.saturating_add(retention_secs));
+        latest_refreshed = latest_refreshed.max(refreshed);
         found.push(hit);
         if found.len() >= CANDIDATES {
             break;
         }
     }
-    Ok((found, earliest_expiry))
+    Ok((found, earliest_expiry, latest_refreshed))
 }
 
 fn decode(row: (String, String, f64), scope: &Scope) -> Result<Hit, String> {

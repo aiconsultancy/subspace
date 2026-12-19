@@ -2,16 +2,21 @@ use std::collections::BTreeMap;
 
 use crate::{Hit, Service, database, storage_error};
 
+const SECONDS_PER_DAY: i64 = 86_400;
+const MAX_RECHECK_PASSES: usize = 3;
+
+#[derive(Clone, Copy)]
 pub(super) struct BoardSnapshot {
     pub(super) generation: i64,
     pub(super) observed: u64,
     pub(super) earliest_expiry: i64,
+    pub(super) latest_refreshed: i64,
 }
 
-struct RevalidateBatch<'a> {
+struct PendingBoard<'a> {
     board: &'a str,
-    generation: i64,
-    indices: &'a [usize],
+    state: BoardSnapshot,
+    indices: Vec<usize>,
 }
 
 pub(super) fn revalidate(
@@ -27,25 +32,33 @@ pub(super) fn revalidate(
             .push(index);
     }
     let mut keep = vec![false; hits.len()];
-    let mut pending_fast = collect_board_batches(by_board, snapshots)?;
-    while !pending_fast.is_empty() {
-        let (still_fast, changed) = partition_fast(service, pending_fast, crate::now());
+    let mut active = collect_board_batches(by_board, snapshots)?;
+    for _ in 0..MAX_RECHECK_PASSES {
+        let (still_fast, changed) = partition_fast(service, active, crate::now());
         if changed.is_empty() {
             mark_kept(&still_fast, &mut keep);
-            break;
+            return Ok(collect_kept(hits, &keep));
         }
-        revalidate_changed(service, &changed, hits, &mut keep)?;
-        pending_fast = still_fast;
+        let mut next = still_fast;
+        for batch in changed {
+            if let Some(refreshed) = revalidate_board_batch(service, &batch, hits)? {
+                next.push(refreshed);
+            }
+        }
+        active = next;
     }
-    Ok(hits
-        .iter()
+    let (still_fast, _) = partition_fast(service, active, crate::now());
+    mark_kept(&still_fast, &mut keep);
+    Ok(collect_kept(hits, &keep))
+}
+
+fn collect_kept(hits: &[Hit], keep: &[bool]) -> Vec<Hit> {
+    hits.iter()
         .enumerate()
         .filter(|&(index, _)| keep[index])
         .map(|(_, hit)| hit.clone())
-        .collect())
+        .collect()
 }
-
-type PendingBoard<'a> = (&'a str, &'a BoardSnapshot, Vec<usize>);
 
 fn collect_board_batches<'a>(
     by_board: BTreeMap<&'a str, Vec<usize>>,
@@ -54,8 +67,12 @@ fn collect_board_batches<'a>(
     by_board
         .into_iter()
         .map(|(board, indices)| {
-            let state = snapshots.get(board).ok_or("Search scope is unavailable")?;
-            Ok((board, state, indices))
+            let state = *snapshots.get(board).ok_or("Search scope is unavailable")?;
+            Ok(PendingBoard {
+                board,
+                state,
+                indices,
+            })
         })
         .collect()
 }
@@ -67,32 +84,15 @@ fn partition_fast<'a>(
 ) -> (Vec<PendingBoard<'a>>, Vec<PendingBoard<'a>>) {
     pending
         .into_iter()
-        .partition(|(board, state, _)| is_snapshot_unchanged(service, board, state, current_time))
+        .partition(|item| is_snapshot_unchanged(service, item.board, &item.state, current_time))
 }
 
 fn mark_kept(boards: &[PendingBoard<'_>], keep: &mut [bool]) {
-    for (_, _, indices) in boards {
-        for &index in indices {
+    for item in boards {
+        for &index in &item.indices {
             keep[index] = true;
         }
     }
-}
-
-fn revalidate_changed(
-    service: &Service,
-    changed: &[PendingBoard<'_>],
-    hits: &[Hit],
-    keep: &mut [bool],
-) -> Result<(), String> {
-    for (board, state, indices) in changed {
-        let batch = RevalidateBatch {
-            board,
-            generation: state.generation,
-            indices,
-        };
-        revalidate_board_batch(service, &batch, hits, keep)?;
-    }
-    Ok(())
 }
 
 fn is_snapshot_unchanged(
@@ -102,28 +102,30 @@ fn is_snapshot_unchanged(
     current_time: i64,
 ) -> bool {
     crate::revision::Revision::SUPPORTED
+        && current_time >= state.latest_refreshed
         && current_time <= state.earliest_expiry
         && service
             .revision(board)
             .is_some_and(|revision| revision.current(state.observed))
 }
 
-fn revalidate_board_batch(
+fn revalidate_board_batch<'a>(
     service: &Service,
-    batch: &RevalidateBatch<'_>,
+    batch: &PendingBoard<'a>,
     hits: &[Hit],
-    keep: &mut [bool],
-) -> Result<(), String> {
+) -> Result<Option<PendingBoard<'a>>, String> {
     let store = service.lock_store(batch.board)?;
+    let observed = store.revision.observed();
     let snapshot = store
         .connection
         .unchecked_transaction()
         .map_err(storage_error)?;
-    if database::selected(&snapshot)?.1 != batch.generation {
-        return Ok(());
+    if database::selected(&snapshot)?.1 != batch.state.generation {
+        return Ok(None);
     }
+    let policy = database::policy(&snapshot)?;
     let Some(first_index) = batch.indices.first().copied() else {
-        return Ok(());
+        return Ok(None);
     };
     let scope = &hits[first_index].target.scope;
     let ids: Vec<&str> = batch
@@ -132,11 +134,30 @@ fn revalidate_board_batch(
         .map(|&index| hits[index].target.id.as_str())
         .collect();
     let current_docs = database::read_batch(&snapshot, scope, &ids)?;
-    for &index in batch.indices {
+    let retention_secs = i64::from(policy.retention_days).saturating_mul(SECONDS_PER_DAY);
+    let mut earliest_expiry = i64::MAX;
+    let mut latest_refreshed = i64::MIN;
+    let mut surviving = Vec::new();
+    for &index in &batch.indices {
         let hit = &hits[index];
         if current_docs.get(&hit.target.id) == Some(&hit.document) {
-            keep[index] = true;
+            earliest_expiry =
+                earliest_expiry.min(hit.document.refreshed_at.saturating_add(retention_secs));
+            latest_refreshed = latest_refreshed.max(hit.document.refreshed_at);
+            surviving.push(index);
         }
     }
-    Ok(())
+    if surviving.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PendingBoard {
+        board: batch.board,
+        state: BoardSnapshot {
+            generation: batch.state.generation,
+            observed,
+            earliest_expiry,
+            latest_refreshed,
+        },
+        indices: surviving,
+    }))
 }
