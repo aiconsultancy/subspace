@@ -115,9 +115,7 @@ class FleetVM:
             assert {"--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal",
                     "--property=StandardError=journal"} <= set(args)
             assert kwargs["timeout"] is None and not any("RuntimeMaxSec" in arg for arg in args)
-            checkout = self.config["components"]["subspace"]["checkout"]
-            installer = Path(checkout) / "subspace-installer/install.sh" if checkout else engineer.BOOTSTRAP
-            assert str(installer) in args and "/run/subspace-setup.lock" in args
+            assert str(self.tree() / "subspace-installer/install.sh") in args and "/run/subspace-setup.lock" in args
             if self.reapply_contended:
                 rc = 75
             elif self.repair_works:
@@ -130,9 +128,9 @@ class FleetVM:
                 rc = 1
         elif exe == "stat":
             self.assert_root(root)
-            tree = self.config["components"]["subspace"]["checkout"] or str(engineer.BOOTSTRAP_CHECKOUT)
+            tree = str(self.tree())
             paths = [arg for arg in args if arg.startswith("/") and arg != "/usr/bin/stat"]
-            assert tree in paths and (tree + "/.git" in paths) == (tree != str(engineer.BOOTSTRAP_CHECKOUT))
+            assert paths[-1] == tree
             output = "".join(f"{self.checkout_uid} {self.checkout_mode}\n" if path == tree else "0 41ed\n"
                              for path in paths)
         elif exe == "find":
@@ -140,17 +138,9 @@ class FleetVM:
             output = "unsafe" if self.checkout_unsafe_entry else ""
         elif exe == "env" and "/usr/bin/sha256sum" in args:
             self.assert_root(root)
-            assert str(engineer.APP / "lib/installer-payload.sha256") in args
+            assert {"-C", str(self.tree() / "subspace-installer"), str(engineer.APP / "lib/installer-payload.sha256"),
+                    "--check", "--status"} <= set(args)
             rc = int(not self.manifest_ok)
-        elif exe == "env" and "/usr/bin/git" in args:
-            self.assert_root(root)
-            checkout = self.config["components"]["subspace"]["checkout"]
-            assert {"-i", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "safe.directory=" + checkout,
-                    "core.fsmonitor=false", "core.hooksPath=/dev/null", "--no-optional-locks", checkout} <= set(args)
-            if "rev-parse" in args:
-                output = self.config["components"]["subspace"]["ref"] + "\n"
-            else:
-                assert {"status", "--porcelain"} <= set(args)
         elif exe == "curl":
             url = args[-1]
             if url == "http://stargate/api/fleet":
@@ -176,6 +166,9 @@ class FleetVM:
         else:
             raise AssertionError(args)
         return CompletedProcess(args, rc, output, error)
+
+    def tree(self):
+        return Path(self.config["components"]["subspace"]["checkout"] or engineer.BOOTSTRAP_CHECKOUT)
 
     @staticmethod
     def assert_root(root):
@@ -210,6 +203,9 @@ class FleetIntegrationTest(unittest.TestCase):
     def rows(self, query):
         return self.db.execute(query).fetchall()
 
+    def last_pass(self):
+        return json.loads(self.rows("SELECT value FROM status WHERE key='lastPass'")[0][0])
+
     def bad_gateway_unit(self):
         self.vm.gateway_properties = "LoadState=bad-setting\nActiveState=inactive\n"
 
@@ -230,7 +226,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertEqual(status["skippedUnits"], ["example-cleanup.socket", "example.target", "--bad.service"])
         self.assertTrue(all(status["lastPass"]["checks"][unit] for unit in (timer, daily)))
 
-    def test_unsafe_checkout_is_refused_and_journalled_before_git(self):
+    def test_an_unsafe_configured_checkout_is_refused_before_its_manifest(self):
         self.vm.config["components"]["subspace"]["checkout"] = str(self.path / "checkout")
         self.open()
         self.bad_gateway_unit()
@@ -241,20 +237,26 @@ class FleetIntegrationTest(unittest.TestCase):
                 self.vm.checkout_uid, self.vm.checkout_mode, self.vm.checkout_unsafe_entry = uid, mode, unsafe_entry
                 self.job.check()
                 self.assertEqual(self.vm.repairs(), [])
-                self.assertFalse(any("/usr/bin/git" in args for args in self.vm.commands))
+                self.assertFalse(any("/usr/bin/sha256sum" in args for args in self.vm.commands))
                 verification, = self.rows("SELECT verification FROM runs ORDER BY id DESC LIMIT 1")[0]
-                self.assertIn("protected root-owned Git tree", json.loads(verification)["repairError"])
-                self.assertIn("protected root-owned Git tree", self.inbox.messages[-1])
+                self.assertIn("protected root-owned tree", json.loads(verification)["repairError"])
+                self.assertIn("protected root-owned tree", self.inbox.messages[-1])
                 self.db.execute("DELETE FROM retry")
                 self.db.commit()
 
-    def test_protected_pinned_checkout_uses_hardened_git(self):
+    def test_a_configured_checkout_is_reapplied_only_if_it_matches_the_installed_payload(self):
         self.vm.config["components"]["subspace"]["checkout"] = str(self.path / "checkout")
         self.open()
         self.bad_gateway_unit()
+        self.vm.manifest_ok = False
         self.job.check()
-        self.assertEqual(len([args for args in self.vm.commands if "/usr/bin/git" in args]), 2)
-        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
+        self.assertEqual(self.vm.repairs(), [])
+        self.assertIn("installer checkout does not match the installed payload", self.inbox.messages[0])
+        self.db.execute("DELETE FROM retry")
+        self.db.commit()
+        self.vm.manifest_ok = True
+        self.job.check()
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("unresolved",), ("restored",)])
 
     def test_gateway_configuration_reapplied_and_checked(self):
         self.bad_gateway_unit()
@@ -275,6 +277,10 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.officer_up = False
         self.job.check()
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("unresolved",)])
+        # The status and the report say what the verdict saw: the officer request still fails.
+        self.assertFalse(self.last_pass()["checks"]["officer request"])
+        self.assertIn("installer reapply: unresolved", self.inbox.messages[0])
+        self.assertIn("officer request", self.inbox.messages[0].split("impact: ")[1])
 
     def test_transient_fault_uses_reset_and_restart(self):
         self.vm.gateway_setting_broken = False
@@ -358,7 +364,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.manifest_ok = False
         self.job.check()
         self.assertEqual(self.vm.repairs(), [])
-        self.assertIn("bootstrap does not match the installed payload", self.inbox.messages[0])
+        self.assertIn("installer checkout does not match the installed payload", self.inbox.messages[0])
 
     def test_config_uses_immutable_component_pins_without_setup_inputs(self):
         config_path = self.path / "engineer.json"
@@ -396,6 +402,10 @@ class FleetIntegrationTest(unittest.TestCase):
         self.job.check()
         self.assertEqual(self.rows("SELECT action, outcome FROM runs"), [("restart", "unresolved")])
         self.assertIn("restarted again", self.inbox.messages[0])
+        self.assertIn("restart: unresolved (restarted again)", self.inbox.messages[0])
+        last = self.last_pass()
+        self.assertFalse(last["checks"][GATEWAY])
+        self.assertIn(GATEWAY, last["faults"])
         self.assertEqual(self.rows("SELECT action, outcome FROM retry"), [("restart", "unresolved")])
 
     def test_an_unprotected_bootstrap_is_refused_before_its_manifest(self):
@@ -404,7 +414,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.job.check()
         self.assertEqual(self.vm.repairs(), [])
         self.assertFalse(any("/usr/bin/sha256sum" in args for args in self.vm.commands))
-        self.assertIn("bootstrap is not a protected root-owned tree", self.inbox.messages[0])
+        self.assertIn("installer checkout is not a protected root-owned tree", self.inbox.messages[0])
 
     def test_a_failed_lock_check_is_reported_once_and_changes_nothing(self):
         self.vm.lock_check_rc = 1
@@ -692,6 +702,9 @@ class EngineerTest(unittest.TestCase):
         self.job.check()
         self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None), (Action.START, TIMER)])
 
+    def test_every_outcome_has_its_next_step(self):
+        self.assertEqual(set(engineer.NEXT_STEPS), set(engineer.Outcome))
+
     def test_report_line_is_bounded_and_includes_cause(self):
         item = engineer.Fault("x" * 155 + ".service", "failed", "restart did not restore the unit", Action.REAPPLY)
         channel = "#" + "c" * 49
@@ -759,9 +772,11 @@ class LoadConfigTest(unittest.TestCase):
                         "channel": "#example-fleet", "password": "synthetic-password"}}
 
     def test_host_names_and_addresses_are_accepted(self):
-        for host in ("irc.example.com", "irc.example.com.", "bücher.example", "192.0.2.10", "2001:db8::1", "localhost"):
+        for host, name in (("irc.example.com", "irc.example.com"), ("IRC.Example.com.", "irc.example.com"),
+                           ("bücher.example", "xn--bcher-kva.example"), ("192.0.2.10", "192.0.2.10"),
+                           ("2001:DB8::1", "2001:db8::1"), ("localhost", "localhost")):
             with self.subTest(host=host):
-                self.assertEqual(engineer.host_name(host), host)
+                self.assertEqual(engineer.host(host, "irc.host"), name)
 
     def test_each_wrong_setting_is_named(self):
         cases = [

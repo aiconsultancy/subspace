@@ -1,7 +1,7 @@
 """The Chief Engineer's shared vocabulary: its units, the names of its checks, and the types of a pass and a repair.
 
-The service (engineer.py), its probes (engineer_probes.py), its journal (engineer_journal.py) and its model
-worker all use these, so none of them depends on another for them. Standard library only.
+The service (engineer.py), its probes (engineer_probes.py) and its journal (engineer_journal.py) all use these, so
+none of them depends on another for them. Standard library only.
 """
 
 from dataclasses import dataclass
@@ -26,6 +26,8 @@ OFFICER_CHECK = "officer request"
 IRC_CHECK = "IRC"
 # Endpoint checks whose failure is itself a fault to report.
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
+# Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
+DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
 
 
 class Action(str, Enum):
@@ -55,6 +57,21 @@ class Fault:
     action: Action = Action.OBSERVE
 
 
+class Outcome(str, Enum):
+    """How a run ended, as the journal stores it."""
+    STARTED = "started"  # Not yet ended: a crash left it, and the next pass settles it.
+    RESTORED = "restored"
+    UNRESOLVED = "unresolved"
+    OBSERVED = "observed"  # Recorded and reported only.
+    DEFERRED = "deferred"  # An installer held its lock: nothing was done.
+
+
+# What a report says comes next after each outcome.
+NEXT_STEPS = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
+              Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
+              Outcome.DEFERRED: "retry after installer exits"}
+
+
 class RepairStatus(Enum):
     APPLIED = "applied"
     FAILED = "failed"
@@ -62,7 +79,7 @@ class RepairStatus(Enum):
 
 
 class LockState(Enum):
-    """Whether an installer holds its lock, so the Engineer and its model worker leave the VM alone."""
+    """Whether an installer holds its lock, so the Engineer leaves the VM alone."""
     FREE = "free"
     HELD = "held"
     UNKNOWN = "unknown"  # The check itself failed, for example sudo refused or timed out.

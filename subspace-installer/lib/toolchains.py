@@ -26,6 +26,8 @@ import stat
 import subprocess
 import sys
 
+from fleet_validate import InputError, require
+
 
 APP = Path("/opt/subspace-fleet")
 ETC = Path("/etc/subspace-fleet")
@@ -112,13 +114,8 @@ MAX_PACKAGES = 200
 MAX_TOOLS = 100
 
 
-class Invalid(ValueError):
-    pass
-
-
-def require(condition, message):
-    if not condition:
-        raise Invalid(message)
+# The installer's one error type, which the Chief Engineer shares (fleet_validate.py).
+Invalid = InputError
 
 
 # Configuration -------------------------------------------------------------------------------------------------

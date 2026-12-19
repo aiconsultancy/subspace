@@ -5,7 +5,6 @@ import argparse
 from contextlib import closing
 from dataclasses import dataclass, replace
 import fcntl
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -17,18 +16,18 @@ import sys
 import time
 
 from engineer_journal import Journal, report_line
-from engineer_model import (API_CHECK, APP, CONFIG, ETC, GATEWAY, INSTALLER, IRC_CHECK, NEXT_STEP, OBSERVED,
-                            OFFICER_CHECK, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS, Action, Fault,
-                            LockState, Repair, RepairStatus, ScanResult)
-from engineer_probes import (INVALID_LOAD, SKIP, SLUG, UNIT, InputError, Probes, absolute, classify, fleet_input,
-                             irc_reachable, live_units, mapping, port, require)
+from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_CHECK, NEXT_STEP,
+                            NEXT_STEPS, OBSERVED, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS, Action,
+                            Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
+from engineer_probes import (INVALID_LOAD, SKIP, SLUG, UNIT, Probes, classify, fleet_input, irc_reachable,
+                             live_units, mapping)
+from fleet_validate import InputError, absolute, channel, host, port, require
 from irc_client import IrcError, connection
 
 
-# Guided setup's copy of the setup payload. runtime.py names it as components.subspace.checkout; it carries no Git
-# metadata, so a reapply checks it against the installed payload's manifest instead of a pinned commit.
+# Guided setup's copy of the setup payload: the installer tree a reapply runs when engineer.json names no other
+# checkout. Either tree must match the installed payload's manifest before it runs.
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
-BOOTSTRAP = BOOTSTRAP_CHECKOUT / "subspace-installer/install.sh"
 SYSTEMCTL = "/usr/bin/systemctl"
 SUDO = ("/usr/bin/sudo", "-n")
 # Take a lock without waiting. 75 (EX_TEMPFAIL) is also what install.sh --no-wait exits with when its lock is held.
@@ -41,13 +40,10 @@ INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
               "NeedDaemonReload,UnitFileState,TimeoutStartUSec")
 SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
-CHANNEL = re.compile(r"#[a-zA-Z0-9_-]{1,49}")
-LABEL = re.compile(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)")
 # How long a repaired unit must keep its restart count and state-change time before it counts as restored.
 SETTLE_SECONDS = 10
 # After this long with an installer's lock held across passes, the Engineer reports it once.
 HELD_LIMIT = 30 * 60
-NEXT_STEPS = {"restored": "monitor", "observed": "check dependency", "deferred": "retry after installer exits"}
 
 
 def command(*args, timeout=8, capture=False, input=None):
@@ -70,12 +66,12 @@ def irc_connection(config):
 
 @dataclass(frozen=True)
 class EngineerConfig:
-    """The settings the Engineer uses, from engineer.json (runtime.py engineer_units)."""
+    """The settings the Engineer uses, from engineer.json, which the installer writes for it."""
     state_dir: Path
     fleet_config: str
     interval: int
     irc: dict
-    subspace: dict  # components.subspace: the installer's checkout and pin, for a reapply.
+    subspace: dict  # components.subspace: the installer's checkout, for a reapply.
     units: tuple
     skipped_units: tuple
 
@@ -156,11 +152,11 @@ class Fleet:
         after = self.unit_properties(unit)
         return after.get("ActiveState") == "active" and all(before.get(key) == after.get(key) for key in keys)
 
-    def root_owned_tree(self, path, *inside):
-        """Whether root alone can change path: it, every directory above it and the directories inside are root's
-        and writable by nobody else, and nothing under it is another account's, writable by others or special.
-        A writable ancestor could replace the tree."""
-        paths = (*reversed(path.parents), path, *inside)
+    def root_owned_tree(self, path):
+        """Whether root alone can change path: it and every directory above it are root's and writable by nobody
+        else, and nothing under it is another account's, writable by others or special. A writable ancestor could
+        replace the tree."""
+        paths = (*reversed(path.parents), path)
         result = self.root("/usr/bin/stat", "--format=%u %f", "--", *paths, capture=True)
         rows = (result.stdout or "").splitlines()
         if result.returncode or len(rows) != len(paths):
@@ -175,46 +171,27 @@ class Fleet:
                            "-quit", timeout=30, capture=True)
         return result.returncode == 0 and not result.stdout
 
-    def trusted_checkout(self, path):
-        # Require a real .git directory too; a gitfile or symlink can point Git at metadata outside the tree.
-        return self.root_owned_tree(path, path / ".git")
-
     def reapply(self):
         """Reapply the installer with the installed inputs. A failure's reason names no private detail."""
-        # A supplied source pin wins; never fall back to another source on a mismatch. A guided
-        # install without a checkout uses its deployed payload, not a freshly downloaded installer.
-        component = self.config.subspace
-        checkout, ref = component.get("checkout"), component.get("ref")
-        if checkout and Path(checkout) != BOOTSTRAP_CHECKOUT:
-            path = Path(checkout)
-            if not ref or not path.is_absolute() or ".." in path.parts or path == path.parent:
-                return Repair(RepairStatus.FAILED, "installer checkout path or pin missing or invalid")
-            if not self.trusted_checkout(path):
-                return Repair(RepairStatus.FAILED, "installer checkout is not a protected root-owned Git tree")
-            git = ("/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1",
-                   "GIT_CONFIG_GLOBAL=/dev/null", "/usr/bin/git", "-c", f"safe.directory={path}",
-                   "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-optional-locks", "-C", path)
-            head = self.root(*git, "rev-parse", "HEAD", capture=True)
-            if head.returncode or head.stdout.strip() != ref:
-                return Repair(RepairStatus.FAILED, "installer checkout is unreadable or not at the installed pin")
-            dirty = self.root(*git, "status", "--porcelain", capture=True)
-            if dirty.returncode or dirty.stdout:
-                return Repair(RepairStatus.FAILED, "installer checkout is dirty or unreadable")
-            installer = path / "subspace-installer/install.sh"
-        else:
-            installer = BOOTSTRAP
-            if not self.root_owned_tree(BOOTSTRAP_CHECKOUT):
-                return Repair(RepairStatus.FAILED, "bootstrap is not a protected root-owned tree")
-            if self.root("/usr/bin/env", "-C", installer.parent, "/usr/bin/sha256sum", "--check", "--status",
-                         APP / "lib/installer-payload.sha256", timeout=30).returncode:
-                return Repair(RepairStatus.FAILED, "bootstrap does not match the installed payload")
+        # One source of truth: the configured installer tree, or the setup payload, must be root's alone and match
+        # the installed payload's manifest file for file. Never fall back to another tree on a mismatch.
+        tree = Path(self.config.subspace.get("checkout") or BOOTSTRAP_CHECKOUT)
+        if not tree.is_absolute() or ".." in tree.parts or tree == tree.parent:
+            return Repair(RepairStatus.FAILED, "installer checkout path is invalid")
+        if not self.root_owned_tree(tree):
+            return Repair(RepairStatus.FAILED, "installer checkout is not a protected root-owned tree")
+        installer = tree / "subspace-installer"
+        if self.root("/usr/bin/env", "-C", installer, "/usr/bin/sha256sum", "--check", "--status",
+                     APP / "lib/installer-payload.sha256", timeout=30).returncode:
+            return Repair(RepairStatus.FAILED, "installer checkout does not match the installed payload")
         # Do not run guided setup (it can resolve newer releases). Use installed inputs, without pruning.
         # A transient service survives a restart of the calling Engineer during activation. Its output goes to the
         # fleet's root-only journal namespace, never to a report.
         result = self.root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + REAPPLY,
                            "--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal",
                            "--property=StandardError=journal", *TRY_LOCK, SETUP_LOCK,
-                           installer, "upgrade", "--no-wait", "--config", self.config.fleet_config, timeout=None)
+                           installer / "install.sh", "upgrade", "--no-wait", "--config", self.config.fleet_config,
+                           timeout=None)
         if result.returncode == INSTALLER_BUSY:
             return Repair(RepairStatus.BUSY, "installer busy")
         if result.returncode:
@@ -231,18 +208,15 @@ class Engineer:
         self.connect, self.clock, self.sleep = connect, clock, sleep
         self.journal = Journal(db, clock)
 
-    def verdict(self, fault, scan, repair=None, stayed_up=True):
-        """(outcome, what was seen after, verification) for a run on fault, given the pass after it."""
+    def verdict(self, fault, scan, repair=None):
+        """(outcome, what was seen after, verification) for a run on fault, from the pass after it alone."""
         target = fault.key
         remaining = scan.faults.get(target)
-        if not stayed_up:
-            remaining = Fault(target, "restarted again", "unit did not stay up after the repair", fault.action)
-        # The gateway serves the officers' requests: it is restored only once an officer request works.
-        officer_failed = target == GATEWAY and scan.endpoints.get(OFFICER_CHECK) is False
+        dependent_failed = any(scan.endpoints.get(check) is False for check in DEPENDENT_CHECKS.get(target, ()))
         not_checked = not scan.covers(target)
         deferred = repair is not None and repair.status is RepairStatus.BUSY
-        outcome = ("deferred" if deferred else "observed" if fault.action in OBSERVED else
-                   "unresolved" if remaining or officer_failed or not_checked else "restored")
+        outcome = (Outcome.DEFERRED if deferred else Outcome.OBSERVED if fault.action in OBSERVED else
+                   Outcome.UNRESOLVED if remaining or dependent_failed or not_checked else Outcome.RESTORED)
         after = remaining.observed if remaining else "not checked" if not_checked else "responding"
         applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
         verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
@@ -251,10 +225,9 @@ class Engineer:
         return outcome, after, verification
 
     def report(self, run, fault, outcome, after, scan, repair=None):
-        unverified = [OFFICER_CHECK] if fault.key == GATEWAY and OFFICER_CHECK not in scan.endpoints else []
-        return report_line(run, fault, outcome, after, scan, self.config.irc["channel"],
-                           NEXT_STEPS.get(outcome, "inspect after backoff"), repair.reason if repair else None,
-                           unverified)
+        unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if check not in scan.endpoints]
+        return report_line(run, fault, outcome, after, scan, self.config.irc["channel"], NEXT_STEPS[outcome],
+                           repair.reason if repair else None, unverified)
 
     def reconcile(self, scan):
         # No action is replayed on startup. Observe system state and finish the interrupted run.
@@ -284,7 +257,7 @@ class Engineer:
             return scan
         delay = min(3600, 60 * 2 ** min(attempts, 6))
         run = self.journal.begin(fault, attempts, delay)
-        repair, stayed_up = None, True
+        repair = None
         if observe:
             self.novel_fault(fault)
         else:
@@ -294,22 +267,25 @@ class Engineer:
                 self.sleep(2)
             if repair.status is not RepairStatus.BUSY:
                 scan = self.fleet.scan()
-                # A unit that is up now may still crash moments later: it must also hold still for a while.
-                if repair.status is RepairStatus.APPLIED and scan.units.get(target) and target not in scan.faults:
-                    stayed_up = self.fleet.stays_up(target, self.sleep)
-        outcome, after, verification = self.verdict(fault, scan, repair, stayed_up)
+                # A unit that is up now may still crash moments later: it must also hold still for a while. If it
+                # does not, the pass says so, so the verdict, status and report all see the same failure.
+                if (repair.status is RepairStatus.APPLIED and scan.units.get(target) and target not in scan.faults
+                        and not self.fleet.stays_up(target, self.sleep)):
+                    scan = replace(scan, units={**scan.units, target: False}, faults={**scan.faults, target: Fault(
+                        target, "restarted again", "unit did not stay up after the repair", action)})
+        outcome, after, verification = self.verdict(fault, scan, repair)
         # A reload only refreshes systemd's definitions; a persistent fault can reapply next pass.
-        retry = int(self.clock()) + (0 if action is Action.RELOAD and outcome == "unresolved" else delay)
-        self.journal.settle(run, fault, outcome, verification, retry,
-                            attempts if outcome == "deferred" else attempts + 1,
-                            None if outcome == "deferred" else self.report(run, fault, outcome, after, scan, repair))
+        retry = int(self.clock()) + (0 if action is Action.RELOAD and outcome is Outcome.UNRESOLVED else delay)
+        deferred = outcome is Outcome.DEFERRED
+        self.journal.settle(run, fault, outcome, verification, retry, attempts if deferred else attempts + 1,
+                            None if deferred else self.report(run, fault, outcome, after, scan, repair))
         return scan
 
     def record_pass(self, scan, **extra):
         self.journal.set_status("lastPass", {"at": int(self.clock()), "checks": scan.checks(),
                                              "faults": list(scan.faults), **extra})
 
-    def observe_only(self, fault, config_ok=True, **extra):
+    def observe_only(self, fault, config_ok, **extra):
         """Record fault without changing anything, report it once, and send any queued reports."""
         self.record_pass(self.attempt(fault, ScanResult({}, {}, config_ok, {fault.key: fault})), **extra)
         self.flush()
@@ -341,7 +317,7 @@ class Engineer:
             minutes = (now - since) // 60
             fault = Fault(INSTALLER, f"held for {minutes} min", "an installer or maintenance has held its lock "
                           "across passes")
-            self.observe_only(fault, **held)
+            self.observe_only(fault, True, **held)
         else:
             self.journal.set_status("lastPass", {"at": now, **held})
 
@@ -349,7 +325,7 @@ class Engineer:
         lock = self.fleet.installer_lock()
         if lock is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
-            self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"))
+            self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"), True)
             return
         if lock is LockState.HELD or self.fleet.reapply_busy():
             self.defer()
@@ -370,34 +346,17 @@ class Engineer:
             self.flush()
 
 
-def host_name(value):
-    """value if it is an IP address or a host name whose IDNA form has labels of 1 to 63 letters, digits or
-    hyphens, at most 253 characters in all."""
-    require(isinstance(value, str) and value == value.strip() and value, "irc.host must be a host name")
-    try:
-        ipaddress.ip_address(value.strip("[]"))
-        return value
-    except ValueError:
-        pass
-    try:
-        ascii_name = value.rstrip(".").encode("idna").decode("ascii")
-    except UnicodeError:
-        ascii_name = ""
-    require(0 < len(ascii_name) <= 253 and all(LABEL.fullmatch(label) for label in ascii_name.split(".")),
-            "irc.host must be a host name")
-    return value
-
-
 def load_config(path):
-    """The Engineer's settings. Other keys runtime.py writes, such as the other components, the model and the
-    deployment repository, are for the inventory and later work, and are left to them."""
+    """The Engineer's settings. engineer.json's other keys, such as its model and deployment repository, are not
+    the repair service's and are left to whatever reads them. Every component's ref is checked: engineer.json gives
+    each as a full commit SHA or null."""
     data = mapping(json.loads(path.read_text()), "Engineer configuration")
     interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
     state_dir, fleet_config = (absolute(data.get(key), key) for key in ("stateDir", "fleetConfig"))
     components = mapping(data.get("components"), "components")
     require("subspace" in components, "components must include subspace")
-    # The inventory reads every component; a reapply only components.subspace. Each is checked the same way.
+    # A reapply reads only components.subspace; every component is checked the same way.
     for name, component in components.items():
         component = mapping(component, f"components.{name}")
         ref = component.get("ref", "")
@@ -406,9 +365,9 @@ def load_config(path):
         if component.get("checkout") is not None:
             absolute(component["checkout"], f"components.{name}.checkout")
     irc = mapping(data.get("irc"), "irc")
-    require(isinstance(irc.get("channel"), str) and CHANNEL.fullmatch(irc["channel"]), "irc.channel must be a channel")
+    channel(irc.get("channel"), "irc.channel")
     require(isinstance(irc.get("account"), str) and SLUG.fullmatch(irc["account"]), "irc.account must be an account")
-    host_name(irc.get("host"))
+    host(irc.get("host"), "irc.host")
     require(type(irc.get("tls")) is bool, "irc.tls must be true or false")
     port(irc.get("port"), "irc.port")
     require(isinstance(irc.get("password"), str) and irc["password"], "irc.password must be set")

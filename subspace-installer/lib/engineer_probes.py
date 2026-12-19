@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault)
+from fleet_validate import port, require
 from irc_client import server_socket
 
 
@@ -75,28 +76,8 @@ class Probe:
     fault: Fault | None = None
 
 
-class InputError(ValueError):
-    """An installed input, or the Engineer's own settings, has the wrong shape. The message names only the field."""
-
-
-def require(condition, message="Invalid installed health input"):
-    if not condition:
-        raise InputError(message)
-
-
 def mapping(value, label="health input"):
     require(isinstance(value, dict), f"{label} must be an object")
-    return value
-
-
-def port(value, label="port"):
-    require(type(value) is int and 1 <= value <= 65535, f"{label} must be a port number")
-    return value
-
-
-def absolute(value, label):
-    require(isinstance(value, str) and Path(value).is_absolute() and "\0" not in value,
-            f"{label} must be an absolute path")
     return value
 
 

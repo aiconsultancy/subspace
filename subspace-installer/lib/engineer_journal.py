@@ -16,13 +16,13 @@
     journal.status(key) / journal.set_status(key, value)   small JSON values, such as the last pass
     report_line(...)                              one bounded IRC line for a settled run
 
-A run's outcome is started, restored, unresolved, observed or deferred. A ladder row (retry) holds, per target and
+A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
 action, how often it was tried, when it may be tried again and how the last try ended. Standard library only.
 """
 
 import json
 
-from engineer_model import Action, Fault
+from engineer_model import Action, Fault, Outcome
 from irc_client import LINE_LIMIT
 
 SCHEMA = """
@@ -62,7 +62,7 @@ def report_line(run, fault, outcome, after, scan, channel, next_step, repair_err
     passed = ", ".join(name for name, ok in scan.endpoints.items() if ok)[:PASSED_LIMIT]
     detail = "; ".join(part for part in (fault.cause, repair_error) if part)
     summary = (f"Engineer #{run}: {fault.key[:TARGET_LIMIT]} {fault.observed}; {detail[:DETAIL_LIMIT]}; {label}: "
-               f"{outcome} ({after}); passed: {passed or 'no endpoint checks'}; impact: {impact}")
+               f"{Outcome(outcome).value} ({after}); passed: {passed or 'no endpoint checks'}; impact: {impact}")
     suffix = f"; next: {next_step}."
     limit = LINE_LIMIT - len(f"PRIVMSG {channel} :\r\n") - len(suffix)
     return summary[:limit] + suffix
@@ -78,7 +78,7 @@ class Journal:
 
     def failed_actions(self, target):
         return {action for action, in self.db.execute(
-            "SELECT action FROM retry WHERE target=? AND outcome='unresolved'", (target,))}
+            "SELECT action FROM retry WHERE target=? AND outcome=?", (target, Outcome.UNRESOLVED.value))}
 
     def attempts(self, target, action):
         row = self.db.execute("SELECT attempts FROM retry WHERE target=? AND action=?", (target, action)).fetchone()
@@ -92,36 +92,38 @@ class Journal:
 
     def begin(self, fault, attempts, delay):
         with self.db:
+            started = Outcome.STARTED.value
             run = self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) "
-                                  "VALUES (?, ?, ?, ?, ?, 'started')",
-                                  (fault.key, self.now(), fault.observed, fault.cause, fault.action.value)).lastrowid
-            self.db.execute("INSERT OR REPLACE INTO retry VALUES (?, ?, ?, ?, 'started')",
-                            (fault.key, fault.action.value, attempts + 1, self.now() + delay))
+                                  "VALUES (?, ?, ?, ?, ?, ?)", (fault.key, self.now(), fault.observed, fault.cause,
+                                                                fault.action.value, started)).lastrowid
+            self.db.execute("INSERT OR REPLACE INTO retry VALUES (?, ?, ?, ?, ?)",
+                            (fault.key, fault.action.value, attempts + 1, self.now() + delay, started))
         return run
 
     def settle(self, run, fault, outcome, verification, after, attempts=None, report=None):
         """Finish run. With attempts, set its ladder row's retry time and count; without, as for a run a crash
         interrupted, keep them but wait at least until after. A restored target leaves the rest of its ladder."""
-        target, action = fault.key, fault.action.value
+        target, action, outcome = fault.key, fault.action.value, Outcome(outcome)
         with self.db:
             self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
-                            (outcome, json.dumps(verification), run))
+                            (outcome.value, json.dumps(verification), run))
             if report is not None:
                 self.queue_report(run, report)
             if attempts is None:
                 self.db.execute("UPDATE retry SET outcome=?, after=max(after, ?) WHERE target=? AND action=?",
-                                (outcome, after, target, action))
+                                (outcome.value, after, target, action))
             else:
                 self.db.execute("UPDATE retry SET after=?, outcome=?, attempts=? WHERE target=? AND action=?",
-                                (after, outcome, attempts, target, action))
-            if outcome == "restored":
+                                (after, outcome.value, attempts, target, action))
+            if outcome is Outcome.RESTORED:
                 self.db.execute("DELETE FROM retry WHERE target=? AND action<>?", (target, action))
 
     def recover(self):
         with self.db:
             self.db.execute("UPDATE reports SET state='uncertain' WHERE state='sending'")
         return [(run, Fault(target, observed, cause, Action(action))) for run, target, observed, cause, action in
-                self.db.execute("SELECT id, target, observed, cause, action FROM runs WHERE outcome='started'")]
+                self.db.execute("SELECT id, target, observed, cause, action FROM runs WHERE outcome=?",
+                                (Outcome.STARTED.value,))]
 
     def queue_report(self, run, message):
         self.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run, message))

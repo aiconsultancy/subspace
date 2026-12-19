@@ -21,6 +21,7 @@ lib/medical.py lib/medical.py 0755
 lib/sessions.py lib/sessions.py 0755
 lib/standard_channels.py lib/standard_channels.py 0755
 lib/fleet_records.py lib/fleet_records.py 0755
+lib/fleet_validate.py lib/fleet_validate.py 0755
 lib/toolchains.py lib/toolchains.py 0755
 lib/build_health.py lib/build_health.py 0755
 lib/screenshots.py lib/screenshots.py 0755
