@@ -184,7 +184,7 @@ fn a_list_read_as_another_account_closes_the_open_log(cx: &mut TestAppContext) {
     window
         .update(cx, |board, _, cx| {
             board.identity = Some(identity("octo-dev", "U_first"));
-            board.log = Some(open_log(LogState::Ready(session_log())));
+            board.log = Some(open_log(LogState::ready(session_log())));
             apply_list(
                 board,
                 (
@@ -248,7 +248,7 @@ fn a_log_read_as_another_account_than_the_space_shows_is_not_shown(cx: &mut Test
             );
             assert_eq!(
                 board.log.as_ref().map(|log| log.state.clone()),
-                Some(LogState::Ready(session_log()))
+                Some(LogState::ready(session_log()))
             );
         })
         .unwrap();

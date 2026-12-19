@@ -5,6 +5,8 @@
 //! read runs at a time.
 use subspace_framework::client_github::actions::ActionsApi as _;
 
+use std::sync::Arc;
+
 use gpui_kit::{AppContext as _, Context};
 use subspace_framework::client_github::{
     Client,
@@ -13,6 +15,8 @@ use subspace_framework::client_github::{
 
 use crate::panel::{LogState, RunDetail, same_run};
 use crate::{Actions, graph::GraphJob, model::RunTarget};
+
+mod parallel;
 
 struct Loaded {
     jobs: Vec<GraphJob>,
@@ -102,7 +106,7 @@ impl Actions {
             return;
         };
         open.detail.log = match result {
-            Ok(text) => LogState::Loaded(text),
+            Ok(text) => LogState::Loaded(text.into()),
             Err(error) => LogState::Failed(error),
         };
         cx.notify();
@@ -253,20 +257,16 @@ fn finish(detail: &mut RunDetail, result: &Result<Loaded, String>) {
     }
 }
 
-fn fetch(client: &Client, login: &str, target: &RunTarget) -> Result<Loaded, String> {
+fn fetch(client: &Arc<Client>, login: &str, target: &RunTarget) -> Result<Loaded, String> {
     // The attempt the run was read at: a re-run started since has jobs of
     // its own, which must not answer for this attempt.
-    let jobs = client
-        .actions_attempt_jobs(login, &target.repo, target.id, target.attempt)
-        .map_err(|error| error.to_string())?;
-    let path = target.path.split('@').next().unwrap_or(&target.path);
-    let definition = client.actions_workflow_definition(login, &target.repo, &target.sha, path);
+    let (jobs, definition) = parallel::fetch_attempt_and_definition(client, login, target)?;
     let dependencies = match definition {
         Ok(Definition::Readable(definition)) => {
             match_job_dependencies(&jobs.items, &definition.jobs)
         }
         Ok(Definition::Unreadable(reason)) => Definition::Unreadable(reason),
-        Err(error) => Definition::Unreadable(error.to_string()),
+        Err(error) => Definition::Unreadable(error),
     };
     let (edges, mut reason) = match dependencies {
         Definition::Readable(dependencies) => (

@@ -44,7 +44,7 @@ pub(super) fn open(
         task_key,
         session_id: session_id.clone(),
         cache_key: logs::cache_key(&session_id, "retained"),
-        state: logs::LogState::Ready(log),
+        state: logs::LogState::ready(log),
     });
     cx.notify();
 }

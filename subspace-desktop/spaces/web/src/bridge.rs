@@ -3,6 +3,7 @@
 
 pub(crate) mod fleets;
 pub(crate) mod issues;
+mod manifest_cache;
 pub(crate) mod protocol;
 pub(crate) mod runtime;
 pub(crate) mod secrets;
@@ -32,6 +33,7 @@ const DENIED: &str = "Permission denied. Allow this action in the board's Subspa
 
 pub(crate) struct Bridge {
     manifest: Manifest,
+    manifest_cache: manifest_cache::ManifestCache,
     root: PathBuf,
     identity: String,
     /// Whose the page's own secrets are: the app's install source.
@@ -77,10 +79,12 @@ impl Bridge {
         };
         let manifest = manifest::read(root).ok()??;
         let identity = manifest.identity(root);
+        let manifest_cache = manifest_cache::ManifestCache::new();
         Some(Self {
             owner: secrets::Owner::of_entry(&identity, &board.source, &board.id, entry),
             identity,
             manifest,
+            manifest_cache,
             root: root.clone(),
             origin: app_origin(&board.id),
             badge: None,
@@ -155,10 +159,8 @@ impl Bridge {
     }
 
     // Revalidate only at the request boundary, never in a render path.
-    fn manifest_current(&self) -> bool {
-        manifest::read(&self.root).is_ok_and(|current| {
-            current.is_some_and(|manifest| manifest.identity(&self.root) == self.identity)
-        })
+    fn manifest_current(&mut self) -> bool {
+        self.manifest_cache.is_current(&self.root, &self.identity)
     }
 
     pub(crate) fn enter_document(&mut self, epoch: u64) {

@@ -10,7 +10,7 @@ use subspace_framework::client_github::PinnedWork;
 use subspace_framework::client_github::copilot_agent_sessions::{self, SessionLog};
 use subspace_framework::core::http::{Error, status};
 use subspace_framework::core::task_state::is_active;
-use subspace_framework::dashboard::{full_text, full_text_service, prefs};
+use subspace_framework::dashboard::{full_text, full_text_service};
 
 use crate::CopilotAgents;
 use crate::actions::say;
@@ -152,12 +152,11 @@ impl CopilotAgents {
         let mut reload = false;
         match loaded {
             Ok((log, fresh, identity)) if shows(shown.as_ref(), &identity) => {
-                let key = logs::account_key(&identity.account_id, &open.cache_key);
-                let text = fresh.then(|| logs::encode(&key, &log)).flatten();
-                open.state = LogState::Ready(log);
-                if let Some(text) = text {
-                    prefs::write_cache(logs::CACHE_FILE, text, cx);
+                if fresh {
+                    let key = logs::account_key(&identity.account_id, &open.cache_key);
+                    logs::persist_for_account(key, log.clone(), cx);
                 }
+                open.state = LogState::ready(log);
             }
             Ok(_) => {
                 open.state = LogState::Unavailable;

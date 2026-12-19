@@ -2,7 +2,7 @@
 //! A full load reads the repositories one after another and shows each as it
 //! arrives, so a slow repository does not hold back the others.
 
-mod fetch;
+pub(crate) mod fetch;
 pub(crate) mod mapping;
 
 use std::time::Instant;
@@ -125,23 +125,29 @@ impl Actions {
                 })
                 .await
                 .map(std::sync::Arc::new);
-            for repo in &repos {
-                let repo = repo.clone();
-                let (client, login, cache) = (client.clone(), login.clone(), cache.clone());
-                let result = cx
-                    .background_spawn(async move {
-                        let result = fetch::repository(&client, &login, &repo);
-                        if let Some(cache) = cache {
-                            cache.publish(&result);
-                        }
-                        result
+            for chunk in repos.chunks(fetch::MAX_CONCURRENT_REQUESTS) {
+                let tasks: Vec<_> = chunk
+                    .iter()
+                    .map(|repo| {
+                        let repo = repo.clone();
+                        let (client, login, cache) = (client.clone(), login.clone(), cache.clone());
+                        cx.background_spawn(async move {
+                            let result = fetch::repository(&client, &login, &repo);
+                            if let Some(cache) = cache {
+                                cache.publish(&result);
+                            }
+                            result
+                        })
                     })
-                    .await;
-                if this
-                    .update(cx, |this, cx| this.apply_repo(generation, result, cx))
-                    .is_err()
-                {
-                    return;
+                    .collect();
+                for task in tasks {
+                    let result = task.await;
+                    if this
+                        .update(cx, |this, cx| this.apply_repo(generation, result, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
             }
             _ = this.update(cx, |this, cx| {

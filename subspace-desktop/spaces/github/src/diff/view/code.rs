@@ -1,7 +1,5 @@
 //! The virtual list of code rows: file headers, notes, hunk gaps and lines.
 
-use std::sync::Arc;
-
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -13,64 +11,17 @@ use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::feedback;
 use subspace_framework::dashboard::panel::IconName;
 
-use super::super::highlight::{self, Runs};
 use super::super::model::{DiffLine, DiffRow, Layout, LineKind, file_at};
 use super::full_line::LineSource;
 use super::{CODE_FONT_PX, DiffView, NO_RUNS, SPLIT_DIVIDER_W_PX, Text, code_row_height};
 
+mod highlights;
 mod lines;
 mod rows;
 
 use lines::{split_half, unified_line};
 
 impl DiffView {
-    pub(super) fn patch_runs(&self, file: usize, line: usize) -> &Runs {
-        self.highlights
-            .get(&file)
-            .and_then(|runs| runs.get(line))
-            .unwrap_or(NO_RUNS)
-    }
-
-    /// Colours the files of rows `range` the first time they show.
-    pub(super) fn prepare_highlights(&mut self, range: std::ops::Range<usize>, cx: &Context<Self>) {
-        let theme = &cx.theme().highlight_theme;
-        if self.highlight_theme.as_ref() != Some(theme) {
-            self.highlights.clear();
-            self.context_highlights.clear();
-            self.highlight_theme = Some(theme.clone());
-        }
-        let mut files: Vec<usize> = self.rows
-            [range.start.min(self.rows.len())..range.end.min(self.rows.len())]
-            .iter()
-            .filter_map(|row| match *row {
-                DiffRow::Line { file, .. }
-                | DiffRow::Split { file, .. }
-                | DiffRow::Context { file, .. } => Some(file),
-                _ => None,
-            })
-            .collect();
-        files.dedup();
-        for file in files {
-            let Some(view) = self.files.get(file) else {
-                continue;
-            };
-            let Some(language) = highlight::language(&view.file.path) else {
-                continue;
-            };
-            self.highlights.entry(file).or_insert_with(|| {
-                Arc::new(highlight::highlight(language, &view.patch.lines, &**theme))
-            });
-            if let (false, Some(Text::Ready(lines))) = (
-                self.context_highlights.contains_key(&file),
-                self.texts.get(&file),
-            ) {
-                let shown: Vec<String> = lines.iter().map(|line| highlight::shown(line)).collect();
-                let runs = highlight::side_runs(language, &shown, &**theme);
-                self.context_highlights.insert(file, Arc::new(runs));
-            }
-        }
-    }
-
     pub(super) fn code_row(
         &self,
         index: usize,

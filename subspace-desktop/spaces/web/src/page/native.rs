@@ -13,6 +13,7 @@ use crate::policy::navigation_allowed;
 
 #[cfg(feature = "agentsview")]
 mod agentsview;
+mod asset_pool;
 #[cfg(target_os = "macos")]
 mod cookies;
 #[cfg(target_os = "macos")]
@@ -304,8 +305,8 @@ fn install_bridge<'a>(
         })
 }
 
-/// Serve the board's app folder at its private origin. Each request reads
-/// its file on its own thread, off the UI thread.
+/// Serve the board's app folder at its private origin on a per-view bounded
+/// asset pool, off the UI thread.
 fn serve_app<'a>(
     builder: wry::WebViewBuilder<'a>,
     app: &AppFolder,
@@ -314,16 +315,20 @@ fn serve_app<'a>(
     let root = app.root.clone();
     let bridge_enabled = app.bridge_enabled;
     let board = board.to_owned();
-    builder.with_asynchronous_custom_protocol(APP_SCHEME.into(), move |_, request, responder| {
-        let (root, board) = (root.clone(), board.clone());
-        let method = request.method().as_str().to_owned();
-        let uri = request.uri().to_string();
-        std::thread::spawn(move || {
+    let pool = asset_pool::AssetPool::for_view(
+        move |(method, uri, responder): (String, String, wry::RequestAsyncResponder)| {
             responder.respond(response(
                 serve(&root, &board, &method, &uri),
                 bridge_enabled,
-            ))
-        });
+            ));
+        },
+    );
+    builder.with_asynchronous_custom_protocol(APP_SCHEME.into(), move |_, request, responder| {
+        let method = request.method().as_str().to_owned();
+        let uri = request.uri().to_string();
+        if let Err((_method, _uri, responder)) = pool.try_dispatch((method, uri, responder)) {
+            responder.respond(response(crate::app::overloaded(), bridge_enabled));
+        }
     })
 }
 
