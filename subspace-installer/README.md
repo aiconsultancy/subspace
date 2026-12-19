@@ -3142,6 +3142,32 @@ stops and depends on no other fleet service.
 `subspace-fleet-engineer-daily.timer` runs the same check once a day, even if
 the service has stopped.
 
+### Chief Engineer acceptance
+
+Prove the Engineer on a disposable fleet VM, never on one that does work.
+Mark the VM with `sudo touch /etc/subspace-disposable`, then run each
+scenario as root from the installer copy on the VM:
+
+```sh
+sudo /opt/subspace/bootstrap/subspace-installer/tests/engineer_acceptance.sh break-gateway --yes
+```
+
+| Scenario | What it proves |
+| --- | --- |
+| `break-gateway` | Makes the gateway's settings file unreadable to the gateway and stops it, then waits (`--minutes`, 20 by default) with no operator action until the Engineer restores the file's mode, the gateway, its dashboard socket and an officer request. |
+| `after-reboot` | Run after you reboot the VM: the Engineer started at boot before anyone signed in, then `break-gateway` again. |
+| `reinstall` | Reruns the installer with the installed inputs and compares accounts, units, groups, every fleet account's `sudo -l`, the sudoers rule and the Engineer's state row counts. |
+| `queued-report` | Blocks the Engineer's IRC connection with a temporary nftables rule, causes a fault, checks the report is queued, unblocks IRC and checks it is sent exactly once. |
+| `inventory` | Saves `engineer_inventory.py`'s JSON, when it is installed. It changes nothing and needs neither the marker nor `--yes`. |
+
+Every other scenario refuses without both `--yes` and the marker. Each run
+writes its commands, timings, unit states, the Engineer's run records and
+the outcome to its own folder under `/root/engineer-acceptance/` and prints
+the folder. Before it finishes it replaces hostnames, IP addresses, tokens,
+passwords, URL credentials and the names of officers and accounts. Pass
+`--keep NAME` for a fixture name that may stay. Check the evidence before
+you share it.
+
 ## Crew quota
 
 Set `usage.reportChannel` to a Slack channel that the rear admiral can post
