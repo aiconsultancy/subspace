@@ -91,12 +91,12 @@ caller=$(pwd -P)
 [[ -z $secrets || $secrets == /* ]] || secrets=$caller/$secrets
 [[ -z $app_secrets || $app_secrets == /* ]] || app_secrets=$caller/$app_secrets
 cd /
-# Officers with the API's agent listener get the generic Subspace API skill (lib/roles.py), which the
-# payload carries beside the installer. Say which file is missing rather than failing the render later.
-api_skill=$here/../agent-skills/opencode/subspace-tracker/SKILL.md
-if [[ $action != uninstall && ! -f $api_skill ]] &&
-    python3 -c 'import json, sys; sys.exit(0 if (json.load(open(sys.argv[1])).get("api") or {}).get("agentUrl") else 1)' "$config" 2>/dev/null; then
-    die 'The Subspace API skill agent-skills/opencode/subspace-tracker/SKILL.md is missing, and api.agentUrl needs it. Copy agent-skills/ beside subspace-installer/, or remove api.agentUrl.'
+# Officers with the API's agent listener get the generic Subspace API skill (lib/roles.py), the payload's optional
+# entry beside the installer. Say which file is missing rather than failing the render later.
+if [[ $action != uninstall ]] &&
+    python3 -c 'import json, sys; sys.exit(0 if (json.load(open(sys.argv[1])).get("api") or {}).get("agentUrl") else 1)' "$config" 2>/dev/null &&
+    missing=$(python3 "$here/lib/payload.py" --missing) && [[ -n $missing ]]; then
+    die "The Subspace API skill ${missing#../} is missing, and api.agentUrl needs it. Copy agent-skills/ beside subspace-installer/, or remove api.agentUrl."
 fi
 if ! "$dry_run"; then
     (( EUID == 0 )) || die 'Run the installer as root.'
@@ -129,19 +129,25 @@ if "$dry_run"; then
     exit
 fi
 
-exec 9>/run/lock/subspace-fleet.lock
-if "$wait_for_install_lock"; then
-    flock 9
-elif flock -n -E 75 9; then
-    :
-else
-    code=$?
-    if (( code == 75 )); then
-        installer_lock_busy=true
-        printf 'subspace-fleet: installer lock held\n' >&2
+# Take the installer's lock on file descriptor 9, which it holds until it exits: wait for it, or with --no-wait
+# exit 75 when another fleet installer holds it.
+acquire_install_lock() {
+    local code
+    exec 9>"$1"
+    if "$wait_for_install_lock"; then
+        flock 9
+    elif flock -n -E 75 9; then
+        :
+    else
+        code=$?
+        if (( code == 75 )); then
+            installer_lock_busy=true
+            printf 'subspace-fleet: installer lock held\n' >&2
+        fi
+        exit "$code"
     fi
-    exit "$code"
-fi
+}
+acquire_install_lock /run/lock/subspace-fleet.lock
 if ! "$no_systemd"; then
     [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
 fi
@@ -161,14 +167,10 @@ install_file() {
     fi
 }
 
-# The installed payload's sources, relative to $here: lib/payload.list's, and the API skill when it is present. An
+# The installed payload's rows (lib/payload.list), sources relative to $here, without absent optional files. An
 # unattended repair checks a bootstrap against lib/installer-payload.sha256 before reusing that bootstrap.
 payload_rows() {
-    python3 "$here/lib/payload.py" || return
-    # The generic Subspace API skill that officers with the API's agent listener receive (lib/roles.py).
-    if [[ -f $api_skill ]]; then
-        printf '%s\n' '../agent-skills/opencode/subspace-tracker/SKILL.md lib/agent-skills/subspace-tracker/SKILL.md 0644'
-    fi
+    python3 "$here/lib/payload.py"
 }
 
 install_payload_files() {

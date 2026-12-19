@@ -1,6 +1,6 @@
-# The fleet installer's payload, one file per line: <source> <installed path> <mode>. The source is relative to
-# subspace-installer/ and the installed path to /opt/subspace-fleet; an installed path of - means the installer
-# reads the file where it is. install.sh installs these and lists every one in lib/installer-payload.sha256, which
+# The fleet installer's payload, one file per line: <source> <installed path> <mode> [optional]. The source is
+# relative to subspace-installer/ and the installed path to /opt/subspace-fleet; an installed path of - means the
+# installer reads the file where it is. An optional file is installed and listed only when it is present. install.sh installs these and lists every one in lib/installer-payload.sha256, which
 # the Chief Engineer checks a bootstrap against; dispatch.py ships them all to a VM.
 install.sh - -
 lib/payload.list - -
@@ -53,3 +53,6 @@ lib/roles/captain/TOOLS.md lib/roles/captain/TOOLS.md 0644
 lib/roles/captain/WORKSPACE.md lib/roles/captain/WORKSPACE.md 0644
 lib/roles/crew/AGENTS.md lib/roles/crew/AGENTS.md 0644
 lib/roles/crew/SKILL.md lib/roles/crew/SKILL.md 0644
+# The generic Subspace API skill that officers with the API's agent listener receive (lib/roles.py), from
+# agent-skills/ beside subspace-installer/. dispatch.py does not ship it.
+../agent-skills/opencode/subspace-tracker/SKILL.md lib/agent-skills/subspace-tracker/SKILL.md 0644 optional
