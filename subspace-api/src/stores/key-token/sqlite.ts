@@ -37,6 +37,13 @@ export function keyTokenStoreSqlite(db: SqliteDatabase): KeyTokenStore {
     claim: (claim) => claimTokenSqlite(db, claim),
     touch: (credentialId) =>
       Effect.gen(function* () {
+        // Check via a lock-free WAL read first so steady-state requests avoid taking the write lock.
+        const [existing] = yield* db
+          .select({ lastUsedAt: schema.agentCredentials.lastUsedAt })
+          .from(schema.agentCredentials)
+          .where(eq(schema.agentCredentials.id, credentialId))
+          .limit(1);
+        if (existing?.lastUsedAt && Date.now() - existing.lastUsedAt.getTime() < 60 * 1000) return;
         yield* db
           .update(schema.agentCredentials)
           .set({ lastUsedAt: schema.epochMilliseconds })
