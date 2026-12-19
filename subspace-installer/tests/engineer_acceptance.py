@@ -147,7 +147,7 @@ class Harness:
     # The Engineer's view ---------------------------------------------------------------------------------------
 
     def rows(self, sql, *args):
-        with closing(sqlite3.connect(f"file:{self.database}?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True)) as db:
             return db.execute(sql, args).fetchall()
 
     def last_pass(self):
@@ -249,7 +249,14 @@ class Harness:
                 "groups": sorted(self.run("getent", "group", capture=True).stdout.splitlines()),
                 "sudo": {user: self.run("sudo", "-n", "-l", "-U", user, capture=True).stdout
                          for user in users if user.startswith("ss-")},
-                "sudoers": hashlib.sha256(self.paths.sudoers.read_bytes()).hexdigest(), "state": state}
+                "sudoers": self.sudoers_digest(), "state": state}
+
+    def sudoers_digest(self):
+        try:
+            return hashlib.sha256(self.paths.sudoers.read_bytes()).hexdigest()
+        except OSError as error:
+            self.log(f"the Engineer's sudoers drop-in is unreadable: {error.strerror or type(error).__name__}")
+            return None
 
     def reinstall(self):
         before = self.snapshot()
@@ -262,6 +269,8 @@ class Harness:
             (self.out / f"{phase}.json").write_text(json.dumps(
                 {**snap, "sudo": {names.get(user, user): rights for user, rights in snap["sudo"].items()}}, indent=1))
         problems = [] if repair.status.value == "applied" else ["the installer did not complete"]
+        problems += [f"the sudoers drop-in is missing {phase}" for phase, snap in (("before", before), ("after", after))
+                     if snap["sudoers"] is None]
         problems += [f"duplicate {key}" for key in ("users", "units") if len(set(after[key])) != len(after[key])]
         problems += [f"{key} changed" for key in ("users", "units", "groups", "sudo", "sudoers")
                      if before[key] != after[key]]

@@ -264,6 +264,44 @@ class AcceptanceDryRun(unittest.TestCase):
                       self.vm.calls)
         self.assertIn("queued, then sent, with no report left uncertain", text)
 
+    def test_queued_report_waits_for_the_gateways_report_not_an_earlier_irc_one(self):
+        original = self.vm.engineer
+
+        def irc_first(report="sent"):
+            # Blocked IRC is itself a fault: its report is queued before the gateway repair's.
+            with sqlite3.connect(self.db) as db:
+                db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) VALUES "
+                           "('IRC', ?, 'unreachable', 'request did not succeed', 'observe', 'observed')",
+                           (int(self.clock()),))
+                irc = db.execute("SELECT max(id) FROM runs").fetchone()[0]
+                db.execute("INSERT INTO reports VALUES (?, 'Engineer IRC report', 'queued')", (irc,))
+            original(report)
+        self.vm.engineer = irc_first
+        status, outcome, text = self.run_scenario("queued-report", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"), text)
+        with sqlite3.connect(self.db) as db:
+            (gateway_run,), = db.execute("SELECT id FROM runs WHERE target=?", (GATEWAY,))
+            (irc_run,), = db.execute("SELECT id FROM runs WHERE target='IRC'")
+        self.assertLess(irc_run, gateway_run)
+        self.assertIn(f"report {gateway_run} queued, then sent", text)
+        self.assertIn(f"waiting up to 1 min: report {gateway_run} is sent", text)
+
+    def test_a_missing_sudoers_rule_fails_reinstall_with_a_reason(self):
+        self.paths.sudoers.unlink()
+        status, outcome, text = self.run_scenario("reinstall", "--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("the sudoers drop-in is missing before", outcome)
+        self.assertIn("sudoers drop-in is unreadable: No such file or directory", text)
+
+    def test_state_database_paths_with_special_characters_open_read_only(self):
+        harness = acceptance.Harness("inventory", 1, [], self.paths, run=self.vm)
+        special = self.db.with_name("state #1?.sqlite3")
+        self.db.rename(special)
+        harness.database = special
+        self.assertEqual(harness.rows("SELECT COUNT(*) FROM runs"), [(0,)])
+        with self.assertRaises(sqlite3.OperationalError):
+            harness.rows("INSERT INTO status VALUES ('x', 'y')")
+
     def test_a_failed_nft_cleanup_is_reported_and_fails(self):
         self.vm.nft_delete_code = 1
         status, outcome, text = self.run_scenario("queued-report", "--yes")
