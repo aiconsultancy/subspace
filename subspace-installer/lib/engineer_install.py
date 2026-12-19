@@ -1,20 +1,25 @@
-"""The installer's side of the Chief Engineer: its settings, IRC credential, units and sudoers rule. runtime.py
-passes in its helpers and paths as a Kit, so this module imports nothing from it."""
+"""The installer's side of the Chief Engineer: its IRC credential, settings, units and sudoers rule. Like web.py,
+it returns what to install and runtime.py makes the account and writes the files."""
 
-from dataclasses import dataclass
+from contextlib import nullcontext
+import json
 import os
 from pathlib import Path
 import re
 import secrets
 import subprocess
 import sys
-from typing import Callable
+
+from agent_files import private_directory, private_file
+from toolchains import Invalid, require
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
 # Its IRC account. The Engineer's own service checks it as a fleet slug, so it takes no underscore.
 ACCOUNT = r"[a-z][a-z0-9-]{0,31}"
 IRC_PASSWORD = ("engineer", "irc-password")
+# The model the Engineer will use unless engineer.model names another.
+DEFAULT_MODEL = "claude-proxy/claude-opus-5-5"
 SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
@@ -25,59 +30,19 @@ SETUP_INPUTS = Path("/root/fleet")
 SETUP_PAYLOAD = Path("/opt/subspace/bootstrap")
 
 
-@dataclass(frozen=True)
-class Kit:
-    """runtime.py's helpers and paths, built when used so tests can give plain fakes instead."""
-    write: Callable
-    account: Callable
-    json_text: Callable
-    read_json: Callable
-    require: Callable
-    fields: Callable
-    pattern: Callable
-    boolean: Callable
-    channel: Callable
-    dedicated_irc_account: Callable
-    irc_password: Callable
-    service_irc: Callable
-    stargate_checkout: Callable
-    git_url: str
-    model: str
-    default_model: str
-    etc: Path
-    state: Path
-    systemd: Path
-    app: Path
-    prefix: str
-
-
-def config(kit, value, irc, agents, medical):
-    """The Engineer's settings, or None while it is off (the default)."""
-    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository"
-    value = kit.fields(value, "engineer", allowed)
-    if not kit.boolean(value.get("enabled", False)):
-        return None
-    kit.require("account" in value, "engineer.account is required when the Chief Engineer is on.")
-    account_name = kit.dedicated_irc_account(value["account"], "engineer", irc, agents, ACCOUNT,
-                                             [medical["account"]] if medical else [])
-    interval = value.get("checkIntervalSeconds", 300)
-    kit.require(type(interval) is int and 60 <= interval <= 86400,
-                "Engineer checkIntervalSeconds must be between 60 and 86400.")
-    repository = value.get("deploymentRepository")
-    return {"account": account_name, "channel": kit.channel(value.get("channel", irc["starbaseChannel"])),
-            "checkIntervalSeconds": interval,
-            "model": kit.pattern(value.get("model", kit.default_model), kit.model, "engineer model"),
-            "deploymentRepository": None if repository is None else kit.pattern(
-                repository, kit.git_url, "engineer deploymentRepository Git URL")}
-
-
-def snapshot(kit, cfg, supplied, previous, prune):
-    """The Engineer's IRC credential. A supplied password wins; local IRC gets a generated one, kept even when
-    pruned, which a remote server never takes."""
-    engineer = {} if prune and not cfg["engineer"] else dict(previous.get("engineer", {}))
+def credentials(cfg, directory, previous, prune):
+    """The Engineer's IRC credential, from <directory>/engineer/irc-password when supplied. Without one, a local
+    server's generated password is kept, or made; a remote server takes only a supplied one. A prune keeps only a
+    generated password. runtime.py checks the password against the server's rules."""
     if not cfg["engineer"]:
-        return engineer
-    key = IRC_PASSWORD[-1]
+        return {} if prune else dict(previous)
+    key, supplied = IRC_PASSWORD[-1], None
+    with private_directory(directory) if directory else nullcontext() as root:
+        if root is not None:
+            with private_directory(IRC_PASSWORD[0], root) as engineer_dir:
+                if engineer_dir is not None:
+                    supplied = private_file(key, optional=True, dir_fd=engineer_dir)
+    engineer = {} if prune and not previous.get("generated") else dict(previous)
     local = cfg["irc"]["mode"] == "local"
     if supplied is not None:
         engineer = {key: supplied.decode("utf-8").removesuffix("\n").removesuffix("\r"), "generated": False}
@@ -85,44 +50,50 @@ def snapshot(kit, cfg, supplied, previous, prune):
         engineer = {}
     if local and key not in engineer:
         engineer = {key: secrets.token_urlsafe(32), "generated": True}
-    kit.require(key in engineer, f"Supply {key} in the engineer secrets directory.")
-    kit.irc_password(engineer[key], cfg["irc"], "engineer IRC password")
+    require(key in engineer, f"Supply {key} in the engineer secrets directory.")
     return engineer
 
 
-def rule(kit):
+def rule():
     """The rule's path, refused if a directory holds it."""
     path = SUDOERS_D / USER
-    kit.require(path.is_symlink() or not path.is_dir(), f"{path} is a directory, not the Chief Engineer's rule.")
+    require(path.is_symlink() or not path.is_dir(), f"{path} is a directory, not the Chief Engineer's rule.")
     return path
 
 
-def check_sudo(kit):
-    """Before anything is written: sudo must be installed, and read the drop-in directory the rule goes in."""
+def check_sudo(identity_ok):
+    """Before anything is written: sudo is installed and reads the drop-in directory the rule goes in, and an
+    existing ss-fleet-engineer is this fleet's (identity_ok). A re-created account loses the rule at once."""
     for program in (VISUDO, SUDO):
-        kit.require(os.access(program, os.X_OK), f"The Chief Engineer needs sudo: {program} is not executable.")
+        require(os.access(program, os.X_OK), f"The Chief Engineer needs sudo: {program} is not executable.")
+    require(SUDOERS_D.is_dir() and not SUDOERS_D.is_symlink(), f"The Chief Engineer needs the directory {SUDOERS_D}.")
     sudoers = SUDOERS.read_text() if SUDOERS.is_file() else ""
-    kit.require(re.search(rf"(?m)^[@#]includedir[ \t]+{re.escape(str(SUDOERS_D))}/?[ \t]*$", sudoers),
-                f"The Chief Engineer needs {SUDOERS} to include {SUDOERS_D} (@includedir {SUDOERS_D}).")
-    rule(kit)
+    require(re.search(rf"(?m)^[@#]includedir[ \t]+{re.escape(str(SUDOERS_D))}/?[ \t]*$", sudoers),
+            f"The Chief Engineer needs {SUDOERS} to include {SUDOERS_D} (@includedir {SUDOERS_D}).")
+    rule()
+    if not identity_ok:
+        revoke_sudo()
+        raise Invalid(f"Linux user {USER} is outside this fleet, so its sudo rule was removed. Resolve the account "
+                      "collision.")
 
 
-def revoke_sudo(kit):
+def revoke_sudo():
     """Remove the rule. sudo reads it at each use, so nothing needs a restart."""
-    rule(kit).unlink(missing_ok=True)
+    rule().unlink(missing_ok=True)
 
 
-def grant_sudo(kit):
-    """Install the rule, checked by visudo under write()'s dotted temporary name, which sudo's includedir skips."""
+def grant_sudo(write):
+    """Install the rule through runtime.py's write(), checked by visudo under its dotted temporary name, which
+    sudo's includedir skips."""
     def visudo(path):
         checked = subprocess.run([VISUDO, "-c", "-q", "-f", str(path)], check=False,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        kit.require(checked.returncode == 0, "visudo refused the Chief Engineer's sudoers rule.")
+        require(checked.returncode == 0, "visudo refused the Chief Engineer's sudoers rule.")
 
-    kit.write(rule(kit), SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
+    write(rule(), SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
 
 
-def payload_source(kit):
+def payload_source(git_url):
     """The payload's source.json, written by the host installers (#468, INSTALL.md): repo, an HTTPS URL or null;
     commit, a full SHA or null, returned as ref; localChanges, a boolean or null. Descriptive only: anything missing
     or invalid, such as an SSH URL, is unknown, with a warning, and never stops an install."""
@@ -131,15 +102,15 @@ def payload_source(kit):
     if not path.exists():
         return origin
     try:
-        record = kit.read_json(path)
-    except ValueError:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
         record = None
     if not isinstance(record, dict):
         print(f"subspace-fleet: warning: {path} is not a readable JSON object; the Subspace source is unknown.",
               file=sys.stderr)
         return origin
     ignored = []
-    for key, field, expression in (("repo", "repo", kit.git_url), ("ref", "commit", r"[0-9a-f]{40}")):
+    for key, field, expression in (("repo", "repo", git_url), ("ref", "commit", r"[0-9a-f]{40}")):
         value = record.get(field)
         if isinstance(value, str) and re.fullmatch(expression, value):
             origin[key] = value
@@ -151,54 +122,43 @@ def payload_source(kit):
     return origin
 
 
-def units(kit, cfg, credentials, others):
-    """The Engineer's settings and units, or nothing while it is off; its account and state stay. Its service depends
-    on no other fleet unit and has no sandbox that would stop sudo, so it runs whatever else has failed."""
-    path = kit.etc / "engineer.json"
-    engineer = cfg["engineer"]
-    if engineer is None:
-        path.unlink(missing_ok=True)
-        return []
-    home = kit.account(USER, kit.state / "engineer")
-    stargate = cfg["stargate"]
+def unit_files(home, config, app, prefix):
+    """{unit: text} for the Engineer's service and daily check. The service depends on no other fleet unit and has
+    no sandbox that would stop sudo, so it runs whatever else has failed."""
+    service, daily = f"{prefix}engineer.service", f"{prefix}engineer-daily"
+    command = f"/usr/bin/python3 {app}/lib/engineer.py {{}} --config {config}"
+    common = [f"User={USER}", f"WorkingDirectory={home}", "UMask=0077",
+              "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+    return {
+        service: "\n".join(["[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
+                            "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
+                            f"ExecStart={command.format('run')}", "", "[Install]", "WantedBy=multi-user.target", ""]),
+        f"{daily}.service": "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
+                                       "Type=oneshot", *common, f"ExecStart={command.format('check')}", ""]),
+        f"{daily}.timer": "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
+                                     "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
+                                     "[Install]", "WantedBy=timers.target", ""]),
+    }
+
+
+def settings(cfg, home, irc, units, etc, app, stargate_checkout, git_url):
+    """engineer.json: the fleet, its inputs, each component's source, the units to watch and the IRC sign-in."""
+    engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
-        "subspace": {"checkout": str(SETUP_PAYLOAD), **payload_source(kit)},
-        "stargate": {"checkout": str(kit.stargate_checkout(stargate["ref"])), "repo": stargate["repo"],
-                     "ref": stargate["ref"]},
+        "subspace": {"checkout": str(SETUP_PAYLOAD), **payload_source(git_url)},
+        "stargate": {"checkout": str(stargate_checkout), "repo": stargate["repo"], "ref": stargate["ref"]},
     }
     if cfg["irc"]["mode"] == "local":
         compose = cfg["irc"]["compose"]
-        components["irc"] = {"checkout": str(kit.app / "src" / f"irc-{compose['ref']}"), "repo": compose["repo"],
+        components["irc"] = {"checkout": str(app / "src" / f"irc-{compose['ref']}"), "repo": compose["repo"],
                              "ref": compose["ref"]}
     repository = engineer["deploymentRepository"]
-    service, daily = f"{kit.prefix}engineer.service", f"{kit.prefix}engineer-daily"
-    command = f"/usr/bin/python3 {kit.app}/lib/engineer.py {{}} --config {path}"
-    settings = {
-        "fleet": cfg["slug"], "stateDir": str(home), "fleetConfig": str(kit.etc / "fleet.json"),
+    return {
+        "fleet": cfg["slug"], "stateDir": str(home), "fleetConfig": str(etc / "fleet.json"),
         # Guided setup's answers, there only on a fleet it set up.
         "setupInputs": str(SETUP_INPUTS),
         # The Engineer clones the deployment repository here itself.
         "deploymentRepository": str(home / "deployment") if repository else None,
-        "deploymentRepositoryUrl": repository, "components": components,
-        "units": [*others, service, f"{daily}.service", f"{daily}.timer"],
-        "irc": kit.service_irc(cfg, engineer["account"], engineer["channel"], credentials[IRC_PASSWORD[-1]]),
+        "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": engineer["model"],
     }
-    kit.write(path, kit.json_text(settings), 0o640, USER)
-    common = [f"User={USER}", f"WorkingDirectory={home}", "UMask=0077",
-              "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
-    kit.write(kit.systemd / service, "\n".join([
-        "[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
-        "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
-        f"ExecStart={command.format('run')}", "", "[Install]", "WantedBy=multi-user.target", "",
-    ]), 0o644)
-    kit.write(kit.systemd / f"{daily}.service", "\n".join([
-        "[Unit]", "Description=Subspace Chief Engineer daily check", "",
-        "[Service]", "Type=oneshot", *common, f"ExecStart={command.format('check')}", "",
-    ]), 0o644)
-    kit.write(kit.systemd / f"{daily}.timer", "\n".join([
-        "[Unit]", "Description=Subspace Chief Engineer daily check", "",
-        "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
-        "[Install]", "WantedBy=timers.target", "",
-    ]), 0o644)
-    return [service, f"{daily}.service", f"{daily}.timer"]
