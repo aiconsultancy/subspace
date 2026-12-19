@@ -141,19 +141,27 @@ export function preloadDecisionListReads<
     readonly preloadDocumentTypes: (
       refs: readonly NonNullable<ReturnType<typeof approvalTarget>>["target"][],
     ) => Effect.Effect<void, unknown>;
+    readonly preloadPlacements: (initiativeIds: readonly string[]) => Effect.Effect<void, unknown>;
   },
 >(reads: R, items: readonly DecisionJoin[]) {
   return Effect.gen(function* () {
     const memberIds: string[] = [];
     const targetRefs: NonNullable<ReturnType<typeof approvalTarget>>["target"][] = [];
+    const initiativeIds: string[] = [];
     for (const { decision, project } of items) {
       if (decision.assigneeId) memberIds.push(decision.assigneeId);
       for (const userId of Object.values(project.humanApprovalApprovers)) memberIds.push(userId);
       const approval = approvalTarget(decision.choices);
-      if (approval) targetRefs.push(approval.target);
+      if (approval) {
+        targetRefs.push(approval.target);
+        if (project.initiativeId && decision.status === "proposed" && !project.archivedAt) {
+          initiativeIds.push(project.initiativeId);
+        }
+      }
     }
     if (memberIds.length) yield* reads.preloadMembers(memberIds);
     if (targetRefs.length) yield* reads.preloadDocumentTypes(targetRefs);
+    if (initiativeIds.length) yield* reads.preloadPlacements(initiativeIds);
   });
 }
 

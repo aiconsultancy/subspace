@@ -27,6 +27,7 @@ export type CachedApprovalReads = ApprovalReads & {
   readonly preloadDocumentTypes: (
     refs: readonly ApprovalTargetRef[],
   ) => Effect.Effect<void, unknown>;
+  readonly preloadPlacements: (initiativeIds: readonly string[]) => Effect.Effect<void, unknown>;
 };
 
 export function decisionApprovalReadsSqlite(
@@ -43,6 +44,7 @@ export function decisionApprovalReadsSqlite(
   const canReadTargetCache = new WeakMap<InitiativePolicy, Map<string, boolean>>();
   const candidateCache = new Map<string, boolean>();
   return {
+    preloadPlacements: (initiativeIds) => candidateReads.preloadPlacements(initiativeIds),
     preloadMembers: (ids) => {
       const missing = [...new Set(ids.map((id) => id.toLowerCase()))].filter(
         (id) => !memberCache.has(id),

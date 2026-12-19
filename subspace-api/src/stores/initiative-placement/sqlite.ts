@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { initiativeFleets, initiatives } from "../../db/sqlite-schema";
@@ -11,20 +11,30 @@ const AncestorIds = Schema.fromJsonString(Schema.Array(Uuid));
 export function initiativePlacementsSqlite(
   db: Pick<SqliteDatabase, "all">,
   organisationId: string,
-  selector: { id: string } | { name: string } | { fleetId: string },
+  selector: { id: string } | { ids: readonly string[] } | { name: string } | { fleetId: string },
 ) {
+  if ("ids" in selector && !selector.ids.length) {
+    return Effect.succeed<
+      { id: string; archived: boolean; fleetId: string | null; ancestorIds: string[] }[]
+    >([]);
+  }
   const org = organisationId.toLowerCase();
   const match =
     "id" in selector
       ? eq(initiatives.id, selector.id.toLowerCase())
-      : "fleetId" in selector
-        ? sql`(${initiatives.fleetId} = ${selector.fleetId.toLowerCase()} or exists (
-          select 1 from ${initiativeFleets}
-          where ${initiativeFleets.organisationId} = ${initiatives.organisationId}
-            and ${initiativeFleets.initiativeId} = ${initiatives.id}
-            and ${initiativeFleets.fleetId} = ${selector.fleetId.toLowerCase()}
-        ))`
-        : eq(initiatives.name, selector.name);
+      : "ids" in selector
+        ? inArray(
+            initiatives.id,
+            selector.ids.map((id) => id.toLowerCase()),
+          )
+        : "fleetId" in selector
+          ? sql`(${initiatives.fleetId} = ${selector.fleetId.toLowerCase()} or exists (
+            select 1 from ${initiativeFleets}
+            where ${initiativeFleets.organisationId} = ${initiatives.organisationId}
+              and ${initiativeFleets.initiativeId} = ${initiatives.id}
+              and ${initiativeFleets.fleetId} = ${selector.fleetId.toLowerCase()}
+          ))`
+          : eq(initiatives.name, selector.name);
   return db
     .all<{ id: string; archived: number; fleetId: string | null; ancestorIds: string }>(sql`
       with recursive lineage(candidate_id, id, parent_id, fleet_id, archived, depth, path) as (

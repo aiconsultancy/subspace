@@ -1,6 +1,5 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
-import { maxInitiativeAncestorDepth } from "../../initiative-contract";
 import { problem } from "../../problems";
 
 type Failure = EffectDrizzleQueryError | ReturnType<typeof problem<404>>;
@@ -12,37 +11,6 @@ export type ApprovalPlacement = {
   readonly archived: boolean;
   readonly ancestorIds: readonly string[];
 };
-
-export function buildApprovalPlacements(
-  rows: readonly {
-    readonly id: string;
-    readonly parentId: string | null;
-    readonly archived: boolean;
-  }[],
-): Map<string, ApprovalPlacement> {
-  const byId = new Map(rows.map((row) => [row.id.toLowerCase(), row]));
-  const result = new Map<string, ApprovalPlacement>();
-  for (const row of rows) {
-    const ancestorIds: string[] = [];
-    const seen = new Set<string>();
-    let archived = false;
-    let current: (typeof rows)[number] | undefined = row;
-    let depth = 0;
-    while (current) {
-      const id = current.id.toLowerCase();
-      if (seen.has(id)) break;
-      seen.add(id);
-      if (depth <= maxInitiativeAncestorDepth) {
-        ancestorIds.push(current.id);
-        if (current.archived) archived = true;
-      }
-      current = current.parentId ? byId.get(current.parentId.toLowerCase()) : undefined;
-      depth++;
-    }
-    result.set(row.id.toLowerCase(), { archived, ancestorIds });
-  }
-  return result;
-}
 export type ApprovalCandidate = { readonly userId: string; readonly displayName: string };
 
 /** The reads candidate eligibility makes, in the caller's transaction or read snapshot. */
@@ -62,6 +30,10 @@ export type ApprovalCandidateReads<P extends ApprovalPerson> = {
     people: readonly P[],
     projectId?: string,
   ) => Query<ReadonlySet<string>>;
+};
+
+export type CachedApprovalCandidateReads<P extends ApprovalPerson> = ApprovalCandidateReads<P> & {
+  readonly preloadPlacements: (initiativeIds: readonly string[]) => Query<void>;
 };
 
 export function approvalCandidatesWith<P extends ApprovalPerson>(

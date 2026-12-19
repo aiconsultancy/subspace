@@ -6,7 +6,10 @@ import { openSqlite } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
+import { cursorAfter, encodeInboxCursor, readInboxCursor } from "../src/paging";
+import { approvalCandidateReadsSqlite } from "../src/stores/approval-approvers/sqlite";
 import { sqliteAuditStore } from "../src/stores/audit/sqlite";
+import { readRevisionCursor } from "../src/stores/decision-reads/contract";
 import { listDeploymentStatusesWith } from "../src/stores/github-read-settings/policy";
 import { githubReadSettingsSqlite } from "../src/stores/github-read-settings/sqlite";
 import { issueTimelineWith } from "../src/stores/issue-comments/policy";
@@ -574,6 +577,179 @@ describe("SQL keyset pagination", () => {
               .where(eq(sqlite.users.id, USER));
             const [after] = yield* reader.all<{ data_version: number }>(sql`pragma data_version`);
             expect(after?.data_version).not.toBe(before?.data_version);
+          }),
+        ),
+      );
+    });
+  });
+
+  test("rejects out-of-range timestamp cursors and revision int4 overflows with HTTP 400", async () => {
+    await withSeededDb(async (path) => {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            const member = yield* loadMember(db);
+
+            // 1. readInboxCursor rejects years before 0001 and after 9999 and accepts exact bounds.
+            const filter = { org: ORG, scope: "bounds" };
+            const prePostgresCursor = cursorAfter(filter, `9999999999999999:${ISSUE}`);
+            const farFutureCursor = cursorAfter(filter, `0036719925474099:${ISSUE}`);
+            expect(yield* Effect.flip(readInboxCursor(filter, prePostgresCursor))).toMatchObject({
+              status: 400,
+            });
+            expect(yield* Effect.flip(readInboxCursor(filter, farFutureCursor))).toMatchObject({
+              status: 400,
+            });
+            const minDate = new Date("0001-01-01T00:00:00.000Z");
+            const maxDate = new Date("9999-12-31T23:59:59.999Z");
+            expect(
+              yield* readInboxCursor(
+                filter,
+                encodeInboxCursor(filter, { createdAt: minDate, id: ISSUE }),
+              ),
+            ).toEqual({ createdAt: minDate, id: ISSUE });
+            expect(
+              yield* readInboxCursor(
+                filter,
+                encodeInboxCursor(filter, { createdAt: maxDate, id: ISSUE }),
+              ),
+            ).toEqual({ createdAt: maxDate, id: ISSUE });
+
+            // 2. Endpoint keyset readers fail with 400 before binding out-of-range dates to SQL.
+            const auditBad = cursorAfter({ org: ORG, hidden: [] }, `9999999999999999:${ISSUE}`);
+            expect(
+              yield* Effect.flip(listAuditWith(sqliteAuditStore(db), member, { cursor: auditBad })),
+            ).toMatchObject({ status: 400 });
+
+            const timelineBad = cursorAfter(
+              { org: ORG, timeline: ISSUE },
+              `9999999999999999:${ISSUE}`,
+            );
+            expect(
+              yield* Effect.flip(
+                db.transaction((tx) =>
+                  issueTimelineWith(sqliteIssueCommentReadStore(tx, member), member, "KEY-1", {
+                    cursor: timelineBad,
+                  }),
+                ),
+              ),
+            ).toMatchObject({ status: 400 });
+
+            const updatesBad = cursorAfter(
+              { org: ORG, project: PROJECT },
+              `9999999999999999:${ISSUE}`,
+            );
+            expect(
+              yield* Effect.flip(
+                db.transaction((tx) =>
+                  listProjectUpdatesWith(projectUpdatesSqlite(tx), member, "KEY", {
+                    cursor: updatesBad,
+                  }),
+                ),
+              ),
+            ).toMatchObject({ status: 400 });
+
+            const deployBad = cursorAfter(
+              { org: ORG, deployments: PROJECT },
+              "9999999999999999:acme/app:1:1",
+            );
+            expect(
+              yield* Effect.flip(
+                listDeploymentStatusesWith(githubReadSettingsSqlite(db), member, "KEY", {
+                  cursor: deployBad,
+                }),
+              ),
+            ).toMatchObject({ status: 400 });
+
+            // 3. readRevisionCursor enforces PostgreSQL int4 range [-2147483648, 2147483647].
+            const revScope = { org: ORG, decisionId: ISSUE };
+            const revUnderflow = cursorAfter(revScope, "9999999999");
+            const revMinValid = cursorAfter(revScope, "4294967295");
+            const revMaxValid = cursorAfter(revScope, "0000000000");
+            expect(
+              yield* Effect.flip(readRevisionCursor(member, ISSUE, revUnderflow)),
+            ).toMatchObject({ status: 400 });
+            expect(yield* readRevisionCursor(member, ISSUE, revMinValid)).toBe(-2147483648);
+            expect(yield* readRevisionCursor(member, ISSUE, revMaxValid)).toBe(2147483647);
+          }),
+        ),
+      );
+    });
+  });
+
+  test("approval candidate placements stay targeted for single lookups and preload only requested initiatives", async () => {
+    await withSeededDb(async (path) => {
+      const rootA = uuid(0x7001);
+      const childA = uuid(0x7002);
+      const unrelated = uuid(0x7003);
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            const member = yield* loadMember(db);
+            yield* db.insert(sqlite.initiatives).values([
+              {
+                id: rootA,
+                organisationId: ORG,
+                name: "Root A",
+                ownerId: USER,
+                archived: false,
+              },
+              {
+                id: childA,
+                organisationId: ORG,
+                parentId: rootA,
+                name: "Child A",
+                ownerId: USER,
+                archived: false,
+              },
+              {
+                id: unrelated,
+                organisationId: ORG,
+                name: "Unrelated",
+                ownerId: USER,
+                archived: true,
+              },
+            ]);
+
+            let allCalls = 0;
+            let selectCalls = 0;
+            const spyDb = {
+              all: ((...args: Parameters<typeof db.all>) => {
+                allCalls++;
+                return db.all(...args);
+              }) as typeof db.all,
+              select: ((...args: Parameters<typeof db.select>) => {
+                selectCalls++;
+                return db.select(...args);
+              }) as typeof db.select,
+            };
+
+            // Standalone single-project lookup uses the targeted recursive CTE, never full-org select.
+            const standalone = approvalCandidateReadsSqlite(spyDb, member);
+            const placed = yield* standalone.placement(childA);
+            expect(placed).toEqual({ archived: false, ancestorIds: [childA, rootA] });
+            expect(yield* standalone.placement(childA)).toEqual(placed);
+            expect(selectCalls).toBe(0);
+            expect(allCalls).toBe(1);
+
+            // Batch preload loads only the requested subset of initiatives in one CTE call.
+            const batched = approvalCandidateReadsSqlite(spyDb, member);
+            yield* batched.preloadPlacements([childA]);
+            expect(allCalls).toBe(2);
+            expect(selectCalls).toBe(0);
+            expect(yield* batched.placement(childA)).toEqual({
+              archived: false,
+              ancestorIds: [childA, rootA],
+            });
+            expect(allCalls).toBe(2);
+            // Unrelated initiative was not preloaded; asking for it triggers its own targeted query.
+            expect(yield* batched.placement(unrelated)).toEqual({
+              archived: true,
+              ancestorIds: [unrelated],
+            });
+            expect(allCalls).toBe(3);
           }),
         ),
       );

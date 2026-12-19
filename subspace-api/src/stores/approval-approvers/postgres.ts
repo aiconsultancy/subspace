@@ -6,14 +6,14 @@ import {
   loadInitiativePolicy,
   usersInInitiativeScope,
 } from "../../initiative-policy";
+import { initiativePlacements } from "../../initiatives";
 import type { Member } from "../../identity";
 import { initiativeMemberships, initiatives, initiativeStakeholders, users } from "../../schema";
 import { approvalCandidateQueries } from "./query";
 import {
-  type ApprovalCandidateReads,
   type ApprovalPlacement,
+  type CachedApprovalCandidateReads,
   approvalCandidatesWith,
-  buildApprovalPlacements,
   validateApprovalApproversWith,
 } from "./policy";
 
@@ -28,24 +28,37 @@ const candidates = approvalCandidateQueries({
 
 export function approvalCandidateReadsPostgres(db: Db, member: Member) {
   let cachedMode: "organisation" | "scoped" | undefined;
-  let cachedPlacements: Map<string, ApprovalPlacement> | undefined;
+  const cachedPlacements = new Map<string, ApprovalPlacement | undefined>();
   let cachedScopedRows: Effect.Success<ReturnType<typeof loadInitiativePolicy>>["rows"] | undefined;
   return {
-    placement: (initiativeId) =>
-      Effect.gen(function* () {
-        if (!cachedPlacements) {
-          const all = yield* db
-            .select({
-              id: initiatives.id,
-              parentId: initiatives.parentId,
-              archived: initiatives.archived,
-            })
-            .from(initiatives)
-            .where(eq(initiatives.organisationId, member.organisationId));
-          cachedPlacements = buildApprovalPlacements(all);
-        }
-        return cachedPlacements.get(initiativeId.toLowerCase());
-      }),
+    preloadPlacements: (initiativeIds: readonly string[]) => {
+      const missing = [...new Set(initiativeIds.map((id) => id.toLowerCase()))].filter(
+        (id) => !cachedPlacements.has(id),
+      );
+      if (!missing.length) return Effect.void;
+      return initiativePlacements(db, member.organisationId, { ids: missing }).pipe(
+        Effect.map((rows) => {
+          const found = new Map(
+            rows.map((row) => [
+              row.id.toLowerCase(),
+              { archived: row.archived, ancestorIds: row.ancestorIds },
+            ]),
+          );
+          for (const id of missing) cachedPlacements.set(id, found.get(id));
+        }),
+      );
+    },
+    placement: (initiativeId) => {
+      const key = initiativeId.toLowerCase();
+      if (cachedPlacements.has(key)) return Effect.succeed(cachedPlacements.get(key));
+      return initiativePlacements(db, member.organisationId, { id: initiativeId }).pipe(
+        Effect.map(([row]) => {
+          const value = row && { archived: row.archived, ancestorIds: row.ancestorIds };
+          cachedPlacements.set(key, value);
+          return value;
+        }),
+      );
+    },
     mode: () =>
       cachedMode !== undefined
         ? Effect.succeed(cachedMode)
@@ -86,7 +99,7 @@ export function approvalCandidateReadsPostgres(db: Db, member: Member) {
           projectId ? [{ id: projectId, initiativeId }] : [],
         );
       }),
-  } satisfies ApprovalCandidateReads<typeof users.$inferSelect>;
+  } satisfies CachedApprovalCandidateReads<typeof users.$inferSelect>;
 }
 
 export function activeApprovalUserPostgres(db: Db, member: Member, id: string) {

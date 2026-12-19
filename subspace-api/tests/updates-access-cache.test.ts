@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { Effect, Queue, Stream } from "effect";
 import { SelectedDatabase } from "../src/db/selected";
 import { openSqlite } from "../src/db/sqlite";
@@ -70,7 +71,7 @@ describe("SSE subscriber access caching", () => {
               return {
                 ...update.data,
                 parentIdentifier:
-                  update.parentProjectId && visible.includes(update.parentProjectId)
+                  update.data.parentIdentifier === "VIS-0" && visible.includes(VISIBLE_PROJECT)
                     ? update.data.parentIdentifier
                     : null,
               };
@@ -80,13 +81,11 @@ describe("SSE subscriber access caching", () => {
         Queue.offerUnsafe(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
-          parentProjectId: VISIBLE_PROJECT,
           data: issueChange({ version: 2, parentIdentifier: "VIS-0" }),
         });
         Queue.offerUnsafe(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
-          parentProjectId: HIDDEN_PROJECT,
           data: issueChange({ version: 3, parentIdentifier: "HID-9" }),
         });
         Queue.offerUnsafe(queue, {
@@ -155,7 +154,6 @@ describe("SSE subscriber access caching", () => {
         Queue.offerUnsafe(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
-          parentProjectId: HIDDEN_PROJECT,
           data: issueChange({ version: 2, parentIdentifier: "HID-9" }),
         });
         Queue.endUnsafe(queue);
@@ -216,7 +214,6 @@ describe("SSE subscriber access caching", () => {
         Queue.offerUnsafe(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
-          parentProjectId: null,
           data: issueChange({ version: 2, parentIdentifier: null }),
         });
 
@@ -229,7 +226,6 @@ describe("SSE subscriber access caching", () => {
         Queue.offerUnsafe(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
-          parentProjectId: null,
           data: issueChange({ version: 3, parentIdentifier: null }),
         });
         Queue.endUnsafe(queue);
@@ -293,7 +289,6 @@ describe("SSE subscriber access caching", () => {
         Queue.offerUnsafe(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
-          parentProjectId: null,
           data: issueChange({ version: 2, parentIdentifier: null }),
         });
 
@@ -310,7 +305,6 @@ describe("SSE subscriber access caching", () => {
               Queue.offerUnsafe(queue, {
                 event: "issueChanged",
                 projectId: VISIBLE_PROJECT,
-                parentProjectId: null,
                 data: issueChange({ version: 3, parentIdentifier: null }),
               });
               Queue.endUnsafe(queue);
@@ -480,8 +474,6 @@ describe("SSE subscriber access caching", () => {
                   Queue.offerUnsafe(queue, {
                     event: "issueChanged",
                     projectId: VISIBLE_PROJECT,
-                    currentProjectId: HIDDEN_PROJECT,
-                    parentProjectId: null,
                     data: issueChange({
                       issueId: MOVED_ISSUE_ID,
                       action: "issueMoved",
@@ -628,8 +620,6 @@ describe("SSE subscriber access caching", () => {
         Queue.offerUnsafe(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
-          currentProjectId: VISIBLE_PROJECT,
-          parentProjectId: null,
           data: issueChange({ version: 2, parentIdentifier: null }),
         });
 
@@ -643,8 +633,6 @@ describe("SSE subscriber access caching", () => {
               Queue.offerUnsafe(queue, {
                 event: "issueChanged",
                 projectId: VISIBLE_PROJECT,
-                currentProjectId: VISIBLE_PROJECT,
-                parentProjectId: null,
                 data: issueChange({ version: 3, parentIdentifier: null }),
               });
               Queue.endUnsafe(queue);
@@ -706,8 +694,6 @@ describe("SSE subscriber access caching", () => {
             Queue.offerUnsafe(queue, {
               event: "issueChanged",
               projectId: VISIBLE_PROJECT,
-              currentProjectId: VISIBLE_PROJECT,
-              parentProjectId: null,
               data: issueChange({ version: 4, identifier: "VIS-LEAK", parentIdentifier: null }),
             });
             Queue.endUnsafe(queue);
@@ -831,8 +817,6 @@ describe("SSE subscriber access caching", () => {
             Queue.offerUnsafe(queue, {
               event: "issueChanged",
               projectId: VISIBLE_PROJECT,
-              currentProjectId: VISIBLE_PROJECT,
-              parentProjectId: null,
               data: issueChange({
                 action: "issueUpdated",
                 identifier: "VIS-1",
@@ -863,6 +847,189 @@ describe("SSE subscriber access caching", () => {
       );
 
       expect(events).toEqual([]);
+    } finally {
+      await drop();
+    }
+  });
+
+  test("verifies scoped issue placement and snapshot version in one SQLite read with zero post-lookup DB reads", async () => {
+    const { path, drop } = await isolatedSqliteDatabase();
+    try {
+      const VIS_STATE = "00000000-0000-4000-8000-000000000031";
+      const HID_STATE = "00000000-0000-4000-8000-000000000032";
+      const result = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(path);
+            const activity = sqliteIssueActivity(db, () => Effect.void);
+            const selected = { backend: "sqlite" as const, ...activity };
+
+            yield* db.insert(sqlite.organisations).values({
+              id: ORG,
+              provider: "workos",
+              externalId: ORG,
+            });
+            yield* db.insert(sqlite.users).values({
+              id: USER,
+              organisationId: ORG,
+              subject: "alice",
+              email: "alice@example.com",
+              displayName: "Alice",
+              role: "member",
+            });
+            yield* db.insert(sqlite.projects).values([
+              {
+                id: VISIBLE_PROJECT,
+                organisationId: ORG,
+                key: "VIS",
+                name: "Visible",
+                leadId: USER,
+                createdByUserId: USER,
+                defaultStateId: VIS_STATE,
+              },
+              {
+                id: HIDDEN_PROJECT,
+                organisationId: ORG,
+                key: "HID",
+                name: "Hidden",
+                leadId: USER,
+                createdByUserId: USER,
+                defaultStateId: HID_STATE,
+              },
+            ]);
+            yield* db.insert(sqlite.states).values([
+              {
+                id: VIS_STATE,
+                organisationId: ORG,
+                projectId: VISIBLE_PROJECT,
+                ...workflowStateNameValues({ name: "Open" }),
+                type: "unstarted",
+                position: 1,
+              },
+              {
+                id: HID_STATE,
+                organisationId: ORG,
+                projectId: HIDDEN_PROJECT,
+                ...workflowStateNameValues({ name: "Open" }),
+                type: "unstarted",
+                position: 1,
+              },
+            ]);
+            yield* db.insert(sqlite.issues).values({
+              id: ISSUE_ID,
+              organisationId: ORG,
+              projectId: VISIBLE_PROJECT,
+              identifier: "VIS-1",
+              number: 1,
+              ...issueTextValues({ title: "Movable issue", summary: "" }),
+              stateId: VIS_STATE,
+              createdById: USER,
+            });
+
+            const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+            const subscriber: StreamSubscriber = {
+              organisationId: ORG,
+              memberId: USER,
+              projects: new Set([VISIBLE_PROJECT]),
+              accessRevision: 0,
+              queue,
+            };
+            const scoped: Access = {
+              mode: "scoped",
+              isAdmin: false,
+              fingerprint: "scoped:vis-only",
+              projects: new Set([VISIBLE_PROJECT]),
+              readableProjects: new Set([VISIBLE_PROJECT]),
+              data: null,
+            };
+            const revoked: Access = {
+              mode: "scoped",
+              isAdmin: false,
+              fingerprint: "scoped:revoked",
+              projects: new Set(),
+              readableProjects: new Set(),
+              data: null,
+            };
+            let currentAccess = scoped;
+            let standaloneVersionReads = 0;
+            const initialVersion = yield* readAccessVersionOnBackend(ORG).pipe(
+              Effect.provideService(SelectedDatabase, selected),
+            );
+            const readVersion = () =>
+              Effect.sync(() => {
+                standaloneVersionReads++;
+              }).pipe(Effect.andThen(readAccessVersionOnBackend(ORG)));
+
+            // 1. Visible issue update completes in one snapshot with zero standalone version reads.
+            Queue.offerUnsafe(queue, {
+              event: "issueChanged",
+              projectId: VISIBLE_PROJECT,
+              data: issueChange({ version: 2, parentIdentifier: null }),
+            });
+
+            const received: string[] = [];
+            const stream = subscriberChangesStream(
+              subscriber,
+              { access: scoped, revision: 0, externalVersion: initialVersion },
+              () => Effect.sync(() => currentAccess),
+              (update, visible, admin) => visibleIssueOnBackend(ORG, admin, update, visible),
+              readVersion,
+              true,
+            ).pipe(Stream.provideService(SelectedDatabase, selected));
+
+            yield* Stream.runForEach(stream, (event) =>
+              Effect.gen(function* () {
+                received.push(event);
+                if (received.length === 1) {
+                  // 2. Move the issue out of VISIBLE_PROJECT; queued update is dropped cleanly.
+                  yield* db
+                    .update(sqlite.issues)
+                    .set({ projectId: HIDDEN_PROJECT, stateId: HID_STATE })
+                    .where(eq(sqlite.issues.id, ISSUE_ID));
+                  Queue.offerUnsafe(queue, {
+                    event: "issueChanged",
+                    projectId: VISIBLE_PROJECT,
+                    data: issueChange({
+                      version: 3,
+                      identifier: "VIS-MOVED",
+                      parentIdentifier: null,
+                    }),
+                  });
+                  // 3. External CLI deactivation advances PRAGMA data_version and is detected inside
+                  // visibleIssueOnBackend's own snapshot without a separate post-lookup DB read.
+                  const external = yield* openSqlite(path);
+                  yield* external
+                    .update(sqlite.users)
+                    .set({ active: false })
+                    .where(eq(sqlite.users.id, USER));
+                  currentAccess = revoked;
+                  Queue.offerUnsafe(queue, {
+                    event: "issueChanged",
+                    projectId: VISIBLE_PROJECT,
+                    data: issueChange({
+                      version: 4,
+                      identifier: "VIS-AFTER-DEACTIVATE",
+                      parentIdentifier: null,
+                    }),
+                  });
+                  Queue.endUnsafe(queue);
+                }
+              }),
+            );
+            return { received, standaloneVersionReads };
+          }),
+        ),
+      );
+
+      // The only standalone version read comes from handleRefresh's mock resolveAccess (which does
+      // not attach externalVersion like real sqliteStreamAccess does); neither the delivered event
+      // nor the suppressed moved event nor the detected external deactivation did any post-lookup read.
+      expect(result.standaloneVersionReads).toBe(1);
+      expect(result.received).toHaveLength(2);
+      expect(result.received[0]).toContain('"version":2');
+      expect(result.received[1]).toBe("event: accessChanged\ndata: null\n\n");
+      expect(result.received.join("")).not.toContain("VIS-MOVED");
+      expect(result.received.join("")).not.toContain("VIS-AFTER-DEACTIVATE");
     } finally {
       await drop();
     }

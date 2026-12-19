@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { DeploymentState, GithubIntegration, RepositoryChange } from "../../github";
 import { isAdministrator, type Member } from "../../identity";
-import { byKey, cursorAfter, cursorAnchor, page } from "../../paging";
+import { byKey, cursorAfter, cursorAnchor, decodeDescendingTimestamp, page } from "../../paging";
 import { problem } from "../../problems";
 import { projectDto } from "../../projects";
 import { dateTime, dateTimeOrNull } from "../../validation";
@@ -296,9 +296,8 @@ function readDeploymentStatusCursor(scope: object, cursor?: string) {
     const [, time, repository, deploymentId, statusId] =
       /^(\d{16}):([^:]+):([^:]+):([^:]+)$/u.exec(anchor) ?? [];
     if (time && repository && deploymentId && statusId) {
-      const occurredAt = new Date(Number.MAX_SAFE_INTEGER - Number(time));
-      if (!Number.isNaN(occurredAt.valueOf()))
-        return Effect.succeed({ occurredAt, repository, deploymentId, statusId });
+      const occurredAt = decodeDescendingTimestamp(time);
+      if (occurredAt) return Effect.succeed({ occurredAt, repository, deploymentId, statusId });
     }
     return Effect.fail(problem(400, "The cursor is invalid for these filters."));
   });

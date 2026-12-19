@@ -294,8 +294,6 @@ describe("the SQLite stream access", () => {
         const movedNotice: Update = {
           event: "issueChanged",
           projectId: fixture.home.id,
-          currentProjectId: fixture.other.id,
-          parentProjectId: null,
           data: {
             projectKey: "HOM",
             issueId: fixture.issue,

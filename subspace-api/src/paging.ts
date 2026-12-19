@@ -70,13 +70,31 @@ export type InboxCursorAnchor = { createdAt: Date; id: string };
 /** A sort key that puts earlier times first, with the ID as the tie-breaker. */
 export const ascendingTimeKey = (createdAt: Date, id: string) => `${createdAt.toISOString()}:${id}`;
 
+const maxSafeInteger = BigInt(Number.MAX_SAFE_INTEGER);
+const minCursorTimestampMs = BigInt(Date.parse("0001-01-01T00:00:00.000Z"));
+const maxCursorTimestampMs = BigInt(Date.parse("9999-12-31T23:59:59.999Z"));
+
 /** A sort key that puts later times first: the milliseconds left to the latest safe integer, then the ID. */
 export const descendingTimeKey = (createdAt: Date, id: string) =>
-  `${String(Number.MAX_SAFE_INTEGER - createdAt.valueOf()).padStart(16, "0")}:${id}`;
+  `${String(maxSafeInteger - BigInt(createdAt.valueOf())).padStart(16, "0")}:${id}`;
 
 // Keep the millisecond sort key and UUID tie-breaker used by existing inbox cursors.
 export function encodeInboxCursor(filter: object, { createdAt, id }: InboxCursorAnchor) {
   return cursorAfter(filter, descendingTimeKey(createdAt, id));
+}
+
+/**
+ * Decodes a 16-digit inverted millisecond timestamp from a descending keyset cursor and enforces
+ * a shared ISO/PostgreSQL-safe range (`0001-01-01`..`9999-12-31`) before binding to SQL.
+ */
+export function decodeDescendingTimestamp(encoded: string): Date | undefined {
+  if (!/^\d{16}$/u.test(encoded)) return undefined;
+  const ms = maxSafeInteger - BigInt(encoded);
+  if (ms < minCursorTimestampMs || ms > maxCursorTimestampMs) {
+    return undefined;
+  }
+  const date = new Date(Number(ms));
+  return Number.isNaN(date.valueOf()) ? undefined : date;
 }
 
 export function readInboxCursor(filter: object, cursor?: string) {
@@ -84,8 +102,8 @@ export function readInboxCursor(filter: object, cursor?: string) {
     if (anchor === undefined) return Effect.succeed(undefined);
     const [, time, id] = /^(\d{16}):([^:]+)$/u.exec(anchor) ?? [];
     if (time && id && isUuid(id)) {
-      const createdAt = new Date(Number.MAX_SAFE_INTEGER - Number(time));
-      if (!Number.isNaN(createdAt.valueOf())) return Effect.succeed({ createdAt, id });
+      const createdAt = decodeDescendingTimestamp(time);
+      if (createdAt) return Effect.succeed({ createdAt, id });
     }
     return Effect.fail(problem(400, "The cursor is invalid for these filters."));
   });

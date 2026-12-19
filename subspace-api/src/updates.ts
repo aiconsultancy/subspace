@@ -45,8 +45,6 @@ const Notification = Schema.fromJsonString(
     Schema.Struct({
       organisationId: Uuid,
       projectId: Uuid,
-      currentProjectId: Schema.optional(Uuid),
-      parentProjectId: Schema.optional(Schema.NullOr(Uuid)),
       ...Change.fields,
     }),
     Schema.Struct({ organisationId: Uuid, ...DecisionChangeEvent.fields }),
@@ -62,8 +60,6 @@ type DecisionChange = typeof DecisionChangeEvent.Type;
 type IssueUpdate = {
   event: "issueChanged";
   projectId: string;
-  currentProjectId?: string;
-  parentProjectId?: string | null;
   data: IssueChange;
 };
 type DecisionUpdate = { event: "decisionChanged"; projectId: string; data: DecisionChange };
@@ -97,10 +93,10 @@ function decodeUpdate(payload: string): { organisationId: string; update: Update
       organisationId,
       update: { event: "decisionChanged", projectId: data.projectId, data },
     };
-  const { projectId, currentProjectId, parentProjectId, ...issue } = data;
+  const { projectId, ...issue } = data;
   return {
     organisationId,
-    update: { event: "issueChanged", projectId, currentProjectId, parentProjectId, data: issue },
+    update: { event: "issueChanged", projectId, data: issue },
   };
 }
 
@@ -221,6 +217,7 @@ export type Access = {
   readonly projects: ReadonlySet<string>;
   readonly readableProjects: ReadonlySet<string>;
   readonly data: IssueChange | DecisionChange | EvidenceChange | null;
+  readonly externalVersion?: string | number;
 };
 
 function organisationAccess(
@@ -236,16 +233,6 @@ function organisationAccess(
     readableProjects: requested,
     data: update && update !== "accessChanged" ? update.data : null,
   };
-}
-
-function resolveIssueWithCachedParent(
-  access: Pick<Access, "isAdmin" | "readableProjects">,
-  update: IssueUpdate,
-): IssueChange | undefined {
-  // Only administrators can bypass current issue-placement revalidation: for scoped members,
-  // an ordinary update queued before the issue moves to an unreadable project must not be
-  // delivered using the project ID captured at publish time.
-  return access.isAdmin ? update.data : undefined;
 }
 
 function scopedAccess<E, R>(
@@ -276,11 +263,9 @@ function scopedAccess<E, R>(
         case "decisionChanged":
           data = update.data;
           break;
-        case "issueChanged": {
-          const fast = resolveIssueWithCachedParent({ isAdmin: admin, readableProjects }, update);
-          data = fast !== undefined ? fast : yield* visibleUpdate(update, ids);
+        case "issueChanged":
+          data = admin ? update.data : yield* visibleUpdate(update, ids);
           break;
-        }
         case "projectEvidenceChanged":
           // A subscriber who cannot see the tracker cannot see its changes either.
           if (readableProjects.has(update.trackerProjectId)) data = update.data;
@@ -344,8 +329,19 @@ function postgresStreamAccess(
   );
 }
 
+function sqliteSnapshotVersion(
+  tx: Pick<SqliteDatabase, "all">,
+  organisationId: string,
+  accessRevision: (organisationId: string) => number,
+) {
+  return tx
+    .all<{ data_version: number }>(sql`pragma data_version`)
+    .pipe(Effect.map(([row]) => `${row?.data_version ?? 0}:${accessRevision(organisationId)}`));
+}
+
 function sqliteStreamAccess(
   db: SqliteDatabase,
+  accessRevision: (organisationId: string) => number,
   member: Member,
   requested: ReadonlySet<string>,
   update?: Update,
@@ -355,7 +351,14 @@ function sqliteStreamAccess(
       Effect.gen(function* () {
         const reads = sqliteInitiativeAuthorisation(tx);
         const mode = yield* reads.mode(member);
-        if (mode === "organisation") return organisationAccess(mode, requested, update);
+        if (mode === "organisation") {
+          const externalVersion = yield* sqliteSnapshotVersion(
+            tx,
+            member.organisationId,
+            accessRevision,
+          );
+          return { ...organisationAccess(mode, requested, update), externalVersion };
+        }
         const actor = yield* reads.currentActor(member);
         const policy = yield* reads.load(actor, undefined, mode);
         const rows = yield* tx
@@ -370,7 +373,7 @@ function sqliteStreamAccess(
                 : inArray(sqlite.projects.id, readableProjectIdsSqlite(actor, policy)),
             ),
           );
-        return yield* scopedAccess(
+        const access = yield* scopedAccess(
           actor,
           policy,
           rows.map(({ id }) => id),
@@ -379,6 +382,12 @@ function sqliteStreamAccess(
           (change, visible) =>
             visibleSqliteUpdate(tx, actor.organisationId, isAdministrator(actor), change, visible),
         );
+        const externalVersion = yield* sqliteSnapshotVersion(
+          tx,
+          member.organisationId,
+          accessRevision,
+        );
+        return { ...access, externalVersion };
       }),
     ),
   );
@@ -388,7 +397,8 @@ function sqliteStreamAccess(
 export function streamAccess(member: Member, requested: ReadonlySet<string>, update?: Update) {
   return onBackend({
     postgres: (db) => postgresStreamAccess(db, member, requested, update),
-    sqlite: ({ db }) => sqliteStreamAccess(db, member, requested, update),
+    sqlite: ({ db, accessRevision }) =>
+      sqliteStreamAccess(db, accessRevision, member, requested, update),
   });
 }
 
@@ -464,6 +474,11 @@ function visibleSqliteUpdate(
   });
 }
 
+export type ResolvedIssue = {
+  readonly data: IssueChange | null;
+  readonly externalVersion?: string | number;
+};
+
 export function visibleIssueOnBackend(
   organisationId: string,
   admin: boolean,
@@ -471,10 +486,23 @@ export function visibleIssueOnBackend(
   visible: string[],
 ) {
   return onBackend({
-    postgres: (db) => visiblePostgresUpdate(db, organisationId, admin, update, visible),
-    sqlite: ({ db }) =>
+    postgres: (db) =>
+      visiblePostgresUpdate(db, organisationId, admin, update, visible).pipe(
+        Effect.map((data): ResolvedIssue => ({ data })),
+      ),
+    sqlite: ({ db, accessRevision }) =>
       sqliteReadSnapshot(
-        db.transaction((tx) => visibleSqliteUpdate(tx, organisationId, admin, update, visible)),
+        db.transaction((tx) =>
+          Effect.gen(function* () {
+            const data = yield* visibleSqliteUpdate(tx, organisationId, admin, update, visible);
+            const externalVersion = yield* sqliteSnapshotVersion(
+              tx,
+              organisationId,
+              accessRevision,
+            );
+            return { data, externalVersion } satisfies ResolvedIssue;
+          }),
+        ),
       ),
   });
 }
@@ -485,10 +513,7 @@ export function visibleIssueOnBackend(
 export function readAccessVersionOnBackend(organisationId: string) {
   return onBackend({
     postgres: () => Effect.succeed("0:0"),
-    sqlite: ({ db, accessRevision }) =>
-      db
-        .all<{ data_version: number }>(sql`pragma data_version`)
-        .pipe(Effect.map(([row]) => `${row?.data_version ?? 0}:${accessRevision(organisationId)}`)),
+    sqlite: ({ db, accessRevision }) => sqliteSnapshotVersion(db, organisationId, accessRevision),
   });
 }
 
@@ -501,10 +526,15 @@ function confirmStreamAccess<E, R>(
   return Effect.gen(function* () {
     for (let attempt = 0; attempt < 3; attempt++) {
       const revision = subscriber.accessRevision;
-      const externalVersion = readExternalVersion ? yield* readExternalVersion() : undefined;
       const access = yield* resolve(update);
-      const externalAfter = readExternalVersion ? yield* readExternalVersion() : undefined;
-      if (subscriber.accessRevision === revision && externalAfter === externalVersion) {
+      if (access.externalVersion !== undefined) {
+        if (subscriber.accessRevision === revision) {
+          return { access, revision, externalVersion: access.externalVersion };
+        }
+        continue;
+      }
+      const externalVersion = readExternalVersion ? yield* readExternalVersion() : undefined;
+      if (subscriber.accessRevision === revision) {
         return { access, revision, externalVersion };
       }
     }
@@ -512,30 +542,19 @@ function confirmStreamAccess<E, R>(
   });
 }
 
-function resolveCachedUpdate<E, R>(
+function resolveCachedNonIssueUpdate(
   access: Access,
   update: Exclude<Update, "accessChanged">,
-  resolveIssue: (
-    update: IssueUpdate,
-    visible: string[],
-    isAdmin: boolean,
-  ) => Effect.Effect<IssueChange | null, E, R>,
-): Effect.Effect<Access["data"], E, R> {
-  if (!access.projects.has(update.projectId)) return Effect.succeed(null);
-  if (access.mode === "organisation") return Effect.succeed(update.data);
+): Access["data"] {
+  if (!access.projects.has(update.projectId)) return null;
+  if (access.mode === "organisation") return update.data;
   switch (update.event) {
     case "decisionChanged":
-      return Effect.succeed(update.data);
+      return update.data;
     case "projectEvidenceChanged":
-      return Effect.succeed(
-        access.readableProjects.has(update.trackerProjectId) ? update.data : null,
-      );
-    case "issueChanged": {
-      const fast = resolveIssueWithCachedParent(access, update);
-      return fast !== undefined
-        ? Effect.succeed(fast)
-        : resolveIssue(update, [...access.readableProjects], access.isAdmin);
-    }
+      return access.readableProjects.has(update.trackerProjectId) ? update.data : null;
+    case "issueChanged":
+      return access.isAdmin ? update.data : null;
   }
 }
 
@@ -547,8 +566,10 @@ export type StreamSubscriber = Subscriber & {
  * Formats queued updates for one SSE subscriber. When `useCache` is enabled (SQLite), uses cached
  * access until `accessChanged` advances `subscriber.accessRevision`, an in-process revocation bumps
  * the organisation's synchronous SQLite access revision, or an external SQLite writer increments
- * `data_version`. When disabled (PostgreSQL), re-reads access transactionally per event so async
- * `LISTEN` delivery cannot race ahead of a committed revocation.
+ * `data_version`. Scoped non-admin issue updates verify placement and read the snapshot version in
+ * one SQLite read snapshot so no extra database acquisition happens after checking placement. When
+ * disabled (PostgreSQL), re-reads access transactionally per event so async `LISTEN` delivery
+ * cannot race ahead of a committed revocation.
  */
 export function subscriberChangesStream<E, R>(
   subscriber: StreamSubscriber,
@@ -562,7 +583,7 @@ export function subscriberChangesStream<E, R>(
     update: IssueUpdate,
     visible: string[],
     isAdmin: boolean,
-  ) => Effect.Effect<IssueChange | null, E, R>,
+  ) => Effect.Effect<ResolvedIssue | IssueChange | null, E, R>,
   readExternalVersion?: () => Effect.Effect<string | number, E, R>,
   useCache = true,
 ) {
@@ -601,23 +622,40 @@ export function subscriberChangesStream<E, R>(
         if (!useCache) {
           return yield* handleRefresh(update);
         }
+        if (update === "accessChanged" || subscriber.accessRevision !== cachedRevision) {
+          return yield* handleRefresh(update);
+        }
+        if (!access.projects.has(update.projectId)) return null;
+        const needsIssueLookup =
+          access.mode !== "organisation" && !access.isAdmin && update.event === "issueChanged";
+        if (needsIssueLookup) {
+          const raw = yield* resolveIssue(update, [...access.readableProjects], access.isAdmin);
+          const resolved: ResolvedIssue =
+            raw !== null && typeof raw === "object" && "data" in raw ? raw : { data: raw };
+          const externalVersion =
+            resolved.externalVersion !== undefined
+              ? resolved.externalVersion
+              : readExternalVersion
+                ? yield* readExternalVersion()
+                : undefined;
+          if (
+            subscriber.accessRevision !== cachedRevision ||
+            (cachedExternalVersion !== undefined &&
+              externalVersion !== undefined &&
+              externalVersion !== cachedExternalVersion)
+          ) {
+            return yield* handleRefresh(update);
+          }
+          if (!resolved.data) return null;
+          return `event: ${update.event}\ndata: ${JSON.stringify(resolved.data)}\n\n`;
+        }
         const externalChanged = readExternalVersion
           ? (yield* readExternalVersion()) !== cachedExternalVersion
           : false;
-        if (
-          update === "accessChanged" ||
-          subscriber.accessRevision !== cachedRevision ||
-          externalChanged
-        ) {
+        if (subscriber.accessRevision !== cachedRevision || externalChanged) {
           return yield* handleRefresh(update);
         }
-        const data = yield* resolveCachedUpdate(access, update, resolveIssue);
-        const postExternalChanged = readExternalVersion
-          ? (yield* readExternalVersion()) !== cachedExternalVersion
-          : false;
-        if (subscriber.accessRevision !== cachedRevision || postExternalChanged) {
-          return yield* handleRefresh(update);
-        }
+        const data = resolveCachedNonIssueUpdate(access, update);
         if (!data) return null;
         return `event: ${update.event}\ndata: ${JSON.stringify(data)}\n\n`;
       }),
