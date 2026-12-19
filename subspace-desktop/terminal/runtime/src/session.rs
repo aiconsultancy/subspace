@@ -112,6 +112,20 @@ impl Session {
         Ok(Self::new(program, started, size))
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_with_output_capacity(
+        options: &SessionOptions,
+        size: SessionSize,
+        probe: &dyn Probe,
+        output_capacity: usize,
+    ) -> Result<Self, SessionError> {
+        let plan = command::resolve(options, probe);
+        let size = size.clamped();
+        let program = plan.program.name();
+        let started = launch::start_with_output_capacity(&plan, size, &program, output_capacity)?;
+        Ok(Self::new(program, started, size))
+    }
+
     /// Assemble a session from a started program.
     fn new(program: ProgramName, started: Started, size: SessionSize) -> Self {
         Self {
@@ -194,6 +208,12 @@ impl Session {
         writer
             .write(bytes)
             .map_err(|message| input_error(&program, &message))
+    }
+
+    /// Surface an asynchronous error recorded by the dedicated PTY writer thread.
+    pub(crate) fn take_write_error(&self) -> Option<SessionError> {
+        let message = self.writer.as_ref()?.take_error()?;
+        Some(input_error(&self.program, &message))
     }
 
     /// Tell the program and the emulator about a new grid.
@@ -789,30 +809,50 @@ mod tests {
 
         #[test]
         fn large_paste_into_echoing_pty_does_not_deadlock() {
-            let mut session = start(&command_options("/bin/cat"), &Fake::default());
-            // Send > 256 KiB in 256-byte newline-delimited lines (under canonical
-            // PTY MAX_CANON per line, yet > 256 PTY read chunks when echoed) so
-            // input writes and output draining must flow concurrently without deadlock.
+            // Use a tiny 2-slot output queue so echoed output is guaranteed to
+            // fill the channel on every platform regardless of PTY read size.
+            let mut session = Session::start_with_output_capacity(
+                &command_options("/bin/cat"),
+                crate::grid::SessionSize::default(),
+                &Fake::default(),
+                2,
+            )
+            .expect("session with bounded output capacity should start");
             let line = format!("{}\n", "x".repeat(256));
             let mut payload = Vec::with_capacity(line.len() * 1_024 + 32);
             for _ in 0..1_024 {
                 payload.extend_from_slice(line.as_bytes());
             }
             payload.extend_from_slice(b"PASTE_DONE_SENTINEL\n");
+
+            let write_started = std::time::Instant::now();
             session
                 .write(&payload)
                 .expect("large paste must queue without blocking the foreground thread");
+            assert!(
+                write_started.elapsed() < std::time::Duration::from_secs(2),
+                "Session::write must return promptly instead of blocking on a full output queue"
+            );
 
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut batches = 0usize;
             let mut arrived = false;
             while std::time::Instant::now() < deadline {
-                while session.drain_output().changed() {}
+                let pending = session.take_pending_updates();
+                if !pending.is_empty() {
+                    batches += pending.len();
+                    let _ = session.apply_updates(pending);
+                }
                 if screen(&session).contains("PASTE_DONE_SENTINEL") {
                     arrived = true;
                     break;
                 }
                 std::thread::sleep(crate::session::tests::POLL);
             }
+            assert!(
+                batches > 2,
+                "paste must saturate the 2-slot output queue (saw {batches} batches)"
+            );
             assert!(
                 arrived,
                 "echoed sentinel must arrive after draining a large paste"

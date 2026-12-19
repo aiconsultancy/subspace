@@ -3,10 +3,14 @@
 
 // qual:allow(coupling, max_instability=0.84) reason: "Starting a session draws the command, the grid, the program name, the exit mapping and the error type together, and only the session module depends on it. Every dependency points at a leaf module."
 
-use std::io::{Read, Write};
+mod writer;
+
+use std::io::Read;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+
+pub(crate) use writer::SessionWriter;
 
 use libghostty_vt::Terminal;
 use portable_pty::{
@@ -44,48 +48,6 @@ struct Reader {
     exited: Arc<AtomicBool>,
 }
 
-/// Non-blocking handle to a session's dedicated PTY writer thread.
-///
-/// Keeping PTY writes off the foreground thread prevents an AB-BA deadlock when
-/// a large paste echoes back and fills the bounded output channel while the
-/// foreground would otherwise be blocked inside `write_all`.
-pub(crate) struct SessionWriter {
-    sender: Sender<Vec<u8>>,
-    error: Arc<Mutex<Option<String>>>,
-}
-
-impl SessionWriter {
-    /// Start the session's dedicated writer thread.
-    pub(crate) fn spawn(writer: Box<dyn Write + Send>) -> Result<Self, SessionError> {
-        let (sender, receiver) = mpsc::channel();
-        let error = Arc::new(Mutex::new(None));
-        let recorded = Arc::clone(&error);
-        std::thread::Builder::new()
-            .name("subspace-terminal-writer".to_owned())
-            .spawn(move || write_until_closed(writer, &receiver, &recorded))
-            .map_err(|err| reader_error(&err))?;
-        Ok(Self { sender, error })
-    }
-
-    /// Queue bytes to be written to the PTY in strict FIFO order.
-    pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        if let Some(message) = self.last_error() {
-            return Err(message);
-        }
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        self.sender.send(bytes.to_vec()).map_err(|_| {
-            self.last_error()
-                .unwrap_or_else(|| "the session has closed".to_owned())
-        })
-    }
-
-    fn last_error(&self) -> Option<String> {
-        self.error.lock().ok().and_then(|guard| guard.clone())
-    }
-}
-
 /// Everything a started program leaves behind for its session.
 pub(crate) struct Started {
     /// The emulator, which holds the screen and the scrollback.
@@ -104,19 +66,40 @@ pub(crate) struct Started {
     pub(crate) exited: Arc<AtomicBool>,
 }
 
-/// Open the pseudo-terminal, start the program and start its reader and writer threads.
+/// Open the pseudo-terminal, start the writer thread, then start the program and reader.
 pub(crate) fn start(
     plan: &Launch,
     size: SessionSize,
     program: &ProgramName,
 ) -> Result<Started, SessionError> {
+    start_with_capacity(plan, size, program, OUTPUT_CHANNEL_CAPACITY)
+}
+
+#[cfg(test)]
+pub(crate) fn start_with_output_capacity(
+    plan: &Launch,
+    size: SessionSize,
+    program: &ProgramName,
+    output_capacity: usize,
+) -> Result<Started, SessionError> {
+    start_with_capacity(plan, size, program, output_capacity)
+}
+
+fn start_with_capacity(
+    plan: &Launch,
+    size: SessionSize,
+    program: &ProgramName,
+    output_capacity: usize,
+) -> Result<Started, SessionError> {
     let terminal = create_terminal(size, plan.scrollback_limit_bytes)?;
     let PtyPair { slave, master } = open_pty(size)?;
-    let child = spawn_child(slave.as_ref(), command::build_command(plan), program)?;
-    drop(slave);
-    let reader = start_reader(master.as_ref(), child)?;
+    // Take the writer and start the writer thread BEFORE spawning the child so
+    // a thread-spawn failure never leaves an orphan child running.
     let raw_writer = master.take_writer().map_err(pseudo_terminal_error)?;
     let writer = SessionWriter::spawn(raw_writer)?;
+    let child = spawn_child(slave.as_ref(), command::build_command(plan), program)?;
+    drop(slave);
+    let reader = start_reader(master.as_ref(), child, output_capacity)?;
     Ok(Started {
         terminal,
         master,
@@ -183,12 +166,13 @@ fn spawn_child(
 fn start_reader(
     master: &dyn MasterPty,
     child: Box<dyn Child + Send + Sync>,
+    output_capacity: usize,
 ) -> Result<Reader, SessionError> {
     let reader = master.try_clone_reader().map_err(pseudo_terminal_error)?;
     let killer = child.clone_killer();
     let pid = child.process_id();
     let exited = Arc::new(AtomicBool::new(false));
-    let (sender, output) = mpsc::sync_channel(OUTPUT_CHANNEL_CAPACITY);
+    let (sender, output) = mpsc::sync_channel(output_capacity);
     let status = spawn_waiter_thread(child, Arc::clone(&exited))?;
     spawn_reader_thread(reader, status, sender)?;
     Ok(Reader {
@@ -271,22 +255,6 @@ fn send_output(reader: &mut dyn Read, sender: &SyncSender<Update>) -> bool {
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => (),
             Err(_) => return true,
-        }
-    }
-}
-
-/// Write queued input batches in order until the session closes or fails.
-fn write_until_closed(
-    mut writer: Box<dyn Write + Send>,
-    receiver: &Receiver<Vec<u8>>,
-    recorded_error: &Mutex<Option<String>>,
-) {
-    while let Ok(bytes) = receiver.recv() {
-        if let Err(error) = writer.write_all(&bytes).and_then(|()| writer.flush()) {
-            if let Ok(mut guard) = recorded_error.lock() {
-                *guard = Some(error.to_string());
-            }
-            break;
         }
     }
 }

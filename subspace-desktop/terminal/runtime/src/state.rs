@@ -185,10 +185,16 @@ impl TerminalState {
         read_clipboard: impl FnMut() -> Option<String>,
     ) -> bool {
         let updates = self.session.take_pending_updates();
-        if updates.is_empty() {
-            return false;
+        let mut changed = if updates.is_empty() {
+            false
+        } else {
+            self.apply_updates_with_clipboard(updates, read_clipboard)
+        };
+        if let Some(error) = self.session.take_write_error() {
+            self.failure = Some(error);
+            changed = true;
         }
-        self.apply_updates_with_clipboard(updates, read_clipboard)
+        changed
     }
 
     /// Feed updates to the emulator, offering the OS clipboard only if the
