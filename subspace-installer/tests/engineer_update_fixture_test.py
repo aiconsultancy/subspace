@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prove each update fixture shows the behaviour it claims, so the update tests can rely on it."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,27 +9,25 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_update_fixture import (  # noqa: E402
     KIT_FIX, PORT, RESOLUTION, RUNTIME, TEMPLATE_HELPER, FakeDecisionsAPI, LocalForge, ResponseLost, ScriptedModel,
-    UpdateFixture, load_runtime, passed, recommended, run_checks, tag)
+    UPDATE_PINS, UpdateFixture, load_runtime, passed, recommended, run_checks, tag)
 from engineer_inventory_fixture import GIT_ENV, git, url  # noqa: E402
 
 
-def tags(remote):
-    """{tag: commit} from ls-remote, annotated tags peeled, as update-pins.py reads them."""
-    found = {}
-    for line in git("ls-remote", "--tags", url(remote)).splitlines():
-        commit, ref = line.split("\t")
-        name = ref.removeprefix("refs/tags/")
-        if name.endswith("^{}"):
-            found[name[:-3]] = commit
-        else:
-            found.setdefault(name, commit)
-    return found
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+update_pins = load("update_pins", UPDATE_PINS)
 
 
 class FixtureTestCase(unittest.TestCase):
@@ -36,6 +35,11 @@ class FixtureTestCase(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.fx = UpdateFixture(self.temp.name)
+
+    def tags(self, repository):
+        """{tag: commit} at repository (oss/subspace or oss/stargate), as the template's update-pins.py reads them."""
+        with patch.dict(os.environ, self.fx.update_pins_env()):
+            return update_pins.remote_tags(repository)
 
     def clone(self, remote, ref="main"):
         work = tempfile.mkdtemp(dir=self.fx.root)
@@ -61,11 +65,11 @@ class ReleaseTests(FixtureTestCase):
         oss, listed = self.fx.subspace_oss, git("ls-remote", "--tags", url(self.fx.subspace_oss))
         for version in ("1.0.0", "1.0.1", "1.1.0"):
             self.assertIn(f"refs/tags/{tag(version)}^{{}}", listed)  # annotated: ls-remote peels it
-        self.assertEqual(tags(oss)[tag("1.0.0")], self.fx.base)
+        self.assertEqual(self.tags("oss/subspace")[tag("1.0.0")], self.fx.base)
         self.assertEqual(recommended(oss, self.fx.base), {"STARGATE_RELEASE": "v0.1.0", "STARGATE_REF": self.fx.st1})
-        self.assertEqual(recommended(oss, tags(oss)[tag("1.1.0")]),
+        self.assertEqual(recommended(oss, self.tags("oss/subspace")[tag("1.1.0")]),
                          {"STARGATE_RELEASE": "v0.2.0", "STARGATE_REF": self.fx.st2})
-        self.assertEqual({name: tags(self.fx.stargate_oss)[name] for name in ("v0.1.0", "v0.2.0")}, self.fx.stargate)
+        self.assertEqual({name: self.tags("oss/stargate")[name] for name in ("v0.1.0", "v0.2.0")}, self.fx.stargate)
 
     def test_skipped_release_is_inside_the_range_and_one_installer_file_changes(self):
         v110 = self.fx.clean_release()
@@ -79,7 +83,7 @@ class ReleaseTests(FixtureTestCase):
         first = self.fx.clean_release()
         moved = self.fx.move_tag("1.1.0")
         self.assertNotEqual(first, moved)
-        self.assertEqual(tags(self.fx.subspace_oss)[tag("1.1.0")], moved)
+        self.assertEqual(self.tags("oss/subspace")[tag("1.1.0")], moved)
         git("merge-base", "--is-ancestor", first, moved, cwd=self.fx.subspace_oss)
 
 
@@ -147,7 +151,7 @@ class ForkTests(FixtureTestCase):
         v110 = self.fx.conflicting_release()
         v120 = self.fx.newer_release()
         self.assertEqual(git("rev-parse", f"{v120}^", cwd=self.fx.subspace_oss), v110)
-        self.assertEqual(tags(self.fx.subspace_oss)[tag("1.2.0")], v120)
+        self.assertEqual(self.tags("oss/subspace")[tag("1.2.0")], v120)
 
 
 class SettingsTests(FixtureTestCase):
