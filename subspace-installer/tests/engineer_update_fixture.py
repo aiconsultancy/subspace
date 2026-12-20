@@ -7,7 +7,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,7 +14,7 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_inventory_fixture import GIT_ENV, Fixture, git, url  # noqa: E402
+from engineer_inventory_fixture import GIT_ENV, MAIN, Host, git, url  # noqa: E402
 
 TAG_PATTERN = "subspace-desktop-v*"
 CHECKS = ".subspace/engineer-checks.json"
@@ -167,47 +166,31 @@ sys.exit(f"helpers missing from scripts/kit-files.txt: {', '.join(missing)}" if 
 KIT_FIX = {"scripts/kit-files.txt": KIT_FILES + "new-helper.sh\n"}
 
 
-class UpdateFixture(Fixture):
-    """The inventory fixture's upstream Subspace and Stargate with releases, an AICD-style example-org fork of
+class UpdateFixture(Host):
+    """The inventory host's upstream Subspace and Stargate with releases, an AICD-style example-org fork of
     Subspace at v1.0.0 with a local override, and builders for each later release a test needs. The installed pair is
     (v1.0.0, v0.1.0); each builder publishes the next release as a fresh fixture needs it."""
 
     def __init__(self, root):
         super().__init__(root)
+        self.st1 = self.commit(self.stargate_oss, MAIN, "one\n")
+        self.st2 = self.commit(self.stargate_oss, MAIN, "two\n")
         self.stargate = {"v0.1.0": self.st1, "v0.2.0": self.st2}
         for name, commit in self.stargate.items():
             git("tag", "-a", "-m", f"Stargate {name}", name, commit, cwd=self.stargate_oss)
         self.runtime = {"stargate": ("v0.1.0", self.st1)}
         self.releases = {}
-        self.release("1.0.0", {"subspace-installer/install.sh": "#!/bin/sh\necho 1.0.0\n", "policy/rules.py": RULES,
+        # As Subspace does, every commit has the local IRC project's manifest.
+        self.release("1.0.0", {"subspace-irc/compose.yaml": "services: {}\n",
+                               "subspace-installer/install.sh": "#!/bin/sh\necho 1.0.0\n", "policy/rules.py": RULES,
                                "api/__init__.py": "from api.request import handle  # noqa: F401\n",
                                "api/request.py": REQUEST, "tests/upstream_test.py": UPSTREAM_TEST})
         self.base = self.releases["1.0.0"]
-        # The inventory fixture's fork predates the releases; example-org's fork follows v1.0.0 instead.
-        shutil.rmtree(self.fork)
-        self.fork = self.remote("example-org/subspace.git")
-        git("push", "--quiet", str(self.fork), f"{self.base}:refs/heads/main", cwd=self.subspace_oss)
-        self.private = self.commit_files(self.fork, {
+        self.fork, self.private = self.fork_subspace(self.base, {
             "policy/rules.py": LOCAL_RULES, "tests/local_rule_test.py": LOCAL_TEST,
             CHECKS: checks_file(("local rule", ("python3", "-B", "tests/local_rule_test.py")),
                                 ("upstream", ("python3", "-B", "tests/upstream_test.py")))},
             "feat: example-org administrator rule")
-
-    def commit_files(self, remote, files, message, branch="main"):
-        """Commit files ({path: text, or None to delete}) to remote's branch in one commit, and return it."""
-        with tempfile.TemporaryDirectory(dir=self.root) as work:
-            git("clone", "--quiet", "--branch", branch, str(remote), work)
-            for name, text in files.items():
-                path = Path(work, name)
-                if text is None:
-                    git("rm", "--quiet", name, cwd=work)
-                    continue
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text)
-                git("add", name, cwd=work)
-            git("commit", "--quiet", "-m", message, cwd=work)
-            git("push", "--quiet", "origin", f"HEAD:{branch}", cwd=work)
-            return git("rev-parse", "HEAD", cwd=work)
 
     def release(self, version, files=None, **runtime):
         """Publish Subspace version: files and any runtime_source change (stargate, timeout, auth) in one commit on
@@ -268,18 +251,12 @@ class UpdateFixture(Fixture):
                              "commit": self.base},
                 "stargate": {"repository": "oss/stargate", "tag_pattern": "v*", "release": "v0.1.0",
                              "commit": self.st1}}
-        with tempfile.TemporaryDirectory(dir=self.root) as work:
-            git("init", "--quiet", "--initial-branch=main", work)
-            for name, text in {"pins.json": json.dumps(pins, indent=2) + "\n",
-                               "scripts/update-pins.py": UPDATE_PINS.read_text(), "scripts/kit-files.txt": KIT_FILES,
-                               "scripts/check-kit.py": CHECK_KIT,
-                               "fleet/fleet.json": json.dumps(inputs or {"irc": {"auth": "password"}}, indent=2) + "\n",
-                               CHECKS: checks_file(("kit", ("python3", "-B", "scripts/check-kit.py")))}.items():
-                Path(work, name).parent.mkdir(parents=True, exist_ok=True)
-                Path(work, name).write_text(text)
-            git("add", ".", cwd=work)
-            git("commit", "--quiet", "-m", "chore: scaffold the example-org deployment", cwd=work)
-            git("push", "--quiet", str(self.deployment_remote), "HEAD:main", cwd=work)
+        self.commit_files(self.deployment_remote, {
+            "pins.json": json.dumps(pins, indent=2) + "\n", "scripts/update-pins.py": UPDATE_PINS.read_text(),
+            "scripts/kit-files.txt": KIT_FILES, "scripts/check-kit.py": CHECK_KIT,
+            "fleet/fleet.json": json.dumps(inputs or {"irc": {"auth": "password"}}, indent=2) + "\n",
+            CHECKS: checks_file(("kit", ("python3", "-B", "scripts/check-kit.py")))},
+            "chore: scaffold the example-org deployment")
         return self.deployment_remote
 
     def stargate_fork(self):

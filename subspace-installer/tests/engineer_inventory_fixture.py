@@ -185,23 +185,14 @@ class Runner:
         return " ".join(arg for call in self.calls if call[:1] == ["git"] for arg in call)
 
 
-class Fixture:
-    """Upstream Subspace and Stargate, a fictional organisation's Subspace fork, and installer-style checkouts."""
+class Host:
+    """Empty upstream Subspace and Stargate remotes and an installer-style host, with the helpers that give them
+    history: each fixture builds its own on top."""
 
     def __init__(self, root):
         self.root = Path(root)
         self.subspace_oss = self.remote("oss/subspace.git")
         self.stargate_oss = self.remote("oss/stargate.git")
-        # As Subspace does, every commit has the local IRC project's manifest.
-        self.commit(self.subspace_oss, "subspace-irc/compose.yaml", "services: {}\n")
-        self.u1 = self.commit(self.subspace_oss, "README.md", "Subspace one\n")
-        self.fork = self.root / "example-org/subspace.git"
-        git("clone", "--quiet", "--bare", str(self.subspace_oss), str(self.fork))
-        git("config", "uploadpack.allowFilter", "true", cwd=self.fork)
-        self.u2 = self.commit(self.subspace_oss, "README.md", "Subspace two\n")
-        self.private = self.commit(self.fork, "policy.txt", "example-org local rule\n")
-        self.st1 = self.commit(self.stargate_oss, MAIN, "one\n")
-        self.st2 = self.commit(self.stargate_oss, MAIN, "two\n")
         self.app = self.root / "opt"
         self.src = fleet_sections.sources_root(self.app)
         # The installer's Bun, which launches measure, and the accounts that alone may change what they measure.
@@ -218,15 +209,34 @@ class Fixture:
         git("config", "uploadpack.allowFilter", "true", cwd=path)
         return path
 
+    def commit_files(self, remote, files, message, branch="main"):
+        """Commit files ({path: text, or None to delete}) to remote's branch in one commit, starting the branch if
+        remote has none, and return the commit."""
+        with tempfile.TemporaryDirectory(dir=self.root) as work:
+            if git("ls-remote", "--heads", str(remote), branch):
+                git("clone", "--quiet", "--branch", branch, str(remote), work)
+            else:
+                git("init", "--quiet", f"--initial-branch={branch}", work)
+            for name, text in files.items():
+                if text is None:
+                    git("rm", "--quiet", name, cwd=work)
+                    continue
+                (Path(work) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(work) / name).write_text(text)
+                git("add", name, cwd=work)
+            git("commit", "--quiet", "-m", message, cwd=work)
+            git("push", "--quiet", str(remote), f"HEAD:{branch}", cwd=work)
+            return git("rev-parse", "HEAD", cwd=work)
+
     def commit(self, remote, name, text):
-        work = Path(tempfile.mkdtemp(dir=self.root))
-        git("clone", "--quiet", str(remote), str(work))
-        (work / name).parent.mkdir(parents=True, exist_ok=True)
-        (work / name).write_text(text)
-        git("add", name, cwd=work)
-        git("commit", "--quiet", "-m", f"change {name}", cwd=work)
-        git("push", "--quiet", "origin", "HEAD:main", cwd=work)
-        return git("rev-parse", "HEAD", cwd=work)
+        return self.commit_files(remote, {name: text}, f"change {name}")
+
+    def fork_subspace(self, at, files, message):
+        """example-org's Subspace fork: upstream Subspace at commit at, plus one commit of files only the fork has.
+        Returns (fork, that commit)."""
+        fork = self.remote("example-org/subspace.git")
+        git("push", "--quiet", str(fork), f"{at}:refs/heads/main", cwd=self.subspace_oss)
+        return fork, self.commit_files(fork, files, message)
 
     def checkout(self, name, remote, commit):
         """The installer's checkout_source layout: <src>/<name>-<sha>, detached at the commit."""
@@ -332,6 +342,21 @@ class Fixture:
             if state not in observe.STOPPED_STATES and directory and (directory / ".git").exists():
                 self.launch(unit, directory)
         return units
+
+
+class Fixture(Host):
+    """Upstream Subspace and Stargate, a fictional organisation's Subspace fork, and installer-style checkouts."""
+
+    def __init__(self, root):
+        super().__init__(root)
+        # As Subspace does, every commit has the local IRC project's manifest.
+        self.commit(self.subspace_oss, "subspace-irc/compose.yaml", "services: {}\n")
+        self.u1 = self.commit(self.subspace_oss, "README.md", "Subspace one\n")
+        self.fork, self.private = self.fork_subspace(self.u1, {"policy.txt": "example-org local rule\n"},
+                                                     "change policy.txt")
+        self.u2 = self.commit(self.subspace_oss, "README.md", "Subspace two\n")
+        self.st1 = self.commit(self.stargate_oss, MAIN, "one\n")
+        self.st2 = self.commit(self.stargate_oss, MAIN, "two\n")
 
 
 class InventoryTestCase(unittest.TestCase):
