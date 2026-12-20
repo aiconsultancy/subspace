@@ -26,6 +26,7 @@ For Subspace, Stargate and any separately released artefact some source names (l
                           input that could declare or show it is unavailable (as opposed to absent), nothing pins it
                           or nothing shows what runs or was deployed; else match
   evidence                what was read and found, in order
+  findings                {drift, unknown}: the reasons for each status, as the evidence's drift: and unknown: lines
 None means unknown: nothing here guesses a revision. It never imports runtime.py, so it works when the installer
 is broken. Files and repositories are read through engineer_trust.py and engineer_git.py, engineer.json itself
 with root and this account trusted, everything else with its trustedOwners too. Upstream verification uses HTTPS and
@@ -53,7 +54,7 @@ from engineer_declare import (IRC_ANSWER, NOTHING, PINS_SOURCE, STARGATE_ANSWER,
                               decode_fleet, from_file, irc_fleet, pins, stargate_fleet)
 from engineer_git import Head, read_repository, run, unknown_snapshot
 from engineer_model import BOOTSTRAP_CHECKOUT
-from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_reader,
+from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_reader, read_input,
                               read_unit)
 from engineer_source_cache import FetchError, credential_config, source_cache
 import engineer_trust
@@ -152,11 +153,11 @@ class Repositories:
         return self.snapshots[path]
 
 
-def read_json(path, trusted, evidence, label, *, note_absent=False, decode=lambda value: value):
-    """Read a trusted JSON object and decode its document once for all consumers."""
+def read_json(path, host, evidence, label, *, note_absent=False, decode=lambda value: value):
+    """Read a trusted JSON object (read_input) and decode its document once for all consumers."""
     if not path:
         return NOTHING
-    text, why = read_trusted(path, trusted)
+    text, why = read_input(host.runner, path, host.trusted)
     if text is None:
         if why or note_absent:
             evidence.append(f"{label} {path} {f'refused: {why}' if why else 'is absent'}")
@@ -425,11 +426,14 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
     assessed, desired = assess(decision, Observed.merge(live, payload)), decision.desired
     if omitted(decision, assessed):
         return None
-    for unit, directory in live.launches:
+    for unit, directory, running in live.launches:
+        # The next checkout's revision now against the one the unit runs, never their directories.
         commit = repositories.snapshot(directory).head.commit
-        evidence.append(f"unit {unit}'s next launch runs {directory}"
-                        + (f" at {commit or 'an unknown revision'}, not the desired {desired.commit[:12]}"
-                           if desired is not None and commit != desired.commit else ""))
+        if commit is None or commit != running:
+            evidence.append(f"unit {unit}'s next launch runs {directory} at {commit or 'an unknown revision'}"
+                            + (f", not the running {running[:12]}" if running else "")
+                            + (f", not the desired {desired.commit[:12]}"
+                               if desired is not None and commit != desired.commit else ""))
     evidence += [f"drift: {reason}" for reason in assessed.drift]
     evidence += [f"unknown: {reason}" for reason in assessed.unknown]
     source = provenance(desired, oss)
@@ -451,7 +455,8 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
             if deployed else None,
             "observations": [{"by": seen.by, "commit": seen.commit, "localChanges": seen.local_changes}
                              for seen in live.observations],
-            "runningRevision": revision, "sourceModel": source.model, "status": assessed.status, "evidence": evidence}
+            "runningRevision": revision, "sourceModel": source.model, "status": assessed.status, "evidence": evidence,
+            "findings": {"drift": list(assessed.drift), "unknown": list(assessed.unknown)}}
     return LocalReport(report, None if source.why else (desired, oss))
 
 
@@ -483,11 +488,11 @@ def inventory(config, host, *, deployment_failure=None):
         pinned, head, named = deployment_pins(deployment_path, repositories, evidence)
         deployment = {"path": str(Path(deployment_path)), "head": head.commit, "localChanges": head.local_changes}
     setup = Path(config["setupInputs"]) if config.get("setupInputs") else None
-    sources = Sources(pinned, read_json(config.get("fleetConfig"), host.trusted, evidence, "installed fleet.json",
+    sources = Sources(pinned, read_json(config.get("fleetConfig"), host, evidence, "installed fleet.json",
                                       note_absent=True, decode=decode_fleet),
-                      read_json(setup and setup / "fleet.json", host.trusted, evidence, "setup inputs fleet.json",
+                      read_json(setup and setup / "fleet.json", host, evidence, "setup inputs fleet.json",
                                 decode=decode_fleet),
-                      read_json(setup and setup / "answers.json", host.trusted, evidence, "setup answers"))
+                      read_json(setup and setup / "answers.json", host, evidence, "setup answers"))
     # Only the installer's gateway units, by name, show what runs; no other unit is read.
     gateways = gateway_roster(host, evidence)
     reports, fetches = {}, {}

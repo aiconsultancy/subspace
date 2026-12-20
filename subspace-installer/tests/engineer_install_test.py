@@ -399,7 +399,8 @@ class SettingsTests(unittest.TestCase):
         home = Path("/var/lib/subspace-fleet/engineer")
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"))
         self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
-                                      "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service"})
+                                      "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service",
+                                      "subspace-fleet-engineer-survey.service"})
         service, daily, timer = (files[name] for name in ("subspace-fleet-engineer.service",
                                                            "subspace-fleet-engineer-daily.service",
                                                            "subspace-fleet-engineer-daily.timer"))
@@ -409,9 +410,12 @@ class SettingsTests(unittest.TestCase):
                      "StartLimitIntervalSec=0", f"WorkingDirectory={home}"):
             self.assertIn(line, service.splitlines())
         worker = files["subspace-fleet-engineer-model.service"]
-        for unit in (service, daily, worker):
-            # Nothing that waits for or stops with another fleet service, nor a sandbox that would stop sudo.
-            self.assertNotRegex(unit, r"(?m)^(After|Requires|BindsTo|PartOf|Requisite|Wants)=")
+        survey = files["subspace-fleet-engineer-survey.service"]
+        for unit in (service, daily, worker, survey):
+            # Nothing that waits for or stops with another fleet service, nor a sandbox that would stop sudo; the
+            # daily check only asks for the survey, which runs on its own.
+            self.assertNotRegex(unit.replace("Wants=subspace-fleet-engineer-survey.service\n", ""),
+                                r"(?m)^(After|Requires|BindsTo|PartOf|Requisite|Wants)=")
             self.assertNotRegex(unit, r"NoNewPrivileges|CapabilityBoundingSet|RestrictSUIDSGID|ProtectSystem|"
                                       r"PrivateDevices|SystemCallFilter|LogNamespace")
             self.assertNotIn("LoadCredential", unit)
@@ -421,6 +425,11 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("Restart=always", worker.splitlines())
         self.assertIn("engineer.py model-worker --config /srv/example/etc/engineer.json", worker)
         self.assertIn("engineer.py check --config", daily)
+        self.assertIn("Wants=subspace-fleet-engineer-survey.service", daily.splitlines())
+        self.assertIn("ExecStart=/usr/bin/python3 -B /opt/subspace-fleet/lib/engineer_survey.py "
+                      "/srv/example/etc/engineer.json", survey.splitlines())
+        self.assertTrue({"Type=exec", "WantedBy=multi-user.target"} <= set(survey.splitlines()))
+        self.assertNotIn("Restart=always", survey)
         self.assertTrue({"OnCalendar=daily", "Persistent=true", "WantedBy=timers.target"} <= set(timer.splitlines()))
 
     def test_settings_name_each_components_source_and_the_service_accepts_them(self):
@@ -450,7 +459,8 @@ class SettingsTests(unittest.TestCase):
                         self.assertEqual(engineer_install.payload_source(Path(folder)), origin)
                     self.assertEqual(len(errors.getvalue().splitlines()), int(warned))
         self.assertEqual(settings["components"]["irc"], {
-            "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.fleet_sections.SUBSPACE_REPO, "ref": "1" * 40})
+            "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.fleet_sections.SUBSPACE_REPO, "ref": "1" * 40,
+            "containers": ["subspace-fleet-irc-irc-1"]})
         self.assertEqual((settings["deploymentRepository"], settings["deploymentRepositoryUrl"]),
                          (str(home / "deployment.git"), url))
         self.assertEqual((settings["checkIntervalSeconds"], settings["units"]),

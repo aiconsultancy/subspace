@@ -4867,7 +4867,9 @@ def render_irc(cfg, service_passwords, extra):
             volumes.append(f"{location}:/run/subspace/{filename}:ro")
             service_env[var] = f"/run/subspace/{filename}"
     history = local["history"]
-    service = {"environment": service_env, "volumes": volumes}
+    # The Engineer's survey observes the container by this name and its image by the revision it was built from.
+    service = {"environment": service_env, "volumes": volumes, "container_name": engineer_model.IRC_CONTAINER,
+               "build": {"labels": {"org.opencontainers.image.revision": local["ref"]}}}
     override = {"services": {"irc": service}}
     service_env["IRC_HISTORY_DATABASE"] = history["database"]
     history_path = config_dir / "history-password"

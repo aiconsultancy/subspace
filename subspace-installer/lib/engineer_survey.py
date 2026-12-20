@@ -52,14 +52,14 @@ def findings(result):
     for name, report in result["components"].items():
         status = report["status"]
         if status in {"drift", "unknown"}:
-            prefix = f"{status}: "
-            reasons = [line[len(prefix):] for line in report["evidence"] if line.startswith(prefix)]
-            found[f"{name} source"] = (status, "; ".join(reasons) or "see the stored inventory")
+            found[f"{name} source"] = (status, "; ".join(report["findings"][status]) or "see the stored inventory")
     return found
 
 
-def report_changes(journal, room, found):
-    """Commit each changed finding and its report together, without charging a repair attempt."""
+def report_changes(journal, room, found, *, partial=False):
+    """Commit each changed finding and its report together, without charging a repair attempt. A partial set (a
+    failed survey's) adds to the findings already reported instead of replacing them, so the next complete survey
+    does not announce them again."""
     suffix = "; next: inspect the stored inventory."
     limit = LINE_LIMIT - len(f"PRIVMSG {room} :\r\n{suffix}".encode())
     with journal.transaction():
@@ -73,7 +73,8 @@ def report_changes(journal, room, found):
             clean = "".join(char if char.isprintable() else " " for char in line)
             message = clean.encode()[:limit].decode(errors="ignore") + suffix
             journal.write_settlement(run.id, observed_settlement(run, observed, {}, message))
-        journal.put_status(SIGNATURE, {target: list(finding) for target, finding in found.items()})
+        journal.put_status(SIGNATURE, {**(previous if partial else {}),
+                                       **{target: list(finding) for target, finding in found.items()}})
 
 
 def collect(config, host, now):
@@ -112,7 +113,7 @@ def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=(
                     return result
                 except Exception as error:
                     with suppress(Exception):
-                        report_changes(journal, room, {"inventory": ("failed", type(error).__name__)})
+                        report_changes(journal, room, {"inventory": ("failed", type(error).__name__)}, partial=True)
                     raise
     except Exception as error:  # noqa: BLE001 - this is a best-effort survey, not a repair.
         print(f"Engineer survey failed: {type(error).__name__}", file=sys.stderr, flush=True)

@@ -3130,16 +3130,23 @@ of its family ([officer models](#officer-models)). `deploymentRepository` option
 HTTPS Git URL of the fleet's deployment repository. To add the Engineer to a
 running fleet, add the section and run the installer or `subspace-setup`.
 
-On its first run and after each daily repair check, the Engineer surveys the
-installed sources without holding the repair lock. It stores `inventory.json`
-in its state directory and reports new or changed findings to IRC. The
-inventory distinguishes the running gateway from its next launch. Run the
-installed `engineer_inventory.py --no-fetch` for local evidence only.
+Its own unit, `subspace-fleet-engineer-survey.service`, surveys the installed
+sources when the installer activates the Engineer and with each daily repair
+check, apart from repairs: nothing it does or fails to do stops them. It stores
+`inventory.json` in its state directory and reports new or changed findings to
+IRC. The inventory distinguishes the running gateway from its next launch. It
+reads the root-only fleet inputs (the installed `fleet.json` and guided setup's
+inputs) and inspects the local IRC container through the Engineer's sudo grant,
+read-only. Run the installed `engineer_inventory.py --no-fetch` for local
+evidence only.
 
 For private HTTPS repositories, provision a root-owned `0600` Git credential
 store at `/etc/subspace-fleet/engineer/git-credentials` and rerun the
-installer. Use read-only credentials. systemd supplies the file to the
-Engineer services; the installer does not copy it into fleet configuration.
+installer. Use read-only credentials, one line per repository with its path,
+for example `https://user:TOKEN@github.com/example-org/example-repo.git`:
+Git matches each entry by repository, not host. systemd supplies the file to
+the survey alone; removing it later runs the survey without credentials. The
+installer does not copy it into fleet configuration.
 
 Local Ergo seeds the account and channel with an installer-generated password.
 The installer keeps one local password per account, even when pruning, changing

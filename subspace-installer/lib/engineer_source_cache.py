@@ -35,11 +35,13 @@ class FetchError(RuntimeError):
 
 
 def credential_config(directory=None):
-    """Git's helper can read the systemd credential; only its path goes in Git's arguments."""
+    """Git's helper can read the systemd credential; only its path goes in Git's arguments. Entries match by
+    repository, not host (credential.useHttpPath), so each is written with its repository's path, as
+    https://user:token@github.com/owner/repository.git."""
     directory = os.environ.get("CREDENTIALS_DIRECTORY") if directory is None else directory
     path = Path(directory or "/nonexistent") / "git-credentials"
     if directory and re.fullmatch(r"/[A-Za-z0-9._/@-]+", str(path)) and path.is_file():
-        return [("credential.helper", f"store --file={path}")]
+        return [("credential.helper", f"store --file={path}"), ("credential.useHttpPath", "true")]
     return []
 
 
@@ -257,7 +259,7 @@ def clear_git_locks(dest):
         for name in files:
             if name.endswith(".lock"):
                 (Path(folder) / name).unlink()
-    for name in ("packed-refs.lock", "shallow.lock", "index.lock", "gc.pid.lock"):
+    for name in ("HEAD.lock", "packed-refs.lock", "shallow.lock", "index.lock", "gc.pid.lock"):
         (dest / name).unlink(missing_ok=True)
 
 

@@ -59,6 +59,14 @@ class GatewayEvidenceTests(SourceInventoryTestCase):
         runner = Runner(fx.started({GATEWAY: (state, definition, running)}))
         report = self.stargate(runner, fleet)
         self.assertEqual((report["status"], report["runningRevision"]["commit"]), ("match", fx.st2))
+        self.assertIn(f"unit {GATEWAY}'s next launch runs {old} at {fx.st1}, not the running {fx.st2[:12]}, "
+                      f"not the desired {fx.st2[:12]}", report["evidence"])
+        # A next launch at the running revision says nothing; a stopped unit's is still read from its record.
+        record.write_text(json.dumps({"entrypoint": str(running.split()[1])}))
+        report = self.stargate(runner, fleet)
+        self.assertFalse(any("next launch runs" in line for line in report["evidence"]), report["evidence"])
+        record.write_text(json.dumps({"entrypoint": str(old / MAIN)}))
+        report = self.stargate(Runner(fx.started({GATEWAY: ("inactive", definition, "")})), fleet)
         self.assertIn(f"unit {GATEWAY}'s next launch runs {old} at {fx.st1}, not the desired {fx.st2[:12]}",
                       report["evidence"])
         record.write_text("{broken")

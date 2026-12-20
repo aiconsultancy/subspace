@@ -78,6 +78,16 @@ class SurveyTests(InventoryTestCase):
             self.assertNotIn("synthetic transport diagnostic", json.dumps(result))
         self.assertEqual(sum("deployment repository not fetched" in line for line in self.reports()), 1)
 
+    def test_an_abandoned_head_lock_does_not_strand_deployment_refreshes(self):
+        self.check()  # A warm store.
+        # A killed detached-HEAD update left its lock; the next refresh reclaims it under the store's own lock.
+        (self.state / "deployment.git/HEAD.lock").write_text("0" * 40 + "\n")
+        self.push_pins(self.fx.st1)
+        result = self.check()
+        self.assertIsNone(result["deploymentRepositoryFetch"])
+        self.assertEqual(result["components"]["stargate"]["desiredPin"]["commit"], self.fx.st1)
+        self.assertFalse((self.state / "deployment.git/HEAD.lock").exists())
+
     def test_credential_is_passed_to_grouped_fetches_only_as_a_helper_path(self):
         folder = self.fx.root / "systemd-credentials"
         folder.mkdir(mode=0o700)
@@ -98,6 +108,19 @@ class SurveyTests(InventoryTestCase):
         self.assertTrue(runner.fetches())
         self.assertNotIn(secret, json.dumps([runner.calls, result, self.reports()]))
 
+    def test_credentials_match_by_repository_not_host(self):
+        # Two repositories on one host with distinct tokens: Git hands each fetch its own repository's entry.
+        folder = self.fx.root / "repository-credentials"
+        folder.mkdir(mode=0o700)
+        (folder / "git-credentials").write_text("https://fixture:token-a@git.example.com/owner/a.git\n"
+                                                "https://fixture:token-b@git.example.com/owner/b.git\n")
+        config = [arg for key, value in credential_config(str(folder)) for arg in ("-c", f"{key}={value}")]
+        for repository, token in (("a", "token-a"), ("b", "token-b")):
+            filled = subprocess.run(["git", *config, "credential", "fill"], capture_output=True, text=True, timeout=10,
+                                    input=f"url=https://git.example.com/owner/{repository}.git\n\n",
+                                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, check=True)
+            self.assertIn(f"password={token}\n", filled.stdout)
+
     def test_the_survey_lock_deduplicates_writers_not_repairs(self):
         with (self.state / "survey.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -114,22 +137,40 @@ class SurveyTests(InventoryTestCase):
         self.assertEqual(len(self.reports()), 1)
         self.assertIsNone(survey.latest(self.state))
 
-    def test_first_run_starts_a_worker_daily_checks_wait_for_repairs_and_status_does_neither(self):
+    def test_repairs_never_start_or_wait_for_the_survey_and_status_reads_its_store(self):
+        # The survey is its own unit (engineer_install.unit_files): the repair process starts no survey.
         config = SimpleNamespace(state_dir=self.state, skipped_units=())
-        for verb, expected in (("run", ["worker", "repairs"]), ("check", ["repairs", "survey"]), ("status", [])):
+        for verb, expected in (("run", ["repairs"]), ("check", ["repairs"]), ("status", [])):
             events, output = [], io.StringIO()
             with (patch.object(engineer, "ENGINEER_CONFIG", self.config),
                   patch.object(engineer, "load_config", return_value=config),
                   patch.object(engineer, "Fleet"), patch.object(engineer, "Engineer"),
-                  patch.object(engineer.threading, "Thread") as thread,
-                  patch.object(engineer, "run_survey", side_effect=lambda _: events.append("survey")),
+                  patch.object(engineer.subprocess, "run", side_effect=AssertionError("no survey subprocess")),
                   patch.object(engineer, "run_passes", side_effect=lambda *a, **k: events.append("repairs")),
                   redirect_stdout(output)):
-                thread.return_value.start.side_effect = lambda: events.append("worker")
                 engineer.main([verb, "--config", str(self.config)])
             self.assertEqual(events, expected)
             if verb == "status":
                 self.assertIsNone(json.loads(output.getvalue())["inventory"])
+
+    def test_an_empty_fallback_credential_surveys_anonymously(self):
+        # systemd's SetCredential fallback for a credential file removed after render: an empty store.
+        folder = self.fx.root / "empty-credentials"
+        folder.mkdir(mode=0o700)
+        (folder / "git-credentials").touch()
+        with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": str(folder)}):
+            result = self.check(credentials=None)
+        self.assertIsNone(result["deploymentRepositoryFetch"])
+        self.assertEqual(result["components"]["stargate"]["desiredPin"]["commit"], self.fx.st2)
+
+    def test_a_failed_survey_does_not_reannounce_the_findings_already_reported(self):
+        self.check(Runner(git_errors={str(self.state / "deployment.git"): "fixture"}))
+        before = len(self.reports())
+        with patch.object(survey, "collect", side_effect=RuntimeError("fixture")):
+            self.assertIsNone(self.check())
+        self.assertEqual(len(self.reports()), before + 1, "only the failure")
+        self.check(Runner(git_errors={str(self.state / "deployment.git"): "fixture"}))
+        self.assertEqual(len(self.reports()), before + 1, "nothing announced again")
 
     def test_installed_payload_runs_inventory_without_fetch_or_checkout_imports(self):
         app = self.fx.root / "installed"

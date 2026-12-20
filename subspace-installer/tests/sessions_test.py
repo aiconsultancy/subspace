@@ -862,10 +862,14 @@ class InstalledFleet(unittest.TestCase):
         self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
-        for name in (runtime.engineer_install.ENGINEER_SERVICE, runtime.engineer_install.DAILY_CHECK):
+        # Only the survey loads the credential, with an empty fallback: a credential removed after render (to revoke a
+        # token) starts the survey with none instead of failing it with 243/CREDENTIALS, and repairs never load it.
+        for name in runtime.engineer_install.UNITS:
             unit = (self.systemd / name).read_text()
-            self.assertIn(f"LoadCredential=git-credentials:{credential}", unit)
             self.assertNotIn("synthetic-token", unit)
+            loads = [line for line in unit.splitlines() if line.startswith(("LoadCredential=", "SetCredential="))]
+            self.assertEqual(loads, [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
+                             if name == runtime.engineer_model.SURVEY else [], name)
         self.assertNotIn("synthetic-token", (self.etc / "engineer.json").read_text())
         self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
         # A missing drop-in directory stops the next render before it writes anything.

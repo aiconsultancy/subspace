@@ -33,7 +33,7 @@ import sys
 
 from engineer_config import CONTAINER_NAME, json_object
 from engineer_declare import Presence
-from engineer_model import APP, SUDO, SYSTEMCTL
+from engineer_model import APP, ETC, SUDO, SYSTEMCTL
 import engineer_trust
 from engineer_trust import read_trusted, untrusted_path
 import fleet_sections
@@ -41,6 +41,7 @@ from fleet_sections import (INVOCATION, STARGATE_MAIN, Identity, identity, next_
                             parse_gateway_unit_argv, parse_source_checkout)
 from fleet_validate import COMMIT_SHA, Invalid, plain_absolute
 from git_source import display_url, remote_key
+from installer_io import SETUP_INPUTS
 
 # The ActiveStates systemd defines; any other answer is not understood. In the stopped ones nothing runs; in any
 # other, a live main process is sampled.
@@ -49,6 +50,9 @@ UNIT_STATES = frozenset({"active", "reloading", "inactive", "failed", "activatin
 STOPPED_STATES = ("inactive", "failed")
 PATH_TEXT = re.compile(r"/[^\s;'\"{}]+")
 REVISION_LABEL = "org.opencontainers.image.revision"
+# The declarations the survey compares that only root can read on a stock install: the installed fleet.json and guided
+# setup's inputs. The Engineer's existing sudo grant reads exactly these, by the same rules (read_input).
+PRIVILEGED_INPUTS = (ETC / "fleet.json", SETUP_INPUTS / "fleet.json", SETUP_INPUTS / "answers.json")
 DOCKER = "/usr/bin/docker"
 # The local daemon the installed IRC service's docker compose uses: never the caller's DOCKER_HOST or context.
 DOCKER_HOST = "unix:///var/run/docker.sock"
@@ -69,8 +73,8 @@ Observation = namedtuple("Observation", "by commit local_changes repo", defaults
 
 
 class Observed(namedtuple("Observed", "observations images unavailable launches", defaults=((), (), (), ()))):
-    """What observing found: its Observations, the running containers' image IDs, and why inputs that could show
-    what runs are unavailable."""
+    """What observing found: its Observations, the running containers' image IDs, why inputs that could show what
+    runs are unavailable, and each gateway's next launch as (unit, checkout, the revision it runs now or None)."""
 
     @classmethod
     def merge(cls, *parts):
@@ -161,6 +165,23 @@ def privileged_process(runner, pid):
     return None
 
 
+def read_input(runner, path, trusted):
+    """(text, why) of a declaration file, as read_trusted gives them: read as this account, then, for one of
+    PRIVILEGED_INPUTS this account cannot read, the same read as root via the Engineer's existing sudo grant."""
+    text, why = read_trusted(path, trusted)
+    if why is None or Path(path) not in PRIVILEGED_INPUTS:
+        return text, why
+    shown = runner([*SUDO, "/usr/bin/python3", "-B", str(APP / "lib/engineer_observe.py"), "read", str(path),
+                    ",".join(str(uid) for uid in sorted(trusted))], timeout=30)
+    try:
+        value = json_object(shown.stdout) if shown.ok else {}
+    except Invalid:
+        value = {}
+    read = value.get("text"), value.get("why")
+    return read if set(value) == {"text", "why"} and all(item is None or isinstance(item, str) for item in read) else (
+        text, why)
+
+
 def sample_gateway(unit, pid, invocation, runner, process):
     """Read the process and launch record in one window bracketed by the same PID and invocation."""
     if pid == "0":
@@ -218,7 +239,9 @@ class Docker:
         self.runner = runner
 
     def command(self, *args):
-        return self.runner([DOCKER, "--host", DOCKER_HOST, *args], DOCKER_ENV)
+        """A read-only docker command (inspect, container ls) via the Engineer's existing sudo grant: the Engineer
+        has no access to the daemon's socket of its own."""
+        return self.runner([*SUDO, DOCKER, "--host", DOCKER_HOST, *args], DOCKER_ENV)
 
     def inspect(self, kind, name):
         return self.command("inspect", f"--type={kind}", "--format", "{{json .}}", "--", name)
@@ -313,6 +336,8 @@ def observe_gateway(name, spec, roster, runner, repositories, evidence):
         if not unit.installed:
             evidence.append(f"gateway unit {unit.name}'s definition is not the installer's gateway unit command")
         declared = next_checkouts(name, unit, evidence)
+        # The next launch comes from the validated record alone, whatever the live process turns out to be.
+        launches.extend([unit.name, directory, None] for directory in declared)
         if unit.state in STOPPED_STATES:
             evidence.append(f"gateway unit {unit.name} is {unit.state}")
             evidence.extend(f"unit {unit.name} names {directory} but is {unit.state}" for directory in declared)
@@ -325,14 +350,18 @@ def observe_gateway(name, spec, roster, runner, repositories, evidence):
         if running is None:
             unavailable.append(why)
             continue
-        launches.extend((unit.name, directory) for directory in declared if directory != running.directory)
         observations.append(checkout_observation(running, unit, repositories, evidence))
-    return Observed.merge(Observed(observations, (), unavailable, launches), others)
+        for launch in launches[len(launches) - len(declared):]:
+            launch[2] = observations[-1].commit
+    return Observed.merge(Observed(observations, (), unavailable, [tuple(launch) for launch in launches]), others)
 
 
 def next_checkouts(name, unit, evidence):
-    """Checkouts named by the unit's definition or next-launch record, as diagnostics only."""
-    paths = set(unit.paths)
+    """The checkout the unit's validated next-launch record names, a diagnostic only. Other mentions of a checkout in
+    its definition are references, never launch evidence."""
+    evidence.extend(f"unit {unit.name} references {found.directory}" for path in sorted(set(unit.paths))
+                    if (found := parse_source_checkout(APP, path)) and found.name == name)
+    paths = set()
     if unit.settings:
         record = next_launch_path(unit.settings)
         text, why = read_trusted(record, engineer_trust.INSTALLER_OWNERS)
@@ -432,9 +461,14 @@ def observe_deployed(directory, trusted, evidence):
 
 
 def main(argv):
-    """Emit one Process and nothing else, for the Engineer's read-only sudo call."""
+    """Emit one Process, or one read_input answer, and nothing else, for the Engineer's read-only sudo calls."""
+    if argv[:1] == ["read"] and len(argv) == 3 and Path(argv[1]) in PRIVILEGED_INPUTS and re.fullmatch(
+            r"[0-9]{1,10}(,[0-9]{1,10})*", argv[2]):
+        text, why = read_trusted(argv[1], {int(uid) for uid in argv[2].split(",")})
+        print(json.dumps({"text": text, "why": why}))
+        return
     if len(argv) != 2 or argv[0] != "process" or not re.fullmatch(r"[1-9][0-9]{0,9}", argv[1]):
-        sys.exit("usage: engineer_observe.py process <pid>")
+        sys.exit("usage: engineer_observe.py process <pid> | read <input> <trusted uids>")
     seen = process_command(argv[1])
     if seen is None:
         sys.exit(1)

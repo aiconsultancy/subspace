@@ -10,8 +10,8 @@ import stat
 import sys
 from uuid import uuid4
 
-from engineer_model import ENGINEER_USER, ENGINEER_PATH, MODEL_AGENT, MODEL_STEPS
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, UNITS
+from engineer_model import ENGINEER_USER, ENGINEER_PATH, IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS
+from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, SURVEY, UNITS
 from engineer_trust import walk
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
 import installer_io
@@ -272,6 +272,9 @@ def unit_files(home, etc, app):
 
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               f"Environment=PATH={ENGINEER_PATH}"]
+    # Only the survey loads the optional Git credential, with an empty fallback (SetCredential) for one removed after
+    # render: no credential the survey cannot load stops repairs, or the survey itself.
+    survey = []
     credential = etc / "engineer/git-credentials"
     if os.path.lexists(credential):
         fd, why = walk(credential, {0, installer_io.ROOT_UID})
@@ -282,7 +285,7 @@ def unit_files(home, etc, app):
                     f"Expected a root-owned credential at {credential}, with mode 0600 or stricter.")
         finally:
             os.close(fd)
-        common.append(f"LoadCredential=git-credentials:{credential}")
+        survey += [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
 
     def service(description, verb, *extra):
         return "\n".join(["[Unit]", f"Description=Subspace Chief Engineer{description}", "StartLimitIntervalSec=0", "",
@@ -292,11 +295,14 @@ def unit_files(home, etc, app):
     return {
         ENGINEER_SERVICE: service("", "run", f"RuntimeDirectory={RUNTIME_DIRECTORY}", "RuntimeDirectoryMode=0711"),
         MODEL_WORKER: service(" model worker", "model-worker"),
-        DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
-                                "Type=oneshot", *common, exec_start("check"), ""]),
+        DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", f"Wants={SURVEY}", "",
+                                "[Service]", "Type=oneshot", *common, exec_start("check"), ""]),
         DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
                                 "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
                                 "[Install]", "WantedBy=timers.target", ""]),
+        SURVEY: "\n".join(["[Unit]", "Description=Subspace Chief Engineer source survey", "", "[Service]", "Type=exec",
+                           *common, *survey, f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", "",
+                           "[Install]", "WantedBy=multi-user.target", ""]),
     }
 
 
@@ -361,7 +367,7 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, s
     if cfg["irc"]["mode"] == "local":
         compose = cfg["irc"]["compose"]
         components["irc"] = {"checkout": str(app / "src" / f"irc-{compose['ref']}"), "repo": compose["repo"],
-                             "ref": compose["ref"]}
+                             "ref": compose["ref"], "containers": [IRC_CONTAINER]}
     repository = engineer["deploymentRepository"]
     return {
         "fleet": cfg["slug"], "stateDir": str(home), "fleetConfig": str(etc / "fleet.json"),

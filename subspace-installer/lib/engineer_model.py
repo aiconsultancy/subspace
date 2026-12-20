@@ -19,6 +19,9 @@ from systemd_show import queued_job
 SUDO = ("/usr/bin/sudo", "-n")
 ETC = fleet_validate.ETC
 APP = Path("/opt/subspace-fleet")
+# The local IRC service's container: runtime.py's compose project subspace-fleet-irc pins it to its default name, and its
+# image carries the IRC checkout's revision (render_irc), which the Engineer's survey observes.
+IRC_CONTAINER = "subspace-fleet-irc-irc-1"
 ENGINEER_CONFIG = ETC / "engineer.json"
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 SYSTEMCTL = "/usr/bin/systemctl"
@@ -33,10 +36,12 @@ ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
 DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
+# The source survey (engineer_survey.py), apart from repairs: at activation and with each daily check.
+SURVEY = "subspace-fleet-engineer-survey.service"
 BAD_INPUT = (KeyError, TypeError, ValueError)
-UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER)
+UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, SURVEY)
 RUNUSER = "/usr/sbin/runuser"
-SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY}
+SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY, SURVEY}
 INSTALLER_CHECK = "installer lock check"
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
 # install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so

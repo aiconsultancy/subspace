@@ -12,7 +12,6 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import threading
 import time
 import traceback
 
@@ -879,15 +878,6 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
         sleep(engineer.config.interval)
 
 
-def run_survey(config):
-    """Run Git and its signal handling in a separate process, away from repair supervision."""
-    try:
-        subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("engineer_survey.py")), str(config)],
-                       check=False)
-    except OSError:
-        print("Could not start the Engineer survey.", file=sys.stderr)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("verb", choices=("run", "check", "status", "model-worker"))
@@ -910,13 +900,9 @@ def main(argv=None):
         with closing(sqlite3.connect(database)) as db:
             jobs.ModelWorker(Journal(db), Fleet(config), config, args.config).loop()
         return
+    # The source survey is its own unit (engineer_install.unit_files): none of its failures reach repairs.
     with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
-        engineer = Engineer(db, Fleet(config), config)
-        if args.verb == "run" and not (directory / survey.STORE).exists():
-            threading.Thread(target=run_survey, args=(args.config,), daemon=True).start()
-        run_passes(engineer, lock, once=args.verb == "check")
-    if args.verb == "check":
-        run_survey(args.config)
+        run_passes(Engineer(db, Fleet(config), config), lock, once=args.verb == "check")
 
 
 if __name__ == "__main__":
