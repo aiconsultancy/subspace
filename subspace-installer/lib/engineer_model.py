@@ -5,7 +5,7 @@ none of them depends on another for them. Standard library and fleet_validate on
 """
 
 from collections import namedtuple
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
@@ -35,7 +35,7 @@ ERRORS = {UNPROTECTED: "installer checkout file is not a root-owned regular file
           MISMATCH: "installer checkout does not match the installed payload",
           UNRECORDED: "installer reapply could not record its run",
           UNSTAGED: "installer reapply could not copy the checkout"}
-INCOMPLETE = "installer reapply did not complete"  # A reapply that ended any other way.
+INCOMPLETE_RUN = "installer reapply did not complete"  # A reapply that ended any other way.
 MANIFEST = APP / "lib/installer-payload.sha256"  # install.sh's list of the installed payload, as sha256sum writes it
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
@@ -145,6 +145,11 @@ class LockState(Enum):
 class Repair:
     status: RepairStatus
     reason: str | None = None
+    may_have_changed: bool = False  # A failed or interrupted reapply can still have run the installer.
+
+    @property
+    def needs_stability_check(self):
+        return self.status is RepairStatus.APPLIED or self.may_have_changed
 
 
 @dataclass(frozen=True)
@@ -162,6 +167,8 @@ class ScanResult:
     listed: frozenset | None = None
     runs_read: frozenset = frozenset()
     required: frozenset = frozenset()
+    properties: dict = field(default_factory=dict)
+    stability_failures: dict = field(default_factory=dict)
 
     def checks(self):
         return {**self.units, **self.endpoints, **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
@@ -170,6 +177,12 @@ class ScanResult:
         """This pass with fault found as well, its unit, if it watched one, unhealthy."""
         units = {**self.units, fault.key: False} if fault.key in self.units else self.units
         return replace(self, units=units, faults={**self.faults, fault.key: fault})
+
+    def with_stability_failures(self, failures):
+        """Keep the pass's failed settle checks even when a later snapshot sees the unit up again."""
+        remaining = {unit: fault for unit, fault in failures.items() if not self.gone(unit)}
+        return replace(self, units={**self.units, **dict.fromkeys(remaining, False)},
+                       faults={**self.faults, **remaining}, stability_failures=remaining)
 
     def covers(self, key):
         """Whether this pass looked at key, so a key it did not see is reported as not checked: a timer job's runs

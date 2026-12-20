@@ -167,6 +167,22 @@ class FleetWideTest(Fixture):
         self.assertEqual([(item.key, item.action) for item in self.novel], [(GATEWAY, Action.ESCALATE)])
         self.assertIn(GATEWAY, self.job.journal.status("lastPass")["faults"], "status shows the verified pass")
 
+    def test_a_later_repair_scan_does_not_erase_the_failed_settle_in_this_pass(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.crashes.add(GATEWAY)
+        self.passes(1000)
+        self.fleet.faults[TIMER] = fault(TIMER, Action.START)
+        # The reapply's settle finds the crash. The timer repair then sees a fresh snapshot with both units up.
+        self.passes(1001)
+        self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None), (Action.START, TIMER)])
+        self.assertTrue(self.fleet.scan().checks()[GATEWAY])
+        self.assertEqual(self.rows("SELECT outcome FROM retry WHERE target=? AND action='reapply'", (GATEWAY,)),
+                         [("unresolved",)])
+        last_pass = self.job.journal.status(keys.LAST_PASS)
+        self.assertIn(GATEWAY, last_pass["faults"])
+        self.assertFalse(last_pass["checks"][GATEWAY])
+        self.assertTrue(last_pass["checks"][TIMER])
+
     def test_the_unconfirmed_streak_commits_with_its_settlement(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
         self.fleet.lost = True
@@ -352,6 +368,37 @@ class FleetWideTest(Fixture):
         self.assertIn(f"not restored: {GATEWAY})", self.inbox.messages[0])
         self.assertIn("0/1 units restored", self.inbox.messages[0])
 
+    def test_an_all_removed_fleet_run_keeps_only_the_fleet_cooldown(self):
+        self.fleet.faults.update({GATEWAY: fault(action=Action.REAPPLY), OTHER: fault(OTHER, Action.REAPPLY)})
+
+        def uninstall():
+            self.fleet.units.remove(GATEWAY)
+            self.fleet.units.remove(OTHER)
+
+        self.fleet.after_reapply = uninstall
+        self.passes(1000, 1001)
+        (outcome, verification), = self.rows("SELECT outcome, verification FROM runs")
+        verification = json.loads(verification)
+        self.assertEqual((outcome, verification["after"], verification["units"]),
+                         ("removed", "removed", dict.fromkeys((GATEWAY, OTHER), "removed")))
+        self.assertEqual(self.rows("SELECT target, action, outcome, after FROM retry"),
+                         [("fleet", "reapply", "removed", 1061)])
+
+    def test_a_removed_unit_repair_leaves_no_ladder_row(self):
+        self.fleet.faults[GATEWAY] = fault()
+        original_repair = self.fleet.repair
+
+        def repair_then_remove(item):
+            result = original_repair(item)
+            self.fleet.units.remove(item.key)
+            return result
+
+        with patch.object(self.fleet, "repair", side_effect=repair_then_remove):
+            self.passes(1000)
+        (outcome, verification), = self.rows("SELECT outcome, verification FROM runs")
+        self.assertEqual((outcome, json.loads(verification)["after"]), ("removed", "removed"))
+        self.assertEqual(self.rows("SELECT target FROM retry"), [])
+
     def test_a_pass_that_launches_a_reapply_first_ends_the_rows_it_saw_restored(self):
         self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 900, 'restored')", (OTHER,))  # A: recovered.
         self.db.commit()
@@ -363,9 +410,28 @@ class FleetWideTest(Fixture):
         self.assertEqual((last["deferred"], last["checks"][OTHER]), ("installer reapply running", True),
                          "the pass keeps the scan it acted on")
 
+    def test_a_timer_runs_fault_is_journalled_before_the_reapply_handoff(self):
+        job = "example-medical.service"
+        self.fleet.units.append(job)
+        self.fleet.jobs.add(job)
+        target = model.runs(job)
+        self.fleet.faults.update({GATEWAY: fault(action=Action.REAPPLY), target: fault(target, Action.WATCH)})
+        self.fleet.hung = True
+        original_launch = self.job.reapplies.launch
+
+        def launch(item, units):
+            self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"), [(target, "watch", "observed")])
+            return original_launch(item, units)
+
+        with patch.object(self.job.reapplies, "launch", side_effect=launch):
+            self.passes(1000, 1001)
+        self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None)])
+        self.assertEqual(self.rows("SELECT action, outcome FROM runs ORDER BY id"),
+                         [("watch", "observed"), ("reapply", "started")])
+
     def test_a_completed_receipt_beats_a_helper_killed_in_cleanup(self):
         for receipt, expected in (({"started": True, "exit": 0}, (True, None)),
-                                  ({"started": True}, (False, model.INCOMPLETE))):
+                                  ({"started": True}, (False, model.INCOMPLETE_RUN))):
             with self.subTest(receipt=receipt):
                 for table in ("runs", "retry", "reports"):
                     self.db.execute(f"DELETE FROM {table}")
@@ -616,6 +682,31 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.job.check()
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
         self.assertEqual(self.vm.reapplies, {})
+
+    def test_install_failure_still_checks_the_stability_of_units_it_started(self):
+        self.vm.repair_works = False
+        self.vm.partial_reapply = True
+        self.vm.unit_properties[engineer.PROXY] = "LoadState=bad-setting\nActiveState=inactive\n"
+        self.job.check()
+        (receipt,) = (self.path / "reapply").glob("*.json")
+        self.assertEqual(json.loads(receipt.read_text()), {"started": True, "exit": 1})
+        self.assertTrue(self.vm.gateway_up)
+        self.vm.unit_properties[engineer.PROXY] = "LoadState=loaded\nActiveState=active\n"
+
+        def sleep(seconds):
+            self.sleeps.append(seconds)
+            if seconds == engineer.SETTLE_SECONDS:
+                self.vm.gateway_properties = "LoadState=loaded\nActiveState=failed\nNRestarts=1\n"
+
+        self.job.fleet.sleep = sleep
+        self.job.check()
+        self.assertEqual(self.sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS])
+        batch = (engineer.SYSTEMCTL, "show", "--property=" + engineer.PROPERTIES, "--", GATEWAY, engineer.PROXY)
+        self.assertEqual(self.vm.commands.count(batch), 1)
+        (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE action='reapply'")
+        verification = json.loads(verification)
+        self.assertEqual((outcome, verification["actionSucceeded"], verification["units"]),
+                         ("unresolved", False, {GATEWAY: "unresolved", engineer.PROXY: "restored"}))
 
     def test_a_launch_systemd_never_took_uses_no_rung(self):
         self.vm.launch_rc, self.vm.launch_queues = 125, False

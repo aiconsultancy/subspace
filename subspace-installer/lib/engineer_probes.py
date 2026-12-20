@@ -105,7 +105,7 @@ class Probe:
 def officer_applies(installed):
     """Whether officers request through this fleet's gateway, so the officer request check applies: an enrolled
     fleet, or one with an agent listener."""
-    return bool(installed.enrolment or installed.agent_url)
+    return bool(installed.api and (installed.enrolment or installed.agent_url))
 
 
 def web_url(value):

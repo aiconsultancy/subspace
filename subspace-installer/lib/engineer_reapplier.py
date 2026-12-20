@@ -6,7 +6,7 @@ from collections import namedtuple
 import json
 
 from engineer_journal import REAPPLY_SHOWN
-from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, INCOMPLETE, REAPPLY, SYSTEMCTL, Action, Repair,
+from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, INCOMPLETE_RUN, REAPPLY, SYSTEMCTL, Action, Repair,
                             RepairStatus)
 
 # A reapply unit not seen this long after its run began was never taken: longer than systemd-run's own timeout (30)
@@ -17,7 +17,7 @@ LAUNCH_GRACE = 60
 # interrupted, as by a reboot.
 NEVER_SHOWN = Repair(RepairStatus.UNCONFIRMED, "systemd never showed the unit")
 LOST = Repair(RepairStatus.UNCONFIRMED, "systemd showed the unit, which then went before the installer started")
-INTERRUPTED = Repair(RepairStatus.FAILED, "installer reapply was interrupted")
+INTERRUPTED = Repair(RepairStatus.FAILED, "installer reapply was interrupted", may_have_changed=True)
 # The pending reapply holds the pass while it runs, or is to be settled with this Repair.
 Hold = namedtuple("Hold", "run")
 Settle = namedtuple("Settle", "run repair")
@@ -54,7 +54,10 @@ def exited(code):
         return Repair(RepairStatus.APPLIED)
     if code == BUSY:
         return Repair(RepairStatus.BUSY, BUSY_REASON)
-    return Repair(RepairStatus.FAILED, ERRORS.get(code, INCOMPLETE) if isinstance(code, int) else INCOMPLETE)
+    # The helper reserves ERRORS for refusals before it runs install.sh. Otherwise, even a nonzero exit can have
+    # started services, and an abnormal exit without a completed receipt cannot prove the installer did not run.
+    refusal = ERRORS.get(code) if isinstance(code, int) else None
+    return Repair(RepairStatus.FAILED, refusal or INCOMPLETE_RUN, may_have_changed=refusal is None)
 
 
 def unit_state(props, ok):
@@ -117,7 +120,7 @@ class Reapplier:
     def poll(self):
         """None with no reapply pending; Hold while its unit waits or cannot be shown, or is not yet shown within
         LAUNCH_GRACE of its start; else Settle with its unit's Repair. A unit that ENDED is settled from a completed
-        receipt, else as INCOMPLETE. A unit gone after that grace is settled from its receipt (INTERRUPTED if not
+        receipt, else as INCOMPLETE_RUN. A unit gone after that grace is settled from its receipt (INTERRUPTED if not
         completed), and with none, as LOST if systemd showed it before (recorded against the run), else NEVER_SHOWN."""
         run = self.journal.pending(Action.REAPPLY)
         if run is None:

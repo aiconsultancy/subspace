@@ -44,6 +44,7 @@ class FleetVM:
         self.gateway_properties = None
         self.unit_properties = {}
         self.reapply_refusal = None  # engineer_reapply_unit.py's exit status when it refuses the tree.
+        self.partial_reapply = False  # install.sh can start the gateway before returning failure.
         self.proxy_up, self.api_up, self.officer_up = True, True, True
         self.repair_works = True
         self.reapplies = {}  # Loaded reapply units, as systemctl show gives their properties.
@@ -188,7 +189,7 @@ class FleetVM:
                 if self.reapply_waits != "queued" and code not in (75, *engineer_model.ERRORS):
                     receipt.parent.mkdir(exist_ok=True)
                     receipt.write_text(json.dumps({"started": True, **({} if self.reapply_waits else {"exit": code})}))
-            if self.launch_queues and not self.reapply_waits and code == 0:
+            if self.launch_queues and not self.reapply_waits and (code == 0 or self.partial_reapply):
                 self.gateway_up = True
                 self.gateway_properties = None
                 self.gateway_setting_broken = False
@@ -299,7 +300,7 @@ class FakeFleet:
         if self.status:
             return engineer.Repair(self.status, "installer busy" if self.status is RepairStatus.BUSY else None)
         if not self.works[action]:
-            return engineer.Repair(RepairStatus.FAILED, engineer_model.INCOMPLETE if action is Action.REAPPLY else None)
+            return (reapplier.exited(1) if action is Action.REAPPLY else engineer.Repair(RepairStatus.FAILED))
         for target in targets:
             self.faults.pop(target, None)
         return engineer.Repair(RepairStatus.APPLIED)
@@ -369,10 +370,9 @@ class FakeFleet:
     def verify(self, fault, repair, units):
         self.verified_leased.append(self.leased)
         scan = self.scan()
-        for unit in units:
-            if repair.status is RepairStatus.APPLIED and unit in self.crashes:
-                scan = scan.with_fault(engineer.Fault(unit, "restarted again", "fixture crash", fault.action))
-        return scan
+        return scan.with_stability_failures({
+            unit: engineer.Fault(unit, "restarted again", "fixture crash", fault.action)
+            for unit in units if repair.needs_stability_check and unit in self.crashes and scan.units.get(unit)})
 
     def installer_lock(self):
         return engineer.LockState.HELD if self.busy else engineer.LockState.FREE
