@@ -12,8 +12,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import fleet_records
 import memory
 import officer_code
-from fleet_validate import Invalid
-from runtime import APP, ETC, UUID, memory_plan, officer_unit, pattern, read_json, require, validate
+from fleet_sections import UNITS, decode_unit_list
+from fleet_validate import UUID, Invalid
+from runtime import APP, ETC, memory_plan, officer_unit, pattern, read_json, require, validate
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -96,7 +97,7 @@ def register(cfg):
 
 def attach(member):
     member = pattern(member, r"[a-z][a-z0-9-]{0,19}", "rear-admiral or captain ID")
-    units = (ETC / "units").read_text().splitlines()
+    units, _ = decode_unit_list(UNITS.read_bytes().decode("utf-8"))
     require(f"subspace-fleet-engine-{member}.service" in units,
             "No installed OpenCode engine for this member. Crew run on their captain's server: "
             "attach to the captain and open the crew member's session from its session list.")

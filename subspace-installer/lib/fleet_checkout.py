@@ -13,9 +13,10 @@ import time
 import uuid
 from urllib.parse import urlencode
 
-from github_policy import github_repository
-from sessions import OpenCode
+from fleet_sections import STARGATE_MAIN
 from fleet_validate import Invalid
+from github_policy import github_repository_key
+from sessions import OpenCode
 
 
 REPOSITORY = re.compile(r"[a-z0-9-]{1,39}/[a-z0-9_.-]{1,100}")
@@ -50,17 +51,12 @@ def settings(value, local, enrolled, fleet_api):
     return value
 
 
-def canonical(url):
-    name = github_repository(url)
-    return name.lower() if name else None
-
-
 def saved_registry(local, rows):
     """Keep local repositories authoritative and reject conflicting uses of a checkout ID."""
     installed = dict(local)
-    names = {canonical(repo["url"]): key for key, repo in local.items()}
+    names = {github_repository_key(repo["url"]): key for key, repo in local.items()}
     for key, repo in rows.items():
-        name = canonical(repo["url"])
+        name = github_repository_key(repo["url"])
         if name in names:
             if names[name] != key or installed[key] != repo:
                 raise Invalid(f"Saved fleet checkout {name} conflicts with its local repository definition.")
@@ -76,9 +72,9 @@ def additions(current, desired, reservations=None):
     if not isinstance(desired, list) or not all(isinstance(item, str) and REPOSITORY.fullmatch(item)
                                                and item.split("/")[1] not in {".", ".."} for item in desired):
         raise Invalid("The Subspace API returned an invalid fleet checkout list.")
-    known = {canonical(repo["url"]) for repo in current.values()}
+    known = {github_repository_key(repo["url"]) for repo in current.values()}
     reservations = reservations or {}
-    by_name = {canonical(repo["url"]): (key, repo["url"]) for key, repo in reservations.items()}
+    by_name = {github_repository_key(repo["url"]): (key, repo["url"]) for key, repo in reservations.items()}
     used = set(current) | set(reservations) | {"default"}
     for name in sorted(set(desired) - known):
         if name in by_name:
@@ -141,7 +137,7 @@ def active_irc_keys(bun, source, runtime, user):
     """Ask the installed Stargate how the primary gateway namespaces its IRC outboxes."""
     try:
         settings = json.loads(runtime.read_text())
-        if settings["entrypoint"] != str(source / "src/main.ts"):
+        if settings["entrypoint"] != str(source / STARGATE_MAIN):
             return None
         result = subprocess.run(
             ["/usr/sbin/runuser", "-u", user, "--", str(bun), "-e", _IRC_KEYS, str(source), settings["config"]],
