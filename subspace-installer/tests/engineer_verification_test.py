@@ -35,6 +35,41 @@ class VerificationTests(Fixture):
         (outcome, evidence), = self.rows("SELECT outcome, verification FROM runs WHERE id=?", (run.id,))
         self.assertEqual((outcome, json.loads(evidence)["units"]), ("unresolved", {GATEWAY: "unresolved"}))
         self.assertEqual([(item.key, item.observed) for item in self.novel], [(GATEWAY, "dashboard not responding")])
+        status = self.job.journal.status(keys.LAST_PASS)
+        self.assertIn(GATEWAY, status["faults"])
+        self.assertIs(status["checks"][GATEWAY], False)
+        self.assertIn(f"impact: {GATEWAY}, {model.GATEWAY_CHECK};",
+                      engineer_report.line(1, "fixture", verified, "#example-fleet", "monitor"))
+
+    def test_officer_failure_during_settle_prevents_restoration_and_ladder_clear(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken, vm.officer_up = True, False, True
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
+        vm.unit_properties[GATEWAY] = ("LoadState=loaded\nActiveState=active\nNRestarts=0\n"
+                                       "StateChangeTimestampMonotonic=1000000\n")
+        requests = []
+
+        def request(*args, **kwargs):
+            if "/api/v1/me" in args:
+                requests.append(vm.officer_up)
+            return vm.run(*args, **kwargs)
+
+        def sleep(seconds):
+            if seconds == engineer.SETTLE_SECONDS:
+                vm.officer_up = False
+
+        fleet = engineer.Fleet(self.job.config, run=request, irc_probe=lambda _: True, sleep=sleep)
+        self.job.fleet = fleet
+        run = self.job.journal.begin(fault(action=Action.RESTART), [GATEWAY])
+        with self.db:
+            self.db.execute("INSERT INTO retry VALUES (?, 'reload', 1, 2000, 'unresolved')", (GATEWAY,))
+        verified = fleet.verify([GATEWAY], sample=True)
+        self.assertEqual(requests, [False], "the only officer request runs after settling")
+        self.assertIn(GATEWAY, verified.verified_units, "systemd stayed stable")
+        self.assertIs(verified.health(GATEWAY), False)
+        self.assertIs(self.job.accept_settlement(run, verified, verified), model.Outcome.UNRESOLVED)
+        self.assertEqual(self.rows("SELECT action, outcome FROM retry WHERE target=? ORDER BY action", (GATEWAY,)),
+                         [("reload", "unresolved"), ("restart", "unresolved")])
 
     def test_unreadable_probe_inputs_prove_neither_failure_nor_restoration(self):
         vm = FleetVM(self.path)
@@ -85,7 +120,7 @@ class VerificationTests(Fixture):
         # A later pass still lacks one sample, but can independently prove the gateway healthy.
         self.fleet.starting.clear()
         self.passes(1070)
-        self.assertEqual(self.job.journal.pending_verification(), [(1, TIMER, Action.REAPPLY)])
+        self.assertEqual(self.pending_verification(), [(1, TIMER, Action.REAPPLY)])
         self.assertEqual(self.rows("SELECT attempts FROM retry WHERE target=? AND action='reapply'", (TIMER,)), [(1,)])
         self.assertNotIn(GATEWAY, self.job.journal.status(keys.LAST_PASS)["verificationPending"])
         # Only positive failure escalates the timer, without charging or running a second reapply.
@@ -115,7 +150,7 @@ class VerificationTests(Fixture):
         self.assertEqual(self.job.journal.awaiting(), awaiting)
         self.db.execute("DROP TRIGGER refused_resolution")
         self.passes(1200)
-        self.assertEqual(self.job.journal.pending_verification(), [])
+        self.assertEqual(self.pending_verification(), [])
         resolved = self.job.journal.summary()["lastRun"]
         self.assertEqual(resolved["outcome"], "restored")
         self.assertEqual(resolved["verification"]["units"], {GATEWAY: "restored"})
@@ -129,6 +164,27 @@ class VerificationTests(Fixture):
         self.passes(1000, 1001, 1100)
         (verification,), = self.rows("SELECT verification FROM runs WHERE id=1")
         return json.loads(verification)
+
+    def pending_verification(self):
+        return [(run.id, unit, run.fault.action) for run, verification in self.job.journal.awaiting()
+                for unit in sorted(verification["verificationPending"])]
+
+    def test_old_recheck_cannot_rewrite_a_newer_pending_fleet_or_unit_row(self):
+        first_verification = self.pending_reapply()
+        (first, _), = self.job.journal.awaiting()
+        second = self.job.journal.begin(first.fault, first.units)
+        pending = self.fleet.verify(first.units, sample=True)
+        with self.job.journal.transaction():
+            self.job.write_result(second, pending)
+        self.fleet.unread.clear()
+        restored = self.fleet.verify(first.units, sample=True)
+        older, _ = self.job.recheck(first, first_verification, restored)
+        self.assertIs(older.outcome, model.Outcome.RESTORED)
+        self.assertEqual((older.climbs, older.clears), ([], []))
+        (_, _), (second, verification) = self.job.journal.awaiting()
+        newer, _ = self.job.recheck(second, verification, restored)
+        self.assertEqual({row.target for row in newer.climbs}, {model.FLEET, GATEWAY})
+        self.assertEqual(newer.clears, [model.Clear(GATEWAY, Action.REAPPLY)])
 
     def test_one_participant_model_settles_and_rechecks_a_run(self):
         restored, pending, removed = model.Outcome.RESTORED, model.Outcome.PENDING, model.Outcome.REMOVED
@@ -252,13 +308,13 @@ class VerificationTests(Fixture):
         self.job.fleet = self.job.reapplies.fleet = fleet
         self.passes(1000)
         self.assertEqual(self.rows("SELECT action, outcome FROM runs ORDER BY id"),
-                         [("reload", "unresolved"), ("start", "restored"), ("restart", "verification pending")])
-        self.assertEqual(sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS] * 2 + [engineer.STARTUP_GRACE])
+                         [("reload", "unresolved"), ("restart", "verification pending"), ("start", "restored")])
+        self.assertEqual(sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS] * 3)
         self.assertEqual(self.rows("SELECT action, outcome FROM retry WHERE target=? ORDER BY action", (GATEWAY,)),
                          [("reload", "unresolved"), ("restart", "verification pending")])
         self.assertEqual(self.job.journal.status(keys.LAST_PASS)["verificationPending"][GATEWAY],
                          "still starting after the repair")
-        self.assertFalse(self.job.journal.status(keys.LAST_PASS)["checks"][GATEWAY])
+        self.assertIsNone(self.job.journal.status(keys.LAST_PASS)["checks"][GATEWAY])
 
     def test_a_repair_that_could_not_launch_is_not_treated_as_possibly_applied(self):
         fleet = engineer.Fleet(self.job.config)
@@ -336,7 +392,7 @@ class VerificationTests(Fixture):
                          ("verification pending", "still starting after the repair", None))
         self.assertCountEqual(self.rows("SELECT target, action FROM retry"),
                               [(GATEWAY, "reload"), (GATEWAY, "restart"), (model.FLEET, "reapply")])
-        self.assertEqual(sleeps, [engineer.STARTUP_GRACE])
+        self.assertEqual(sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS])
         self.assertEqual(vm.repairs(), [])
 
     def test_reload_evidence_does_not_hide_the_stop_a_later_repair_observes(self):
@@ -364,12 +420,13 @@ class VerificationTests(Fixture):
         fleet = engineer.Fleet(self.job.config, sleep=lambda _: None)
         absent = "example-absent.service"
         before = {"ActiveState": "active", "NRestarts": "0", "StateChangeTimestampMonotonic": "1000000"}
-        scan = model.ScanResult({}, {}, True, {}, properties=dict.fromkeys((GATEWAY, OTHER, absent), before))
+        names = [GATEWAY, OTHER, absent]
+        baseline = dict.fromkeys(names, before)
         output = (f"Id={OTHER}\nActiveState=active\nNRestarts=0\nStateChangeTimestampMonotonic=1000000\n\n"
                   f"Id={GATEWAY}\nActiveState=active\nNRestarts=0\nStateChangeTimestampMonotonic=1000000\n".encode())
         with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("systemctl", 8, output=output)) as run:
-            self.assertEqual(fleet.sample_stability(scan, [GATEWAY, OTHER, absent]),
-                             ({OTHER}, {}))
+            after = fleet.show_all(names, engineer.PROPERTIES)
+            self.assertEqual(fleet.sample_stability(baseline, after, names), ({OTHER}, {}))
         run.assert_called_once()
 
     def test_timeout_on_a_timer_job_line_ending_does_not_confirm_its_definition(self):

@@ -54,6 +54,8 @@ REFUSAL_WINDOW = 24 * 3600
 HELD_LIMIT, UNCONFIRMED_LIMIT = 30 * 60, 3
 # Actions that act on the whole fleet, not one unit: configuration first, then systemd's definitions.
 FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
+
+
 def command(*args, timeout=8, capture=False, input=None, text=True):
     try:
         result = subprocess.run(args, timeout=timeout, check=False, input=input, text=text,
@@ -163,7 +165,8 @@ class Fleet:
                 record(probe)
                 if probe.fault is not None:
                     endpoint_faults[probe.fault.key] = probe.fault
-            health[unit] = (job or props.get("ActiveState") == "active") and (fault is None or fault.key != unit)
+            health[unit] = (None if assessment.starting or assessment.unread else
+                            (job or props.get("ActiveState") == "active") and (fault is None or fault.key != unit))
             if fault:
                 faults[fault.key] = fault
         # The officer check applies wherever officers request through the gateway, and while fleet.json cannot be
@@ -214,27 +217,28 @@ class Fleet:
         return reapplier.Lease(self.spawn)
 
     def verify(self, units, *, sample: bool):
-        """The scan after a repair, with the units that passed verification. A repair that may have changed the
-        fleet gets a short grace period for sockets to open. Running units must stay up over the settle interval."""
+        """Verify a repair against a systemd baseline and one scan after the settle interval. The final scan
+        supplies both systemd and endpoint verdicts; no endpoint pass can predate the settle window."""
         if not sample:
             return self.scan().after_repair(units, None, {})
         self.sleep(STARTUP_GRACE)
+        baseline = self.show_all(units, PROPERTIES)
+        if units:
+            self.sleep(SETTLE_SECONDS)
         scan = self.scan()
-        candidates, definitions = scan.stability_candidates(units)
-        verified, failures = self.sample_stability(scan, candidates)
+        candidates, definitions = scan.stability_candidates(units, baseline)
+        verified, failures = self.sample_stability(baseline, scan.properties, candidates)
         return scan.after_repair(units, verified | definitions, failures)
 
-    def sample_stability(self, scan, units):
-        """(units that stayed up, confirmed failures) in one batched settle interval. A missing sample says neither."""
+    def sample_stability(self, baseline, after, units):
+        """(Units that stayed up, confirmed failures) from two samples. A missing sample says neither."""
         stable, failures = set(), {}
         if not units:
             return stable, failures
         stamp = "StateChangeTimestampMonotonic"
         restarts = "NRestarts"
-        self.sleep(SETTLE_SECONDS)
-        after = self.show_all(units, PROPERTIES)
         for unit in units:
-            old, fresh = scan.properties.get(unit, {}), after.get(unit, {})
+            old, fresh = baseline.get(unit, {}), after.get(unit, {})
             service = unit.endswith(".service")
             then, now = (number(props.get(stamp)) for props in (old, fresh))
             first, last = (number(props.get(restarts)) for props in (old, fresh))
@@ -301,6 +305,20 @@ def ladder_rows(run, outcome, results, attempts, now, recovered=False):
         climbs.append(Climb(target, action, prior + 1, now + (60 if recovered else exponential(prior)), outcome))
     clears = [Clear(unit, action) for unit, result in results.items()
               if result is Outcome.RESTORED and outcome is not Outcome.OBSERVED]
+    return climbs, clears
+
+
+def recheck_rows(run, resolved, outcome, rows):
+    """The writes for (row, owning run ID) pairs still pending from this run."""
+    updates = {**resolved, FLEET: outcome} if run.fleet_wide else resolved
+    climbs, clears = [], []
+    for target, result in updates.items():
+        row, owner = rows[target]
+        if row is None or owner != run.id or row.outcome is not Outcome.PENDING:
+            continue
+        climbs.append(Climb(target, run.fault.action, row.attempts, row.after, result))
+        if target != FLEET and result is Outcome.RESTORED:
+            clears.append(Clear(target, run.fault.action))
     return climbs, clears
 
 
@@ -410,20 +428,19 @@ class Engineer:
     def write_result(self, run, scan, repair=None, recovered=False, status=None):
         """Write the verdict and any unresolved reapply escalations in the caller's transaction."""
         settlement = self.settlement(run, scan, repair, recovered)
-        if run.fault.action is Action.REAPPLY and settlement.outcome is not Outcome.DEFERRED:
-            unrestored = [unit for unit, result in settlement.results.items() if result is Outcome.UNRESOLVED]
-        else:
-            unrestored = []
         self.journal.write_settlement(run.id, settlement, status)
-        escalations = [fault for unit in unrestored if (fault := self.escalate_unrestored(unit, scan)) is not None]
-        return settlement.outcome, escalations
+        return settlement.outcome, self.escalate(run, settlement.results, scan)
 
-    def escalate_unrestored(self, unit, verified):
-        if not self.recorded(unit, Action.ESCALATE):
-            fault = escalation(unit, verified)
-            self.write_observed(fault, verified)
-            return fault
-        return None
+    def escalate(self, run, results, scan):
+        """Record each unresolved reapply participant once, in the caller's transaction."""
+        escalations = []
+        if run.fault.action is Action.REAPPLY:
+            for unit, result in results.items():
+                if result is Outcome.UNRESOLVED and not self.recorded(unit, Action.ESCALATE):
+                    fault = escalation(unit, scan)
+                    self.write_observed(fault, scan)
+                    escalations.append(fault)
+        return escalations
 
     def accept_settlement(self, run, verified, scan, repair=None, status=None):
         """Accept scan, the pass's, and settle run from its own verification, in one transaction."""
@@ -475,9 +492,7 @@ class Engineer:
                     continue
                 settlement, resolved = recheck
                 self.journal.write_update(run.id, settlement)
-                if run.fault.action is Action.REAPPLY:
-                    novel.extend(fault for unit, result in resolved.items() if result is Outcome.UNRESOLVED
-                                 and (fault := self.escalate_unrestored(unit, verified)) is not None)
+                novel.extend(self.escalate(run, resolved, verified))
         return scan
 
     def recheck(self, run, verification, scan):
@@ -504,17 +519,10 @@ class Engineer:
                        resolved={**verification.get("resolved", {}), **evidence})
         if pending:
             updated["verificationPending"] = pending
-        climbs, clears = [], []
-        for unit, result in resolved.items():
-            row = self.journal.ladder(unit, action)
-            if row is not None and row.outcome is Outcome.PENDING:
-                climbs.append(Climb(unit, action, row.attempts, row.after, result))
-                if result is Outcome.RESTORED:
-                    clears.append(Clear(unit, action))
-        if run.fleet_wide and self.journal.latest_settled(FLEET, action) == run.id:
-            row = self.journal.ladder(FLEET, action)
-            if row is not None and row.outcome is Outcome.PENDING:
-                climbs.append(Climb(FLEET, action, row.attempts, row.after, outcome))
+        targets = {*resolved, FLEET} if run.fleet_wide else resolved
+        rows = {target: (self.journal.ladder(target, action), self.journal.latest_settled(target, action))
+                for target in targets}
+        climbs, clears = recheck_rows(run, resolved, outcome, rows)
         report = self.report(run, outcome, after, scan, verification.get("repairError"), results)
         return Settlement(outcome, updated, report, climbs, clears, results), resolved
 
@@ -602,7 +610,7 @@ class Engineer:
         return Fault(FLEET, f"{len(units)} units", "; ".join(sorted({fault.cause for fault in faults})), action), units
 
     def settle_reapply(self, run, repair, checked):
-        """The Settled reapply run, finished with repair: the pass goes on (lock FREE) with the scan that verified it,
+        """The Settled reapply run or a Hold: the pass goes on (lock FREE) with the scan that verified it,
         if any. A launch that ran nothing is settled at once (settle_unconfirmed), with the lock as checked and no
         lease. Otherwise its verification and the journal commit are under one lease on both installer locks, so no
         installer can change the VM in between, and the lock is the lease's fresh one, never the reapply's own before
@@ -716,7 +724,7 @@ class Engineer:
 
     def run_pass(self, checked):
         """One pass after the installer lock check saw checked, as a PassResult. The pending reapply settles first,
-        before anything else the journal left started (reconcile)."""
+        before anything else the journal left started (settle_outstanding)."""
         if checked is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
             return self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"), checked,
@@ -725,15 +733,14 @@ class Engineer:
         if pending is None and checked is LockState.HELD:
             return PassResult(checked, checked)
         awaiting = self.journal.awaiting()  # A repair settled this pass is rechecked on a later pass.
-        settled = Settled(None, checked, False)
+        step = pending if pending is not None else Settled(None, checked, False)
         if isinstance(pending, reapplier.Settle):
-            settled = self.settle_reapply(pending.run, pending.repair, checked)
-        if isinstance(pending, reapplier.Hold) or isinstance(settled, reapplier.Hold):
-            held = settled if isinstance(settled, reapplier.Hold) else pending
-            self.hold(held.run, held.reason)
+            step = self.settle_reapply(pending.run, pending.repair, checked)
+        if isinstance(step, reapplier.Hold):
+            self.hold(step.run, step.reason)
             # A held lock may be the Engineer's own reapply's, never counted as another installer's.
-            return PassResult(checked, uncounted(checked), reapply_run=held.run, reapply_error=held.reason)
-        scan, lock, freed = settled
+            return PassResult(checked, uncounted(checked), reapply_run=step.run, reapply_error=step.reason)
+        scan, lock, freed = step
         if lock is not LockState.FREE:
             return PassResult(checked, lock, scan, freed=freed)
         self.journal.recover_reports()

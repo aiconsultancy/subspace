@@ -14,15 +14,13 @@ record, including every attempt count, backoff and due time.
     journal.awaiting()                            the settled runs whose verification still awaits a participant, as
                                                   (Run, verification)
     journal.ladder(target, action)                target's ladder row for action, as a Ladder, or None
-    journal.latest_settled(target, action)        the ID of target's last settled run of action (not started or deferred)
-    journal.update_run(run_id, settlement)        a settled run's new outcome and verification, its report if still
-                                                  queued, and its ladder writes (Engineer.recheck), in one transaction
+    journal.latest_settled(target, action)        the last settled run of action that wrote target's ladder row
     with journal.transaction():                   one transaction for the writes in it:
         journal.insert_run(fault, units)              a started run, as a Run
         journal.write_settlement(run_id, settlement, status=None)
                                                       a run's Settlement: its report, ladder rows (Climb), each Clear
                                                       target's other repair rows dropped, and status values
-        journal.write_update(run_id, settlement)      update_run's writes
+        journal.write_update(run_id, settlement)      a rechecked run, its queued report and its ladder writes
     journal.queue_report(run_id, message)         queue one report line
     journal.pending_reports(limit)                due queued reports, oldest first, as (run ID, message, refusals,
                                                   first refused)
@@ -41,12 +39,11 @@ A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, p
 action, how often it was tried, when it may be tried again and how the last try ended. Standard library only.
 """
 
+from collections import namedtuple
 from contextlib import closing, contextmanager
 import json
 import sqlite3
 import time
-
-from collections import namedtuple
 
 from engineer_model import FLEET, Action, Fault, Outcome, Run
 
@@ -184,10 +181,6 @@ class Journal:
         for key, value in (status or {}).items():
             self.put_status(key, value)
 
-    def update_run(self, run_id, settlement):
-        with self.transaction():
-            self.write_update(run_id, settlement)
-
     def write_update(self, run_id, settlement):
         """A settled run's new outcome and verification, its report replaced only while still queued (one sent or
         uncertain stays as it went), and its ladder writes."""
@@ -221,19 +214,18 @@ class Journal:
             "WHERE outcome IN (?, ?) AND json_extract(verification, '$.verificationPending') IS NOT NULL ORDER BY id",
             (Outcome.PENDING.value, Outcome.UNRESOLVED.value))]
 
-    def pending_verification(self):
-        """Each outstanding participant, as (run ID, unit, action)."""
-        return [(run.id, unit, run.fault.action) for run, verification in self.awaiting()
-                for unit in sorted(verification["verificationPending"])]
-
     def ladder(self, target, action):
         row = self.db.execute("SELECT attempts, after, outcome FROM retry WHERE target=? AND action=?",
                               (target, action.value)).fetchone()
         return None if row is None else Ladder(row[0], row[1], Outcome(row[2]))
 
     def latest_settled(self, target, action):
-        row = self.db.execute("SELECT max(id) FROM runs WHERE target=? AND action=? AND outcome NOT IN (?, ?)",
-                              (target, action.value, Outcome.STARTED.value, Outcome.DEFERRED.value)).fetchone()
+        # A fleet-wide run writes for its target even when every participant was removed.
+        row = self.db.execute("""SELECT max(id) FROM runs WHERE action=? AND outcome NOT IN (?, ?)
+            AND ((target=? AND (target=? OR outcome<>?)) OR EXISTS (
+                SELECT 1 FROM json_each(runs.verification, '$.units') WHERE key=? AND value<>?
+            ))""", (action.value, Outcome.STARTED.value, Outcome.DEFERRED.value, target,
+                    FLEET, Outcome.REMOVED.value, target, Outcome.REMOVED.value)).fetchone()
         return row[0]
 
     def queue_report(self, run_id, message):

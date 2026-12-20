@@ -158,7 +158,7 @@ class Run(namedtuple("Run", "id started fault units")):
 Climb = namedtuple("Climb", "target action attempts after outcome")
 Clear = namedtuple("Clear", "target kept")
 # How a run is settled: its outcome, the verification and report stored with it, and its ladder rows; results, each
-# unit's Outcome, decide what follows (Engineer.settle) and are not stored apart from the verification.
+# unit's Outcome, decide what follows (Engineer.write_result) and are not stored apart from the verification.
 Settlement = namedtuple("Settlement", "outcome verification report climbs clears results", defaults=((), (), None))
 
 
@@ -237,25 +237,26 @@ class ScanResult:
                                         if key not in self.system_faults and key not in self.starting}}
 
     def health(self, unit):
-        """The one assessment of a unit's health that status and reports show: True for a pass, False for a confirmed
-        failure (its own state, an endpoint fault, a stability failure or a dependent check that failed), and None
-        when it is unavailable (systemd could not be read, a dependent check was not made, or verification is
-        pending). Restoration and ladder expiry need a pass (restored)."""
-        if (self.units.get(unit) is False and unit not in self.unread or unit in self.endpoint_faults
-                or unit in self.stability_failures
-                or any(self.endpoints.get(check) is False for check in self.failing_dependents(unit))):
+        """True for a pass, False only for a confirmed failure, None for missing or pending evidence."""
+        if self.fault_of(unit, include_unread=False) is not None:
             return False
-        if unit in self.unread or unit in self.verification_pending or self.failing_dependents(unit):
+        if unit in self.starting or unit in self.unread or unit in self.verification_pending or self.failing_dependents(unit):
             return None
-        return True if self.units.get(unit) else None
+        if unit == CONFIG:
+            return self.config_ok
+        if unit in self.endpoints:
+            return self.endpoints[unit]
+        return True if self.units.get(unit) is True or unit in self.runs_read else None
 
     def confirmed_faults(self):
-        """The keys of the faults and stability failures this pass confirmed: never a unit systemd could not read."""
-        return [key for key in {**self.faults, **self.stability_failures} if key not in self.unread]
+        """The failures this pass confirmed, even if an endpoint is the only usable evidence."""
+        return [key for key in dict.fromkeys((*self.faults, *self.stability_failures, *self.units))
+                if self.fault_of(key, include_unread=False) is not None]
 
     def unavailable_checks(self):
         """{check or unit: why} for each this pass could not assess."""
-        unread = {unit: fault.observed for unit, fault in self.system_faults.items() if unit in self.unread}
+        unread = {unit: fault.observed for unit, fault in self.system_faults.items()
+                  if unit in self.unread and self.health(unit) is None}
         return {**unread, **self.unavailable}
 
     def checks(self):
@@ -269,10 +270,11 @@ class ScanResult:
         remaining = {unit: fault for unit, fault in failures.items() if not self.gone(unit)}
         return replace(self, stability_failures=remaining)
 
-    def stability_candidates(self, units):
-        """The active units to sample and timer definitions verified without sampling."""
-        healthy = {unit for unit in units if self.units.get(unit) and unit not in self.endpoint_faults and not self.gone(unit)}
-        return sorted(healthy - self.jobs), healthy & self.jobs
+    def stability_candidates(self, units, baseline):
+        """Previously active daemons and timers need both samples; a timer's job only needs a healthy definition."""
+        present = {unit for unit in units if not self.gone(unit)}
+        active = sorted(unit for unit in present - self.jobs if baseline.get(unit, {}).get("ActiveState") == "active")
+        return active, {unit for unit in present & self.jobs if self.health(unit) is True}
 
     def after_repair(self, units, verified, failures):
         """Record evidence for this repair's participants. None means it did not run, so no stability was tested."""
@@ -282,14 +284,15 @@ class ScanResult:
                 continue
             if unit in self.starting:
                 pending[unit] = "still starting" if verified is None else "still starting after the repair"
-            elif not self.fault_of(unit, include_unread=False) and not any(
-                    self.endpoints.get(check) is False for check in self.failing_dependents(unit)):
+            elif self.fault_of(unit, include_unread=False) is None:
                 if verified is None:
                     pending[unit] = "stability not checked; repair did not run"
                 elif unit not in verified:
                     pending[unit] = "stability sample unavailable after the repair"
                 elif self.failing_dependents(unit):
                     pending[unit] = "dependent check unavailable after the repair"
+                elif self.health(unit) is None:
+                    pending[unit] = "unit health unavailable after the repair"
         faults = {unit: Fault(unit, seen, "unit did not stay up after the repair") for unit, seen in failures.items()}
         return replace(self.with_stability_failures(faults), repair_units=frozenset(units),
                        verified_units=frozenset(verified or ()), verification_pending=pending)
@@ -300,16 +303,25 @@ class ScanResult:
         kept = {unit: fault for unit, fault in previous.stability_failures.items()
                 if not (unit in self.verified_units and self.restored(unit))}
         pending = {unit: reason for unit, reason in previous.verification_pending.items()
-                   if not self.gone(unit) and unit not in self.repair_units}
+                   if not self.gone(unit) and unit not in self.repair_units
+                   and self.fault_of(unit, include_unread=False) is None}
         return replace(self.with_stability_failures({**kept, **self.stability_failures}),
                        verification_pending={**pending, **self.verification_pending})
 
     def fault_of(self, key, *, include_unread):
-        """Systemd, endpoint or stability evidence, optionally falling back to an unreadable unit's diagnosis."""
+        """One fault assessment: pending checks and ordinary startup do not fail; positive stability evidence does."""
+        if key in self.verification_pending:
+            return None
+        stability = self.stability_failures.get(key)
+        if key in self.starting:
+            return stability
         system = self.system_faults.get(key) if key not in self.unread else None
-        endpoint = self.endpoint_faults.get(key) if key not in self.starting else None
-        return system or endpoint or self.stability_failures.get(key) or (
-            self.system_faults.get(key) if include_unread else None)
+        if fault := system or self.endpoint_faults.get(key) or stability:
+            return fault
+        failed = [check for check in self.failing_dependents(key) if self.endpoints.get(check) is False]
+        if failed:
+            return Fault(key, ", ".join(f"{check} failing" for check in failed), "dependent endpoint failed")
+        return self.system_faults.get(key) if include_unread else None
 
     def covers(self, key):
         """Whether this pass looked at key, so a key it did not see is reported as not checked: a timer job's runs
@@ -332,10 +344,7 @@ class ScanResult:
         """Whether this pass saw key, a unit, its runs or a check, healthy, with every check it depends on passed: the
         one assessment a settlement, an escalation, a report and a ladder's expiry all make. A key it did not observe
         is never restored."""
-        healthy = (self.config_ok if key == CONFIG else self.units.get(key, self.endpoints.get(key, key in self.runs_read)))
-        return (healthy is True and self.fault_of(key, include_unread=True) is None and not self.failing_dependents(key)
-                and key not in self.verification_pending
-                and (key not in self.repair_units or key in self.verified_units))
+        return self.health(key) is True and (key not in self.repair_units or key in self.verified_units)
 
     def fleet_restored(self):
         """The fleet ladder can end only when its inputs and units were checked and no stability failure remains."""

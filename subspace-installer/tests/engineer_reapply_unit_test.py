@@ -128,6 +128,34 @@ class ReapplyUnitTest(unittest.TestCase):
         self.assertEqual(reapply.main(["--clean", name]), model.UNPROTECTED, "a link is never followed")
         self.assertTrue(target.exists())
 
+    def test_sweep_starts_from_staging_but_only_removes_confirmed_absent_units(self):
+        reapply.STAGING.mkdir()
+        names = [f"{model.REAPPLY}-{index}-1000.service" for index in range(1, 7)]
+        absent, queued, running, unreadable, incomplete, linked = names
+        for name in (*names[:-1], "unrelated.service"):
+            (reapply.STAGING / name).mkdir()
+        (reapply.STAGING / linked).symlink_to(self.path, target_is_directory=True)
+        reported = {absent: (1, "not-found", "inactive", "0"), queued: (0, "not-found", "inactive", "42"),
+                    running: (0, "loaded", "active", "0"), incomplete: (0, "not-found", "inactive", None)}
+
+        def show(argv, **kwargs):
+            name = argv[-1]
+            if name == unreadable:
+                raise subprocess.TimeoutExpired(argv, 2)
+            code, load, state, job = reported[name]
+            text = f"Id={name}\nLoadState={load}\nActiveState={state}\n"
+            return subprocess.CompletedProcess(argv, code, text + (f"Job={job}\n" if job is not None else ""))
+
+        with patch.object(reapply.subprocess, "run", side_effect=show) as command:
+            for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
+                with open(lock, "a") as holder:
+                    fcntl.flock(holder, fcntl.LOCK_EX)
+                    self.assertEqual(reapply.main(["--sweep"]), reapply.BUSY)
+            command.assert_not_called()
+            self.assertEqual(reapply.main(["--sweep"]), 0)
+        self.assertEqual({call.args[0][-1] for call in command.call_args_list}, set(names[:-1]))
+        self.assertEqual({path.name for path in reapply.STAGING.iterdir()}, {*names[1:], "unrelated.service"})
+
     def test_the_payload_must_match_file_for_file_including_optional_files(self):
         self.assertTrue(self.matches())
         self.assertFalse(self.marker.exists(), "nothing from the tree ran")

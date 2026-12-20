@@ -809,7 +809,7 @@ class ReapplyLaunchTest(unittest.TestCase):
             self.vm.show_stalls = seconds == engineer.SETTLE_SECONDS
         self.job.fleet.sleep = sleep
         scan = self.job.fleet.verify([GATEWAY, engineer.PROXY], sample=True)
-        after = self.vm.commands[settled[-1]:]
+        after = [call for call in self.vm.commands[settled[-1]:] if call[:2] == (engineer.SYSTEMCTL, "show")]
         self.assertEqual(after, [(engineer.SYSTEMCTL, "show", "--property=Id,Names," + engineer.PROPERTIES, "--", GATEWAY,
                                   engineer.PROXY)], "one command, so one timeout, for every unit")
         self.assertEqual(scan.verification_pending,
@@ -847,11 +847,9 @@ class ReapplyLaunchTest(unittest.TestCase):
                        stable, {**service_stable, "NRestarts": "invalid"}):
             for before, after in ((sample, service_stable), (service_stable, sample), (sample, sample)):
                 with self.subTest(before=before, after=after):
-                    scan = model.ScanResult({}, {}, True, {}, properties={service: before, timer: stable})
-                    with patch.object(self.job.fleet, "show_all", return_value={service: after, timer: stable}) as show:
-                        self.assertEqual(self.job.fleet.sample_stability(scan, [service, timer]),
-                                         ({timer}, {}))
-                    show.assert_called_once_with([service, timer], engineer.PROPERTIES)
+                    self.assertEqual(self.job.fleet.sample_stability({service: before, timer: stable},
+                                                                     {service: after, timer: stable}, [service, timer]),
+                                     ({timer}, {}))
 
 
 if __name__ == "__main__":

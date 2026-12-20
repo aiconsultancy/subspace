@@ -256,6 +256,9 @@ class FleetVM:
             assert args[1:3] == ("-B", str(engineer_model.APP / "lib/engineer_reapply_unit.py")), args
             self.cleaned.append(args[4])
             rc = self.clean_rc
+        elif exe == "python3" and args[3:] == ("--sweep",):
+            self.assert_root(root)
+            assert args[1:3] == ("-B", str(engineer_model.APP / "lib/engineer_reapply_unit.py")), args
         else:
             raise AssertionError(args)
         return engineer.CommandResult(rc, output)
@@ -328,7 +331,7 @@ class FakeFleet:
                       if engineer_model.unit_of(key) not in self.units}
             faults[engineer.CONFIG] = engineer.Fault(engineer.CONFIG, "invalid or unreadable", "units")
             return engineer.ScanResult({}, {"IRC": self.inbox.up}, False, faults)
-        units = {unit: unit not in self.faults and unit not in self.starting and unit not in self.unread
+        units = {unit: None if unit in self.starting or unit in self.unread else unit not in self.faults
                  for unit in self.units if unit not in self.skipped}
         jobs = frozenset(self.jobs & set(self.units))
         return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, dict(self.faults),
@@ -422,7 +425,11 @@ class FakeFleet:
     def sleep(_seconds):
         pass
 
-    def sample_stability(self, scan, units):
+    def show_all(self, units, _properties):
+        return {unit: {"ActiveState": "active"} for unit in units
+                if self.inventory and unit in self.units and unit not in (self.starting | self.unread | self.skipped)}
+
+    def sample_stability(self, baseline, after, units):
         self.verified_leased.append(self.leased)
         failures = dict.fromkeys(set(units) & self.crashes, "restarted again")
         return set(units) - failures.keys() - self.missing_samples, failures

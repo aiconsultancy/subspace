@@ -452,7 +452,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.unit_properties[job] = waiting
 
         def during_verification(seconds):
-            self.vm.unit_properties[job] = failed if seconds == engineer.STARTUP_GRACE else waiting
+            self.vm.unit_properties[job] = failed if seconds == engineer.SETTLE_SECONDS else waiting
 
         self.job.fleet.sleep = during_verification
         self.job.check()

@@ -4,6 +4,7 @@
     engineer_reapply_unit.py UNIT           the installer reapply, as its transient unit UNIT runs it
     engineer_reapply_unit.py --lease        the lease broker: both installer locks, sent on the socket at stdin
     engineer_reapply_unit.py --clean UNIT   remove UNIT's leftover staging directory, once UNIT has ended
+    engineer_reapply_unit.py --sweep        remove leftover staging directories for units confirmed absent
 
 Any other arguments exit UNCONFIGURED.
 
@@ -36,10 +37,11 @@ import subprocess
 import sys
 
 from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ERRORS, INSTALL_LOCK, LEASE_GRANTED,
-                            LEASE_REFUSED, MANIFEST, MISMATCH, OVERSIZED, REAPPLY_UNIT, SETUP_LOCK, UNCONFIGURED,
-                            UNPROTECTED, UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
+                           LEASE_REFUSED, MANIFEST, MISMATCH, OVERSIZED, REAPPLY_UNIT, SETUP_LOCK, SYSTEMCTL, UNCONFIGURED,
+                           UNPROTECTED, UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
 from fleet_validate import mapping
 from payload import parse, selected  # The installed copy, beside this file: never the tree's.
+from systemd_show import show_blocks
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
@@ -247,6 +249,8 @@ def main(argv):
         return 0
     if len(argv) == 2 and argv[0] == "--clean" and REAPPLY_UNIT.fullmatch(argv[1]):
         return clean(argv[1])
+    if argv == ["--sweep"]:
+        return clean()
     if len(argv) != 1 or not REAPPLY_UNIT.fullmatch(argv[0]):
         return UNCONFIGURED
     name = argv[0]
@@ -278,10 +282,33 @@ def remove_staging(name):
     shutil.rmtree(path)
 
 
-def clean(name):
-    """Remove the staging directory a killed run of unit name left, under both installer locks: 0 once none is left,
-    BUSY if an installer holds a lock, UNPROTECTED for anything but a root-owned directory there, else UNSTAGED. The
-    Engineer runs it only once it has confirmed name ended (engineer_reapplier.Reapplier.release)."""
+def unit_absent(name):
+    """Read an explicit not-found state with no queued job, never infer absence from a command failure."""
+    try:
+        shown = subprocess.run([SYSTEMCTL, "show", "--all", "--property=Id,LoadState,ActiveState,Job", "--", name],
+                               capture_output=True, text=True, timeout=2, check=False)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return False
+    props = show_blocks(shown.stdout).get(name, {})
+    return (shown.returncode in {0, 1, 4} and props.get("LoadState") == "not-found"
+            and props.get("ActiveState") == "inactive" and props.get("Job") in {"", "0"})
+
+
+def sweep_staging():
+    """With both locks held, start from staging names so already unloaded units can also be found."""
+    try:
+        info = STAGING.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT or info.st_mode & 0o022:
+        raise Untrusted(STAGING)
+    for path in STAGING.iterdir():
+        if REAPPLY_UNIT.fullmatch(path.name) and not path.is_symlink() and path.is_dir() and unit_absent(path.name):
+            remove_staging(path.name)
+
+
+def clean(name=None):
+    """Under both installer locks, clean a known finished unit before unload, or sweep already absent units."""
     with locked(SETUP_LOCK) as setup:
         if setup is None:
             return BUSY
@@ -289,7 +316,10 @@ def clean(name):
             if install is None:
                 return BUSY
             try:
-                remove_staging(name)
+                if name is None:
+                    sweep_staging()
+                else:
+                    remove_staging(name)
             except Untrusted:
                 return UNPROTECTED
             except OSError:

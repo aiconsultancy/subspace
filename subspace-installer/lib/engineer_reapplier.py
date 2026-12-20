@@ -275,9 +275,11 @@ class Reapplier:
 
     def sweep(self):
         """Unload any finished reapply unit but the pending run's, by its full name and so its start too: one left
-        loaded after its run settled, as after a crash, or from an earlier journal."""
+        loaded after its run settled, as after a crash, or from an earlier journal. Then sweep staging directories
+        whose units are already absent, which list-units cannot show."""
         pending = self.journal.pending(Action.REAPPLY)
         keep = pending and unit(pending)
         for name in self.fleet.list_units(REAPPLY + "-*.service"):
             if name != keep:
                 self.release(name)
+        self.fleet.root("/usr/bin/python3", "-B", HELPER, "--sweep")
