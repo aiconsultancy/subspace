@@ -198,13 +198,15 @@ class CompareTests(unittest.TestCase):
         git("commit", "--quiet", "-am", "Merge upstream", cwd=fork)
         merge = git("rev-parse", "HEAD", cwd=fork)
         patches = self.local(base, upstream, merge, fork)
-        self.assertIn({"commit": merge, "subject": "Merge upstream", "paths": ["policy.txt"], "atRisk": ["policy.txt"]},
+        self.assertIn({"commit": merge, "subject": "Merge upstream", "paths": ["policy.txt"], "atRisk": ["policy.txt"],
+                       "upstreamMatchNotInCandidate": False},
                       patches)
         # Whatever no commit or merge explains, the fork's tree still shows.
         with patch("engineer_compare.resolution_paths", return_value=set()):
             patches = self.local(base, upstream, merge, fork)
         self.assertIn({"commit": None, "subject": "fork tree changes no reported patch explains",
-                       "paths": ["policy.txt"], "atRisk": ["policy.txt"]}, patches)
+                       "paths": ["policy.txt"], "atRisk": ["policy.txt"],
+                       "upstreamMatchNotInCandidate": False}, patches)
 
     def test_an_upstream_match_counts_only_while_the_candidate_still_has_the_change(self):
         base = self.commit(self.upstream, "Original", {"limits.txt": "10\n"})

@@ -140,11 +140,26 @@ def resolution_paths(objects, merge):
     return {os.fsdecode(name) for name in raw.split(b"\0") if name}
 
 
-def local_patches(objects, base, candidate, fork, upstream_paths):
-    """The fork's own changes: commits unmatched by upstream patch ID or matched but no longer in candidate,
-    fork-only merges' resolutions, and any path the fork's tree changes that none of those explains. Both
-    sides of renames are kept."""
-    found = []
+@dataclass(frozen=True)
+class LocalPatch:
+    """One of the fork's own changes: a commit, a merge's resolution, or (commit None) tree changes nothing else
+    explains; upstream_match_not_in_candidate marks a commit upstream once matched by patch ID but no longer holds."""
+    commit: str | None
+    subject: str
+    paths: frozenset
+    upstream_match_not_in_candidate: bool = False
+
+    def to_json(self, upstream_paths):
+        """The patch as the record reports it, with the paths upstream also changes or that touch configuration or
+        access at risk."""
+        at_risk = (self.paths & upstream_paths) | {path for path in self.paths if path in CONFIG or auth_path(path)}
+        return {"commit": self.commit, "subject": self.subject[:MAX_SUBJECT], "paths": sorted(self.paths),
+                "atRisk": sorted(at_risk), "upstreamMatchNotInCandidate": self.upstream_match_not_in_candidate}
+
+
+def unmerged_commits(objects, base, candidate, fork):
+    """The fork's commits upstream has no patch for, and those it matched by patch ID whose result the candidate no
+    longer holds, as an upstream revert leaves them."""
     for row in bounded_rows(checked(objects, "cherry", "-v", "--abbrev=40", candidate, fork, base), "commits"):
         mark, _, rest = row.partition(" ")
         commit, _, subject = rest.partition(" ")
@@ -152,32 +167,36 @@ def local_patches(objects, base, candidate, fork, upstream_paths):
             raise ComparisonError("Git returned an invalid local patch listing")
         paths = commit_paths(objects, commit)
         if mark == "+" or not in_candidate(objects, commit, candidate, paths):
-            found.append((commit, subject, paths, mark == "-"))
+            yield LocalPatch(commit, subject, frozenset(paths), mark == "-")
+
+
+def merge_resolutions(objects, candidate, fork):
+    """The fork-only merges whose result differs from Git's own merge of their parents, oldest first."""
     merges = checked(objects, "log", "--merges", f"--max-count={MAX_ENTRIES + 1}", "--format=%H%x00%s", fork,
                      "--not", candidate)
     for row in reversed(bounded_rows(merges, "merges")):
         commit, _, subject = row.partition("\0")
         if paths := resolution_paths(objects, commit):
-            found.append((commit, subject, paths, False))
-    explained = {path for *_, paths, _ in found for path in paths}
-    # Reconcile with the tree: a path the fork changed since the upstream it incorporated, which still differs
-    # from candidate, is a live local change even when no commit or merge above accounts for it.
+            yield LocalPatch(commit, subject, frozenset(paths))
+
+
+def unexplained_tree_changes(objects, candidate, fork, explained):
+    """The paths the fork changed since the upstream it incorporated that still differ from candidate, but no
+    reported patch explains: a live local change all the same."""
     incorporated = checked(objects, "merge-base", candidate, fork).strip()
     net = {path for change in changes(objects, incorporated, fork) for path in change.paths()} - explained
     ours, theirs = entries_at(objects, fork, net), entries_at(objects, candidate, net)
-    unexplained = {path for path in net if ours.get(path) != theirs.get(path)}
-    if unexplained:
-        found.append((None, "fork tree changes no reported patch explains", unexplained, False))
-    if sum(len(paths) for *_, paths, _ in found) > MAX_ENTRIES:
+    unexplained = frozenset(path for path in net if ours.get(path) != theirs.get(path))
+    return [LocalPatch(None, "fork tree changes no reported patch explains", unexplained)] if unexplained else []
+
+
+def local_patches(objects, base, candidate, fork):
+    """The fork's own changes, both sides of renames kept."""
+    patches = [*unmerged_commits(objects, base, candidate, fork), *merge_resolutions(objects, candidate, fork)]
+    patches += unexplained_tree_changes(objects, candidate, fork, frozenset().union(*(patch.paths for patch in patches)))
+    if sum(len(patch.paths) for patch in patches) > MAX_ENTRIES:
         raise ComparisonError("the fork patches touch too many paths in total")
-    patches, overlap = [], set()
-    for commit, subject, paths, reverted in found:
-        shared = paths & upstream_paths
-        overlap.update(shared)
-        risks = shared | {path for path in paths if path in CONFIG or auth_path(path)}
-        patches.append({"commit": commit, "subject": subject[:MAX_SUBJECT], "paths": sorted(paths),
-                        "atRisk": sorted(risks), **({"upstreamMatchNotInCandidate": True} if reverted else {})})
-    return patches, sorted(overlap)
+    return patches
 
 
 def read_file(objects, commit, path):
@@ -422,7 +441,7 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
     contracts = contract_paths(stargate_catalogue) if stargate_catalogue is not None else ()
     upstream = changes(objects, base, candidate)
     upstream_paths = {path for change in upstream for path in change.paths()}
-    patches, overlap = local_patches(objects, base, candidate, fork, upstream_paths) if fork else ([], [])
+    patches = local_patches(objects, base, candidate, fork) if fork is not None else []
     classes, span, paths = path_classes(contracts, deployment), Span(objects, base, candidate), []
     sections = {"dependencies": [], "migrations": [], "templateDrift": [] if deployment is not None else None}
     for change in upstream:
@@ -433,8 +452,10 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
             if kind.analyse is not None:
                 sections[kind.section] += kind.analyse(span, change)
     result = {"base": base, "candidate": candidate, "fork": fork,
-              "commits": commit_rows(objects, base, candidate), "paths": paths, "localPatches": patches,
-              "overlap": overlap, **sections}
+              "commits": commit_rows(objects, base, candidate), "paths": paths,
+              "localPatches": [patch.to_json(upstream_paths) for patch in patches],
+              "overlap": sorted(upstream_paths & frozenset().union(*(patch.paths for patch in patches))),
+              **sections}
     detail = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("ascii")
     if len(detail) > MAX_RECORD:
         if save_detail is None:
