@@ -136,7 +136,7 @@ class SourceCache:
     def remote_tags(self, repo):
         """List tag targets at this remote; annotated targets are peeled, not yet proved commits."""
         self.check_remote(repo)
-        with self.fetching(repo) as dest:
+        with self.fetching(repo, release=True) as dest:
             listed = self.git(dest, "ls-remote", "--tags", "--", repo)
         if not listed.ok:
             raise FetchError(f"could not list release tags at {display_url(repo)}: Git exit {listed.returncode}")
@@ -155,18 +155,20 @@ class SourceCache:
         return tags | peeled
 
     def fetch_release(self, repo, tag, commit, *, inspect=None):
-        """Prove the advertised commit at the named tag, and optionally read it while locked."""
+        """Prove the advertised commit at the named tag, and optionally read it while locked. Releases have their own
+        store, fetched one tag deep with every blob: the ancestry store's blob-filtered history (merge_base) would
+        leave the commit present but its files unreadable, and that store must never become shallow."""
         self.check_remote(repo)
         if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
             raise FetchError("the release commit is not a full SHA")
         if not isinstance(tag, str) or not tag or tag.startswith("-"):
             raise FetchError("the release tag is invalid")
         ref = f"refs/tags/{tag}"
-        with self.fetching(repo) as dest:
+        with self.fetching(repo, release=True) as dest:
             if not self.git(dest, "check-ref-format", ref).ok:
                 raise FetchError("the release tag is invalid")
             self._fetch_commit(dest, repo, ref, RELEASE_REF, f"release tag at {display_url(repo)}",
-                               "--refmap=", expected=commit)
+                               "--refmap=", "--depth=1", expected=commit)
             if inspect is not None:
                 return inspect(self.local_objects(dest), commit)
 
@@ -181,9 +183,9 @@ class SourceCache:
         return objects
 
     @contextmanager
-    def fetching(self, repo, *, deployment=False):
+    def fetching(self, repo, *, deployment=False, release=False):
         try:
-            with self.locked(repo, deployment=deployment) as dest:
+            with self.locked(repo, deployment=deployment, release=release) as dest:
                 yield dest
         except GroupUncertain as error:
             raise FetchError(str(error)) from None
@@ -207,15 +209,16 @@ class SourceCache:
         return sha
 
     @contextmanager
-    def locked(self, oss, *, deployment=False):
-        """The deployment store or the cache for this OSS remote, under its exclusive lock.
+    def locked(self, oss, *, deployment=False, release=False):
+        """The deployment store, or this remote's ancestry or release store, under its exclusive lock.
 
         Cancellation is the transaction's: SIGTERM is recorded, not acted on, until any quarantine is durable and
         the lock released, then raised as Terminated; meanwhile no further Git command starts (git). A grouped Git
         command still stops at once on its own. A quarantine that could not be recorded is the cache failure it is,
         never hidden behind a pending signal."""
+        key = hashlib.sha256(str(proof_key(oss)).encode()).hexdigest()[:24]
         dest = (self.root.parent / "deployment.git" if deployment else
-                self.root / (hashlib.sha256(str(proof_key(oss)).encode()).hexdigest()[:24] + ".git"))
+                self.root / f"{'release-' if release else ''}{key}.git")
         handled = threading.current_thread() is threading.main_thread()
         self.signals = pending = []
         unrecorded = False

@@ -95,6 +95,22 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(FetchError, "does not name"):
             recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20))
 
+    def test_an_inventory_fetch_without_blobs_does_not_hide_the_recommendation(self):
+        subspace, stargate = self.repo("subspace"), self.repo("stargate")
+        for repo in (subspace, stargate):
+            git("config", "uploadpack.allowFilter", "true", cwd=repo)
+        pin = self.commit(stargate, {"README": "Pinned"})
+        git("tag", "v1.0.0", cwd=stargate)
+        sha = self.commit(subspace, {RUNTIME: f'STARGATE_RELEASE = "v1.0.0"\nSTARGATE_REF = "{pin}"\n'})
+        tag = "subspace-desktop-v1.0.0"
+        git("tag", tag, cwd=subspace)
+        # The inventory's ancestry fetch asks for no blobs, in the cache for the same remote.
+        self.assertEqual(self.cache.merge_base(subspace.as_uri(), sha, subspace.as_uri()), sha)
+        pair = recommended_pair(self.cache, Release(subspace.as_uri(), tag, sha), stargate.as_uri(),
+                                today=date(2026, 12, 20))
+        self.assertEqual(pair.stargate, Release(stargate.as_uri(), "v1.0.0", pin))
+        self.assertEqual(self.cache.merge_base(subspace.as_uri(), sha, subspace.as_uri()), sha, "history still full")
+
 
 if __name__ == "__main__":
     unittest.main()
