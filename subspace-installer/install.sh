@@ -19,9 +19,10 @@ finish_install() {
 trap finish_install EXIT
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-# The installer's Python helpers: the checkout's until payload_snapshot stages the payload, then the staged copy's, so
-# everything after the snapshot runs exactly what is validated and published.
-installer_lib=$here/lib
+# The staged payload's Python helpers, which payload_snapshot sets: everything after the snapshot runs exactly what is
+# validated and published, read as ${installer_lib:?} so a use before it fails. Earlier steps, and uninstall, which
+# takes no snapshot, name "$here/lib" themselves.
+installer_lib=
 app=/opt/subspace-fleet
 etc=/etc/subspace-fleet
 state=/var/lib/subspace-fleet
@@ -140,15 +141,14 @@ resolve_inputs
 cd /
 
 # Plan, the systemd-mode check and prepare use the same candidate, even if the caller edits the input meanwhile:
-# for a mutating run, snapshotted under the installer lock.
+# for a mutating run, snapshotted under the installer lock, from one descriptor of a regular file (installer_io.py).
 snapshot_inputs() {
     scratch=$(mktemp -d)
     if [[ -n $config ]]; then
-        cp -- "$config" "$scratch/input-fleet.json"
+        python3 "$here/lib/installer_io.py" snapshot-input "$config" "$scratch/input-fleet.json"
         config=$scratch/input-fleet.json
     fi
 }
-snapshot_inputs
 
 # shellcheck disable=SC1091
 . /etc/os-release
@@ -191,6 +191,7 @@ bootstrap_python() {
     fi
 }
 bootstrap_python
+snapshot_inputs
 
 # With systemd running, --no-systemd stages files that a running Chief Engineer would act on: refused, before anything
 # else changes, while the Engineer is installed or the candidate enables it. Otherwise it works as it always has.
@@ -206,7 +207,8 @@ check_systemd_mode
 payload_snapshot() {
     manifest=$scratch/installer-payload.sha256
     staged=$scratch/payload/subspace-installer
-    python3 "$here/lib/payload.py" --snapshot "$scratch"
+    # Its own destination preflight too, from the same set of managed paths, before anything is installed.
+    python3 "$here/lib/payload.py" --snapshot "$scratch" "$app"
     installer_lib=$staged/lib
 }
 
@@ -215,13 +217,12 @@ if "$dry_run"; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
         payload_snapshot
-        python3 "$installer_lib/payload.py" --check-destination "$scratch" "$app"
         plan=(plan --payload-manifest "$manifest")
         if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
         plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
-        python3 "$installer_lib/runtime.py" "${plan[@]}"
+        python3 "${installer_lib:?}/runtime.py" "${plan[@]}"
         printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
         if "$no_systemd"; then
             printf 'Would skip systemd and container startup.\n'
@@ -276,7 +277,7 @@ install_payload_files() {
 # bootstrap. It only describes the payload, so a new manifest alone, as from a change to install.sh or the pins,
 # restarts nothing: it is replaced without marking the install pending.
 install_payload_manifest() {
-    python3 "$installer_lib/payload.py" --verify-installed "$scratch" "$app" || return
+    python3 "${installer_lib:?}/payload.py" --verify-installed "$scratch" "$app" || return
     if ! file_metadata "$app/lib/installer-payload.sha256" 0644 ||
         ! cmp -s -- "$manifest" "$app/lib/installer-payload.sha256"; then
         replace_file "$manifest" "$app/lib/installer-payload.sha256" 0644
@@ -294,7 +295,7 @@ revoke_engineer_sudo() {
 }
 
 if [[ $action != uninstall && ( -e $engineer_rule || -L $engineer_rule ) ]]; then
-    if ! python3 "$installer_lib/engineer_install.py" guard; then
+    if ! python3 "$here/lib/engineer_install.py" guard; then
         revoke_engineer_sudo
         die 'Could not verify the existing Chief Engineer sudo rule. The rule was revoked.'
     fi
@@ -429,10 +430,11 @@ retire_unit_files() {
     fi
 }
 
-# The same inventory the incoming payload renders, including when the candidate turns the Engineer off.
+# The same inventory the payload in the helper directory given renders, including when the candidate turns the
+# Engineer off.
 load_engineer_units() {
     local listing
-    listing=$(python3 "$installer_lib/engineer_install.py" units) || return
+    listing=$(python3 "$1/engineer_install.py" units) || return
     [[ -n $listing ]] || die 'The Chief Engineer unit inventory is empty.'
     mapfile -t engineer_unit_names <<< "$listing"
 }
@@ -441,7 +443,7 @@ uninstall() {
     local list sorted unit
     local -a units=() inventories=() ingress_cleanup=(remove) engineer=() ordinary=()
     revoke_engineer_sudo
-    load_engineer_units
+    load_engineer_units "$here/lib"  # Uninstall takes no snapshot.
     for list in "$etc/units" "$etc/retired-units"; do
         if [[ -e $list || -L $list ]]; then
             [[ -f $list ]] || die "Could not read the installed unit list $list."
@@ -582,7 +584,7 @@ install_releases() {
         install_file "$scratch/$tool" "$app/bin/$tool" 0755
         printf '%s\n' "$checksum" > "$record"
         printf 'Installed %s %s\n' "$tool" "$version"
-    done < "$installer_lib/releases.tsv"
+    done < "${installer_lib:?}/releases.tsv"
 }
 
 install_impeccable() {
@@ -652,8 +654,14 @@ start_engineer() {
     # Only the Engineer is activated here, though its reload loads every pending unit file. An old retirement
     # marker alone does not trigger a reload when the Engineer is off; fleet activation will load it after check.
     if [[ ! -e $scratch/engineer-enabled ]]; then
-        # Turned off: every Engineer unit retires, then the settings they read go.
+        # Turned off: every Engineer unit retires, then the settings they read go. While they remain, a reload an
+        # earlier retirement still owes (its marker) is finished first, so systemd has unloaded the units that read
+        # them; a marker with no Engineer settings left waits for fleet activation as before.
         retire_unit_files "${engineer_unit_names[@]}"
+        if [[ -e $etc/engineer.json || -L $etc/engineer.json ]] && ! "$no_systemd" &&
+            [[ -e $state/pending-unit-reload ]]; then
+            reload_unit_files
+        fi
         rm -f -- "$etc/engineer.json"
         return
     fi
@@ -714,7 +722,6 @@ start_services() {
 
 # Refuse an incomplete payload before prepare or any fleet write.
 payload_snapshot
-python3 "$installer_lib/payload.py" --check-destination "$scratch" "$app"
 if ! command -v git >/dev/null; then
     ensure_packages git
 fi
@@ -722,14 +729,14 @@ fi
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
-python3 "$installer_lib/runtime.py" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" \
+python3 "${installer_lib:?}/runtime.py" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" \
     "$app_secrets" "$prune_secrets"
 if [[ -e $scratch/engineer-enabled ]]; then
-    prepare_engineer_sudo "$installer_lib"
+    prepare_engineer_sudo "${installer_lib:?}"
 else
     revoke_engineer_sudo
 fi
-load_engineer_units
+load_engineer_units "${installer_lib:?}"
 validate_unit_names "${engineer_unit_names[@]}"
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
 install -d -m 0711 "$etc"

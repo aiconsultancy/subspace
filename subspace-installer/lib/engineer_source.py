@@ -5,6 +5,7 @@ Engineer checks it against the installed payload before a reapply. Both pass run
 takes the keywords of installer_io.run: the installer runs as root itself, the Engineer through sudo.
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 import re
 import stat
@@ -15,14 +16,15 @@ UNPROTECTED = "installer checkout is not a protected root-owned tree"
 NOT_EXECUTABLE = "installer checkout's install.sh is not executable"
 
 
-class SourceProblem(str):
-    """Why a tree cannot be reapplied (repair_source_problem), as its message, with the payload source it names
-    (source), if any, for callers that act on which file it was rather than on the message's words."""
+@dataclass(frozen=True)
+class SourceProblem:
+    """Why a tree cannot be reapplied (repair_source_problem): its message, and the payload source it names (source),
+    if any, for callers that act on which file it was rather than on the message's words."""
+    message: str
+    source: str | None = None
 
-    def __new__(cls, message, source=None):
-        problem = super().__new__(cls, message)
-        problem.source = source
-        return problem
+    def __str__(self):
+        return self.message
 
 
 INSTALLED_PAYLOAD = "installed payload"

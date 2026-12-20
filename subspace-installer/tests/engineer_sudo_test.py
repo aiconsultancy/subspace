@@ -315,7 +315,7 @@ class SudoTests(unittest.TestCase):
         (self.drop_ins / "zz-override").write_text("ss-fleet-engineer ALL=(ALL) PASSWD: ALL\n")
         with patch.object(engineer_install, "RUNUSER", str(probe)), \
              patch.object(engineer_install, "parsed_policy", return_value={str(self.rule)}), \
-             self.assertRaisesRegex(Invalid, "cannot run sudo -n /bin/true without a terminal"):
+             self.assertRaisesRegex(Invalid, "cannot run sudo -n /bin/true without a password or a terminal"):
             engineer_install.verify_sudo()
         self.assertEqual(self.rule.read_text(), RULE)
         probe.write_text("#!/bin/sh\n[ \"$*\" = \"-u ss-fleet-engineer -- $SUDO /bin/true\" ]\n")

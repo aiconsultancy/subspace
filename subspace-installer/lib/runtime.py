@@ -5931,7 +5931,9 @@ def engineer_preflight(cfg, verb, bootstrap, manifest):
     if not cfg["engineer"] or verb not in {"plan", "prepare"}:
         return
     read_or_defer(verb, engineer_install.check_account, STATE)
-    if read_or_defer(verb, engineer_install.preflight) is False and verb == "plan":
+    proved = read_or_defer(verb, engineer_install.preflight)
+    # Only an installed sudo's policy can be proved; without sudo, the real run installs it and checks it then.
+    if proved is False and verb == "plan" and not engineer_install.needs_sudo():
         print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
               "read-only plan cannot.")
     if verb != "plan" or read_or_defer(verb, bootstrap_readable, bootstrap) is not DEFERRED:

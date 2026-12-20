@@ -27,6 +27,9 @@ VISUDO = "/usr/sbin/visudo"
 POLICY_CHECKS = ("-O", "-P")
 # The harmless command that shows the Engineer can use sudo without a password.
 PROBE = "/bin/true"
+# What a failed effective-access probe (probe_sudo) says, wherever it runs.
+PROBE_FAILED = (f"{USER} cannot run sudo -n {PROBE} without a password or a terminal: a later sudoers rule may require "
+                "one or override its drop-in.")
 PROBE_TIMEOUT = 30
 # The comment-only inclusion probe's name in sudoers.d: staged with a dot first, which sudo ignores (vm/audit.sh
 # reports a leftover under either name).
@@ -226,8 +229,7 @@ def verify_sudo():
         require_included(SUDOERS, rule())
     except Invalid as error:
         raise Invalid(f"{error} The Chief Engineer's rule stays. Fix the policy, then re-run the installer.") from None
-    require(probe_sudo(), f"{USER} cannot run sudo -n {PROBE} without a terminal: a later sudoers rule may require a "
-            "password or a terminal. Its rule stays. Fix the policy, then re-run the installer.")
+    require(probe_sudo(), f"{PROBE_FAILED} Its rule stays. Fix the policy, then re-run the installer.")
 
 
 def probe_sudo():
@@ -344,8 +346,7 @@ def main(argv, *, state=STATE):
         elif argv == ["check-sudo"]:
             check_sudo()
         elif argv == ["probe"]:
-            require(probe_sudo(), f"{USER} cannot run sudo -n {PROBE} without a password. A later sudoers rule may "
-                    "override its drop-in.")
+            require(probe_sudo(), PROBE_FAILED)
             print(f"{USER} runs a command through sudo without a password (sudo -n {PROBE}).")
         elif argv[:1] == ["inspect"] and len(argv) == 3:
             sudoers, drop_ins = map(Path, argv[1:])

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -610,7 +611,8 @@ installer_lock_busy=false
 export TMPDIR=$3
 trap 'if [[ -n $scratch ]]; then rm -rf -- "$scratch"; fi' EXIT
 die() { printf '%s\n' "$*" >&2; exit 1; }
-python3() {  # engineer_install.py allow-no-systemd CONFIG, as the snapshot shows the candidate
+python3() {  # installer_io.py's snapshot, then engineer_install.py allow-no-systemd CONFIG on what it took
+    if [[ $2 == snapshot-input ]]; then command python3 -B "$@"; return; fi
     if grep -q '"enabled": true' "$3"; then echo 'refused: the Chief Engineer is enabled' >&2; return 1; fi
 }
 """ + functions.replace("/proc/1/comm", str(root / "pid1")) + r"""
@@ -633,6 +635,28 @@ printf 'mutation\n' > "$3/mutated"
             self.assertEqual(waiting.returncode, 1, stderr)
             self.assertIn("the Chief Engineer is enabled", stderr)
             self.assertFalse((root / "mutated").exists(), "refused before anything changes")
+
+    def test_the_candidate_snapshot_reads_one_regular_file_and_never_blocks_on_a_fifo(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config, fifo = root / "fleet.json", root / "swapped"
+            config.write_text('{"name": "Example Fleet"}\n')
+            os.mkfifo(fifo)  # No writer: an ordinary open would wait for one.
+            helper = Path(__file__).resolve().parents[1] / "lib/installer_io.py"
+            copied = subprocess.run([sys.executable, "-B", helper, "snapshot-input", config, root / "copy.json"],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(copied.returncode, 0, copied.stderr)
+            self.assertEqual((root / "copy.json").read_text(), config.read_text())
+            self.assertEqual(stat.S_IMODE((root / "copy.json").stat().st_mode), 0o600)
+            refused = subprocess.run([sys.executable, "-B", helper, "snapshot-input", fifo, root / "fifo.json"],
+                                     capture_output=True, text=True, timeout=10)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn(f"{fifo} is not a regular file", refused.stderr)
+            self.assertFalse((root / "fifo.json").exists(), "nothing is written for it")
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        snapshot = re.search(r"(?ms)^snapshot_inputs\(\) \{\n.*?^\}\n", script).group(0)
+        self.assertIn('python3 "$here/lib/installer_io.py" snapshot-input "$config" "$scratch/input-fleet.json"',
+                      snapshot)
 
     def test_uninstall_retires_before_removing_settings_and_reads_both_final_entries(self):
         installer = Path(__file__).resolve().parents[1]

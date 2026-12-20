@@ -68,29 +68,29 @@ class SourceTests(unittest.TestCase):
         self.manifest.write_text(snapshot(self.tree / "subspace-installer", tree=restaged)[1])
         self.assertIsNone(self.problem())
         extra.write_text("Fixture skill\n")
-        self.assertEqual(self.problem(), f"{engineer_source.mismatch()}: unexpected ../{optional}")
+        self.assertEqual(str(self.problem()), f"{engineer_source.mismatch()}: unexpected ../{optional}")
         self.assertEqual(self.problem().source, f"../{optional}", "callers act on the source, not the words")
-        self.assertEqual(self.problem(detail=False), engineer_source.mismatch())
+        self.assertEqual(str(self.problem(detail=False)), engineer_source.mismatch())
 
     def test_a_mismatch_names_the_first_differing_file_only_for_the_installer(self):
         (self.tree / "subspace-installer/lib/web.py").write_text("# stale\n")
-        self.assertEqual(self.problem(), f"{engineer_source.mismatch()}: lib/web.py differs")
-        self.assertEqual(self.problem(detail=False), engineer_source.mismatch())
+        self.assertEqual(str(self.problem()), f"{engineer_source.mismatch()}: lib/web.py differs")
+        self.assertEqual(str(self.problem(detail=False)), engineer_source.mismatch())
         (self.tree / "subspace-installer/lib/web.py").unlink()
-        self.assertEqual(self.problem(), f"{engineer_source.mismatch()}: lib/web.py differs")
+        self.assertEqual(str(self.problem()), f"{engineer_source.mismatch()}: lib/web.py differs")
 
     def test_install_sh_must_be_executable_as_the_reapply_runs_it(self):
         (self.tree / "subspace-installer/install.sh").chmod(0o644)
-        self.assertEqual(self.problem(), engineer_source.NOT_EXECUTABLE)
+        self.assertEqual(str(self.problem()), engineer_source.NOT_EXECUTABLE)
 
     def test_a_tree_others_can_change_is_refused_before_its_contents(self):
         (self.tree / "subspace-installer/lib").chmod(0o777)
-        self.assertEqual(self.problem(), engineer_source.UNPROTECTED)
+        self.assertEqual(str(self.problem()), engineer_source.UNPROTECTED)
         (self.tree / "subspace-installer/lib").chmod(0o755)
         (self.tree / "link").symlink_to("/etc/hostname")
-        self.assertEqual(self.problem(), engineer_source.UNPROTECTED)
+        self.assertEqual(str(self.problem()), engineer_source.UNPROTECTED)
         self.assertEqual(engineer_source.repair_source_problem(self.root / "absent", self.manifest, self.run),
-                         engineer_source.UNPROTECTED)
+                         engineer_source.SourceProblem(engineer_source.UNPROTECTED))
 
 
 if __name__ == "__main__":

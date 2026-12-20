@@ -315,6 +315,11 @@ class PrepareTests(unittest.TestCase):
                     runtime.main(plan)
                     self.assertIn(f"The real run proves that sudo's policy includes {work / 'sudoers.d'}, which a "
                                   "read-only plan cannot.", output.getvalue())
+                    # Without sudo installed, there is no policy for a real run to prove yet: no such promise.
+                    with patch.object(engineer_install, "needs_sudo", return_value=True), \
+                            contextlib.redirect_stdout(io.StringIO()) as without_sudo:
+                        runtime.main(plan)
+                    self.assertNotIn("The real run proves", without_sudo.getvalue())
                     sudoers.chmod(0o000)
                     with self.assertRaisesRegex(Invalid, "Cannot read the registration"):
                         runtime.main(["prepare", *inputs, str(work / "stage"), secrets, "false"])

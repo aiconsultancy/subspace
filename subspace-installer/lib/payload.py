@@ -24,9 +24,17 @@ def payload_text(text, base):
     return (base / "lib/payload.list").read_text() if text is None else text
 
 
+def normal(path, *, sibling=False):
+    """Whether path is relative and already normalised (os.path.normpath gives it back), with one leading ../ allowed
+    for a sibling source (sibling), such as ../agent-skills/: then nothing it names leaves its tree or the
+    application directory."""
+    inner = path.removeprefix("../") if sibling else path
+    return os.path.normpath(path) == path and not os.path.isabs(path) and not inner.startswith("..")
+
+
 def parse(text):
     """(source, installed path, mode, optional) for each entry, skipping blank lines and comments as install.sh's
-    read would."""
+    read would. Every path is normal(), a source sibling or not."""
     entries = []
     for number, line in enumerate(text.splitlines(), 1):
         words = line.split()
@@ -36,8 +44,21 @@ def parse(text):
                 or words[3:] not in ([], ["optional"])):
             raise ValueError(f"lib/payload.list line {number}: expected <source> <installed path> <mode> [optional], "
                              "with a mode of 0644 or 0755, or - - for a file the installer reads where it is.")
+        if not normal(words[0], sibling=True) or words[1] != "-" and not normal(words[1]):
+            raise ValueError(f"lib/payload.list line {number}: a source or installed path is not normalised or "
+                             "leaves its tree.")
         entries.append((*words[:3], len(words) == 4))
     return entries
+
+
+def managed_paths(entries):
+    """Every path the installer writes under the application directory, normalised: each entry's installed path,
+    present or absent, and the manifest it generates (lib/installer-payload.sha256), which no entry may take. Two at
+    one path are refused. The one set the snapshot and the destination preflight (check_destination) use."""
+    paths = [os.path.normpath(path) for _, path, _, _ in entries if path != "-"] + [f"lib/{MANIFEST}"]
+    if repeated := sorted({path for path in paths if paths.count(path) > 1}):
+        raise ValueError(f"The installer payload installs more than one entry at {', '.join(repeated)}.")
+    return paths
 
 
 def payload_entries(text=None, *, optional=True, base=PACKAGE):
@@ -57,12 +78,10 @@ def present_entries(entries, optional, base):
 def snapshot(base=PACKAGE, *, tree):
     """(the payload plan, its manifest), staging into tree each distinct present source's bytes exactly as they are
     hashed: read once, staged, hashed. The installer runs, checks and publishes the staged tree alone. Two entries
-    installed at the same normalised path are refused before anything is staged."""
+    at one managed path (managed_paths), the generated manifest's included, are refused before anything is staged."""
     listing = (base / "lib/payload.list").read_bytes()
     entries = parse(listing.decode())
-    installed = [os.path.normpath(path) for _, path, _, _ in entries if path != "-"]
-    if repeated := sorted({path for path in installed if installed.count(path) > 1}):
-        raise ValueError(f"The installer payload installs more than one entry at {', '.join(repeated)}.")
+    managed_paths(entries)
     present = {source for source, _, _ in present_entries(entries, True, base)}
     if "lib/payload.list" not in present:
         raise ValueError("The installer payload list must list itself.")
@@ -72,10 +91,8 @@ def snapshot(base=PACKAGE, *, tree):
             lines.append(f"{ABSENT_PREFIX}{source}\n")
             continue
         data = listing if source == "lib/payload.list" else (base / source).read_bytes()
-        # Keep the sibling agent-skills source in the snapshot without granting writes outside it.
-        staged = Path(os.path.abspath(tree / source))
-        if Path(source).is_absolute() or not staged.is_relative_to(tree.parent):
-            raise ValueError("Installer payload source leaves the snapshot tree.")
+        # A sibling source (parse allows one leading ../) is staged beside the tree, as it lies beside the installer.
+        staged = Path(os.path.normpath(tree / source))
         staged.parent.mkdir(parents=True, exist_ok=True)
         staged.write_bytes(data)
         lines.append(f"{hashlib.sha256(data).hexdigest()}  {source}\n")
@@ -107,10 +124,7 @@ def targets(stage, destination):
             raise ValueError("Invalid staged payload presence state.")
         (source, path, mode, _), = parse(entry)
         if path != "-":
-            installed = destination / path
-            if not installed.is_relative_to(destination) or ".." in installed.parts:
-                raise ValueError("Installer payload destination leaves the application directory.")
-            yield source, installed, int(mode, 8), presence == "present"
+            yield source, destination / path, int(mode, 8), presence == "present"
 
 
 def check_destination(stage, destination):
@@ -120,16 +134,26 @@ def check_destination(stage, destination):
     protected_directory(destination, missing_ok=True)
     for name in INSTALLER_DIRECTORIES:
         protected_directory(destination / name, missing_ok=True)
-    managed = [installed for _, installed, _, _ in targets(stage, destination)]
+    entries = [parse(row.rsplit(maxsplit=1)[0])[0] for row in (stage / ROWS).read_text().splitlines()]
+    managed = [destination / path for path in managed_paths(entries)]
     for installed in managed:
         protected_directory(installed.parent, missing_ok=True)
-    for installed in (*managed, destination / "lib" / MANIFEST):
+    for installed in managed:
         try:
             directory = stat.S_ISDIR(installed.lstat().st_mode)
         except FileNotFoundError:
             continue
         if directory:
             raise ValueError(f"A directory is in the way of an installer payload file: {installed}.")
+
+
+def preflight_destination(stage, destination):
+    """check_destination, where a dry run without root leaves a path it cannot read to the real run."""
+    try:
+        check_destination(stage, destination)
+    except PermissionError as error:
+        raise installer_io.unreadable("Cannot check the installer payload destination: cannot read "
+                                      f"{error.filename}.") from None
 
 
 def verify_installed(stage, destination):
@@ -152,22 +176,19 @@ def verify_installed(stage, destination):
 
 def main(argv):
     try:
-        if len(argv) == 2 and argv[0] == "--snapshot":
+        if len(argv) == 3 and argv[0] == "--snapshot":
             stage = Path(argv[1]).absolute()
             rows, manifest = snapshot(tree=stage / "payload/subspace-installer")
             (stage / ROWS).write_text("".join(" ".join(row) + "\n" for row in rows))
             (stage / MANIFEST).write_text(manifest)
+            preflight_destination(stage, Path(argv[2]))
         elif len(argv) == 3 and argv[0] == "--check-destination":
-            try:
-                check_destination(Path(argv[1]), Path(argv[2]))
-            except PermissionError as error:
-                # A dry run without root leaves only a path it cannot read to the real run.
-                raise installer_io.unreadable("Cannot check the installer payload destination: cannot read "
-                                              f"{error.filename}.") from None
+            preflight_destination(Path(argv[1]), Path(argv[2]))
         elif len(argv) == 3 and argv[0] == "--verify-installed":
             verify_installed(Path(argv[1]), Path(argv[2]))
         else:
-            raise ValueError("Usage: payload.py [--snapshot STAGE | --check-destination STAGE APP | --verify-installed STAGE APP]")
+            raise ValueError("Usage: payload.py [--snapshot STAGE APP | --check-destination STAGE APP | "
+                             "--verify-installed STAGE APP]")
     except installer_io.Deferred as deferred:
         print(deferred)
     except (OSError, ValueError) as error:

@@ -165,7 +165,7 @@ class Fleet:
         # the installed payload's manifest file for file. Never fall back to another tree on a mismatch.
         tree = self.config.checkout or BOOTSTRAP_CHECKOUT
         if problem := repair_source_problem(tree, APP / "lib/installer-payload.sha256", self.root):
-            return Repair(RepairStatus.FAILED, problem)
+            return Repair(RepairStatus.FAILED, str(problem))
         installer = tree / "subspace-installer"
         # Do not run guided setup (it can resolve newer releases). Use installed inputs, without pruning.
         # A transient service survives a restart of the calling Engineer during activation. Its output goes to the

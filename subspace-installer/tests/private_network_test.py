@@ -1140,7 +1140,8 @@ engineer.main(sys.argv[1:], state=state)
         self.assertNotIn("passwordless sudo", result.stdout)
         result = self.audit("", choice="", engineer=True, sudo_applies=False)
         self.assertRegex(result.stdout, r"FAIL  The Chief Engineer sudo rule is missing: \S+/ss-fleet-engineer\.")
-        self.assertIn("FAIL  ss-fleet-engineer cannot run sudo -n /bin/true without a password.", result.stdout)
+        self.assertIn("FAIL  ss-fleet-engineer cannot run sudo -n /bin/true without a password or a terminal",
+                      result.stdout)
         # A changed rule, even by a trailing byte, fails, as does one sudo does not apply.
         for text in ("ss-ouzel ALL=(ALL) NOPASSWD: ALL\n", rule + "\n", rule.rstrip("\n")):
             with self.subTest(text=text):
@@ -1150,7 +1151,8 @@ engineer.main(sys.argv[1:], state=state)
         override = {"ss-fleet-engineer": rule, "zz-override": "ss-fleet-engineer ALL=(ALL) PASSWD: ALL\n"}
         result = self.audit("", choice="", sudoers=override, engineer=True, sudo_applies=False)
         self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule")
-        self.assertIn("FAIL  ss-fleet-engineer cannot run sudo -n /bin/true without a password.", result.stdout)
+        self.assertIn("FAIL  ss-fleet-engineer cannot run sudo -n /bin/true without a password or a terminal",
+                      result.stdout)
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, sudo_includes=False)
         self.assertRegex(result.stdout, r"FAIL  The Chief Engineer needs \S+/sudoers to include \S+/sudoers\.d")
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, engineer_unit=False)
@@ -1265,7 +1267,7 @@ engineer.main(sys.argv[1:], state=state)
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         validate = re.search(r"^validate_unit_names\(\) \{.*?^\}$", script, re.M | re.S).group(0)
-        prepare = script.index('python3 "$installer_lib/runtime.py" prepare ')
+        prepare = script.index('python3 "${installer_lib:?}/runtime.py" prepare ')
         later = script.index('install -d -m 0755 "$app"', prepare)
         fragment = script[prepare:script.index("\n", later)]
         with tempfile.TemporaryDirectory() as folder:

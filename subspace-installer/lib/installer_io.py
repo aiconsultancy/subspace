@@ -149,6 +149,17 @@ def install_text(path, content, mode, uid, gid, *, durable, before_publish=None,
             temp.unlink(missing_ok=True)
 
 
+def snapshot_input(source, destination):
+    """Copy source to destination, a new file with mode 0600, through one descriptor opened without blocking: anything
+    but a regular file there, such as a FIFO swapped in, is refused before a byte is read."""
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise Invalid(f"{source} is not a regular file.")
+        data = stream.read()
+    with os.fdopen(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600), "wb") as copy:
+        copy.write(data)
+
+
 def run(*args, timeout=8, capture=False, input=None):
     """Run a command directly; launch failures and timeouts are exit status 125."""
     try:
@@ -158,3 +169,17 @@ def run(*args, timeout=8, capture=False, input=None):
                               stderr=subprocess.PIPE if capture else subprocess.DEVNULL, errors="replace")
     except (OSError, subprocess.TimeoutExpired):
         return subprocess.CompletedProcess(args, 125, "")
+
+
+def main(argv):
+    if len(argv) != 3 or argv[0] != "snapshot-input":
+        raise SystemExit("Usage: installer_io.py snapshot-input SOURCE DESTINATION")
+    try:
+        snapshot_input(*argv[1:])
+    except (OSError, Invalid) as error:
+        raise SystemExit(f"subspace-fleet: {error}") from None
+
+
+if __name__ == "__main__":
+    import sys
+    main(sys.argv[1:])
