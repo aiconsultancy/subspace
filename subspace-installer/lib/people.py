@@ -66,6 +66,45 @@ def proxy_bindings(users, accounts):
 
 
 @dataclass(frozen=True)
+class ServiceAccount:
+    """A provisioned service account: its passwd record, and the fleet's named group for it (gid, the group useradd
+    made with its name), through which its directories and tmpfiles share. Its passwd primary GID may differ, so it
+    has no pw_gid: a caller asks for the passwd record or the sharing group explicitly."""
+
+    passwd: struct_passwd
+    gid: int
+
+    @property
+    def pw_name(self):
+        return self.passwd.pw_name
+
+    @property
+    def pw_uid(self):
+        return self.passwd.pw_uid
+
+
+class Owners:
+    """The accounts one render provisioned, by name, with typed lookups from provisioning's role map (roles): an
+    officer's account by ID, and the shared gateway."""
+
+    def __init__(self, accounts, roles):
+        self.accounts, self.roles = accounts, roles
+
+    def __getitem__(self, user):
+        return self.accounts[user]
+
+    def officer(self, agent_id):
+        return self.accounts[self.roles["officers"][agent_id]]
+
+    @property
+    def gateway(self):
+        return self.accounts[self.roles["gateway"]]
+
+    def uids(self):
+        return {name: entry.pw_uid for name, entry in self.accounts.items()}
+
+
+@dataclass(frozen=True)
 class HostInputs:
     proxies: tuple[str, ...]
     overlays: tuple[str, ...]

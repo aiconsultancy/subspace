@@ -2423,6 +2423,15 @@ def passwd_entry(user):
         raise people.IdentityError(f"Cannot look up Linux user {user}: {error}") from error
 
 
+def owner_ids(owner):
+    """(UID, GID) to own a file as owner. A provisioned service account shares through its named group
+    (people.ServiceAccount.gid), never its passwd primary GID."""
+    if isinstance(owner, people.ServiceAccount):
+        return owner.pw_uid, owner.gid
+    current = passwd_entry(owner)
+    return current.pw_uid, current.pw_gid
+
+
 def group_id(group):
     if isinstance(group, int):
         return group
@@ -2437,9 +2446,9 @@ def directory(path, mode, owner="root", group=None):
         path.mkdir(mode=mode)
     info = path.lstat()
     require(stat.S_ISDIR(info.st_mode), f"Expected a directory at {path}.")
-    current = passwd_entry(owner)
-    uid = current.pw_uid
-    gid = group_id(group) if group is not None else current.pw_gid
+    uid, gid = owner_ids(owner)
+    if group is not None:
+        gid = group_id(group)
     if (info.st_uid, info.st_gid) != (uid, gid):
         os.chown(path, uid, gid, follow_symlinks=False)
     if stat.S_IMODE(info.st_mode) != mode:
@@ -2485,12 +2494,14 @@ def account(user, home, mode=0o700, group=None, *, accounts=None):
             write(registry / user, f"{current.pw_uid}\n")
         require(account_matches(user, home, current) and accounts.binds(user, current.pw_uid),
                 f"Linux user {user} is outside this fleet. Resolve the account collision.")
-        directory(home, mode, current, group if group is not None else user)
+        # The fleet's named group (useradd --user-group), never the passwd primary GID, is the one it shares through.
+        service = people.ServiceAccount(current, group_id(user))
+        directory(home, mode, service, group)
     except Invalid as error:
         raise people.IdentityError(str(error)) from error
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
         raise people.IdentityError(f"Cannot verify or provision Linux user {user}: {error}") from error
-    return current
+    return service
 
 
 def provision_accounts(cfg, *, provision=None):
@@ -2987,7 +2998,7 @@ def agent_socket_directories(cfg, owners):
     directory(AGENT_SOCKETS, 0o711)
     for person in cfg["members"]:
         path, group = agent_socket(person["id"]).parent, f"ss-{person['id']}"
-        directory(path, 0o2750, owners[GATEWAY], owners[group].pw_gid)
+        directory(path, 0o2750, owners.gateway, owners.officer(person["id"]).gid)
         lines.append(f"d {path} 2750 {GATEWAY} {group} -")
     write(AGENT_TMPFILES, "".join(f"{line}\n" for line in lines), 0o644)
     return [agent_socket(person["id"]).parent for person in cfg["members"]]
@@ -3681,12 +3692,12 @@ def new_irc_bundle(account):
 
 def own_file(path, content, user):
     """Atomically install a regular, user-owned file with mode 0600."""
-    account = passwd_entry(user)
+    uid, gid = owner_ids(user)
     try:
         info = path.lstat()
     except FileNotFoundError:
         info = None
-    if (info and stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (account.pw_uid, account.pw_gid)
+    if (info and stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (uid, gid)
             and stat.S_IMODE(info.st_mode) == 0o600):
         try:
             if private_file(path) == content.encode("ascii"):
@@ -3698,7 +3709,7 @@ def own_file(path, content, user):
         temp = Path(stream.name)
         try:
             os.fchmod(stream.fileno(), 0o600)
-            os.fchown(stream.fileno(), account.pw_uid, account.pw_gid)
+            os.fchown(stream.fileno(), uid, gid)
             stream.write(content)
             stream.close()
             os.replace(temp, path)
@@ -4020,7 +4031,7 @@ def render_mockups(cfg, *, provision, owners):
     # The web server, whose account render() creates first, reads the published previews through the group.
     local = mockups.local(options)
     home = STATE / mockups.STORE
-    publisher = provision(mockups.USER, home, 0o2750 if local else 0o700, owners[web.USER].pw_gid if local else None)
+    publisher = provision(mockups.USER, home, 0o2750 if local else 0o700, owners[web.USER].gid if local else None)
     sockets = mockups.SOCKETS
     directory(sockets.parent, 0o711)
     directory(sockets, 0o711)
@@ -4030,7 +4041,7 @@ def render_mockups(cfg, *, provision, owners):
     for captain in captains:
         path = mockups.socket(captain).parent
         group = f"ss-{captain}"
-        directory(path, 0o2750, publisher, owners[group].pw_gid)
+        directory(path, 0o2750, publisher, owners.officer(captain).gid)
         tmpfiles.append(f"d {path} 2750 {mockups.USER} {group} -")
         private_sockets.append(path)
     write(mockups.TMPFILES, "\n".join(tmpfiles) + "\n", 0o644)
@@ -4069,11 +4080,11 @@ def render_web(cfg, ports, seed, tokens, after, *, owners):
         web_account = owners[web.USER]
         directory(layout.storage, 0o700, web_account)
         for folder in (layout.settings, *(layout.settings / name for name in web.FOLDERS)):
-            directory(folder, 0o750, group=web_account.pw_gid)
+            directory(folder, 0o750, group=web_account.gid)
         for name, content in plan.files.items():
-            write(layout.settings / name, content, 0o640, web_account.pw_gid)
-        write(caddy, plan.caddyfile, 0o640, web_account.pw_gid)
-        write(adapted, json_text(plan.config), 0o640, web_account.pw_gid)
+            write(layout.settings / name, content, 0o640, web_account.gid)
+        write(caddy, plan.caddyfile, 0o640, web_account.gid)
+        write(adapted, json_text(plan.config), 0o640, web_account.gid)
         write(listeners, "".join(f"{line}\n" for line in plan.endpoints), 0o644)
     if not cfg["officerCode"]:
         officer_sites.unlink(missing_ok=True)
@@ -5373,11 +5384,11 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
     accounts, active = people.Accounts(), {}
 
     def provision(user, home, *args):
-        entry = account(user, home, *args, accounts=accounts)
-        active[user] = entry
+        entry = active[user] = account(user, home, *args, accounts=accounts)
         return entry
 
     roles = provision_accounts(cfg, provision=provision)
+    owners = people.Owners(active, roles)
     write(slug_path, cfg["slug"] + "\n")
     roots = captain_roots(cfg)
     pins = captain_pins(cfg, roots)
@@ -5407,7 +5418,7 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
                                         stage=stage if staged else None, provision=provision)
         units = [proxy]
         if snapshot_key is not None:
-            units.extend(usage_collector_units(cfg, snapshot_key, stage, active[PROXY]))
+            units.extend(usage_collector_units(cfg, snapshot_key, stage, owners[PROXY]))
         collector_uid = proxy_uid if snapshot_key is not None else None
         quota_settings = {}
     else:
@@ -5433,7 +5444,7 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
         # A hosted API: the gateway user keeps the fleet's enrolment token and, through Stargate, each officer's
         # key and signing-proxy socket.
         require_subspace_agents(cfg)
-        own_file(gateway_home / ENROLMENT_TOKEN, extra["tokens"][ENROLMENT_TOKEN] + "\n", active[GATEWAY])
+        own_file(gateway_home / ENROLMENT_TOKEN, extra["tokens"][ENROLMENT_TOKEN] + "\n", owners.gateway)
         write(SUBSPACE_REQUEST, subspace_request_script(cfg), 0o755)
     elif AGENT_TMPFILES.exists():
         AGENT_TMPFILES.unlink()
@@ -5458,7 +5469,7 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
         if subspace_mcp_url(cfg) or enrolled(cfg):
             run("mkdir", "-p", "-m", "700", "--", home / "outbox", user=user)
             directory(STATE / "file-exports", 0o711)
-            directory(officer_file_exports(person), 0o2750, active[user], active[GATEWAY].pw_gid)
+            directory(officer_file_exports(person), 0o2750, owners.officer(agent_id), owners.gateway.gid)
         if mockups.enabled(cfg, person):
             run("mkdir", "-p", "-m", "700", "--", mockups.staging(home), user=user)
         references = STATE / "references" / agent_id if cfg["repositories"] else None
@@ -5485,7 +5496,7 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
     units.extend(crew_mapping_units(cfg))
     if enrolled(cfg):
         # The socket directories are owned by groups created with the officer accounts above.
-        sockets = agent_socket_directories(cfg, active)
+        sockets = agent_socket_directories(cfg, owners)
     configure_github_officer_tools(cfg, homes)
     reconcile_workspaces(cfg, homes, provision=provision)
     databases, engines = [], []
@@ -5507,7 +5518,7 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
             unit, backend, headers, database = render_engine(
                 cfg, person, home, workspace, ports[agent_id], seed, documents[agent_id], pin,
                 fleet_tools=bool(controls[agent_id]),
-                limits=limits[agent_id], ownership=(active[roles["officers"][agent_id]], active[VIEW].pw_gid))
+                limits=limits[agent_id], ownership=(owners.officer(agent_id), owners[VIEW].gid))
             databases.append(database)
             units.append(unit)
             engines.append(unit)
@@ -5519,7 +5530,7 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
     after = [f"{PREFIX}proxy.service", *engines]
     medical_after = []
     if cfg["irc"]["auth"] == "certificate":
-        irc_certificates(cfg, active)
+        irc_certificates(cfg, owners)
     if cfg["irc"]["mode"] == "local":
         local_unit = render_irc(cfg, extra)
         units.append(local_unit)
@@ -5554,8 +5565,8 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
             # The captain uses Stargate's fleet plugin. The socket directory belongs to the
             # gateway and admits only this captain's engine group; the evidence ledger is the gateway's alone.
             directory(STATE / "fleet-control", 0o711)
-            directory(fleet_socket(agent_id).parent, 0o2750, active[GATEWAY], active[f"ss-{agent_id}"].pw_gid)
-            directory(gateway_home / "fleet-control", 0o2770, active[GATEWAY])
+            directory(fleet_socket(agent_id).parent, 0o2750, owners.gateway, owners.officer(agent_id).gid)
+            directory(gateway_home / "fleet-control", 0o2770, owners.gateway)
             entry.update(fleetControl=control, fleetChannels={"home": person["channel"],
                                                               "command": cfg["irc"]["commandChannel"]})
             if rear_session and irc_checkins(cfg):
@@ -5599,7 +5610,7 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
             if install and cfg["usageGuard"]["enabled"]:
                 settings["usageGuard"] = usage_guard_settings(cfg, gateway_home, collector_uid)
             if "usageGuard" in settings:
-                directory(usage_guard_file().parent, 0o755, active[user])
+                directory(usage_guard_file().parent, 0o755, owners[user])
                 writable.append(usage_guard_file().parent)
             dispatch, dispatch_env = agent_dispatch_settings(cfg)
             if dispatch:
@@ -5645,24 +5656,24 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
             home = homes[agent_id]
             if person["harness"]["type"] == "claude-sdk" or (home / "gateway").is_dir():
                 folders = STATE / "sessions" / agent_id
-                owner = active[roles["officers"][agent_id]]
-                directory(folders, 0o2750, owner, active[VIEW].pw_gid)
+                owner = owners.officer(agent_id)
+                directory(folders, 0o2750, owner, owners[VIEW].gid)
                 destination = folders / "claude-projects"
-                directory(destination, 0o2750, owner, active[VIEW].pw_gid)
+                directory(destination, 0o2750, owner, owners[VIEW].gid)
                 claude_sources.append(destination)
                 units.extend(claude_history_units(person, home, destination))
         units.extend(render_view(cfg, databases, claude_sources, STATE / "view"))
     else:
         for name in ("agentsview-postgres.env", "agentsview-reader.env", "agentsview-reader.toml"):
             (ETC / name).unlink(missing_ok=True)
-    previews = render_mockups(cfg, provision=provision, owners=active)
+    previews = render_mockups(cfg, provision=provision, owners=owners)
     units.extend(previews)
     replaced = []
     if install:
         users = FirewallUsers(**roles, collector=PROXY if collector_uid is not None else None)
-        hosts, operators = resolve_hosts(cfg, accounts=accounts, services={name: entry.pw_uid for name, entry in active.items()})
+        hosts, operators = resolve_hosts(cfg, accounts=accounts, services=owners.uids())
         replaced = web.migrate(ETC, SYSTEMD)
-        units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines], owners=active))
+        units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines], owners=owners))
         units.insert(0, render_firewall(cfg, ports, hosts, operators, users))
         if request_stage is not None:
             engineer_admission.record_rendered_hosts(request_stage, hosts)

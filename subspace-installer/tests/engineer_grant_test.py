@@ -378,18 +378,15 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         (identity / user).write_text("1800\n")
         self.path.write_text(GRANT_TEXT)
         current = SimpleNamespace(pw_uid=1800, pw_dir=str(home))
-
-        def directory(path, mode, owner="root", group=None):
-            if path == home:
-                self.assertEqual((owner, group), (current, user))
-                raise KeyError("fixture group unavailable")
-
         with (patch.object(people.pwd, "getpwnam", return_value=current) as lookup,
-              patch.object(runtime, "directory", side_effect=directory),
+              patch.object(runtime.grp, "getgrnam", side_effect=KeyError("fixture group unavailable")) as group,
+              patch.object(runtime, "directory") as directory,
               patch.object(runtime, "render_command", side_effect=lambda _: runtime.account(user, home)),
               self.assertRaisesRegex(people.IdentityError, "fixture group unavailable")):
             runtime.main(["render", "--stage", str(self.root), "false"])
         lookup.assert_called_once_with(user)
+        group.assert_called_once_with(user)  # The account's named group, which its home shares through.
+        self.assertNotIn(home, [call.args[0] for call in directory.call_args_list])
         self.assertEqual(grant.effective(self.path), {0: "root"})
 
     def test_failed_closure_reports_itself_without_masking_the_identity_error(self):

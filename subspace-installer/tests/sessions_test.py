@@ -479,8 +479,8 @@ class InstalledFleet(unittest.TestCase):
         self.service_uids[user] = current.pw_uid
         if not hasattr(current, "pw_gid"):
             current = SimpleNamespace(pw_uid=current.pw_uid, pw_gid=current.pw_uid)
-        self.service_records[user] = current
-        return current
+        record = self.service_records[user] = runtime.people.ServiceAccount(current, current.pw_gid)
+        return record
 
     def render(self, config, secrets):
         self.events.clear()
@@ -1264,7 +1264,7 @@ class InstalledFleet(unittest.TestCase):
         unit = (self.systemd / "subspace-fleet-gateway.service").read_text()
         self.assertIn(f"ReadWritePaths={self.state}/fleet-control/ouzel", unit.splitlines())
         directories.assert_any_call(self.state / "fleet-control/ouzel", 0o2750, self.service_records[runtime.GATEWAY],
-                                    self.service_records["ss-ouzel"].pw_gid)
+                                    self.service_records["ss-ouzel"].gid)
         # A clean re-run changes nothing.
         self.render(config, secrets)
         self.assertEqual(self.events, [])
@@ -1498,7 +1498,8 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((gateway_home / runtime.ENROLMENT_TOKEN).stat().st_mode), 0o600)
         self.assertIn(f"d {sockets / 'ouzel'} 2750 {runtime.GATEWAY} ss-ouzel -", tmpfiles.read_text().splitlines())
         self.assertIn(f"d {sockets} 0711 root root -", tmpfiles.read_text().splitlines())
-        runtime.directory.assert_any_call(sockets / "vireo", 0o2750, pwd.getpwuid(os.getuid()), os.getgid())
+        runtime.directory.assert_any_call(sockets / "vireo", 0o2750, self.service_records[runtime.GATEWAY],
+                                          self.service_records["ss-vireo"].gid)
         unit = (self.systemd / "subspace-fleet-gateway.service").read_text().splitlines()
         self.assertIn(f"ReadWritePaths={sockets / 'ouzel'}", unit)
         # OpenCode engines and the Claude officer's own gateway run Stargate's bridge to their own socket.
@@ -2149,6 +2150,47 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(irc["atlas"]["backend"]["sessionID"],
                          json.loads((self.etc / "sessions/atlas.json").read_text())["sessionID"])
         self.assertEqual(bots["fleet-slack-atlas"]["backend"], irc["atlas"]["backend"])
+
+
+class ServiceAccountTests(unittest.TestCase):
+    def test_service_files_share_through_the_named_group_not_the_primary_gid(self):
+        # Both accounts' passwd records name the users group; their named groups are the fleet's.
+        records = {"ss-ouzel": SimpleNamespace(pw_name="ss-ouzel", pw_uid=2101, pw_gid=100),
+                   runtime.GATEWAY: SimpleNamespace(pw_name=runtime.GATEWAY, pw_uid=2100, pw_gid=100)}
+        named, root_record = {"ss-ouzel": 2201, runtime.GATEWAY: 2200}, SimpleNamespace(pw_uid=0, pw_gid=0)
+        chowned, real_directory = {}, runtime.directory
+
+        def directory(path, mode, owner="root", group=None):
+            if mode & stat.S_ISGID:  # This sandbox refuses setgid directories: record the ownership asked for.
+                chowned[path] = runtime.owner_ids(owner)[0], runtime.group_id(group)
+            else:
+                real_directory(path, mode, owner, group)
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as root:
+            state = Path(root)
+            (state / "identity").mkdir()
+            homes = {user: state / user for user in records}
+            for user, record in records.items():
+                (state / "identity" / user).write_text(f"{record.pw_uid}\n")
+                record.pw_dir = str(homes[user])
+            with (patch.object(runtime, "STATE", state), patch.object(runtime, "AGENT_SOCKETS", state / "sockets"),
+                  patch.object(runtime, "AGENT_TMPFILES", state / "agents.conf"),
+                  patch.object(runtime, "write"), patch.object(runtime, "mark_install_pending"),
+                  patch.object(runtime, "directory", side_effect=directory),
+                  patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()),
+                  patch.object(runtime.people.pwd, "getpwnam", side_effect={**records, "root": root_record}.__getitem__),
+                  patch.object(runtime.grp, "getgrnam", side_effect=lambda name: SimpleNamespace(gr_gid=named[name])),
+                  patch.object(runtime.os, "chown", side_effect=lambda path, uid, gid, **_: chowned.update({path: (uid, gid)})),
+                  patch.object(runtime.os, "fchown", side_effect=lambda _, uid, gid: chowned.update({"token": (uid, gid)}))):
+                active = {user: runtime.account(user, homes[user]) for user in records}
+                owners = runtime.people.Owners(active, {"officers": {"ouzel": "ss-ouzel"}, "gateway": runtime.GATEWAY})
+                runtime.agent_socket_directories({"members": [{"id": "ouzel"}]}, owners)
+                runtime.own_file(state / "token", "token\n", owners.gateway)
+        self.assertEqual(owners.officer("ouzel").gid, 2201)
+        self.assertEqual(chowned[homes["ss-ouzel"]], (2101, 2201))
+        self.assertEqual(chowned[homes[runtime.GATEWAY]], (2100, 2200))
+        self.assertEqual(chowned[state / "sockets" / "ouzel"], (2100, 2201))
+        self.assertEqual(chowned["token"], (2100, 2200))
 
 
 if __name__ == "__main__":
