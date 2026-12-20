@@ -711,7 +711,6 @@ class EngineerTest(unittest.TestCase):
         self.assertEqual(len(self.inbox.messages), 1)
         last = self.job.journal.status("lastPass")
         self.assertEqual(last["heldSince"], 1000)
-        self.assertFalse(engineer.ScanResult({}, {}, None, {}).covers(engineer.CONFIG))
         self.assertEqual(self.fleet.repairs, [])
         self.fleet.busy = False
         self.passes(1000 + 95 * 60)
@@ -877,8 +876,13 @@ class ClassifyTest(unittest.TestCase):
             ("a.service", {**loaded, "ActiveState": "activating", "TimeoutStartUSec": "20min",
                            "StateChangeTimestampMonotonic": "1000000"}, engineer_probes.STARTING),
             ("a.service", {**loaded, "ActiveState": "reloading", "NeedDaemonReload": "yes"}, engineer_probes.STARTING),
+            # A oneshot has no activation loop: past its own deadline when sampled, its start is overdue.
             ("a.service", {**loaded, "ActiveState": "activating", "Type": "oneshot", "TimeoutStartUSec": "30s",
+                           "StateChangeTimestampMonotonic": "1000000"},
+             engineer_probes.UnitAssessment(transition=engineer_probes.STARTING_TRANSITION, overdue=True)),
+            ("a.service", {**loaded, "ActiveState": "activating", "Type": "oneshot", "TimeoutStartUSec": "30min",
                            "StateChangeTimestampMonotonic": "1000000"}, engineer_probes.STARTING),
+            ("a.service", {**loaded, "ActiveState": "deactivating"}, engineer_probes.STOPPING),
             ("a.timer", {**loaded, "ActiveState": "inactive", "UnitFileState": "enabled"}, ("inactive", Action.START)),
             ("a.timer", {**loaded, "ActiveState": "failed", "UnitFileState": "enabled"}, ("failed", Action.START)),
             ("a.timer", {**loaded, "ActiveState": "active", "UnitFileState": "enabled"}, ok),

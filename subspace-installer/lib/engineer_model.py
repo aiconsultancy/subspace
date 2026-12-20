@@ -36,6 +36,9 @@ BUSY = 75
 BUSY_REASON = "installer busy"
 # The reapply unit's other refusals (engineer_reapply_unit.py), by exit status, as reports name them.
 UNPROTECTED, MISMATCH, UNRECORDED, UNSTAGED, UNCONFIGURED, OVERSIZED = 3, 4, 5, 6, 7, 8
+# The helper's --sweep when systemd did not say which staged units are absent: nothing unproven was removed, and the
+# Engineer sweeps again on a later free pass.
+INCOMPLETE = 9
 ERRORS = {UNPROTECTED: "installer checkout file is not a root-owned regular file",
           MISMATCH: "installer checkout does not match the installed payload",
           UNRECORDED: "installer reapply could not record its run",
@@ -50,6 +53,7 @@ MANIFEST = APP / "lib/installer-payload.sha256"  # install.sh's list of the inst
 CONFIG = "fleet config"
 INSTALLER = "installer locks"
 PASS_CHECK = "Engineer pass"
+SWEEP_CHECK = "reapply staging sweep"
 GATEWAY_CHECK = "gateway endpoint"
 PROXY_CHECK = "model proxy"
 API_CHECK = "Subspace API"
@@ -164,13 +168,17 @@ class Outcome(str, Enum):
     OBSERVED = "observed"  # Recorded and reported only.
     REMOVED = "removed"  # A run's unit the readable inventory no longer lists: no ladder row, no escalation.
     DEFERRED = "deferred"  # An installer held its lock: nothing was done.
+    # Verification ran out (VERIFICATION_LIMIT) without the evidence to decide: neither restored nor a confirmed
+    # failure, so no restore credit, no climb and no escalation.
+    UNVERIFIED = "not verified"
 
 
 # What a report says comes next after each outcome.
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
                     Outcome.PENDING: "recheck without repeating the repair",
-                    Outcome.DEFERRED: "retry after installer exits", Outcome.REMOVED: "none: no repair needed"}
+                    Outcome.DEFERRED: "retry after installer exits", Outcome.REMOVED: "none: no repair needed",
+                    Outcome.UNVERIFIED: "check again after backoff"}
 
 
 class RepairStatus(Enum):
@@ -220,28 +228,27 @@ class ScanResult:
     stability_failures: dict = field(default_factory=dict)
     verified_units: frozenset = frozenset()  # Successful stability samples, or a valid timer-job definition.
     repair_units: frozenset = frozenset()
-    starting: frozenset = frozenset()
+    # Units systemd showed starting or stopping ({unit: direction}): no health, and no endpoint probe (Fleet.scan).
+    transitioning: dict[str, str] = field(default_factory=dict)
+    start_overdue: frozenset = frozenset()  # Starts past systemd's own deadline when sampled (classify).
     unread: frozenset = frozenset()  # Units without usable systemd observations in this scan.
     verification_pending: dict[str, str] = field(default_factory=dict)
     endpoint_faults: dict = field(default_factory=dict)
     unavailable: dict[str, str] = field(default_factory=dict)  # Checks that could not be made here, and why.
     stopped: frozenset = frozenset()  # Units systemd positively showed as intentionally inactive.
-    stopping: frozenset = frozenset()
-    observed_at: float | None = None  # Monotonic, like systemd's transition timestamps.
+    sampled_at: int | None = None  # Journal time of a verification sample (Engineer.verified): the cap's one clock.
     verifying_since: int | None = None  # Journal time, persisted with pending verification.
 
     @property
     def faults(self):
-        """Repair diagnoses keep systemd precedence; a transitioning unit gets no endpoint diagnosis."""
-        return {**self.system_faults, **{key: fault for key, fault in self.endpoint_faults.items()
-                                        if key not in self.system_faults and key not in self.starting
-                                        and key not in self.stopping}}
+        """Repair diagnoses, systemd's first; a transitioning unit was never probed, so has no endpoint diagnosis."""
+        return {**self.endpoint_faults, **self.system_faults}
 
     def health(self, unit):
         """True for a pass, False only for a confirmed failure, None for missing or pending evidence."""
         if self.fault_of(unit, include_unread=False) is not None:
             return False
-        if (unit in self.starting or unit in self.stopping or unit in self.unread or unit in self.verification_pending
+        if (unit in self.transitioning or unit in self.unread or unit in self.verification_pending
                 or self.failing_dependents(unit)):
             return None
         if unit == CONFIG:
@@ -284,8 +291,8 @@ class ScanResult:
         for unit in units:
             if self.terminal_reason(unit) is not None or unit in failures:
                 continue
-            if unit in self.starting or unit in self.stopping:
-                transition = "still stopping" if unit in self.stopping else "still starting"
+            if unit in self.transitioning:
+                transition = f"still {self.transitioning[unit]}"
                 pending[unit] = transition if verified is None else f"{transition} after the repair"
             elif self.fault_of(unit, include_unread=False) is None:
                 if verified is None:
@@ -316,7 +323,7 @@ class ScanResult:
         if self.terminal_reason(key) is not None:
             return None
         stability = self.stability_failures.get(key)
-        if key in self.starting or key in self.stopping or key in self.verification_pending:
+        if key in self.transitioning or key in self.verification_pending:
             return stability
         system = self.system_faults.get(key) if key not in self.unread else None
         if fault := system or self.endpoint_faults.get(key) or stability:
@@ -325,14 +332,6 @@ class ScanResult:
         if failed:
             return Fault(key, ", ".join(f"{check} failing" for check in failed), "dependent endpoint failed")
         return self.system_faults.get(key) if include_unread else None
-
-    def covers(self, key):
-        """Whether this pass looked at key, so a key it did not see is reported as not checked: a timer job's runs
-        only if their state was read."""
-        if key == CONFIG:
-            return self.config_ok is not None
-        return (key in self.units or key in self.endpoints or key in self.faults or key in self.runs_read
-                or unit_of(key) in self.stopped)
 
     def gone(self, key):
         """Whether key is a unit, or its runs, that the readable live inventory no longer lists."""
@@ -363,6 +362,168 @@ class ScanResult:
         return (self.config_ok is True and self.listed is not None and not self.stability_failures
                 and not self.verification_pending
                 and all(self.terminal_reason(unit) is not None or self.restored(unit) for unit in self.units))
+
+
+# A run's verification ends here (verification_scan), however much evidence it has: an overdue transition fails, a
+# participant still without evidence is UNVERIFIED (NOT_VERIFIED).
+VERIFICATION_LIMIT = 5 * 60
+STARTUP_OVERDUE = "still starting past the verification deadline"
+STOP_OVERDUE = "still stopping past the verification deadline"
+OVERDUE = {"starting": STARTUP_OVERDUE, "stopping": STOP_OVERDUE}
+NOT_VERIFIED = "not verified before the deadline"
+
+
+def number(value):
+    return int(value) if value and value.isascii() and value.isdecimal() and len(value) < 20 else None
+
+
+def restored_count(units):
+    """How many of units ({unit: Outcome}) a run restored, as "restored/all", leaving out those REMOVED."""
+    present = [result for result in units.values() if result is not Outcome.REMOVED]
+    return f"{sum(result is Outcome.RESTORED for result in present)}/{len(present)}"
+
+
+def failure_reason(unit, scan):
+    """The failed observation, or the check which could not be made."""
+    found = scan.fault_of(unit, include_unread=True)
+    if found:
+        return found.observed
+    failing = [f"{check} {'failing' if scan.endpoints.get(check) is False else 'not checked'}"
+               for check in scan.failing_dependents(unit)]
+    return ", ".join(failing) or "not checked"
+
+
+def exponential(tries):
+    """A minute, doubling with each earlier try, up to an hour: every backoff the Engineer sets."""
+    return min(3600, 60 * 2 ** min(tries, 6))
+
+
+def not_restored(action):
+    return f"{action.value} did not restore the unit"
+
+
+def refused_sign_in(previous: dict | None, now: int) -> dict:
+    """The status value after IRC refused the Engineer's sign-in: the refusals in a row, and when to try again."""
+    failures = (previous or {}).get("failures", 0) + 1
+    return {"at": now, "failures": failures, "retryAfter": now + exponential(failures - 1)}
+
+
+def ladder_rows(run, outcome, results, attempts, now, recovered=False):
+    """The (climbs, clears) a settled run writes; attempts counts earlier tries for its target and units.
+    A deferred run charges no attempts. Each remaining participant apart from the target gets a row due at once;
+    the target (a unit or the fleet) backs off by exponential(attempts), or a minute after a crash. A restored unit
+    clears its rows for other actions; removals are handled by accepting the scan."""
+    target, action = run.fault.key, run.fault.action
+    prior = attempts.get(target, 0)
+    if outcome is Outcome.DEFERRED:
+        return [], []
+    climbs = [Climb(unit, action, attempts.get(unit, 0) + 1, now, result)
+              for unit, result in results.items() if unit != target and result is not Outcome.REMOVED]
+    if run.fleet_wide or outcome is not Outcome.REMOVED:
+        climbs.append(Climb(target, action, prior + 1, now + (60 if recovered else exponential(prior)), outcome))
+    clears = [Clear(unit, action) for unit, result in results.items()
+              if result is Outcome.RESTORED and outcome is not Outcome.OBSERVED]
+    return climbs, clears
+
+
+def recheck_rows(run, resolved, outcome, rows):
+    """Write only rows still pending from this run; a recheck never clears a different action's rows."""
+    updates = {**resolved, FLEET: outcome} if run.fleet_wide else resolved
+    return [Climb(target, run.fault.action, row.attempts, row.after, result)
+            for target, result in updates.items() if (row := rows[target]) is not None
+            and row.run == run.id and row.outcome is Outcome.PENDING]
+
+
+def aggregate(results, pending, fleet_wide, *, deferred=False, observed=False):
+    """(outcome, after) of a run's participants: results ({unit: Outcome}), the ones still pending ({unit: why}), for
+    a fleet-wide run or not. DEFERRED for an installer lock, REMOVED once every participant is, OBSERVED for
+    observations, UNRESOLVED if any failed, PENDING while any awaits verification, UNVERIFIED if any ran out of
+    time without evidence, else RESTORED. after counts
+    restored units and those awaiting verification for a fleet-wide run; otherwise its own target describes it.
+    The same rule is used for settlement (Engineer.verdict) and every later recheck (Engineer.recheck)."""
+    present = [result for result in results.values() if result is not Outcome.REMOVED]
+    outcome = (Outcome.DEFERRED if deferred or Outcome.DEFERRED in present else
+               Outcome.REMOVED if results and not present else
+               Outcome.OBSERVED if observed or Outcome.OBSERVED in present else
+               Outcome.UNRESOLVED if Outcome.UNRESOLVED in present else
+               Outcome.PENDING if Outcome.PENDING in present else
+               Outcome.UNVERIFIED if Outcome.UNVERIFIED in present else Outcome.RESTORED)
+    after = None
+    if fleet_wide:
+        after = f"{restored_count(results)} restored" + (f"; {len(pending)} awaiting verification" if pending else "")
+    return outcome, after
+
+
+def sample_stability(baseline, final, units):
+    """Units that stayed up and confirmed failures. A changed timestamp alone proves neither."""
+    stable, failures = set(), {}
+    stamp, restarts = "StateChangeTimestampMonotonic", "NRestarts"
+    for unit in units:
+        old, fresh = baseline.get(unit, {}), final.get(unit, {})
+        service = unit.endswith(".service")
+        then, now = (number(props.get(stamp)) for props in (old, fresh))
+        first, last = (number(props.get(restarts)) for props in (old, fresh))
+        before_state, final_state = old.get("ActiveState"), fresh.get("ActiveState")
+        counted = first is not None and last is not None
+        if before_state == "active" and final_state in {"failed", "inactive"}:
+            failures[unit] = final_state
+        elif service and before_state and final_state and counted and first != last:
+            failures[unit] = "restarted again"
+        elif before_state == final_state == "active" and then and then == now and (not service or counted):
+            stable.add(unit)
+    return stable, failures
+
+
+def seen_after(run, outcome, counted, pending, reasons):
+    """The run summary from its recorded participant results and reasons, not a later observation."""
+    if outcome is Outcome.REMOVED:
+        return (STOPPED_ON_PURPOSE if all(reasons.get(unit) == STOPPED_ON_PURPOSE for unit in run.units)
+                else "removed")
+    if run.fleet_wide:
+        return counted
+    return pending.get(run.fault.key) or reasons.get(run.fault.key, "not checked")
+
+
+def participant(scan, unit, *, terminal_only=False, expired=False) -> Outcome | None:
+    """The verdict supported by this evidence, or None when verification still needs evidence. Once verification
+    has expired (verification_scan), one still without enough evidence is UNVERIFIED: the run ends, unconfirmed."""
+    if scan.terminal_reason(unit) is not None:
+        return Outcome.REMOVED
+    if not terminal_only:
+        if scan.fault_of(unit, include_unread=False) is not None:
+            return Outcome.UNRESOLVED
+        if scan.restored(unit):
+            return Outcome.RESTORED
+        if expired:
+            return Outcome.UNVERIFIED
+    return None
+
+
+def participant_reason(scan, unit, result):
+    if result is Outcome.REMOVED:
+        return scan.terminal_reason(unit)
+    if result is Outcome.DEFERRED:
+        return "repair not run"
+    if result is Outcome.UNRESOLVED:
+        return failure_reason(unit, scan)
+    if result is Outcome.UNVERIFIED:
+        return NOT_VERIFIED
+    return "responding"
+
+
+def verification_scan(scan, since):
+    """(scan with each overdue transition as a confirmed failure, whether verification has expired): the one deadline
+    rule, against the sample's own time, for a run's verification and never an incidental recheck. A start the
+    sample saw past systemd's own deadline (start_overdue) is overdue at once; any transition still in progress when
+    the sample was taken VERIFICATION_LIMIT after verification began (sampled_at - since) is overdue too. Once
+    expired, a participant still without enough evidence is UNVERIFIED (participant), not a failure."""
+    expired = scan.sampled_at is not None and scan.sampled_at - since >= VERIFICATION_LIMIT
+    failures = dict(scan.stability_failures)
+    for unit, direction in scan.transitioning.items():
+        if scan.fault_of(unit, include_unread=False) is None and (unit in scan.start_overdue or expired):
+            failures[unit] = Fault(unit, OVERDUE[direction], "verification deadline elapsed")
+    return scan.with_stability_failures(failures), expired
+
 
 
 # Why a pass stopped before its repairs were done, as status shows it (PassResult.stopped).

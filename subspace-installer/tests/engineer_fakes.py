@@ -333,8 +333,10 @@ class FakeFleet:
         properties = {unit: self.properties(unit) for unit in self.units if unit not in self.unread}
         return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, faults,
                                    jobs=jobs, listed=frozenset(self.units), runs_read=frozenset(map(engineer_model.runs, jobs)),
-                                   starting=frozenset(self.starting), unread=frozenset(self.unread), properties=properties,
-                                   stopped=frozenset(self.skipped & set(self.units)), stopping=frozenset(self.stopping))
+                                   transitioning={**dict.fromkeys(self.starting & set(self.units), "starting"),
+                                                  **dict.fromkeys(self.stopping & set(self.units), "stopping")},
+                                   unread=frozenset(self.unread), properties=properties,
+                                   stopped=frozenset(self.skipped & set(self.units)))
 
     def apply(self, action, targets):
         self.repairs.append((action, None if action in engineer.FLEET_WIDE else targets[0]))

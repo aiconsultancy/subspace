@@ -143,8 +143,11 @@ class ReapplyUnitTest(unittest.TestCase):
         leftover.mkdir(parents=True)
         output = f"Id={name}\nLoadState=not-found\nActiveState=inactive\nJob=0\n".encode()
         with patch.object(reapply.subprocess, "run", side_effect=subprocess.TimeoutExpired([], 5, output=output)) as run:
-            self.assertEqual(reapply.main(["--sweep"]), 0)
+            self.assertEqual(reapply.main(["--sweep"]), model.INCOMPLETE, "an unfinished sweep is not a success")
         run.assert_called_once()
+        self.assertTrue(leftover.is_dir())
+        with patch.object(reapply.subprocess, "run", return_value=subprocess.CompletedProcess([], 3, "")):
+            self.assertEqual(reapply.main(["--sweep"]), model.INCOMPLETE, "nor is a systemd failure")
         self.assertTrue(leftover.is_dir())
 
     def test_the_payload_must_match_file_for_file_including_optional_files(self):

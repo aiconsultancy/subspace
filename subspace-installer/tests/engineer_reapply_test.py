@@ -576,7 +576,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertNotIn(model.OFFICER_CHECK, scan.endpoints)
         self.assertEqual(scan.failing_dependents(GATEWAY), [model.OFFICER_CHECK])
         self.assertFalse(scan.restored(GATEWAY))
-        self.assertEqual(engineer.escalation(GATEWAY, scan).observed, "officer request not checked")
+        self.assertEqual(model.failure_reason(GATEWAY, scan), "officer request not checked")
         self.vm.settings.pop("api")  # Without an API the check does not apply.
         self.assertTrue(self.job.fleet.scan().restored(GATEWAY))
 
@@ -585,7 +585,6 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.gateway_properties = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
         scan = self.job.fleet.scan()
         self.assertIn(GATEWAY, scan.listed)
-        self.assertTrue(scan.covers(GATEWAY))
         self.assertFalse(scan.restored(GATEWAY))
         self.assertEqual(scan.terminal_reason(GATEWAY), "stopped on purpose")
         self.assertTrue(self.job.ended(GATEWAY, scan))

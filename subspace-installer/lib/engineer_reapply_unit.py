@@ -3,7 +3,8 @@
 
     engineer_reapply_unit.py UNIT           the installer reapply, as its transient unit UNIT runs it
     engineer_reapply_unit.py --lease        the lease broker: both installer locks, sent on the socket at stdin
-    engineer_reapply_unit.py --sweep        remove leftover staging directories for units confirmed absent
+    engineer_reapply_unit.py --sweep        remove leftover staging directories for units confirmed absent; INCOMPLETE
+                                            if systemd could not confirm which are
 
 Any other arguments exit UNCONFIGURED.
 
@@ -35,9 +36,9 @@ import stat
 import subprocess
 import sys
 
-from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ERRORS, INSTALL_LOCK, LEASE_GRANTED,
-                           LEASE_REFUSED, MANIFEST, MISMATCH, OVERSIZED, REAPPLY_UNIT, SETUP_LOCK, SYSTEMCTL, UNCONFIGURED,
-                           UNPROTECTED, UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
+from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ERRORS, INCOMPLETE, INSTALL_LOCK,
+                            LEASE_GRANTED, LEASE_REFUSED, MANIFEST, MISMATCH, OVERSIZED, REAPPLY_UNIT, SETUP_LOCK,
+                            SYSTEMCTL, UNCONFIGURED, UNPROTECTED, UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
 from fleet_validate import mapping
 from payload import parse, selected  # The installed copy, beside this file: never the tree's.
 from systemd_show import show_blocks
@@ -287,33 +288,37 @@ def remove_staging(name):
 
 
 def absent_units(names):
-    """The requested names with an explicit not-found state and no queued job in one systemd reply."""
+    """The requested names with an explicit not-found state and no queued job in one systemd reply, or None when
+    systemd gave no usable reply (it timed out or failed), so nothing is proven absent."""
     if not names:
         return set()
     try:
         shown = subprocess.run([SYSTEMCTL, "show", "--all", "--property=Id,LoadState,ActiveState,Job", "--", *sorted(names)],
                                capture_output=True, text=True, timeout=SWEEP_SHOW_TIMEOUT, check=False)
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
-        return set()
+        return None
     if shown.returncode not in {0, 1, 4}:
-        return set()
+        return None
     return {name for name, props in show_blocks(shown.stdout).items() if name in names
             and props.get("LoadState") == "not-found" and props.get("ActiveState") == "inactive"
             and props.get("Job") in {"", "0"}}
 
 
 def sweep_staging():
-    """With both locks held, start from staging names so already unloaded units can also be found."""
+    """With both locks held, start from staging names so already unloaded units can also be found. Returns whether
+    the sweep is complete: False when systemd could not say which units are absent, so nothing was removed."""
     try:
         info = STAGING.lstat()
     except FileNotFoundError:
-        return
+        return True
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT or info.st_mode & 0o022:
         raise Untrusted(STAGING)
     names = {path.name for path in STAGING.iterdir()
              if REAPPLY_UNIT.fullmatch(path.name) and not path.is_symlink() and path.is_dir()}
-    for name in sorted(absent_units(names)):
+    absent = absent_units(names)
+    for name in sorted(absent or ()):
         remove_staging(name)
+    return absent is not None
 
 
 def sweep():
@@ -322,12 +327,12 @@ def sweep():
         if locks is None:
             return BUSY
         try:
-            sweep_staging()
+            complete = sweep_staging()
         except Untrusted:
             return UNPROTECTED
         except OSError:
             return UNSTAGED
-    return 0
+    return 0 if complete else INCOMPLETE
 
 
 def reapply(tree, install, config, receipt, name):

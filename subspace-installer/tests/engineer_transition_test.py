@@ -1,0 +1,152 @@
+"""Transitions, the verification deadline, fleet-wide gating and escalation evidence."""
+
+import json
+import unittest
+from unittest.mock import patch
+
+from engineer_fakes import Fixture, FleetVM, GATEWAY, OTHER, TIMER, fault
+import engineer
+import engineer_journal as keys
+import engineer_model as model
+from engineer_model import Action
+import engineer_report
+
+
+class TransitionTests(Fixture):
+    def real_fleet(self, vm):
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
+        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, sleep=lambda _: None,
+                               spawn=vm.spawn, clock=lambda: 3)  # Two seconds into each transition.
+        self.job.fleet = self.job.reapplies.fleet = fleet
+        return fleet
+
+    def test_a_transitioning_gateway_is_never_a_confirmed_endpoint_failure(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken, vm.dashboard = False, False, False  # Its dashboard would fail.
+        for state in ("activating", "deactivating"):
+            with self.subTest(state=state):
+                vm.gateway_properties = (f"LoadState=loaded\nActiveState={state}\nUnitFileState=enabled\nNRestarts=0\n"
+                                         "StateChangeTimestampMonotonic=1000000\nTimeoutStartUSec=20min\n")
+                vm.commands.clear()
+                scan = self.real_fleet(vm).scan()
+                direction = "starting" if state == "activating" else "stopping"
+                self.assertEqual(scan.transitioning, {GATEWAY: direction})
+                self.assertFalse(any("http://stargate/api/fleet" in args for args in vm.commands), "never probed")
+                self.assertNotIn(model.GATEWAY_CHECK, scan.endpoints)
+                self.assertEqual(scan.unavailable[model.GATEWAY_CHECK], f"{GATEWAY} {direction}")
+                self.assertEqual(scan.faults, {}, "no endpoint diagnosis to filter out")
+                status = model.PassResult(model.LockState.FREE, model.LockState.FREE, scan).to_status()
+                self.assertEqual(status["faults"], [])
+                self.assertIsNone(status["checks"][GATEWAY])
+                line = engineer_report.line(1, "fixture", scan, "#example-fleet", "monitor")
+                self.assertIn("impact: none observed", line)
+
+    def pending_restart(self, unit=GATEWAY):
+        """A restart of unit settled pending, as unit could not be read after it."""
+        self.fleet.faults[unit] = fault(unit)
+        repair = self.fleet.repair
+
+        def unreadable(item):
+            result = repair(item)
+            self.fleet.unread.add(unit)
+            return result
+
+        with patch.object(self.fleet, "repair", side_effect=unreadable):
+            self.passes(1000)
+        (run, evidence), = self.job.journal.awaiting()
+        self.assertEqual(list(evidence["verificationPending"]), [unit])
+        return run
+
+    def test_verification_that_expires_without_evidence_ends_unverified_never_failed(self):
+        self.inbox.up = False  # Each report stays queued, so a recheck rewrites it.
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.after_reapply = lambda: self.fleet.unread.add(GATEWAY)
+        self.passes(1000, 1001)
+        (run, evidence), = self.job.journal.awaiting()
+        since = evidence["verifyingSince"]
+        self.passes(since + model.VERIFICATION_LIMIT - 1)
+        self.assertEqual(len(self.job.journal.awaiting()), 1, "still within the deadline")
+        self.passes(since + model.VERIFICATION_LIMIT)
+        self.assertEqual(self.job.journal.awaiting(), [])
+        (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE id=?", (run.id,))
+        verification = json.loads(verification)
+        self.assertEqual(outcome, model.Outcome.UNVERIFIED.value)
+        self.assertEqual(verification["units"], {GATEWAY: model.Outcome.UNVERIFIED.value})
+        self.assertEqual((verification["unitReasons"], verification["after"]),
+                         ({GATEWAY: model.NOT_VERIFIED}, "0/1 restored"))
+        self.assertEqual(self.novel, [], "no novel-fault escalation")
+        self.assertEqual(self.job.journal.failed_actions(GATEWAY), set(), "not a confirmed failure on the ladder")
+        self.assertEqual(self.rows("SELECT outcome FROM retry WHERE target=? AND action='reapply'", (GATEWAY,)),
+                         [(model.Outcome.UNVERIFIED.value,)], "no restore credit either")
+        (report,), = self.rows("SELECT message FROM reports WHERE run=?", (run.id,))
+        self.assertIn("installer reapply not verified", report)
+        single = self.pending_restart(OTHER)
+        self.passes(1000 + model.VERIFICATION_LIMIT + 60)
+        (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE id=?", (single.id,))
+        self.assertEqual((outcome, json.loads(verification)["after"]), ("not verified", model.NOT_VERIFIED))
+        (report,), = self.rows("SELECT message FROM reports WHERE run=?", (single.id,))
+        self.assertIn(f"not verified ({model.NOT_VERIFIED})", report)
+
+    def test_a_confirmed_overdue_transition_at_the_cap_is_unresolved(self):
+        run = self.pending_restart()
+        self.fleet.unread.clear()
+        self.fleet.starting.add(GATEWAY)
+        self.passes(1000 + model.VERIFICATION_LIMIT)
+        (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE id=?", (run.id,))
+        self.assertEqual((outcome, json.loads(verification)["unitReasons"]),
+                         ("unresolved", {GATEWAY: model.STARTUP_OVERDUE}))
+
+    def test_the_deadline_is_judged_at_the_sample_so_a_stop_that_finished_after_it_is_not_a_failure(self):
+        run = self.pending_restart()
+        self.fleet.unread.clear()
+        self.fleet.stopping.add(GATEWAY)
+        verified = self.job.verified
+
+        def sample_then_decide_late(*args, **kwargs):
+            result = verified(*args, **kwargs)
+            self.now += model.VERIFICATION_LIMIT  # The decision comes after the cap; the sample came before it.
+            return result
+
+        with patch.object(self.job, "verified", side_effect=sample_then_decide_late):
+            self.passes(1000 + model.VERIFICATION_LIMIT - 30)
+        self.assertEqual([item.id for item, _ in self.job.journal.awaiting()], [run.id], "still stopping, in time")
+        # The stop finished meanwhile: the next sample shows it, and the run ends on that, not on the deadline.
+        self.fleet.stopping.clear()
+        self.fleet.skipped.add(GATEWAY)
+        self.passes(self.now + 1)
+        (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE id=?", (run.id,))
+        self.assertEqual((outcome, json.loads(verification)["unitReasons"]),
+                         ("removed", {GATEWAY: model.STOPPED_ON_PURPOSE}))
+
+    def test_a_fleet_wide_operation_waits_for_another_runs_pending_participant(self):
+        run = self.pending_restart()
+        with self.db:  # The fleet's cooldown has expired.
+            self.db.execute("DELETE FROM retry WHERE target='fleet'")
+        self.fleet.faults[OTHER] = fault(OTHER, Action.REAPPLY, "not-found")
+        self.fleet.faults[TIMER] = fault(TIMER, Action.START)
+        self.passes(1100)
+        self.assertNotIn((Action.REAPPLY, None), self.fleet.repairs, "a reapply could restart the pending gateway")
+        self.assertIn((Action.START, TIMER), self.fleet.repairs, "an unrelated unit's own repair still runs")
+        self.fleet.unread.clear()
+        self.passes(1200)
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE id=?", (run.id,)), [("restored",)])
+        self.assertIn((Action.REAPPLY, None), self.fleet.repairs, "once it settles, the reapply goes ahead")
+
+    def test_an_escalation_carries_the_evidence_that_resolved_its_participant(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.after_reapply = lambda: self.fleet.unread.add(GATEWAY)
+        self.passes(1000, 1001)
+        self.fleet.unread.clear()
+        self.fleet.faults[GATEWAY] = fault(observed="failed after the reapply")
+        self.passes(1200)
+        (verification,), = self.rows("SELECT verification FROM runs WHERE action='escalate'")
+        verification = json.loads(verification)
+        self.assertEqual(verification["escalates"], 1)
+        self.assertEqual(verification["evidence"], {"outcome": "unresolved", "at": 1200, "check": False,
+                                                    "reason": "failed after the reapply"})
+        self.assertEqual([(item.key, item.observed) for item in self.novel], [(GATEWAY, "failed after the reapply")])
+        self.assertEqual(self.job.journal.status(keys.LAST_PASS)["faults"], [GATEWAY])
+
+
+if __name__ == "__main__":
+    unittest.main()

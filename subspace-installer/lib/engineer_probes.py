@@ -1,7 +1,7 @@
 """Read the installed fleet's health inputs and probe its service endpoints: classify, the input parsers and
 Probes. The types and names they share with the rest of the Engineer are in engineer_model.py."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 from pathlib import Path
@@ -9,7 +9,7 @@ import re
 from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
-                            Fault, runs)
+                            Fault, number, runs)
 from fleet_validate import PROXY_PORT, UNIT, Invalid, argument, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 from systemd_show import main_exit
@@ -22,18 +22,23 @@ STARTING_STATES = {"activating", "reloading"}
 STOPPING_STATES = {"deactivating"}
 
 
+# A unit's transition, as systemd shows it in progress: the one model of starting and stopping (UnitAssessment and
+# ScanResult.transitioning). Only messages tell the two apart.
+STARTING_TRANSITION, STOPPING_TRANSITION = "starting", "stopping"
+
+
 @dataclass(frozen=True)
 class UnitAssessment:
     fault: Fault | None = None
     skipped: bool = False  # Stopped on purpose; do not probe.
-    starting: bool = False  # Still within its activation or reload deadline.
-    stopping: bool = False
+    transition: str | None = None  # STARTING_TRANSITION or STOPPING_TRANSITION: no health or endpoint verdict yet.
+    overdue: bool = False  # A start past systemd's own deadline when the sample was taken.
     unread: bool = False
 
 
 SKIP = UnitAssessment(skipped=True)
-STARTING = UnitAssessment(starting=True)
-STOPPING = UnitAssessment(stopping=True)
+STARTING = UnitAssessment(transition=STARTING_TRANSITION)
+STOPPING = UnitAssessment(transition=STOPPING_TRANSITION)
 INVENTORY_UNIT = re.compile(r"(?:[A-Za-z0-9:_.@-]|\\x[0-9A-Fa-f]{2})+\."
                             r"(?:service|timer|socket|target|path|mount|automount|device|scope|slice|swap)")
 
@@ -43,10 +48,6 @@ def input_text(contents):
         return contents.decode("utf-8")
     except UnicodeDecodeError:
         raise Invalid("Installed health input is not UTF-8.") from None
-
-
-def number(value):
-    return int(value) if value and value.isascii() and value.isdecimal() and len(value) < 20 else None
 
 
 def start_timeout(value):
@@ -59,7 +60,8 @@ def start_timeout(value):
 
 
 def start_expired(props, now):
-    """Compare a finite systemd timeout to the observed transition, on systemd's monotonic clock."""
+    """Compare a finite systemd timeout to the observed transition, on systemd's monotonic clock: now is when the
+    sample was taken, and classify alone asks."""
     changed = number(props.get("StateChangeTimestampMonotonic"))
     timeout = start_timeout(props.get("TimeoutStartUSec"))
     return bool(changed and timeout and now is not None and now - changed / 1e6 >= timeout)
@@ -117,7 +119,9 @@ def classify(name, props, now, job) -> UnitAssessment:
     stuck = starting and not oneshot and start_expired(props, now)
     looping = props.get("SubState") == "auto-restart" and (number(props.get("NRestarts")) or 0) >= 2
     if loaded and starting and not (stuck or looping):
-        return STARTING
+        # A oneshot has no activation loop to restart: past its own deadline, it is an overdue start, which
+        # verification fails (engineer_model.verification_scan).
+        return replace(STARTING, overdue=oneshot and start_expired(props, now))
     if props.get("NeedDaemonReload") == "yes":
         return UnitAssessment(Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD))
     if load in INVALID_LOAD:

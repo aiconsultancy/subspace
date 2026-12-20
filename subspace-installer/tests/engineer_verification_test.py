@@ -543,7 +543,8 @@ class VerificationTests(Fixture):
         status = self.job.journal.status(keys.LAST_PASS)
         self.assertEqual(status["verificationPending"][GATEWAY], "still stopping after the repair")
         self.assertIsNone(status["checks"][GATEWAY])
-        self.assertNotIn(model.GATEWAY_CHECK, status["checks"], "no dashboard diagnosis during an intentional stop")
+        self.assertIsNone(status["checks"][model.GATEWAY_CHECK], "no dashboard diagnosis during an intentional stop")
+        self.assertEqual(status["unavailable"][model.GATEWAY_CHECK], f"{GATEWAY} stopping")
         self.assertNotIn(GATEWAY, status["faults"])
 
         vm.restarts_after.clear()
@@ -580,13 +581,13 @@ class VerificationTests(Fixture):
         self.assertEqual(self.pending_verification(), [])
         summary = self.job.journal.summary()["lastRun"]
         self.assertEqual(summary["outcome"], "unresolved")
-        self.assertEqual(summary["verification"]["unitReasons"], {GATEWAY: engineer.STARTUP_OVERDUE})
-        self.assertEqual(summary["verification"]["after"], engineer.STARTUP_OVERDUE)
+        self.assertEqual(summary["verification"]["unitReasons"], {GATEWAY: model.STARTUP_OVERDUE})
+        self.assertEqual(summary["verification"]["after"], model.STARTUP_OVERDUE)
         self.assertNotIn("verificationPending", self.job.journal.status(keys.LAST_PASS))
         self.assertEqual(vm.repairs(), [])
 
     def test_a_long_reapply_gets_a_fresh_verification_window_for_starting_or_stopping(self):
-        for transition, reason in (("starting", engineer.STARTUP_OVERDUE), ("stopping", engineer.STOP_OVERDUE)):
+        for transition, reason in (("starting", model.STARTUP_OVERDUE), ("stopping", model.STOP_OVERDUE)):
             with self.subTest(transition=transition):
                 # Dispatch time is deliberately already past the cap at the first verification sample.
                 now = 1000 if transition == "starting" else 3000
@@ -598,12 +599,12 @@ class VerificationTests(Fixture):
                 self.fleet.reapplies[unit_of(self.db, run.id)] = model.Repair(model.RepairStatus.APPLIED)
                 self.fleet.receipts[unit_of(self.db, run.id)] = {"started": True, "exit": 0}
                 getattr(self.fleet, transition).add(GATEWAY)
-                settled = now + engineer.VERIFICATION_LIMIT + 10
-                self.passes(settled, settled + engineer.VERIFICATION_LIMIT - 1)
+                settled = now + model.VERIFICATION_LIMIT + 10
+                self.passes(settled, settled + model.VERIFICATION_LIMIT - 1)
                 (_, evidence), = self.job.journal.awaiting()
                 self.assertEqual(evidence["verifyingSince"], settled)
                 self.assertEqual(list(evidence["verificationPending"]), [GATEWAY])
-                self.passes(settled + engineer.VERIFICATION_LIMIT)
+                self.passes(settled + model.VERIFICATION_LIMIT)
                 self.assertFalse(self.job.journal.awaiting())
                 (outcome, evidence), = self.rows("SELECT outcome, verification FROM runs WHERE id=?", (run.id,))
                 self.assertEqual((outcome, json.loads(evidence)["unitReasons"]), ("unresolved", {GATEWAY: reason}))

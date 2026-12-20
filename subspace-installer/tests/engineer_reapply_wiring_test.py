@@ -156,15 +156,22 @@ class PassWiringTest(Fixture):
         self.job.reapplies.sweep()
         self.assertEqual((self.fleet.swept, list(self.fleet.reapplies)), ([{running}, {running}], [running]))
 
-    def test_sweep_runs_once_at_startup_and_once_after_settlement_and_reports_a_failure_once(self):
-        self.fleet.sweep_rc = model.UNSTAGED
-        self.passes(1000, 1001)
-        self.assertEqual(len(self.fleet.swept), 1)
+    def test_sweep_runs_until_one_completes_then_after_each_settlement_and_reports_a_failure_once(self):
+        sweeps = lambda: len(self.fleet.swept)  # noqa: E731
+        for rc in (model.UNSTAGED, model.INCOMPLETE, model.BUSY):
+            self.fleet.sweep_rc = rc
+            self.passes(self.now + 1)
+        self.assertEqual(sweeps(), 3, "each free pass retries until a sweep completes")
+        self.assertEqual(self.rows(f"SELECT observed, outcome FROM runs WHERE target='{model.SWEEP_CHECK}'"),
+                         [(f"exit {model.UNSTAGED}", "observed")], "reported once; BUSY silently")
+        self.assertEqual(self.job.journal.status(engineer.SWEEP_ERROR), engineer.SWEEP_UNFINISHED)
+        self.fleet.sweep_rc = 0
+        self.passes(1010, 1011)
+        self.assertEqual(sweeps(), 4, "no sweep once one has completed")
+        self.assertIsNone(self.job.journal.status(engineer.SWEEP_ERROR))
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
-        self.passes(1010, 1020, 1030)
-        self.assertEqual(len(self.fleet.swept), 2)
-        self.assertEqual(self.rows("SELECT observed, outcome FROM runs WHERE target='reapply staging sweep'"),
-                         [(f"exit {model.UNSTAGED}", "observed")])
+        self.passes(1020, 1030, 1040)
+        self.assertEqual(sweeps(), 5, "and one after the reapply settles")
 
     def test_a_timer_jobs_missing_or_invalid_definition_is_repaired_and_its_failed_run_watched(self):
         job = "example-medical.service"

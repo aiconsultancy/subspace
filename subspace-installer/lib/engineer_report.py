@@ -1,6 +1,6 @@
 """The Chief Engineer's report on a settled run or an alert: one bounded IRC line. Standard library only."""
 
-from engineer_model import Action, Outcome
+from engineer_model import Action, Outcome, restored_count
 from irc_client import LINE_LIMIT
 
 # A report is one IRC line. These bound its variable fields, longest first, so the cause and next step survive.
@@ -13,12 +13,6 @@ def label(fault):
 
 def detail(fault, repair_error=None):
     return "; ".join(part for part in (fault.cause, repair_error) if part)[:DETAIL_LIMIT]
-
-
-def restored_count(units):
-    """How many of units ({unit: Outcome}) a run restored, as "restored/all", leaving out those REMOVED."""
-    present = [result for result in units.values() if result is not Outcome.REMOVED]
-    return f"{sum(result is Outcome.RESTORED for result in present)}/{len(present)}"
 
 
 def line(run, head, scan, channel, next_step, unverified=()):
