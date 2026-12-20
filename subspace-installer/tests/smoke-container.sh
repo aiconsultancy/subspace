@@ -78,7 +78,14 @@ for feature in ("subspace_agents", "officer_model", "pull_request_repositories",
         sys.exit(f"{feature} finds nothing in the pinned Stargate {sys.argv[2]}: update its marker.")
 PY
 python3 -B /installer/tests/policy_test.py
-runuser -u fixture-operator -- python3 -B /installer/tests/policy_test.py -k dry_runs_leave_the_fleet_untouched
+# The safety test skips as root. Require exactly one successful test here, not a skip or an empty selection.
+dry_run_log=$work/dry-run-policy.log
+if ! runuser -u fixture-operator -- python3 -B /installer/tests/policy_test.py \
+    PayloadInstallTests.test_dry_runs_leave_the_fleet_untouched >"$dry_run_log" 2>&1 ||
+    ! grep -Eq '^Ran 1 test in [0-9.]+s$' "$dry_run_log" || [[ $(tail -n 1 "$dry_run_log") != OK ]]; then
+    cat "$dry_run_log" >&2
+    exit 1
+fi
 python3 -B /installer/tests/agentsview_test.py
 python3 -B /installer/tests/crew_mapping_test.py
 python3 -B /installer/tests/fleet_checkout_test.py
