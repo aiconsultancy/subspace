@@ -448,15 +448,15 @@ def opened(path):
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
     try:
-        config = load_config(args.config)
-    except (OSError, ValueError, RecursionError) as error:
+        config = load_config(args.config.resolve())
+    except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.
         summary = {"configError": f"Engineer configuration unavailable ({type(error).__name__})",
                    "summaryError": "Engineer journal summary unavailable without a valid configuration",
                    "skippedUnits": []}
     else:
         try:
             summary = jobs.summary_at(config.journal_path)
-        except (OSError, sqlite3.Error, ValueError) as error:
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as error:
             summary = {"summaryError": f"Engineer journal summary unavailable ({type(error).__name__})"}
         summary["skippedUnits"] = list(config.skipped_units)
     print(json.dumps({**summary, "localIntake": intake.describe()}))
@@ -485,7 +485,8 @@ def main(argv=None):
     parser.add_argument("verb", choices=VERBS)
     parser.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
     args = parser.parse_args(argv)
-    args.config = args.config.resolve()
+    if args.verb != "status":  # status resolves it where it recovers from a failure (status).
+        args.config = args.config.resolve()
     os.umask(0o077)
     VERBS[args.verb](args)
 

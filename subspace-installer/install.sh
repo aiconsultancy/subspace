@@ -214,8 +214,7 @@ uninstall() {
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
     revoke_engineer_sudo
-    python3 -B "$runtime" narrow-requests
-    rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
+    rm -f -- "$etc/engineer-requests.json" "$etc/engineer.json" "$etc/engineer-opencode.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 -B "$here/vm/private_network.py" "${ingress_cleanup[@]}"
@@ -479,7 +478,10 @@ if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
 python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
-python3 "$runtime" narrow-requests "$scratch/fleet.json"
+# Revoke local Engineer requests by name first, so a deleted account cannot stop it, then check host identities
+# before anything else changes.
+python3 "$runtime" narrow-requests "$scratch/request-users.json"
+python3 "$runtime" check-hosts "$scratch"
 [[ -e $scratch/engineer-sudo ]] || revoke_engineer_sudo
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
 install -d -m 0711 "$etc"
@@ -563,7 +565,7 @@ fi
 if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
     ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
 fi
-python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets" "$scratch"
+python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
 python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
 python3 "$app/lib/runtime.py" check
 if ! "$no_systemd"; then
@@ -613,6 +615,6 @@ if "$no_systemd"; then summary+=(no-systemd); fi
 python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
 if ! "$no_systemd"; then
     rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
-    python3 "$app/lib/runtime.py" grant-requests "$scratch"
+    python3 "$app/lib/runtime.py" grant-requests
 fi
 printf 'Fleet installation complete.\n'

@@ -99,43 +99,37 @@ def decode_request(who, frame):
 
 
 def decode_status(who, frame):
+    """(who, number): every caller, root included, sees only their own requests."""
     if not valid_request_number(frame.get("id")):
         raise ValueError("Invalid request number")
-    return frame["id"]
+    return who, frame["id"]
 
 
-def submit_request(journal, who, request):
+def submit_request(journal, request):
     try:
         return Reply.ADMITTED, {"id": journal.enqueue_request(request)}
     except RequestReused:
         return Reply.REUSED, {}
 
 
-def request_status(journal, who, number):
-    """Every caller, root included, sees only their own requests."""
+def request_status(journal, query):
     try:
-        receipt = journal.request_result(who, number)
+        receipt = journal.request_result(*query)
     except JournalDataError:
-        print("Engineer local request not answered: JournalDataError", file=sys.stderr, flush=True)
+        print("Engineer local request not answered: status failed: JournalDataError", file=sys.stderr, flush=True)
         return Reply.UNAVAILABLE, {}
-    if receipt is None:
-        return Reply.NOT_FOUND, {}
-    body = receipt.to_wire()
-    if len(encode_frame(tagged(Reply.RECEIPT, **body))) > MAX_FRAME:
-        print("Engineer local request not answered: receipt exceeds the frame limit", file=sys.stderr, flush=True)
-        return Reply.UNAVAILABLE, {}
-    return Reply.RECEIPT, body
+    return (Reply.NOT_FOUND, {}) if receipt is None else (Reply.RECEIPT, receipt.to_wire())
 
 
-# The handshake's replies; each operation's decoder of its frame, its handler (journal, caller, query) -> (kind,
-# body), and the replies, each with its body's parser, it may end with besides COMMON, which every operation may.
-# Any other reply leaves the result unconfirmed; the server sends nothing else (reply).
+# The handshake's replies; each operation's decoder of its frame (caller, frame) -> query, its handler (journal,
+# query) -> (kind, body), and the replies, each with its body's parser, it may end with besides COMMON, which every
+# operation may. Any other reply leaves the result unconfirmed; the server sends nothing else (reply).
 HELLO = {Reply.READY: bare, Reply.NOT_AUTHORISED: bare}
-COMMON = {Reply.RETRY: bare, Reply.INVALID: bare}
+COMMON = {Reply.RETRY: bare, Reply.INVALID: bare, Reply.UNAVAILABLE: bare}
 Operation = namedtuple("Operation", "decode handle replies")
 OPERATIONS = {"request": Operation(decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
               "status": Operation(decode_status, request_status, {Reply.RECEIPT: Receipt.from_wire,
-                                                                    Reply.NOT_FOUND: bare, Reply.UNAVAILABLE: bare})}
+                                                                    Reply.NOT_FOUND: bare})}
 
 
 def replies(operation):
@@ -197,12 +191,27 @@ def canonical_request_id(key):
     return str(uuid.UUID(key))
 
 
+class Oversized(ValueError):
+    """A reply larger than one frame, never sent."""
+
+
+def failure(error):
+    """A log-safe name for error: its class, and SQLite's result code if it has one, never its message, which can
+    quote stored request text."""
+    code = getattr(error, "sqlite_errorcode", None)
+    return type(error).__name__ + ("" if code is None else f" (SQLite result code {code})")
+
+
 def reply(conn, allowed, kind, **body):
-    """Send a reply of kind, which must be one allowed here."""
+    """Send a reply of kind, which must be one allowed here, encoded once: the bytes checked against MAX_FRAME are
+    the bytes sent. Raises Oversized, sending nothing, for a reply larger than a frame."""
     if kind not in allowed:
         raise ValueError(f"Illegal Engineer reply in this phase: {kind}")
+    data = encode_frame(tagged(kind, **body))
+    if len(data) > MAX_FRAME:
+        raise Oversized(kind)
     conn.settimeout(TIMEOUT)
-    send(conn, tagged(kind, **body))
+    conn.sendall(data + b"\n")
 
 
 def handle(conn, journal, grant_path, credentials=peer_uid):
@@ -230,16 +239,23 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
             reply(conn, COMMON, Reply.INVALID)
             return False
         try:
-            kind, body = operation.handle(journal, who, query)
+            kind, body = operation.handle(journal, query)
         except sqlite3.Error as error:
-            # Never the request's text in the log.
-            print(f"Engineer local request not answered: {type(error).__name__}", file=sys.stderr, flush=True)
+            # Never the request's text in the log (failure).
+            print(f"Engineer local request not answered: {frame['op']} failed: {failure(error)}", file=sys.stderr,
+                  flush=True)
             with suppress(OSError):
                 reply(conn, COMMON, Reply.RETRY)
             if not contention(error):
                 raise
             return False
-        reply(conn, replies(operation), kind, **body)
+        try:
+            reply(conn, replies(operation), kind, **body)
+        except Oversized:
+            print(f"Engineer local request not answered: {frame['op']} reply exceeds the frame limit",
+                  file=sys.stderr, flush=True)
+            reply(conn, COMMON, Reply.UNAVAILABLE)
+            return False
         return kind != Reply.UNAVAILABLE
     except (OSError, struct.error):
         return False  # An unconfirmed result, which the client retries with the same request ID.
@@ -266,31 +282,36 @@ def intake_state(path=SOCKET):
     return "stopped" if not path.parent.is_dir() else "listening" if path.is_socket() else "retrying"
 
 
-def serve(database, grant_path=None, path=SOCKET, sleep=time.sleep):
-    """Listen on path for the life of the service, answering one caller at a time. Any failure, a failed accept()
-    included (out of descriptors, say), closes and removes the socket, so status shows retrying, is logged and is
-    retried with a backoff that resets only on a final reply from the journal."""
-    grant_path = grant_path if grant_path is not None else request_grant_path(ETC)
+def serve(database, grant_path, path=SOCKET, sleep=time.sleep):
+    """Listen on path for the life of the service, answering one caller at a time with the grant in grant_path. Any
+    failure, a failed accept() included (out of descriptors, say), closes and removes the socket, so status shows
+    retrying, is logged by the step that failed and its failure(), never its message, and is retried with a backoff
+    that resets only on a final reply from the journal."""
     failures = 0
     while True:
+        step = "opening the journal"
         try:
             with closing(sqlite3.connect(database)) as db:
                 journal = Journal(db)
+                step = "listening"
                 with listener(path) as server:
                     while True:
+                        step = "accepting a caller"
                         conn, _ = server.accept()
+                        step = "answering a caller"
                         with conn:
                             if handle(conn, journal, grant_path):
                                 failures = 0
         except Exception as error:  # noqa: BLE001 - intake must outlive any failure, and say so.
             failures += 1
-            print(f"Engineer local request listener unavailable: {error}", file=sys.stderr, flush=True)
+            print(f"Engineer local request listener unavailable after {step} failed: {failure(error)}",
+                  file=sys.stderr, flush=True)
             sleep(min(LONGEST_BACKOFF, 2 ** min(failures, 6)))
 
 
 def start(database):
     """Run serve() in a daemon thread, which ends with the service. Without a grant file it refuses every caller."""
-    thread = threading.Thread(target=serve, args=(database,), daemon=True)
+    thread = threading.Thread(target=serve, args=(database, request_grant_path(ETC)), daemon=True)
     thread.start()
     return thread
 
@@ -318,24 +339,6 @@ def exchange(request, path=SOCKET):
         return parse(allowed, receive(conn, ANSWER_TIMEOUT))
 
 
-def parser():
-    top = argparse.ArgumentParser(description="Ask the Chief Engineer to do something, or show one of your requests.")
-    verbs = top.add_subparsers(dest="verb", required=True)
-    request = verbs.add_parser("request", help="ask the Engineer to do something; put -- before text starting -")
-    request.add_argument("text", type=request_text)
-    request.add_argument("--request-id", type=request_id, help="the UUID printed when admission was not confirmed")
-    request.set_defaults(handler=submit)
-    status = verbs.add_parser("request-status", help="show one of your requests")
-    status.add_argument("number", type=request_number)
-    status.set_defaults(handler=lookup)
-    return top
-
-
-def main(argv=None):
-    args = parser().parse_args(argv)
-    args.handler(args)
-
-
 # argparse's converters for the request verbs.
 def request_text(value):
     if not valid_text(value, REQUEST_TEXT_LIMIT):
@@ -354,6 +357,24 @@ def request_number(value):
     if not (value.isascii() and value.isdecimal() and len(value) <= 19 and valid_request_number(int(value))):
         raise argparse.ArgumentTypeError("Expected a positive Engineer request number.")
     return int(value)
+
+
+def parser():
+    top = argparse.ArgumentParser(description="Ask the Chief Engineer to do something, or show one of your requests.")
+    verbs = top.add_subparsers(dest="verb", required=True)
+    request = verbs.add_parser("request", help="ask the Engineer to do something; put -- before text starting -")
+    request.add_argument("text", type=request_text)
+    request.add_argument("--request-id", type=request_id, help="the UUID printed when admission was not confirmed")
+    request.set_defaults(handler=submit)
+    status = verbs.add_parser("request-status", help="show one of your requests")
+    status.add_argument("number", type=request_number)
+    status.set_defaults(handler=lookup)
+    return top
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    args.handler(args)
 
 
 def submit(args):

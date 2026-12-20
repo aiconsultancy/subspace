@@ -191,7 +191,9 @@ class RequestsTest(Fixture):
         self.assertIs(kind, intake.Reply.ADMITTED)
         cases = (("state='lost'", "JournalDataError"),
                  ("state='queued', answer=CAST(X'FF' AS TEXT)", "JournalDataError"),
-                 (f"answer=printf('%0{intake.MAX_FRAME}d', 1)", "receipt exceeds the frame limit"))
+                 (f"answer=printf('%0{intake.MAX_FRAME}d', 1)", "status reply exceeds the frame limit"),
+                 # Refused by length in the query, never read: 10 MB of stored answer.
+                 ("answer=hex(zeroblob(5000000))", "status failed: JournalDataError"))
         for update, message in cases:
             with self.subTest(fault=message), redirect_stderr(StringIO()) as errors:
                 with closing(sqlite3.connect(self.database)) as db, db:
@@ -203,16 +205,45 @@ class RequestsTest(Fixture):
                          (intake.Reply.ADMITTED, number + 1))
         self.assertIs(server.server, listener)
 
-    def test_the_server_sends_only_kinds_legal_in_their_phase(self):
+    def test_the_server_sends_only_kinds_legal_in_their_phase_and_only_bytes_that_fit_a_frame(self):
         with self.assertRaisesRegex(ValueError, "Illegal Engineer reply"):
             intake.reply(Mock(), intake.HELLO, intake.Reply.RECEIPT)
-        self.assertNotIn(intake.Reply.UNAVAILABLE, intake.replies(intake.OPERATIONS["request"]))
+        conn = Mock()
+        with self.assertRaises(intake.Oversized):
+            intake.reply(conn, intake.COMMON, intake.Reply.UNAVAILABLE, note="x" * intake.MAX_FRAME)
+        conn.sendall.assert_not_called()
+        intake.reply(conn, intake.COMMON, intake.Reply.UNAVAILABLE)
+        conn.sendall.assert_called_once_with(intake.encode_frame(intake.tagged(intake.Reply.UNAVAILABLE)) + b"\n")
+
+    def test_stored_request_text_that_is_not_utf_8_never_reaches_either_log(self):
+        secret = "example-secret-request"
+        self.handle(submission())
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE model_jobs SET request=CAST(? AS TEXT)", (secret.encode() + b"\xff",))
+        # The handler's log: the operation and the exception class, as the retry is sent.
+        with redirect_stderr(StringIO()) as errors, self.assertRaises(sqlite3.OperationalError) as raised:
+            self.handle(submission())
+        self.assertIn(secret, str(raised.exception), "SQLite's message quotes the stored text")
+        self.assertIn("request failed: OperationalError", errors.getvalue())
+        # The restart's log: the step and the exception class.
+        server = self.start_server()
+        self.assertIs(intake.exchange(submission(), path=self.socket)[0], intake.Reply.ADMITTED)
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE model_jobs SET request=CAST(? AS TEXT)", (secret.encode() + b"\xff",))
+        with redirect_stderr(StringIO()) as errors:
+            self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.RETRY, None))
+            deadline = time.monotonic() + 3
+            while "listener unavailable" not in errors.getvalue() and time.monotonic() < deadline:
+                time.sleep(.01)
+        self.assertIn("listener unavailable after answering a caller failed: OperationalError", errors.getvalue())
+        self.assertNotIn(secret, errors.getvalue())
+        server.stop()
 
     def test_dashboard_only_operator_never_reaches_request_admission(self):
         conn = Mock()
         with passwd({"viewer": OPERATOR}):
             humans = people.human_uids({**enabled(), "operators": ["viewer"]})
-            self.assertEqual(humans, people.HumanUids({OPERATOR}, {0: "root"}))
+            self.assertEqual(humans, people.HumanUids({OPERATOR}, {0: "root"}, set()))
             self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", humans.requests),
                                            credentials=lambda _: OPERATOR))
         conn.recv.assert_not_called()
@@ -341,7 +372,7 @@ class RequestsTest(Fixture):
         self.assertEqual([reply for reply in replies if reply["reply"] != "ready"],
                          [intake.tagged("invalid"), retry, intake.tagged("not-authorised"), retry,
                           {"reply": "admitted", "id": 1}])
-        self.assertIn("listener unavailable: malformed", errors.getvalue())
+        self.assertIn("listener unavailable after answering a caller failed: DatabaseError", errors.getvalue())
         self.assertNotIn(submission()["text"], errors.getvalue())
 
     def test_the_first_newline_ends_a_frame_however_recv_splits_it(self):
@@ -360,7 +391,8 @@ class RequestsTest(Fixture):
                 patch.object(engineer_journal.Journal, "enqueue_request", side_effect=busy):
             _, sent = self.handle(submission())
         self.assertEqual(sent[-1], {"reply": "retry"})
-        self.assertIn("Engineer local request not answered: OperationalError", errors.getvalue())
+        self.assertIn("Engineer local request not answered: request failed: OperationalError (SQLite result code 6)",
+                      errors.getvalue())
         self.assertNotIn(submission()["text"], errors.getvalue())
 
     def test_a_real_held_journal_lock_asks_for_a_retry_and_the_listener_stays_up(self):
@@ -383,7 +415,7 @@ class RequestsTest(Fixture):
         with redirect_stderr(StringIO()) as errors, self.assertRaises(Stop):
             intake.serve(self.database, self.grant_file, missing, stop_after(3, sleeps))
         self.assertEqual(sleeps, [2, 4, 8])
-        self.assertIn("listener unavailable: [Errno 2] No such file or directory", errors.getvalue())
+        self.assertIn("listener unavailable after listening failed: FileNotFoundError", errors.getvalue())
 
     def test_status_reads_the_listener_state_from_the_filesystem(self):
         server = self.start_server()
@@ -405,6 +437,22 @@ class RequestsTest(Fixture):
         self.assertEqual(result["localIntake"], {"grant": {"0": "root"}, "listener": "retrying"})
         self.assertIn("summary unavailable", result["summaryError"])
 
+    def test_status_shows_local_intake_whatever_the_config_path_or_summary_raises(self):
+        self.granted("engineer-requests.json", {0: "root"})
+        config = SimpleNamespace(skipped_units=[], journal_path=self.database)
+        looping = Mock()
+        looping.resolve.side_effect = RuntimeError("Symlink loop")
+        for args, summary in ((SimpleNamespace(config=looping), None),
+                              (SimpleNamespace(config=self.path / "engineer.json"), RecursionError())):
+            with self.subTest(summary=summary), patch.object(engineer, "load_config", return_value=config), \
+                    patch.object(engineer.jobs, "summary_at", side_effect=summary), \
+                    patch.object(intake, "SOCKET", self.socket), redirect_stdout(StringIO()) as output:
+                engineer.status(args)
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["localIntake"]["grant"], {"0": "root"})
+            self.assertIn("RuntimeError" if summary is None else "RecursionError",
+                          result.get("configError", result["summaryError"]))
+
     def test_the_grant_file_is_read_for_every_connection_and_fails_closed(self):
         self.assertEqual(self.handle(submission())[1][0], {"reply": "ready"})
         self.grant_file.write_text(encode_grant({0: "root"}))  # An install revokes the operator: no restart.
@@ -418,7 +466,7 @@ class RequestsTest(Fixture):
                 self.assertEqual(self.handle(submission(), uid=0)[1], [{"reply": "not-authorised"}])
         with patch.object(intake.threading, "Thread") as thread:
             intake.start(self.database)
-        thread.assert_called_once_with(target=intake.serve, args=(self.database,), daemon=True)
+        thread.assert_called_once_with(target=intake.serve, args=(self.database, self.grant_file), daemon=True)
 
     def test_recursive_bad_and_missing_grants_do_not_hide_a_listening_socket(self):
         server = self.start_server()

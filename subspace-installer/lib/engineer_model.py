@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import stat
 
-from fleet_validate import UNIT
+from fleet_validate import LINUX_USER, UNIT
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
@@ -29,7 +29,6 @@ REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every int
 # for every connection, so a revocation applies as soon as it is written.
 GRANT_LIMIT = 64 * 1024
 GRANT_OWNER = 0
-ACCOUNT = r"[a-z_][a-z0-9_-]{0,31}"  # A Linux account name, as the fleet's inputs accept one.
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
@@ -168,8 +167,12 @@ class Job:
 
 
 def encode_grant(grant):
-    """The grant file's text for {UID: account name}, UIDs in order."""
-    return json.dumps({str(uid): grant[uid] for uid in sorted(grant)}, indent=2) + "\n"
+    """The grant file's text for {UID: account name}, UIDs in order: the one encoder, which raises ValueError unless
+    the text fits GRANT_LIMIT and reads back as exactly that grant."""
+    text = json.dumps({str(uid): grant[uid] for uid in sorted(grant)}, indent=2) + "\n"
+    if len(text.encode("utf-8")) > GRANT_LIMIT or decode_grant(text) != grant:
+        raise ValueError("Malformed local request grant")
+    return text
 
 
 def request_grant_path(directory=ETC):
@@ -204,7 +207,7 @@ def decode_grant(text):
         grant = {}
         for key, name in items:
             if not (isinstance(key, str) and re.fullmatch(r"0|[1-9][0-9]{0,9}", key) and int(key) < 2**32 - 1
-                    and int(key) not in grant and isinstance(name, str) and re.fullmatch(ACCOUNT, name)):
+                    and int(key) not in grant and isinstance(name, str) and LINUX_USER.fullmatch(name)):
                 raise ValueError("Malformed local request grant")
             grant[int(key)] = name
         return grant

@@ -1,7 +1,6 @@
 """The installer's side of the Chief Engineer: its IRC credential, settings, units and sudoers rule. Like web.py,
 it returns what to install and runtime.py makes the account and writes the files."""
 
-from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -13,7 +12,7 @@ import sys
 import engineer_model
 from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PATH, ENGINEER_RUNTIME, ENGINEER_SERVICE, ENGINEER_USER,
                             MODEL_AGENT, MODEL_STEPS, MODEL_WORKER, SUDO)
-from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require, secret_text
+from fleet_validate import COMMIT_SHA, GIT_URL, require, secret_text
 
 IRC_PASSWORD = ("engineer", "irc-password")
 # Its settings, with its IRC password and the proxy key, and its OpenCode model profile: <etc>/<name>.json, both
@@ -160,52 +159,37 @@ def payload_source():
     return origin
 
 
-def grant_text(grant):
-    """The local request grant file's text for {UID: account name}, an install render's checked mapping
-    (people.human_uids). Raises Invalid unless it reads back as exactly that grant."""
-    text = engineer_model.encode_grant(grant)
-    with suppress(ValueError):
-        if len(text.encode("utf-8")) <= engineer_model.GRANT_LIMIT and engineer_model.decode_grant(text) == grant:
-            return text
-    raise Invalid("The local Engineer request grant cannot be written: every UID and account name must be valid.")
-
-
-def narrow_requests(etc, engineer, write):
-    """Revoke removed names before installation; UID lookups are only needed to add admissions."""
+def narrow_requests(etc, users, write, remove):
+    """Before an install changes anything else, revoke by name alone, so a deleted account cannot stop it: with the
+    Engineer off (users None, as prepare recorded it) remove the local request grant, else keep only root and the
+    names still in users. A grant that cannot be read is narrowed to nothing."""
     path = engineer_model.request_grant_path(etc)
-    if not engineer or not engineer.get("enabled"):
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            return
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+    if users is None:
+        remove(path)
         return
     try:
         old = engineer_model.load_grant(path)
     except ValueError:
         old = {}
     if old is not None:
-        allowed = set(engineer.get("requestUsers", []))
-        kept = {uid: name for uid, name in old.items() if uid == 0 or name in allowed}
+        kept = {uid: name for uid, name in old.items() if uid == 0 or name in users}
         write(path, engineer_model.encode_grant(kept), 0o644, pending=False, durable=True)
 
 
-def grant_requests(etc, stage, write):
-    """Publish the render's staged grant only at the install's success boundary."""
-    grant = engineer_model.load_grant(engineer_model.request_grant_path(stage))
-    if grant is not None:
-        write(engineer_model.request_grant_path(etc), engineer_model.encode_grant(grant), 0o644,
-              pending=False, durable=True)
+def grant_requests(etc, grant, write, remove):
+    """Publish the full local request grant, {UID: name} resolved and checked from the installed fleet.json, at the
+    install's success boundary; none (the Engineer off) removes it."""
+    path = engineer_model.request_grant_path(etc)
+    if grant:
+        write(path, engineer_model.encode_grant(grant), 0o644, pending=False, durable=True)
+    else:
+        remove(path)
 
 
 def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
     make requests over IRC, and the expected sessionModel identity, OpenCode profile and proxy key. The local request
-    grant has its own file (grant_text)."""
+    grant has its own file (grant_requests)."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
         "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **payload_source()},

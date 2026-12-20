@@ -3144,10 +3144,12 @@ reports only a UID, so accounts that share one cannot be told apart: the
 installer refuses a requester whose name is not its UID's own account name.
 To revoke an account, drop it from `engineer.requestUsers` and apply the
 installer configuration. After prepare, the installer removes revoked names
-from the grant before changing packages, checkouts or services. The next
-connection is refused without a restart, even if a later step fails. New
-identities are admitted only after the configuration checks, service activation
-and commissioning succeed. `--no-systemd` leaves only the narrowed grant.
+from the grant, by name alone, then checks the host's accounts before changing
+packages, checkouts or services. The next connection is refused without a
+restart, even if a later step fails. New identities are admitted only after
+the configuration checks, service activation and commissioning succeed, when
+the installer resolves the installed configuration's requesters again and
+publishes the grant. `--no-systemd` leaves only the narrowed grant.
 Revoke before removing an account so a later account with the
 same UID is not granted. `engineer.py status` shows the grant in effect and
 the observed listener (`stopped` without its runtime directory, `listening`

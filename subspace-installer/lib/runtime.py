@@ -48,8 +48,8 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import (COMMIT_SHA, GIT_URL, PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id,
-                            fleet_slug, host, irc_account_name, port, require, secret_text)
+from fleet_validate import (COMMIT_SHA, GIT_URL, LINUX_USER, PROXY_PORT, Invalid, absolute, channel, checked_name,
+                            fleet_member_id, fleet_slug, host, irc_account_name, port, require, secret_text)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -432,7 +432,7 @@ def slack_participants(value, label, operators):
     if "issueIntake" in settings:
         boolean(settings["issueIntake"])
     if "modelProxyUser" in settings:
-        pattern(settings["modelProxyUser"], r"[a-z_][a-z0-9_-]{0,31}", f"{label}.modelProxyUser")
+        pattern(settings["modelProxyUser"], LINUX_USER, f"{label}.modelProxyUser")
         require(slack_loopback_port(backend["url"]) is not None, f"{label}.modelProxyUser needs a loopback engine.")
 
 
@@ -1355,7 +1355,7 @@ def integrations_config(cfg):
         for name in teams.get("channels", []):
             string(name, "Teams channel ID", 1024)
         if "socketGroup" in teams:
-            pattern(teams["socketGroup"], r"[a-z_][a-z0-9_-]{0,31}", "Teams socket group")
+            pattern(teams["socketGroup"], LINUX_USER, "Teams socket group")
         hosts = teams.get("attachmentFileHosts", [])
         require(isinstance(hosts, list) and len(hosts) <= 4, "Teams attachmentFileHosts accepts up to four hosts.")
         for name in hosts:
@@ -2205,6 +2205,15 @@ def json_text(data):
 def mark_install_pending():
     if TRACK_INSTALL_CHANGES.get():
         (STATE / "pending").touch()
+
+
+def remove(path):
+    """Remove path if it is there, with the removal on disk."""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    sessions.sync_directory(path.parent)
 
 
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
@@ -4081,11 +4090,11 @@ def agent_egress(values):
 
 
 def render_firewall(cfg, engines, humans, collector_uid=None):
-    """The fleet's firewall; humans are its people's HumanUids (human_uids). It reads the service registry again,
-    after provisioning, so a first install's new service accounts are checked too."""
-    admins, services = humans.operators, people.fleet_service_uids(STATE, strict=True)
-    proxies = people.slack_model_proxy_uids(cfg)
-    people.check_people(humans, services | proxies)
+    """The fleet's firewall; humans are its people's resolved HumanUids (human_uids), model proxies included. It reads
+    the service registry again, after provisioning, and checks only what a first install's new service accounts can
+    change: that none of them is a person's UID."""
+    admins, services, proxies = humans.operators, people.fleet_service_uids(STATE, strict=True), humans.proxies
+    people.check_people(humans, services)
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
     gateway_uid = pwd.getpwnam(GATEWAY).pw_uid
     clients = {*officers.values(), gateway_uid}
@@ -5289,8 +5298,10 @@ def engineer_preflight(*, real):
     return engineer_install.preflight(real=real) or deferred
 
 
-def render(cfg, extra, prune=False, *, install=True, stage=None):
-    humans = people.human_uids(cfg) if install else people.HumanUids()
+def render(cfg, extra, prune=False, *, install=True):
+    """Converge the system from cfg. An install render resolves the fleet's people and model proxies first, for its
+    firewall; a maintenance render (install False) neither resolves nor checks them."""
+    humans = people.human_uids(cfg) if install else None
     if engineer := cfg["engineer"]:
         check_engineer_identity(real=True)
         engineer_install.check_sudo()
@@ -5299,8 +5310,6 @@ def render(cfg, extra, prune=False, *, install=True, stage=None):
     render_fleet(cfg, extra, prune, install=install, humans=humans)
     if engineer:
         engineer_install.grant_sudo(write)
-        if stage is not None:
-            engineer_model.request_grant_path(stage).write_text(engineer_install.grant_text(humans.requests))
 
 
 def render_fleet(cfg, extra, prune, *, install, humans):
@@ -5829,14 +5838,38 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
+def render_arguments(config, secrets, prune="false"):
+    """render's arguments: CONFIG SECRETS [PRUNE]."""
+    return config, secrets, prune
+
+
+def check_hosts(cfg, *, strict):
+    """The host identity preflight a plan and an install make before anything changes: every person and model proxy
+    resolved, none a registered fleet service's UID (strict: the registry must be readable) or a proxy's, and the
+    loopback gateway's account none of them. Returns the fleet's HumanUids."""
+    humans = people.human_uids(cfg)
+    services = people.fleet_service_uids(STATE, strict=strict)
+    people.check_people(humans, services)
+    if local_gateway := cfg["loopbackGateway"]:
+        web.gateway_uid(local_gateway, cfg["sites"], people.gateway_protected(humans, services) | humans.proxies)
+    return humans
+
+
 def main(args):
     verb, *tail = args
     if verb == "narrow-requests":
-        prepared = read_json(tail[0], private=True) if tail else {}
-        engineer_install.narrow_requests(ETC, prepared.get("engineer"), write)
+        # The request users prepare recorded (null with the Engineer off), never fleet.json read again.
+        engineer_install.narrow_requests(ETC, read_json(Path(tail[0])), write, remove)
         return
-    if verb == "grant-requests":
-        engineer_install.grant_requests(ETC, Path(tail[0]), write)
+    if verb in {"check-hosts", "grant-requests"}:
+        # check-hosts: an install's host identity preflight, on the inputs prepare checked, before anything but the
+        # grant's narrowing changes. grant-requests: the full grant, from the installed fleet.json, at the end.
+        directory = Path(tail[0]) if verb == "check-hosts" else ETC
+        cfg = validate(read_json(directory / "fleet.json", private=True),
+                       read_json(directory / "secrets.json", private=True), check_files=False)
+        humans = check_hosts(cfg, strict=True)
+        if verb == "grant-requests":
+            engineer_install.grant_requests(ETC, humans.requests, write, remove)
         return
     if verb == "usage-guard-summary":
         config = read_json(ETC / "fleet.json", private=True)
@@ -5847,6 +5880,8 @@ def main(args):
     managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
     if not managed:
         tail = tail[:-1]
+    if verb == "render":
+        tail = list(render_arguments(*tail))
     if verb in {"prepare", "plan", "render"}:
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
@@ -5886,7 +5921,7 @@ def main(args):
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            render(cfg, read_json(cache, private=True), prune, stage=Path(tail[3]) if len(tail) == 4 else None)
+            render(cfg, read_json(cache, private=True), prune)
             return
         directory = Path(tail[-2]) if tail[-2] else None
         previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}
@@ -5907,14 +5942,10 @@ def main(args):
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
         web.check_files(cfg["sites"], site_files)
         web.check_host(cfg["sites"])
-        # Plans check host identities without writing anything. An install narrows its grant before render
-        # resolves accounts, so a deleted operator cannot prevent revocation.
+        # A plan checks host identities here; an install does once it has narrowed the local request grant by name
+        # (narrow-requests, then check-hosts), so a deleted account cannot prevent its revocation.
         if verb == "plan":
-            humans = people.human_uids(cfg)
-            services = people.fleet_service_uids(STATE, strict=False) | people.slack_model_proxy_uids(cfg)
-            people.check_people(humans, services)
-            if local_gateway := cfg["loopbackGateway"]:
-                web.gateway_uid(local_gateway, cfg["sites"], people.gateway_protected(humans, services))
+            check_hosts(cfg, strict=False)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:
@@ -5960,6 +5991,9 @@ def main(args):
             if cfg["engineer"]:
                 # install.sh keeps the rule and installs sudo only if its executable is missing.
                 (stage / "engineer-sudo").touch()
+            # What narrowing the local request grant needs (narrow-requests): its users, null with the Engineer off.
+            (stage / "request-users.json").write_text(json_text(cfg["engineer"]["requestUsers"] if cfg["engineer"]
+                                                                else None))
             sources = [cfg["stargate"]["repo"], cfg["stargate"]["ref"], cfg["irc"]["mode"]]
             if cfg["irc"]["mode"] == "local":
                 sources.extend(cfg["irc"]["compose"][key] for key in ("repo", "ref"))

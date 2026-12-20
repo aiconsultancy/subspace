@@ -1117,12 +1117,6 @@ esac
                 (root / name).mkdir()
             (root / "bin" / "python3").write_text(f'''#!{sys.executable}
 import sys
-from pathlib import Path
-if "narrow-requests" in sys.argv[1:]:
-    sys.path.insert(0, {str(Path(runtime.__file__).parent)!r})
-    import runtime
-    runtime.ETC = Path({str(root / 'etc')!r})
-    runtime.main(["narrow-requests"])
 ''')
             (root / "bin" / "python3").chmod(0o755)
             for path in (root / "sudoers.d" / "ss-fleet-engineer", root / "etc" / "engineer.json",
@@ -1148,7 +1142,7 @@ if "narrow-requests" in sys.argv[1:]:
             rule.write_text("fixture rule\n")
             program = "\n".join((revoke.replace("/etc/sudoers.d", folder),
                                  'die() { printf "%s\\n" "$*" >&2; exit 1; }',
-                                 'python3() { [[ $2 == prepare || $2 == narrow-requests ]]; }',
+                                 'python3() { [[ $2 == prepare || $2 == narrow-requests || $2 == check-hosts ]]; }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
                                  'runtime=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
                                  f'scratch="{folder}" app=fixture state=fixture', fragment))

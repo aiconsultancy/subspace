@@ -1,15 +1,14 @@
 """Resolve the fleet's people and keep their UIDs separate from service accounts."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import pwd
 
-from engineer_model import ACCOUNT
-from fleet_validate import Invalid, checked_name, require
+from fleet_validate import LINUX_USER, Invalid, checked_name, require
 
 
 def linux_users(value, label):
     require(isinstance(value, list), f"{label} must be an array.")
-    users = [checked_name(user, ACCOUNT, f"{label} Linux username") for user in value]
+    users = [checked_name(user, LINUX_USER, f"{label} Linux username") for user in value]
     require(all(not user.startswith("ss-") for user in users), f"{label} cannot name fleet service users.")
     return users
 
@@ -36,17 +35,19 @@ def slack_model_proxy_uids(cfg):
 
 @dataclass(frozen=True)
 class HumanUids:
-    operators: set[int] = field(default_factory=set)
-    requests: dict[int, str] = field(default_factory=dict)
+    """The fleet's people as the kernel names them: the dashboard operators' UIDs; the local requesters, root first,
+    as {UID: canonical passwd name}; and the Slack participants' model proxy UIDs, which are no person's."""
+    operators: set[int]
+    requests: dict[int, str]
+    proxies: set[int]
 
 
 def human_uids(cfg):
-    """Resolve dashboard operators by UID and requesters by their canonical passwd identity."""
-    operators = cfg["operators"]
+    """Resolve dashboard operators by UID, requesters by their canonical passwd identity and the model proxies, and
+    check that no person is a model proxy."""
     engineer = cfg["engineer"]
-    requests = engineer["requestUsers"] if engineer else []
     granted = {0: pwd.getpwuid(0).pw_name} if engineer else {}
-    for user in requests:
+    for user in engineer["requestUsers"] if engineer else []:
         uid = linux_uid(user, "engineer.requestUsers")
         try:
             require(pwd.getpwuid(uid).pw_name == user,
@@ -54,19 +55,22 @@ def human_uids(cfg):
         except KeyError:
             raise Invalid("Every engineer.requestUsers entry must name an existing Linux account.") from None
         granted[uid] = user
-    return HumanUids({linux_uid(user, "operatorUsers") for user in operators}, granted)
+    humans = HumanUids({linux_uid(user, "operatorUsers") for user in cfg["operators"]}, granted,
+                       slack_model_proxy_uids(cfg))
+    check_people(humans, set())
+    return humans
 
 
 def check_people(humans, services):
     """SO_PEERCRED and the firewall see only a UID, so one rule: no person's UID may be a registered fleet service's
     or a model proxy's, whatever the name."""
-    require(not (humans.operators | set(humans.requests)) & services,
+    require(not (humans.operators | set(humans.requests)) & (services | humans.proxies),
             "Fleet service and model proxy UIDs cannot be operators or Engineer request users.")
 
 
 def gateway_protected(humans, services):
     """The UIDs the loopback gateway's account may never be: root, the fleet's people and its services. The model
-    proxy accounts are the firewall's to add, with its other proxy clients."""
+    proxy accounts are the caller's to add, with its other proxy clients."""
     return {0, *humans.operators, *humans.requests, *services}
 
 
