@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,7 @@ REPO = "https://git.example.com/team/stargate.git"
 FORK = "https://git.example.com/other/stargate.git"
 BUN_BINARY = b"fixture Bun binary\n"
 BUN_DIGEST = hashlib.sha256(BUN_BINARY).hexdigest()
+BUN_ASSET = "a" * 64
 
 
 def stage_stargate(repo, ref, directory, release=None):
@@ -108,16 +110,27 @@ class SourcePreflightTest(unittest.TestCase):
             bun = self.root / "fixture-build-bun"
             bun.write_bytes(binary)
             bun.chmod(0o755)
-            return source_tools.build_candidate(bun, source, self.root / "bun-cache", hashlib.sha256(binary).hexdigest())
+            return source_tools.build_candidate(bun, source, self.root / "bun-cache", hashlib.sha256(binary).hexdigest(), BUN_ASSET)
 
     def prepare_runtime(self, args):
         with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies), \
              patch.object(source_tools, "check_bundle"):
-            runtime.main(["prepare", "--bun", str(self.root / "bun"), *args])
+            runtime.main(["prepare", "--bun", str(self.root / "bun"), "--bun-asset", BUN_ASSET, *args])
 
     def publish(self, source):
         source_tools.publish(runtime.APP, self.pending, source)
         return source_tools.selected_checkout(runtime.APP, source.repo, source.ref)
+
+    def stage_handoff(self, stage, source=None, required_late=()):
+        source = source or source_tools.PreparedStargate(REPO, self.commit, stage / "stargate", bun_digest=BUN_DIGEST,
+                                                         lock_digest="b" * 64, bun_asset=BUN_ASSET)
+        handoff = runtime.PreparedInstall(stage, source, runtime.PlanResult(None, (), False, False, False),
+                                          required_late=required_late)
+        handoff.record()
+        for path, value in (("fleet.json", {"irc": {"mode": "remote"}}), ("secrets.json", {}), ("extra-secrets.json", {})):
+            if not (stage / path).exists():
+                runtime.write_private(stage / path, json.dumps(value).encode())
+        return handoff
 
     def installed_fleet(self, ref, *options):
         args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", ref, *options])
@@ -160,9 +173,9 @@ class SourcePreflightTest(unittest.TestCase):
             setup.setup(args)
         self.assertEqual(self.fetches[-1], FORK)
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual(source_tools.verify_installed(REPO, self.commit, cached).repo, REPO)
+        self.assertEqual(source_tools.verify_installed(REPO, self.commit, cached, bun_digest=BUN_DIGEST).repo, REPO)
         with self.assertRaisesRegex(runtime.Invalid, "does not match the selected source"):
-            source_tools.verify_installed(FORK, self.commit, cached)
+            source_tools.verify_installed(FORK, self.commit, cached, bun_digest=BUN_DIGEST)
         self.install.assert_not_called()
         self.save.assert_not_called()
 
@@ -313,7 +326,7 @@ class SourcePreflightTest(unittest.TestCase):
              patch.dict(runtime.STARGATE_FEATURES, fleet_api=runtime.Feature("fixture")), \
              patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root / "state"), \
              patch.object(runtime, "unreadable_repositories", return_value=[]), patch.object(runtime, "proxy_accounts", return_value=[]):
-            runtime.main(["prepare", "--stage", str(stage), "--bun", str(self.root / "bun"), str(scratch / "fleet.json"),
+            runtime.main(["prepare", "--stage", str(stage), "--bun", str(self.root / "bun"), "--bun-asset", BUN_ASSET, str(scratch / "fleet.json"),
                           str(scratch / "secrets.json"), "false"])
             self.assertTrue(runtime.stargate_features(applied).has("fleet_api"))
         with patch.object(runtime.os, "geteuid", return_value=os.getuid()):
@@ -324,18 +337,20 @@ class SourcePreflightTest(unittest.TestCase):
             self.assertEqual((stage / "bun").read_bytes(), BUN_BINARY)
 
     def test_only_late_local_api_values_cross_into_the_prepared_run(self):
-        stage = self.root / "inputs"
+        stage = self.root / "late-inputs"
+        stage.mkdir(mode=0o700)
         config = {"irc": {"mode": "remote"}, "api": {"url": "http://127.0.0.1:3000", "enrolment": True},
                   "agentDispatch": {"enabled": True},
                   "repositories": [{"id": "project", "url": "https://git.example.com/team/project.git"}]}
         extra = stage / "extra-secrets.json"
         late = self.root / "late.json"
-        token = "senr1." + "A" * 64
+        token = "senr1." + "B" * 64
         initiative = "0b8f6f4e-3a3f-4b8e-9d55-6c1f0a3a1e11"
         new = "header.payload.signature"
         for path, content in ((stage / "fleet.json", config), (stage / "secrets.json", {"rearAdmiralApiToken": "old"}),
                               (extra, {"tokens": {runtime.ENROLMENT_TOKEN: "prepared"}})):
             runtime.write_private(path, json.dumps(content).encode())
+        self.stage_handoff(stage)
         runtime.write_private(late, json.dumps({"initiatives": [initiative], "rearAdmiralApiToken": new,
                                                 "enrolmentToken": token}).encode())
         runtime.finalise_prepared(stage, late)
@@ -365,7 +380,7 @@ class SourcePreflightTest(unittest.TestCase):
         stage = self.root / "prepared"
         stage.mkdir(mode=0o700)
         source = source_tools.PreparedStargate(REPO, self.commit, stage / "stargate", bun_digest=BUN_DIGEST,
-                                               lock_digest="b" * 64)
+                                               lock_digest="b" * 64, bun_asset=BUN_ASSET)
         runtime.PreparedInstall(stage, source, runtime.PlanResult(None, (), False, False, False)).record()
         raw = {"api": {"url": "http://127.0.0.1:3000"}, "agentDispatch": {"enabled": True}, "irc": {"mode": "remote"}}
         token = "header.payload.signature"
@@ -382,12 +397,28 @@ class SourcePreflightTest(unittest.TestCase):
             runtime.publish_prepared(stage, late)
         self.assertEqual({path: path.read_bytes() for root in (stage, self.etc) for path in root.iterdir()}, before)
 
+    def test_apply_refuses_missing_late_values_and_placeholders_before_publication(self):
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        handoff = self.stage_handoff(stage, required_late=("apiToken", "initiatives"))
+        runtime.write_private(stage / "fleet.json", b'{"irc":{"mode":"remote"},"api":{"url":"http://127.0.0.1:3000"}}')
+        runtime.write_private(stage / "secrets.json", json.dumps({"apiToken": runtime.PLANNED_TOKENS["apiToken"]}).encode())
+        before = {path: path.read_bytes() for path in stage.iterdir()}
+        with patch.object(runtime.os, "geteuid", return_value=os.getuid()), \
+                patch.object(source_tools, "publish", side_effect=AssertionError("published placeholders")):
+            with self.assertRaisesRegex(runtime.Invalid, "still needs late values: apiToken, initiatives"):
+                runtime.publish_prepared(stage)
+            late = {"initiatives": [], "apiToken": runtime.PLANNED_TOKENS["apiToken"]}
+            runtime.write_private(handoff.late_path, json.dumps(late).encode())
+            with self.assertRaisesRegex(runtime.Invalid, "still contains placeholder credentials"):
+                runtime.publish_prepared(stage, handoff.late_path)
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+
     def test_publish_keeps_bun_with_the_approved_generation_and_never_replaces_the_global_binary(self):
         stage = self.root / "prepared"
         stage.mkdir(mode=0o700)
         source = self.build(stage_stargate(REPO, self.commit, stage / "stargate"))
-        runtime.PreparedInstall(stage, source, runtime.PlanResult(None, (), False, False, False)).record()
-        runtime.write_private(stage / "fleet.json", b'{"irc":{"mode":"remote"}}')
+        self.stage_handoff(stage, source)
         legacy = runtime.APP / "bin/bun"
         legacy.parent.mkdir(parents=True)
         legacy.write_bytes(b"old running gateway Bun\n")
@@ -402,6 +433,12 @@ class SourcePreflightTest(unittest.TestCase):
             with self.assertRaisesRegex(runtime.Invalid, "Bun has changed"):
                 runtime.main(["publish-stargate", str(stage)])
             binary.write_bytes(BUN_BINARY)
+            receipt = source.path / source_tools.BUILD_RECEIPT
+            original = receipt.read_text()
+            receipt.write_text(json.dumps({**json.loads(original), "bunAsset": "b" * 64}))
+            with self.assertRaisesRegex(runtime.Invalid, "receipt changed after prepare"):
+                runtime.main(["publish-stargate", str(stage)])
+            receipt.write_text(original)
             runtime.main(["publish-stargate", str(stage)])
             generation = runtime.PreparedInstall.parse(stage).generation
             self.assertEqual((generation / source_tools.BUN).read_bytes(), BUN_BINARY)
@@ -423,13 +460,13 @@ class SourcePreflightTest(unittest.TestCase):
         stage = self.root / "warm"
         stage.mkdir(mode=0o700)
         # prepare reuses the cached generation and pins it.
-        reused = source_tools.reusable(runtime.APP, first, BUN_DIGEST)
+        reused = source_tools.reusable(runtime.APP, first, BUN_DIGEST, BUN_ASSET)
         source_tools.pin(runtime.APP, reused.path, stage)
-        runtime.PreparedInstall(stage, reused, runtime.PlanResult(None, (), False, False, False)).record()
-        runtime.write_private(stage / "fleet.json", b'{"irc":{"mode":"remote"}}')
+        self.stage_handoff(stage, reused)
         # Another install publishes a generation for another Bun, which replaces the cached one and tries to prune it.
         other = self.build(stage_stargate(REPO, self.commit, self.root / "other"), binary=b"other fixture Bun\n")
         replacement = self.publish(other)
+        source_tools.prune(runtime.APP, other.repo, other.ref, {replacement})
         self.assertNotEqual(replacement, cached)
         self.assertTrue(cached.is_dir(), "a prepared stage still references it")
         with patch.object(runtime, "applied_stargate", side_effect=runtime.Invalid("none")), \
@@ -444,9 +481,55 @@ class SourcePreflightTest(unittest.TestCase):
         self.assertEqual(generation, cached)
         self.assertEqual(source_tools.selected_checkout(runtime.APP, REPO, self.commit), cached)
         self.assertFalse(list((runtime.APP / "src" / source_tools.PINS).glob("*")), "apply releases its pin")
-        # Unpinned and no longer selected, the cached generation goes with the next replacement.
+        # Publication alone never prunes, even after the warm stage has been unpinned.
         self.publish(other)
+        self.assertTrue(cached.exists())
+        self.assertFalse((self.root / "stargate-activated").exists())
+        replace_stage = self.root / "replacement"
+        replace_stage.mkdir(mode=0o700)
+        active = source_tools.selected_checkout(runtime.APP, REPO, self.commit)
+        handoff = self.stage_handoff(replace_stage, runtime.replace(other, path=active))
+        runtime.replace(handoff, generation=active).record()
+        with patch.object(runtime, "applied_stargate", return_value=active), patch.object(runtime, "STATE", self.root), \
+                patch.object(runtime.os, "fchown"), patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            runtime.activate_prepared(replace_stage)
         self.assertFalse(cached.exists())
+        self.assertTrue(active.is_dir())
+        self.assertEqual((self.root / "stargate-activated").read_text().strip(), str(active))
+
+    def test_prepare_bun_works_offline_from_a_published_generation_or_a_verified_archive(self):
+        generation = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
+        work = self.root / "scratch"
+        work.mkdir()
+        state = self.root / "state"
+        cache = state / "release-cache"
+        cache.mkdir(parents=True)
+        archive_digest = hashlib.sha256(BUN_BINARY).hexdigest()
+        (cache / f"{archive_digest}-bun.fixture").write_bytes(BUN_BINARY)
+        shim = self.root / "runtime.py"
+        shim.write_text(f'''import sys
+from pathlib import Path
+sys.path.insert(0, {str(Path(runtime.__file__).parent)!r})
+import runtime
+runtime.APP = Path({str(runtime.APP)!r})
+runtime.main(sys.argv[1:])
+''')
+        script = (setup.INSTALLER / "install.sh").read_text()
+        functions = "\n".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}", script).group(0)
+                              for name in ("extract_release", "prepare_bun"))
+        command = functions + '''
+fetch_release_archive() { echo 'unexpected network fetch' >&2; return 91; }
+runtime=$1 scratch=$2 state=$3 checksum=$4
+prepare_bun fixture bun.fixture "$checksum" 0.0.0 -
+'''
+        for checksum in (BUN_ASSET, archive_digest):
+            with self.subTest(checksum=checksum), patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+                result = subprocess.run(["bash", "-euc", command, "bun-cache", shim, work, state, checksum],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((work / "build-bun").read_bytes(), BUN_BINARY)
+                self.assertEqual((work / "build-bun").stat().st_mode & 0o777, 0o700)
+        self.assertEqual((generation / source_tools.BUN).read_bytes(), BUN_BINARY)
 
     def test_plan_result_requires_teams_user_and_validates_every_section(self):
         result = runtime.PlanResult("ss-atlas", (), False, True, False)
@@ -546,7 +629,7 @@ class SourcePreflightTest(unittest.TestCase):
         stage = self.root / "prepared"
         stage.mkdir(mode=0o700)
         with patch.object(runtime, "ETC", self.etc), patch.object(runtime.screenshots, "packages", return_value=[]):
-            runtime.snapshot_irc_files(stage, config)
+            runtime.snapshot_file_inputs(stage, config)
             ca.write_text("changed during the checks\n")
             runtime.write_prepare_stage(stage, cfg, config, officer_secrets(),
                                         runtime.InstallInputs({}, {"tokens": {}}, {}, {}))
@@ -556,7 +639,42 @@ class SourcePreflightTest(unittest.TestCase):
         ca.write_text("changed after prepare\n")
         self.assertEqual((stage / "irc-files/caFile").read_text(), "fixture CA\n")
         script = (Path(setup.INSTALLER) / "install.sh").read_text()
-        self.assertIn('install_file "$file" "$etc/irc-files/${file##*/}" 0600', script)
+        self.assertIn('for family in irc-files render-files', script)
+
+    def test_prepared_render_files_are_snapshotted_then_rebased_only_for_install(self):
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        cert, key, credential = (self.root / name for name in ("officer-cert", "officer-key", "publisher.json"))
+        originals = {cert: "certificate", key: "private key", credential: "fixture publisher credential"}
+        for path, text in originals.items():
+            runtime.write_private(path, text.encode())
+        config = {"irc": {"mode": "remote"}, "officerCode": {"tlsCertificate": str(cert), "tlsPrivateKey": str(key)},
+                  "mockupPreviews": {"backend": "cloudflare", "cloudflareCredentialsFile": str(credential)}}
+        real_fstat = os.fstat
+
+        def stat_as_root(fd):
+            result = list(real_fstat(fd))
+            result[4] = 0  # The publisher credential belongs to root on the VM.
+            return os.stat_result(result)
+
+        with patch.object(runtime.os, "fstat", side_effect=stat_as_root):
+            runtime.snapshot_file_inputs(stage, config)
+        for path in originals:
+            path.write_text("changed after prepare")
+        stages = {"tlsCertificate": cert, "tlsPrivateKey": key, "cloudflareCredentialsFile": credential}
+        for name, block, relative in runtime.prepared_file_paths(config):
+            self.assertEqual(Path(block[name]), stage / relative)
+            self.assertEqual((stage / relative).read_text(), originals[stages[name]])
+        source = self.build(stage_stargate(REPO, self.commit, stage / "stargate"))
+        handoff = self.stage_handoff(stage, source)
+        runtime.write_private(stage / "fleet.json", json.dumps(config).encode())
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root), \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            runtime.publish_prepared(stage)
+        self.assertEqual(handoff.config(), config)
+        installed = runtime.read_json(stage / "installed-fleet.json", private=True)
+        for name, block, relative in runtime.prepared_file_paths(installed):
+            self.assertEqual(Path(block[name]), self.etc / relative)
 
     def test_rename_proves_the_new_identity_joins_the_audit_channel_before_the_api_changes(self):
         channel = "#example-fleet-audit"
@@ -593,7 +711,7 @@ class SourcePreflightTest(unittest.TestCase):
         bundle = self.root / "irc-certs/atlas.pem"
         bundle.parent.mkdir()
         bundle.write_text("fixture new certificate\n")
-        checked = SimpleNamespace(config={}, private={}, directory=self.root)
+        checked = SimpleNamespace(config={}, private={}, prepared=SimpleNamespace(irc_bundle=lambda _: bundle.read_text()))
         cases = (([*signed, ("self", "JOIN", [channel])], None),
                  ([*signed, ("self", "JOIN", ["#another-channel"])], "atlas signs in .* but cannot join"),
                  ([*signed[:3], ("", "001", ["different-nick"])], "did not accept the gateway nickname atlas"),
@@ -740,7 +858,7 @@ class SourcePreflightTest(unittest.TestCase):
         second = stage_stargate(FORK, self.commit, self.root / "second")
         receipt = (active / source_tools.RECEIPT).read_bytes()
         with patch.object(source_tools, "install_dependencies", side_effect=InterruptedError), self.assertRaises(InterruptedError):
-            source_tools.build_candidate(self.root / "bun", second, self.root / "cache", BUN_DIGEST)
+            source_tools.build_candidate(self.root / "bun", second, self.root / "cache", BUN_DIGEST, BUN_ASSET)
         self.assertEqual((active / source_tools.RECEIPT).read_bytes(), receipt)
         self.assertEqual(self.git(active, "tag", "--list", "v*"), "v1.2.3")
         with self.assertRaisesRegex(runtime.Invalid, "not installed"):
@@ -776,10 +894,10 @@ class SourcePreflightTest(unittest.TestCase):
         staged = stage_stargate(REPO, self.commit, self.root / "first")
         complete = self.build(staged)
         active = self.publish(complete)
-        self.assertIsNone(source_tools.reusable(runtime.APP, complete, "b" * 64))
+        self.assertIsNone(source_tools.reusable(runtime.APP, complete, "b" * 64, BUN_ASSET))
         (active / "node_modules/one/index.js").unlink()
         self.assertTrue((active / "node_modules/one/package.json").exists())
-        self.assertIsNone(source_tools.reusable(runtime.APP, complete, BUN_DIGEST))
+        self.assertIsNone(source_tools.reusable(runtime.APP, complete, BUN_DIGEST, BUN_ASSET))
         self.assertTrue((active / source_tools.BUILD_RECEIPT).exists())
         (active / "fixture").write_text("damaged\n")
         self.remotes[REPO] = self.root / "unreachable"
@@ -789,15 +907,17 @@ class SourcePreflightTest(unittest.TestCase):
         replacement = self.publish(rebuilt)
         self.assertNotEqual(active, replacement)
         self.assertEqual((replacement / "fixture").read_text(), "Fixture source\n")
-        self.assertFalse(active.exists(), "the damaged generation it replaced, neither applied nor pinned, is pruned")
-        reused = source_tools.reusable(runtime.APP, rebuilt, BUN_DIGEST)
+        self.assertTrue(active.exists(), "publishing a replacement alone does not prune")
+        source_tools.prune(runtime.APP, rebuilt.repo, rebuilt.ref, {replacement})
+        self.assertFalse(active.exists(), "the damaged generation is pruned after activation")
+        reused = source_tools.reusable(runtime.APP, rebuilt, BUN_DIGEST, BUN_ASSET)
         self.assertEqual(source_tools.publish(runtime.APP, self.pending, reused, reuse=True), replacement)
         (replacement / "unexpected").touch()
-        self.assertIsNone(source_tools.reusable(runtime.APP, complete, BUN_DIGEST))
+        self.assertIsNone(source_tools.reusable(runtime.APP, complete, BUN_DIGEST, BUN_ASSET))
         (replacement / "unexpected").unlink()
         self.git(replacement, "tag", "v2.0.0", self.commit)
         (replacement / source_tools.RECEIPT).write_text(f"{REPO}\n{self.commit}\nv2.0.0\n")
-        self.assertIsNone(source_tools.reusable(runtime.APP, complete, BUN_DIGEST))
+        self.assertIsNone(source_tools.reusable(runtime.APP, complete, BUN_DIGEST, BUN_ASSET))
 
     def test_pending_precedes_the_selector_and_applied_gateway_keeps_its_generation(self):
         first = self.build(stage_stargate(REPO, self.commit, self.root / "first"))

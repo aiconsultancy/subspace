@@ -97,9 +97,8 @@ def fixture_plan(config, private, stargate):
     return runtime.plan_result(checked)
 
 
-def fixture_preflight(config, private, *args, stargate, **kwargs):
-    fixture_plan(config, private, stargate)
-    return real_preflight(config, private, *args, stargate=stargate, **kwargs)
+def fixture_preflight(config, private, before):
+    return real_preflight(config, private, before)
 
 
 class FinishedInputsTest(unittest.TestCase):
@@ -108,8 +107,9 @@ class FinishedInputsTest(unittest.TestCase):
         new_inputs = Path("/fixture/live-inputs")
         config = {"irc": {"mode": "local", "caFile": "/etc/subspace-fleet/irc-files/caFile",
                           "compose": {"tlsCert": "/etc/subspace-fleet/irc-files/tlsCert"}}}
-        checked = SimpleNamespace(config=config, private={}, inputs=old_inputs,
-                                  irc_files={"caFile": str(old_inputs / "ca.pem"), "tlsCert": "/fixture/operator-cert.pem"})
+        prepared = SimpleNamespace(config=lambda: config, secrets=lambda: {}, extra=lambda: {"tokens": {}}, required_late=())
+        checked = SimpleNamespace(prepared=prepared, config=config, inputs=old_inputs,
+                                  file_paths={"caFile": str(old_inputs / "ca.pem"), "tlsCert": "/fixture/operator-cert.pem"})
         with patch.object(fleet_setup, "INPUTS", new_inputs):
             finished, _ = fleet_setup.finished_inputs(checked, {})
         self.assertEqual(finished["irc"]["caFile"], str(new_inputs / "ca.pem"))
@@ -549,7 +549,7 @@ class UsageGuardAnswersTests(setup_stubs.OfflineStargateTest):
                     patch.object(fleet_setup, "local_irc_tls", fixture_local_irc_tls), \
                     patch.object(runtime, "require_stargate_capabilities",
                                  side_effect=runtime.Invalid("Usage guard requires a newer Stargate")) as check, \
-                    setup_stubs.host_commands(fleet_setup) as run, patch.object(fleet_setup, "preflight", side_effect=fixture_preflight), \
+                    setup_stubs.host_commands(fleet_setup) as run, setup_stubs.patch_installer(fleet_setup, side_effect=plan_only), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "requires a newer Stargate"):
                 fleet_setup.setup(args)
             self.assertEqual(check.call_args.args[0]["stargate"]["ref"], "a" * 40)
@@ -715,7 +715,8 @@ class UsageGuardAnswersTests(setup_stubs.OfflineStargateTest):
                         patch.object(fleet_setup, "local_irc_tls", fixture_local_irc_tls), \
                         patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
                         patch.object(fleet_setup, "preflight",
-                                     side_effect=lambda config, private, **kw: planned.append(config) or fixture_preflight(config, private, **kw)), \
+                                     side_effect=lambda config, private, before: planned.append(config)
+                                     or fixture_preflight(config, private, before)), \
                         setup_stubs.patch_installer(fleet_setup, side_effect=stop_after_prepare), \
                         setup_stubs.host_commands(fleet_setup), patch.object(runtime, "provision_selected_accounts"), \
                         self.assertRaisesRegex(fleet_setup.SetupError, "installed" if expected else "names stargate"):
@@ -736,7 +737,8 @@ class UsageGuardAnswersTests(setup_stubs.OfflineStargateTest):
                     patch.object(runtime, "require_stargate_capabilities",
                                  side_effect=lambda cfg, source: runtime.require_officer_tool_sources(cfg, source)), \
                     patch.object(fleet_setup, "api_up") as api, patch.object(fleet_setup, "register_own") as register, \
-                    patch.object(fleet_setup, "preflight", side_effect=fixture_preflight), \
+                    patch.object(fleet_setup, "local_irc_tls", fixture_local_irc_tls), \
+                    setup_stubs.host_commands(fleet_setup), setup_stubs.patch_installer(fleet_setup, side_effect=plan_only), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "lacks scripts/officer-files.ts"):
                 fleet_setup.setup(args)
             api.assert_not_called()
@@ -1260,8 +1262,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             self.assertEqual((command[0], command[-1]), ("useradd", fleet_setup.LOCAL_DEMO_NETWORK_USER))
             events.append("account")
 
-        def preflight(*_, prepare, **_kwargs):
-            self.assertIsNotNone(prepare)
+        def preflight(*_):
             self.assertEqual(events, ["account"])
             events.append("prepare")
             raise fleet_setup.SetupError("stop at preflight")
@@ -2532,7 +2533,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                     patch.object(fleet_setup, "api_call", side_effect=call), \
                     patch.object(fleet_setup, "irc_source", return_value="a" * 40), patch.object(fleet_setup, "say"), \
                     patch.object(fleet_setup, "installed_features", return_value=runtime.StargateFeatures(
-                        Path("/unused"), frozenset({"fleet_api"}), frozenset(), {})), \
+                        Path("/unused"), frozenset({"fleet_api"}), frozenset(), {}, runtime.APP / "bin/bun")), \
                     patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
                 fleet_setup.setup(fleet_setup.parse_args([*argv, *extra]))
@@ -2990,7 +2991,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         bundle = fleet_setup.INPUTS / "payload"
         signed = {**self.api, "enrolment": True}
         fresh, _, _ = answers_for(self.argv)
-        decision_features = runtime.StargateFeatures(bundle, frozenset({"decision_dms"}), frozenset(), {})
+        decision_features = runtime.StargateFeatures(bundle, frozenset({"decision_dms"}), frozenset(), {}, runtime.APP / "bin/bun")
         self.assertEqual(fresh["decisionOutcomeMode"], "auto")
         with patch.object(fleet_setup, "PAYLOAD", bundle), patch.object(
                 fleet_setup, "planned_api_block", return_value=signed):
@@ -3134,7 +3135,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(
                 fleet_setup, "planned_api_block", return_value={**self.api, "enrolment": True}), patch.object(
                 runtime, "require_stargate_capabilities", side_effect=runtime.Invalid("unsupported Stargate")) as check, \
-                patch.object(fleet_setup, "preflight", side_effect=fixture_preflight) as plan:
+                setup_stubs.patch_installer(fleet_setup, side_effect=plan_only) as plan:
             with self.assertRaisesRegex(fleet_setup.SetupError, "unsupported Stargate"):
                 fleet_setup.check_switch(answers, fleet_setup.INPUTS / "unused-checkout", dry_run=True)
             self.assertTrue(check.call_args.args[0]["agentDispatch"]["decisionOutcomeDms"])
@@ -3600,7 +3601,7 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         api_up.assert_not_called()
         compose.assert_not_called()
 
-        # Accepted, the check comes before the lockdown and the API, which then migrates as asked.
+        # The check comes first even when accepted. A changed API shape aborts before registration or apply.
         order = []
 
         def accepted(path, *, prepare=None, **kwargs):
@@ -3613,10 +3614,13 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
                 setup_stubs.host_commands(fleet_setup, side_effect=lambda *a, **k: order.append(Path(str(a[0])).name)), \
                 patch.object(fleet_setup, "api_up", side_effect=lambda *a: order.append(("api", a[3])) or False), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), patch.object(fleet_setup, "say"), \
-                patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
-                self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
+                patch.object(fleet_setup, "register_own") as register, \
+                self.assertRaisesRegex(fleet_setup.SetupError, "API configuration changed after preflight; re-run setup"):
             fleet_setup.setup(fleet_setup.parse_args(argv))
         self.assertEqual(order[:5], ["prepare", "lockdown.sh", "lockdown.sh", "docker.sh", ("api", True)])
+        self.assertNotIn("install", order)
+        register.assert_not_called()
+
 
     def test_the_dry_run_checks_the_database_read_only_and_says_what_it_found(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
@@ -4483,9 +4487,9 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
             (fleet_setup.INPUTS / fleet_setup.TOOLCHAIN_RECORD).write_text(json.dumps(fleet_setup.blank_record()))
         order = []
 
-        def checked(config, private, **kwargs):
+        def checked(config, private, before):
             order.append("check")
-            return fixture_preflight(config, private, **kwargs)
+            return fixture_preflight(config, private, before)
 
         def install_boundary(path, *, result=None, **kwargs):
             if result is None:

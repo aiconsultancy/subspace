@@ -1560,7 +1560,7 @@ def validate_api_credentials(api, options, private):
     return token, dispatch_token
 
 
-def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
+def validate(config, credentials, check_files=True, installed=None, checkout_rows=None, *, file_stage=None):
     cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites loopbackGateway impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
     slug = fleet_slug(cfg["slug"], "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
@@ -1705,7 +1705,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     if check_files and previews["enabled"] and mockups.cloudflare(previews):
         path = Path(previews["cloudflareCredentialsFile"])
         private = read_json(path, private=True)
-        require(path.stat().st_uid == 0 and isinstance(private, dict)
+        owner = os.geteuid() if file_stage is not None and path == file_stage / RENDER_FILES / path.name else 0
+        require(path.stat().st_uid == owner and isinstance(private, dict)
                 and set(private) == {"accountId", "worker", "apiToken", "accessAudience", "accessTeam"}
                 and all(isinstance(value, str) and value for value in private.values())
                 and re.fullmatch(r"[a-f0-9]{32}", private["accountId"])
@@ -2562,12 +2563,7 @@ class StargateFeatures:
     supported: frozenset[str]
     scripts: frozenset[str]
     contract: Mapping[str, int]
-
-    @property
-    def bun(self):
-        # A gateway installed before generation-owned binaries still uses its legacy Bun.
-        return (self.path / stargate_source_tools.BUN if (self.path / stargate_source_tools.BUILD_RECEIPT).is_file()
-                else APP / "bin/bun")
+    bun: Path
 
     @property
     def entry(self):
@@ -2657,7 +2653,9 @@ def scan_stargate_features(source, paths, named, contents):
         contract = {}
     scripts = frozenset(str(file) for file in paths if file.parent == Path("scripts") and file.suffix == ".ts")
     contract = {key: value for key, value in contract.items() if type(value) is int} if isinstance(contract, dict) else {}
-    return StargateFeatures(source, supported, scripts, MappingProxyType(contract))
+    # A gateway installed before generation-owned binaries still uses its legacy Bun.
+    bun = source / stargate_source_tools.BUN if (source / stargate_source_tools.BUILD_RECEIPT).is_file() else APP / "bin/bun"
+    return StargateFeatures(source, supported, scripts, MappingProxyType(contract), bun)
 
 
 def needs_assignment_requests(dispatch):
@@ -3584,28 +3582,48 @@ def installed_identity(cfg):
     return installed
 
 
-def check_remote_audit(cfg, bundles, identity="supplied", *, join=False):
-    """Check the remote Fleet Audit channel as the rear admiral, with the identity chosen (AUDIT_IDENTITIES): by
-    default its read-only modes; with join, as guided rename proves a newly bound account, its sign-in, modes and a
-    JOIN and PART, reporting a refused sign-in apart from a refused channel."""
-    irc = cfg["irc"]
-    signer = installed_identity(cfg) if identity == "installed" else cfg
+@dataclass(frozen=True)
+class AuditSigner:
+    account: str
+    password: str | None = None
+    bundle: str | None = None
+
+
+def audit_signer(cfg, bundles, installed):
+    """Pick one rear-admiral identity, checking an installed identity against the prepared endpoint."""
+    signer = installed_identity(cfg) if installed else cfg
     officer = signer["members"][0]
     account = officer["account"]
+    if cfg["irc"]["auth"] == "password":
+        return AuditSigner(account, password=signer["passwords"][account])
+    pem = None if installed else bundles.get(officer["id"])
+    pem = pem or read_irc_bundle(irc_client_pem(officer["id"]))
+    require(pem, "Bind the rear admiral's IRC certificate before enabling Fleet Audit.")
+    return AuditSigner(account, bundle=pem)
+
+
+def check_remote_audit(cfg, signer):
+    """Read Fleet Audit's modes without joining it."""
+    audit_probe(cfg, signer, irc_accounts.require_private_channel)
+
+
+def require_audit_join(cfg, signer):
+    """Prove that the proposed gateway nickname can sign in and join Fleet Audit."""
+    audit_probe(cfg, signer, irc_accounts.require_channel_access, nickname=signer.account)
+
+
+def audit_probe(cfg, signer, check, **options):
+    irc = cfg["irc"]
+    account = signer.account
     endpoint = irc["host"], irc["port"], irc.get("caFile"), irc["auditChannel"]
-    check = irc_accounts.require_channel_access if join else irc_accounts.require_private_channel
-    name = {"nickname": account} if join else {}
     try:
-        if irc["auth"] == "password":
-            check(*endpoint, account=(account, signer["passwords"][account]), **name)
+        if signer.password is not None:
+            check(*endpoint, account=(account, signer.password), **options)
         else:
-            pem = None if identity == "installed" else bundles.get(officer["id"])
-            pem = pem or read_irc_bundle(irc_client_pem(officer["id"]))
-            require(pem, "Bind the rear admiral's IRC certificate before enabling Fleet Audit.")
             with tempfile.NamedTemporaryFile(mode="w") as certificate:
-                certificate.write(pem)
+                certificate.write(signer.bundle)
                 certificate.flush()
-                check(*endpoint, client_pem=certificate.name, **name)
+                check(*endpoint, client_pem=certificate.name, **options)
     except irc_accounts.SignInRefused as error:
         raise Invalid(f"{account} does not sign in to {irc['host']}: {error}") from None
     except irc_accounts.JoinRefused as error:
@@ -5371,7 +5389,7 @@ def render(cfg, extra, source, prune=False, *, install=True):
         runtime_path = save_settings(group, {
             "environment": environment, "config": str(config_path),
             "entrypoint": str(source.entry),
-            **({"bun": str(source.bun)} if source.bun != APP / "bin/bun" else {}),
+            "bun": str(source.bun),
         }, user)
         checks.append([user, str(runtime_path)])
         units.append(serve_unit(
@@ -5673,7 +5691,7 @@ def collect_install_inputs(cfg, directory, saved_config, prune, audit):
         protected.update(int(path.read_text()) for path in (STATE / "identity").glob("*"))
         web.gateway_uid(local_gateway, cfg["sites"], protected)
     if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
-        check_remote_audit(cfg, bundles, audit)
+        check_remote_audit(cfg, audit_signer(cfg, bundles, installed=audit == "installed"))
     for person in cfg["members"]:
         check_sign_in(irc_agent(cfg, person, {})[0], cfg["irc"])
     # The real run would stop before it clones anything, so the dry run stops too, saying how to go on.
@@ -5866,12 +5884,27 @@ class PreparedInstall:
     source: stargate_source_tools.PreparedStargate
     plan: PlanResult
     generation: Path | None = None
+    required_late: tuple[str, ...] = ()
 
     def wire(self):
-        return {"source": {**self.source.pin(), "path": str(self.source.path), "release": self.source.release,
-                           "bunDigest": self.source.bun_digest, "lockDigest": self.source.lock_digest},
-                "plan": self.plan.wire(),
+        return {"source": self.source.wire(), "plan": self.plan.wire(), "requiredLate": list(self.required_late),
                 "generation": None if self.generation is None else str(self.generation)}
+
+    def config(self):
+        return read_json(self.directory / "fleet.json", private=True)
+
+    def secrets(self):
+        return read_json(self.directory / "secrets.json", private=True)
+
+    def extra(self):
+        return read_json(self.directory / "extra-secrets.json", private=True)
+
+    def irc_bundle(self, member):
+        return read_irc_bundle(self.directory / "irc-certs" / f"{member}.pem")
+
+    @property
+    def late_path(self):
+        return self.directory / "late.json"
 
     @staticmethod
     def generation_of(pin, path):
@@ -5886,30 +5919,26 @@ class PreparedInstall:
         require(stat.S_ISDIR(owner.st_mode) and owner.st_uid == os.geteuid() and not owner.st_mode & 0o077,
                 "The prepared install must be in a private installer directory.")
         raw = read_json(directory / "prepared.json", private=True)
-        require(isinstance(raw, dict) and set(raw) == {"source", "plan", "generation"},
+        require(isinstance(raw, dict) and set(raw) == {"source", "plan", "generation", "requiredLate"},
                 "Invalid prepared install record.")
-        pin = raw["source"]
-        require(isinstance(pin, dict) and set(pin) == {"repo", "ref", "path", "release", "bunDigest", "lockDigest"}
-                and all(isinstance(value, str) for value in pin.values())
-                and stargate_source_tools.COMMIT_SHA.fullmatch(pin["ref"])
-                and re.fullmatch(r"[0-9a-f]{64}", pin["bunDigest"]) and re.fullmatch(r"[0-9a-f]{64}", pin["lockDigest"]),
-                "Invalid prepared Stargate pin.")
-        path = Path(pin["path"])
-        require(path == directory / "stargate" or cls.generation_of(pin, path),
+        source = stargate_source_tools.PreparedStargate.parse(raw["source"])
+        require(source.path == directory / "stargate" or cls.generation_of(source.pin(), source.path),
                 "Prepared Stargate path is not a candidate or verified generation.")
         generation = raw["generation"]
-        require(generation is None or isinstance(generation, str) and cls.generation_of(pin, Path(generation)),
+        require(generation is None or isinstance(generation, str) and cls.generation_of(source.pin(), Path(generation)),
                 "Invalid published Stargate generation.")
-        source = stargate_source_tools.PreparedStargate(pin["repo"], pin["ref"], path, pin["release"],
-                                                       bun_digest=pin["bunDigest"], lock_digest=pin["lockDigest"])
+        required = raw["requiredLate"]
+        require(isinstance(required, list) and all(isinstance(key, str) and key in LATE_VALUES for key in required),
+                "Invalid required late installer values.")
         return cls(directory, source, PlanResult.parse(raw["plan"]),
-                   None if generation is None else Path(generation))
+                   None if generation is None else Path(generation), tuple(required))
 
     def record(self):
         write_private(self.directory / "prepared.json", json_text(self.wire()).encode())
 
 
 IRC_FILES = "irc-files"
+RENDER_FILES = "render-files"
 
 
 def irc_tls_paths(config):
@@ -5924,30 +5953,49 @@ def irc_tls_paths(config):
                                         ("localApiIrcHook", compose)) if key in block}
 
 
-def snapshot_irc_files(stage, config):
-    """Capture before preflight. Prepared config and render always name these stage-owned bytes."""
+def prepared_file_paths(config):
+    """The external file fields and their snapshot locations, used at every rebase boundary."""
     for key, block in irc_tls_paths(config).items():
-        path = Path(absolute_file(block[key], f"irc.{key}"))
-        snapshot = stage / IRC_FILES / key
+        yield key, block, Path(IRC_FILES) / key
+    for section, keys in (("officerCode", ("tlsCertificate", "tlsPrivateKey")),
+                          ("mockupPreviews", ("cloudflareCredentialsFile",))):
+        block = config.get(section, {})
+        if isinstance(block, dict):
+            for key in keys:
+                if key in block:
+                    yield key, block, Path(RENDER_FILES) / key
+
+
+def snapshot_file_inputs(stage, config):
+    """Capture before preflight. Prepared config and render always name these stage-owned bytes."""
+    for key, block, relative in prepared_file_paths(config):
+        label = f"irc.{key}" if relative.parent == Path(IRC_FILES) else key
+        path = Path(absolute_file(block[key], label))
+        snapshot = stage / relative
         snapshot.parent.mkdir(mode=0o700, exist_ok=True)
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
-            require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), f"irc.{key} must name a regular file.")
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode), f"{label} must name a regular file.")
+            if key == "cloudflareCredentialsFile":
+                require(info.st_uid == 0 and info.st_mode & 0o077 == 0,
+                        "The Cloudflare publisher credential must be root-owned and private (chmod 600).")
             write_private(snapshot, stream.read())
         block[key] = str(snapshot)
 
 
-def prepare_stargate_install(stage, source, cfg, bun):
+def prepare_stargate_install(stage, source, cfg, bun, bun_asset, required_late):
     """Build with the stage's own Bun, or pin the generation already built with those exact bytes."""
     staged_bun = stage / "bun"
     shutil.copyfile(bun, staged_bun)
     staged_bun.chmod(0o755)
     digest = stargate_source_tools.file_digest(staged_bun)
-    selected = stargate_source_tools.reusable(APP, source, digest)
+    require(re.fullmatch(r"[0-9a-f]{64}", bun_asset), "Invalid Bun release checksum.")
+    selected = stargate_source_tools.reusable(APP, source, digest, bun_asset)
     if selected is None:
-        selected = stargate_source_tools.build_candidate(staged_bun, source, stage / "bun-cache", digest)
+        selected = stargate_source_tools.build_candidate(staged_bun, source, stage / "bun-cache", digest, bun_asset)
     else:
         stargate_source_tools.pin(APP, selected.path, stage)
-    handoff = PreparedInstall(stage, selected, plan_result(cfg))
+    handoff = PreparedInstall(stage, selected, plan_result(cfg), required_late=required_late)
     handoff.record()
     return handoff
 
@@ -5955,6 +6003,15 @@ def prepare_stargate_install(stage, source, cfg, bun):
 # The values guided setup learns only once the local API runs, after prepare: nothing else crosses into the
 # prepared run.
 LATE_VALUES = {"initiatives", "apiToken", "rearAdmiralApiToken", "enrolmentToken"}
+PLANNED_TOKENS = {"apiToken": "planned.administrator.token", "rearAdmiralApiToken": "planned.rear-admiral.token"}
+PLANNED_ENROLMENT_TOKEN = "senr1." + "A" * 64
+
+
+def pending_late(private, extra):
+    fields = {key for key in PLANNED_TOKENS if private.get(key) in PLANNED_TOKENS.values()}
+    if extra.get("tokens", {}).get(ENROLMENT_TOKEN) == PLANNED_ENROLMENT_TOKEN:
+        fields.add("enrolmentToken")
+    return tuple(sorted({"initiatives", *fields})) if fields else ()
 
 
 def apply_late(config, private, extra, late):
@@ -5983,12 +6040,21 @@ def apply_late(config, private, extra, late):
     return config, private, extra
 
 
+def completed_inputs(handoff, late):
+    """Require every late value prepare identified, and reject stand-ins even in fields just supplied."""
+    require(isinstance(late, dict), "Invalid late installer values.")
+    missing = sorted(set(handoff.required_late) - late.keys())
+    require(not missing, f"The prepared install still needs late values: {', '.join(missing)}. Re-run setup.")
+    result = apply_late(handoff.config(), handoff.secrets(), handoff.extra(), late)
+    require(not pending_late(result[1], result[2]), "The prepared install still contains placeholder credentials. Re-run setup.")
+    return result
+
+
 def finalise_prepared(stage, late_path):
-    """Add the local API's late values to the prepared inputs (apply_late), all checked before any file changes;
+    """Add the local API's late values to the prepared inputs, all checked before any file changes;
     any other change needs a new prepare."""
-    names = ("fleet.json", "secrets.json", "extra-secrets.json")
-    values = apply_late(*(read_json(stage / name, private=True) for name in names), read_json(late_path, private=True))
-    for name, value in zip(names, values, strict=True):
+    values = completed_inputs(PreparedInstall.parse(stage), read_json(late_path, private=True) if late_path else {})
+    for name, value in zip(("fleet.json", "secrets.json", "extra-secrets.json"), values, strict=True):
         write_private(stage / name, json_text(value).encode())
 
 
@@ -5996,20 +6062,25 @@ def publish_prepared(directory, late=None):
     """Validate the late values, then select and record exactly the prepared generation and its own Bun."""
     handoff = PreparedInstall.parse(directory)
     source = replace(handoff.source, path=handoff.generation) if handoff.generation else handoff.source
-    if late is not None:
-        finalise_prepared(directory, late)
-    try:
-        keep = {applied_stargate()}
-    except Invalid:
-        keep = set()
-    generation = stargate_source_tools.publish(APP, STATE / "pending", source, keep,
+    finalise_prepared(directory, late)
+    STATE.mkdir(parents=True, exist_ok=True)
+    generation = stargate_source_tools.publish(APP, STATE / "pending", source,
                                                 reuse=source.path != directory / "stargate")
     stargate_source_tools.unpin(APP, source.path, directory)
     replace(handoff, generation=generation).record()
     config = read_json(directory / "fleet.json", private=True)
-    for key, block in irc_tls_paths(config).items():
-        block[key] = str(ETC / IRC_FILES / key)
+    for key, block, relative in prepared_file_paths(config):
+        block[key] = str(ETC / relative)
     write_private(directory / "installed-fleet.json", json_text(config).encode())
+
+
+def activate_prepared(directory):
+    """Record the generation only after install.sh has successfully started the fleet, then prune its old peers."""
+    handoff = PreparedInstall.parse(directory)
+    require(handoff.generation is not None and applied_stargate() == handoff.generation,
+            "The activated gateway does not match the prepared generation.")
+    write(STATE / "stargate-activated", f"{handoff.generation}\n", 0o600, pending=False, durable=True)
+    stargate_source_tools.prune(APP, handoff.source.repo, handoff.source.ref, {handoff.generation})
 
 
 def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit):
@@ -6057,8 +6128,8 @@ def install_plan(options):
     private = read_json(options.secrets, private=True)
     installed = ETC / "fleet.json"
     saved, prior = installed_fleet_config(installed)
-    snapshot_irc_files(options.stage, config)
-    cfg = validate(config, private, installed=prior)
+    snapshot_file_inputs(options.stage, config)
+    cfg = validate(config, private, installed=prior, file_stage=options.stage)
     checked_fleet_inputs(cfg, saved, installed)
     source, features, inputs = stage_and_check(cfg, options.stargate_checkout, stage=options.stage,
                                                directory=options.secrets_dir, saved=saved,
@@ -6069,7 +6140,8 @@ def install_plan(options):
             options.plan_result.write_text(json_text(plan_result(cfg).wire()))
     else:
         write_prepare_stage(options.stage, cfg, config, private, inputs)
-        prepare_stargate_install(options.stage, source, cfg, options.bun)
+        prepare_stargate_install(options.stage, source, cfg, options.bun, options.bun_asset,
+                                 pending_late(private, inputs.extra))
 
 
 def render_install(options):
@@ -6078,13 +6150,17 @@ def render_install(options):
     stage = options.prepared_stage
     prepared = PreparedInstall.parse(stage)
     require(prepared.generation is not None, "The prepared install has not been published.")
-    cfg = validate(read_json(stage / "fleet.json", private=True), read_json(stage / "secrets.json", private=True),
+    private, extra = prepared.secrets(), prepared.extra()
+    require(not pending_late(private, extra), "The prepared install still contains placeholder credentials. Re-run setup.")
+    cfg = validate(prepared.config(), private, file_stage=stage,
                    installed=installed_fleet_config(ETC / "fleet.json")[1])
+    if "cloudflareCredentialsFile" in cfg["mockupPreviews"]:
+        # Render checked the snapshot; systemd loads the installed copy after the stage is removed.
+        cfg["mockupPreviews"]["cloudflareCredentialsFile"] = str(ETC / RENDER_FILES / "cloudflareCredentialsFile")
     for root in captain_roots(cfg).values():
         if root["notice"]:
             print(root["notice"])
-    render(cfg, read_json(stage / "extra-secrets.json", private=True), stargate_features(prepared.generation),
-           options.prune == "true")
+    render(cfg, extra, stargate_features(prepared.generation), options.prune == "true")
 
 
 @cache
@@ -6101,7 +6177,11 @@ def installer_actions():
     publish = parser("publish-stargate", lambda options: publish_prepared(options.directory, options.late))
     publish.add_argument("directory", type=Path)
     publish.add_argument("--late", type=Path)
-    actions = {"render": render_parser, "publish-stargate": publish}
+    activate = parser("activate-stargate", lambda options: activate_prepared(options.directory))
+    activate.add_argument("directory", type=Path)
+    probe = parser("cached-bun", lambda options: cached_bun(options.asset))
+    probe.add_argument("asset")
+    actions = {"render": render_parser, "publish-stargate": publish, "activate-stargate": activate, "cached-bun": probe}
     for verb in ("plan", "prepare"):
         action = actions[verb] = parser(verb, install_plan)
         action.set_defaults(verb=verb)
@@ -6111,7 +6191,15 @@ def installer_actions():
             action.add_argument("--no-systemd", action="store_true")
         else:
             action.add_argument("--bun", type=Path, required=True)
+            action.add_argument("--bun-asset", required=True)
     return actions
+
+
+def cached_bun(asset):
+    binary = stargate_source_tools.cached_bun(APP, asset)
+    if binary is None:
+        sys.exit(1)
+    print(binary)
 
 
 def main(args):

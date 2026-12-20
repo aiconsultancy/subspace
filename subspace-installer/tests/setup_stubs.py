@@ -67,7 +67,7 @@ def prepared_stage(config, private, extra, directory):
     source = installed_source({"stargate": {"repo": pin.get("repo", runtime.STARGATE_REPO),
                                             "ref": pin.get("ref", runtime.STARGATE_REF)}})
     directory.mkdir(mode=0o700, exist_ok=True)
-    prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_digest="a" * 64, lock_digest="b" * 64)
+    prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_digest="a" * 64, lock_digest="b" * 64, bun_asset="c" * 64)
     runtime.PreparedInstall(directory, prepared, runtime.PlanResult(None, (), False, False, False), source.path).record()
     for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", extra)):
         runtime.write_private(directory / name, runtime.json_text(value).encode())
@@ -148,8 +148,10 @@ def fake_install(fleet_setup, args, capture, inspect):
     if action == "apply-prepared":
         stage = Path(args[1])
         late = runtime.read_json(Path(args[2]), private=True) if len(args) == 3 else None
-        if late is not None:
-            runtime.finalise_prepared(stage, Path(args[2]))
+        try:
+            runtime.finalise_prepared(stage, Path(args[2]) if late is not None else None)
+        except runtime.Invalid as error:
+            raise fleet_setup.SetupError(str(error)) from None
         handoff = runtime.PreparedInstall.parse(stage)
         runtime.write_private(stage / "fleet.secrets.json", (stage / "secrets.json").read_bytes())
         secrets_dir = fleet_setup.INPUTS / fleet_setup.SECRETS_DIR
@@ -172,19 +174,23 @@ def fake_install(fleet_setup, args, capture, inspect):
             prepare=stage, result=result, audit=audit)
     if stage is not None:
         try:
-            runtime.snapshot_irc_files(stage, config)
+            runtime.snapshot_file_inputs(stage, config)
             cfg = runtime.validate(config, private, check_files=False)
         except runtime.Invalid as error:
             raise fleet_setup.SetupError(str(error)) from None
         plan = runtime.PlanResult.parse(json.loads(result.read_text())) if result.exists() else runtime.plan_result(cfg)
         bundles = ({path.parent.name: path.read_text() for path in secrets_dir.glob(f"*/{runtime.IRC_CLIENT_PEM}")}
                    if secrets_dir is not None else {})
-        runtime.write_prepare_stage(stage, cfg, config, private, runtime.InstallInputs({}, {"tokens": {}}, bundles, {}))
+        tokens = {}
+        if secrets_dir is not None and (token := secrets_dir / runtime.ENROLMENT_TOKEN).is_file():
+            tokens[runtime.ENROLMENT_TOKEN] = token.read_text().strip()
+        extra = {"tokens": tokens}
+        runtime.write_prepare_stage(stage, cfg, config, private, runtime.InstallInputs({}, extra, bundles, {}))
         # The handoff describes a candidate inside its own stage, just as prepare does.
         candidate = stage / "stargate"
         shutil.copytree(checkout, candidate, symlinks=True)
-        prepared = PreparedStargate(repo, ref, candidate, "", bun_digest="a" * 64, lock_digest="b" * 64)
-        runtime.PreparedInstall(stage, prepared, plan).record()
+        prepared = PreparedStargate(repo, ref, candidate, "", bun_digest="a" * 64, lock_digest="b" * 64, bun_asset="c" * 64)
+        runtime.PreparedInstall(stage, prepared, plan, required_late=runtime.pending_late(private, extra)).record()
     elif not result.exists():
         cfg = runtime.validate(config, private, check_files=False)
         result.write_text(json.dumps(runtime.plan_result(cfg).wire()))

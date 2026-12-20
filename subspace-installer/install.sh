@@ -75,6 +75,8 @@ prepare_stargate_entry() {
             *) die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.' ;;
         esac
     done
+    [[ -f $config && -f $secrets ]] || die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.'
+    [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
 }
 
 apply_prepared_entry() {
@@ -84,12 +86,13 @@ apply_prepared_entry() {
     if (( $# == 3 )); then late_values=$(realpath -- "$3"); fi
     config=$prepared_install/fleet.json
     secrets=$prepared_install/secrets.json
+    [[ -f $config && -f $secrets && ( -z $late_values || -f $late_values ) ]] || die 'apply-prepared needs DIR and, optionally, LATE.'
 }
 
 case ${1:-} in
     prepare-stargate) prepare_stargate_entry "$@"; shift "$#" ;;
     apply-prepared) apply_prepared_entry "$@"; shift "$#" ;;
-esac
+    *)
 while (( $# )); do
     case $1 in
         install|upgrade|uninstall) action=$1; shift ;;
@@ -115,26 +118,16 @@ while (( $# )); do
     esac
 done
 [[ -z $plan_result || $dry_run == true ]] || die 'A plan result needs a dry run.'
-[[ -z $audit_identity || $dry_run == true || $action == prepare-stargate ]] ||
+[[ -z $audit_identity || $dry_run == true ]] ||
     die 'An audit identity is for a dry run or prepare-stargate.'
-if [[ $action == prepare-stargate ]]; then
-    [[ -n $config && -n $secrets ]] || die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.'
-fi
-stargate_options=()
-if [[ -n $stargate_path ]]; then stargate_options+=(--stargate-checkout "$stargate_path"); fi
-if [[ -n $plan_result ]]; then stargate_options+=(--plan-result "$plan_result"); fi
-if [[ -n $audit_identity ]]; then stargate_options+=(--audit-identity "$audit_identity"); fi
-
 if [[ $action == uninstall ]]; then
-    [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false && ${#stargate_options[@]} == 0 ]] ||
+    [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false && -z $stargate_path$plan_result$audit_identity ]] ||
         die 'Uninstall uses the installed fleet.'
 else
     config=${config:-$etc/fleet.json}
     [[ -f $config ]] || die 'Supply a fleet config with --config.'
     if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
         secrets=${secrets:-$etc/secrets.json}
-    elif [[ $action == prepare-stargate || $action == apply-prepared ]]; then
-        : # Explicit inputs: nothing is found beside the configuration.
     else
         if [[ -z $secrets ]]; then
             secrets=${config%.json}.secrets.json
@@ -149,6 +142,12 @@ else
     [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
     [[ $prune_secrets == false || -n $app_secrets ]] || die '--prune-secrets requires a secrets directory.'
 fi
+    ;;
+esac
+stargate_options=()
+if [[ -n $stargate_path ]]; then stargate_options+=(--stargate-checkout "$stargate_path"); fi
+if [[ -n $plan_result ]]; then stargate_options+=(--plan-result "$plan_result"); fi
+if [[ -n $audit_identity ]]; then stargate_options+=(--audit-identity "$audit_identity"); fi
 # Officers' commands, such as git, run as their own users from this directory, and fail where they cannot reach it:
 # below a private home or /root, or in a cloud agent's work folder. Run from /, with paths made absolute against
 # the physical directory, so a symlink on the way that changes afterwards cannot move them.
@@ -377,7 +376,7 @@ SOURCE
 
 release_row() {
     awk -v tool="$1" -v arch="$arch" '$1 == tool && $2 == arch { print; found++ } END { exit found != 1 }' \
-        "${2:-$here/lib/releases.tsv}"
+        "$2"
 }
 
 fetch_release_archive() {
@@ -530,21 +529,36 @@ start_services() {
     rm -f -- "$etc/retired-units"
 }
 
+prepare_bun() {
+    local row=$1 asset=$2 checksum=$3 version=$4 member=$5 archive cached
+    if cached=$(python3 "$runtime" cached-bun "$checksum"); then
+        cp -- "$cached" "$scratch/build-bun"
+    else
+        local cache=$state/release-cache
+        install -d -m 0700 "$cache"
+        archive=$cache/$checksum-$asset
+        if [[ ! -f $archive ]] || ! printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status; then
+            cached=$(fetch_release_archive "$row" "bun-v$version")
+            install -m 0600 "$cached" "$archive"
+        fi
+        extract_release "$archive" "$member" "$scratch/build-bun" "$asset"
+    fi
+    chmod 0700 "$scratch/build-bun"
+}
+
 prepare_inputs() {
-    local stage=$1 row archive member version
+    local stage=$1 row member version asset checksum
     local -a options=()
     if ! command -v python3 >/dev/null; then ensure_packages python3; fi
     ensure_packages git ca-certificates curl unzip
     # prepare checks the sites' certificates with openssl.
     if ! command -v openssl >/dev/null; then ensure_packages openssl; fi
     row=$(release_row bun "$here/lib/bun-releases.tsv")
-    read -r _ _ version _ _ _ member <<< "$row"
-    archive=$(fetch_release_archive "$row" "bun-v$version")
-    extract_release "$archive" "$member" "$scratch/build-bun"
-    chmod 0700 "$scratch/build-bun"
+    read -r _ _ version _ asset checksum member <<< "$row"
+    prepare_bun "$row" "$asset" "$checksum" "$version" "$member"
     if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
     python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" --stage "$stage" --bun "$scratch/build-bun" \
-        "$config" "$secrets" "$prune_secrets"
+        --bun-asset "$checksum" "$config" "$secrets" "$prune_secrets"
 }
 
 prepare_stargate() {
@@ -563,8 +577,8 @@ install_fleet() {
         prepare_inputs "$scratch"
         inputs=$scratch
     fi
-    install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
     python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
+    install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
     mapfile -t source < "$inputs/sources"
     install_releases "$inputs"
     install -d -m 0711 "$etc"
@@ -607,16 +621,18 @@ install_fleet() {
             install_file "$bundle" "$etc/irc-certs/${bundle##*/}" 0600
         done
     fi
-    # The IRC files render reads, as prepare snapshotted them: this directory holds exactly them.
-    install -d -m 0700 "$etc/irc-files"
-    for file in "$etc/irc-files/"*; do
-        if [[ -f $file && ! -f $inputs/irc-files/${file##*/} ]]; then rm -f -- "$file"; fi
-    done
-    if [[ -d $inputs/irc-files ]]; then
-        for file in "$inputs/irc-files/"*; do
-            install_file "$file" "$etc/irc-files/${file##*/}" 0600
+    local family
+    for family in irc-files render-files; do
+        install -d -m 0700 "$etc/$family"
+        for file in "$etc/$family/"*; do
+            if [[ -f $file && ! -f $inputs/$family/${file##*/} ]]; then rm -f -- "$file"; fi
         done
-    fi
+        if [[ -d $inputs/$family ]]; then
+            for file in "$inputs/$family/"*; do
+                install_file "$file" "$etc/$family/${file##*/}" 0600
+            done
+        fi
+    done
     install_file "$inputs/installed-fleet.json" "$etc/fleet.json" 0600
     # The files fleet.json's sites name, which runtime.py prepare checked: this directory holds exactly them.
     install -d -m 0700 "$etc/sites"
@@ -671,6 +687,7 @@ install_fleet() {
             start_services
         fi
         "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
+        python3 "$app/lib/runtime.py" activate-stargate "$inputs"
     fi
     if "$prune_secrets"; then
         python3 "$app/lib/runtime.py" prune-app-keys

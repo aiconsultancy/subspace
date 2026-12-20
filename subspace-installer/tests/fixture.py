@@ -111,7 +111,7 @@ class IRC(socketserver.StreamRequestHandler):
             verb, *args = command
             match verb:
                 case "CAP" if args[0] == "LS":
-                    self.reply(f"CAP * LS :sasl=PLAIN account-tag message-tags server-time echo-message")
+                    self.reply("CAP * LS :sasl=PLAIN account-tag message-tags server-time echo-message")
                 case "CAP" if args[0] == "REQ":
                     self.reply("CAP * ACK " + " ".join(args[1:]))
                 case "AUTHENTICATE" if args[0] == "PLAIN":
@@ -918,9 +918,8 @@ def local_routing():
     assert registrations[2]["channels"] == ["#example-fleet-lark", COMMAND, "#example-fleet-ouzel"]
     assert registrations[1]["access"]["humanWakeChannels"] == [{"channel": "#example-fleet-ouzel", "replies": "all"}]
     assert "example-lark" in registrations[1]["access"]["peerCaptains"]
-    subprocess.run(
-        ["/opt/subspace-fleet/bin/bun", str(Path(__file__).with_name("routing.mjs"))], check=True,
-    )
+    gateway = json.loads(Path("/etc/subspace-fleet/gateway.json").read_text())
+    subprocess.run([gateway["bun"], str(Path(__file__).with_name("routing.mjs"))], check=True)
     print("Local mode generated and mounted the standard Starbase, command and ship channel seeds and an initiative channel.")
 
 
@@ -985,9 +984,8 @@ def check_addons():
         else:
             raise AssertionError("Proxy exposed its management endpoint unauthenticated")
     retry(quota_api, "authenticated CLIProxyAPI quota management")
-    subprocess.run(
-        ["/opt/subspace-fleet/bin/bun", str(Path(__file__).with_name("quota.mjs")), str(WORK)], check=True,
-    )
+    gateway = json.loads((etc / "gateway.json").read_text())
+    subprocess.run([gateway["bun"], str(Path(__file__).with_name("quota.mjs")), str(WORK)], check=True)
     print("Claude SDK service isolation, rear-admiral-only Slack/Teams with its document host, and authenticated quota management passed.")
 
 

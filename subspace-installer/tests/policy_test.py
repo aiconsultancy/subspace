@@ -50,7 +50,7 @@ def officer_tools(cfg):
 def selection_args(verb, work):
     stage = work / f"stage-{verb}"
     stage.mkdir(exist_ok=True)
-    return ["--stage", str(stage)] + (["--bun", str(work / "bun")] if verb == "prepare" else [])
+    return ["--stage", str(stage)] + (["--bun", str(work / "bun"), "--bun-asset", "a" * 64] if verb == "prepare" else [])
 
 
 # Tests never reach the network: Git's anonymous repository check is replaced here; RepositoryAccessTests
@@ -4044,10 +4044,10 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
 
         with patch.object(runtime, "read_irc_bundle", return_value="current fixture certificate"), \
                 patch.object(runtime.irc_accounts, "require_private_channel", side_effect=probe):
-            runtime.check_remote_audit(cfg, {"atlas": "prepared fixture certificate"})
-            runtime.check_remote_audit(cfg, {})
+            runtime.check_remote_audit(cfg, runtime.audit_signer(cfg, {"atlas": "prepared fixture certificate"}, False))
+            runtime.check_remote_audit(cfg, runtime.audit_signer(cfg, {}, False))
             with patch.object(runtime, "installed_identity", return_value=cfg) as installed:
-                runtime.check_remote_audit(cfg, {"atlas": "prepared fixture certificate"}, "installed")
+                runtime.check_remote_audit(cfg, runtime.audit_signer(cfg, {"atlas": "prepared fixture certificate"}, True))
             installed.assert_called_once_with(cfg)
         self.assertEqual(checked, ["prepared fixture certificate", "current fixture certificate",
                                    "current fixture certificate"])

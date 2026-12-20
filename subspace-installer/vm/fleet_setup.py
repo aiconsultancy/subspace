@@ -120,8 +120,6 @@ LINUX_USER = re.compile(r"[a-z_][a-z0-9_.-]{0,31}")
 DEV_AUTH = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}
 # Stand-ins, shaped as bearer JWTs, for the tokens a real run gets from the API: the installer checks inputs that
 # name the API before the API runs (planned_inputs), and the dry run never signs in.
-PLANNED_TOKENS = {"apiToken": "planned.administrator.token", "rearAdmiralApiToken": "planned.rear-admiral.token"}
-PLANNED_ENROLMENT_TOKEN = "senr1." + "A" * 64
 CIDR = re.compile(r"[0-9a-fA-F:.]+(?:/[0-9]{1,3})?")
 # Agent dispatch: what switching it on does, in the words the prompt and the summary use.
 DISPATCH_SUMMARY = ("issues flagged Ready for agents are offered to the captains in fleet command, and issues "
@@ -2195,21 +2193,24 @@ def local_irc_tls(leaf=False, ca_dir=None):
 
 @dataclass(frozen=True)
 class Preflight:
-    """A real run's checked and prepared installation: built in prepare_selection only."""
-    plan: runtime.PlanResult
-    source: stargate_source.PreparedStargate
-    directory: Path
-    config: dict  # the stage's fleet.json, which names its IRC file snapshots
-    private: dict
-    irc_files: dict  # {key: the IRC file setup gave prepare}, under inputs or a path of the operator's
+    """A real run's checked installation and the guided setup context that produced it."""
+    prepared: runtime.PreparedInstall
+    file_paths: dict  # Paths submitted to prepare, under inputs or a path of the operator's.
     inputs: Path  # INPUTS when it was checked
     store: Secrets
     hook: dict
 
+    @property
+    def plan(self):
+        return self.prepared.plan
 
-@dataclass(frozen=True)
-class DryRun:
-    plan: runtime.PlanResult
+    @property
+    def config(self):
+        return self.prepared.config()
+
+    @property
+    def private(self):
+        return self.prepared.secrets()
 
 
 def installer_plan(config, secrets, staged, *, secrets_dir=None, audit=None, quiet=False):
@@ -2223,12 +2224,11 @@ def installer_plan(config, secrets, staged, *, secrets_dir=None, audit=None, qui
             args += ["--audit-identity", audit]
         say("running the fleet installer (dry run)")
         run(INSTALLER / "install.sh", *args, capture=quiet)
-        return DryRun(runtime.PlanResult.parse(json.loads(result.read_text())))
+        return runtime.PlanResult.parse(json.loads(result.read_text()))
 
 
 def installer_prepare(config, secrets, staged, output, *, secrets_dir=None, audit=None, quiet=False):
-    """Prepare the run with explicit inputs; returns the prepared install, the fleet.json and secrets it checked, and
-    the IRC files setup gave it, by key."""
+    """Prepare the run with explicit inputs, and read the private handoff."""
     args = ["prepare-stargate", staged.path, output, "--config", config, "--secrets", secrets]
     if secrets_dir:
         args += ["--secrets-dir", secrets_dir]
@@ -2238,26 +2238,22 @@ def installer_prepare(config, secrets, staged, output, *, secrets_dir=None, audi
     run(INSTALLER / "install.sh", *args, capture=quiet)
     handoff = runtime.PreparedInstall.parse(output)
     require(handoff.source.pin() == staged.pin(), "The prepared Stargate pin differs from the checked source.")
-    submitted = runtime.read_json(config, private=True)
-    submitted = {key: block[key] for key, block in runtime.irc_tls_paths(submitted).items()}
-    return (handoff, runtime.read_json(output / FLEET_CONFIG, private=True),
-            runtime.read_json(output / "secrets.json", private=True), submitted)
+    return handoff
 
 
-def installer_apply(*, directory, late):
+def installer_apply(prepared, late):
     """Apply the prepared install, giving it only the values the local API produced after prepare."""
-    args = ["apply-prepared", directory]
+    args = ["apply-prepared", prepared.directory]
     if late:
-        runtime.write_private(directory / "late.json", json.dumps(late).encode())
-        args.append(directory / "late.json")
+        runtime.write_private(prepared.late_path, json.dumps(late).encode())
+        args.append(prepared.late_path)
     say("applying the prepared fleet installation")
     run(INSTALLER / "install.sh", *args)
 
 
-def preflight(config, private, before="the API changes", quiet=False, *, stargate, prepare=None, audit=None):
-    """Check the fleet's inputs as the installer will (configuration, credentials, the secrets directory and
-    pinned sessions), before setup changes the API or its database. A run the installer would refuse then
-    migrates nothing and restarts nothing. A dry run returns its plan; a real run prepares the install."""
+@contextlib.contextmanager
+def preflight(config, private, before):
+    """Yield the private scratch inputs for the installer's check, before setup changes the API or database."""
     with tempfile.TemporaryDirectory(prefix="subspace-setup-check-") as scratch:
         config_path = Path(scratch) / FLEET_CONFIG
         secrets_path = Path(scratch) / FLEET_SECRETS
@@ -2266,11 +2262,7 @@ def preflight(config, private, before="the API changes", quiet=False, *, stargat
         secrets_dir = planned_secrets(config, Path(scratch))
         say(f"checking the fleet's configuration before {before}")
         try:
-            if prepare is None:
-                return installer_plan(config_path, secrets_path, stargate, secrets_dir=secrets_dir, audit=audit,
-                                      quiet=quiet)
-            return installer_prepare(config_path, secrets_path, stargate, prepare, secrets_dir=secrets_dir,
-                                     audit=audit, quiet=quiet)
+            yield config_path, secrets_path, secrets_dir
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise SetupError(f"The fleet installer did not produce a valid plan and Stargate handoff: {error}") from None
 
@@ -2291,7 +2283,7 @@ def planned_secrets(config, scratch):
     if local_signed_api(config):
         token = planned / runtime.ENROLMENT_TOKEN
         if not token.exists() and not token.is_symlink():
-            write_private(token, PLANNED_ENROLMENT_TOKEN + "\n")
+            write_private(token, runtime.PLANNED_ENROLMENT_TOKEN + "\n")
     if demo_tls:
         local_demo_api_tls(planned / runtime.web.SECRETS)
     return planned
@@ -2443,25 +2435,33 @@ def planned_run_inputs(answers, members, secret_store, stargate: stargate_source
     get."""
     block = planned_api_block(answers)
     legacy_dispatch = block and answers.get("agentDispatch") and not answers.get("decisionOutcomeDms")
-    dispatch = PLANNED_TOKENS["rearAdmiralApiToken"] if legacy_dispatch else ""
+    dispatch = runtime.PLANNED_TOKENS["rearAdmiralApiToken"] if legacy_dispatch else ""
     history = (irc_history_settings() if real and answers["api"] and answers["irc"] == "local"
                and not external_database(answers) else None)
     return run_inputs(answers, members, secret_store, stargate, irc_ref or hashlib.sha1(b"dry-run").hexdigest(), block,
-                      stargate_api, PLANNED_TOKENS["apiToken"] if block else "", history=history,
+                      stargate_api, runtime.PLANNED_TOKENS["apiToken"] if block else "", history=history,
                       dispatch_token=dispatch, hook=hook)
 
 
 def finished_inputs(checked, late):
-    """Setup's saved and registered inputs: the prepared stage's, with late (runtime.apply_late, as the prepared run
-    applies them), and its IRC files re-rooted on the live inputs setup made them in."""
+    """Setup's saved inputs: the completed stage's inputs re-rooted on the live setup inputs."""
     try:
-        config, private, _ = runtime.apply_late(checked.config, checked.private, {"tokens": {}}, late)
+        config, private, _ = runtime.completed_inputs(checked.prepared, late)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
-    for key, block in runtime.irc_tls_paths(config).items():
-        submitted = Path(checked.irc_files[key])
+    for key, block, _ in runtime.prepared_file_paths(config):
+        submitted = Path(checked.file_paths[key])
         block[key] = str(INPUTS / submitted.relative_to(checked.inputs) if submitted.is_relative_to(checked.inputs)
                          else submitted)
+    return config, private
+
+
+def registration_inputs(checked, late):
+    """Registration uses a partial overlay: it obtains credentials not yet available for final apply."""
+    try:
+        config, private, _ = runtime.apply_late(checked.config, checked.private, checked.prepared.extra(), late)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
     return config, private
 
 
@@ -2478,9 +2478,9 @@ def late_values(api, private, token, dispatch_token="", enrolment=None):
     return late
 
 
-def selection_inputs(answers, members, *, real, directory):
+def select(answers, members, *, real, directory, renaming=False):
     """Stage the selected source and build this run's inputs with it, as a dry run and a real run share them:
-    (source, store, hook, config, private)."""
+    checked plan for a dry run, or a Preflight for a real run."""
     stargate = stage_selected(answers["stargateRequest"], dispatch=bool(answers.get("agentDispatch")),
                               directory=directory)
     features = runtime.stargate_features(stargate.path)
@@ -2494,31 +2494,15 @@ def selection_inputs(answers, members, *, real, directory):
     config, private = planned_run_inputs(answers, members, store, stargate, irc_ref=irc_ref, real=real,
                                          stargate_api=fleet_api_choice(answers["stargateApi"], stargate, features),
                                          hook=hook)
-    return stargate, store, hook, config, private
-
-
-def audit_choice(renaming):
-    """(what the check comes before, the audit identity): guided rename audits with the installed identity, as its
-    new accounts are bound only later."""
-    return ("the rename changes anything", "installed") if renaming else ("the API changes", None)
-
-
-def plan_selection(answers, members, *, directory, renaming=False):
-    """The dry run's DryRun and the inputs it checked."""
-    stargate, _, _, config, private = selection_inputs(answers, members, real=False, directory=directory)
-    before, audit = audit_choice(renaming)
-    return preflight(config, private, before=before, quiet=renaming, stargate=stargate, audit=audit), config, private
-
-
-def prepare_selection(answers, members, *, directory, renaming=False):
-    """The real run's complete Preflight, built here alone."""
-    stargate, store, hook, config, private = selection_inputs(answers, members, real=True, directory=directory)
-    before, audit = audit_choice(renaming)
-    handoff, checked, checked_private, irc_files = preflight(
-        config, private, before=before, quiet=renaming, stargate=stargate, prepare=directory.with_name("candidate"),
-        audit=audit)
-    return Preflight(handoff.plan, handoff.source, handoff.directory, checked, checked_private, irc_files, INPUTS,
-                     store, hook)
+    before, audit = ("the rename changes anything", "installed") if renaming else ("the API changes", None)
+    with preflight(config, private, before) as (config_path, secrets_path, secrets_dir):
+        args = config_path, secrets_path, stargate
+        options = dict(secrets_dir=secrets_dir, audit=audit, quiet=renaming)
+        if not real:
+            return installer_plan(*args, **options), config, private
+        prepared = installer_prepare(*args, directory.with_name("candidate"), **options)
+    paths = {key: block[key] for key, block, _ in runtime.prepared_file_paths(config)}
+    return Preflight(prepared, paths, INPUTS, store, hook)
 
 
 def installed_features():
@@ -3121,6 +3105,10 @@ def local_api_block(answers, initiatives, listener):
         # Officers get the API's MCP server at the agent listener, as their own agent records.
         block["agentUrl"] = f"http://{LOOPBACK}:{AGENT_API_PORT}"
     return block
+
+
+def api_settings(api):
+    return {key: value for key, value in (api or {}).items() if key != "initiatives"}
 
 
 def local_signed_api(config):
@@ -3909,8 +3897,7 @@ def register_fleet(registration):
         fields["fleetApiUrl"] = None
     token = api_token(answers)
     try:
-        fleet = fleet_records.register(lambda method, path, body: api_call(token, method, path, body), fields, records,
-                                       say=say)
+        fleet_records.register(lambda method, path, body: api_call(token, method, path, body), fields, records, say=say)
     except fleet_records.Refused as error:
         raise SetupError(str(error)) from None
     registered = answers.setdefault("registeredFleets", {}).setdefault(slug, {})
@@ -4353,14 +4340,15 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None):
     if checked is None:
         if answers.get("localDemo") and not args.dry_run:
             local_demo_network_user()
-        if args.dry_run:
-            checked, planned_config, planned_private = plan_selection(answers, members, directory=scratch / "stargate")
-        else:
-            checked = prepare_selection(answers, members, directory=scratch / "stargate")
-    teams_user = checked.plan.teams_user
+        checked = select(answers, members, real=not args.dry_run, directory=scratch / "stargate")
+    if args.dry_run:
+        plan, planned_config, planned_private = checked
+    else:
+        plan = checked.plan
+    teams_user = plan.teams_user
     check_teams_metadata_user(answers, teams_user)
     if not args.dry_run:
-        answers["stargate"] = checked.source.pin()  # The resolved pin is saved; the request was this run's.
+        answers["stargate"] = checked.prepared.source.pin()  # The resolved pin is saved; the request was this run's.
         return configure(args, staging, checked, answers, saved, members, ingress, certificates, operator, record)
     if ingress:
         save_answers(answers)
@@ -4437,6 +4425,12 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
         if answers["api"]:
             run(HERE / "docker.sh")
             dev_auth = api_up(answers, secret_store, checked.hook, args.migrate)
+            if dev_auth:
+                api_block = local_api_block(answers, [], agent_listener_enabled())
+                if local_signing:
+                    api_block["enrolment"] = True
+            require(api_settings(api_block) == api_settings(checked.config.get("api")),
+                    "The API configuration changed after preflight; re-run setup.")
             if local_irc and not external_database(answers):
                 history_database(secret_store, managed_agentsview(answers))
             elif local_irc:
@@ -4462,15 +4456,13 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
                 if initiative:
                     answers.update(initiativeId=initiative)
                     save_answers(answers)
-                api_block = local_api_block(answers, [initiative] if initiative else [], agent_listener_enabled())
+                api_block["initiatives"] = [initiative] if initiative else []
                 # Register the fleet, its channels, ships and officers now: agent dispatch signs in as the rear
                 # admiral's agent record. The installer's 'fleetctl register' sends the same records again, and
                 # assigns the initiative when it belongs to no fleet; setup adds this fleet to an explicitly chosen initiative.
                 # The records are validated as the fleet is installed, signed access included (fleetCheckout needs it);
                 # the administrator's token stays this call's own credential.
-                if local_signing:
-                    api_block["enrolment"] = True
-                records = register_own(token, *finished_inputs(checked, late_values(api_block, checked.private, token)))
+                records = register_own(token, *registration_inputs(checked, late_values(api_block, checked.private, token)))
                 if initiative and (adopt or api_block.get("enrolment")):
                     adopt_initiative(token, answers["slug"], initiative, adopt=adopt)
                 if api_block.get("enrolment"):
@@ -4498,14 +4490,14 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
             # and check each sign-in.
             check_certificates(answers, members, certificates, operator, register=True)
 
-        # Setup's own inputs and the prepared run take the same late values by the same rule (runtime.apply_late):
+        # Setup's saved inputs and the prepared run take the same late values through runtime.completed_inputs:
         # the installer reads no live input, only its prepared stage and these values, so the guard ends here.
         late = late_values(api_block, checked.private, token, dispatch_token, enrolment)
         config, private = finished_inputs(checked, late)
         write_fleet(config_path, config)
         write_json(secrets_path, private)
         GUARD = None
-        installer_apply(directory=checked.directory, late=late)
+        installer_apply(checked.prepared, late)
         # What was installed, which every later step goes by.
         installed = read_json(FLEET_ETC / FLEET_CONFIG, {}) or {}
         if not answers["api"]:
@@ -4656,17 +4648,17 @@ def isolation_args(answers, members, access, ingress=None, *, api_site, teams_us
         # Keep the legacy port restricted even when it is off. Admit officers only while setup enables it.
         args += ["--operator-only-port", str(AGENT_API_PORT)]
         if listener:
-            for user in officer_users({"members": members}):
+            for user in officer_users(members):
                 args += ["--port-user", f"{AGENT_API_PORT}:{user}"]
     for user in metadata_users(answers, teams_user):
         args += ["--metadata-user", user]
     return args
 
 
-def officer_users(config):
+def officer_users(members):
     """Configured officers whose Linux accounts belong to the fleet."""
     users = []
-    for person in config.get("members", []):
+    for person in members:
         user, home = runtime.officer_account(person)
         try:
             current = pwd.getpwnam(user)
@@ -4802,17 +4794,15 @@ def check_switch(answers, staged_path, *, dry_run, certificates=None):
             members = roster(switch, rear, captains)
             update_toolchains(args, switch)
             try:
-                if dry_run:
-                    checked, _, _ = plan_selection(switch, members, directory=staged_path, renaming=True)
-                else:
-                    checked = prepare_selection(switch, members, directory=staged_path, renaming=True)
+                checked = select(switch, members, real=not dry_run, directory=staged_path, renaming=True)
+                plan = checked[0] if dry_run else checked.plan
                 if not dry_run:
-                    check_teams_metadata_user(switch, checked.plan.teams_user)
+                    check_teams_metadata_user(switch, plan.teams_user)
             except SetupError as error:
                 raise SetupError(f"{error} The rename stops here. Nothing was changed.") from None
         finally:
             INPUTS = original
-    crews = checked.plan.crew
+    crews = plan.crew
     if not crews:
         return checked, []
     return checked, ["crew after the switch, by ship (name, ID, model family and slot):"] + [
@@ -5103,20 +5093,18 @@ def require_audit_access(answers, checked):
         officer = cfg["members"][0]["id"]
         bundles = {}
         if cfg["irc"]["auth"] == "certificate":
-            path = checked.directory / "irc-certs" / f"{officer}.pem"
-            bundle = runtime.read_irc_bundle(path)
+            bundle = checked.prepared.irc_bundle(officer)
             require(bundle is not None, "The prepared rear admiral certificate is missing.")
             bundles[officer] = bundle
-        runtime.check_remote_audit(cfg, bundles, join=True)
+        runtime.require_audit_join(cfg, runtime.audit_signer(cfg, bundles, installed=False))
     except runtime.Invalid as error:
         raise SetupError(f"{error} {unchanged}") from None
     say(f"{cfg['members'][0]['account']} signs in and can join the Fleet Audit channel {cfg['irc']['auditChannel']}")
 
 
-def rename_irc_passwords(answers, members, store=None):
+def rename_irc_passwords(answers, members, store):
     """A shared IRC server that seeds accounts from each fleet's bundle: write the bundle with the new accounts
     and stop until they sign in with their passwords. The old accounts stay in Ergo until dropped."""
-    store = store or Secrets(answers["slug"], answers.get("keyVault"))
     plain = {**answers, "officerNames": "plain"}
     bundle = irc_bundle(plain, members, store)
     host, port, ca = answers["ircHost"], answers["ircPort"], answers.get("ircCa")

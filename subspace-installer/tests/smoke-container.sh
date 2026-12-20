@@ -143,6 +143,7 @@ sha256sum --check "$work/old-watcher"
 ) > "$work/before"
 "$installer" upgrade --no-systemd > "$work/repeat"
 [[ $(jq -r .entrypoint "$etc/gateway.json") == "$repaired/src/main.ts" ]]
+[[ ! -e $state/stargate-activated && -d $stargate ]]  # Render alone neither activates nor prunes.
 git -C "$repaired" diff --exit-code HEAD
 sha256sum --check "$work/old-watcher"
 if grep -Eq '(^Installed|bun install|apt-get)' "$work/repeat"; then

@@ -1180,6 +1180,15 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
                                 {**secrets_for("atlas", "ouzel", "vireo"), "apiToken": "aaa.bbb.admin"})}
 
     def render_mode(self, config, secrets):
+        source = setup_stubs.installed_source(runtime.validate(config, secrets))
+        receipt = source.path / runtime.stargate_source_tools.BUILD_RECEIPT
+        receipt.parent.mkdir(exist_ok=True)
+        bun = source.path / runtime.stargate_source_tools.BUN
+        bun.write_text("fixture Bun\n")
+        bun.chmod(0o755)
+        receipt.write_text(json.dumps({"source": source.pin(), "release": "", "bunAsset": "a" * 64,
+                                       "bunDigest": runtime.stargate_source_tools.file_digest(bun),
+                                       "lockDigest": "b" * 64, "files": {}}) + "\n")
         servers = {4096 + index: FakeOpenCode() for index in range(3)}
         with patch.object(runtime.sessions, "OpenCode",
                           side_effect=lambda url, _password: servers[int(url.rsplit(":", 1)[1])]), \
