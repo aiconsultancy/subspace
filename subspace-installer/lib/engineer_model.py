@@ -12,6 +12,7 @@ from fleet_validate import UNIT
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
+STATE = Path("/var/lib/subspace-fleet")
 MODEL_AGENT = "engineer"
 MODEL_STEPS = 8
 GATEWAY = "subspace-fleet-gateway.service"

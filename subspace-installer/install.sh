@@ -6,10 +6,19 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 scratch=
 impeccable_stage=
 installer_lock_busy=false
+clean_scratch() {
+    if [[ -n $scratch ]]; then
+        rm -rf -- "$scratch" || return
+        scratch=
+    fi
+    if [[ -n $impeccable_stage ]]; then
+        rm -rf -- "$impeccable_stage" || return
+        impeccable_stage=
+    fi
+}
 finish_install() {
     local code=$?
-    [[ -z $scratch ]] || rm -rf -- "$scratch" || code=1
-    [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
+    clean_scratch || code=1
     # Reserve 75 for contention on this installer's lock, not a child's EX_TEMPFAIL.
     if (( code == 75 )) && ! "$installer_lock_busy"; then code=1; fi
     exit "$code"
@@ -156,6 +165,7 @@ revoke_request_grant() {
         [[ -e $etc || -L $etc ]] || return 0
         # A listener can admit only with a valid lock. If one exists, wait for the authorised operations to finish.
         if [[ -f $request_grant.lock && ! -L $request_grant.lock ]]; then
+            # Same exclusive wait as engineer_grant.EXCLUSIVE_WAIT.
             exec 8<"$request_grant.lock" && flock -x -w 15 8 || return
         fi
         rm -f -- "$request_grant" "$@" && sync -- "$etc"
@@ -178,6 +188,7 @@ finalise_install() {
     # Fleet activation is complete independently of admission. A changed grant remains guarded through this sync.
     rm -f -- "$state/pending-fleet-checkouts" "$state/pending" && sync -- "$state" || return
     (( admission_error == 0 )) || return "$admission_error"
+    clean_scratch || return
     python3 -B "$app/lib/engineer_admission.py" finish
 }
 
@@ -668,4 +679,4 @@ python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the mem
 if ! "$no_systemd"; then
     finalise_install "${grant_options[@]}"
 fi
-printf 'Fleet installation complete.\n'
+printf 'Fleet installation complete.\n' || true

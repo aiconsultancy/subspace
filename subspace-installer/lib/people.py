@@ -1,6 +1,6 @@
 """Resolve the fleet's people and keep their UIDs separate from service accounts."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 import pwd
 from pwd import struct_passwd
@@ -14,6 +14,12 @@ class Accounts:
     def __init__(self):
         self.by_name = cache(pwd.getpwnam)
         self.by_uid = cache(pwd.getpwuid)
+
+    def owns(self, uid, name):
+        try:
+            return self.by_uid(uid).pw_name == name and self.by_name(name).pw_uid == uid
+        except (KeyError, OSError):
+            return False
 
 
 def slack_model_proxy_users(cfg):
@@ -29,10 +35,9 @@ def slack_model_proxy_uids(users, accounts):
                 "A Slack participant's modelProxyUser must be its dedicated service account.")
         try:
             uid = accounts.by_name(user).pw_uid
-            primary_name = accounts.by_uid(uid).pw_name
         except KeyError:
             raise Invalid(f"Create the Slack participant service account {user} before the installer upgrade.") from None
-        require(uid != 0 and primary_name == user,
+        require(uid != 0 and accounts.owns(uid, user),
                 "A Slack participant's modelProxyUser needs its own unprivileged UID.")
         uids.add(uid)
     return uids
@@ -69,6 +74,10 @@ def resolve(inputs, *, state, strict, accounts):
                       fleet_service_uids(state, strict=strict))
 
 
+def with_registered(hosts, state):
+    return replace(hosts, registered=fleet_service_uids(state, strict=True))
+
+
 def overlay_users(sites):
     return sorted({site["overlayUser"] for site in sites if site.get("overlayUser")})
 
@@ -88,10 +97,6 @@ def gateway_account(user, accounts):
         return accounts.by_name(user)
     except KeyError:
         raise Invalid("The loopbackGateway account does not exist.") from None
-
-
-def check_service_uids(uids, services, label):
-    require(not uids & services, f"Fleet service and model proxy UIDs cannot be {label}.")
 
 
 def gateway_protected(hosts):

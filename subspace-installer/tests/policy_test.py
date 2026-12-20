@@ -3020,7 +3020,7 @@ class OfficerSlackTests(unittest.TestCase):
             hosts = people.resolve(people.inputs({**cfg, "operators": ["fixture-participant"]}), state=runtime.STATE,
                                    strict=False, accounts=people.Accounts())
             with self.assertRaisesRegex(Invalid, "cannot be operators"):
-                people.check_service_uids(hosts.operators, hosts.proxies, "operators")
+                runtime.check_network_hosts(cfg, hosts)
 
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]
@@ -4317,7 +4317,8 @@ class PayloadInstallTests(unittest.TestCase):
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        cleanup = re.search(r"(?ms)^finish_install\(\) \{\n.*?^}\n", script).group(0)
+        cleanup = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^}}\n", script).group(0)
+                          for name in ("clean_scratch", "finish_install"))
         acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
         self.assertIn("\nacquire_install_lock /run/lock/subspace-fleet.lock\n", script)
         program = ('scratch= impeccable_stage= installer_lock_busy=false wait_for_install_lock=false\n'

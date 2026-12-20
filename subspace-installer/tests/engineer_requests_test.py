@@ -22,7 +22,6 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_admission  # noqa: E402
-import engineer_request_install  # noqa: E402
 import engineer_grant  # noqa: E402
 from engineer_grant import encode as encode_grant  # noqa: E402
 from engineer_install_test import enabled  # noqa: E402
@@ -118,7 +117,7 @@ class Fixture(unittest.TestCase):
                         patch.object(engineer_grant, "engineer_gid", return_value=os.getgid())):
             patcher.start()
             self.addCleanup(patcher.stop)
-        names = patch.object(intake, "account_name", lambda uid: self.names.get(uid))
+        names = patch.object(people.Accounts, "owns", lambda _, uid, name: self.names.get(uid) == name)
         names.start()
         self.addCleanup(names.stop)
 
@@ -253,7 +252,7 @@ class RequestsTest(Fixture):
             cfg = {**enabled(), "operators": ["viewer"]}
             hosts = people.resolve(people.inputs(cfg), state=self.path, strict=True, accounts=people.Accounts())
             self.assertEqual(hosts.operators, {OPERATOR})
-            requests = engineer_request_install.fresh(engineer_admission.policy({"enabled": True}), people.Accounts())
+            requests = engineer_admission.fresh(engineer_admission.policy({"enabled": True}), people.Accounts())
             self.assertEqual(requests, {0: "root"})
             self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", requests),
                                            credentials=lambda _: OPERATOR))
@@ -269,7 +268,7 @@ class RequestsTest(Fixture):
             return json.dumps(submission()).encode() + b"\n"
 
         conn.recv.side_effect = guarded_body
-        with patch.object(intake, "account_name", return_value="example-operator"):
+        with patch.object(people.Accounts, "owns", return_value=True):
             self.assertFalse(intake.handle(conn, journal, path, credentials=lambda _: OPERATOR))
         self.assertEqual([json.loads(call.args[0]) for call in conn.sendall.call_args_list],
                          [{"reply": "ready"}, {"reply": "retry"}])
@@ -293,8 +292,8 @@ class RequestsTest(Fixture):
             try:
                 self.assertTrue(waiting.wait(2), "the request is waiting for SQLite's write lock")
                 # The caller would still be authorised under the new grant, but not while it is provisional.
-                with engineer_grant.admission_lock(self.grant_file, exclusive=True):
-                    engineer_admission.commit_request_grant({**GRANT, 1705: "example-added"}, path=self.grant_file)
+                with engineer_admission.exclusive_lock(self.grant_file):
+                    engineer_admission.replace({**GRANT, 1705: "example-added"}, self.grant_file, raise_guard=True)
                 self.assertTrue(intake.describe()["publicationGuard"])
             finally:
                 writer.rollback()

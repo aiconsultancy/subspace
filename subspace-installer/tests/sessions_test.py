@@ -817,8 +817,8 @@ class InstalledFleet(unittest.TestCase):
             self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "a failed install never widens the grant")
             runtime.render(cfg, extra)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "render never publishes the grant")
-        inputs = self.etc / runtime.engineer_request_install.REQUEST_INPUT
-        inputs.write_text(json.dumps(runtime.engineer_request_install.admission_input(cfg["engineer"],
+        inputs = self.etc / runtime.engineer_admission.REQUEST_INPUT
+        inputs.write_text(json.dumps(runtime.engineer_admission.admission_input(cfg["engineer"],
                                                                                      runtime.people.inputs(cfg)).to_json()))
         inputs.chmod(0o600)
         with passwd({"maintainer": 1700}):
@@ -837,7 +837,8 @@ class InstalledFleet(unittest.TestCase):
         config.pop("engineer")
         self.render(config, secrets)
         self.assertTrue(grant_path.exists(), "render itself leaves grant transitions to the installer")
-        runtime.engineer_admission.publish({}, path=grant_path)
+        with runtime.engineer_admission.exclusive_lock(grant_path):
+            runtime.engineer_admission.replace({}, grant_path, raise_guard=False)
         self.assertFalse(grant_path.exists())
         self.assertFalse((drop_ins / "ss-fleet-engineer").exists())
         self.assertNotIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())

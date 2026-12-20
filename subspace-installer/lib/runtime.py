@@ -3,7 +3,6 @@
 
 import base64
 from contextvars import ContextVar
-from dataclasses import replace
 import difflib
 import fcntl
 import grp
@@ -35,7 +34,6 @@ import engineer_admission
 import engineer_grant
 import engineer_install
 import engineer_model
-import engineer_request_install
 from fleet_proxy import PROXY_KEY_ENV
 import fleet_records
 import fleet_checkout
@@ -61,7 +59,7 @@ from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
 APP = Path("/opt/subspace-fleet")
 ETC = Path("/etc/subspace-fleet")
-STATE = Path("/var/lib/subspace-fleet")
+STATE = engineer_model.STATE
 SYSTEMD = Path("/etc/systemd/system")
 TRACK_INSTALL_CHANGES = ContextVar("track_install_changes", default=True)
 PREFIX = "subspace-fleet-"
@@ -5289,11 +5287,11 @@ def render(cfg, extra, prune=False, *, install=True):
     if cfg["engineer"]:
         check_engineer_identity(real=True)
         engineer_install.check_sudo()
-        render_fleet(cfg, extra, prune, install=install)
-        engineer_install.grant_sudo(write)
     else:
         engineer_install.revoke_sudo()
-        render_fleet(cfg, extra, prune, install=install)
+    render_fleet(cfg, extra, prune, install=install)
+    if cfg["engineer"]:
+        engineer_install.grant_sudo(write)
 
 
 def render_fleet(cfg, extra, prune, *, install: bool):
@@ -5302,11 +5300,19 @@ def render_fleet(cfg, extra, prune, *, install: bool):
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
+    hosts = None
     if install:
         accounts = people.Accounts()
-        hosts = people.resolve(people.inputs(cfg), state=STATE, strict=True, accounts=accounts)
+
+        def network_hosts(_current):
+            return people.resolve(people.inputs(cfg), state=STATE, strict=True, accounts=accounts)
+
+        _, hosts = engineer_admission.checked_retained(engineer_grant.PATH, accounts, network_hosts)
         check_network_hosts(cfg, hosts)
     provision_accounts(cfg)
+    if hosts is not None:
+        accounts = people.Accounts()  # Recheck retained passwd pairs after registration, not from the pre-write cache.
+        hosts = rendered_hosts(hosts, accounts)
     write(slug_path, cfg["slug"] + "\n")
     roots = captain_roots(cfg)
     pins = captain_pins(cfg, roots)
@@ -5592,7 +5598,7 @@ def render_fleet(cfg, extra, prune, *, install: bool):
         units.append(web_unit)
     # Checkout changes keep the installed listeners and network policy.
     if install:
-        units.insert(0, render_firewall(cfg, ports, rendered_hosts(hosts, accounts), collector_uid))
+        units.insert(0, render_firewall(cfg, ports, hosts, collector_uid))
     else:
         units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
@@ -5828,7 +5834,8 @@ def compose(args):
 
 def check_network_hosts(cfg, hosts):
     """Network preflight only: validate dashboard operators, dedicated proxies and the bind-capable gateway."""
-    people.check_service_uids(hosts.operators, hosts.registered | hosts.proxies, "operators")
+    require(not hosts.operators & (hosts.registered | hosts.proxies),
+            "Fleet service and model proxy UIDs cannot be operators.")
     if gateway := cfg["loopbackGateway"]:
         web.gateway_uid(gateway, hosts.gateway, people.gateway_protected(hosts))
     web.check_listeners(cfg["sites"])
@@ -5836,15 +5843,17 @@ def check_network_hosts(cfg, hosts):
 
 def rendered_hosts(hosts, accounts):
     """All render-time service UIDs are now known, but their roles have not been activated."""
-    registered = people.fleet_service_uids(STATE, strict=True)
-    added = registered - hosts.registered
-    hosts = replace(hosts, registered=registered)
-    engineer_request_install.guard_if_retained_conflict(engineer_grant.PATH, hosts, accounts)
-    people.check_service_uids(hosts.operators, added, "operators")
-    people.check_service_uids(hosts.proxies, added, "model proxy accounts")
-    if hosts.gateway:
-        people.check_service_uids({hosts.gateway.pw_uid}, added, "the loopback gateway")
-    return hosts
+    def added_hosts(_current):
+        registered = people.with_registered(hosts, STATE)
+        added = registered.registered - hosts.registered
+        require(not registered.operators & added, "Fleet service UIDs cannot be operators.")
+        require(not registered.proxies & added, "Fleet service UIDs cannot be model proxy accounts.")
+        require(not registered.gateway or registered.gateway.pw_uid not in added,
+                "A fleet service UID cannot be the loopback gateway.")
+        return registered
+
+    _, checked = engineer_admission.checked_retained(engineer_grant.PATH, accounts, added_hosts)
+    return checked
 
 
 def checked_config(directory):
@@ -5902,14 +5911,8 @@ def check_inputs(cfg, saved_config, *, installed_only):
         require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"], installed_only=installed_only)
 
 
-COMMANDS = {"usage-guard-summary": usage_guard_summary, "render": render_command}
-
-
 def main(args):
     verb, *tail = args
-    if verb in COMMANDS:
-        COMMANDS[verb](tail)
-        return
     # install.sh --dry-run --no-systemd: the plan says what a run that leaves systemd and swap alone would do.
     managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
     if not managed:
@@ -5917,7 +5920,7 @@ def main(args):
     if verb in {"prepare", "plan"}:
         # Real installs have already narrowed the grant against this config snapshot under the installer lock.
         preparing = verb == "prepare"
-        tail, reapply = engineer_request_install.reapply_args(tail)
+        tail, reapply = engineer_admission.reapply_args(tail)
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         saved_config, prior = installed_fleet_config(ETC / "fleet.json")
         cfg = validate(config, private, installed=prior)
@@ -5949,12 +5952,20 @@ def main(args):
         # Both checks use this phase's same passwd lookups. Publication repeats only the requester check.
         host_inputs = people.inputs(cfg)
         accounts = people.Accounts()
-        hosts = people.resolve(host_inputs, state=STATE, strict=preparing, accounts=accounts)
-        inputs = engineer_request_install.admission_input(cfg["engineer"], host_inputs)
-        requests = engineer_request_install.configured_requests(inputs.users, reapply=reapply,
-                                                                path=engineer_grant.PATH, accounts=accounts)
+
+        def network_hosts(_current):
+            return people.resolve(host_inputs, state=STATE, strict=preparing, accounts=accounts)
+
+        if preparing:
+            current, hosts = engineer_admission.checked_retained(engineer_grant.PATH, accounts, network_hosts)
+        else:
+            current = engineer_admission.retained_file(engineer_grant.PATH)
+            hosts = network_hosts(current)
+        inputs = engineer_admission.admission_input(cfg["engineer"], host_inputs)
+        requests = engineer_admission.configured_requests(inputs.users, reapply=reapply,
+                                                          current=current, accounts=accounts)
         check_network_hosts(cfg, hosts)
-        engineer_request_install.check_eligible(requests, hosts)
+        engineer_admission.check_eligible(requests, hosts)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:
@@ -5973,7 +5984,7 @@ def main(args):
             print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
         if preparing:
             stage = Path(tail[2])
-            (stage / engineer_request_install.REQUEST_INPUT).write_text(json_text(inputs.to_json()))
+            (stage / engineer_admission.REQUEST_INPUT).write_text(json_text(inputs.to_json()))
             if cfg["irc"]["mode"] == "local":
                 config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
             (stage / "fleet.json").write_text(json_text(config))
@@ -6113,6 +6124,10 @@ def main(args):
             for line in memory_lines(cfg, managed=managed):
                 print(line)
             print("\n".join(irc_sign_in(cfg, bundles, installed=False)))
+    elif verb == "render":
+        render_command(tail)
+    elif verb == "usage-guard-summary":
+        usage_guard_summary(tail)
     elif verb == "commission":
         existing = tail[1:] == ["existing"]
         commission(tail[0] == "true", existing=existing,

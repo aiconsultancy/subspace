@@ -19,7 +19,6 @@ from engineer_install_test import enabled
 import durable_file
 import engineer_admission as admission
 import engineer_grant as grant
-import engineer_request_install as transitions
 from fixture import passwd
 from policy_test import example_config, officer_secrets
 import people
@@ -32,7 +31,7 @@ LIB = Path(runtime.__file__).parent
 
 def fresh_requests(cfg):
     settings = cfg["engineer"]
-    return transitions.fresh(frozenset(settings["requestUsers"]) if settings else None, people.Accounts())
+    return admission.fresh(frozenset(settings["requestUsers"]) if settings else None, people.Accounts())
 
 
 def write_json(path, data):
@@ -46,7 +45,7 @@ class GrantTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.path = self.root / grant.FILENAME
-        self.inputs = self.root / transitions.REQUEST_INPUT
+        self.inputs = self.root / admission.REQUEST_INPUT
         contexts = ExitStack()
         self.addCleanup(contexts.close)
         contexts.enter_context(patch.multiple(runtime, ETC=self.root, STATE=self.root))
@@ -68,7 +67,7 @@ class GrantTests(unittest.TestCase):
             fresh_requests(cfg)
         with passwd({}), self.assertRaisesRegex(Invalid, "must name an existing Linux account"):
             fresh_requests(cfg)
-        self.assertEqual(transitions.fresh(None, people.Accounts()), {})
+        self.assertEqual(admission.fresh(None, people.Accounts()), {})
         for users, message in (("maintainer", "must be an array"), (["ss-service"], "cannot name fleet service users"),
                                (["bad name"], "Linux username"), ([True], "Linux username")):
             with self.subTest(users=users), self.assertRaisesRegex(Invalid, message):
@@ -77,7 +76,8 @@ class GrantTests(unittest.TestCase):
     def test_narrow_can_run_without_the_runtime_or_a_passwd_lookup(self):
         isolated = self.root / "minimal"
         isolated.mkdir()
-        for name in ("durable_file.py", "engineer_admission.py", "engineer_grant.py", "fleet_validate.py"):
+        for name in ("durable_file.py", "engineer_admission.py", "engineer_grant.py", "fleet_validate.py",
+                     "engineer_model.py", "people.py"):
             shutil.copyfile(LIB / name, isolated / name)
         runner = """
 import os, sys
@@ -110,7 +110,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
                 result = subprocess.run([sys.executable, "-B", "-c", runner, isolated, self.path, self.inputs],
                                         capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, code, result.stderr)
-                self.assertEqual(grant.load(self.path), expected)
+                self.assertEqual(grant.effective(self.path), expected)
                 if b"ss-atlas" in content:
                     self.assertIn(b"cannot name fleet service users", result.stderr)
 
@@ -127,13 +127,13 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         sites = [{"name": "fixture", "overlayUser": "overlay-node"}]
         with passwd({"maintainer": 1700, "overlay-node": 1700}):
             with self.assertRaisesRegex(Invalid, "overlayUser overlay-node shares a UID"):
-                transitions.check_eligible(fresh_requests(cfg), self.hosts({**cfg, "sites": sites}))
+                admission.check_eligible(fresh_requests(cfg), self.hosts({**cfg, "sites": sites}))
             operator = {**cfg, "sites": sites, "operators": ["maintainer"], "engineer": None}
             with patch.object(runtime.web, "check_listeners"):
                 runtime.check_network_hosts(operator, self.hosts(operator))
             (identity / "gateway").write_text("1700\n")
             with self.assertRaisesRegex(Invalid, "Fleet service and model proxy UIDs cannot be"):
-                transitions.check_eligible(fresh_requests(cfg), self.hosts(cfg))
+                admission.check_eligible(fresh_requests(cfg), self.hosts(cfg))
         with passwd({"maintainer": 1700, "viewer-alias": 1700}), \
                 patch.object(people.pwd, "getpwuid", side_effect=AssertionError("dashboard only needs UIDs")):
             off = {**cfg, "operators": ["viewer-alias"], "engineer": None}
@@ -145,10 +145,10 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         with passwd({"maintainer": 1700}):
             cfg = {**enabled(), "loopbackGateway": {"user": "maintainer", "port": 1}}
             with self.assertRaisesRegex(Invalid, "loopbackGateway account cannot be an Engineer request user"):
-                transitions.check_eligible({1700: "maintainer"}, self.hosts(cfg))
+                admission.check_eligible({1700: "maintainer"}, self.hosts(cfg))
         with passwd({"proxy-account": 1700}):
             with self.assertRaisesRegex(Invalid, "Fleet service and model proxy UIDs cannot be"):
-                transitions.check_eligible({1700: "maintainer"}, people.HostPeople(set(), {1700}, {}, None, set()))
+                admission.check_eligible({1700: "maintainer"}, people.HostPeople(set(), {1700}, {}, None, set()))
 
     def test_service_identity_is_resolved_once_when_used_for_more_than_one_exclusion(self):
         with passwd({"fixture-service": 1700}), \
@@ -174,7 +174,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         cfg = enabled(requestUsers=["departed"])
         for install in (False, True):
             with (patch.object(runtime, "check_crew_ids"),
-                  patch.object(transitions, "fresh", side_effect=AssertionError("resolved a requester")),
+                  patch.object(admission, "fresh", side_effect=AssertionError("resolved a requester")),
                   patch.object(people, "resolve", return_value=people.HostPeople(set(), set(), {}, None, set())) as resolve,
                   patch.object(runtime, "provision_accounts", side_effect=Invalid("provisioning sentinel")),
                   self.assertRaisesRegex(Invalid, "provisioning sentinel")):
@@ -184,11 +184,12 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
     def test_publication_is_checked_at_the_grant_path_without_network_preflight(self):
         cfg = {**enabled(requestUsers=["maintainer"]), "operators": ["departed"],
                "loopbackGateway": {"user": "gateway", "port": 65535}}
-        inputs = transitions.admission_input(cfg["engineer"], people.inputs(cfg))
+        inputs = admission.admission_input(cfg["engineer"], people.inputs(cfg))
         self.assertEqual(inputs.to_json(), {"users": ["maintainer"], "proxies": [], "overlays": [], "gateway": "gateway"})
         write_json(self.inputs, inputs.to_json())
         self.path.write_bytes(b"\xff")
-        self.assertEqual(grant.effective(self.path), {})
+        with self.assertRaises(ValueError):
+            grant.effective(self.path)
         with (passwd({"maintainer": 1700, "gateway": 1800}),
               patch.object(runtime, "validate", side_effect=AssertionError("revalidated the fleet")),
               patch.object(runtime.web, "gateway_uid", side_effect=AssertionError("checked the bind port"))):
@@ -216,6 +217,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
                   patch.object(people.pwd, "getpwnam", side_effect=AssertionError("looked up a name"))):
                 self.publish(*options)
             self.assertFalse(self.path.exists())
+        self.assertEqual(grant.lock_health(self.path), "ready")
         for invalid in ({1700: "Bad Name"}, {2**32 - 1: "maintainer"}, {"1700": "maintainer"},
                         {uid: "a" * 32 for uid in range(1, 3000)}):
             with self.assertRaisesRegex(ValueError, "Malformed local request grant"):
@@ -225,13 +227,13 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         self.path.write_text(GRANT_TEXT)
         grant.guard_path(self.path).touch()
         with passwd({"maintainer": 1700}):
-            args = {"path": self.path, "accounts": people.Accounts()}
-            self.assertEqual(transitions.configured_requests(["maintainer"], reapply=True, **args), {0: "root"})
-            fresh = transitions.configured_requests(["maintainer"], reapply=False, **args)
-            with grant.admission_lock(self.path, exclusive=True):
-                admission.commit_request_grant(fresh, path=self.path)
+            args = {"current": admission.retained_file(self.path), "accounts": people.Accounts()}
+            self.assertEqual(admission.configured_requests(["maintainer"], reapply=True, **args), {0: "root"})
+            fresh = admission.configured_requests(["maintainer"], reapply=False, **args)
+            with admission.exclusive_lock(self.path):
+                admission.replace(fresh, self.path, raise_guard=True)
             self.assertTrue(grant.guarded(self.path))
-            admission.finish_request_grant(self.path)
+            admission.finish(self.path)
         self.assertFalse(grant.guarded(self.path))
         self.assertEqual(grant.effective(self.path), {0: "root", 1700: "maintainer"})
 
@@ -246,6 +248,23 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         self.assertTrue(os.path.samestat(before, self.path.stat()))
         self.assertTrue(os.path.samestat(lock_before, lock.stat()))
         self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o640)
+
+    def test_listener_unit_uses_the_group_that_can_read_the_lock(self):
+        unit = runtime.engineer_install.unit_files(self.root, self.root, self.root)[runtime.engineer_model.ENGINEER_SERVICE]
+        self.assertIn(f"Group={grant.LOCK_GROUP}", unit.splitlines())
+        # A privileged test can also prove group-only access with a separate UID. In a user-run suite, check
+        # the same group/mode contract and use the listener's actual read-only opener.
+        gid = 1700 if os.geteuid() == 0 else os.getegid()
+        with patch.object(grant, "engineer_gid", return_value=gid):
+            with admission.exclusive_lock(self.path):
+                pass
+            self.assertEqual(grant.lock_health(self.path), "ready")
+        lock = grant.lock_path(self.path)
+        self.assertEqual((lock.stat().st_gid, stat.S_IMODE(lock.stat().st_mode)), (gid, 0o640))
+        if os.geteuid() == 0:
+            self.root.chmod(0o711)
+            subprocess.run([sys.executable, "-B", "-c", "import sys; open(sys.argv[1], 'rb').close()", lock],
+                           user=1701, group=gid, extra_groups=[], check=True, timeout=5)
 
     def test_operator_proxy_overlap_is_rejected_before_render_can_write(self):
         cfg = enabled()
@@ -276,14 +295,15 @@ class LifecycleTests(unittest.TestCase):
     def test_snapshot_and_real_grant_commands_across_install_failures_and_reapply(self):
         installer = (LIB.parent / "install.sh").read_text()
         lifecycle = "\n".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}", installer).group(0)
-                              for name in ("revoke_request_grant", "prepare_request_grant", "finalise_install"))
+                              for name in ("clean_scratch", "revoke_request_grant", "prepare_request_grant", "finalise_install"))
         start = installer.index("    scratch=$(mktemp -d) ||")
         stage_config = dedent(installer[start:installer.index("    check_secrets_directory\n", start)])
         for failure, reapply in (("bootstrap", False), ("check", False), ("activation", False),
                                  ("reader", False), ("malformed", False),
                                  ("commission", False), ("grant", False), ("none", False), ("none", True),
                                  ("sync", False), ("cleanup", False), ("off", False), ("guard", False),
-                                 ("retained-render", False), ("retained-final", False),
+                                 ("retained-render", False), ("retained-final", False), ("scratch-cleanup", False),
+                                 ("unreadable-prepare", False), ("unreadable-registered", False),
                                  ("unverifiable", True), ("snapshot", False)):
             with self.subTest(failure=failure, reapply=reapply), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
@@ -385,7 +405,7 @@ with (patch.multiple(runtime, ETC=etc, STATE=root, APP=root, SESSIONS=root / "se
             sys.exit(str(error))
 ''')
                 shell = f'''
-state=$2 failure=$3 here=$state/checkout app=$state/app etc=$state/etc
+state=$2 failure=$3 here=$state/checkout app=$state/app etc=$state/etc impeccable_stage=
 request_grant=$etc/engineer-requests.json
 export TMPDIR=$state
 umask 077
@@ -403,6 +423,13 @@ sync() {{
     fi
     command sync "$@"
 }}
+rm() {{
+    if [[ $failure == scratch-cleanup && $1 == -rf && ${{*: -1}} == "$scratch" ]]; then
+        [[ -f $request_grant.publishing ]] || die 'scratch cleanup was not guarded'
+        return 1
+    fi
+    command rm "$@"
+}}
 install() {{
     if [[ $failure == snapshot && ${{*: -1}} == */input-fleet.json ]]; then return 1; fi
     command install "$@"
@@ -416,11 +443,13 @@ cp "$state/edited.json" "$state/source.json"
 [[ $failure != bootstrap ]] || exit 6
 options=()
 if {str(reapply).lower()}; then options+=(--reapply); fi
+if [[ $failure == unreadable-prepare ]]; then echo invalid > "$state/identity/fixture-service"; fi
 python3 "$here/lib/runtime.py" prepare "$config" "$etc/secrets.json" "$scratch" "$state/supplied" false "${{options[@]}}"
 install -m 0600 "$scratch/fleet.json" "$etc/fleet.json"
 install -m 0600 "$scratch/secrets.json" "$etc/secrets.json"
 [[ $failure != check ]] || exit 7
 if [[ $failure == retained-render ]]; then echo 1700 > "$state/identity/fixture-service"; fi
+if [[ $failure == unreadable-registered ]]; then echo invalid > "$state/identity/fixture-service"; fi
 python3 "$app/lib/runtime.py" rendered-hosts
 [[ $failure != activation ]] || exit 8
 [[ $failure != commission ]] || exit 9
@@ -446,7 +475,8 @@ finalise_install "${{options[@]}}"
                 if failure == "sync":
                     self.assertIn(b"non-root admissions remain closed", result.stderr)
                 expected = {0: "root", 1700: "kept"}
-                guarded = {"sync", "cleanup", "retained-render", "retained-final", "unverifiable"}
+                guarded = {"sync", "cleanup", "retained-render", "retained-final", "unverifiable", "scratch-cleanup",
+                           "unreadable-prepare", "unreadable-registered"}
                 if failure in guarded | {"malformed"}:
                     expected = {0: "root"}
                 if failure in {"reader", "snapshot", "off"}:
@@ -454,11 +484,14 @@ finalise_install "${{options[@]}}"
                 if failure == "none" and not reapply:
                     expected[1702] = "added"
                 with patch.object(grant, "OWNER", os.getuid()):
-                    self.assertEqual(grant.load(path), expected, result.stderr)
+                    self.assertEqual(grant.effective(path), expected, result.stderr)
                 self.assertEqual(grant.guarded(path), failure in guarded)
-                finalised = failure in {"none", "off", "guard", "grant", "sync", "cleanup", "retained-final", "unverifiable"}
+                finalised = failure in {"none", "off", "guard", "grant", "sync", "cleanup", "retained-final", "unverifiable",
+                                        "scratch-cleanup"}
                 self.assertEqual((root / "pending").exists(), not finalised)
                 self.assertEqual((root / "pending-fleet-checkouts").exists(), not finalised)
+                if failure.startswith("unreadable-"):
+                    self.assertIn(b"identity registry is unreadable", result.stderr)
                 if failure == "off":
                     self.assertFalse(grant.lock_path(path).exists(), "an Engineer-off fleet never touches admission")
 

@@ -22,7 +22,6 @@ from dataclasses import asdict, fields
 from enum import Enum
 import json
 from pathlib import Path
-import pwd
 import socket
 import sqlite3
 import struct
@@ -32,6 +31,7 @@ import time
 import uuid
 
 import engineer_grant
+import people
 from engineer_journal import BUSY_MS, Journal, JournalDataError, RequestReused, contention
 from engineer_model import (ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, JobState, Receipt, Request,
                             valid_request_number, valid_text)
@@ -78,7 +78,7 @@ def describe():
     status = {"grant": None, "listener": intake_state(SOCKET), "publicationGuard": engineer_grant.guarded(path),
               "lockHealth": engineer_grant.lock_health(path)}
     try:
-        grant = engineer_grant.load(path)
+        grant = engineer_grant.effective(path)
     except ValueError:
         return {**status, "grantError": f"{path} unreadable or malformed; every request is refused"}
     return {**status, "grant": None if grant is None else {str(uid): name for uid, name in grant.items()}}
@@ -133,10 +133,10 @@ def request_status(journal, query):
 # operation may. Any other reply leaves the result unconfirmed; the server sends nothing else (reply).
 HELLO = {Reply.READY: bare, Reply.NOT_AUTHORISED: bare}
 COMMON = {Reply.RETRY: bare, Reply.INVALID: bare, Reply.UNAVAILABLE: bare}
-Operation = namedtuple("Operation", "name decode handle replies")
+Operation = namedtuple("Operation", "name writes decode handle replies")
 OPERATIONS = {op.name: op for op in (
-    Operation("request", decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
-    Operation("status", decode_status, request_status, {Reply.RECEIPT: decode_receipt, Reply.NOT_FOUND: bare}),
+    Operation("request", True, decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
+    Operation("status", False, decode_status, request_status, {Reply.RECEIPT: decode_receipt, Reply.NOT_FOUND: bare}),
 )}
 
 
@@ -144,12 +144,13 @@ def replies(operation):
     return {**operation.replies, **COMMON}
 
 
-def account_name(uid):
-    """The account name uid has now, or None if it cannot be read: admission then fails closed."""
+def authorised_name(path, uid):
+    """Read both the effective grant and the peer's current passwd identity, never cached across body reads."""
     try:
-        return pwd.getpwuid(uid).pw_name
-    except (KeyError, OSError):
+        name = (engineer_grant.effective(path) or {}).get(uid)
+    except ValueError:
         return None
+    return name if name is not None and people.Accounts().owns(uid, name) else None
 
 
 def peer_uid(conn):
@@ -229,12 +230,12 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
         uid = credentials(conn)
         # Authorise before the client sends its body: the peer's UID, and the name it has now, as the grant in
         # effect now names it. No claimed identity is consulted.
-        grant = engineer_grant.effective(grant_path)
-        if uid not in grant or account_name(uid) != grant[uid]:
+        name = authorised_name(grant_path, uid)
+        if name is None:
             reply(conn, HELLO, Reply.NOT_AUTHORISED)
             return False
         reply(conn, HELLO, Reply.READY)
-        who = caller(uid, grant[uid])
+        who = caller(uid, name)
         try:
             frame = receive(conn)
             operation = OPERATIONS[frame.get("op")]
@@ -245,10 +246,9 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
         try:
             # Do not hold up an install while waiting for SQLite. Publication never acquires the SQLite writer;
             # the reverse wait is bounded by SHARED_WAIT, then our empty SQLite transaction is rolled back.
-            slot = journal.request_write_slot() if operation.name == "request" else nullcontext()
+            slot = journal.request_write_slot() if operation.writes else nullcontext()
             with slot, engineer_grant.admission_lock(grant_path):
-                if (engineer_grant.effective(grant_path).get(uid) != grant[uid]
-                        or account_name(uid) != grant[uid]):
+                if authorised_name(grant_path, uid) != name:
                     reply(conn, COMMON, Reply.RETRY)
                     return False
                 kind, body = operation.handle(journal, query)
