@@ -80,6 +80,21 @@ def read_protected_record(path, *, uid, root=None):
         os.close(descriptor)
 
 
+def fsync_directory(path):
+    """Make a change to directory path's entries durable."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def publish(staged, path):
+    """Rename a complete staged file to path, in the same directory, durably."""
+    os.rename(staged, path)
+    fsync_directory(path.parent)
+
+
 def run(*args, timeout=8, capture=False, input=None):
     """Run a command directly; launch failures and timeouts are exit status 125."""
     try:

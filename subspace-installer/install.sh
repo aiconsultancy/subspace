@@ -288,10 +288,16 @@ stop_loaded() {
 # started meanwhile stops too; disable the units whose files are present; remove the dangling enablement links named
 # for the rest, which systemd may refuse to disable once their files are gone. No unit file or link changes until
 # systemd's jobs and units have been read. Record the reload obligation before the first change on disk, and honour
-# any obligation left behind at the end of every call.
+# any obligation left behind at the end of every call. The whole batch is checked first: one name that is not a fleet
+# unit's, or the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py) while retired, stops it before any
+# template pattern is derived, systemd is asked anything or a file changes.
 retire_unit_files() {
     local unit
     local -a patterns=() present=() links=() files=()
+    for unit; do
+        [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ || $unit == subspace-local-gateway.service ]] ||
+            die 'Invalid installed unit name; no unit was retired.'
+    done
     if (( $# )) && ! "$no_systemd"; then
         for unit; do patterns+=("${unit/@./@*.}"); done
         stop_loaded triggers "${patterns[@]}" || return
@@ -335,11 +341,6 @@ uninstall() {
         fi
     done
     mapfile -t units < <(printf '%s\n' "${listed[@]}" | sort -u)
-    for unit in "${units[@]}"; do
-        # Fleet units, and the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py) while retired.
-        [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ || $unit == subspace-local-gateway.service ]] ||
-            die 'Invalid installed unit name.'
-    done
     retire_unit_files "${units[@]}"
     rm -f -- "$etc/engineer.json"  # The Engineer's settings outlive its units.
     if ! "$no_systemd" && /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
@@ -535,26 +536,25 @@ checkout_source() {
 start_engineer() {
     # Render has reconciled the Engineer's sudo. Start the enabled units or finish retiring old ones before checking
     # the rest of the fleet, so an unrelated failure cannot strand the repair service or leave retired units loaded.
-    local unit
-    local -a enableable=() retiring=()
-    for unit in "${engineer_units[@]}"; do
-        if [[ -f $etc/units ]] && grep -qxF -- "$unit" "$etc/units"; then
-            if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then enableable+=("$unit"); fi
-        else
-            retiring+=("$unit")
-        fi
-    done
-    retire_unit_files "${retiring[@]}"
-    # Turned off, the Engineer's settings go once the units that read them are retired.
-    if (( ${#retiring[@]} == ${#engineer_units[@]} )); then rm -f -- "$etc/engineer.json"; fi
-    if "$no_systemd"; then return; fi
-    if (( ${#enableable[@]} )) && [[ -e $state/pending ]]; then reload_unit_files; fi
-    if (( ${#enableable[@]} )); then
-        local activation=start
-        if [[ -e $state/pending ]]; then activation=restart; fi
-        systemctl enable --no-reload "${enableable[@]}"
-        systemctl "$activation" "${enableable[@]}"
+    local unit activation=start
+    local -a enableable=()
+    if [[ ! -e $scratch/engineer-enabled ]]; then
+        # Turned off: every Engineer unit retires, then the settings they read go.
+        retire_unit_files "${engineer_units[@]}"
+        rm -f -- "$etc/engineer.json"
+        return
     fi
+    retire_unit_files  # Only a reload an earlier run left pending.
+    if "$no_systemd"; then return; fi
+    for unit in "${engineer_units[@]}"; do
+        if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then enableable+=("$unit"); fi
+    done
+    if [[ -e $state/pending ]]; then
+        reload_unit_files
+        activation=restart
+    fi
+    systemctl enable --no-reload "${enableable[@]}"
+    systemctl "$activation" "${enableable[@]}"
 }
 
 is_engineer_unit() {
@@ -583,8 +583,8 @@ start_services() {
         is_engineer_unit "$unit" || removing+=("$unit")
     done
     retire_unit_files "${removing[@]}"
-    if [[ -e $state/pending ]]; then reload_unit_files; fi
     if [[ -e $state/pending ]]; then
+        reload_unit_files
         systemctl enable "${units[@]}"
     else
         for unit in "${units[@]}"; do

@@ -2,6 +2,7 @@
 """Validate fleet inputs and converge the system configuration."""
 
 import base64
+import contextlib
 import argparse
 from contextvars import ContextVar
 import difflib
@@ -2275,9 +2276,17 @@ def mark_install_pending():
 
 
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
-    """Atomically install a root-owned file. A dotted temporary name is ignored by sudoers.d until publication."""
+    """Atomically install a root-owned file with mode, owned by group (a name or a GID), through a temporary file
+    under a dotted name beside it (which sudo's includedir skips), checked by check(temporary path) if given before it
+    replaces path. With pending, mark the install pending if anything changed; with durable, sync the file and the
+    directory."""
     uid = installer_io.ROOT_UID
-    gid = installer_io.ROOT_GID if group == "root" else group if isinstance(group, int) else grp.getgrnam(group).gr_gid
+    if group == "root":
+        gid = installer_io.ROOT_GID
+    elif isinstance(group, int):
+        gid = group
+    else:
+        gid = grp.getgrnam(group).gr_gid
     if installer_io.installed_exactly(path, content, mode, uid, gid):
         return
     if pending:
@@ -2297,11 +2306,7 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
                 check(temp)
             os.replace(temp, path)
             if durable:
-                descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
+                installer_io.fsync_directory(path.parent)
         finally:
             temp.unlink(missing_ok=True)
 
@@ -5931,6 +5936,17 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
+@contextlib.contextmanager
+def plan_may_defer(verb):
+    """Leave what a non-root plan cannot read to the real run, saying so; for any other verb, it stops the run."""
+    try:
+        yield
+    except installer_io.Deferred as deferred:
+        if verb != "plan":
+            raise
+        print(deferred)
+
+
 def main(args):
     verb, *tail = args
     manifest, bootstrap = None, installer_io.BOOTSTRAP_CHECKOUT
@@ -5954,17 +5970,13 @@ def main(args):
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
         installed = ETC / "fleet.json"
-        try:
+        saved_config, prior = None, {}  # Deferred: preserve installed defaults; a real run must read the claims.
+        with plan_may_defer(verb):
             saved_config = prior = installed_fleet_config(installed)
-        except installer_io.Deferred as deferred:
-            if verb != "plan":
-                raise
-            print(deferred)
-            saved_config, prior = None, {}  # Preserve installed defaults; a real run must read the claims.
         cfg = validate(config, private, installed=prior)
         if verb == "plan" and cfg["engineer"]:
             try:
-                engineer_install.check_identity(STATE)
+                engineer_install.check_account(STATE)
             except installer_io.Deferred as deferred:
                 print(deferred)
             try:
@@ -5980,7 +5992,7 @@ def main(args):
             else:
                 require_bootstrap(bootstrap, manifest)
         if verb == "prepare" and cfg["engineer"]:
-            engineer_install.check_identity(STATE)
+            engineer_install.check_account(STATE)
             engineer_install.preflight()
             require_bootstrap(bootstrap, manifest)
         slug_path = STATE / "slug"
@@ -6031,13 +6043,9 @@ def main(args):
             return previous
 
         keys = app_keys(cfg["members"], directory, saved_people)
-        try:
+        previous = None
+        with plan_may_defer(verb):
             previous = previous_credentials()
-        except installer_io.Deferred as deferred:
-            if verb != "plan":
-                raise
-            print(deferred)
-            previous = None
         extra = extra_snapshot(cfg, directory, previous, prune, saved_config)
         bundles = irc_bundles(cfg, directory)
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.

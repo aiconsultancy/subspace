@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import grp
 import pwd
 import stat
 import sys
@@ -27,6 +28,9 @@ POLICY_CHECKS = ("-O", "-P")
 # The harmless command that shows the Engineer can use sudo without a password.
 PROBE = "/bin/true"
 PROBE_TIMEOUT = 30
+# The comment-only inclusion probe's name in sudoers.d: staged with a dot first, which sudo ignores (vm/audit.sh
+# reports a leftover under either name).
+INCLUSION_PROBE = "subspace-engineer-check-"
 # Where guided setup (vm/fleet_setup.py) keeps the fleet's answers.
 SETUP_INPUTS = Path("/root/fleet")
 
@@ -72,24 +76,22 @@ def check_sudoers(*, prove=False):
     if prove:
         # visudo does not report an empty includedir. Never use an access rule as its probe. The comment is written
         # under a dotted name, which sudo ignores, with its final owner and mode, then renamed to an included name,
-        # so sudo never sees it partly written.
-        with tempfile.NamedTemporaryFile(prefix=".subspace-engineer-check-", dir=SUDOERS_D, delete=False) as marker:
-            staged = Path(marker.name)
-            try:
+        # so sudo never sees it partly written; whatever happens, neither name is left.
+        names = []
+        try:
+            with tempfile.NamedTemporaryFile(prefix="." + INCLUSION_PROBE, dir=SUDOERS_D, delete=False) as marker:
+                staged = Path(marker.name)
+                names += [staged, staged.with_name(staged.name.removeprefix("."))]
                 marker.write(b"# Check inclusion of the Chief Engineer's drop-in directory.\n")
                 marker.flush()
                 os.fchown(marker.fileno(), installer_io.ROOT_UID, installer_io.ROOT_GID)
                 os.fchmod(marker.fileno(), 0o440)
                 os.fsync(marker.fileno())
-            except BaseException:
-                staged.unlink(missing_ok=True)
-                raise
-        probe = staged.with_name(staged.name.removeprefix("."))
-        os.rename(staged, probe)
-        try:
-            require_included(SUDOERS, probe)
+            installer_io.publish(*names)
+            require_included(SUDOERS, names[1])
         finally:
-            probe.unlink(missing_ok=True)
+            for name in names:
+                name.unlink(missing_ok=True)
         return True
     parsed_policy(SUDOERS)  # A read-only check cannot prove inclusion of a file that does not exist.
     return False
@@ -112,6 +114,22 @@ def check_identity(state):
     require(registration_matches(uid, state / "engineer", current),
             ACCOUNT_COLLISION.format(user=USER))
     return True
+
+
+GROUP_COLLISION = (f"Linux group {USER} exists without its user. The installer does not adopt it: remove the group or "
+                   "resolve the account collision.")
+
+
+def check_account(state):
+    """check_identity, and for an absent user, refuse a same-named group, which useradd --user-group could not make
+    and the installer never adopts."""
+    if check_identity(state):
+        return True
+    try:
+        grp.getgrnam(USER)
+    except KeyError:
+        return False
+    raise Invalid(GROUP_COLLISION)
 
 
 def preflight():
@@ -144,11 +162,7 @@ def revoke_sudo():
         path.unlink()
     except FileNotFoundError:
         return
-    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    installer_io.fsync_directory(path.parent)
 
 
 def keep_sudo():

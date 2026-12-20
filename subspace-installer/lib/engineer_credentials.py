@@ -137,7 +137,7 @@ def resolve(cached, cfg, contents, prune, claimed, held):
     if cfg["engineer"]:
         if cfg["irc"]["mode"] == "local":
             account = cfg["engineer"]["account"]
-            require(account in record.local_passwords or account.lower() not in held(),
+            require(account in record.local_passwords or account not in held(),
                     f"Local IRC account {account} is already held by another account of this fleet. Choose an "
                     "unused engineer.account.")
             record.choose_local(account)

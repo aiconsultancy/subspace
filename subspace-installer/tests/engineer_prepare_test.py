@@ -211,6 +211,32 @@ class PrepareTests(unittest.TestCase):
                     engineer_install.guard_existing(runtime.STATE)
                 self.assertFalse(rule.exists())
 
+    def test_plan_and_prepare_refuse_a_group_left_without_its_user(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            config = example_config()
+            config["engineer"] = {"enabled": True, "account": "example-engineer"}
+            (work / "fleet.json").write_text(json.dumps(config))
+            (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
+            (work / "fleet.secrets.json").chmod(0o600)
+            (work / "stage").mkdir()
+            inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
+            group = SimpleNamespace(gr_name=engineer_install.USER, gr_gid=4321)
+            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(runtime, "readable_without_credentials", return_value=True), \
+                    patch.object(runtime, "require_officer_tool_sources"), \
+                    patch.object(runtime.pwd, "getpwnam", side_effect=KeyError(engineer_install.USER)), \
+                    patch.object(engineer_install.grp, "getgrnam", lambda name: group), \
+                    patch.object(engineer_install, "preflight", side_effect=AssertionError("checked after the account")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                for argv in (["plan", *inputs, "", "false", "no-systemd"],
+                             ["prepare", *inputs, str(work / "stage"), "", "false"]):
+                    with self.subTest(verb=argv[0]), self.assertRaises(Invalid) as raised:
+                        runtime.main(argv)
+                    self.assertEqual(str(raised.exception), engineer_install.GROUP_COLLISION)
+            self.assertEqual(list((work / "stage").iterdir()), [])
+        self.assertIn("does not adopt it", engineer_install.GROUP_COLLISION)
+
     @unittest.skipIf(os.geteuid() == 0, "root reads every file")
     def test_a_dry_run_without_root_leaves_what_it_cannot_read_to_the_real_run(self):
         with tempfile.TemporaryDirectory() as folder:

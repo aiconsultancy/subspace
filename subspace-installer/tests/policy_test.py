@@ -1433,7 +1433,7 @@ class FleetPolicyTests(unittest.TestCase):
     def test_a_missing_api_skill_is_named_before_anything_is_rendered(self):
         config = example_config()
         config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}
-        with patch.object(roles, "API_SKILL_SOURCES", (Path("/nonexistent/SKILL.md"),)):
+        with patch.object(runtime, "api_skill_path", return_value=None):
             with self.assertRaises(Invalid) as raised:
                 validate(config, api_secrets())
         self.assertEqual(str(raised.exception), roles.API_SKILL_MISSING)
@@ -1463,10 +1463,11 @@ class FleetPolicyTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual((result.returncode != 0, result.stderr.strip()),
                              (True, f"subspace-fleet: {roles.API_SKILL_MISSING}"))
-            # The installed tree reads its embedded copy.
-            with patch.object(roles, "API_SKILL_SOURCES", (embedded, copy.parent / "missing/SKILL.md")), \
-                    patch.object(roles, "INSTALLED_APP", Path(roles.__file__).resolve().parents[1]):
-                self.assertEqual(roles.api_skill_path(), embedded)
+            # An installed tree, with no lib/payload.list (never installed), reads the path the payload installs.
+            (copy / "lib/payload.list").unlink()
+            installed = subprocess.run([sys.executable, "-B", "-c", "import roles; print(roles.api_skill_path())"],
+                                       cwd=copy / "lib", capture_output=True, text=True, check=True)
+            self.assertEqual(installed.stdout.strip(), str(embedded.resolve()))
             # Without the agent listener, the missing skill is not needed.
             fleet.write_text(json.dumps({**config, "api": {"url": "http://127.0.0.1:3000"}}))
             result = subprocess.run(["bash", str(script), "--config", str(fleet), "--dry-run"],
@@ -4333,6 +4334,7 @@ class PayloadInstallTests(unittest.TestCase):
         self.assertEqual([unit for unit in units if "[Install]" in files[unit].splitlines()], [service, timer])
         program = r"""
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false
+die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 python3() {
     case $2 in
         render) echo render; return "$render_status" ;;
@@ -4453,9 +4455,13 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                         path.unlink(missing_ok=True)
                         if scenario.get(flag):
                             path.touch()
-                    # An interrupted first render can leave files without an inventory; an off render does not list them.
-                    (scratch / "units").write_text("subspace-fleet-web.service\n" + ("".join(
-                        f"{unit}\n" for unit in units) if on else ""))
+                    # Prepare's choice, whatever the inventory says: an interrupted first render can leave files
+                    # without one, and an off render does not list them.
+                    enabled = scratch / "engineer-enabled"
+                    enabled.unlink(missing_ok=True)
+                    if on:
+                        enabled.touch()
+                    (scratch / "units").write_text("subspace-fleet-web.service\n")
                     (scratch / "retired-units").write_text("".join(f"{unit}\n" for unit in units)
                                                            if scenario.get("retired_entry") else "")
                     result = subprocess.run(
@@ -4477,6 +4483,38 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                     self.assertEqual(marker.exists(), scenario.get("marker", False), result.stderr)
                     # The settings outlive the units: a turned-off Engineer's go only once retirement succeeds.
                     self.assertEqual(settings.exists(), on or result.returncode != 75, name)
+
+    def test_an_invalid_retirement_entry_stops_retirement_before_any_action(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
+                            for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
+                                         "retire_unit_files", "is_engineer_unit", "start_services"))
+        inventory = re.search(r"(?m)^engineer_units=\([^\n]*\)$", script).group(0)
+        program = r"""
+etc=$1 state=$1 app=$1 no_systemd=false
+die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
+systemctl() { printf '%s\n' "$*" >> "$1.calls"; }
+python3() { printf 'python3 %s\n' "$*" >> "$etc/calls"; }
+""" + inventory + "\n" + functions + "start_services\n"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            systemd = root / "systemd"
+            systemd.mkdir()
+            runnable = program.replace("/etc/systemd/system", str(systemd)).replace('"$1.calls"', f'"{root}/calls"')
+            (systemd / "subspace-fleet-web.service").write_text("[Install]\nWantedBy=multi-user.target\n")
+            (root / "units").write_text("subspace-fleet-web.service\n")
+            for entry in ("ssh.service", "subspace-fleet-*.service", "../subspace-fleet-web.service"):
+                with self.subTest(entry=entry):
+                    (systemd / "subspace-fleet-old.service").write_text("[Unit]\n")
+                    (root / "retired-units").write_text(f"subspace-fleet-old.service\n{entry}\n")
+                    (root / "calls").unlink(missing_ok=True)
+                    result = subprocess.run(["bash", "-euc", runnable, "retire-test", str(root)],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("Invalid installed unit name; no unit was retired.", result.stderr)
+                    self.assertFalse((root / "calls").exists(), "systemd was asked nothing and nothing ran")
+                    self.assertTrue((systemd / "subspace-fleet-old.service").exists())
+                    self.assertFalse((root / "pending-unit-reload").exists())
 
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl

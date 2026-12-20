@@ -15,14 +15,10 @@ import mockups
 
 
 ROLES = Path(__file__).parent / "roles"
-# The generic Subspace API skill from agent-skills/, which the fleet installer copies beside the role
-# templates (the embedded copy, first); from an incoming tree, the repository's own copy, which the payload installs.
+# The generic Subspace API skill from agent-skills/, which the payload installs beside the role templates, at this
+# path under the application directory (lib/payload.list).
 API_SKILL = "subspace-tracker"
-API_SKILL_SOURCES = (
-    Path(__file__).parent / "agent-skills" / API_SKILL / "SKILL.md",
-    Path(__file__).resolve().parents[2] / "agent-skills" / "opencode" / API_SKILL / "SKILL.md",
-)
-INSTALLED_APP = Path("/opt/subspace-fleet")
+API_SKILL_INSTALLED = f"lib/agent-skills/{API_SKILL}/SKILL.md"
 SKILLS = ("fleet-rear-admiral", "fleet-captain", "fleet-crew", API_SKILL, mockups.SKILL, agentsview.SKILL)
 
 
@@ -131,11 +127,17 @@ def add_request_guidance(documents, command):
 
 
 def api_skill_path():
-    """Where the Subspace API skill officers get is, or None. The installed tree reads its embedded copy. An incoming
-    tree's plan and prepare count only the repository copy its payload installs (lib/payload.list): an embedded copy
-    there is not in the payload plan, which removes it, so it is never taken for one."""
-    installed = Path(__file__).resolve().parents[1] == INSTALLED_APP
-    return next((path for path in API_SKILL_SOURCES[0 if installed else 1:] if path.is_file()), None)
+    """Where the Subspace API skill officers get is, or None. An incoming tree, with lib/payload.list beside this file
+    (a row the payload never installs), counts only the source its payload installs at API_SKILL_INSTALLED, so an
+    embedded copy there, which the payload plan removes, is never taken for it; the installed tree reads that path."""
+    lib = Path(__file__).resolve().parent
+    if (lib / "payload.list").is_file():
+        from payload import payload_entries  # The incoming tree's own reader, which is never installed.
+        source = next((source for source, path, _ in payload_entries(base=lib.parent)
+                       if path == API_SKILL_INSTALLED), None)
+        return None if source is None else lib.parent / source
+    path = lib.parent / API_SKILL_INSTALLED
+    return path if path.is_file() else None
 
 
 def api_skill():

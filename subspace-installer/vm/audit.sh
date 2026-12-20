@@ -458,7 +458,9 @@ if "$engineer_installed"; then
 elif [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
     fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off or uninstalled. Remove it or re-run the installer."
 fi
-for leftover in "$sudoers_d"/.ss-fleet-engineer.* "$sudoers_d"/subspace-engineer-check-*; do
+# The rule's own temporary name, and the inclusion probe's staged and published names (engineer_install.py
+# INCLUSION_PROBE).
+for leftover in "$sudoers_d"/.ss-fleet-engineer.* "$sudoers_d"/.subspace-engineer-check-* "$sudoers_d"/subspace-engineer-check-*; do
     [[ -e $leftover ]] && warn "$leftover is left over from an interrupted install. Remove it."
 done
 

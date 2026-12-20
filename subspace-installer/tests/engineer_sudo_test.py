@@ -129,6 +129,16 @@ class SudoTests(unittest.TestCase):
         self.assertEqual(seen, [(False, True, 0o440, os.getuid(), True)])
         self.assertEqual(os.listdir(self.drop_ins), [], "the probe is removed")
 
+    def test_a_failed_inclusion_probe_leaves_neither_of_its_names(self):
+        # A failure at the rename, or once published, leaves no staged or included probe for sudo to read.
+        for step, failure in (("publish", OSError("rename refused")), ("require_included", Invalid("not included"))):
+            target = engineer_install.installer_io if step == "publish" else engineer_install
+            with self.subTest(step=step), patch.object(engineer_install, "check_drop_ins"), \
+                    patch.object(target, step, side_effect=failure), self.assertRaises(type(failure)):
+                engineer_install.check_sudoers(prove=True)
+            self.assertEqual(os.listdir(self.drop_ins), [])
+        self.assertTrue(engineer_install.INCLUSION_PROBE.startswith("subspace-engineer-check"))
+
     def test_a_directory_in_place_of_the_rule_is_refused(self):
         self.rule.mkdir()
         for step in (engineer_install.check_sudo, lambda: engineer_install.grant_sudo(self.write),
