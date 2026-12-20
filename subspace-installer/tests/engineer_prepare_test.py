@@ -26,12 +26,25 @@ from engineer_sudo_test import RULE  # noqa: E402
 require_bootstrap = runtime.require_bootstrap
 
 
+def command(verb, work, inputs, directory="", prune="false", *flags):
+    stage = work / ("stage" if verb == "prepare" else "plan")
+    stage.mkdir(mode=0o700, exist_ok=True)
+    opts = ["--secrets-dir", str(directory)] if directory else []
+    return [verb, "--stage", str(stage), *opts, *flags, *inputs, prune]
+
+
 class PrepareTests(unittest.TestCase):
     def setUp(self):
         # A matching bootstrap; test_a_stale_bootstrap_is_reported_and_refused_before_anything_changes checks one.
         bootstrap = patch.object(runtime, "require_bootstrap", return_value=None)
         bootstrap.start()
         self.addCleanup(bootstrap.stop)
+        self.enterContext(patch.object(runtime.stargate_source_tools, "stage_pin"))
+        self.enterContext(patch.object(runtime, "stargate_features"))
+        self.enterContext(patch.object(runtime, "require_stargate_capabilities"))
+        self.enterContext(patch.object(runtime.stargate_source_tools, "acquire_bun"))
+        self.enterContext(patch.object(runtime, "prepare_stargate_install"))
+        self.enterContext(patch.object(runtime, "unserved_models", return_value=[]))
 
     def test_plan_and_prepare_refuse_reusing_a_retired_engineer_account(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -55,8 +68,8 @@ class PrepareTests(unittest.TestCase):
             with patch.object(runtime, "ETC", etc), patch.object(runtime, "STATE", work / "state"), \
                     patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
                     patch.object(runtime, "require_officer_tool_sources"):
-                for argv in (["plan", *inputs, str(supplied), "true"],
-                             ["prepare", *inputs, str(stage), str(supplied), "true"]):
+                for verb in ("plan", "prepare"):
+                    argv = command(verb, work, inputs, supplied, "true")
                     with self.subTest(verb=argv[0]), self.assertRaisesRegex(
                             Invalid, "reserved for the Chief Engineer.*retired-engineer"):
                         runtime.main(argv)
@@ -78,11 +91,11 @@ class PrepareTests(unittest.TestCase):
             inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
             manifest = work / "stage/installer-payload.sha256"
             manifest.write_text(snapshot(tree=work / "snapshot/subspace-installer")[1])
-            prepare = ["prepare", "--payload-manifest", str(manifest), *inputs, str(work / "stage"), str(work / "secrets"), "false"]
-            plan = ["plan", "--payload-manifest", str(manifest), *inputs, str(work / "secrets"), "false", "no-systemd"]
+            prepare = command("prepare", work, inputs, work / "secrets", "false", "--payload-manifest", str(manifest))
+            plan = command("plan", work, inputs, work / "secrets", "false", "--payload-manifest", str(manifest), "--no-systemd")
             preview_tree = copy_payload(work / "root/subspace-setup-dry-run/bootstrap")
-            preview = ["plan", "--bootstrap-preview", str(preview_tree), *inputs, "--payload-manifest", str(manifest),
-                       str(work / "secrets"), "false", "no-systemd"]
+            preview = command("plan", work, inputs, work / "secrets", "false", "--bootstrap-preview", str(preview_tree),
+                              "--payload-manifest", str(manifest), "--no-systemd")
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.multiple(engineer_install.installer_io, ROOT_DIRECTORY=work, ROOT_UID=os.getuid()), \
                     patch.object(runtime, "require_bootstrap", side_effect=require_bootstrap), \
@@ -139,8 +152,8 @@ class PrepareTests(unittest.TestCase):
                         patch.object(engineer_install, "SUDO", (str(work / "absent-sudo"),)), \
                         contextlib.redirect_stdout(io.StringIO()) as output:
                     (work / "sudoers.d").mkdir()
-                    prepare = ["prepare", *inputs, str(work / "stage"), directory, "false"]
-                    plan = ["plan", "--payload-manifest", str(work / "candidate"), *inputs, directory, "false", "no-systemd"]
+                    prepare = command("prepare", work, inputs, directory)
+                    plan = command("plan", work, inputs, directory, "false", "--payload-manifest", str(work / "candidate"), "--no-systemd")
                     runtime.main(prepare)
                     self.assertEqual("stock %sudo/%admin rules" in output.getvalue(), on)
                     output.truncate(0)
@@ -202,10 +215,10 @@ class PrepareTests(unittest.TestCase):
                     patch.object(runtime.pwd, "getpwnam", lambda _user: stranger), \
                     contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
-                    runtime.main(["plan", *inputs, "", "false", "no-systemd"])
+                    runtime.main(command("plan", work, inputs, "", "false", "--no-systemd"))
                 self.assertEqual(rule.read_text(), RULE)
                 with self.assertRaisesRegex(Invalid, "outside this fleet"):
-                    runtime.main(["prepare", *inputs, str(work / "stage"), "", "false"])
+                    runtime.main(command("prepare", work, inputs))
                 self.assertTrue(rule.exists(), "prepare relies on the earlier shell guard")
                 with self.assertRaisesRegex(Invalid, "outside this fleet"):
                     engineer_install.guard_existing(runtime.STATE)
@@ -229,8 +242,8 @@ class PrepareTests(unittest.TestCase):
                     patch.object(engineer_install.grp, "getgrnam", lambda name: group), \
                     patch.object(engineer_install, "preflight", side_effect=AssertionError("checked after the account")), \
                     contextlib.redirect_stdout(io.StringIO()):
-                for argv in (["plan", *inputs, "", "false", "no-systemd"],
-                             ["prepare", *inputs, str(work / "stage"), "", "false"]):
+                for verb in ("plan", "prepare"):
+                    argv = command(verb, work, inputs)
                     with self.subTest(verb=argv[0]), self.assertRaises(Invalid) as raised:
                         runtime.main(argv)
                     self.assertEqual(str(raised.exception), engineer_install.GROUP_COLLISION)
@@ -257,9 +270,9 @@ class PrepareTests(unittest.TestCase):
                     patch.object(runtime.pwd, "getpwnam", return_value=current), \
                     patch.object(runtime.grp, "getgrnam", return_value=group), \
                     patch.object(engineer_install, "preflight", side_effect=AssertionError("checked after the account")):
-                for verb, extra in (("plan", []), ("prepare", [str(stage)])):
+                for verb in ("plan", "prepare"):
                     with self.subTest(verb=verb), self.assertRaisesRegex(Invalid, "must be the primary group"):
-                        runtime.main([verb, str(fleet), str(secrets), *extra, "", "false"])
+                        runtime.main(command(verb, work, [str(fleet), str(secrets)]))
             self.assertEqual(list(stage.iterdir()), [])
 
     @unittest.skipIf(os.geteuid() == 0, "root reads every file")
@@ -283,7 +296,7 @@ class PrepareTests(unittest.TestCase):
             sudoers.write_text(f"@includedir {work / 'sudoers.d'}\n")
             inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
             secrets = str(work / "secrets")
-            plan = ["plan", *inputs, secrets, "false", "no-systemd"]
+            plan = command("plan", work, inputs, secrets, "false", "--no-systemd")
             account = SimpleNamespace(pw_uid=990, pw_dir=str(work / "state/engineer"))
             bootstrap = work / "bootstrap"
             bootstrap.mkdir(mode=0o000)
@@ -322,7 +335,7 @@ class PrepareTests(unittest.TestCase):
                     self.assertNotIn("The real run proves", without_sudo.getvalue())
                     sudoers.chmod(0o000)
                     with self.assertRaisesRegex(Invalid, "Cannot read the registration"):
-                        runtime.main(["prepare", *inputs, str(work / "stage"), secrets, "false"])
+                        runtime.main(command("prepare", work, inputs, secrets))
                     # What can be read still counts: another account under the Engineer's name is refused.
                     identity.chmod(0o700)
                     account.pw_uid = 1234

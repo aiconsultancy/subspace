@@ -5300,10 +5300,10 @@ def resolve_hosts(cfg, *, accounts, strict=True, services=None, admit=None):
 
 
 def render(cfg, extra, source=None, prune=False, *, install=True, stage=None, bundles=None, sites=None):
+    before_engineer_render(cfg, install)
     if source is None:
         source = stargate_features(source_checkout(APP, "stargate", cfg["stargate"]["ref"]))
     require_stargate_capabilities(cfg, source)
-    before_engineer_render(cfg, install)
     if install:
         # Refuse operator overlap and unsafe gateway ownership before creating accounts or writing firewall rules.
         accounts = people.Accounts()
@@ -5672,17 +5672,22 @@ def publish_list(path, names):
         write(path, fleet_sections.encode_unit_list(names), durable=True)
 
 
-def commission(prune, existing=False, *, restart_marker=None, stage=None):
+def commission(prune, existing=False, *, restart_marker=None, stage=None, prepared_stage=None):
     """Pin every crew-hosting captain's root session on its running engine; re-render once if any is new.
 
     With existing, only reconcile already pinned roots on engines that answer now, so a changed policy
     reaches the session before the gateway restarts with it. That pass is best effort and renders nothing.
     """
     inputs = ETC if stage is None else stage
-    config = (read_json(inputs / "fleet.json", private=True) if stage is None
-              else read_staged_json(stage / "fleet.json", owner=engineer_grant.OWNER))
-    cfg = validate(config, read_json(inputs / "secrets.json", private=True))
-    stargate = stargate_features(applied_stargate())
+    if prepared_stage is not None:
+        prepared, cfg = prepared_configuration(prepared_stage)
+        stargate = stargate_features(prepared.generation)
+    else:
+        prepared = None
+        config = (read_json(inputs / "fleet.json", private=True) if stage is None
+                  else read_staged_json(stage / "fleet.json", owner=engineer_grant.OWNER))
+        cfg = validate(config, read_json(inputs / "secrets.json", private=True))
+        stargate = stargate_features(applied_stargate())
     flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
     pinned, failed = [], []
     for person in cfg["members"]:
@@ -5720,8 +5725,12 @@ def commission(prune, existing=False, *, restart_marker=None, stage=None):
         if new:
             pinned.append(person["id"])
     if pinned:
-        render(cfg, read_protected_cache(inputs / "extra-secrets.json", missing_ok=False), stargate, prune, install=False,
-               bundles=effective_irc_bundles(cfg, {}, generate_missing=True))
+        if prepared is not None:
+            extra, bundles = prepared.extra(), prepared.irc_bundles(cfg)
+        else:
+            extra = read_protected_cache(inputs / "extra-secrets.json", missing_ok=False)
+            bundles = effective_irc_bundles(cfg, {}, generate_missing=True)
+        render(cfg, extra, stargate, prune, install=False, bundles=bundles)
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
@@ -6686,7 +6695,8 @@ def checked_install(options, *, preparing=False):
     users = cfg["engineer"]["requestUsers"] if cfg["engineer"] else None
 
     def admit(hosts):
-        with engineer_admission.pinned(engineer_grant.PATH, lock=preparing, accounts=accounts) as admission:
+        with engineer_admission.pinned(engineer_grant.PATH, lock=preparing and not options.read_only,
+                                       accounts=accounts) as admission:
             admission.check(users, hosts.identities, reapply=getattr(options, "reapply", False))
 
     host_config = cfg
@@ -6715,7 +6725,11 @@ def install_plan(options):
 
 
 def install_prepare(options):
-    checked = checked_install(options, preparing=True)
+    require(not (options.read_only and options.reapply), "--reapply is only for a real upgrade.")
+    boundary = (nullcontext() if options.read_only else
+                engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError))
+    with boundary:
+        checked = checked_install(options, preparing=True)
     write_prepare_stage(options.stage, checked.cfg, checked.config, checked.private, checked.inputs)
     if checked.cfg["engineer"]:
         (options.stage / "engineer-enabled").touch()
@@ -6743,20 +6757,25 @@ def stage_irc_checkout(checkout, cfg, stage):
     shutil.copytree(checkout, stage / "irc", symlinks=True)
 
 
-def render_install(options):
-    """Render the prepared run's own inputs, which install.sh installed from the stage, for the very generation
-    publish-stargate selected and recorded."""
-    stage = options.prepared_stage
+def prepared_configuration(stage):
+    """Load the checked inputs and generation for render and each commissioning pass."""
     prepared = PreparedInstall.parse(stage)
     require(prepared.generation is not None, "The prepared install has not been published.")
-    private, extra = prepared.secrets(), prepared.extra()
-    cfg = validate(rebase(prepared.config(), stage, unit_root=ETC), private, checkout_rows=list(prepared.checkout_rows),
-                   installed=installed_fleet_config(ETC / "fleet.json"))
+    configuration = prepared.config()
+    cfg = validate(rebase(configuration, stage, unit_root=ETC), prepared.secrets(),
+                   checkout_rows=list(prepared.checkout_rows), installed=configuration)
+    return prepared, cfg
+
+
+def render_install(options):
+    """Render the prepared run's own inputs for the generation publish-stargate selected and recorded."""
+    stage = options.prepared_stage
+    prepared, cfg = prepared_configuration(stage)
     for root in captain_roots(cfg).values():
         if root["notice"]:
             print(root["notice"])
     # The stage's own IRC bundles and site files: the installed copies are for later runs.
-    render(cfg, extra, stargate_features(prepared.generation), options.prune == "true",
+    render(cfg, prepared.extra(), stargate_features(prepared.generation), options.prune == "true",
            bundles=prepared.irc_bundles(cfg), sites=stage / web.SECRETS, stage=stage)
 
 
@@ -6795,6 +6814,7 @@ def installer_actions():
     add_input_arguments(prepare)
     # Guided setup's local IRC checkout of its payload (irc_source), kept in the stage until apply publishes it.
     prepare.add_argument("--reapply", action="store_true")
+    prepare.add_argument("--read-only", action="store_true")
     prepare.add_argument("--irc-checkout", type=Path)
     # Guided setup's capture of the installed inputs before it read them (prepare_baseline).
     prepare.add_argument("--installed-baseline", type=Path)
@@ -6853,9 +6873,9 @@ def usage_guard_summary(tail):
     print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
 
 
-def stage_arg(tail):
-    if tail[:1] == ["--stage"]:
-        require(len(tail) >= 2, "--stage takes the private installer staging directory.")
+def stage_arg(tail, option="--stage"):
+    if tail[:1] == [option]:
+        require(len(tail) >= 2, f"{option} takes the private installer staging directory.")
         return Path(tail[1]), tail[2:]
     return None, tail
 
@@ -6909,7 +6929,7 @@ def prepare_flags(verb, tail):
 def main(args):
     verb, *tail = args
     boundary = (engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError)
-                if verb in {"prepare", "render", "commission"} else nullcontext())
+                if verb in {"render", "commission"} else nullcontext())
     with boundary:
         if verb == "render" and tail[:1] == ["--stage"]:
             return render_command(tail)
@@ -6917,9 +6937,12 @@ def main(args):
 
 
 def run_command(verb, tail):
-    stage = None
+    stage = prepared_stage = None
     if verb == "commission":
-        stage, tail = stage_arg(tail)
+        if tail[:1] == ["--prepared-stage"]:
+            prepared_stage, tail = stage_arg(tail, "--prepared-stage")
+        else:
+            stage, tail = stage_arg(tail)
     actions = installer_actions()
     if verb in actions:
         options = actions[verb].parse_args(tail)
@@ -6936,7 +6959,8 @@ def run_command(verb, tail):
     elif verb == "commission":
         existing = tail[1:] == ["existing"]
         commission(tail[0] == "true", existing=existing,
-                   restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None, stage=stage)
+                   restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None,
+                   stage=stage, prepared_stage=prepared_stage)
     elif verb == "engine":
         engine(tail[0], attach="attach" in tail[1:])
     elif verb == "launch-record":

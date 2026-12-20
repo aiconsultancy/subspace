@@ -4852,7 +4852,7 @@ assert cfg['api']['agentMcpUrl'] == 'http://127.0.0.1:3001/mcp'
             # prepare is the staged runtime's validation of the candidate; the skill appears in the checkout after
             # the snapshot, as a racing update would add it.
             program = functions + RUN_PAYLOAD + r'''
-here=$1 app=$2 etc=$3 state=$4 scratch=$5 config=$6 secrets=$7 skill=$8 app_secrets= prune_secrets=false reapply=false
+here=$1 app=$2 etc=$3 state=$4 scratch=$5 config=$6 secrets=$7 skill=$8 app_secrets= prune_secrets=false reapply=false action=install
 installer_lib=
 stargate_options=()
 defer_demo_overlay_user=false irc_checkout= installed_baseline=
@@ -5260,6 +5260,7 @@ ensure_packages() { [[ $1 == python3 ]] || return 1; echo bootstrap; installed=t
 command() { [[ $* == '-v python3' ]] && "$installed"; }
 python3() { "$installed" && [[ $2 == allow-no-systemd && $3 == "$config" ]] && echo guard; }
 acquire_install_lock() { :; }
+resolve_inputs() { :; }
 snapshot_inputs() { echo snapshot; }
 prepare_request_grant() { echo narrow; }
 '''

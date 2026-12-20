@@ -550,9 +550,10 @@ class SettingsTests(unittest.TestCase):
                 account.assert_not_called()
 
     def test_operators_are_looked_up_before_anything_is_written(self):
-        with patch.object(runtime, "check_crew_ids"), patch.object(runtime, "write") as write, \
+        with patch.object(runtime, "write") as write, \
                 patch.object(runtime, "service_irc_passwords", return_value={}), \
                 patch.object(runtime, "provision_accounts") as provision, \
+                patch.object(people, "registrations", return_value={}), \
                 patch.object(people, "operator_uids", side_effect=Invalid("fixture operators")):
             with self.assertRaisesRegex(Invalid, "fixture operators"):
                 runtime.resolve_hosts(enabled(), accounts=people.Accounts())
@@ -778,7 +779,7 @@ class SettingsTests(unittest.TestCase):
     def test_a_waiting_run_takes_its_snapshot_and_systemd_check_under_the_lock(self):
         installer = Path(__file__).resolve().parents[1]
         script = (installer / "install.sh").read_text()
-        lock = script.index('\nif ! "$dry_run"; then acquire_install_lock /run/lock/subspace-fleet.lock; fi\n')
+        lock = script.index('\n    acquire_install_lock /run/lock/subspace-fleet.lock\n')
         self.assertLess(lock, script.index("\nresolve_inputs\n"))
         self.assertLess(script.index("\nresolve_inputs\n"), script.index("\nsnapshot_inputs\n"))
         self.assertLess(script.index("\nsnapshot_inputs\n"), script.index("\ncheck_systemd_mode\n"))

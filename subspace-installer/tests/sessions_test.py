@@ -946,6 +946,18 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         with patch.object(runtime.sessions.SessionRecord, "load", return_value=None):
             runtime.main(["commission", "--stage", str(stage), "false", "existing"])
 
+    def test_prepared_commission_does_not_read_edited_installed_inputs(self):
+        self.commission_setup("ouzel")
+        config, secrets, extra = [json.loads((self.etc / name).read_text()) for name in
+                                  ("fleet.json", "secrets.json", "extra-secrets.json")]
+        stage = setup_stubs.prepared_stage(config, secrets, extra, self.state / "prepared")
+        for name in ("fleet.json", "secrets.json", "extra-secrets.json", "gateway.json"):
+            (self.etc / name).write_text("not JSON\n")
+        with patch.object(runtime, "render") as rendered:
+            runtime.main(["commission", "--prepared-stage", str(stage), "false"])
+        self.assertEqual(rendered.call_args.args[1], extra)
+        self.assertEqual(rendered.call_args.args[2].path, runtime.PreparedInstall.parse(stage).generation)
+
     def test_final_gateway_account_and_port_are_rechecked_before_the_firewall(self):
         cfg = runtime.validate(*crew_fleet("ouzel"))
         cfg["loopbackGateway"] = {"user": "fixture-gateway", "port": 443, "officers": [],

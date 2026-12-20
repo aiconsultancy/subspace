@@ -36,6 +36,10 @@ class SudoTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        # These tests exercise sudo, not the source catalogue or host resolver.
+        self.enterContext(patch.object(runtime, "stargate_features"))
+        self.enterContext(patch.object(runtime, "require_stargate_capabilities"))
+        self.enterContext(patch.object(runtime, "resolve_hosts"))
         self.drop_ins = self.root / "sudoers.d"
         self.drop_ins.mkdir()
         self.enterContext(patch.multiple(engineer_install.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()))
@@ -424,7 +428,7 @@ else:
     def test_a_render_without_the_engineer_revokes_its_sudo_before_anything_can_fail(self):
         self.rule.write_text(RULE)
         cfg = validate(example_config(), officer_secrets(), check_files=False)
-        with patch.object(runtime, "check_crew_ids", side_effect=Invalid("fixture failure")):
+        with patch.object(runtime, "require_stargate_capabilities", side_effect=Invalid("fixture failure")):
             with self.assertRaisesRegex(Invalid, "fixture failure"):
                 runtime.render(cfg, {})
             self.assertFalse(self.rule.exists())

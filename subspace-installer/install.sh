@@ -271,24 +271,6 @@ case ${1:-} in
             [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false &&
                 -z $stargate_path$plan_result$audit_identity ]] ||
                 die 'Uninstall uses the installed fleet.'
-        else
-            config=${config:-$etc/fleet.json}
-            if "$dry_run"; then [[ -f $config ]] || die 'Supply an existing fleet config with --config.'; fi
-            if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
-                secrets=${secrets:-$etc/secrets.json}
-            else
-                if [[ -z $secrets ]]; then
-                    secrets=${config%.json}.secrets.json
-                    if [[ $action == upgrade && ! -e $secrets && -f $etc/secrets.json ]]; then
-                        secrets=$etc/secrets.json
-                    fi
-                fi
-                if [[ -z $app_secrets && -e ${config%.json}.secrets ]]; then
-                    app_secrets=$(realpath -- "${config%.json}.secrets")
-                fi
-            fi
-            [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
-            [[ $prune_secrets == false || -n $app_secrets ]] || die '--prune-secrets requires a secrets directory.'
         fi
     ;;
 esac
@@ -310,6 +292,31 @@ if ! "$dry_run"; then
     (( EUID == 0 )) || die 'Run the installer as root.'
 fi
 cd /
+
+# Installed defaults are resolved only after a mutating run holds the installer lock.
+resolve_inputs() {
+    case $action in install|upgrade) ;; *) return 0 ;; esac
+    config=${config:-$etc/fleet.json}
+    if [[ ! -f $config ]]; then
+        if ! "$dry_run"; then revoke_request_grant || die 'Could not guard local requests.'; fi
+        die 'Supply an existing fleet config with --config.'
+    fi
+    if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
+        secrets=${secrets:-$etc/secrets.json}
+    else
+        if [[ -z $secrets ]]; then
+            secrets=${config%.json}.secrets.json
+            if [[ $action == upgrade && ! -e $secrets && -f $etc/secrets.json ]]; then
+                secrets=$etc/secrets.json
+            fi
+        fi
+        if [[ -z $app_secrets && -e ${config%.json}.secrets ]]; then
+            app_secrets=${config%.json}.secrets
+        fi
+    fi
+    [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
+    [[ $prune_secrets == false || -n $app_secrets ]] || die '--prune-secrets requires a secrets directory.'
+}
 
 # Plan, the systemd-mode check and prepare use the same candidate, even if the caller edits the input meanwhile:
 # for a mutating run, snapshotted under the installer lock, from one descriptor of a regular file (installer_io.py).
@@ -415,6 +422,8 @@ check_systemd_host
 bootstrap_python() {
     if "$dry_run"; then
         command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
+    elif [[ $action == prepare-stargate ]]; then
+        command -v python3 >/dev/null || die 'Install python3 before preparing Stargate.'
     elif [[ $action != uninstall && $action != prepare-engineer-sudo ]] && ! command -v python3 >/dev/null; then
         ensure_packages python3
     fi
@@ -432,6 +441,7 @@ finalise_install() {
 if ! "$dry_run" && [[ $action != prepare-stargate ]]; then
     acquire_install_lock /run/lock/subspace-fleet.lock
 fi
+resolve_inputs
 if "$dry_run"; then bootstrap_python; fi
 snapshot_inputs
 if ! "$dry_run" && [[ $action == install || $action == upgrade || $action == apply-prepared ]]; then
@@ -992,10 +1002,10 @@ prepare_services() {
         if contains "$unit" "${collector_units[@]}"; then after_cutover+=("$unit"); else removing+=("$unit"); fi
     done
     if (( ${#removing[@]} )); then
-        retire_unit_files --defer-reload "${removing[@]}"
+        retire_unit_files --defer-reload "${removing[@]}" || return
     fi
     local publisher
-    publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
+    publisher=$(python3 "$app/lib/runtime.py" preview-publisher) || return
     # The old preview publisher stops while earlier previews become the web server's group's, then starts again with
     # the units below, or here if activating them fails. A failure to share only warns: the next install tries again.
     python3 "$app/lib/runtime.py" share-previews ||
@@ -1036,6 +1046,7 @@ prepare_inputs() {
     local stage=$1
     local -a options=()
     if "$reapply"; then options+=(--reapply); fi
+    if [[ $action == prepare-stargate ]]; then options+=(--read-only); fi
     if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
     if "$defer_demo_overlay_user"; then options+=(--defer-demo-overlay-user); fi
     if [[ -n $irc_checkout ]]; then options+=(--irc-checkout "$irc_checkout"); fi
@@ -1176,7 +1187,7 @@ install_fleet() {
     fi
     if ! "$no_systemd"; then
         # Update pinned captain sessions' permissions before the gateway restarts with the new policy.
-        python3 "$app/lib/runtime.py" commission "$prune_secrets" existing
+        python3 "$app/lib/runtime.py" commission --prepared-stage "$inputs" "$prune_secrets" existing
     fi
     start_services
     if "$no_systemd"; then
@@ -1184,7 +1195,7 @@ install_fleet() {
     else
         # A gateway serves a captain with crew only once its pin is rendered; it serves the rest meanwhile.
         commissioned=true
-        python3 "$app/lib/runtime.py" commission "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
+        python3 "$app/lib/runtime.py" commission --prepared-stage "$inputs" "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
         if [[ -e $scratch/restart-after-commission ]]; then
             unit_files_reloaded=false
             python3 "$app/lib/runtime.py" check

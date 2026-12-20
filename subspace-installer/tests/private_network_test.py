@@ -1258,7 +1258,7 @@ engineer.main(sys.argv[1:], state=state)
                     if content is not None:
                         guard.write_text(content)
                     result = subprocess.run(["bash", "-euc", 'die() { echo "$*" >&2; exit 1; }; here=$1; '
-                                             'installer_lib=$1/lib; action=install\n'
+                                             'installer_lib=$1/lib; action=install; dry_run=false\n'
                                              + program + '\necho later >&2; exit 1', "guard-fixture", root],
                                             capture_output=True, text=True, timeout=5)
                     self.assertEqual(result.returncode, 1)
@@ -1274,19 +1274,20 @@ engineer.main(sys.argv[1:], state=state)
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         validate = re.search(r"^validate_unit_names\(\) \{.*?^\}$", script, re.M | re.S).group(0)
-        prepare = script.index('python3 "${installer_lib:?}/runtime.py" prepare ')
+        prepare = script.index('    ensure_base_packages\n', script.index('\ninstall_fleet() {'))
         later = script.index('install -d -m 0755 "$app"', prepare)
-        fragment = script[prepare:script.index("\n", later)]
+        fragment = 'apply_fixture() {\n' + script[prepare:script.index("\n", later)] + '\n}\napply_fixture'
         with tempfile.TemporaryDirectory() as folder:
             rule = Path(folder) / "ss-fleet-engineer"
             rule.write_text("fixture rule\n")
             program = "\n".join((f"engineer_rule={rule}", revoke, validate,
                                  'die() { printf "%s\\n" "$*" >&2; exit 1; }',
-                                 'python3() { [[ $2 == prepare ]]; }',
+                                 'ensure_base_packages() { :; }; prepare_inputs() { :; }',
+                                 'python3() { [[ $2 == publish-stargate || $2 == credential-families ]]; }',
                                  'load_engineer_units() { [[ ! -e $engineer_rule ]]; engineer_unit_names=(subspace-fleet-engineer.service); }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
                                  'installer_lib=fixture config=fixture secrets=fixture app_secrets=',
-                                 'prune_secrets=false',
+                                 'prune_secrets=false no_systemd=true prepared_install= runtime=fixture',
                                  f'scratch="{folder}" manifest=fixture app=fixture state=fixture', fragment))
             result = subprocess.run(["bash", "-euc", program], text=True, capture_output=True)
             self.assertEqual(result.returncode, 71, result.stderr)
