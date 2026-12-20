@@ -518,6 +518,22 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("getent group\texit 2", text)
         self.assertFalse(any("/usr/bin/systemd-run" in call for call in self.fake.commands))
 
+    def test_reinstall_keeps_the_before_snapshot_when_the_after_snapshot_fails(self):
+        vm = self.fake
+
+        def reapply(*args, **kwargs):
+            result = vm(*args, **kwargs)
+            if "/usr/bin/systemd-run" in args:
+                vm.getent_rc = 2
+            return result
+
+        with patch.object(self, "runner", reapply):
+            status, outcome, _ = self.run_scenario("reinstall", "--yes")
+        self.assertEqual((status, outcome), (1, "failed: getent group failed"))
+        pair = json.loads((next(self.paths.out.iterdir()) / "reinstall.json").read_text())
+        self.assertEqual(set(pair), {"before"})
+        self.assertIn("state", pair["before"])
+
     def test_reinstall_fails_before_reapply_when_unit_listing_fails(self):
         self.fake.list_units_rc = 1
         status, outcome, _ = self.run_scenario("reinstall", "--yes")

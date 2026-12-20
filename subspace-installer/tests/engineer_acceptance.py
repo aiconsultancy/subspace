@@ -438,6 +438,9 @@ class Harness:
 
     def reinstall(self):
         before = self.snapshot()
+        # The final redaction handles account names in both keys and values, retaining the Engineer's account.
+        evidence = self.evidence.out / "reinstall.json"
+        evidence.write_text(json.dumps({"before": before}, indent=1))
         fleet = engineer.Fleet(self.config, run=self.run)
         lock = fleet.installer_gate()
         if lock is model.LockState.HELD:
@@ -447,8 +450,7 @@ class Harness:
         repair = fleet.reapply()
         self.evidence.log(f"installer reapply: {repair.status.value}{f' ({repair.reason})' if repair.reason else ''}")
         after = self.snapshot()
-        # The final redaction handles account names in both keys and values, retaining the Engineer's account.
-        (self.evidence.out / "reinstall.json").write_text(json.dumps({"before": before, "after": after}, indent=1))
+        evidence.write_text(json.dumps({"before": before, "after": after}, indent=1))
         if problems := reinstall_problems(before, after, repair):
             raise Failure("; ".join(problems))
         self.evidence.log("reinstall: no duplicates, accounts, groups and sudo unchanged, Engineer state kept")
