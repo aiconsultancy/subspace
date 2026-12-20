@@ -278,12 +278,13 @@ def copy_checkout(ref, original, directory, *, trusted, prepared=False):
         return {"info"} if relative == Path(".git/objects") else set()
 
     shutil.copytree(original, directory, symlinks=True, ignore=ignore)
-    for name, text in receipts.items():
-        with (directory / name).open("x", encoding="utf-8") as stream:
-            stream.write(text)
+    # Checked before the receipts are created, so their exclusive create cannot follow a link in the copy's metadata.
     metadata = directory / ".git"
     require(not metadata.is_symlink() and metadata.is_dir() and not any(p.is_symlink() for p in metadata.rglob("*")),
             "The staged Stargate checkout needs self-contained Git metadata.")
+    for name, text in receipts.items():
+        with (directory / name).open("x", encoding="utf-8") as stream:
+            stream.write(text)
     require((metadata / "HEAD").read_text().strip() == ref, "The staged Stargate checkout does not match the selected source.")
     git(directory, "init", "--quiet")
     # A packed replacement can change what Git checks out without changing the selected commit ID.

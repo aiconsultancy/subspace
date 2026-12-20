@@ -365,6 +365,17 @@ class SourceTest(SourcePreflightCase):
             source_tools.publish(runtime.APP, self.pending, built)
         self.assertEqual(sorted((runtime.APP / "src").iterdir()), before)
 
+    def test_a_copy_with_linked_git_metadata_is_refused_before_its_receipts_are_created(self):
+        staged = stage_stargate(REPO, self.commit, self.root / "original")
+        outside = self.root / "outside"
+        outside.mkdir()
+        (staged.path / ".git/refs/tags/linked").symlink_to(outside)
+        imported = self.root / "imported"
+        with self.assertRaisesRegex(runtime.Invalid, "self-contained Git metadata"):
+            source_tools.import_checkout(REPO, self.commit, staged.path, imported)
+        self.assertFalse((imported / source_tools.RECEIPT).exists(), "no receipt is created in the refused copy")
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_pruning_never_follows_or_breaks_on_pins_it_cannot_trust(self):
         first = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
         stage = self.root / "live-stage"
