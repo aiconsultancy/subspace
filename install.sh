@@ -107,7 +107,7 @@ umask 077
 root=$(cd "$(dirname "$0")" && pwd)
 home=${SUBSPACE_HOME:-$HOME/.subspace}
 payload_dir=/opt/subspace/bootstrap
-setup_cmd=/opt/subspace/bootstrap/subspace-installer/vm/setup.sh
+setup_cmd=/opt/subspace/bootstrap.setup
 
 command=install
 mode=
@@ -535,8 +535,7 @@ send_payload() {
     (
         local scratch receiver source_b64
         scratch=$(mktemp -d)
-        # shellcheck disable=SC2064
-        trap "rm -rf -- '$scratch'" EXIT
+        trap 'rm -rf -- "$scratch"' EXIT
         cd "$root"
         # The archive and source record are built in full before anything reaches the VM (pack-payload.sh).
         sh subspace-installer/pack-payload.sh "$scratch" || exit 1
@@ -1112,7 +1111,7 @@ do_install() {
     local setup_status=0
     if "$dry_run"; then
         say "Running subspace-setup --dry-run on the VM from $inputs, which is removed afterwards."
-        vm_tty sudo "$inputs/bootstrap/subspace-installer/vm/setup.sh" "$(quote_args "${setup_args[@]}")" || setup_status=$?
+        vm_tty sudo "$inputs/bootstrap.setup" "$(quote_args "${setup_args[@]}")" || setup_status=$?
         remove_transient
         [ "$setup_status" = 0 ] || die "The dry run failed; read subspace-setup's output above."
         say "Dry run complete. Run the same command without --dry-run to install."

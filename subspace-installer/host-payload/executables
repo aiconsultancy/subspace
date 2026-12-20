@@ -1,11 +1,21 @@
-# The payload files the VM runs directly by path. Only install.ps1 reads this, for a release archive: Windows tar.exe
-# keeps no executable bits, so it adds these again as executable. A Git checkout keeps the modes Git records.
+# Executable Git entries under the payload roots. Windows release packaging restores their execute bits.
+subspace-installer/dispatch.sh
 subspace-installer/install.sh
-subspace-installer/vm/setup.sh
-subspace-installer/vm/lockdown.sh
-subspace-installer/vm/providers.sh
+subspace-installer/lib/dashboard.py
+subspace-installer/lib/engineer.py
+subspace-installer/lib/fleetctl.py
+subspace-installer/lib/github_app.py
+subspace-installer/lib/medical.py
+subspace-installer/lib/runtime.py
+subspace-installer/pack-payload.sh
+subspace-installer/tests/smoke.sh
 subspace-installer/vm/audit.sh
 subspace-installer/vm/docker.sh
-subspace-installer/vm/headscale.sh
+subspace-installer/vm/fleet_setup.py
 subspace-installer/vm/headscale-router.sh
+subspace-installer/vm/headscale.sh
+subspace-installer/vm/irc_server.py
 subspace-installer/vm/local-demo-network.sh
+subspace-installer/vm/lockdown.sh
+subspace-installer/vm/providers.sh
+subspace-installer/vm/setup.sh

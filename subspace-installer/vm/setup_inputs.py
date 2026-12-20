@@ -38,11 +38,20 @@ def lock(path, waiting):
     if LOCKED:
         yield
         return
-    # The running account's alone (root's, in a folder only root writes): another account could hold it forever.
+    # The launcher already holds this descriptor from before it opened the payload; leave it held until exit.
+    inherited = os.environ.get("SUBSPACE_SETUP_LOCK_FD")
     try:
-        descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    except OSError as error:
-        raise Refused(f"Could not take subspace-setup's lock {path} ({error.strerror}): run it as root (sudo).") \
+        if inherited is None:
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        else:
+            descriptor = int(inherited)
+            opened = os.fstat(descriptor)
+            current = os.stat(path, follow_symlinks=False)
+            if not stat.S_ISREG(current.st_mode) or not os.path.samestat(opened, current):
+                raise ValueError("the inherited descriptor is not the setup lock")
+            os.set_inheritable(descriptor, False)
+    except (OSError, ValueError) as error:
+        raise Refused(f"Could not take subspace-setup's lock {path} ({error}): run it as root (sudo).") \
             from None
     try:
         if os.fstat(descriptor).st_uid != os.getuid():
@@ -59,7 +68,8 @@ def lock(path, waiting):
         finally:
             LOCKED = False
     finally:
-        os.close(descriptor)
+        if inherited is None:
+            os.close(descriptor)
 
 
 def tree(root):

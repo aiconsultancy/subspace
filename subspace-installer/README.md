@@ -2168,6 +2168,12 @@ registration to you, as it does on its own PostgreSQL.
 
 ### Upgrade, switching and uninstall
 
+On an installed VM, `subspace-setup` takes the setup lock before opening the
+bootstrap payload and holds it until the command exits. Payload publication
+takes the same lock, so setup cannot open a tree midway through replacement.
+The Chief Engineer defers reapply while setup holds the lock, including during
+startup and a dry run launched on the VM.
+
 - **Upgrades keep the setting.** Setup saves the file's path in
   `answers.json` and reads the file on every run, so later runs of setup or
   of the host installer need no option. To change the URL, edit the file (or

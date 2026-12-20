@@ -3,15 +3,7 @@
 # OUT/payload.tgz and its source record as OUT/source.json, from the current directory. Both host installers run it:
 # install.sh directly, install.ps1 through Git's own sh. POSIX sh and utilities (sed, tr, xargs, find), Git and tar.
 #
-# A Git checkout is snapshotted by Git itself, as `git add -A` would stage it, in a disposable index seeded from every
-# stage of the checkout's own entries (without assume-unchanged or skip-worktree flags), with new objects only in a
-# scratch repository that borrows the checkout's objects read-only. Git applies the checkout's own line-ending rules,
-# so a pristine checkout, Windows' CRLF one or a legacy CRLF blob included, records localChanges false as
-# `git status` would, and the VM gets the committed bytes; the archive is written from that tree with no output
-# conversion. The checkout's own index and objects are never written. The checkout belongs to the operator running
-# the installer, so a change while Git reads it is theirs, not a boundary. A checkout Git cannot read is refused,
-# never sent as a release with its ignored files. Only a tree without .git, as a release archive, is archived as it
-# is, with an all-null record.
+# Snapshot like git add -A, without writing the operator's Git index or objects. Only a tree without .git is a release.
 set -eu
 
 out=$1
@@ -20,18 +12,30 @@ refuse() {
     die "$1 Fix that, install full Git (on Windows, Git for Windows, which includes sh), or install from a clean" \
         'release archive.'
 }
+work=$(mktemp -d) || die 'Could not create payload scratch space.'
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+platform=$(uname -s)
+case $platform in MINGW*|MSYS*|CYGWIN*) windows=true ;; *) windows=false ;; esac
+checked_git() {
+    reason=$1
+    shift
+    "$@" 2> "$work/git-error" || refuse "$reason: $(cat "$work/git-error")"
+}
 json() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 export LC_ALL=C
 # The scratch repository, and Git run in the checkout on the scratch index and objects, never splitting that index
 # into a shared one in the checkout's Git directory.
-snap() { git --git-dir="$out/git" "$@"; }
-scratch() { GIT_INDEX_FILE="$out/index" GIT_OBJECT_DIRECTORY="$out/git/objects" git -c core.splitIndex=false "$@"; }
+snap() { git --git-dir="$work/git" "$@"; }
+scratch() { GIT_INDEX_FILE="$work/index" GIT_OBJECT_DIRECTORY="$work/git/objects" git -c core.splitIndex=false "$@"; }
 
-# OUT/NAME: the lines of subspace-installer/host-payload/NAME, without carriage returns, comments or blank lines.
+# Check each command before the filtered list can be used.
 listed() {
-    tr -d '\r' < "subspace-installer/host-payload/$1" | sed '/^#/d; /^$/d' > "$out/$1" ||
-        die "Could not read the payload $1 list."
+    tr -d '\r' < "subspace-installer/host-payload/$1" > "$work/raw" || die "Could not read the payload $1 list."
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in ''|'#'*) ;; *) printf '%s\n' "$line" || die "Could not copy the payload $1 list." ;; esac
+    done < "$work/raw" > "$work/$1"
 }
 
 # The first declared origin, judged on its bytes: no control character or DEL anywhere (a line break becomes \001
@@ -45,53 +49,52 @@ origin() {
     printf '%s\n' "$url" | sed -E 's#^https://([^/]*@)?#https://#'
 }
 
-# The scratch repository, borrowing the checkout's objects through an alternate, with an attributes file that stops
-# git archive converting, filtering or leaving out anything.
 start_snapshot() {
-    message=$(git rev-parse --show-prefix 2>&1) || refuse "Git cannot read this checkout: $message."
-    [ -z "$message" ] || refuse 'The .git here is not a checkout Git can use.'
-    # Git before 2.29 knows only SHA-1, and rejects --object-format even when it names sha1.
+    prefix=$(checked_git 'Git cannot read this checkout' git rev-parse --show-prefix)
+    [ -z "$prefix" ] || refuse 'The .git here is not a checkout Git can use.'
+    # Git before 2.29 rejects --object-format even for SHA-1.
     format=$(git rev-parse --show-object-format 2>/dev/null) || format=sha1
     [ "$format" != sha256 ] || set -- --object-format=sha256
-    git init -q --bare --template= "$@" "$out/git" || die 'Could not start the snapshot.'
-    objects=$(git rev-parse --git-path objects) || refuse "Git cannot find this checkout's objects."
-    # Git for Windows' sh prints the Windows path Git itself reads with pwd -W.
-    objects=$(cd "$objects" && { pwd -W 2>/dev/null || pwd -P; }) || refuse "Git cannot find this checkout's objects."
-    mkdir -p "$out/git/objects/info" "$out/git/info"
-    printf '%s\n' "$objects" > "$out/git/objects/info/alternates"
-    echo '* -text -crlf -filter -ident -working-tree-encoding -export-ignore -export-subst' > "$out/git/info/attributes"
+    checked_git 'Could not start the snapshot' git init -q --bare --template= "$@" "$work/git"
+    objects=$(checked_git "Git cannot find this checkout's objects" git rev-parse --git-path objects)
+    objects=$(cd "$objects" && if "$windows"; then pwd -W 2>/dev/null || pwd -P; else pwd -P; fi) ||
+        refuse "Git cannot find this checkout's objects."
+    mkdir -p "$work/git/objects/info" "$work/git/info"
+    printf '%s\n' "$objects" > "$work/git/objects/info/alternates"
+    echo '* -text -crlf -filter -ident -working-tree-encoding -export-ignore -export-subst' > "$work/git/info/attributes"
 }
 
 # The snapshot's tree, staged in the checkout as `git add -A` would, from every entry of its own index.
 stage_snapshot() {
-    git ls-files -s -z -- "$@" > "$out/staged" || refuse "Git cannot read this checkout's index."
-    scratch update-index -z --index-info < "$out/staged" || die 'Could not seed the payload snapshot.'
-    scratch add -A -- "$@" || die 'Git could not snapshot the installer payload.'
-    # git archive gives every file mode 0644 or 0755 whatever its mode on disk, so a private file would arrive
-    # world-readable: on POSIX every staged file must already be. (A release archive keeps each file's own mode,
-    # which the receiver never widens, so it needs no check.)
-    case $(uname -s) in MINGW*|MSYS*|CYGWIN*) ;; *)
-        scratch ls-files -z -- "$@" > "$out/files" || die 'Could not list the installer payload.'
-        xargs -0 sh -c 'find "$@" -prune -type f ! -perm -004 -print' sh < "$out/files" > "$out/private" ||
-            die 'Could not check the installer payload modes.'
-        [ ! -s "$out/private" ] || die "Installer payload file is not world-readable: $(head -n 1 "$out/private")"
-    esac
-    scratch write-tree || die 'Could not snapshot the installer payload.'
+    checked_git "Git cannot read this checkout's index" git ls-files -s -z -- "$@" > "$work/staged"
+    checked_git 'Could not seed the payload snapshot' scratch update-index -z --index-info < "$work/staged"
+    checked_git 'Git could not snapshot the installer payload' scratch add -A -- "$@"
+    if ! "$windows"; then
+        checked_git 'Could not list the installer payload' scratch ls-files -z -- "$@" > "$work/files"
+        # Git archive widens modes to 0644/0755: check staged files and all their parent directories first.
+        # shellcheck disable=SC2016
+        xargs -0 -n 128 sh -c '
+            [ "$#" -gt 0 ] || exit 0
+            for file do
+                while [ "${file%/*}" != "$file" ]; do
+                    file=${file%/*}
+                    set -- "$@" "$file"
+                done
+            done
+            find "$@" -prune \( -type f ! -perm -004 -o -type d ! -perm -005 \) -print
+        ' sh < "$work/files" > "$work/private" || die 'Could not check the installer payload modes.'
+        [ ! -s "$work/private" ] || die "Installer payload file is not world-readable: $(head -n 1 "$work/private")"
+    fi
+    checked_git 'Could not snapshot the installer payload' scratch write-tree
 }
 
-# The record of a checkout whose snapshot is the tree $1: its HEAD commit, origin and whether the tree differs. An
-# unborn branch (HEAD names a branch with no commit yet) has no commit; any other unreadable HEAD is refused.
 record_checkout() {
     tree=$1
     shift
-    if ! head=$(git rev-parse --verify -q 'HEAD^{commit}'); then
-        if branch=$(git symbolic-ref -q HEAD) && ! git show-ref --verify -q "$branch"; then return 0; fi
-        refuse "Git cannot read this checkout's HEAD: $(git rev-parse --verify 'HEAD^{commit}' 2>&1)."
-    fi
     commit=$(json "$head")
     if url=$(origin); then repo=$(json "$url"); fi
-    previous=$(git ls-tree "$head" -- "$@") || die 'Could not read the committed payload tree.'
-    current=$(snap ls-tree "$tree" -- "$@") || die 'Could not read the snapshot tree.'
+    previous=$(checked_git 'Could not read the committed payload tree' git ls-tree "$head" -- "$@")
+    current=$(checked_git 'Could not read the snapshot tree' snap ls-tree "$tree" -- "$@")
     if [ "$previous" = "$current" ]; then dirty=false; else dirty=true; fi
 }
 
@@ -100,26 +103,31 @@ pack_checkout() {
     # Each root is a literal path, never a pattern.
     for root do set -- "$@" ":(literal)$root"; shift; done
     start_snapshot
+    head=$(checked_git "Git cannot read this checkout's HEAD" git rev-parse --verify 'HEAD^{commit}')
     tree=$(stage_snapshot "$@")
-    # The modes git archive writes are its own (0644 and 0755), whatever umask the operator's tar.umask names.
-    snap -c tar.umask=0022 archive --format=tar.gz -o "$out/payload.tgz" "$tree" ||
-        die 'Could not package the installer.'
     record_checkout "$tree" "$@"
+    checked_git 'Could not package the installer' snap -c tar.umask=0022 archive --format=tar.gz -o "$work/payload.tgz" "$tree"
 }
 
 pack_release() {
-    listed excludes
-    while IFS= read -r pattern; do set -- --exclude "$pattern" "$@"; done < "$out/excludes"
-    if tar --help 2>&1 | grep -q -- '--no-xattrs'; then set -- --no-xattrs "$@"; fi
-    if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then set -- --no-mac-metadata "$@"; fi
-    COPYFILE_DISABLE=1 tar -czf "$out/payload.tgz" "$@" || die 'Could not package the installer.'
+    while IFS= read -r pattern || [ -n "$pattern" ]; do set -- --exclude "$pattern" "$@"; done < "$work/excludes"
+    tar --help > "$work/tar-help" 2>&1 || die 'Could not read tar options.'
+    if grep -q -- '--no-xattrs' "$work/tar-help"; then set -- --no-xattrs "$@"; fi
+    if grep -q -- '--no-mac-metadata' "$work/tar-help"; then set -- --no-mac-metadata "$@"; fi
+    COPYFILE_DISABLE=1 tar -czf "$work/payload.tgz" "$@" || die 'Could not package the installer.'
+    if ! "$windows"; then
+        tar -tvzf "$work/payload.tgz" > "$work/modes" || die 'Could not check the release payload modes.'
+        private=$(awk '/^[-d]/ && (substr($1, 8, 1) != "r" || ($1 ~ /^d/ && substr($1, 10, 1) !~ /^[xt]$/)) {print; exit}' "$work/modes")
+        [ -z "$private" ] || die "Installer payload entry is not world-readable: $private"
+    fi
 }
 
 listed roots
-[ -s "$out/roots" ] || die 'The payload roots list names no directory.'
 set --
-while IFS= read -r root; do set -- "$@" "$root"; done < "$out/roots"
+while IFS= read -r root || [ -n "$root" ]; do set -- "$@" "$root"; done < "$work/roots"
+[ "$#" -gt 0 ] || die 'The payload roots list names no directory.'
+listed excludes
 repo=null commit=null dirty=null
-# Only a tree with no .git at all is a release: a dangling .git link is a broken checkout.
 if [ -e .git ] || [ -L .git ]; then pack_checkout "$@"; else pack_release "$@"; fi
+mv -- "$work/payload.tgz" "$out/payload.tgz"
 printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit" "$dirty" > "$out/source.json"

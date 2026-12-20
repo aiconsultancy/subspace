@@ -3448,15 +3448,15 @@ class ExternalDatabaseTests(unittest.TestCase):
                 # /opt/subspace/bootstrap, which only the real run replaces.
                 self.assertRegex(text, r'(send_payload|Send-Payload) "\$inputs/bootstrap" *;? *\}? *else *\{? *'
                                        r'(send_payload|Send-Payload)')
-                self.assertIn("$inputs/bootstrap/subspace-installer/vm/setup.sh", dry)
+                self.assertIn("$inputs/bootstrap.setup", dry)
                 # The scratch directory and the operator's password files are removed however the run ends, and
                 # the passwords reach the VM only after the installer.
                 for part in cleanup:
                     self.assertIn(part, text)
                 self.assertLess(text.index('"$inputs/bootstrap"'), text.index(operator_copy))
-        # Run from that copy, setup keeps the subspace-setup command pointing at the installed one.
-        setup = (root / "subspace-installer/vm/setup.sh").read_text()
-        self.assertIn('if ! "$dry_run" && [[ $(readlink /usr/local/sbin/subspace-setup', setup)
+        # A dry-run copy gets a private launcher and cannot overwrite the installed command.
+        receiver = (root / "subspace-installer/vm/receive-payload.sh").read_text()
+        self.assertIn('if [[ $dest == /opt/subspace/bootstrap ]]; then', receiver)
 
     def test_a_run_the_installer_refuses_migrates_nothing(self):
         # A fleet configuration the installer refuses, such as a Slack bot without its tokens, is found before

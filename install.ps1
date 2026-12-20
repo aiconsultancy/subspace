@@ -49,7 +49,7 @@ Set-StrictMode -Version 3
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SubspaceHome = if ($env:SUBSPACE_HOME) { $env:SUBSPACE_HOME } else { Join-Path $HOME '.subspace' }
 $PayloadDir = '/opt/subspace/bootstrap'
-$SetupCmd = '/opt/subspace/bootstrap/subspace-installer/vm/setup.sh'
+$SetupCmd = '/opt/subspace/bootstrap.setup'
 
 $FleetConsole = 'fleet-console'; $AgentsViewUrl = ''; $AgentsViewKeyFile = ''; $AgentsViewClearKey = $false
 $Command = 'install'; $Mode = ''; $Target = ''; $Remote = ''; $Identity = ''; $SshPort = 22; $HostKey = ''; $SshProxy = ''
@@ -461,7 +461,7 @@ function Connect-Target {
 
 function Read-PayloadList([string]$Name) {
     # The lines of subspace-installer/host-payload/<Name>, as pack-payload.sh reads them.
-    Get-Content -LiteralPath "subspace-installer/host-payload/$Name" | ForEach-Object { $_.TrimEnd("`r") } |
+    Get-Content -LiteralPath "subspace-installer/host-payload/$Name" -ErrorAction Stop | ForEach-Object { $_.TrimEnd("`r") } |
         Where-Object { $_ -and -not $_.StartsWith('#') }
 }
 
@@ -473,7 +473,9 @@ function New-ReleasePayload([string]$Scratch) {
         ForEach-Object { "$_ type=file mode=0755 uid=0 gid=0 contents=$_" })
     [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n")
     $excludes = @(Read-PayloadList 'excludes' | ForEach-Object { '--exclude'; $_ })
-    & tar.exe -czf (Join-Path $Scratch 'payload.tgz') @excludes @(Read-PayloadList 'roots') "@$manifest"
+    $roots = @(Read-PayloadList 'roots')
+    if (-not $roots.Count) { Die 'The payload roots list names no directory.' }
+    & tar.exe -czf (Join-Path $Scratch 'payload.tgz') @excludes @roots "@$manifest"
     if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
     [IO.File]::WriteAllText((Join-Path $Scratch 'source.json'), "{`"repo`":null,`"commit`":null,`"localChanges`":null}`n")
 }
@@ -493,10 +495,12 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
                 New-ReleasePayload $scratch
             } else {
                 # A checkout is snapshotted by pack-payload.sh, run by Git's own sh, which MinGit lacks: Git says why.
-                $help = 'Install full Git for Windows, which includes sh, or install from a clean release archive.'
-                if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Die "This is a Git checkout, and Git is not installed. $help" }
+                if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+                    $help = 'Install full Git for Windows, which includes sh, or install from a clean release archive.'
+                    Die "This is a Git checkout, and Git is not installed. $help"
+                }
                 & git -c 'alias.subspace-pack=!sh' subspace-pack subspace-installer/pack-payload.sh ($scratch -replace '\\', '/')
-                if ($LASTEXITCODE -ne 0) { Die "Could not package the installer. $help" }
+                if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
             }
         } finally { Pop-Location }
         $receiverFile = 'subspace-installer/vm/receive-payload.sh'
@@ -911,7 +915,7 @@ function Invoke-Install {
         $quoted = ($setupArgs | ForEach-Object { Quote-Posix $_ }) -join ' '
         if ($dryRun) {
             Say "Running subspace-setup --dry-run on the VM from $inputs, which is removed afterwards."
-            $status = Invoke-Vm @('sudo', "$inputs/bootstrap/subspace-installer/vm/setup.sh", $quoted) -Tty
+            $status = Invoke-Vm @('sudo', "$inputs/bootstrap.setup", $quoted) -Tty
             if ($status -ne 0) { Die "The dry run failed; read subspace-setup's output above." }
             Say 'Dry run complete. Run the same command without --dry-run to install.'
             return

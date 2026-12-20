@@ -19,9 +19,7 @@
 #   subspace-setup demo                seed the fictional demo data again
 #   subspace-setup edit [FILE]         edit a file in /root/fleet (fleet.json) while no setup runs
 #
-# The host installer (install.sh or install.ps1 at the repository root) copies
-# this payload to /opt/subspace/bootstrap and links this script as
-# /usr/local/sbin/subspace-setup.
+# On installed VMs, the launcher outside bootstrap holds the setup lock before opening this file.
 set -euo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -51,11 +49,6 @@ if (( ${#need[@]} )); then
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${need[@]}"
 fi
-# A dry run may run from a copy that is removed afterwards: the command keeps naming the installed one.
-if ! "$dry_run" && [[ $(readlink /usr/local/sbin/subspace-setup 2>/dev/null) != "$here/setup.sh" ]]; then
-    ln -sfnT "$here/setup.sh" /usr/local/sbin/subspace-setup
-fi
-
 command=${1:-setup}
 case $command in
     irc-server) shift; exec python3 -B "$here/irc_server.py" "$@" ;;

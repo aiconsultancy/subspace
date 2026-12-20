@@ -2,29 +2,25 @@
 # receive-payload.sh DEST RECORD: publish the payload archive on standard input at DEST, with RECORD, its Base64
 # source record, as DEST/source.json. Both host installers send this file, read from the archive they send.
 #
-# It holds subspace-setup's lock (/run/subspace-setup.lock) throughout. As setup_inputs.lock does, it creates the
-# lock 0600, refuses one that another account owns and narrows a wider mode in place; it also refuses a symbolic link,
-# and checks that the open descriptor is the lock itself. It unpacks into a fresh staging directory beside DEST and
-# checks it; then a live DEST is renamed aside, the staging directory renamed into place and the old tree removed, or
-# the old tree is put back if the second rename fails. A run killed between the two renames is repaired by the next,
-# which restores the aside tree first. Two renames are enough: the readers that matter, setup and the Engineer's
-# reapply, hold the same lock, so none of them can see DEST missing; an atomic exchange would only protect a
-# reader that skips the lock, which is out of scope. Modes are never widened.
+# Hold the setup lock through validation, the two renames and any rollback.
 set -euo pipefail
 dest=$1
 die() { printf 'receive-payload: %s\n' "$*" >&2; exit 1; }
 
-lock=/run/subspace-setup.lock
+take_lock() {
+    local lock=/run/subspace-setup.lock
+    [[ ! -L $lock ]] || die "$lock is a symbolic link; remove it, then try again."
+    exec 8<>"$lock" || die "could not open $lock; run as root."
+    [[ ! -e /proc/self/fd/8 || $(readlink /proc/self/fd/8) == "$lock" ]] || die "$lock changed while it was opened."
+    [[ -O $lock ]] || die "$lock belongs to another account; remove it, then try again."
+    chmod 600 -- "$lock"
+    if ! flock -n 8; then
+        echo 'waiting for another subspace-setup run on this VM to finish' >&2
+        flock 8
+    fi
+}
 umask 077
-[[ ! -L $lock ]] || die "$lock is a symbolic link; remove it, then try again."
-exec 8<>"$lock" || die "could not open $lock; run as root."
-[[ ! -e /proc/self/fd/8 || $(readlink /proc/self/fd/8) == "$lock" ]] || die "$lock changed while it was opened."
-[[ -O $lock ]] || die "$lock belongs to another account; remove it, then try again."
-chmod 600 -- "$lock"
-if ! flock -n 8; then
-    echo 'waiting for another subspace-setup run on this VM to finish' >&2
-    flock 8
-fi
+take_lock
 umask 022
 
 mkdir -p -- "${dest%/*}"
@@ -34,7 +30,21 @@ if [[ ! -e $dest && ! -L $dest && -d ${aside[0]} ]]; then
 fi
 rm -rf -- "$dest.new" "$dest".new.* "$dest".old.*
 stage=$(mktemp -d -- "$dest.new.XXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
+old='' alias_path='' previous_link=''
+finish() {
+    local status=$?
+    if [[ -n $old && -d $old && ! -e $dest && ! -L $dest ]]; then
+        mv -T -- "$old" "$dest" || { echo "Could not restore $dest from $old." >&2; status=1; }
+    fi
+    if (( status )) && [[ -n $alias_path && -d $stage ]]; then
+        if [[ -n $previous_link ]]; then ln -sfnT -- "$previous_link" "$alias_path" || status=1
+        else rm -f -- "$alias_path" || status=1
+        fi
+    fi
+    rm -rf -- "$stage" "$stage.setup" || status=1
+    exit "$status"
+}
+trap finish EXIT
 trap 'exit 1' HUP INT TERM
 tar --warning=no-unknown-keyword --no-same-owner -xzf - -C "$stage" || die 'could not unpack the payload.'
 for path in subspace-installer subspace-installer/vm subspace-installer/lib; do
@@ -48,15 +58,36 @@ chmod 644 "$stage/source.json"
 chown -hR root:root "$stage"
 chmod -R go-w "$stage"
 chmod 755 "$stage"
-if [[ ! -e $dest && ! -L $dest ]]; then
-    mv -T -- "$stage" "$dest" || die "could not move the payload to $dest."
-    exit 0
+# The entry point itself stays outside the tree that moves. It opens no payload file before taking fd 8.
+{
+    printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail'
+    declare -f die take_lock
+    cat <<'LAUNCHER'
+(( EUID == 0 )) || die 'Run with sudo.'
+umask 077
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+take_lock
+launcher=$(realpath -- "${BASH_SOURCE[0]}")
+vm=${launcher%.setup}/subspace-installer/vm
+grep -q SUBSPACE_SETUP_LOCK_FD "$vm/setup_inputs.py" || die 'The payload does not support locked startup; re-run the host installer.'
+export SUBSPACE_SETUP_LOCK_FD=8
+exec "$vm/setup.sh" "$@"
+LAUNCHER
+} > "$stage.setup"
+chmod 755 "$stage.setup"
+mv -Tf -- "$stage.setup" "$dest.setup"
+if [[ $dest == /opt/subspace/bootstrap ]]; then
+    command_path=/usr/local/sbin/subspace-setup
+    [[ -L $command_path || ! -e $command_path ]] || die "$command_path is not a symbolic link."
+    previous_link=$(readlink -- "$command_path" || true)
+    alias_path=$command_path
+    ln -sfnT -- "$dest.setup" "$alias_path"
 fi
-[[ -d $dest && ! -L $dest ]] || die "$dest is not a directory."
-old=$dest.old.$$
-mv -T -- "$dest" "$old" || die "could not move $dest aside."
-if ! mv -T -- "$stage" "$dest"; then
-    mv -T -- "$old" "$dest" || die "could not move the payload to $dest, nor put the previous one back from $old."
-    die "could not move the payload to $dest; the previous one is back."
+if [[ -e $dest || -L $dest ]]; then
+    [[ -d $dest && ! -L $dest ]] || die "$dest is not a directory."
+    old=$dest.old.$$
+    mv -T -- "$dest" "$old" || die "could not move $dest aside."
 fi
-rm -rf -- "$old"
+mv -T -- "$stage" "$dest" || die "could not move the payload to $dest."
+alias_path=
+[[ -z $old ]] || rm -rf -- "$old"
