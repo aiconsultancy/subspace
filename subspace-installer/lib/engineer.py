@@ -16,9 +16,9 @@ import time
 
 from engineer_journal import Journal
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
-                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP,
-                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair,
-                            RepairStatus, ScanResult)
+                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PROXY, REAPPLY,
+                            REPORT_NEXT_STEP, REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState,
+                            Outcome, Repair, RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
 from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, flags, show, transient, unit_state
@@ -97,12 +97,14 @@ class Fleet:
             health[unit] = fault is None
             if fault:
                 faults[unit] = fault
-        if installed and installed.api:
+        if installed is None:
+            endpoints.update({API_CHECK: None, OFFICER_CHECK: None})
+        elif installed.api:
             endpoints[API_CHECK] = api_ok = probes.http(installed.api + "/health")
-            # An enrolled officer's request goes through the gateway, so it is checked only once the gateway is up.
-            if (api_ok and (health.get(GATEWAY, False) or not installed.enrolment)
-                    and (officer := probes.officer(installed)) is not None):
-                endpoints[officer.check] = officer.ok
+            if installed.enrolment or installed.agent_url:
+                # Signed enrolment also needs a healthy gateway.
+                can_probe = api_ok and (not installed.enrolment or health.get(GATEWAY))
+                endpoints[OFFICER_CHECK] = probes.officer(installed).ok if can_probe else None
         endpoints[IRC_CHECK] = self.irc_probe(self.config.irc)
         for check in REPORTED_CHECKS:
             if endpoints.get(check) is False:
@@ -136,21 +138,18 @@ class Fleet:
         return {0: LockState.FREE, INSTALLER_BUSY: LockState.HELD}.get(code, LockState.UNKNOWN)
 
     def verify(self, fault, repair):
-        """The pass after a repair that was carried out. Units can start before their sockets open, so an applied
-        repair gets a short grace period first. A repaired unit that is up must also stay up for a while: if it does
-        not, the pass says so, so the verdict, status and report all see the same failure."""
+        """After an applied repair, allow a grace period and check the unit stays up before re-scanning its dependants."""
         applied = repair.status is RepairStatus.APPLIED
         if applied:
             self.sleep(2)
         scan = self.scan()
         target = fault.key
-        if applied and target in scan.units and (scan.units[target] or target in DEPENDENT_CHECKS):
-            if self.stays_up(target):
-                if target in DEPENDENT_CHECKS:
-                    return self.scan()  # Its socket may have opened during the settle window.
-            elif scan.units[target]:
-                return scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair", fault.action))
-        return scan
+        if not applied or target not in scan.units or not (scan.units[target] or target in DEPENDENT_CHECKS):
+            return scan
+        if not self.stays_up(target):
+            return (scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair", fault.action))
+                    if scan.units[target] else scan)
+        return self.scan() if target in DEPENDENT_CHECKS else scan
 
     def stays_up(self, unit):
         """Whether a just-repaired unit keeps running: its restart count and state-change time hold still."""
@@ -215,23 +214,6 @@ def backoff(fault, outcome, attempts, recovered):
     return min(3600, 60 * 2 ** min(attempts, 6))
 
 
-def verdict(fault, scan, repair=None):
-    """(outcome, what was seen after, verification) for a run on fault, from the pass after it alone."""
-    target = fault.key
-    remaining = scan.faults.get(target)
-    not_checked = not scan.covers(target)
-    deferred = repair is not None and repair.status is RepairStatus.BUSY
-    # One definition of restored, which the model job policy uses too.
-    outcome = (Outcome.DEFERRED if deferred else Outcome.OBSERVED if fault.action in OBSERVED else
-               Outcome.RESTORED if scan.restored(target) else Outcome.UNRESOLVED)
-    after = remaining.observed if remaining else "not checked" if not_checked else "responding"
-    applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
-    verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
-    if repair and repair.reason:
-        verification["repairError"] = repair.reason
-    return outcome, after, verification
-
-
 class Engineer:
     """The repair policy: which action each fault gets, when a repair counts as done, and what is reported. The
     journal (engineer_journal.py) keeps the record and the Fleet does the work."""
@@ -241,18 +223,32 @@ class Engineer:
         self.connect, self.clock = connect, clock
         self.journal = Journal(db, clock)
 
+    @staticmethod
+    def verdict(fault, scan, repair=None):
+        """(outcome, what was seen after, verification) for a run on fault, from the pass after it alone."""
+        target = fault.key
+        remaining = scan.faults.get(target)
+        not_checked = not scan.covers(target)
+        deferred = repair is not None and repair.status is RepairStatus.BUSY
+        outcome = (Outcome.DEFERRED if deferred else Outcome.OBSERVED if fault.action in OBSERVED else
+                   Outcome.RESTORED if scan.restored(target) else Outcome.UNRESOLVED)
+        after = remaining.observed if remaining else "not checked" if not_checked else "responding"
+        applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
+        verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
+        if repair and repair.reason:
+            verification["repairError"] = repair.reason
+        return outcome, after, verification
+
     def report(self, run, fault, outcome, after, scan, repair=None):
-        unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if scan.endpoints.get(check) is None]
         return report_line(run, fault, outcome, after, scan, self.config.irc.channel, REPORT_NEXT_STEP[outcome],
-                           repair.reason if repair else None, unverified)
+                           repair.reason if repair else None, scan.unverified(fault.key))
 
     def reconcile(self, scan):
         # No action is replayed on startup. Observe system state and finish the interrupted run.
         for run, fault in self.journal.recover():
-            outcome, after, verification = verdict(fault, scan)
+            outcome, after, verification = self.verdict(fault, scan)
             attempts = self.journal.attempts(fault.key, fault.action.value)
-            self.journal.settle(run, fault, outcome, verification,
-                                report=self.report(run, fault, outcome, after, scan),
+            self.journal.settle(run, fault, outcome, verification, report=self.report(run, fault, outcome, after, scan),
                                 retry_after=backoff(fault, outcome, attempts, recovered=True))
 
     def novel_fault(self, fault):
@@ -284,7 +280,7 @@ class Engineer:
             repair = self.fleet.repair(fault)
             if repair.status is not RepairStatus.BUSY:
                 scan = self.fleet.verify(fault, repair)
-        outcome, after, verification = verdict(fault, scan, repair)
+        outcome, after, verification = self.verdict(fault, scan, repair)
         deferred = outcome is Outcome.DEFERRED
         self.journal.settle(run, fault, outcome, verification,
                             report=None if deferred else self.report(run, fault, outcome, after, scan, repair),
@@ -357,6 +353,9 @@ class Engineer:
         self.record_pass(scan)
         if scan.endpoints.get(IRC_CHECK):
             self.flush()
+
+
+verdict = Engineer.verdict
 
 
 def load_config(path):

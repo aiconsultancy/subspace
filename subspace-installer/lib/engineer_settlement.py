@@ -11,8 +11,8 @@ def scan_retry_after(job):
     return BACKOFF[min(job.scan_failures, len(BACKOFF) - 1)]
 
 
-def settle(job, result, scan):
-    """Settle a model run, retrying only claimed attempts with a retryable failure and remaining backoff."""
+def settlement_for(job, result, scan):
+    assert job.attempts > 0, "an attempt must be claimed before settlement"
     cause = "model " + result.status.value.replace("_", " ")
     verified = result.status is ModelStatus.VERIFIED
     if job.kind is JobKind.REQUEST:
@@ -25,7 +25,7 @@ def settle(job, result, scan):
             cause += "; fleet re-scan failed"
         elif scan.restored(job.target):
             return Settlement(0, Outcome.RESTORED if verified else Outcome.CLEARED, observed, cause)
-    if result.status.retryable and 0 < job.attempts <= len(BACKOFF):
+    if result.status.retryable and job.attempts <= len(BACKOFF):
         return Settlement(BACKOFF[job.attempts - 1], Outcome.BACKOFF, observed, cause)
     return Settlement(0, terminal, observed, cause)
 
