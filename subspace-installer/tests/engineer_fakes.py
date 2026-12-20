@@ -119,9 +119,10 @@ class FleetVM:
         if exe in {"cat", "test"}:
             self.assert_root(root)
             files = {self.config["fleetConfig"]: json.dumps(self.settings),
-                     str(engineer.ETC / "stargate.json"): json.dumps(
+                     str(engineer_model.ETC / "stargate.json"): json.dumps(
                          {"dataDirectory": "/var/lib/example-gateway", "dashboard": self.dashboard}),
-                     str(engineer.ETC / "proxy.json"): json.dumps({"access": {"api-keys": ["synthetic-model-key"]}}),
+                     str(engineer_model.ETC / "proxy.json"):
+                         json.dumps({"access": {"api-keys": ["synthetic-model-key"]}}),
                      **self.files}
             path = next(arg for arg in args[1:] if arg.startswith("/"))
             rc, output = (1, "") if path not in files else (0, files[path])
@@ -212,7 +213,7 @@ class FleetVM:
                 self.gateway_properties = None
                 self.gateway_setting_broken = False
                 self.dashboard = True
-                self.files.pop(str(engineer.ETC / "stargate.json"), None)
+                self.files.pop(str(engineer_model.ETC / "stargate.json"), None)
         elif exe == "curl":
             url = args[-1]
             if url == "http://stargate/api/fleet":
@@ -348,7 +349,8 @@ class FakeFleet:
         if self.after_reapply:
             self.after_reapply()
         self.reapplies[unit] = repair
-        self.receipts[unit] = {"started": True, "exit": int(repair.status is not RepairStatus.APPLIED)}
+        if not reapplier.refused(repair):  # A busy or refusing helper stops before it writes a receipt.
+            self.receipts[unit] = {"started": True, "exit": int(repair.status is not RepairStatus.APPLIED)}
 
     def show(self, unit, properties):
         """What systemctl show says of a reapply unit in the state self.reapplies gives it."""

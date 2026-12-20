@@ -660,7 +660,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.db.commit()
         self.job.check()  # No units file: the startup snapshot is probed, but proves nothing gone.
         self.assertEqual(self.rows("SELECT target FROM retry WHERE target=?", (live,)), [(live,)])
-        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{engineer.PROXY}\n"
+        self.vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n{engineer.PROXY}\n"
         self.job.check()  # Read, and it no longer lists the unit.
         self.assertEqual(self.rows("SELECT target FROM retry WHERE target=?", (live,)), [])
 
@@ -674,13 +674,13 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertIsNone(scan.listed)
         self.job.check()
         self.assertEqual(self.rows("SELECT target FROM retry"), [(model.FLEET,)])
-        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{engineer.PROXY}\n"
+        self.vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n{engineer.PROXY}\n"
         self.job.check()
         self.assertEqual(self.rows("SELECT target FROM retry"), [])
 
     def test_a_timer_jobs_retry_in_progress_does_not_end_its_runs_episode(self):
         timer, job = "example-maintenance.timer", "example-maintenance.service"
-        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
+        self.vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
         self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
         self.vm.gateway_up = self.vm.dashboard = True
         self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
@@ -712,7 +712,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertTrue(self.job.fleet.scan().restored(GATEWAY))
 
     def test_a_unit_stopped_and_disabled_on_purpose_is_listed_but_not_observed(self):
-        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n"
+        self.vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
         self.vm.gateway_properties = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
         scan = self.job.fleet.scan()
         self.assertIn(GATEWAY, scan.listed)
@@ -797,7 +797,7 @@ class ReapplyLaunchTest(unittest.TestCase):
 
     def test_a_job_whose_installed_timer_is_disabled_and_unloaded_is_still_only_observed(self):
         timer, job = "example-maintenance.timer", "example-maintenance.service"
-        self.vm.files[str(engineer.ETC / "units")] = f"{engineer.GATEWAY}\n{timer}\n{job}\n"
+        self.vm.files[str(model.ETC / "units")] = f"{engineer.GATEWAY}\n{timer}\n{job}\n"
         self.vm.gateway_properties = None
         self.vm.gateway_up = self.vm.dashboard = True
         self.vm.gateway_setting_broken = False
@@ -850,7 +850,7 @@ class ReapplyLaunchTest(unittest.TestCase):
 
     def test_a_restored_timer_job_definition_is_verified_from_its_load_state(self):
         timer, job = "example-maintenance.timer", "example-maintenance.service"
-        self.vm.files[str(engineer.ETC / "units")] = f"{engineer.GATEWAY}\n{timer}\n{job}\n"
+        self.vm.files[str(model.ETC / "units")] = f"{engineer.GATEWAY}\n{timer}\n{job}\n"
         self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
         self.vm.gateway_up = self.vm.dashboard = True
         self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
@@ -878,7 +878,7 @@ class ReapplyLaunchTest(unittest.TestCase):
 
     def test_a_restored_timer_job_definition_with_a_failed_run_is_restored_plus_a_watch(self):
         timer, job = "example-maintenance.timer", "example-maintenance.service"
-        self.vm.files[str(engineer.ETC / "units")] = f"{engineer.GATEWAY}\n{timer}\n{job}\n"
+        self.vm.files[str(model.ETC / "units")] = f"{engineer.GATEWAY}\n{timer}\n{job}\n"
         self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
         self.vm.gateway_up = self.vm.dashboard = True
         self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"

@@ -19,13 +19,12 @@ import traceback
 
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
-from engineer_model import (API_CHECK, BUSY, BUSY_REASON, CONFIG, ETC, FLEET, GATEWAY, INSTALL_LOCK, INSTALLER,
+from engineer_model import (API_CHECK, BUSY, BUSY_REASON, CONFIG, FLEET, GATEWAY, INSTALL_LOCK, INSTALLER,
                             IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PASS_CHECK, PROXY, REPORT_NEXT_STEP,
-                            REPORTED_CHECKS, SELF,
-                            SETUP_LOCK, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, Fault, LockState, Outcome,
-                            PassResult, Repair, RepairStatus, ScanResult, Settlement, runs)
+                            REPORTED_CHECKS, SETUP_LOCK, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, Fault,
+                            LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult, Settlement, runs)
 from engineer_probes import (SKIP, Probes, classify, completed_run, fleet_input, irc_reachable,
-                             is_timer_job, live_units, number, officer_applies, timer_jobs)
+                             is_timer_job, number, officer_applies, targets, timer_jobs)
 import engineer_reapplier as reapplier
 from engineer_report import alert_line, fleet_line, report_line, restored_count
 from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
@@ -179,7 +178,6 @@ def end_lease(holder):
     return False
 
 
-ABSENT = object()  # Probes.read's answer for an inventory file that is not there (Fleet.scan).
 
 
 class Fleet:
@@ -226,15 +224,7 @@ class Fleet:
     def scan(self):
         probes = Probes(self.run, self.root)
         installed = probes.read(self.config.fleet_config, fleet_input, "fleet.json")
-        units = probes.read(ETC / "units", live_units, "units", missing=ABSENT)
-        # Only the live inventory, read, lists what is installed: without it the startup snapshot still names what
-        # to probe, but proves no removal; unreadable, no unit is observed, rather than none installed.
-        if units is ABSENT:
-            listed, units = None, self.config.units
-        elif units is None:
-            listed, units = None, ()
-        else:
-            listed = frozenset(units)
+        units, listed = probes.inventory(self.config.units)
         properties = self.show_all(units, PROPERTIES)
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
         faults, health, endpoints, jobs, runs_read = {}, {}, {}, set(), set()
@@ -473,10 +463,10 @@ class Engineer:
             self.write_observed(fault, scan)
         return settlement.outcome, escalations
 
-    def settle(self, run, scan, repair=None, status=None, *, lease=None):
-        """Accept this verification and settle the run in one transaction."""
-        outcome, escalations = self.accepted(scan, commit=lambda: self.write_result(run, scan, repair, status=status),
-                                              lease=lease)
+    def accept_settlement(self, run, verification, scan, repair=None, status=None, *, lease=None):
+        """Accept scan, the pass's, and settle run from its own verification, in one transaction."""
+        outcome, escalations = self.accepted(
+            scan, commit=lambda: self.write_result(run, verification, repair, status=status), lease=lease)
         for fault in escalations:
             self.novel_fault(fault)
         return outcome
@@ -529,16 +519,6 @@ class Engineer:
             previous, action = action, LADDER[action]
         return fault if previous is None else replace(fault, cause=not_restored(previous), action=action)
 
-    def verified(self, action, repair, units, scan=None):
-        """The pass after repair, by action, for units: verified, or, if the installer was busy and nothing changed,
-        the scan before it (a fresh one if there is none)."""
-        if repair.status is RepairStatus.BUSY and scan is not None:
-            return scan
-        current = self.fleet.verify(action, repair, units)
-        if scan is not None and scan.stability_failures:
-            return current.with_stability_failures({**scan.stability_failures, **current.stability_failures})
-        return current
-
     def accepted(self, scan, *, commit=None, lease=None):
         """Commit a scan's removals, settlements and timer episodes together, only while any lease still holds."""
         with self.journal.transaction():
@@ -579,8 +559,10 @@ class Engineer:
             # Nothing changed and this scan was already accepted. Record the deferral, not its evidence twice.
             self.journal.settle(run.id, self.settlement(run, scan, repair))
             return scan, True
-        scan = self.verified(fault.action, repair, units, scan)
-        return scan, self.settle(run, scan, repair) is Outcome.DEFERRED
+        # The run settles from its own verification; the pass goes on with earlier stability failures carried.
+        verification = self.fleet.verify(fault.action, repair, units)
+        scan = verification.carrying(scan, units if repair.needs_stability_check else ())
+        return scan, self.accept_settlement(run, verification, scan, repair) is Outcome.DEFERRED
 
     def attempt(self, fault, scan):
         """(scan, deferred) after attempting fault. A repair waits out its target's backoff; a fault only recorded,
@@ -609,9 +591,9 @@ class Engineer:
         with self.fleet.lease() as lease:
             if lease.lock is not LockState.FREE:
                 return Settled(None, lease.lock, False)
-            scan = self.verified(run.fault.action, repair, run.units)
+            scan = self.fleet.verify(run.fault.action, repair, run.units)
             try:
-                self.settle(run, scan, repair, status={UNCONFIRMED_COUNT: None}, lease=lease)
+                self.accept_settlement(run, scan, scan, repair, status={UNCONFIRMED_COUNT: None}, lease=lease)
             except LeaseLost:
                 return Settled(None, LockState.UNKNOWN, True)
         self.reapplies.release(reapplier.unit(run))
@@ -733,7 +715,7 @@ class Engineer:
             scan = self.accepted(self.fleet.scan())
         elif self.journal.started_runs():
             # Reapply already committed its scan. Recover from a fresh scan off the lease.
-            scan = self.accepted(self.fleet.scan().with_stability_failures(scan.stability_failures))
+            scan = self.accepted(self.fleet.scan().carrying(scan))
         self.reapplies.sweep()
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # A fleet-wide action runs once, triggered by any unit that needs it and is not backing off, for every unit
@@ -755,7 +737,7 @@ class Engineer:
                 return PassResult(checked, LockState.HELD, scan, freed=freed)
         # A currently healthy unit can develop a fresh fault after another repair. Consider each target in this
         # scan's cohort once, when a current diagnosis exists, rather than freezing just the initial faults.
-        remaining = set(scan.units) | scan.faults.keys() | scan.stability_failures.keys()
+        remaining = set(scan.units) | scan.faults.keys()
         while current := next((fault for key, fault in scan.faults.items()
                               if key in remaining and fault.action is not Action.WATCH), None):
             remaining.remove(current.key)
@@ -812,8 +794,8 @@ def load_config(path):
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
-    return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout,
-                          tuple(unit for unit in supported if unit not in SELF), skipped)
+    return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout, targets(supported),
+                          skipped)
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):

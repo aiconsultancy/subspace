@@ -120,8 +120,19 @@ def officer_applies(installed):
     return bool(installed.api and (installed.enrolment or installed.agent_url))
 
 
+def argument(value):
+    """value, installed text a probe passes to a subprocess, as a URL or a path: a string with no NUL or other
+    control character and no lone surrogate, which no argument can carry. Raises Invalid, before any probe runs."""
+    require(isinstance(value, str) and all(ord(c) >= 32 and ord(c) != 127 for c in value))
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Invalid("Installed health input is not valid text.") from None
+    return value
+
+
 def web_url(value):
-    require(isinstance(value, str) and not any(c.isspace() for c in value))
+    require(not any(c.isspace() for c in argument(value)))
     try:
         parts = urlsplit(value)
         hostname, service_port = parts.hostname, parts.port
@@ -148,12 +159,19 @@ def json_object(text):
 
 
 def live_units(text):
-    """Validate the entire inventory before selecting units the Engineer supports."""
+    """Every unit the installed inventory lists, each a valid entry, templates included."""
     rows = text.removesuffix("\n").split("\n") if text not in ("", "\n") else []
     require(all(len(name) <= 255 and not name.startswith("@") and name.count("@") <= 1
                 and INVENTORY_UNIT.fullmatch(name) for name in rows),
             "Invalid installed unit inventory.")
-    return tuple(dict.fromkeys(name for name in rows if UNIT.fullmatch(name) and name not in SELF))
+    return tuple(dict.fromkeys(rows))
+
+
+def targets(units):
+    """The runnable units among units the Engineer supports and may repair: never a bare template (name@.service),
+    which only its instances run, nor its own units (SELF). The live and startup inventories both go through it."""
+    return tuple(unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit) and "@." not in unit
+                 and unit not in SELF)
 
 
 @dataclass(frozen=True)
@@ -183,9 +201,9 @@ def fleet_input(text):
 
 def gateway_socket(text):
     data = json_object(text)
-    require(data.get("dashboard") is True and isinstance(data.get("dataDirectory"), str))
-    directory = Path(data["dataDirectory"])
-    require(directory.is_absolute() and "\0" not in str(directory))
+    require(data.get("dashboard") is True)
+    directory = Path(argument(data.get("dataDirectory")))
+    require(directory.is_absolute())
     return directory / "dashboard.sock"
 
 
@@ -209,10 +227,22 @@ class Probes:
         self.run, self.root = run, root
         self.invalid = set()
 
-    def read(self, path, parse, label, missing=None):
+    def inventory(self, startup):
+        """(the units to probe, the units listed): the live inventory's runnable targets and every unit it lists.
+        Without the file, the startup snapshot's units still name what to probe, but no removal is proven (listed
+        None); unreadable or invalid, no unit is observed, rather than none installed."""
+        path = ETC / "units"
         result = self.root("/usr/bin/cat", path, capture=True, text=False)
-        if result.returncode and missing is not None and self.root("/usr/bin/test", "-e", path).returncode == 1:
-            return missing
+        if result.returncode and self.root("/usr/bin/test", "-e", path).returncode == 1:
+            return tuple(startup), None
+        listed = self.parsed(result, live_units, "units")
+        return ((), None) if listed is None else (targets(listed), frozenset(listed))
+
+    def read(self, path, parse, label):
+        return self.parsed(self.root("/usr/bin/cat", path, capture=True, text=False), parse, label)
+
+    def parsed(self, result, parse, label):
+        """parse's value of a cat's result, or None, with label recorded as invalid."""
         try:
             if result.returncode == 0:
                 return parse(input_text(result.stdout))

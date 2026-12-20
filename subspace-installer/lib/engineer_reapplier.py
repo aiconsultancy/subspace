@@ -106,10 +106,10 @@ def decode_receipt(data):
     return Repair(RepairStatus.APPLIED) if code == 0 else INCOMPLETE
 
 
-def decided(repair):
-    """Whether a unit's own Repair settles its run without the receipt: APPLIED, BUSY or a refusal, none of which
-    leaves the installer's run in doubt."""
-    return repair.status in (RepairStatus.APPLIED, RepairStatus.BUSY) or not repair.may_have_changed
+def refused(repair):
+    """Whether a unit's own Repair says its helper stopped before install.sh: BUSY or a refusal, which explain a
+    missing receipt."""
+    return repair.status is RepairStatus.BUSY or repair.status is RepairStatus.FAILED and not repair.may_have_changed
 
 
 class Reapplier:
@@ -141,11 +141,13 @@ class Reapplier:
 
     def poll(self):
         """None with no reapply pending; Hold while its unit waits or cannot be shown, or is not yet shown within
-        LAUNCH_GRACE of its start; else Settle. A unit's APPLIED, BUSY or refusal settles it; anything else goes by the
-        receipt, MISSING first: with none, a unit that finished stopped before the installer ran (NOT_STARTED) and one
-        gone is LOST if systemd showed it before (recorded against the run), else NEVER_SHOWN. A completed receipt
-        settles it; a recorded start leaves the unit's failure, INCOMPLETE for one that ENDED, or INTERRUPTED for
-        one gone. An unreadable receipt leaves the run pending for another pass."""
+        LAUNCH_GRACE of its start; else Settle. Once systemd shows the unit no longer running, the receipt decides,
+        whatever the unit's exit (zero, busy or a refusal), and an unreadable one leaves the run pending for another
+        pass. A completed receipt settles it. The unit's exit only interprets a missing or start-only receipt: with
+        none, a BUSY or refusing helper stopped before install.sh (its own Repair), any other finished unit stopped
+        before the installer ran (NOT_STARTED), and one gone is LOST if systemd showed it before (recorded against the
+        run), else NEVER_SHOWN; with a recorded start, the installer ran without recording its exit: INCOMPLETE for a
+        unit that finished, INTERRUPTED for one gone."""
         run = self.journal.pending(Action.REAPPLY)
         if run is None:
             return None
@@ -154,8 +156,6 @@ class Reapplier:
         shown = state in (WAITING, ENDED) or isinstance(state, Repair)  # What systemctl showed, never its silence.
         if shown and self.journal.status(REAPPLY_SHOWN) != name:
             self.journal.set_status(REAPPLY_SHOWN, name)
-        if isinstance(state, Repair) and decided(state):
-            return Settle(run, state)
         if state in (WAITING, UNREADABLE) or state is None and self.journal.now() - run.started < LAUNCH_GRACE:
             return Hold(run)
         found = self.receipt(name)
@@ -164,12 +164,10 @@ class Reapplier:
         if found == MISSING:
             if state is None:
                 return Settle(run, LOST if self.journal.status(REAPPLY_SHOWN) == name else NEVER_SHOWN)
-            return Settle(run, NOT_STARTED)
+            return Settle(run, state if isinstance(state, Repair) and refused(state) else NOT_STARTED)
         if found != STARTED:
             return Settle(run, found)
-        if isinstance(state, Repair):
-            return Settle(run, state)
-        return Settle(run, INCOMPLETE if state is ENDED else INTERRUPTED)
+        return Settle(run, INTERRUPTED if state is None else INCOMPLETE)
 
     def release(self, name):
         """Unload the finished reapply unit name, whose result was kept only until its run was settled."""

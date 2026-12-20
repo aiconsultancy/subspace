@@ -196,7 +196,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertNotIn("fixture parser bug", self.inbox.messages[0])
 
     def test_json_decoder_limits_report_config_and_still_let_a_timer_start(self):
-        self.vm.files[str(engineer.ETC / "units")] = TIMER + "\n"
+        self.vm.files[str(engineer_model.ETC / "units")] = TIMER + "\n"
         path = self.vm.config["fleetConfig"]
         for count, document in enumerate((b'{"oversized":' + b"1" * 5000 + b"}",
                                           b'{"nested":' + b"[" * 5000 + b"0" + b"]" * 5000 + b"}"), 1):
@@ -212,21 +212,30 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_receipt_io_errors_leave_the_run_pending_until_the_receipt_can_be_read(self):
         self.vm.gateway_up, self.vm.gateway_setting_broken = True, False
-        run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 unit", "fixture", Action.REAPPLY), [GATEWAY])
-        name = reapplier.unit(run)
-        self.vm.reapplies[name] = reapply_props(1)  # Its normal nonzero exit alone does not prove that install ran.
-        for failure in (OSError(errno.EIO, "fixture I/O failure"), PermissionError(errno.EACCES, "fixture inaccessible")):
-            with self.subTest(error=failure.errno), patch.object(self.job.fleet, "read", side_effect=failure):
-                self.job.check()
-            self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
-            self.assertEqual(self.rows("SELECT * FROM retry"), [])
-            self.assertEqual(self.last_pass()["deferred"], reapplier.RECEIPT_UNREADABLE)
-            self.assertEqual(self.last_pass()["reapplyRun"], run.id)
-            self.assertIn(name, self.vm.reapplies)
-        with patch.object(self.job.fleet, "read", return_value=b'{"started": true, "exit": 0}'):
-            self.job.check()
-        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
-        self.assertNotIn(name, self.vm.reapplies)
+        # Once the unit has ended its receipt decides, whatever the helper's exit: a zero exit is no evidence
+        # without it, nor is a nonzero one.
+        for code in (1, 0, engineer.BUSY):
+            with self.subTest(code=code):
+                for table in ("runs", "retry", "reports", "status"):
+                    self.db.execute(f"DELETE FROM {table}")
+                self.db.commit()
+                run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 unit", "fixture", Action.REAPPLY),
+                                             [GATEWAY])
+                name = reapplier.unit(run)
+                self.vm.reapplies[name] = reapply_props(code)
+                for failure in (OSError(errno.EIO, "fixture I/O failure"),
+                                PermissionError(errno.EACCES, "fixture inaccessible")):
+                    with patch.object(self.job.fleet, "read", side_effect=failure):
+                        self.job.check()
+                    self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
+                    self.assertEqual(self.rows("SELECT * FROM retry"), [])
+                    self.assertEqual(self.last_pass()["deferred"], reapplier.RECEIPT_UNREADABLE)
+                    self.assertEqual(self.last_pass()["reapplyRun"], run.id)
+                    self.assertIn(name, self.vm.reapplies)
+                with patch.object(self.job.fleet, "read", return_value=b'{"started": true, "exit": 0}'):
+                    self.job.check()
+                self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)], "the receipt decides")
+                self.assertNotIn(name, self.vm.reapplies)
 
     def test_proxy_endpoint_fault_is_not_marked_healthy_by_active_unit(self):
         self.vm.gateway_up = True
@@ -264,8 +273,8 @@ class FleetIntegrationTest(unittest.TestCase):
                  (self.vm.config["fleetConfig"], json.dumps({**self.vm.settings, "rearAdmiral": {"id": "a" * 21}})),
                  (self.vm.config["fleetConfig"], json.dumps({**self.vm.settings, "proxy": {"port": True}})),
                  (self.vm.config["fleetConfig"], json.dumps({**self.vm.settings, "proxy": {"port": 65536}})),
-                 (str(engineer.ETC / "stargate.json"), '{"dashboard":true,"dataDirectory":[]}'),
-                 (str(engineer.ETC / "proxy.json"), '{"access":{"api-keys":123}}')]
+                 (str(engineer_model.ETC / "stargate.json"), '{"dashboard":true,"dataDirectory":[]}'),
+                 (str(engineer_model.ETC / "proxy.json"), '{"access":{"api-keys":123}}')]
         for path, data in cases:
             with self.subTest(path=path, data=data):
                 self.vm.files = {path: data}
@@ -273,9 +282,32 @@ class FleetIntegrationTest(unittest.TestCase):
                 self.assertFalse(scan.config_ok)
                 self.assertIn(Path(path).name, scan.faults[engineer.CONFIG].cause)
 
+    def test_text_no_subprocess_can_carry_is_a_config_fault_and_other_repairs_go_on(self):
+        unit, files = "example-added.timer", dict(self.vm.files)
+        for path, data in ((self.vm.config["fleetConfig"],
+                            json.dumps({**self.vm.settings, "api": {"url": "https://api.example.com/\ud800"}})),
+                           (self.vm.config["fleetConfig"],
+                            json.dumps({**self.vm.settings, "api": {"url": "https://api.example.com/api",
+                                                                    "agentUrl": "http://127.0.0.1:3001/\u0000"}})),
+                           (str(engineer_model.ETC / "stargate.json"),
+                            json.dumps({"dashboard": True, "dataDirectory": "/var/lib/example\u0001"})),
+                           (str(engineer_model.ETC / "stargate.json"),
+                            json.dumps({"dashboard": True, "dataDirectory": "/var/lib/\udcff"}))):
+            with self.subTest(path=Path(path).name, data=data[-40:]):
+                for table in ("runs", "retry", "reports"):
+                    self.db.execute(f"DELETE FROM {table}")
+                self.db.commit()
+                self.vm.files = {**files, path: data, str(engineer_model.ETC / "units"): f"{GATEWAY}\n{unit}\n"}
+                self.vm.unit_properties[unit] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
+                self.assertEqual(self.job.fleet.scan().faults[engineer.CONFIG].cause, Path(path).name)
+                self.job.check()
+                self.assertIn(engineer.CONFIG, self.last_pass()["faults"])
+                self.assertNotIn(engineer_model.PASS_CHECK, self.last_pass()["faults"], "no probe ever ran on it")
+                self.assertIn((unit, "start", "restored"), self.rows("SELECT target, action, outcome FROM runs"))
+
     def test_live_unit_list_wins_over_the_snapshot(self):
         unit = "example-added.timer"
-        self.vm.files[str(engineer.ETC / "units")] = unit + "\n"
+        self.vm.files[str(engineer_model.ETC / "units")] = unit + "\n"
         self.vm.unit_properties[unit] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
         self.job.check()
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"), [(unit, "start", "restored")])
@@ -391,7 +423,7 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_a_timer_failure_seen_only_during_restart_verification_is_journalled(self):
         timer, job = TIMER, "example-medical.service"
-        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
+        self.vm.files[str(engineer_model.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
         self.vm.gateway_setting_broken = False  # The initial gateway fault calls for a restart.
         self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\n"
         waiting = "LoadState=loaded\nType=oneshot\nActiveState=inactive\n"
@@ -409,7 +441,7 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_failure_success_failure_across_one_passs_scans_are_two_timer_episodes(self):
         timer, job = TIMER, "example-medical.service"
-        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
+        self.vm.files[str(engineer_model.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
         self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
         self.vm.gateway_up = self.vm.dashboard = True
         self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
@@ -436,15 +468,15 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_timer_jobs_come_from_the_live_inventory_when_it_is_read(self):
         timer, job = "example-new.timer", "example-new.service"
-        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
+        self.vm.files[str(engineer_model.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
         self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
         self.vm.unit_properties[job] = "LoadState=loaded\nActiveState=failed\n"  # No TriggeredBy, not a oneshot.
         self.assertIn(job, self.job.fleet.scan().jobs, "a timer the startup snapshot never named")
         config = self.job.fleet.config
         self.job.fleet.config = engineer.replace(config, units=(*config.units, timer))
-        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{job}\n"
+        self.vm.files[str(engineer_model.ETC / "units")] = f"{GATEWAY}\n{job}\n"
         self.assertNotIn(job, self.job.fleet.scan().jobs, "a timer only the startup snapshot still names")
-        del self.vm.files[str(engineer.ETC / "units")]  # No live inventory: the snapshot stands in for it.
+        del self.vm.files[str(engineer_model.ETC / "units")]  # No live inventory: the snapshot stands in for it.
         self.vm.unit_properties[engineer.PROXY] = "LoadState=loaded\nActiveState=active\n"
         self.assertIn(timer, self.job.fleet.scan().properties)
 

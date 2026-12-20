@@ -5,10 +5,11 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from engineer_fakes import Fixture, FleetVM, GATEWAY, OTHER, fault, unit_of
+from engineer_fakes import Fixture, FleetVM, GATEWAY, OTHER, TIMER, fault, unit_of
 import engineer
 import engineer_journal as keys
 import engineer_model as model
+from engineer_model import Action
 import engineer_probes
 
 
@@ -73,7 +74,7 @@ class VerificationTests(Fixture):
         vm = FleetVM(self.path)
 
         def run(*args, **kwargs):
-            if args[-2:] == ("/usr/bin/cat", str(engineer.ETC / "units")):
+            if args[-2:] == ("/usr/bin/cat", str(model.ETC / "units")):
                 return engineer.command("/usr/bin/cat", inventory, **kwargs)
             return vm.run(*args, **kwargs)
 
@@ -90,10 +91,35 @@ class VerificationTests(Fixture):
                 self.assertEqual(self.rows("SELECT attempts FROM retry WHERE target=?", (GATEWAY,)), [(2,)])
         inventory.write_bytes(b"subspace-test.socket\n")  # Valid but outside the repair scope.
         scan = self.job.fleet.scan()
-        self.assertEqual(scan.listed, frozenset())
+        self.assertEqual((scan.listed, scan.units), (frozenset({"subspace-test.socket"}), {}))
         self.assertNotIn(model.CONFIG, scan.faults)
         self.passes(1001)
         self.assertEqual(self.rows("SELECT attempts FROM retry WHERE target=?", (GATEWAY,)), [])
+
+    def test_a_template_is_listed_but_never_a_target_and_the_fleet_ladder_still_expires(self):
+        template = "subspace-fleet-repo-refresh@.service"  # As the installer lists it.
+        inventory = self.path / "units"
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken = True, False
+
+        def run(*args, **kwargs):
+            if args[-2:] == ("/usr/bin/cat", str(model.ETC / "units")):
+                return engineer.command("/usr/bin/cat", inventory, **kwargs)
+            return vm.run(*args, **kwargs)
+
+        self.job.fleet = engineer.Fleet(self.job.config, run=run, irc_probe=lambda _: True)
+        self.job.reapplies.fleet = self.job.fleet
+        inventory.write_text(f"{GATEWAY}\n{template}\n")
+        scan = self.job.fleet.scan()
+        self.assertEqual((set(scan.units), scan.listed), ({GATEWAY}, frozenset({GATEWAY, template})))
+        self.assertFalse(scan.gone(template), "listed, so never removed")
+        self.assertEqual(engineer.targets([GATEWAY, template]), (GATEWAY,), "the startup inventory too")
+        self.db.execute("INSERT INTO retry VALUES (?, 'reapply', 1, 900, 'unresolved')", (model.FLEET,))
+        self.db.commit()
+        self.passes(1000)
+        self.assertEqual(self.rows("SELECT * FROM retry WHERE target=?", (model.FLEET,)), [])
+        self.assertFalse(any(template in " ".join(map(str, args)) for args in vm.commands
+                             if "show" in args or "restart" in args), "never probed or repaired")
 
     def test_removal_during_restart_backoff_survives_a_busy_repair_and_gives_a_reinstall_a_fresh_restart(self):
         self.fleet.works[engineer.Action.RESTART] = False
@@ -128,13 +154,13 @@ class VerificationTests(Fixture):
         self.db.execute("""CREATE TRIGGER blocked_watch BEFORE INSERT ON runs WHEN new.action='watch'
                          BEGIN SELECT raise(ABORT, 'fixture'); END""")
         with self.assertRaises(sqlite3.IntegrityError):
-            self.job.settle(run, scan)
+            self.job.accept_settlement(run, scan, scan)
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
         self.assertEqual(self.rows("SELECT target, after FROM retry ORDER BY target"), [(OTHER, 2000), (old_watch, 2000)])
         self.assertEqual(self.rows("SELECT run FROM reports"), [])
         self.assertEqual(self.novel, [])
         self.db.execute("DROP TRIGGER blocked_watch")
-        self.assertIs(self.job.settle(run, scan), model.Outcome.RESTORED)
+        self.assertIs(self.job.accept_settlement(run, scan, scan), model.Outcome.RESTORED)
         self.assertEqual(self.rows("SELECT target FROM retry ORDER BY target"), [(GATEWAY,), (new_watch,)])
 
     def test_a_lease_lost_during_verification_leaves_the_reapply_pending(self):
@@ -157,6 +183,38 @@ class VerificationTests(Fixture):
         self.passes(1002)
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
         self.assertNotIn(name, vm.reapplies)
+
+    def test_a_later_repair_that_verifies_the_unit_supersedes_its_earlier_stability_failure(self):
+        """A reload finds A unstable; after the timer's repair A is seen failed and restarted in the same pass, and
+        passes both samples: each run settles from its own verification, so the reload is unresolved and the restart
+        restored."""
+        self.fleet.faults[GATEWAY] = fault(action=Action.RELOAD)
+        self.fleet.faults[TIMER] = fault(TIMER, Action.START)
+        self.fleet.crashes.add(GATEWAY)
+        verify = self.fleet.verify
+
+        def verify_then_restart(action, repair, units):
+            scan = verify(action, repair, units)
+            if action is Action.RELOAD:  # The crash shows the unit failed again, and it is then stable.
+                self.fleet.crashes.discard(GATEWAY)
+                self.fleet.faults[GATEWAY] = fault()
+            return scan
+
+        with patch.object(self.fleet, "verify", side_effect=verify_then_restart):
+            self.passes(1000)
+        self.assertEqual(self.fleet.repairs, [(Action.RELOAD, None), (Action.START, TIMER), (Action.RESTART, GATEWAY)])
+        self.assertEqual(self.rows("SELECT action, outcome FROM runs ORDER BY id"),
+                         [("reload", "unresolved"), ("start", "restored"), ("restart", "restored")])
+        self.assertTrue(self.job.journal.status(keys.LAST_PASS)["checks"][GATEWAY], "superseded in the pass too")
+
+    def test_reconcile_never_settles_the_pending_reapply(self):
+        reapply = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY),
+                                         [GATEWAY])
+        crashed = self.job.journal.begin(fault(TIMER, Action.START), [TIMER])
+        self.assertEqual([run.id for run in self.job.journal.started_runs()], [crashed.id])
+        self.job.accepted(self.fleet.scan())
+        self.assertEqual(self.rows("SELECT id FROM runs WHERE outcome='started'"), [(reapply.id,)])
+
 
 if __name__ == "__main__":
     unittest.main()

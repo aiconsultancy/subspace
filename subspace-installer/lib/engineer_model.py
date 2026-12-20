@@ -179,6 +179,14 @@ class ScanResult:
         remaining = {unit: fault for unit, fault in failures.items() if not self.gone(unit)}
         return replace(self, stability_failures=remaining)
 
+    def carrying(self, previous, checked=()):
+        """This scan with previous's stability failures carried forward through the pass, the one carry-forward: an
+        earlier failure stays, for the pass's status and expiry, unless this scan's own verification checked the unit
+        (checked) and saw it restored, which supersedes it."""
+        kept = {unit: fault for unit, fault in previous.stability_failures.items()
+                if not (unit in checked and self.restored(unit))}
+        return self.with_stability_failures({**kept, **self.stability_failures})
+
     def assessment_fault(self, key):
         return self.faults.get(key) or self.stability_failures.get(key)
 

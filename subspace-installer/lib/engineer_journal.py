@@ -7,7 +7,7 @@ record, including every attempt count, backoff and due time.
     journal.blocked(target, action=None)          target's repairs are backing off (from action alone, if given)
     journal.begin(fault, units)                   record a started run and the units it is for; returns the Run
     journal.pending(action)                       the started fleet-wide run of action, as a Run, or None
-    journal.started_runs()                        the runs a crash left started, as Runs
+    journal.started_runs()                        the runs a crash left started, as Runs, but the pending reapply
     journal.recover_reports()                     unconfirmed sends become uncertain, never resent
     journal.settle(run_id, settlement, status=None)
                                                   end a run in one transaction (write_settlement)
@@ -24,7 +24,9 @@ record, including every attempt count, backoff and due time.
     journal.reject_refused(before, run_id=None)   hold as rejected every queued report (or run_id's) first refused
                                                   before then; returns whether any was
     journal.retry_rows()                          (target, action, after) of every ladder row
+    journal.targets(action)                       the targets with a ladder row for action
     journal.drop(rows)                            delete those ladder rows
+    journal.write_drop(rows)                      the same, in the caller's transaction
     journal.status(key) / journal.set_status(key, value) / journal.set_statuses(values)
                                                   small JSON values, such as the last pass
 
@@ -144,9 +146,11 @@ class Journal:
         return None if row is None else self.run_of(row)
 
     def started_runs(self):
+        """The runs a crash left started, as Runs: never the pending fleet reapply, which its Reapplier settles."""
+        pending = self.pending(Action.REAPPLY)
         return [self.run_of(row) for row in self.db.execute(
-            "SELECT id, started, units, target, observed, cause, action FROM runs WHERE outcome=?",
-            (Outcome.STARTED.value,))]
+            "SELECT id, started, units, target, observed, cause, action FROM runs WHERE outcome=? AND id IS NOT ?",
+            (Outcome.STARTED.value, pending and pending.id))]
 
     def recover_reports(self):
         with self.db:
