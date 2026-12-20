@@ -298,13 +298,16 @@ class Probes:
         self.invalid.add(label)
         return None
 
-    def http(self, url, *, unix=None, header=None, privileged=False):
+    def http(self, url, *, unix=None, header=None, privileged=False, officer_id=None):
         args = ["/usr/bin/curl", "-q", "--proto", "=http,https", "--noproxy", "*", "--silent", "--max-time", "5",
                 "--output", "/dev/null", "--write-out", "%{http_code}"]
         if unix:
             args += ["--unix-socket", str(unix)]
         if header:
             args += ["--header", "@-"]
+        if officer_id is not None:
+            args = ["/usr/sbin/runuser", "-u", "ss-" + officer_id, "--", *args]
+            privileged = True
         result = (self.root if privileged else self.run)(*args, "--", url, capture=True, input=header)
         return http_answer(result)
 
@@ -336,7 +339,7 @@ class Probes:
             ok, why = officer_answer(result)
         else:
             ok, why = self.http(installed.agent_url + "/api/v1/me",
-                                header=f"X-Subspace-Agent: {installed.officer_account}\n")
+                                officer_id=installed.officer_id, header=f"X-Subspace-Agent: {installed.officer_account}\n")
         return Probe(OFFICER_CHECK, ok, None, why)
 
 

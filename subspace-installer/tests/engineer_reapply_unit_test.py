@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import payload  # noqa: E402
 import engineer_model as model  # noqa: E402
 import engineer_reapply_unit as reapply  # noqa: E402
 
@@ -23,19 +24,14 @@ INSTALLER = Path(__file__).resolve().parents[1]
 
 
 def installer_manifest(installer, app):
-    """The manifest install.sh's own install_payload_manifest writes into app for installer's payload, its rows chosen
-    by the installed parser, as install.sh's payload.py prints them."""
-    import payload
-    rows = "\n".join(" ".join(row) for row in payload.payload_entries(base=installer))  # As $(...) keeps it.
-    function = subprocess.run(["sed", "-n", "/^install_payload_manifest() {/,/^}/p", str(INSTALLER / "install.sh")],
-                              capture_output=True, text=True, check=True).stdout
+    """Make the expected manifest with the installer snapshot implementation."""
     (app / "lib").mkdir(parents=True, exist_ok=True)
-    scratch = app / "scratch"
-    scratch.mkdir(exist_ok=True)
-    subprocess.run(["bash", "-euc", function + 'replace_file() { cp -- "$1" "$2"; }\ninstall_payload_manifest "$1"',
-                    "manifest", rows], env={**os.environ, "here": str(installer), "scratch": str(scratch),
-                                            "app": str(app)}, check=True)
-    return app / "lib/installer-payload.sha256"
+    with TemporaryDirectory() as work:
+        _, manifest = payload.snapshot(installer, tree=Path(work) / "installer")
+    path = app / "lib/installer-payload.sha256"
+    path.write_text(manifest)
+    return path
+
 
 
 class ReapplyUnitTest(unittest.TestCase):
@@ -257,24 +253,23 @@ class ReapplyUnitTest(unittest.TestCase):
         with TemporaryDirectory(dir=self.path) as work:
             return reapply.matches(*reapply.stage(self.installer, Path(work)))
 
-    def test_a_name_sha256sum_escapes_matches_as_the_installer_wrote_it(self):
+    def test_a_name_with_a_backslash_matches_as_the_installer_wrote_it(self):
         name = "lib/back\\slash.js"
         listed = (self.installer / "lib/payload.list").read_text()
         (self.installer / "lib/payload.list").write_text(listed + f"{name} {name} 0644\n")
         (self.installer / name).write_text("escaped\n")
         manifest = installer_manifest(self.installer, self.path / "app").read_text()
-        self.assertIn("\\", manifest.splitlines()[-1][:1], "sha256sum marks a line whose name it escaped")
+        self.assertTrue(manifest.splitlines()[-1].endswith(name))
         self.assertTrue(self.matches())
         (self.installer / name).write_text("changed\n")
         self.assertFalse(self.matches())
 
     def test_an_optional_path_is_chosen_alike_by_the_installer_and_the_staging(self):
         (self.installer / "lib/extra.js").mkdir()  # A directory where an optional file may be: no payload file.
-        installer_manifest(self.installer, self.path / "app")
-        self.assertTrue(self.matches())
-        staged, sources = reapply.stage(self.installer, self.path / "private")
-        self.assertFalse((staged / "lib/extra.js").exists())
-        self.assertNotIn("lib/extra.js", sources)
+        with self.assertRaises((OSError, ValueError)):
+            installer_manifest(self.installer, self.path / "app")
+        with self.assertRaises((ValueError, OSError)):
+            reapply.stage(self.installer, self.path / "private")
         (self.installer / "lib/extra.js").rmdir()
         (self.installer / "lib/extra.js").write_text("optional\n")
         installer_manifest(self.installer, self.path / "app")  # Now an installed file, which the copy must match.

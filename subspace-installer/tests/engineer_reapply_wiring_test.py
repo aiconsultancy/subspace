@@ -262,7 +262,7 @@ class PassWiringTest(Fixture):
                 patch.object(self.fleet, "boot_clock", side_effect=AssertionError("no I/O in the fallback")), \
                 patch.object(self.fleet, "scan", side_effect=AssertionError("no scan either")):
             self.job.check()
-        self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(model.INSTALLER, "observed")])
+        self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(model.INSTALLER_CHECK, "observed")])
 
 
 if __name__ == "__main__":

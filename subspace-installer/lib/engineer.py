@@ -19,7 +19,7 @@ import engineer_config
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
 from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY,
-                            GATEWAY_CHECK, INSTALL_LOCK, INSTALLER, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK,
+                            GATEWAY_CHECK, INSTALL_LOCK, INSTALLER, INSTALLER_CHECK, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK,
                             PASS_CHECK, PROPERTIES, PROXY, PROXY_CHECK, REPORT_NEXT_STEP, REPORTED_CHECKS, SETUP_LOCK,
                             SUDO, SWEEP_CHECK, SWEEP_INCOMPLETE, SYSTEMCTL, SYSTEMCTL_VERBS, Action, BootTime, CommandResult,
                             Evidence, Fault, LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult,
@@ -30,7 +30,7 @@ from engineer_probes import (Probe, Probes, classify, completed_run, fleet_input
                              officer_applies, targets, timer_jobs)
 import engineer_reapplier as reapplier
 from engineer_report import fleet_line, report_line
-from fleet_validate import UNIT, Invalid, fleet_slug, require
+from fleet_validate import IRC_ACCOUNT, UNIT, Invalid, checked_name, require
 from irc_client import IrcError, IrcRejected, IrcSettings, connection
 from systemd_show import queued_job, show_blocks
 
@@ -211,7 +211,7 @@ class Fleet:
         if installed is None or installed.enrolment:
             required[GATEWAY] += (OFFICER_CHECK,)
         if installed and installed.api:
-            api_ok, why = probes.http(installed.api + "/health")
+            api_ok, why = probes.http(installed.api + "/health", privileged=True)
             record(Probe(API_CHECK, api_ok, why=why))
             # An enrolled officer's request goes through the gateway, so it is checked only once the gateway is up.
             gateway_up = scan.units.get(GATEWAY, False) and endpoints.get(GATEWAY_CHECK) is True
@@ -729,7 +729,7 @@ class Engineer:
         before anything else the journal left started (settle_outstanding)."""
         if checked is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
-            return self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"), checked,
+            return self.observe_only(Fault(INSTALLER_CHECK, "check failed", "could not check the installer locks"), checked,
                                      checked)
         awaiting = self.journal.awaiting()  # A repair settled this pass is rechecked on a later pass.
         match self.reapplies.poll():
@@ -824,7 +824,7 @@ def load_config(path):
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
     paths = reapply_paths(data)
     irc_settings = IrcSettings.from_mapping(data.get("irc"))
-    fleet_slug(irc_settings.account, "irc.account")
+    checked_name(irc_settings.account, IRC_ACCOUNT, "irc.account")
     units = data.get("units")
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]

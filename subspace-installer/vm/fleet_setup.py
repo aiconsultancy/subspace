@@ -58,6 +58,9 @@ PAYLOAD = HERE.parents[1]
 INSTALLER = PAYLOAD / "subspace-installer"
 # The standard fleet channels are defined once, beside the fleet installer that enforces them.
 sys.path.insert(0, str(HERE.parent / "lib"))
+import engineer_install  # noqa: E402
+from fleet_validate import ERGO_SERVICE_NAMES  # noqa: E402
+from installer_io import INSTALL_LOCK as INSTALLER_LOCK, Deferred  # noqa: E402
 import fleet_records  # noqa: E402
 import fleet_sections  # noqa: E402
 import fleet_validate  # noqa: E402
@@ -95,8 +98,7 @@ IRC_TLS = 6697
 DASHBOARD = 8070
 AGENTSVIEW = 8080
 OPERATOR_ACCOUNT = "ircop"
-RESERVED = {"nickserv", "chanserv", "hostserv", "histserv", "operserv", "memoserv", "global", "ergo",
-            "root", "admin", "operator", "ircop", "server", "services"}
+RESERVED = ERGO_SERVICE_NAMES | {"root", "admin", "operator", "ircop"}
 NAME_ID = re.compile(r"[a-z][a-z0-9-]{0,15}")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,23}")
@@ -1055,7 +1057,7 @@ def check_answers(answers):
             "Your IRC account must differ from the agents' names and accounts.")
     for agent in ids:
         # With plain names an officer's ID is its IRC account and API username, which these may not be.
-        require(not plain or agent not in RESERVED | {"botserv", "guest"} and not agent.startswith("guest-"),
+        require(not plain or agent not in RESERVED | {"guest"} and not agent.startswith("guest-"),
                 f"{agent} is a name the IRC server, the Subspace API or the installer keeps for itself. Choose "
                 "another name for that officer.")
         require(len(officer_account(answers, agent)) <= standard_channels.MAX_ACCOUNT,
@@ -1518,7 +1520,7 @@ def fleet_config(answers, members, irc_ref, stargate: StargateSource, api_block=
         if model:
             crew["model"] = model
     # Keep anything the operator added by hand, such as private repositories, GitHub Apps or stakeholders.
-    for key in ("harness", "stakeholders", "usage", "medical", "maintenance",
+    for key in ("harness", "stakeholders", "usage", "medical", "engineer", "maintenance",
                 "githubPolicy", "dashboard", "proxy", "agentsview", "screenshots", "memory", "officerCode",
                 "sites", "fleetCheckout", "sharedBuildCapacity"):
         if key in previous:
@@ -2248,7 +2250,7 @@ def install_copy(folder):
     return folder / FLEET_CONFIG
 
 
-def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, *, bootstrap_preview=None):
     """Run the fleet installer. quiet keeps its plan to itself, as a check whose plan would mislead does; what it
     refuses still reaches the terminal."""
     args = [INSTALLER / "install.sh", "--config", config_path]
@@ -2256,14 +2258,45 @@ def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
         args += ["--secrets-dir", secrets_dir]
     if dry_run:
         args.append("--dry-run")
+    if bootstrap_preview is not None:
+        args += ["--bootstrap-preview", bootstrap_preview]
     say("running the fleet installer" + (" (dry run)" if dry_run else ""))
     run(*args, capture=quiet)
 
 
+def installer_lock():
+    """The fleet installer's lock, saying so while setup waits for it."""
+    return setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer"))
+
+
+def guard_engineer_grant():
+    """Under the installer lock, keep a grant only for this fleet's verified Engineer."""
+    try:
+        # Setup already holds its own lock. Exclude renders between identity lookup and any revoke.
+        with installer_lock():
+            engineer_install.guard_existing(runtime.STATE)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+
+
+def prove_sudo_inclusion(cfg):
+    """For an enabled Engineer, prove under the installer lock that sudo's policy includes its drop-in directory,
+    with the installed rule or a comment-only probe, before a real run publishes inputs, applies isolation or
+    migrates the API. The installer takes that lock itself when it supplies missing tools."""
+    if not cfg["engineer"]:
+        return
+    try:
+        if engineer_install.needs_sudo():
+            run(INSTALLER / "install.sh", "prepare-engineer-sudo")
+        else:
+            with installer_lock():
+                engineer_install.check_sudo()
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+
+
 def preflight(config, private, before="the API changes", quiet=False):
-    """Check the fleet's inputs as the installer will (configuration, credentials, the secrets directory and
-    pinned sessions), before setup changes the API or its database. A run the installer would refuse then
-    migrates nothing and restarts nothing."""
+    """Check the fleet's inputs as the installer will, without changing the fleet."""
     with tempfile.TemporaryDirectory(prefix="subspace-setup-check-") as scratch:
         config_path = Path(scratch) / "fleet.json"
         write_json(config_path, config)
@@ -2396,7 +2429,10 @@ def check_officer_tool_source(answers, members, stargate: StargateSource):
             channels = runtime.standard_channels.standard(
                 slug, [captain["id"] for captain in planned["captains"]], planned.get("officerNames") == "plain",
             )
-            _, installed = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
+            try:
+                installed = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
+            except Deferred:
+                installed = {}  # The installer plan reports the deferred read; the real install requires it.
             audit = runtime.fleet_audit_channel(slug, planned["irc"], channels, installed)
             runtime.require_reply_dispatch(requested_dispatch, audit)
         if dispatch.get("enabled") and (answers.get("apiUrl") or dispatch.get("readyOffers") is False
@@ -3893,8 +3929,7 @@ def register_fleet(registration):
         fields["fleetApiUrl"] = None
     token = api_token(answers)
     try:
-        fleet = fleet_records.register(lambda method, path, body: api_call(token, method, path, body), fields, records,
-                                       say=say)
+        fleet_records.register(lambda method, path, body: api_call(token, method, path, body), fields, records, say=say)
     except fleet_records.Refused as error:
         raise SetupError(str(error)) from None
     registered = answers.setdefault("registeredFleets", {}).setdefault(slug, {})
@@ -4265,6 +4300,8 @@ def setup(args):
 
 def configure(args, staging):
     global INPUTS, GUARD
+    if not args.dry_run:
+        guard_engineer_grant()
     INPUTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(INPUTS, 0o700)
     saved = read_json(INPUTS / "answers.json", {})
@@ -4402,7 +4439,8 @@ def configure(args, staging):
         if answers["agentDispatch"] and not planned_config["agentDispatch"]["enabled"]:
             say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
         with tempfile.TemporaryDirectory(prefix="subspace-planned-secrets-") as scratch:
-            installer(config_path, dry_run=True, secrets_dir=planned_secrets(planned_config, Path(scratch)))
+            installer(config_path, dry_run=True, secrets_dir=planned_secrets(planned_config, Path(scratch)),
+                      bootstrap_preview=PAYLOAD)
         ownership_check(answers, members, read_json(config_path, {}), adopt=bool(args.initiative))
         if answers["toolchains"] == "derive":
             propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
@@ -4413,6 +4451,7 @@ def configure(args, staging):
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
     preflight(planned_config, planned_private)
+    prove_sudo_inclusion(fleet)
     local_signing = local_signed_api(planned_config)
     revocations = staging.scratch.parent / "metadata-revocations.nft"
     metadata = ["--operator", answers["operator"], "--protect-metadata"]
@@ -4772,6 +4811,14 @@ def installed_plan(answers):
     return plan
 
 
+def staged_bundles(plan, certificate, *, generate):
+    """{officer ID: its new account's staged certificate bundle} for a rename plan, generated only when generate is
+    set (after sudo is proved); none without certificates."""
+    if not certificate:
+        return {}
+    return {person["id"]: staged_bundle(person["id"], new, generate) for person, _, new, *_ in plan}
+
+
 def staged_bundle(agent_id, account, generate):
     """The new IRC certificate for an officer's new account, made once and kept for re-runs, or None."""
     path = INPUTS / "rename" / agent_id / runtime.IRC_CLIENT_PEM
@@ -4809,8 +4856,7 @@ def check_switch(answers):
     crew names with the crew's kept IDs. They are read and checked as setup reads and checks them, and the
     fleet.json and secrets setup then hands the fleet installer are checked by the fleet installer's validation,
     then by its own dry run (crew names across the fleet, pinned sessions, a new captain's crew, repositories). It
-    works on a private copy of the fleet's inputs, as setup's dry run does, so nothing it writes stays. Returns
-    lines that show each ship's crew as the switch installs them."""
+    works on a private copy of the fleet's inputs, so nothing it writes stays. Return the validated configuration."""
     global INPUTS
     original = INPUTS
     with tempfile.TemporaryDirectory(prefix="subspace-setup-rename-check-") as scratch:
@@ -4835,6 +4881,10 @@ def check_switch(answers):
             preflight(config, private, "the rename changes anything", quiet=True)
         finally:
             INPUTS = original
+    return cfg
+
+
+def switch_crew_lines(cfg):
     crews = [person for person in cfg["members"][1:] if person["crew"]]
     if not crews:
         return []
@@ -4861,6 +4911,8 @@ def rename_officers(argv):
 
 def rename(args):
     """rename-officers, with the setup lock held."""
+    if not args.dry_run:
+        guard_engineer_grant()
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("slug"), "Set the fleet up first.")
     crew = rename_crew(answers, args.crew_names) if args.crew_names else {}
@@ -4901,9 +4953,9 @@ def rename(args):
     elif pending:
         say(f"fleet {answers['slug']}'s officers have their plain names on IRC and in the API, but setup has not yet "
             "finished a run with them: this run does that, then checks the installed certificates")
-    # Read-only checks first, the switch's own before any other: what the switch (step 4) hands the fleet
-    # installer, checked as it will be, so that neither the dry run nor this check passes what the switch refuses.
-    for line in check_switch(plain):
+    # Check what the switch hands the installer before renaming any account or writing any input.
+    cfg = check_switch(plain)
+    for line in switch_crew_lines(cfg):
         say(line)
     if officers:
         admin = bearer_token_file(args.api_admin_token_file, "--api-admin-token-file", "API administrator token") \
@@ -4913,8 +4965,7 @@ def rename(args):
                 "administrator may rename: pass --api-admin-token-file with a token of an administrator of that API. "
                 "Nothing was changed.")
         operator = irc_operator(args)
-        staged = {person["id"]: staged_bundle(person["id"], new, not args.dry_run) for person, _, new, *_ in plan
-                  if certificate}
+        staged = staged_bundles(plan, certificate, generate=False)
         # Every new name must be free on the IRC server and in the API, or this fleet's own.
         current = [INPUTS / "fleet.secrets" / person["id"] / runtime.IRC_CLIENT_PEM for person, *_ in plan]
         problems = irc_name_problems(plain, members, None, operator, staged, current)
@@ -4954,6 +5005,9 @@ def rename(args):
         else:
             say("dry run: the real run runs setup again with the new names. Nothing on this VM changed.")
         return
+    prove_sudo_inclusion(cfg)
+    if officers:
+        staged = staged_bundles(plan, certificate, generate=True)
     if crew:
         for key in ("crewNames", "crewIds"):
             answers.setdefault(key, {}).update(crew[key])

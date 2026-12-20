@@ -11,6 +11,11 @@ CHANNEL = re.compile(r"#[a-z0-9][a-z0-9_-]{0,48}")
 LABEL = re.compile(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)")
 MEMBER_ID = re.compile(r"[a-z][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}")
+# The Engineer's dedicated IRC account: lower-case letters, digits and hyphens, beginning with a letter.
+IRC_ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,31}")
+ERGO_SERVICE_NAMES = frozenset({"nickserv", "chanserv", "hostserv", "histserv", "operserv", "memoserv", "botserv",
+                                "global", "ergo", "server", "services"})
+MAX_ALLOWED_IRC_ACCOUNTS = 50
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
 UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
 # The fleet's model proxy port unless fleet.json's proxy.port names another.
@@ -36,9 +41,34 @@ def require(condition, message="Invalid input."):
         raise Invalid(message)
 
 
+def boolean(value):
+    require(type(value) is bool, "Expected true or false.")
+    return value
+
+
+def secret_text(contents, label):
+    """A secret file's text without its final line break, refused, naming label, if it is not UTF-8."""
+    try:
+        return contents.decode("utf-8").removesuffix("\n").removesuffix("\r")
+    except UnicodeDecodeError:
+        raise Invalid(f"{label} is not UTF-8 text.") from None
+
+
 def mapping(value, label, message=None):
     require(isinstance(value, dict), message or f"{label} must be an object")
     return value
+
+
+def string(value, label, maximum=100, minimum=1, message=None):
+    require(isinstance(value, str) and minimum <= len(value) <= maximum
+            and all(ord(char) >= 32 and ord(char) != 127 for char in value)
+            and (not value or value.strip()), message or f"Invalid {label}.")
+    return value
+
+
+def remote_irc_password(value, label, message=None):
+    """A service account's password on a remote IRC server: any short printable string."""
+    return string(value, label, 256, message=message)
 
 
 def argument(value):
@@ -124,21 +154,6 @@ def fields(value, label, allowed, required=(), hint=""):
     unknown = sorted(value.keys() - set(allowed.split()))
     require(not unknown, f"{label} contains an unknown field: {', '.join(unknown)}." + (f" {hint}" if hint else ""))
     require(value.keys() >= set(required), f"{label} is missing a required field.")
-    return value
-
-
-def boolean(value):
-    require(type(value) is bool, "Expected true or false.")
-    return value
-
-
-def string(value, label, maximum=100, minimum=1):
-    require(
-        isinstance(value, str) and minimum <= len(value) <= maximum
-        and all(ord(char) >= 32 and ord(char) != 127 for char in value)
-        and (not value or value.strip()),
-        f"Invalid {label}.",
-    )
     return value
 
 

@@ -41,13 +41,12 @@ from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ERRORS, I
                             SETUP_LOCK, SWEEP_INCOMPLETE, SYSTEMCTL, UNCONFIGURED, UNPROTECTED, UNRECORDED,
                             UNSTAGED, reapply_paths, receipt_path)
 from fleet_validate import mapping
-from payload import parse, selected  # The installed copy, beside this file: never the tree's.
+from payload import manifest_text, parse, read_payload  # The installed copy, beside this file: never the tree's.
 from systemd_show import main_exit, queued_job, show_blocks
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
 BASH = "/bin/bash"  # As lib/dispatch.py runs install.sh: nothing is executed from the staging tree itself.
-SHA256SUM = "/usr/bin/sha256sum"  # As install_payload_manifest runs it.
 # Root's alone, not a shared temporary directory: each run stages in STAGING/UNIT, named for its transient unit, so
 # one left by a killed run is found and removed (--sweep) once its unit is absent.
 STAGING = Path("/run/subspace-fleet-reapply")
@@ -178,7 +177,7 @@ def copy_plan(installer, staged, listed):
                     or dest.as_posix() != destination or dest in destinations):
                 raise ValueError("Invalid or repeated payload destination")
             destinations.add(dest)
-        if selected(installer, source, optional):
+        if not optional or os.path.lexists(installer / source):
             plan.append((source, target))
     if not {staged / LIST, staged / "install.sh"} <= {p for _, p in plan} or any(
             parent in targets for targets in (sources, destinations) for path in targets for parent in path.parents):
@@ -202,14 +201,12 @@ def stage(installer, private):
 
 
 def matches(installer, sources):
-    """Whether the manifest install.sh would write for installer's payload, every file its list names, optional ones
-    that are present included, is the installed manifest byte for byte: made as install_payload_manifest makes it,
-    by sha256sum in installer on the same sources in the same order, so its escaping of unusual names is the same."""
+    """Compare the private copy, never the original checkout, with the installed manifest."""
     try:
-        made = subprocess.run([SHA256SUM, "--", *sources], cwd=installer, capture_output=True, timeout=120,
-                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False)
-        return made.returncode == 0 and made.stdout == read_checked(MANIFEST, MAX_MANIFEST_BYTES, protected=True)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        staged = read_payload(installer, optional=True)
+        return ([name for name, data in staged.items() if data is not None] == sources
+                and manifest_text(staged).encode() == read_checked(MANIFEST, MAX_MANIFEST_BYTES, protected=True))
+    except (OSError, ValueError):
         return False
 
 

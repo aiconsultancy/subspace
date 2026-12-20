@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Validate fleet inputs and converge the system configuration."""
 
+import argparse
 import base64
 from contextvars import ContextVar
 import difflib
@@ -29,6 +30,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
 import agentsview
 import crew_mapping
+import engineer_credentials
+import engineer_install
+import engineer_source
+import installer_io
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -37,7 +42,8 @@ import memory
 import mockups
 import network
 import officer_code
-from roles import API_SKILL_MISSING, add_request_guidance, api_skill_path, default_permissions
+import roles
+from roles import API_SKILL_MISSING, add_request_guidance, default_permissions
 from roles import github_officer_operations, provision_role, role_documents
 from roles import provision_workspace, workspace_documents
 import screenshots
@@ -49,17 +55,16 @@ from fleet_sections import (ERGO_ACCOUNT, GATEWAY_BUN, GATEWAY_UNIT, RETIRED_UNI
                             UNITS, gateway_argv, gateway_group, gateway_unit, gateway_unit_argv, irc_config,
                             fleet_context, is_public_stargate, launch_record_command, not_standard, source_checkout,
                             stargate_config)
-from fleet_validate import (LOOPBACK, LOOPBACK_HOSTS, PROXY_PORT, UUID, Invalid, absolute_file, boolean,
+from fleet_validate import (ERGO_SERVICE_NAMES, HTTPS_GIT_URL, IRC_ACCOUNT, MAX_ALLOWED_IRC_ACCOUNTS,
+                            mapping, remote_irc_password, secret_text, LOOPBACK, LOOPBACK_HOSTS, PROXY_PORT, UUID, Invalid, absolute_file, boolean,
                             channel, checked_name, fields, fleet_member_id, host, ip, irc_account_name, port, require,
                             string, url)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
 
-APP = Path("/opt/subspace-fleet")
-ETC = fleet_sections.ETC
-STATE = Path("/var/lib/subspace-fleet")
-SYSTEMD = Path("/etc/systemd/system")
+APP, ETC, STATE = installer_io.APP, installer_io.ETC, installer_io.STATE
+SYSTEMD = installer_io.SYSTEMD
 TRACK_INSTALL_CHANGES = ContextVar("track_install_changes", default=True)
 PREFIX = "subspace-fleet-"
 GATEWAY = "ss-fleet-gateway"
@@ -182,6 +187,7 @@ USAGE_SNAPSHOT = Path("/run") / USAGE_SNAPSHOT_DIR / "balances.json"
 QUOTA_MANAGEMENT_KEY = "quota-management-key"
 USAGE_COLLECTOR_CONFIG = "usage-collector.json"
 USAGE_COLLECTOR_FILES = (USAGE_COLLECTOR_CONFIG, QUOTA_MANAGEMENT_KEY)
+PROXY_CUTOVER = "cutover"
 
 MODEL = r"[a-zA-Z0-9][a-zA-Z0-9._/:#-]{0,127}"
 SESSIONS = ETC / "sessions"
@@ -202,21 +208,56 @@ CREW_EFFORT_GRANTS = [{"action": "stargate_model", "resource": operation, "effec
                      for operation in ("inspect", "effort")]
 
 
-def read_json(path, private=False):
+def open_json(path, private):
     flags = os.O_RDONLY | os.O_NONBLOCK
     if private:
         flags |= os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags), encoding="utf-8") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode), f"Expected a regular file at {path}.")
+        if private:
+            require(info.st_mode & 0o077 == 0, f"Set private permissions on {path} (chmod 600).")
+        return json.load(stream)
+
+
+def read_json(path, private=False):
     try:
-        with os.fdopen(os.open(path, flags), encoding="utf-8") as stream:
-            info = os.fstat(stream.fileno())
-            require(stat.S_ISREG(info.st_mode), f"Expected a regular file at {path}.")
-            if private:
-                require(info.st_mode & 0o077 == 0, f"Set private permissions on {path} (chmod 600).")
-            return json.load(stream)
+        return open_json(path, private)
     except (OSError, ValueError) as error:
         if isinstance(error, Invalid):
             raise
         raise Invalid(f"Cannot read JSON from {path}.") from None
+
+
+def read_protected_cache(path, *, missing_ok=True):
+    """read_json for the root-owned credential cache, a JSON object: an absent cache is empty, its visible and opened
+    metadata are checked before it is read, and a non-root plan that cannot read it defers (installer_io.unreadable)."""
+    def protected(info):
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != installer_io.ROOT_UID
+                or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)):
+            raise Invalid(f"Expected a root-owned regular credential cache at {path}, with mode 0600 or 0400.")
+
+    try:
+        try:
+            protected(path.lstat())
+        except FileNotFoundError:
+            if missing_ok:
+                return {}
+            raise
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+        fd = os.open(path, flags)
+        try:
+            protected(os.fstat(fd))
+            with os.fdopen(fd, encoding="utf-8", closefd=False) as stream:
+                return mapping(json.load(stream), "credential cache")
+        finally:
+            os.close(fd)
+    except PermissionError:
+        raise installer_io.unreadable(f"Cannot read the protected credential cache at {path}.") from None
+    except Invalid:
+        raise
+    except (OSError, ValueError):
+        raise Invalid(f"Cannot read the protected credential cache at {path}.") from None
 
 
 def pattern(value, expression, label):
@@ -230,6 +271,73 @@ def ergo_password(value):
         and not any(char.isspace() for char in value),
         "Ergo passwords must fit 72 bytes and avoid whitespace, a leading colon and the value '*'.",
     )
+
+
+def irc_password(value, irc, label):
+    """A service account's IRC password: Ergo's rules for local IRC, any short string for a remote server."""
+    if irc["mode"] == "local":
+        ergo_password(value)
+    else:
+        remote_irc_password(value, label)
+
+
+def claimed_irc_accounts(irc, members, medical=None):
+    """Every IRC account a fleet's roles claim, in lower case: its allowed people, its officers, the medical ship's
+    account and, on local IRC, the IRC operator. The Chief Engineer's own is not among them."""
+    claimed = {*irc["allowedAccounts"], *(person["account"] for person in members)}
+    if medical:
+        claimed.add(medical["account"])
+    if irc["mode"] == "local":
+        claimed.add(irc["compose"]["operator"])
+    return {account.lower() for account in claimed}
+
+
+def installed_irc_claims(installed):
+    """The accounts the installed fleet.json's roles hold on its local IRC server (claimed_irc_accounts), read as the
+    installer wrote it: none when no fleet is installed (installed None) or it runs remote IRC. A shape the installer
+    never wrote is refused."""
+    if installed is None:
+        return set()
+    try:
+        irc = installed["irc"]
+        mode = pattern(irc["mode"], r"local|remote", "installed IRC mode")
+        if mode == "remote":
+            return set()
+        allowed = irc["allowedAccounts"]
+        require(isinstance(allowed, list) and 0 < len(allowed) <= MAX_ALLOWED_IRC_ACCOUNTS,
+                f"Expected 1 to {MAX_ALLOWED_IRC_ACCOUNTS} allowed IRC accounts.")
+        for account in allowed:
+            irc_account_name(account, "installed allowed IRC account")
+        pattern(irc["compose"]["operator"], ERGO_ACCOUNT, "installed IRC operator account")
+        naming = pattern(installed.get("officerNames", "prefixed"), r"plain|prefixed", "installed officerNames")
+        captains = installed["captains"]
+        require(isinstance(captains, list), "Expected a list of installed captains.")
+        members = [{"account": irc_account_name(officer_irc_account(person, naming), "installed officer IRC account")}
+                   for person in [installed["rearAdmiral"], *captains]]
+        medical = mapping(installed.get("medical", {}), "installed medical")
+        medical = medical if boolean(medical.get("enabled", False)) else None
+        if medical:
+            pattern(medical["account"], ERGO_ACCOUNT, "installed medical IRC account")
+        return claimed_irc_accounts(irc, members, medical)
+    except (AttributeError, KeyError, TypeError, Invalid):
+        raise Invalid("The installed fleet.json does not say which local IRC accounts its roles hold.") from None
+
+
+def provisioned_local_accounts(previous):
+    """The add-only record, in the protected cache, of every local IRC account a render has seeded (lower case)."""
+    names = previous.get("provisionedLocalAccounts", [])
+    message = "Invalid provisioned local IRC accounts in the credential cache."
+    require(isinstance(names, list), message)
+    for name in names:
+        require(irc_account_name(name, "provisioned local IRC account", message) == name.lower(), message)
+    return set(names)
+
+
+def dedicated_irc_account(value, role, expression, irc, agents, medical=None):
+    """A service account's IRC account, which no role of the fleet claims (claimed_irc_accounts)."""
+    name = pattern(value, expression, f"{role} IRC account")
+    require(name not in claimed_irc_accounts(irc, agents, medical), f"Use a dedicated {role} IRC account.")
+    return name
 
 
 def shared_fleet_dispatch_ref(release, ref):
@@ -513,7 +621,7 @@ def require_api_skill(api):
     parsed api section) get the Subspace API skill: refuse the configuration now, naming the file, if it is
     missing."""
     if api and (api.get("enrolment") or "agentMcpUrl" in api):
-        require(api_skill_path() is not None, API_SKILL_MISSING)
+        require(roles.api_skill_path() is not None, API_SKILL_MISSING)
 
 
 def dispatch_seconds(value, label, low, high):
@@ -1088,6 +1196,30 @@ def integrations_config(cfg):
             "usage": {**usage, "providers": sorted(families or FAMILIES)}}
 
 
+def engineer_config(value, irc, agents, medical):
+    """The Chief Engineer's settings, or None while it is off (the default)."""
+    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository"
+    value = fields(value, "engineer", allowed)
+    if not engineer_install.enabled(value):
+        return None
+    require("account" in value, "engineer.account is required when the Chief Engineer is on.")
+    account_name = dedicated_irc_account(value["account"], "engineer", IRC_ACCOUNT, irc, agents, medical)
+    require(irc["mode"] != "local" or account_name not in ERGO_SERVICE_NAMES,
+            "engineer.account cannot use a reserved Ergo service name on local IRC.")
+    interval = value.get("checkIntervalSeconds", 300)
+    require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
+    repository = value.get("deploymentRepository")
+    room = channel(value.get("channel", irc["starbaseChannel"]), "engineer.channel")
+    require(irc["mode"] != "local" or room != irc.get("auditChannel"),
+            "engineer.channel cannot be the private Fleet Audit channel.")
+    return {"account": account_name,
+            "channel": room,
+            "checkIntervalSeconds": interval,
+            "model": pattern(value.get("model", engineer_install.DEFAULT_MODEL), MODEL, "engineer model"),
+            "deploymentRepository": None if repository is None else pattern(
+                repository, HTTPS_GIT_URL, "engineer deploymentRepository Git URL")}
+
+
 def medical_config(value, irc, agents):
     allowed = "enabled baseUrl permalinkHost organisation projects environment http5xxTag intervalSeconds channel account target"
     value = fields(value, "medical", allowed)
@@ -1108,11 +1240,7 @@ def medical_config(value, irc, agents):
         tag = pattern(value["http5xxTag"], r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,31}", "Sentry HTTP status tag")
     interval = value.get("intervalSeconds", 10800)
     require(type(interval) is int and 300 <= interval <= 86400, "Medical intervalSeconds must be between 300 and 86400.")
-    account_name = pattern(value["account"], ERGO_ACCOUNT, "medical IRC account")
-    reserved = {*irc["allowedAccounts"], *(person["account"] for person in agents)}
-    if irc["mode"] == "local":
-        reserved.add(irc["compose"]["operator"])
-    require(account_name not in {name.lower() for name in reserved}, "Use a dedicated medical IRC account.")
+    account_name = dedicated_irc_account(value["account"], "medical", ERGO_ACCOUNT, irc, agents)
     target = None
     room = irc["starbaseChannel"]
     if "target" in value:
@@ -1135,21 +1263,28 @@ def history_password(irc, private):
     return None
 
 
+def officer_irc_account(person, naming):
+    """An officer's IRC account by the fleet's naming: in a fleet with plain names its ID, which an account it names
+    must equal; else the account its fleet.json gives."""
+    if naming != "plain":
+        require("account" in person, f"Officer {person['id']} needs an IRC account (account), "
+                "or set officerNames to plain so that its account is its ID.")
+        return person["account"]
+    account = person.get("account", person["id"])
+    require(account == person["id"],
+            f"Officer {person['id']} has the IRC account {account}, but in a fleet with plain officer names "
+            "(officerNames plain) an officer's IRC account is its ID, so its IRC account, API name and "
+            "Stargate ID are one name. Leave account out, or set officerNames to prefixed for a fleet "
+            "installed with fleet-prefixed accounts (installer README, 'Officer names').")
+    return account
+
+
 def officer_names(officers, naming):
     """Give each officer its IRC account by the fleet's naming: in a fleet with plain names, every officer's
     account is its ID, so its IRC account and nick, its Subspace API agent name and its Stargate registration
     ID are one name; a fleet with fleet-prefixed names keeps the accounts its fleet.json gives."""
     for person in officers:
-        if naming == "plain":
-            account = person.setdefault("account", person["id"])
-            require(account == person["id"],
-                    f"Officer {person['id']} has the IRC account {account}, but in a fleet with plain officer names "
-                    "(officerNames plain) an officer's IRC account is its ID, so its IRC account, API name and "
-                    "Stargate ID are one name. Leave account out, or set officerNames to prefixed for a fleet "
-                    "installed with fleet-prefixed accounts (installer README, 'Officer names').")
-        else:
-            require("account" in person, f"Officer {person['id']} needs an IRC account (account), or set "
-                    "officerNames to plain so that its account is its ID.")
+        person["account"] = officer_irc_account(person, naming)
 
 
 def require_usage_guard_source(cfg, installed_only=False):
@@ -1504,9 +1639,18 @@ def fleet_audit_channel(slug, irc, channels, installed):
 
 
 def installed_fleet_config(path):
-    saved = read_json(path, private=True) if os.access(path, os.R_OK) else None
-    may_be_installed = path.exists() or (path.parent.exists() and not os.access(path.parent, os.X_OK))
-    return saved, (saved or {}) if may_be_installed else None
+    """Read the installed object; only an absent file counts as no installed fleet."""
+    try:
+        saved = open_json(path, private=True)
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        raise installer_io.unreadable(f"Cannot read the installed fleet.json at {path}.") from None
+    except Invalid:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise Invalid(f"Cannot read the installed fleet.json at {path}.") from None
+    return mapping(saved, "installed fleet.json")
 
 
 def reply_dispatch_enabled(dispatch):
@@ -1761,6 +1905,7 @@ def validate(cfg, credentials, check_files=True, installed=None, checkout_rows=N
     medical = medical_config(cfg.get("medical", {}), irc, agents)
     require(not (irc.get("permissionSource") == "subspace" and medical and medical["target"]),
             "Medical IRC messages require standalone permissions for their service account.")
+    engineer = engineer_config(cfg.get("engineer", {}), irc, agents, medical)
     required = {person["account"] for person in agents}
     operator_password = private.get("ircOperatorPassword")
     permitted = required
@@ -1784,10 +1929,7 @@ def validate(cfg, credentials, check_files=True, installed=None, checkout_rows=N
     require(passwords.keys() <= permitted, "ircPasswords names an account that is not the rear admiral's or a captain's. "
             "Crew have no IRC accounts. Local mode also accepts passwords for allowlisted humans.")
     for password in passwords.values():
-        if irc["mode"] == "local":
-            ergo_password(password)
-        else:
-            string(password, "IRC password", 256)
+        irc_password(password, irc, "IRC password")
     token = private.get("apiToken", "")
     if api and api.get("enrolment"):
         # Officers enrol with the fleet's enrolment token, so no administrator token is kept on the VM.
@@ -1872,7 +2014,7 @@ def validate(cfg, credentials, check_files=True, installed=None, checkout_rows=N
     tools = toolchain_config(cfg.get("toolchains", {}))
     return {
         "slug": slug, "name": string(cfg["name"], "fleet name"), "officerNames": naming, "members": agents, "irc": irc,
-        "medical": medical,
+        "medical": medical, "engineer": engineer,
         "agentEgress": agent_egress(cfg.get("agentEgress", [])),
         "repositories": repositories,
         "fleetCheckout": checkout,
@@ -1910,37 +2052,24 @@ def json_text(data):
 
 
 def mark_install_pending():
+    """Record that the install changed something, before publishing it: install.sh restarts the units, and reloads
+    systemd first (reload_pending_units), whatever the change, so unit files a failed run left on disk load too."""
     if TRACK_INSTALL_CHANGES.get():
         (STATE / "pending").touch()
 
 
-def write(path, content, mode=0o600, group="root", *, pending=True, durable=False):
-    gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
-    if path.exists() and not path.is_symlink():
-        info = path.stat()
-        if info.st_uid == 0 and info.st_gid == gid and stat.S_IMODE(info.st_mode) == mode and path.read_text() == content:
-            return
-    if pending:
-        mark_install_pending()
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as stream:
-        temp = Path(stream.name)
-        try:
-            os.fchmod(stream.fileno(), mode)
-            os.fchown(stream.fileno(), 0, gid)
-            stream.write(content)
-            if durable:
-                stream.flush()
-                os.fsync(stream.fileno())
-            stream.close()
-            os.replace(temp, path)
-            if durable:
-                descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
-        finally:
-            temp.unlink(missing_ok=True)
+def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, no_acl=False):
+    """Install a root-owned file, marking the install pending before publishing a change unless opted out; with
+    no_acl, without any access ACL (installer_io.install_text)."""
+    uid = installer_io.ROOT_UID
+    if group == "root":
+        gid = installer_io.ROOT_GID
+    elif isinstance(group, int):
+        gid = group
+    else:
+        gid = grp.getgrnam(group).gr_gid
+    installer_io.install_text(path, content, mode, uid, gid, durable=durable, no_acl=no_acl,
+                              before_publish=(lambda _staged: mark_install_pending()) if pending else None)
 
 
 def run(*args, user=None, quiet=False):
@@ -2015,18 +2144,40 @@ def extra_sources(cfg, directory, partial=False):
             if contents is not None:
                 files[ENROLMENT_TOKEN,] = contents
         if cfg["medical"]:
-            with private_directory(SENTRY_TOKEN[0], root) as medical_dir:
-                require(partial or medical_dir is not None, "Supply credentials in the medical secrets directory.")
-                if medical_dir is not None:
-                    for path in (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD):
-                        contents = private_file(path[-1], optional=partial, dir_fd=medical_dir)
-                        if contents is not None:
-                            files[path] = contents
+            files.update(service_secrets(root, "medical", (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD), optional=partial))
+        if cfg["engineer"] or cfg["irc"]["mode"] == "local":
+            # Read on local IRC with the Engineer off too, to refuse it: the installer owns local passwords.
+            path = engineer_credentials.IRC_PASSWORD
+            files.update(service_secrets(root, path[0], (path,), optional=True))
     return files
 
 
-def extra_snapshot(cfg, directory, previous, prune):
+def service_secrets(root, service, paths, *, optional):
+    files = {}
+    with private_directory(service, root) as directory:
+        require(optional or directory is not None, f"Supply credentials in the {service} secrets directory.")
+        if directory is not None:
+            for path in paths:
+                contents = private_file(path[-1], optional=optional, dir_fd=directory)
+                if contents is not None:
+                    files[path] = contents
+    return files
+
+
+def extra_snapshot(cfg, directory, previous, prune, *, installed, deferred):
+    """Resolve supplied and cached service credentials. previous is the decoded protected cache (empty when a
+    non-root plan defers the cache check); installed is the installed fleet.json,
+    whose roles' IRC accounts (installed_irc_claims) are resolved only to decide a first local Engineer claim."""
     files = extra_sources(cfg, directory, partial=not prune) if directory else {}
+    supplied = files.get(engineer_credentials.IRC_PASSWORD)
+    provisioned = provisioned_local_accounts(previous)
+    if deferred:
+        engineer_credentials.supplied_password(cfg, supplied)
+        engineer = {}
+    else:
+        claimed = claimed_irc_accounts(cfg["irc"], cfg["members"], cfg["medical"])
+        engineer = engineer_credentials.resolve(previous.get("engineer", {}), cfg, supplied, prune, claimed,
+                                                lambda: installed_irc_claims(installed) | provisioned)
     tokens = {} if prune else previous.get("tokens", {}).copy()
     # Slack tokens by officer. An upgrade keeps tokens it is not given, as for other credentials; pruning keeps
     # only those of officers whose Slack bot is configured, from the secrets directory.
@@ -2092,20 +2243,19 @@ def extra_snapshot(cfg, directory, previous, prune):
         for path in (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD):
             key = path[-1]
             if path in files:
-                medical[key] = files[path].decode("utf-8").removesuffix("\n").removesuffix("\r")
+                medical[key] = secret_text(files[path], f"medical/{key}")
             require(key in medical, f"Supply {key} in the medical secrets directory.")
         pattern(medical[SENTRY_TOKEN[-1]], r"[a-zA-Z0-9._~+/=-]{1,512}", "Sentry bearer token")
-        password = medical[MEDICAL_IRC_PASSWORD[-1]]
-        if cfg["irc"]["mode"] == "local":
-            ergo_password(password)
-        else:
-            string(password, "medical IRC password", 256)
+        irc_password(medical[MEDICAL_IRC_PASSWORD[-1]], cfg["irc"], "medical IRC password")
     active = {person["id"] for person in cfg["members"]}
     cloud = {agent: entries.copy() for agent, entries in previous.get("cloud", {}).items() if not prune or agent not in active}
     for parts, contents in files.items():
         if len(parts) == 3:
             cloud.setdefault(parts[0], {})[parts[2]] = base64.b64encode(contents).decode("ascii")
-    return {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical}
+    extra = {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical, "engineer": engineer}
+    if provisioned:
+        extra["provisionedLocalAccounts"] = sorted(provisioned)  # Add-only: pruning keeps it too.
+    return extra
 
 
 def directory(path, mode, owner="root", group=None):
@@ -2127,7 +2277,7 @@ def account_matches(user, home, current):
         uid = (STATE / "identity" / user).read_text().strip()
     except FileNotFoundError:
         return False
-    return uid == str(current.pw_uid) and current.pw_dir == str(home)
+    return installer_io.registration_matches(uid, home, current)
 
 
 def officer_account(person):
@@ -2151,7 +2301,8 @@ def account(user, home, mode=0o700, group=None):
         run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", user)
         current = pwd.getpwnam(user)
         write(registry / user, f"{current.pw_uid}\n")
-    require(account_matches(user, home, current), f"Linux user {user} is outside this fleet. Resolve the account collision.")
+    require(account_matches(user, home, current),
+            installer_io.ACCOUNT_COLLISION.format(user=user))
     directory(home, mode, user, group)
     return home
 
@@ -3531,6 +3682,11 @@ def activate_proxy():
     proxy = stage / "proxy.json"
     if not proxy.exists():
         return
+    # Once the cutover starts, restaging must not erase the obligation to finish it.
+    cutover = stage / PROXY_CUTOVER
+    write(cutover, "", pending=False, durable=True)
+    installer_io.fsync_directory(stage)  # Covers a retry after the preceding rename but before its sync.
+    installer_io.fsync_directory(ETC)  # The stage directory itself may be new.
     # Quiesce collection before changing the key. The installer restarts the proxy and timer together.
     service, timer = USAGE_COLLECTOR_UNITS
     require(stop_units([timer]) and stop_units([service]), "Could not stop the usage collector.")
@@ -3540,10 +3696,12 @@ def activate_proxy():
             own_file(ETC / name, source.read_text(), PROXY)
         else:
             (ETC / name).unlink(missing_ok=True)
-    write(ETC / proxy.name, proxy.read_text(), 0o640, PROXY)
+    write(ETC / proxy.name, proxy.read_text(), 0o640, PROXY, durable=True)
+    installer_io.fsync_directory(ETC)
     proxy.unlink()
     for name in USAGE_COLLECTOR_FILES:
         (stage / name).unlink(missing_ok=True)
+    cutover.unlink()
     stage.rmdir()
 
 
@@ -3735,6 +3893,7 @@ def render_web(cfg, ports, seed, tokens, after):
     return [serve_unit("web", "Caddy web server for previews, OfficerCode and operator sites",
                        f"{APP}/bin/caddy run --config {adapted}", web.USER, after, user_paths=[layout.storage],
                        toolchain=False, service_options=capability if plan.privileged else ())]
+
 
 def agent_egress(values):
     require(isinstance(values, list) and all(isinstance(value, str) for value in values),
@@ -4375,7 +4534,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         # The checkout receipt tracks these writes and allows checkout recovery to retry them.
         tracking = TRACK_INSTALL_CHANGES.set(False)
         try:
-            render(candidate, read_json(ETC / "extra-secrets.json", private=True), install=False)
+            render(candidate, read_protected_cache(ETC / "extra-secrets.json", missing_ok=False), install=False)
         finally:
             TRACK_INSTALL_CHANGES.reset(tracking)
         run(APP / "lib/runtime.py", "check")
@@ -4512,7 +4671,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
 
 def maintain(action):
-    with open("/run/lock/subspace-fleet.lock", "a") as lock:
+    with open(installer_io.INSTALL_LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         config = read_json(ETC / "fleet.json", private=True)
         secret_config = read_json(ETC / "secrets.json", private=True)
@@ -4534,27 +4693,38 @@ def maintain(action):
             raise Invalid("Unknown maintenance task.")
 
 
-def render_irc(cfg, extra):
+def record_provisioned_accounts(extra, names):
+    """Add names to the protected cache's provisionedLocalAccounts, durably, before local IRC seeds them: a later
+    Engineer cannot claim one for the first time (engineer_credentials.resolve). Ergo itself is never read."""
+    provisioned = provisioned_local_accounts(extra)
+    if {name.lower() for name in names} <= provisioned:
+        return
+    extra["provisionedLocalAccounts"] = sorted(provisioned | {name.lower() for name in names})
+    write(ETC / "extra-secrets.json", json_text(extra), 0o600, pending=False, durable=True)
+
+
+def render_irc(cfg, service_passwords, extra):
     local = cfg["irc"]["compose"]
     config_dir = ETC / "irc"
     directory(config_dir, 0o700)
     account_path = config_dir / "accounts.json"
     operator_path = config_dir / "operator-password"
     channel_path = config_dir / "channels.json"
-    passwords = cfg["passwords"].copy()
+    passwords = {**cfg["passwords"], **service_passwords}
     channels = set(local["channels"]) | set(cfg["irc"]["channels"])
-    if medical := cfg["medical"]:
-        passwords[medical["account"]] = extra[MEDICAL_IRC_PASSWORD[-1]]
-        channels.add(medical["channel"])
+    channels.update(cfg[role]["channel"] for role in ("medical", "engineer") if cfg[role])
     entries = [{"name": name, "password": password} for name, password in sorted(passwords.items())]
     if cfg["irc"]["auth"] == "certificate":
         for person in cfg["members"]:
             path = irc_client_pem(person["id"])
             entries.append({"name": person["account"], "fingerprint": irc_fingerprint(path.read_text(), str(path))})
+    # The operator too: Ergo seeds its account from IRC_OPER_NAME (below), so no later Engineer may first claim it.
+    record_provisioned_accounts(extra, [*(entry["name"] for entry in entries), local["operator"]])
     write(account_path, json_text(entries), 0o440, ERGO_GID)
     write(operator_path, cfg["operatorPassword"] + "\n", 0o440, ERGO_GID)
-    channel_seeds = [{"name": name} for name in sorted(channels)]
-    if audit := cfg["irc"]["auditChannel"]:
+    audit = cfg["irc"]["auditChannel"]
+    channel_seeds = [{"name": name} for name in sorted(channels - {audit})]
+    if audit:
         officers = {person["account"] for person in cfg["members"]}
         readers = set(cfg["irc"]["allowedAccounts"]) & passwords.keys()
         channel_seeds.append({"name": audit, "topic": "Fleet Audit · Agent activity",
@@ -4636,16 +4806,46 @@ WantedBy=multi-user.target
     return unit
 
 
-def medical_units(cfg, credentials, after):
+def service_irc(cfg, account_name, room, password):
+    """A fleet service's own IRC sign-in: the fleet's server, through its CA when it has one."""
+    irc = {key: cfg["irc"][key] for key in ("host", "port", "tls")}
+    if "caFile" in cfg["irc"]:
+        irc["caFile"] = str(ETC / "irc-ca.pem")
+    return {**irc, "account": account_name, "channel": room, "password": password}
+
+
+def engineer_units(cfg, service_passwords, others):
+    """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay. Turned off,
+    its settings stay until install.sh's start_engineer has retired the units that read them."""
+    path = ETC / "engineer.json"
+    if not (engineer := cfg["engineer"]):
+        return []
+    user, home = engineer_install.USER, STATE / "engineer"
+    # account() provisions it; check_account below is the authoritative check of what was provisioned.
+    account(user, home)
+    files = engineer_install.unit_files(home, path, APP)
+    account_name = engineer["account"]
+    irc = service_irc(cfg, account_name, engineer["channel"], service_passwords[account_name])
+    settings = engineer_install.settings(cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
+                                         bootstrap=installer_io.BOOTSTRAP_CHECKOUT,
+                                         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]))
+    gid = engineer_install.check_account(STATE)
+    require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
+    write(path, json_text(settings), 0o640, gid, no_acl=True)  # Its group alone reads it: no ACL may add a reader.
+    for name, text in files.items():
+        write(SYSTEMD / name, text, 0o644)
+    return list(files)
+
+
+def medical_units(cfg, extra, service_passwords, after):
     path = ETC / "medical.json"
     medical = cfg["medical"]
     if medical is None:
         path.unlink(missing_ok=True)
         return []
-    irc = {key: cfg["irc"][key] for key in ("host", "port", "tls")}
-    if "caFile" in cfg["irc"]:
-        irc["caFile"] = str(ETC / "irc-ca.pem")
-    irc.update(account=medical["account"], channel=medical["channel"], password=credentials[MEDICAL_IRC_PASSWORD[-1]])
+    credentials = extra["medical"]
+    account_name = medical["account"]
+    irc = service_irc(cfg, account_name, medical["channel"], service_passwords[account_name])
     settings = {key: medical[key] for key in ("baseUrl", "permalinkHost", "organisation", "projects", "environment", "http5xxTag")}
     settings.update(irc=irc, token=credentials[SENTRY_TOKEN[-1]],
                     target=medical["target"]["account"] if medical["target"] else None)
@@ -4924,7 +5124,71 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
+def bootstrap_readable(bootstrap):
+    """An unprivileged plan leaves an unreadable bootstrap to the real run."""
+    if os.geteuid():
+        unreadable_directory = unreadable_file = False
+
+        def walk_error(error):
+            nonlocal unreadable_directory
+            unreadable_directory |= not isinstance(error, FileNotFoundError)
+
+        for top, _, files in os.walk(bootstrap, onerror=walk_error):
+            unreadable_file |= any(not os.access(Path(top, name), os.R_OK) for name in files)
+        if unreadable_directory or unreadable_file:
+            raise installer_io.unreadable(f"Cannot read {bootstrap} to check it.")
+
+
+def require_bootstrap(bootstrap, manifest, *, installed=False):
+    require(manifest is not None, "Run install.sh to check the candidate installer payload.")
+    label = engineer_source.INSTALLED_PAYLOAD if installed else "incoming installer payload"
+    problem = engineer_source.repair_source_problem(bootstrap, manifest, installer_io.run, detail=True, label=label)
+    if problem:
+        hint = " Dispatch omits the optional agent skill." if problem.source == roles.API_SKILL_SOURCE else ""
+        raise Invalid(f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching root-owned "
+                      f"bootstrap copy at {bootstrap}, including the same optional files as the installer payload.{hint}")
+
+
+def before_engineer_render(cfg, install):
+    if not cfg["engineer"]:
+        engineer_install.revoke_sudo()
+    else:
+        engineer_install.verified_identity_or_revoke(STATE)
+        if install:
+            engineer_install.check_sudo()
+
+
+def after_engineer_render(cfg, install):
+    if not (cfg["engineer"] and install):
+        return
+    require(engineer_install.verified_identity_or_revoke(STATE),
+            "The Chief Engineer's account is missing; sudo was not granted.")
+    require_bootstrap(installer_io.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256", installed=True)
+    # Keep a published grant even if a later step fails, so the Engineer can repair that install.
+    engineer_install.grant_sudo()
+    engineer_install.verify_sudo()
+
+
 def render(cfg, extra, prune=False, *, install=True):
+    before_engineer_render(cfg, install)
+    render_fleet(cfg, extra, prune, install=install)
+    after_engineer_render(cfg, install)
+
+
+def service_irc_passwords(cfg, extra):
+    """{account: password} of the service accounts the fleet signs in to IRC: the Engineer's and the medical ship's."""
+    engineer = engineer_credentials.EngineerCredentials.load(extra.get("engineer", {}))
+    engineer.check_reservations(claimed_irc_accounts(cfg["irc"], cfg["members"], cfg["medical"]), cfg)
+    passwords = {}
+    if cfg["engineer"]:
+        passwords[cfg["engineer"]["account"]] = engineer.password(cfg)
+    if cfg["medical"]:
+        passwords[cfg["medical"]["account"]] = extra["medical"][MEDICAL_IRC_PASSWORD[-1]]
+    return passwords
+
+
+def render_fleet(cfg, extra, prune, *, install):
+    service_passwords = service_irc_passwords(cfg, extra)
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -4952,9 +5216,12 @@ def render(cfg, extra, prune=False, *, install=True):
         # A dot keeps snapshot keys outside the alphabet accepted for model client keys.
         snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg) else None
         stage = ETC / "staged-proxy"
+        # Only activation starts a cutover. It may have removed the collector files even if a failed restage
+        # removed the old staged proxy.json; neither a restage nor an offline render clears the cutover marker.
+        outstanding = (stage / PROXY_CUTOVER).exists()
         for name in ("proxy.json", *USAGE_COLLECTOR_FILES):
             (stage / name).unlink(missing_ok=True)
-        staged = snapshot_key is not None or (ETC / USAGE_COLLECTOR_CONFIG).exists()
+        staged = snapshot_key is not None or outstanding or (ETC / USAGE_COLLECTOR_CONFIG).exists()
         if staged:
             directory(stage, 0o700)
         units = [render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"), stage=stage if staged else None)]
@@ -5073,11 +5340,11 @@ def render(cfg, extra, prune=False, *, install=True):
     if cfg["irc"]["auth"] == "certificate":
         irc_certificates(cfg)
     if cfg["irc"]["mode"] == "local":
-        local_unit = render_irc(cfg, extra.get("medical", {}))
+        local_unit = render_irc(cfg, service_passwords, extra)
         units.append(local_unit)
         after.append(local_unit)
         medical_after.append(local_unit)
-    units.extend(medical_units(cfg, extra.get("medical", {}), medical_after))
+    units.extend(medical_units(cfg, extra, service_passwords, medical_after))
     groups = {}
     rear = cfg["members"][0]
     default_group = gateway_group(shared=gateway_account(rear)[0] != GATEWAY)
@@ -5226,9 +5493,10 @@ def render(cfg, extra, prune=False, *, install=True):
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-
+    units.extend(engineer_units(cfg, service_passwords, units))
     record_units(units, previous_units, replaced)
     publish_ready(pins)
+
 
 
 def record_units(units, previous_units, replaced):
@@ -5295,7 +5563,7 @@ def commission(prune, existing=False, *, restart_marker=None):
         if new:
             pinned.append(person["id"])
     if pinned:
-        render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune, install=False)
+        render(cfg, read_protected_cache(ETC / "extra-secrets.json", missing_ok=False), prune, install=False)
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
@@ -5460,8 +5728,55 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
+DEFERRED = object()
+
+
+def read_or_defer(verb, read, *args):
+    """Leave what a non-root plan cannot read to the real run, saying so; for any other verb, it stops the run."""
+    try:
+        return read(*args)
+    except installer_io.Deferred as deferred:
+        if verb != "plan":
+            raise
+        print(deferred)
+        return DEFERRED
+
+
+def engineer_preflight(cfg, verb, bootstrap, manifest):
+    if not cfg["engineer"] or verb not in {"plan", "prepare"}:
+        return
+    read_or_defer(verb, engineer_install.check_account, STATE)
+    policy = read_or_defer(verb, engineer_install.preflight)
+    # Only an installed sudo's policy can be proved; without sudo, the real run installs it and checks it then.
+    if verb == "plan":
+        if policy is engineer_install.Policy.UNPROVABLE:
+            print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
+                  "read-only plan cannot.")
+        elif policy is engineer_install.Policy.SUDO_MISSING:
+            print("The real run installs sudo and checks its policy before granting the Chief Engineer access.")
+    if verb != "plan" or read_or_defer(verb, bootstrap_readable, bootstrap) is not DEFERRED:
+        read_or_defer(verb, require_bootstrap, bootstrap, manifest)
+    return policy
+
+
+def engineer_notes(cfg, verb, policy):
+    if verb == "plan":
+        state = f"on — {engineer_install.USER} gets passwordless sudo (root-equivalent)" if cfg["engineer"] else "off"
+        print(f"Chief Engineer: {state}.")
+    if policy is engineer_install.Policy.SUDO_MISSING:
+        print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
+
+
 def main(args):
     verb, *tail = args
+    manifest, bootstrap = None, installer_io.BOOTSTRAP_CHECKOUT
+    if verb in {"plan", "prepare"}:
+        parser = argparse.ArgumentParser(prog=f"subspace-fleet {verb}", add_help=False, allow_abbrev=False)
+        parser.add_argument("--payload-manifest", type=Path)
+        parser.add_argument("--bootstrap-preview", type=Path)
+        options, tail = parser.parse_known_args(tail)
+        require(verb == "plan" or options.bootstrap_preview is None, "--bootstrap-preview is only for plan.")
+        manifest, bootstrap = options.payload_manifest, options.bootstrap_preview or bootstrap
     if verb == "usage-guard-summary":
         config = read_json(ETC / "fleet.json", private=True)
         configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
@@ -5474,9 +5789,11 @@ def main(args):
     if verb in {"prepare", "plan", "render"}:
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
-        installed = ETC / "fleet.json"
-        saved_config, prior = installed_fleet_config(installed)
-        cfg = validate(config, private, installed=prior)
+        installed = read_or_defer(verb, installed_fleet_config, ETC / "fleet.json")
+        saved_config = None if installed is DEFERRED else installed
+        # If the read was deferred, do not apply defaults meant for a first install.
+        cfg = validate(config, private, installed={} if installed is DEFERRED else saved_config)
+        engineer_policy = engineer_preflight(cfg, verb, bootstrap, manifest)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5486,7 +5803,7 @@ def main(args):
             rear_pin(cfg)
         # A new captain's crew are named; the installed fleet says which captains are new. A dry run that cannot
         # read it leaves the check to the real run.
-        if saved_config is not None or not installed.exists():
+        if installed is not DEFERRED:
             check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
         require_usage_guard_source(cfg, installed_only=verb == "render")
@@ -5506,22 +5823,25 @@ def main(args):
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            render(cfg, read_json(cache, private=True), prune)
+            render(cfg, read_protected_cache(cache, missing_ok=False), prune)
             return
         directory = Path(tail[-2]) if tail[-2] else None
-        previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}
         if saved_config and directory is None:
             print("subspace-fleet: no secrets directory supplied. Keeping installed credentials.", file=sys.stderr)
         saved_people = []
         if saved_config and not prune:
             saved_people = [saved_config["rearAdmiral"], *saved_config["captains"]]
+
+        keys = app_keys(cfg["members"], directory, saved_people)
+        cache_input = read_or_defer(verb, read_protected_cache, cache)
+        previous = {} if cache_input is DEFERRED else cache_input
         if saved_config and previous and "slack" not in previous:
-            tokens = previous["tokens"]
+            tokens = previous.get("tokens", {})
             previous["slack"] = {saved_config["rearAdmiral"]["id"]: {
                 name: tokens.pop(name) for name in ("slack-app-token", "slack-bot-token") if name in tokens
             }}
-        keys = app_keys(cfg["members"], directory, saved_people)
-        extra = extra_snapshot(cfg, directory, previous, prune)
+        extra = extra_snapshot(cfg, directory, previous, prune, installed=saved_config,
+                               deferred=cache_input is DEFERRED)
         bundles = irc_bundles(cfg, directory)
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
@@ -5542,8 +5862,11 @@ def main(args):
         accounts = proxy_accounts()
         unserved = unserved_officers(cfg, accounts)
         require(not unserved, unserved_message(unserved, accounts))
+        engineer_notes(cfg, verb, engineer_policy)
         if verb == "prepare":
             stage = Path(tail[2])
+            if cfg["engineer"]:
+                (stage / "engineer-enabled").touch()  # install.sh's stage marker: grant sudo and start the Engineer.
             if cfg["irc"]["mode"] == "local":
                 config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
             (stage / "fleet.json").write_text(json_text(config))
@@ -5710,6 +6033,8 @@ def main(args):
     elif verb == "preview-publisher":
         # The publisher's unit, for install.sh to start it again if activation fails after share-previews.
         print(f"{PREFIX}{PREVIEW_PUBLISHER}.service")
+    elif verb == "collector-units":
+        print(*USAGE_COLLECTOR_UNITS, sep="\n")
     elif verb == "activate-proxy":
         activate_proxy()
     elif verb == "share-previews":

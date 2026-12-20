@@ -366,6 +366,15 @@ def crew_fleet(*captains):
     return config, secrets
 
 
+def engineer_cache(cfg):
+    record = runtime.engineer_credentials.EngineerCredentials()
+    if cfg["irc"]["mode"] == "local":
+        record.choose_local(cfg["engineer"]["account"])
+    else:
+        record.choose_remote(runtime.engineer_credentials.irc_identity(cfg), "fixture-engineer-password")
+    return record.dump()
+
+
 class InstalledFleet(unittest.TestCase):
     """Render and commission against temporary /etc and /var/lib trees, without root or systemd."""
 
@@ -399,6 +408,8 @@ class InstalledFleet(unittest.TestCase):
                             ("SESSIONS", self.etc / "sessions"), ("UNITS", self.etc / "units"),
                             ("RETIRED_UNITS", self.etc / "retired-units")):
             self.start(patch.object(runtime, name, value))
+        self.start(patch.object(runtime.engineer_install, "SUDOERS_D", root / "sudoers.d"))
+        self.start(patch.object(runtime.installer_io, "ROOT_UID", os.getuid()))
         # A non-enrolled render removes stale launchers and agent socket rules.
         # Redirect both APP and the paths computed from it at import time.
         self.installed_app = runtime.APP
@@ -805,8 +816,63 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(Path, "unlink", unlink):
             self.render(config, secrets)
         self.assertFalse(marker.exists())
-        self.assertEqual(self.events[0], ("unlink", "ouzel.ready"))
+        # Only the revocation of the Chief Engineer's sudo, which writes nothing, may come first.
+        self.assertEqual([event for event in self.events if event != ("unlink", "ss-fleet-engineer")][0],
+                         ("unlink", "ouzel.ready"))
         self.assertEqual(list(self.gateway()[0]), ["atlas"])
+
+    def test_a_render_with_the_engineer_checks_sudo_first_and_grants_it_only_after_its_units(self):
+        config, secrets = crew_fleet("ouzel")
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        drop_ins = Path(self.root.name) / "sudoers.d"
+        drop_ins.mkdir()
+        sudoers = Path(self.root.name) / "sudoers"
+        sudoers.write_text(f"@includedir {drop_ins}\n")
+        for name, value in (("SUDOERS", sudoers), ("SUDO", (sys.executable,)), ("VISUDO", sys.executable)):
+            self.start(patch.object(runtime.engineer_install, name, value))
+        self.start(patch.object(runtime.installer_io, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
+        self.start(patch.object(runtime, "require_bootstrap", return_value=None))
+        self.start(patch.multiple(runtime.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()))
+        self.start(patch.object(runtime.engineer_install, "verify_sudo"))
+        self.start(patch.object(runtime.engineer_install, "parsed_policy", side_effect=lambda _: set(map(str, drop_ins.iterdir()))))
+        self.start(patch.object(runtime.engineer_install, "run", return_value=subprocess.CompletedProcess([], 0)))
+        self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
+        self.start(patch.object(runtime.engineer_install, "check_account", return_value=os.getgid()))
+        publish = runtime.installer_io.publish
+
+        def record_publish(staged, path, *, durable):
+            publish(staged, path, durable=durable)
+            if path.name == runtime.engineer_install.USER:
+                self.events.append(("write", path.name))
+
+        self.start(patch.object(runtime.installer_io, "publish", side_effect=record_publish))
+        cfg = runtime.validate(config, secrets)
+        extra = {"tokens": MANAGEMENT_KEY, "cloud": {},
+                 "engineer": engineer_cache(cfg)}
+        self.events.clear()
+        runtime.render(cfg, extra)
+        writes = [name for event, name in self.events if event == "write"]
+        # Sudo last: once the Engineer's settings, its units and the fleet's units file name it.
+        self.assertEqual(writes[-1], "ss-fleet-engineer")
+        self.assertLess(writes.index("engineer.json"), writes.index("subspace-fleet-engineer.service"))
+        self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
+        self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
+        self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
+        self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
+        # A missing drop-in directory stops the next render before it writes anything.
+        (drop_ins / "ss-fleet-engineer").unlink()
+        drop_ins.rmdir()
+        self.events.clear()
+        with self.assertRaisesRegex(runtime.Invalid, "needs the directory"):
+            runtime.render(cfg, extra)
+        self.assertEqual(self.events, [])
+        # Turned off, the rule goes before anything else happens.
+        drop_ins.mkdir()
+        (drop_ins / "ss-fleet-engineer").write_text(runtime.engineer_install.SUDO_RULE)
+        config.pop("engineer")
+        self.render(config, secrets)
+        self.assertFalse((drop_ins / "ss-fleet-engineer").exists())
+        self.assertNotIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
 
     def test_zero_crew_or_no_repositories_cannot_drop_a_pin(self):
         config, secrets = crew_fleet("ouzel")
@@ -1384,8 +1450,9 @@ class InstalledFleet(unittest.TestCase):
         runtime.validate({**config, "stargate": {}}, secrets)
         cfg = runtime.validate(config, secrets)
         with self.assertRaisesRegex(runtime.Invalid, "needs the fleet's enrolment token"):
-            runtime.extra_snapshot(cfg, None, {}, False)
-        self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["tokens"], extra["tokens"])
+            runtime.extra_snapshot(cfg, None, {}, False, installed=None, deferred=False)
+        snapshot = runtime.extra_snapshot(cfg, None, extra, False, installed=None, deferred=False)
+        self.assertEqual(snapshot["tokens"], extra["tokens"])
         with patch.object(runtime, "stargate_has_subspace_agents", return_value=False), \
                 self.assertRaisesRegex(runtime.Invalid, "has not got it"):
             runtime.render(cfg, extra)
@@ -1559,10 +1626,54 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
         self.assertEqual(key_file.read_text(), previous_key)
         self.assertTrue(collector.exists())
+        # The cutover is interrupted after it removed the collector's files, before it wrote proxy.json.
+        write = runtime.write
+
+        def interrupted(path, *args, **kwargs):
+            if path == proxy:
+                raise OSError("fixture interruption")
+            return write(path, *args, **kwargs)
+
+        with patch.object(runtime, "write", side_effect=interrupted), self.assertRaises(OSError):
+            runtime.main(["activate-proxy"])
+        self.assertFalse(collector.exists() or key_file.exists())
+        marker = stage / "cutover"
+        self.assertTrue(marker.is_file())
+        # A failed restage can remove every staged payload file without forgetting that activation started.
+        with (patch.object(runtime, "collects_usage", return_value=False),
+              patch.object(runtime, "render_proxy", side_effect=OSError("fixture restage failure")),
+              self.assertRaisesRegex(OSError, "restage failure")):
+            runtime.main(["render", str(fleet), str(secrets), "false"])
+        self.assertFalse((stage / proxy.name).exists())
+        self.assertTrue(marker.is_file())
+        # Only activate-proxy can change the live config after a cutover has started.
+        with patch.object(runtime, "collects_usage", return_value=False):
+            runtime.main(["render", str(fleet), str(secrets), "false"])
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
+        self.assertEqual(runtime.read_json(stage / proxy.name)["management"]["secret-key"], old_key)
         runtime.main(["activate-proxy"])
+        self.assertFalse(marker.exists())
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], old_key)
         self.assertFalse(key_file.exists())
         self.assertFalse(collector.exists())
+
+    def test_disabling_collection_after_an_offline_stage_writes_the_live_proxy(self):
+        config, private = crew_fleet("ouzel")
+        self.use_snapshot_checkout(config)
+        extra = {"cloud": {}, "tokens": MANAGEMENT_KEY.copy()}
+        cfg = runtime.validate(config, private)
+        stage = self.etc / "staged-proxy"
+        proxy = self.etc / "proxy.json"
+        runtime.write(proxy, '{"management": {"secret-key": "old-fixture"}}\n')
+        # As in --no-systemd, the render runs but activate-proxy does not.
+        runtime.render(cfg, extra)
+        self.assertTrue((stage / "proxy.json").exists())
+        self.assertFalse((stage / "cutover").exists())
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], "old-fixture")
+        with patch.object(runtime, "collects_usage", return_value=False):
+            runtime.render(cfg, extra)
+        self.assertFalse((stage / "proxy.json").exists())
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], MANAGEMENT_KEY["proxy-management-key"])
 
     def test_direct_polling_uses_the_supplied_management_key(self):
         config, private = crew_fleet("ouzel")
@@ -1615,6 +1726,19 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(runtime, "stop_units", return_value=True):
             runtime.activate_proxy()
         (self.state / "pending").unlink()
+        # A checkout activation must not put back a rule the operator removed.
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        cfg = runtime.validate(config, private, checkout_rows=staged)
+        extra["engineer"] = engineer_cache(cfg)
+        runtime.write(self.etc / "extra-secrets.json", runtime.json_text(extra))
+        (self.state / "pending").unlink(missing_ok=True)
+        rule = runtime.engineer_install.rule()
+        rule.parent.mkdir(exist_ok=True)
+        rule.write_text(runtime.engineer_install.SUDO_RULE)
+        rule.unlink()
+        self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
+        self.start(patch.object(runtime.engineer_install, "check_account", return_value=os.getgid()))
+        grant = self.start(patch.object(runtime.engineer_install, "grant_sudo"))
         protected = [self.etc / name for name in ("proxy.json", "usage-collector.json", "quota-management-key")]
         protected.extend(self.systemd / unit for unit in ("subspace-fleet-proxy.service", *runtime.USAGE_COLLECTOR_UNITS))
         before = [(path.read_bytes(), path.stat().st_ino) for path in protected]
@@ -1632,6 +1756,9 @@ class InstalledFleet(unittest.TestCase):
         homes = {person["id"]: self.state / "agents" / person["id"] for person in cfg["members"]}
         runtime.provision_fleet_checkouts(config, private, cfg, homes)
 
+        self.assertFalse(rule.exists())
+        grant.assert_not_called()
+        self.assertTrue((self.etc / "engineer.json").exists())
         self.assertFalse(receipt.exists())
         self.assertFalse((self.state / "pending").exists())
         self.assertEqual([(path.read_bytes(), path.stat().st_ino) for path in protected], before)
@@ -1685,17 +1812,19 @@ class InstalledFleet(unittest.TestCase):
         cfg = runtime.validate(config, private)
         self.assertFalse(cfg["usageGuard"]["enabled"])
         self.assertIn("share the gateway user", runtime.usage_guard_line(cfg["usageGuard"], cfg["members"][0]))
-        self.assertNotIn("proxy-management-key", runtime.extra_snapshot(cfg, None, {}, False)["tokens"])
+        snapshot = runtime.extra_snapshot(cfg, None, {}, False, installed=None, deferred=False)
+        self.assertNotIn("proxy-management-key", snapshot["tokens"])
 
     def test_usage_guard_mints_a_management_key_once_and_keeps_it_on_upgrade(self):
         config, private = crew_fleet("ouzel")
         cfg = runtime.validate(config, private)
-        first = runtime.extra_snapshot(cfg, None, {}, False)
+        first = runtime.extra_snapshot(cfg, None, {}, False, installed=None, deferred=False)
         key = first["tokens"]["proxy-management-key"]
         self.assertRegex(key, r"^[a-f0-9]{64}$")
         self.assertNotEqual(key, private["proxyKey"])
-        self.assertEqual(runtime.extra_snapshot(cfg, None, first, False)["tokens"]["proxy-management-key"], key)
-        self.assertNotEqual(runtime.extra_snapshot(cfg, None, first, True)["tokens"]["proxy-management-key"], key)
+        for prune, kept in ((False, True), (True, False)):
+            again = runtime.extra_snapshot(cfg, None, first, prune, installed=None, deferred=False)
+            self.assertEqual(again["tokens"]["proxy-management-key"] == key, kept)
 
     def test_rendered_gateway_units_are_inventory_targets(self):
         config, secrets = crew_fleet("ouzel", "vireo")

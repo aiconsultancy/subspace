@@ -29,7 +29,13 @@ PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply"
 REAPPLY_UNIT = re.compile(rf"{REAPPLY}-[1-9][0-9]*-[0-9]+\.service")
 # The Engineer's own service, which it never repairs. Its reapply units are transient and never listed.
-SELF = {"subspace-fleet-engineer.service"}
+ENGINEER_SERVICE = "subspace-fleet-engineer.service"
+DAILY_CHECK = "subspace-fleet-engineer-daily.service"
+DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
+UNITS = (ENGINEER_SERVICE, DAILY_CHECK, DAILY_TIMER)
+RUNUSER = "/usr/sbin/runuser"
+SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY}
+INSTALLER_CHECK = "installer lock check"
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
 # install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so
 # it can stay held across several passes.

@@ -17,8 +17,10 @@ VM = Path(__file__).resolve().parents[1] / "vm"
 sys.path.insert(0, str(VM))
 sys.path.insert(0, str(VM.parent / "lib"))
 import fleet_setup  # noqa: E402
+from engineer_install import SUDOERS_D as ENGINEER_SUDOERS_D  # noqa: E402
 import network  # noqa: E402
 import private_network  # noqa: E402
+import runtime  # noqa: E402
 from private_network import IngressPlan, Network, PrivateNetworkError, check_certificate, check_running_api  # noqa: E402
 
 import setup_stubs  # noqa: E402
@@ -587,7 +589,7 @@ nft() {
         if "$kernel"; then
             command nft "$@" || return
         elif [[ $2 != -c ]]; then
-            python3 -B "$state/nft-fixture.py" "$2" "$kernel_rules" "${3:-}" || return
+            python3 "$state/nft-fixture.py" "$2" "$kernel_rules" "${3:-}" || return
         fi
         if "$kernel" && [[ $2 == -f ]]; then
             command nft -nn list table inet subspace_isolation > "$kernel_rules"
@@ -973,7 +975,9 @@ else:
 
 class AuditTests(unittest.TestCase):
     def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
-              isolation="", key_vault=False, fleet_output=None, fleet_policy=None):
+              isolation="", key_vault=False, fleet_output=None, fleet_policy=None, sudoers=None, engineer=False,
+              sudo_applies=True, engineer_enabled=None, engineer_unit=True, sudo_includes=True,
+              sudoers_symlink=False, sudoers_fifo=False, registered_uid=990, engineer_group_member=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -996,7 +1000,8 @@ case ${0##*/} in
              *) exit 1 ;;
          esac ;;
     id) case "$*" in '-u -- ss-atlas') echo 701 ;; '-u -- ss-ouzel') echo 702 ;; *) exec /usr/bin/id "$@" ;; esac ;;
-    python3) if [[ $3 == listeners ]]; then exec /usr/bin/python3 -B "$AUDIT_HELPER" listeners "$4";
+    python3) if [[ $3 == listeners ]]; then exec /usr/bin/python3 "$AUDIT_HELPER" listeners "$4";
+             elif [[ $2 == */engineer_install.py ]]; then exec "$AUDIT_PYTHON" -B "$AUDIT_ENGINEER_HELPER" "${@:3}";
              elif [[ $3 == metadata-uids ]]; then exec "$AUDIT_PYTHON" "$@";
              else test "$AUDIT_GUARD" = yes; fi ;;
     getent) if [[ $* == 'passwd 0' ]]; then echo 'root:x:0:0:root:/root:/bin/bash'; else exit 2; fi ;;
@@ -1005,13 +1010,16 @@ case ${0##*/} in
                 ps) echo mock-id ;;
                 inspect) printf '%s\\n' "$AUDIT_PUBLISHED" ;;
             esac ;;
-    ip|systemctl) exit 0 ;;
+    systemctl) if [[ $* == 'show --property=FragmentPath --value subspace-fleet-engineer.service' ]]; then
+                   printf '%s\n' "$AUDIT_ENGINEER_UNIT"; fi ;;
+    ip) exit 0 ;;
     curl|sshd) exit 1 ;;
+    runuser) [[ $* == '-u ss-fleet-engineer -- sudo -n /bin/true' ]] && test "$AUDIT_SUDO" = yes ;;
 esac
 ''')
             mock.chmod(0o755)
             for command in ("ss", "jq", "nft", "id", "python3", "getent", "docker", "ip", "systemctl", "curl",
-                            "sshd", "openssl"):
+                            "sshd", "openssl", "runuser"):
                 (bin_dir / command).symlink_to("fixture")
             answers = root / "answers.json"
             answers.touch(mode=0o600)
@@ -1030,6 +1038,61 @@ esac
                     (fleet / f"engine-{member}.json").write_text(json.dumps({"port": port}))
             if fleet_policy is not None:
                 (fleet / "firewall.nft").write_text(fleet_policy)
+            if engineer:
+                with (fleet / "units").open("a") as units:
+                    units.write("subspace-fleet-engineer.service\n")
+                path = fleet / "fleet.json"
+                config = json.loads(path.read_text()) if path.exists() else {}
+                config["engineer"] = {"enabled": True if engineer_enabled is None else engineer_enabled}
+                path.write_text(json.dumps(config))
+            (root / "sudoers.d").mkdir()
+            (root / "sudoers").write_text(f"@includedir {root / 'sudoers.d'}\n" if sudo_includes else "")
+            unit_file = root / "subspace-fleet-engineer.service"
+            if engineer and engineer_unit:
+                unit_file.touch()
+            helper = root / "engineer_install.py"
+            if engineer:
+                lib = VM.parent / "lib"
+                state = root / "state"
+                (state / "identity").mkdir(parents=True)
+                if registered_uid is not None:
+                    (state / "identity/ss-fleet-engineer").write_text(f"{registered_uid}\n")
+                helper.write_text(f"""import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+sys.path.insert(0, {str(lib)!r})
+import engineer_install as engineer
+state = Path({str(state)!r})
+engineer.installer_io.ROOT_UID, engineer.installer_io.ROOT_GID = os.getuid(), os.getgid()
+engineer.installer_io.ROOT_DIRECTORY = state.parent
+account = SimpleNamespace(pw_name=engineer.USER, pw_uid=990, pw_gid=990, pw_dir=str(state / "engineer"))
+group = SimpleNamespace(gr_gid=990, gr_mem={[engineer_group_member] if engineer_group_member else []!r})
+engineer.pwd.getpwnam = lambda name: account
+engineer.pwd.getpwall = lambda: [account]
+engineer.grp.getgrnam = lambda name: group
+engineer.grp.getgrall = lambda: [group]
+engineer.parsed_policy = lambda sudoers: {{str(Path(sys.argv[3]) / engineer.USER)}} if {sudo_includes!r} else set()
+if sys.argv[1:] == ["probe"]:
+    def probe(*command, timeout):
+        assert command == ("/usr/bin/setsid", "-w", "/usr/bin/timeout", "--signal=KILL",
+                           f"{{engineer.PROBE_TIMEOUT}}s", engineer.RUNUSER, "-u", engineer.USER, "--",
+                           *engineer.SUDO, engineer.PROBE), command
+        return SimpleNamespace(returncode=0 if os.environ["AUDIT_SUDO"] == "yes" else 1)
+    engineer.run = probe
+engineer.main(sys.argv[1:], state=state)
+""")
+            for name, text in (sudoers or {}).items():
+                (root / "sudoers.d" / name).write_text(text)
+                (root / "sudoers.d" / name).chmod(0o440)
+            if sudoers_fifo:
+                path = root / "sudoers.d/ss-fleet-engineer"
+                os.mkfifo(path)
+                path.chmod(0o440)
+            if sudoers_symlink:
+                directory = root / "sudoers.d"
+                target = directory.rename(root / "real-sudoers.d")
+                directory.symlink_to(target, target_is_directory=True)
             program = (VM / "audit.sh").read_text().replace("export PATH=", f'export PATH="{bin_dir}":', 1)
             program = re.sub(r"^here=.*$", 'here="$AUDIT_VM"', program, flags=re.M)
             program = re.sub(r"^\(\( EUID == 0 \)\).*$", "", program, flags=re.M)
@@ -1040,14 +1103,193 @@ esac
                 program = program.replace(path, str(root / Path(path).name))
             script = root / "audit.sh"
             script.write_text(program)
-            return subprocess.run(["bash", str(script)], text=True, capture_output=True, env={
+            return subprocess.run(["bash", str(script)], text=True, capture_output=True, timeout=20, env={
                 **os.environ, "AUDIT_CHOICE": choice, "AUDIT_GUARD": "yes" if guard else "no",
                 "AUDIT_HELPER": str(VM / "private_network.py"),
                 "AUDIT_VM": str(VM), "AUDIT_PYTHON": sys.executable, "AUDIT_ISOLATION": isolation,
                 "AUDIT_SOCKETS": sockets, "AUDIT_PUBLISHED": published or "{}",
                 "AUDIT_NEAR_EXPIRY": "yes" if near_expiry else "no",
-                "AUDIT_FLEET_OUTPUT": fleet_output or "",
+                "AUDIT_FLEET_OUTPUT": fleet_output or "", "AUDIT_SUDO": "yes" if sudo_applies else "no",
+                "AUDIT_ENGINEER_UNIT": str(unit_file), "AUDIT_SUDOERS": str(root / "sudoers"),
+                "AUDIT_SUDOERS_D": str(root / "sudoers.d"),
+                "AUDIT_ENGINEER_HELPER": str(helper),
             })
+
+    def test_only_the_chief_engineers_own_sudoers_rule_is_expected(self):
+        rule = "ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n"
+        self.assertEqual(rule, runtime.engineer_install.SUDO_RULE)
+        # install.sh revokes, and the audit checks, the drop-in the installer writes.
+        drop_in = str(ENGINEER_SUDOERS_D / runtime.engineer_install.USER)
+        install = (VM.parent / "install.sh").read_text()
+        self.assertEqual(re.search(r"^engineer_rule=(\S+)$", install, re.M).group(1), drop_in)
+        audit = (VM / "audit.sh").read_text()
+        directory = re.search(r"^sudoers_d=\$\{AUDIT_SUDOERS_D:-(\S+)\}$", audit, re.M).group(1)
+        self.assertEqual(f"{directory}/ss-fleet-engineer", drop_in)
+        # The audit runs the installer's own effective-access probe, as it runs identity and inspect.
+        self.assertIn('python3 -B "$here/../lib/engineer_install.py" probe', audit)
+        self.assertNotIn("setsid", audit)
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True)
+        self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule, in the policy \S+ "
+                                        r"includes\.")
+        self.assertIn("PASS  ss-fleet-engineer runs a command through sudo without a password (sudo -n /bin/true).",
+                      result.stdout)
+        self.assertIn("PASS  The Chief Engineer has an installed systemd service file.", result.stdout)
+        self.assertNotIn("left over", result.stdout)
+        # Without the drop-in there is nothing to report.
+        result = self.audit("", choice="", sudoers={"90-cloud-init-users": "ubuntu ALL=(ALL) NOPASSWD: ALL\n"})
+        self.assertNotIn("passwordless sudo", result.stdout)
+        result = self.audit("", choice="", engineer=True, sudo_applies=False)
+        self.assertRegex(result.stdout, r"FAIL  The Chief Engineer sudo rule is missing: \S+/ss-fleet-engineer\.")
+        self.assertIn("FAIL  ss-fleet-engineer cannot run sudo -n /bin/true without a password or a terminal",
+                      result.stdout)
+        # A changed rule, even by a trailing byte, fails, as does one sudo does not apply.
+        for text in ("ss-ouzel ALL=(ALL) NOPASSWD: ALL\n", rule + "\n", rule.rstrip("\n")):
+            with self.subTest(text=text):
+                result = self.audit("", choice="", sudoers={"ss-fleet-engineer": text}, engineer=True)
+                self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer differs from the installer's rule\.")
+        # A later rule that wants a password for the Engineer: its own file is intact, but the probe fails.
+        override = {"ss-fleet-engineer": rule, "zz-override": "ss-fleet-engineer ALL=(ALL) PASSWD: ALL\n"}
+        result = self.audit("", choice="", sudoers=override, engineer=True, sudo_applies=False)
+        self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule")
+        self.assertIn("FAIL  ss-fleet-engineer cannot run sudo -n /bin/true without a password or a terminal",
+                      result.stdout)
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, sudo_includes=False)
+        self.assertRegex(result.stdout, r"FAIL  The Chief Engineer needs \S+/sudoers to include \S+/sudoers\.d")
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, engineer_unit=False)
+        self.assertIn("FAIL  The Chief Engineer systemd service file is missing.", result.stdout)
+        # A rule left behind after the Engineer is turned off or uninstalled fails; an interrupted write warns.
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule, ".ss-fleet-engineer.x1y2": rule})
+        self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer grants passwordless sudo, but the Chief Engineer is off or uninstalled\.")
+        self.assertRegex(result.stdout, r"WARN  \S+/\.ss-fleet-engineer\.x1y2 is left over")
+        self.assertEqual(result.returncode, 1)
+        # A stale unit list must not mask a disabled Engineer in the fleet definition.
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, engineer_enabled=False)
+        self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer grants passwordless sudo, but the Chief Engineer is off or uninstalled\.")
+
+    def test_audit_rejects_symlinked_directory_and_fifo_but_still_probes_effective_policy(self):
+        rule = {"ss-fleet-engineer": runtime.engineer_install.SUDO_RULE}
+        linked = self.audit("", choice="", engineer=True, sudoers=rule, sudoers_symlink=True)
+        self.assertRegex(linked.stdout, r"FAIL  The Chief Engineer needs the directory \S+/sudoers\.d")
+        fifo = self.audit("", choice="", engineer=True, sudoers_fifo=True)
+        self.assertRegex(fifo.stdout, r"FAIL  \S+/ss-fleet-engineer differs from the installer's rule")
+        for result in (linked, fifo):
+            self.assertIn("PASS  ss-fleet-engineer runs a command through sudo without a password", result.stdout)
+
+    def test_audit_refuses_an_unregistered_engineer_even_with_exact_and_effective_sudo(self):
+        rule = {"ss-fleet-engineer": runtime.engineer_install.SUDO_RULE}
+        for uid in (991, None):
+            with self.subTest(uid=uid):
+                result = self.audit("", choice="", engineer=True, sudoers=rule, registered_uid=uid)
+                self.assertIn("FAIL  Linux user ss-fleet-engineer is outside this fleet", result.stdout)
+                self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule")
+                self.assertIn("PASS  ss-fleet-engineer runs a command through sudo without a password", result.stdout)
+                self.assertEqual(result.returncode, 1)
+
+    def test_audit_refuses_an_engineer_group_with_another_member(self):
+        rule = {"ss-fleet-engineer": runtime.engineer_install.SUDO_RULE}
+        result = self.audit("", choice="", engineer=True, sudoers=rule, engineer_group_member="fixture-other")
+        self.assertIn("FAIL  Linux group ss-fleet-engineer must be dedicated to the Chief Engineer.", result.stdout)
+        self.assertEqual(result.returncode, 1)
+
+    def test_uninstall_removes_the_engineers_sudo_rule_before_the_programs(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
+        function = re.search(r"^uninstall\(\) \{.*?^\}$", script, re.M | re.S).group(0)
+        retire = "".join(re.search(rf"^{name}\(\) \{{.*?^\}}$", script, re.M | re.S).group(0) + "\n"
+                         for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "validate_unit_names",
+                                      "load_engineer_units", "reload_pending_units", "retire_unit_files", "contains"))
+        self.assertLess(function.index("revoke_engineer_sudo"), function.index('rm -rf -- "$app"'))
+        for no_systemd in ("false", "true"):
+            with self.subTest(no_systemd=no_systemd), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for name in ("app", "etc", "state", "sudoers.d", "bin", "systemd"):
+                    (root / name).mkdir()
+                (root / "bin" / "python3").write_text(
+                    '#!/bin/sh\nif [ "$2" = units ]; then exec "$FIXTURE_PYTHON" -B "$@"; fi\nexit 0\n')
+                (root / "bin" / "python3").chmod(0o755)
+                daily = root / "systemd" / "subspace-fleet-engineer-daily.service"
+                for path in (root / "sudoers.d" / "ss-fleet-engineer", root / "etc" / "engineer.json",
+                             root / "sudoers.d" / "90-other", daily):
+                    path.write_text("fixture\n")
+                # With systemd, its jobs cannot be listed: retirement stops before any unit changes.
+                program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={VM.parent}",
+                                      f"installer_lib={VM.parent / 'lib'}",
+                                      f"no_systemd={no_systemd}", "systemctl() { return 1; }",
+                                      f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke,
+                                      retire.replace("/etc/systemd/system", str(root / "systemd")),
+                                      function.replace("/usr/local/bin", str(root / "bin"))
+                                      .replace("/etc/systemd/system", str(root / "systemd")),
+                                      "uninstall"])
+                result = subprocess.run(["bash", "-euc", program], capture_output=True,
+                                        env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
+                                             "FIXTURE_PYTHON": sys.executable})
+                files = sorted(path.name for path in root.rglob("*") if path.is_file())
+                if no_systemd == "true":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(files, ["90-other", "python3"], "offline uninstall owes no reload")
+                else:
+                    # The sudo rule is revoked first; the settings stay with the units that still read them.
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(files, ["90-other", "engineer.json", "python3",
+                                             "subspace-fleet-engineer-daily.service"])
+
+    def test_installer_revokes_an_existing_rule_if_its_guard_cannot_run(self):
+        script = (VM.parent / "install.sh").read_text()
+        anchor = script.index("engineer_rule=")
+        early_guard = script[anchor:script.index('\nunit_enablement_links()', anchor)]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            directory = root / "sudoers.d"
+            directory.mkdir()
+            rule = directory / "ss-fleet-engineer"
+            (root / "lib").mkdir()
+            guard = root / "lib/engineer_install.py"
+            program = early_guard.replace("/etc/sudoers.d", str(directory))
+            for content in (None, "def broken(\n", "# A successful guard.\n"):
+                with self.subTest(content=content):
+                    rule.write_text(runtime.engineer_install.SUDO_RULE)
+                    if content is not None:
+                        guard.write_text(content)
+                    result = subprocess.run(["bash", "-euc", 'die() { echo "$*" >&2; exit 1; }; here=$1; '
+                                             'installer_lib=$1/lib; action=install\n'
+                                             + program + '\necho later >&2; exit 1', "guard-fixture", root],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 1)
+                    if content is not None and content.startswith("#"):
+                        self.assertIn("later", result.stderr)
+                        self.assertTrue(rule.exists())
+                    else:
+                        self.assertIn("The rule was revoked", result.stderr)
+                        self.assertNotIn("later", result.stderr)
+                        self.assertFalse(rule.exists())
+
+    def test_install_with_engineer_off_revokes_sudo_even_if_the_next_step_fails(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
+        validate = re.search(r"^validate_unit_names\(\) \{.*?^\}$", script, re.M | re.S).group(0)
+        prepare = script.index('python3 "${installer_lib:?}/runtime.py" prepare ')
+        later = script.index('install -d -m 0755 "$app"', prepare)
+        fragment = script[prepare:script.index("\n", later)]
+        with tempfile.TemporaryDirectory() as folder:
+            rule = Path(folder) / "ss-fleet-engineer"
+            rule.write_text("fixture rule\n")
+            program = "\n".join((f"engineer_rule={rule}", revoke, validate,
+                                 'die() { printf "%s\\n" "$*" >&2; exit 1; }',
+                                 'python3() { [[ $2 == prepare ]]; }',
+                                 'load_engineer_units() { [[ ! -e $engineer_rule ]]; engineer_unit_names=(subspace-fleet-engineer.service); }',
+                                 'install() { printf "fixture install failure\\n" >&2; return 71; }',
+                                 'installer_lib=fixture config=fixture secrets=fixture app_secrets=',
+                                 'prune_secrets=false',
+                                 f'scratch="{folder}" manifest=fixture app=fixture state=fixture', fragment))
+            result = subprocess.run(["bash", "-euc", program], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 71, result.stderr)
+            self.assertIn("fixture install failure", result.stderr)
+            self.assertFalse(rule.exists())
+            rule.mkdir()
+            result = subprocess.run(["bash", "-euc", program], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(f"{rule} is a directory, not the Chief Engineer's rule.", result.stderr)
+            self.assertTrue(rule.is_dir())
 
     def test_metadata_requires_the_live_jump_and_every_endpoint_rule(self):
         isolation = network.isolation_rules([], metadata_users=[])

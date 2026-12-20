@@ -249,22 +249,25 @@ class FleetVM:
                 assert "synthetic-model-key" not in " ".join(args)
                 assert kwargs["input"] == "Authorization: Bearer synthetic-model-key\n"
                 output = "200" if self.proxy_up else "000"
-            elif url == "https://api.example.com/health":
-                assert not root
+            elif url in ("https://api.example.com/health", "http://127.0.0.1:3000/health"):
+                self.assert_root(root)
                 output = "200" if self.api_up else "000"
-            elif url == "http://127.0.0.1:3001/api/v1/me":
-                assert not root and kwargs["input"] == "X-Subspace-Agent: example-officer\n"
-                output = "200" if self.officer_up else "000"
             else:
                 raise AssertionError(url)
         elif exe == "runuser":
             self.assert_root(root)
-            assert {"-u", "ss-example-officer", "/api/v1/me"} <= set(args) and args[4:6] == ("/bin/sh", "-c")
-            rc = int(not (self.gateway_up and not self.gateway_setting_broken and self.officer_up))
-            output = engineer_probes.PROBE_STARTED + "\n"
-            if self.officer_wrapper is not None:  # The wrapper failed: (exit, whether the shell started).
-                rc, started = self.officer_wrapper
-                output = output if started else ""
+            if args[4] == "/usr/bin/curl":
+                assert args[1:4] == ("-u", "ss-example-officer", "--")
+                assert args[-1] == "http://127.0.0.1:3001/api/v1/me"
+                assert kwargs["input"] == "X-Subspace-Agent: example-officer\n"
+                output = "200" if self.officer_up else "000"
+            else:
+                assert {"-u", "ss-example-officer", "/api/v1/me"} <= set(args) and args[4:6] == ("/bin/sh", "-c")
+                rc = int(not (self.gateway_up and not self.gateway_setting_broken and self.officer_up))
+                output = engineer_probes.PROBE_STARTED + "\n"
+                if self.officer_wrapper is not None:  # The wrapper failed: (exit, whether the shell started).
+                    rc, started = self.officer_wrapper
+                    output = output if started else ""
         elif exe == "python3" and args[3:4] == ("--sweep",):
             self.assert_root(root)
             assert args[1:3] == ("-B", str(engineer_model.APP / "lib/engineer_reapply_unit.py")), args

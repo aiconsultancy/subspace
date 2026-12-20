@@ -103,9 +103,17 @@ The installer validates JSON, installs base tooling and verified release
 binaries, checks Stargate's configuration, and starts systemd services. It
 then [pins each crew-hosting captain's root session](#captain-sessions) and
 restarts the services that use it.
-`--dry-run` requires Python 3 and validates the inputs without writing to the
-host. `--no-systemd` prepares units and validates configuration and Compose
-without activating systemd services or writing to the Subspace API.
+`--dry-run` requires Python 3 and validates the inputs without changing the
+installed fleet. `--no-systemd` prepares units and validates configuration and
+Compose without activating systemd services or writing to the Subspace API.
+On a systemd host, the `--no-systemd` check needs `python3`: an install or
+upgrade installs it first, so only `uninstall` and a dry run need it present.
+When PID 1 is systemd, an install, upgrade or `uninstall` with `--no-systemd` is
+refused before anything changes if the [Chief Engineer](#chief-engineer) is
+installed or the config enables it: a running Engineer would act on the staged
+files. Run without `--no-systemd`, or turn the Engineer off with a normal run
+first. With the Engineer neither installed nor enabled, `--no-systemd` works as
+it always has.
 
 ### Model provider sign-in
 
@@ -2377,8 +2385,10 @@ CLIProxyAPI and the collector. The installer keeps it within the proxy's
 trust boundary. It stages both configurations, stops collection before
 replacing them, then restarts CLIProxyAPI and the collector timer together.
 
-On an existing systemd fleet, a successful `--no-systemd` run leaves the
-new proxy and collector configuration staged. To activate it manually,
+On an existing systemd fleet without the Chief Engineer, a successful
+`--no-systemd` run leaves the new proxy and collector configuration staged
+(see [Quick start](#quick-start) for when `--no-systemd` is refused). To
+activate it manually,
 reload the unit definitions, apply the staged files, and restart the
 firewall, proxy, collector timer and gateway in one operation. This loads
 the collector's firewall rule and switches the gateway to snapshots when
@@ -3096,6 +3106,86 @@ Use
 and `sudo journalctl --namespace=subspace-fleet -u subspace-fleet-medical.service`
 to inspect the result.
 
+## Chief Engineer
+
+The Chief Engineer is a supervised service that keeps its fleet VM running,
+including when Stargate, IRC or the API is down. It is off by default.
+Every `checkIntervalSeconds` it checks the fleet's units and endpoints. It
+restarts an enabled service, or starts an enabled timer, that has stopped
+or failed. It reapplies the installer, with the installed inputs, when a
+unit is missing or invalid, a setting has changed or a restart did not
+restore the service. If reapplying does not restore it either, it records a
+novel fault. It reports each repair to its IRC channel and queues the
+reports while IRC is down. It uses no model yet and does not yet take
+requests from operators or prepare updates: those come in later releases.
+
+Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
+`channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
+seconds (300). `model` records the model it will use
+(`claude-proxy/claude-opus-5-5`). `deploymentRepository` optionally names the
+HTTPS Git URL of the fleet's deployment repository. To add the Engineer to a
+running fleet, add the section and run the installer or `subspace-setup`.
+
+Local Ergo seeds the account and channel with an installer-generated password.
+The installer keeps one local password per account, even when pruning, changing
+accounts or switching to remote IRC. Remove any `fleet-engineer/irc-password`
+file before using local IRC, whether the Engineer is on or off. To change the
+local password, choose a new `engineer.account`. If the credential cache was
+lost and the newly generated password cannot sign in to the old Ergo account,
+choose a new account. Names kept in the cache remain reserved on local IRC even
+when the Engineer is off. A new `engineer.account` cannot take a name another
+account of the installed fleet holds on local IRC, such as a medical ship's
+retired in the same upgrade, or any name the installer has seeded on local IRC
+since it began recording them in the credential cache: choose an unused name.
+The installer never reads Ergo's own accounts, so a name seeded before that
+record existed is not caught; choose one no account has used.
+
+On remote IRC, register the account, grant it the channel and supply its
+password in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`). Use a
+distinct remote password. Even after pruning, the installer refuses a password
+used on local IRC or the last remote password if it belonged to a different
+endpoint or account.
+
+The installer creates the `ss-fleet-engineer` account, with its state in
+`/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
+**The account has general, passwordless sudo on the VM and is
+root-equivalent.** The installer installs `sudo` if missing. Plan and prepare
+refuse an account that is not this fleet's or whose primary group is not the
+dedicated `ss-fleet-engineer` group. The installer rechecks the group before
+publishing the settings.
+Plan and prepare also check an existing `/etc/sudoers`,
+and that `/opt/subspace/bootstrap`, which a reapply runs, is root's alone, has
+an executable `install.sh` and matches the payload being installed file for
+file. A real run that cannot verify the account removes the rule before it
+stops; a dry run without root leaves what it cannot read to the real run. Use
+guided setup or provide a matching bootstrap copy. Only the installer grants the
+`visudo`-checked rule (mode `0440`). It then checks the whole sudo policy and
+that the Engineer can run `sudo -n /bin/true`, and fails loudly if a later rule
+asks it for a password. Fleet checkout activation and commissioning never
+recreate a removed rule. A grant survives a later installer failure so the
+Engineer can repair that install.
+An install with the Engineer off removes its rule as soon as input
+preparation succeeds, before installing fleet packages or fetching checkouts.
+`install.sh uninstall` removes the rule first. The installer adds no account
+to sudo groups. Installing `sudo` activates the distribution's stock
+`%sudo` and `%admin` rules for existing members. The
+[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) flags a present
+rule if it has changed, `/etc/sudoers` does not include it, or the Engineer is
+off or its service is absent. It also checks the registered account and its
+dedicated primary group, and verifies that the Engineer can run one command
+through sudo without a password. `/etc/subspace-fleet/engineer.json` gives the
+Engineer its components' sources, its units and its IRC sign-in. Only root and
+the Engineer's dedicated group can read it: the installer publishes it without
+any access ACL, and replaces an installed copy that has one. With the Engineer
+installed or enabled, `--no-systemd` is refused, as [Quick start](#quick-start)
+explains.
+`subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
+and depends on no other fleet service. The installer starts its units right
+after verifying sudo, or stops, disables and removes them when the Engineer is
+off, before it checks the rest of the fleet.
+`subspace-fleet-engineer-daily.timer` runs the same check daily, even if the
+service has stopped.
+
 ## Crew quota
 
 Set `usage.reportChannel` to a Slack channel that the rear admiral can post
@@ -3511,6 +3601,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). Optional `prekRepositories` and `mbxMinFreeGiB` control [build preparation and recovery](#build-preparation-and-recovery). |
 | `memory` | Optional. The engines' [memory and task limits](#memory-limits-and-swap): `max`, `high`, `swapMax` and `tasksMax` for every officer, and in `captain` and `rearAdmiral` blocks for a role; sizes such as `24G`, `none` or `0` for no limit (`swapMax: 0` is no swap), or `auto` for the installer's own value. Without them the installer sizes each engine from the VM's memory and the fleet. `swap` is `auto` (the default: a swap file when the VM has none), a size, or `none` to leave swap alone. `localApi: true` says the Subspace API and its PostgreSQL run on this VM, so the sizing leaves them their room; `subspace-setup` sets it whenever it runs the API here. |
 | `medical` | Optional [medical ship](#medical-ship) Sentry polling and IRC alerts. |
+| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model` and `deploymentRepository`. |
 | `usage` | Optional [crew quota](#crew-quota) notices, with a Slack `reportChannel` and provider selection. The rear admiral posts them through `stakeholders.slack` or its own Slack bot, so one of them is required. |
 | `api` | Optional `url` (origin or ending in `/api`), `vmHost`, `fleetApiUrl` (where a desktop reaches the Fleet API, when not through the SSH tunnel; needs `stargate.api`; see [Subspace API registration](#subspace-api-registration)) `initiatives` (array of UUIDs) and `agentUrl` (the API's agent listener on this VM's loopback, such as `http://127.0.0.1:3001`; see [The API's agent listener](#the-apis-agent-listener)), or `enrolment: true` for [a hosted Subspace API](#a-hosted-subspace-api), which excludes `agentUrl` and `apiToken`. HTTPS required except on loopback. The matching `apiToken` needs organisation administrator permissions. With it, the [registration's naming rules](#subspace-api-registration) apply to the rear admiral's name, ship names and accounts. |
 | `agentDispatch` | Optional [agent dispatch](#agent-dispatch): `enabled` (default `false`), `pollIntervalSeconds` (120), `answerTimeoutSeconds` (300) and `retryLadderSeconds` (`[3600, 10800, 21600, 43200]`). On, it needs `api`, a captain with crew, an OpenCode rear admiral and `rearAdmiralApiToken`. |
@@ -3545,6 +3636,7 @@ row is on.
 | `<member-id>/slack-app-token`, `<member-id>/slack-bot-token` | An officer's own [Slack bot](#slack-for-officers), or the rear admiral's `stakeholders.slack` | Root-only `/etc/subspace-fleet/extra-secrets.json`; the gateway gets them as `SLACK_APP_TOKEN_<ID>` and `SLACK_BOT_TOKEN_<ID>` (`SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` for `stakeholders.slack`) |
 | `<member-id>/irc-client.pem` | An officer's existing IRC certificate and key, with `irc.auth` `certificate` ([IRC sign-in](#irc-sign-in)); without it the VM generates one | `/etc/subspace-fleet/irc-certs/<member-id>.pem`, owned by the gateway user that serves the officer |
 | `medical/sentry-auth-token`, `medical/irc-password` | The [medical ship](#medical-ship) | Root-only files that systemd gives its service |
+| `fleet-engineer/irc-password` | The [Chief Engineer](#chief-engineer) on remote IRC | Root-only `/etc/subspace-fleet/extra-secrets.json`, and `/etc/subspace-fleet/engineer.json` for its account |
 | `proxy-management-key` | [Crew quota](#crew-quota) notices and direct polling for the [usage guard](#usage-guard) | The supplied key is cached in root-only `/etc/subspace-fleet/extra-secrets.json`. Direct pollers read it from `quota-management-key` in the gateway's home. Snapshot mode uses a separate installer-generated `/etc/subspace-fleet/quota-management-key`, owned by the proxy user with mode `0600`. |
 | `sites/<file>` | The certificates, keys and read-gateway tokens that [operator sites](#operator-sites) name | Root-only `/etc/subspace-fleet/sites/<file>`; the web server gets copies of the certificates and keys, and each token as a file it reads per request |
 | `subspace-enrolment-token` | [A hosted Subspace API](#a-hosted-subspace-api) (`api.enrolment`): the fleet's `senr1.` enrolment token | Root-only `/etc/subspace-fleet/extra-secrets.json`, and the gateway user's `/var/lib/subspace-fleet/gateway/subspace-enrolment-token` (mode `0600`) |
@@ -3727,6 +3819,11 @@ sudo ./install.sh uninstall
 Dispatch streams the installer and private config to a temporary remote
 directory over SSH, cleans it up on exit and returns failure if any host
 fails. Each run has a new private log directory, with one log per host.
+It ships only required files from `subspace-installer/`, not the optional
+API skill from the sibling `agent-skills/` tree. On Engineer-enabled fleets,
+the bootstrap must have the same optional files as the incoming payload.
+If the bootstrap includes the skill, use guided setup to upgrade with the
+full payload rather than dispatching a required-files-only install.
 Re-running with identical inputs leaves binaries, units, workspaces and
 pinned captain sessions in place. An external config without a companion
 secrets JSON can reuse the installed JSON on upgrade. Pass an updated secrets

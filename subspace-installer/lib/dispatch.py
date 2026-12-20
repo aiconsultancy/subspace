@@ -12,9 +12,9 @@ import sys
 import tarfile
 import tempfile
 
-from payload import payload_entries
-from fleet_validate import Invalid, fields
-from runtime import app_keys, extra_sources, pattern, read_json, require, validate
+from payload import read_payload
+from fleet_validate import Invalid
+from runtime import app_keys, extra_sources, fields, pattern, read_json, require, validate
 from runtime import IRC_CLIENT_PEM, irc_bundles
 
 
@@ -41,8 +41,8 @@ def bundle(row, base):
     secrets = base / row["secrets"]
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
-        for name, _, _ in payload_entries(optional=False):
-            add(archive, name, (PACKAGE / name).read_bytes(), 0o700)
+        for name, checked in read_payload(PACKAGE, optional=False).items():
+            add(archive, name, checked, 0o700)
         for source, name in ((config, "fleet.json"), (secrets, "secrets.json")):
             flags = os.O_NONBLOCK | os.O_NOFOLLOW
             with os.fdopen(os.open(source, flags), "rb") as stream:

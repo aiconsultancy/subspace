@@ -10,18 +10,19 @@ from agent_files import MAX_BYTES, agent_directory, write_private
 import agentsview
 import crew_mapping
 from github_policy import officer_github_repositories
+from installer_io import APP
 import screenshots
 import mockups
 
 
 ROLES = Path(__file__).parent / "roles"
-# The generic Subspace API skill from agent-skills/, which the fleet installer copies beside the role
-# templates; from a source checkout, the repository's own copy.
+# The generic Subspace API skill from agent-skills/, which the payload installs beside the role templates, at this
+# path under the application directory (lib/payload.list).
 API_SKILL = "subspace-tracker"
-API_SKILL_SOURCES = (
-    Path(__file__).parent / "agent-skills" / API_SKILL / "SKILL.md",
-    Path(__file__).resolve().parents[2] / "agent-skills" / "opencode" / API_SKILL / "SKILL.md",
-)
+API_SKILL_INSTALLED = f"lib/agent-skills/{API_SKILL}/SKILL.md"
+# Its source in an incoming tree, relative to subspace-installer/ (the same payload.list row).
+API_SKILL_SOURCE = f"../agent-skills/opencode/{API_SKILL}/SKILL.md"
+PACKAGE = Path(__file__).resolve().parents[1]
 SKILLS = ("fleet-rear-admiral", "fleet-captain", "fleet-crew", API_SKILL, mockups.SKILL, agentsview.SKILL)
 
 
@@ -129,9 +130,13 @@ def add_request_guidance(documents, command):
     documents["claudePrompt"] += guidance
 
 
+# The skill beside this installer: its installed path under the application directory, or beside an incoming tree.
+API_SKILL_PATH = PACKAGE / (API_SKILL_INSTALLED if PACKAGE == APP else API_SKILL_SOURCE)
+
+
 def api_skill_path():
-    """Where the Subspace API skill is, or None when the installer has no copy."""
-    return next((path for path in API_SKILL_SOURCES if path.is_file()), None)
+    """Where the Subspace API skill officers get is, or None when absent."""
+    return API_SKILL_PATH if API_SKILL_PATH.is_file() else None
 
 
 def api_skill():

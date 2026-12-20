@@ -35,7 +35,7 @@ CORS_ORIGIN = r"[a-z][a-z0-9+.-]*://[a-z0-9*](?:[a-z0-9*.-]*[a-z0-9*])?(?::[0-9]
 ERGO_ACCOUNT = r"[a-z][a-z0-9_-]{0,31}"
 # fleet.json's sections, and those it must have.
 FLEET_FIELDS = ("slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages "
-                "sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical irc stargate "
+                "sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical engineer irc stargate "
                 "dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains "
                 "systemPackages screenshots mockupPreviews officerCode sites loopbackGateway impeccable maintenance "
                 "githubPolicy memory")
