@@ -264,6 +264,35 @@ def locate(directory, trusted):
     return (None, None, why) if why else (gitdir, tree, None)
 
 
+def subtree_id(run_git, commit, path):
+    """The object ID of a directory entry in a verified commit; a blob or submodule does not count."""
+    found = run_git("ls-tree", "--full-tree", commit, "--", path)
+    fields = found.stdout.rstrip("\n").split() if found.ok else []
+    if len(fields) == 4 and fields[:2] == ["040000", "tree"] and fields[3] == path and COMMIT_SHA.fullmatch(fields[2]):
+        return fields[2]
+    return None
+
+
+def read_subtree(directory, trusted, runner, commit, path):
+    """Read an exact commit's tree from trusted local objects, without loading the checkout's Git config."""
+    gitdir, _, why = locate(directory, trusted)
+    if why:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="engineer-git-") as temporary:
+            scratch = Path(temporary) / "git"
+            if not git(runner, scratch, "init", "--quiet", "--bare", "--template=").ok:
+                return None
+
+            def objects(*args):
+                return git(runner, scratch, *args, config=ISOLATED, env={"GIT_OBJECT_DIRECTORY": str(gitdir / "objects")})
+
+            kind = objects("cat-file", "-t", commit)
+            return subtree_id(objects, commit, path) if kind.ok and kind.stdout.strip() == "commit" else None
+    except OSError:
+        return None
+
+
 # One entry of a commit's listing: its mode, object ID, size and path. size is None both for a gitlink, which has
 # none (ls-tree -l prints -), and for a blob whose size Git could not read (it prints BAD): blob() refuses both.
 Entry = namedtuple("Entry", "mode oid size path")

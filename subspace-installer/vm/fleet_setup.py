@@ -1513,7 +1513,7 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
             "mode": "local",
             "allowedAccounts": [answers["admin"]],
             "advertise": {"host": LOOPBACK, "port": IRC_PLAIN, "tls": False},
-            "compose": {"ref": irc_ref, "operator": OPERATOR_ACCOUNT, "channels": extra_channels},
+            "compose": {"ref": irc_ref, "payloadDerived": True, "operator": OPERATOR_ACCOUNT, "channels": extra_channels},
         },
     }
     if history:
@@ -2142,12 +2142,12 @@ def irc_source(work):
     source = PAYLOAD / "subspace-irc"
     require((source / "compose.yaml").is_file(), "The payload has no subspace-irc/compose.yaml.")
     shutil.copytree(source, work / "subspace-irc", ignore=shutil.ignore_patterns(".env", "__pycache__"))
-    env = {**os.environ, "GIT_AUTHOR_NAME": "Subspace setup", "GIT_AUTHOR_EMAIL": "setup@example.com",
-           "GIT_COMMITTER_NAME": "Subspace setup", "GIT_COMMITTER_EMAIL": "setup@example.com",
-           "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
+    env = {**os.environ, "GIT_AUTHOR_NAME": fleet_sections.IRC_PAYLOAD_AUTHOR, "GIT_AUTHOR_EMAIL": fleet_sections.IRC_PAYLOAD_EMAIL,
+           "GIT_COMMITTER_NAME": fleet_sections.IRC_PAYLOAD_AUTHOR, "GIT_COMMITTER_EMAIL": fleet_sections.IRC_PAYLOAD_EMAIL,
+           "GIT_AUTHOR_DATE": fleet_sections.IRC_PAYLOAD_DATE, "GIT_COMMITTER_DATE": fleet_sections.IRC_PAYLOAD_DATE}
     run("git", "-C", work, "init", "-q")
     run("git", "-C", work, "add", "-A")
-    run("git", "-C", work, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "subspace-irc from setup payload",
+    run("git", "-C", work, "-c", "commit.gpgsign=false", "commit", "-q", "-m", fleet_sections.IRC_PAYLOAD_MESSAGE,
         env=env)
     return run("git", "-C", work, "rev-parse", "HEAD", capture=True)
 

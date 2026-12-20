@@ -6,6 +6,7 @@ Engineer's Git reader and trust rules; it never imports runtime.py. Tests patch 
 HTTPS_GIT_URL for local Git fixtures, and LAUNCH_RECORDS for a fixture launch directory."""
 
 from collections import namedtuple
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,25 @@ import standard_channels
 GATEWAY_BUN = "bin/bun"
 STARGATE_MAIN = "src/main.ts"
 SUBSPACE_REPO = "https://github.com/aiconsultancy/subspace.git"
+IRC_PAYLOAD_AUTHOR = "Subspace setup"
+IRC_PAYLOAD_EMAIL = "setup@example.com"
+IRC_PAYLOAD_DATE = "946684800 +0000"  # 2000-01-01T00:00:00Z in Git's internal format.
+IRC_PAYLOAD_MESSAGE = "subspace-irc from setup payload"
+
+
+def irc_payload_commit(tree):
+    """The object ID of setup's parentless commit containing only the committed subspace-irc tree."""
+    if not tree or not COMMIT_SHA.fullmatch(tree):
+        return None
+
+    def object_id(kind, data):
+        return hashlib.sha1(f"{kind} {len(data)}\0".encode("ascii") + data).hexdigest()
+
+    root = object_id("tree", b"40000 subspace-irc\0" + bytes.fromhex(tree))
+    identity = f"{IRC_PAYLOAD_AUTHOR} <{IRC_PAYLOAD_EMAIL}> {IRC_PAYLOAD_DATE}"
+    return object_id("commit", f"tree {root}\nauthor {identity}\ncommitter {identity}\n\n{IRC_PAYLOAD_MESSAGE}\n".encode("ascii"))
+
+
 STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
 STARGATE_API_PORT = 8484
 # Fleet API browser origins: macOS Spaces, and the built-in Fleet Console's WebView2 origin on
@@ -229,8 +249,11 @@ def irc_config(value, context, check_files):
     if "compose" in value:
         require(mode == "local", "IRC compose settings require local mode.")
     if mode == "local":
-        compose = fields(value.get("compose", {}), "irc.compose", "repo ref tlsBind tlsPort tlsCert tlsKey serverName operator channels history localApiIrcHook", ["operator"])
+        compose = fields(value.get("compose", {}), "irc.compose", "repo ref payloadDerived tlsBind tlsPort tlsCert tlsKey serverName operator channels history localApiIrcHook", ["operator"])
         irc["compose"] = source({key: compose[key] for key in ("repo", "ref") if key in compose}, "IRC source", SUBSPACE_REPO)
+        if boolean(compose.get("payloadDerived", False)):
+            require("repo" not in compose, "irc.compose.payloadDerived cannot also specify a repository.")
+            irc["compose"]["payloadDerived"] = True
         for key in ("tlsCert", "tlsKey", "localApiIrcHook"):
             if key in compose:
                 irc["compose"][key] = absolute_file(compose[key], f"irc.compose.{key}", check_files)

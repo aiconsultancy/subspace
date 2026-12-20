@@ -19,7 +19,7 @@ For Subspace, Stargate and any separately released artefact some source names (l
                           invocation and of the Bun its process runs, says HEAD was that SHA and clean at launch
                           (subject to fleet_sections.measure_launch's limits), or from the container's image
   runningRevision         {commit, imageIds, observedBy}: the one commit observed, if every observation agrees
-  sourceModel             oss | private-deployment | private-fork | unknown
+  sourceModel             oss | private-deployment | private-fork | payload-derived | unknown
   status                  drift if what runs or was deployed has local changes or more than one revision is
                           observed running or deployed; else drift if pins or observations disagree with the
                           desired pin, or two declarations name known, different repositories; else unknown if any
@@ -52,7 +52,7 @@ import fleet_sections
 from fleet_sections import GATEWAY_UNIT, RETIRED_UNITS, UNITS, decode_unit_list
 from engineer_declare import (IRC_ANSWER, NOTHING, PINS_SOURCE, STARGATE_ANSWER, Input, Presence, State, engineer,
                               decode_fleet, from_file, irc_fleet, pins, stargate_fleet)
-from engineer_git import Head, read_repository, run, unknown_snapshot
+from engineer_git import Head, read_repository, read_subtree, run, subtree_id, unknown_snapshot
 from engineer_model import BOOTSTRAP_CHECKOUT
 from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_reader,
                               read_input, read_unit)
@@ -291,7 +291,7 @@ def repository_findings(declared):
     conflicts = [repository_mismatch(d.source, d.repo, reference) for d, key in identities
                  if key is not None and key != reference_key]
     unknown = [f"{d.source}: repository identity unknown" for d, key in identities
-               if key is None and (d.repo is not None or d.state is State.PIN)]
+               if key is None and not d.derived_from and (d.repo is not None or d.state is State.PIN)]
     return conflicts, unknown, reference
 
 
@@ -377,13 +377,14 @@ def consensus(live):
     return next(iter(commits)) if len(commits) == 1 and None not in commits and clean and not live.unavailable else None
 
 
-def incorporated(name, pin, oss, host, evidence):
+def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None):
     """The upstream base, with evidence of a verified fetch or why it is unknown. Without a fetch cache it is
     unknown, as the host's one note says."""
     if host.cache is None:
         return None
     try:
-        base = host.cache.merge_base(pin.repo, pin.commit, oss)
+        options = {"inspect_pin": inspect_pin} if inspect_pin is not None else {}
+        base = host.cache.merge_base(pin.repo, pin.commit, oss, **options)
     except FetchError as error:
         evidence.append(f"{name}: {error}; incorporated upstream unknown")
         return None
@@ -413,6 +414,10 @@ def provenance(desired, oss):
     return Provenance(None, "private-deployment" if desired.kind == "deployment" else "oss", None)
 
 
+def derived_pin(desired, declared):
+    return desired is not None and any(d.derived_from and d.commit == desired.commit for d in declared)
+
+
 def component_report(name, component, spec, oss, declared, decision, roster, host, repositories):
     """One component's local report and optional fetch input; never fetch or read a silent component's evidence."""
     if decision.expect is Expectation.SILENT:
@@ -423,7 +428,17 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
         evidence.append(f"checkout {spec['checkout']}: {checkout.why or 'has local modifications'}")
     deployed, payload = component.deployed(host, evidence) if component.deployed else (None, Observed())
     live = component.live(name, spec, roster, host.runner, repositories, evidence)
-    assessed, desired = assess(decision, Observed.merge(live, payload)), decision.desired
+    desired = decision.desired
+    derived = derived_pin(desired, declared)
+    # The label is measured, but a synthetic pin is not yet a basis for comparison until its origin is proved.
+    if derived:
+        unknown = decision.unknown
+        if any(d.state is State.PIN and d.commit == desired.commit and d.repo is not None for d in declared):
+            unknown += ("a remote is also declared for the payload-derived IRC pin",)
+        comparison = decision._replace(desired=None, unknown=unknown)
+    else:
+        comparison = decision
+    assessed = assess(comparison, Observed.merge(live, payload))
     if omitted(decision, assessed):
         return None
     for unit, directory, running in live.launches:
@@ -436,7 +451,7 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
                                if desired is not None and commit != desired.commit else ""))
     evidence += [f"drift: {reason}" for reason in assessed.drift]
     evidence += [f"unknown: {reason}" for reason in assessed.unknown]
-    source = provenance(desired, oss)
+    source = Provenance(None, "unknown", None) if derived else provenance(desired, oss)
     if source.why:
         evidence.append(f"{name}: {source.why}")
     revision = None
@@ -457,7 +472,33 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
                              for seen in live.observations],
             "runningRevision": revision, "sourceModel": source.model, "status": assessed.status, "evidence": evidence,
             "findings": {"drift": list(assessed.drift), "unknown": list(assessed.unknown)}}
-    return LocalReport(report, None if source.why else (desired, oss))
+    return LocalReport(report, None if derived or source.why else (desired, oss))
+
+
+def irc_parent(subspace):
+    """Only a matching, clean deployed Subspace pin is eligible to attest the payload's IRC source."""
+    deployed, desired = subspace["deployedSource"], subspace["desiredPin"]
+    if (subspace["status"] == "match" and deployed and desired and deployed["localChanges"] is False
+            and deployed["commit"] == desired["commit"] and remote_key(deployed["repo"]) is not None):
+        return desired["commit"]
+    return None
+
+
+def attribute_irc(report, parent, commit, tree):
+    """Apply the proof only when the derived ID, declaration and clean container consensus all agree."""
+    revision = report["runningRevision"]
+    if (report["status"] != "match" or not commit or not revision
+            or fleet_sections.irc_payload_commit(tree) != report["desiredPin"]["commit"]
+            or revision["commit"] != report["desiredPin"]["commit"]):
+        why = "the declared and running IRC revision could not be verified against the Subspace payload"
+        report["findings"]["unknown"].append(why)
+        report["evidence"].append(f"unknown: {why}")
+        if report["status"] == "match":
+            report["status"] = "unknown"
+        return
+    report.update(sourceModel="payload-derived", organisationRepository=parent["organisationRepository"],
+                  incorporatedUpstream=parent["incorporatedUpstream"])
+    report["evidence"].append(f"irc: derived from subspace {commit}")
 
 
 def component_names(specs, pin_names, evidence):
@@ -496,6 +537,7 @@ def inventory(config, host, *, deployment_failure=None):
     # Only the installer's gateway units, by name, show what runs; no other unit is read.
     gateways = gateway_roster(host, evidence)
     reports, fetches = {}, {}
+    derived_irc = False
     for name in component_names(entries, named, evidence):
         component = COMPONENTS.get(name, CUSTOM)
         entry = entries.get(name, InventoryEntry({}))
@@ -510,12 +552,31 @@ def inventory(config, host, *, deployment_failure=None):
         local = component_report(name, component, spec, oss, declared, decision, gateways, host, repositories)
         if local is not None:
             reports[name] = local.report
+            if name == "irc" and derived_pin(decision.desired, declared):
+                derived_irc = True
             if local.upstream is not None:
                 fetches[name] = local.upstream
+    parent = reports["subspace"] if derived_irc else None
+    commit = irc_parent(parent) if parent else None
+    tree = None
+    if commit:
+        checkout = entries["subspace"].spec.get("checkout")
+        for directory in dict.fromkeys(filter(None, (checkout, BOOTSTRAP_CHECKOUT))):
+            tree = read_subtree(directory, host.trusted, host.runner, commit, "subspace-irc")
+            if tree is not None:
+                break
+
+    def inspect_pin(run_git, pin):
+        nonlocal tree
+        tree = subtree_id(run_git, pin, "subspace-irc")
+
     # Finish all local observations before the first potentially slow network operation.
     for name, (pin, oss) in fetches.items():
         report = reports[name]
-        report["incorporatedUpstream"] = incorporated(name, pin, oss, host, report["evidence"])
+        inspect = inspect_pin if name == "subspace" and commit == pin.commit and tree is None else None
+        report["incorporatedUpstream"] = incorporated(name, pin, oss, host, report["evidence"], inspect_pin=inspect)
+    if derived_irc:
+        attribute_irc(reports["irc"], parent, commit, tree)
     return redact({"fleet": config.get("fleet"), "deploymentRepository": deployment, "evidence": evidence,
                    "components": reports})
 

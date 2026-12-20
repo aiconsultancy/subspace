@@ -16,10 +16,67 @@ import engineer_inventory as inv  # noqa: E402
 import engineer_observe as observe  # noqa: E402
 import engineer_model as model  # noqa: E402
 from engineer_model import GATEWAY  # noqa: E402
-from engineer_inventory_fixture import Runner, SourceInventoryTestCase, inventory, url  # noqa: E402
+from engineer_inventory_fixture import Runner, SourceInventoryTestCase, git, inventory, url  # noqa: E402
 
 
 class DockerPayloadEvidenceTests(SourceInventoryTestCase):
+    def payload_irc_config(self, remote, parent, revision, checkout=None):
+        self.deployed(remote, parent)
+        local = self.fx.local_irc(revision, payloadDerived=True)
+        local["compose"].pop("repo")
+        return self.fx.config({
+            "subspace": {"checkout": str(checkout) if checkout else None, "repo": url(remote), "ref": parent},
+            "irc": {"derivedFrom": "subspace", "ref": revision, "containers": ["irc"]},
+        }, fleet=self.fx.fleet({"irc": local}))
+
+    def test_payload_irc_matches_the_acceptance_revision_offline(self):
+        tree = "36b9616eabd1b2519545ea1018c73f1bfa07ce9a"
+        revision = "55a49cf56f3e7fcb5c223bafc582f31bdb92dc14"
+        remote = self.fx.subspace_oss
+        # We only need the root tree's entry, not a second copy of the historical subtree or its blobs.
+        root = git("mktree", "--missing", cwd=remote, input=f"040000 tree {tree}\tsubspace-irc\n")
+        parent = git("commit-tree", root, "-m", "Fixture payload", cwd=remote)
+        config = self.payload_irc_config(remote, parent, revision, checkout=remote)
+        runner = Runner(containers={"irc": f"running|irc-image|{revision}"})
+        report = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+        self.assertEqual((report["status"], report["sourceModel"]), ("match", "payload-derived"), report["evidence"])
+        self.assertIn(f"irc: derived from subspace {parent}", report["evidence"])
+        self.assertIsNone(report["desiredPin"]["repo"])
+        self.assertFalse(runner.fetches())
+
+    def test_payload_irc_requires_all_three_values(self):
+        fx = self.fx
+        # Make the original synthetic IRC commit independently with Git, then change the source subtree.
+        tree = git("rev-parse", f"{fx.u1}:subspace-irc", cwd=fx.subspace_oss)
+        root = git("mktree", cwd=fx.subspace_oss, input=f"040000 tree {tree}\tsubspace-irc\n")
+        identity = "Subspace setup <setup@example.com> 946684800 +0000"
+        revision = git("hash-object", "-t", "commit", "--stdin", cwd=fx.subspace_oss,
+                       input=f"tree {root}\nauthor {identity}\ncommitter {identity}\n\nsubspace-irc from setup payload\n")
+        changed = fx.commit(fx.subspace_oss, "subspace-irc/compose.yaml", "services: {new: {}}\n")
+        for parent, declared, label in ((changed, revision, revision), (fx.u1, revision, "a" * 40),
+                                        (fx.u1, "a" * 40, revision)):
+            with self.subTest(parent=parent, declared=declared, label=label):
+                config = self.payload_irc_config(fx.subspace_oss, parent, declared, checkout=fx.subspace_oss)
+                runner = Runner(containers={"irc": f"running|irc-image|{label}"})
+                report = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+                self.assertEqual((report["status"], report["sourceModel"]), ("unknown", "unknown"), report["evidence"])
+                self.assertIsNone(report["incorporatedUpstream"])
+                self.assertFalse(runner.fetches())
+
+    def test_payload_irc_uses_the_verified_fork_tree_without_fetching_the_irc_pin(self):
+        fx = self.fx
+        tree = git("rev-parse", f"{fx.private}:subspace-irc", cwd=fx.fork)
+        revision = inv.fleet_sections.irc_payload_commit(tree)
+        config = self.payload_irc_config(fx.fork, fx.private, revision)
+        runner = Runner(containers={"irc": f"running|irc-image|{revision}"})
+        reports = inventory(config, runner)["components"]
+        report = reports["irc"]
+        self.assertEqual((report["status"], report["organisationRepository"], report["incorporatedUpstream"]),
+                         ("match", url(fx.fork), fx.u1), report["evidence"])
+        self.assertEqual(report["incorporatedUpstream"], reports["subspace"]["incorporatedUpstream"])
+        self.assertTrue(runner.fetches())
+        self.assertFalse(any(revision in arg for call in runner.fetches() for arg in call))
+
     @staticmethod
     @contextlib.contextmanager
     def restored(directory):

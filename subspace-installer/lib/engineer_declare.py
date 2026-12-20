@@ -66,16 +66,20 @@ class State(str, Enum):
         return state
 
 
-class Declaration(namedtuple("Declaration", "source kind state repo commit release why",
-                             defaults=(None, None, None, None))):
+class Declaration(namedtuple("Declaration", "source kind state repo commit release why derived_from",
+                             defaults=(None, None, None, None, None))):
     """One source's declaration about a component: the state, the pin, or why it is not a pin."""
     __slots__ = ()
 
     def describe(self, name):
         """What this declaration pins or selects, or why it cannot be used."""
         repo = display_url(self.repo)
-        pin = f"{repo} at {self.commit}" if repo else (
-            f"{self.commit}, naming no remote" + (f": {self.why}" if self.why else ""))
+        if self.derived_from:
+            pin = f"{self.commit} from the {self.derived_from} payload"
+        elif repo:
+            pin = f"{repo} at {self.commit}"
+        else:
+            pin = f"{self.commit}, naming no remote" + (f": {self.why}" if self.why else "")
         missing = f"names {repo} but no {name} ref" if repo else f"names no {name} ref"
         return self.state.template.format(source=self.source, name=name, missing=missing, pin=pin, why=self.why)
 
@@ -135,6 +139,8 @@ def engineer(entry, builtin_remote):
     repo, ref = entry.spec.get("repo"), entry.spec.get("ref")
     if ref is None:
         return Declaration(source, kind, State.UNRESOLVED, repo, why=UNKNOWN_PIN) if repo else None
+    if entry.spec.get("derivedFrom") == "subspace":
+        return Declaration(source, kind, State.PIN, commit=ref, derived_from="subspace")
     return Declaration(source, kind, State.PIN, repo or builtin_remote, ref)
 
 
@@ -175,6 +181,8 @@ def irc_fleet(source, kind, fleet):
         return refused(source, kind, str(error))
     if checked["mode"] == "remote":
         return Declaration(source, kind, State.NOT_DEPLOYED)
+    if checked["compose"].get("payloadDerived"):
+        return Declaration(source, kind, State.PIN, commit=checked["compose"]["ref"], derived_from="subspace")
     # irc_config() fills in the default remote; one left out is recorded as none.
     repo = checked["compose"]["repo"] if "repo" in irc.get("compose", {}) else None
     return declaration(source, kind, repo, checked["compose"]["ref"], why=None if repo else AMBIGUOUS_IRC)
