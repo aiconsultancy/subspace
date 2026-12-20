@@ -58,8 +58,10 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
                                # Inspect also matches an ID or its prefix: an answer for another name is no answer.
                                ([{"Name": "/ergo-old", "State": {"Status": "running"}, "Image": image}], None),
                                ([{"State": {"Status": "exited"}, "Image": image}], None),
-                               ([{**named, "State": {"Status": "running"}, "Image": image}], ("running", image)),
-                               ([{**named, "State": {"Status": "exited"}, "Image": image}], ("exited", image))):
+                               ([{**named, "State": {"Status": "running"}, "Image": image}],
+                                ("running", image, None, {})),
+                               ([{**named, "State": {"Status": "exited"}, "Image": image}],
+                                ("exited", image, None, {}))):
             with self.subTest(answers=answers):
                 docker = observe.Docker(lambda *_, answers=iter(answers), **__: git_reader.Result(
                     0, json.dumps(next(answers))))
@@ -152,6 +154,50 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
                 irc = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
                 self.assertEqual(irc["runningRevision"]["commit"], revision, "the container's own label is ignored")
                 self.assertEqual(irc["status"], "match" if revision else "unknown")
+
+    def test_running_irc_revision_uses_the_exact_platform_manifest_not_a_moved_tag(self):
+        # Inspect shapes from the classic store and the containerd store (Docker Engine 28+), with synthetic digests.
+        fx = self.fx
+        image, index, other = (f"sha256:{char * 64}" for char in "abc")
+        tag = "example-irc:latest"
+        container = {"Name": "/irc", "State": {"Status": "running"}, "Image": image,
+                     "Config": {"Image": tag, "Labels": {observe.REVISION_LABEL: fx.u2}}}
+        platform = {"os": "linux", "architecture": "arm64"}
+        manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": image, "platform": platform}
+        index_desc = {"mediaType": "application/vnd.oci.image.index.v1+json", "digest": index}
+        correct = {"Labels": {observe.REVISION_LABEL: fx.u1}}
+        wrong = {"Labels": {observe.REVISION_LABEL: fx.u2}}
+        selected = {"Id": image, "Descriptor": manifest, "Config": correct, "Os": "linux", "Architecture": "arm64"}
+        tagged = {"Id": index, "Descriptor": index_desc, "RepoDigests": [f"example-irc@{index}"], "Config": wrong,
+                  "Os": "linux", "Architecture": "amd64"}
+        containerd = {**container, "ImageManifestDescriptor": manifest, "Driver": "io.containerd.snapshotter.v1"}
+        config = fx.config({"irc": {"containers": ["irc"]}}, fleet=fx.fleet({"irc": fx.local_irc(fx.u1)}))
+        test = self
+        for case, running, direct, by_tag, by_platform, expected in (
+                ("classic", container, {"Id": image, "Config": correct}, None, None, fx.u1),
+                ("containerd", containerd, None, tagged, selected, fx.u1),
+                ("moved", containerd, None, {**tagged, "Manifests": [{"ID": image, "Descriptor": manifest}]},
+                 {**selected, "Id": other, "Descriptor": {**manifest, "digest": other}, "Config": wrong}, None),
+                ("index", {**containerd, "Image": index}, tagged, None, selected, fx.u1)):
+            with self.subTest(case=case):
+                class Inspects(Runner):
+                    def __call__(self, args, *rest, **options):
+                        if "--type=container" in args:
+                            value = running
+                        elif "--type=image" in args:
+                            value = by_tag if args[-1] == tag else direct
+                        elif args[5:7] == ["image", "inspect"]:
+                            test.assertIn("--platform=linux/arm64", args)
+                            test.assertEqual(args[-1], index if case == "index" else tag)
+                            value = by_platform
+                        else:
+                            return super().__call__(args, *rest, **options)
+                        return (git_reader.Result(1, "", "No such image") if value is None
+                                else git_reader.Result(0, json.dumps(value)))
+
+                report = inventory(config, Inspects(), fetch_upstream=False)["components"]["irc"]
+                self.assertEqual(report["runningRevision"]["commit"], expected)
+                self.assertEqual(report["status"], "match" if expected else "unknown")
 
 
     def test_the_stock_local_irc_container_is_inspected_through_sudo(self):

@@ -67,7 +67,7 @@ STOPPED_CONTAINER_STATES = ("created", "exited", "dead")
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 # What Docker says of a container by its configured name: its status (one of DOCKER_STATES) and image ID, or MISSING,
 # with no image, once an exact-name listing confirms it absent.
-ContainerState = namedtuple("ContainerState", "status image")
+ContainerState = namedtuple("ContainerState", "status image reference manifest", defaults=(None, None))
 MISSING = "missing"
 # One observation of what runs or was deployed: commit and local_changes are None when unknown.
 Observation = namedtuple("Observation", "by commit local_changes repo", defaults=(None,))
@@ -273,13 +273,42 @@ class Docker:
         status = state.get("Status") if isinstance(state, dict) else None
         known = (found.get("Name") == f"/{name}" and isinstance(status, str) and status in DOCKER_STATES
                  and isinstance(image, str) and IMAGE_ID.fullmatch(image))
-        return ContainerState(status, image) if known else None
+        config, manifest = found.get("Config"), found.get("ImageManifestDescriptor")
+        reference = config.get("Image") if isinstance(config, dict) else None
+        return ContainerState(status, image, reference, manifest if isinstance(manifest, dict) else {}) if known else None
 
-    def revision(self, image):
-        """The revision label of the image whose full ID is image, a full commit SHA, from an answer about exactly
-        that image; else None."""
+    @staticmethod
+    def matches_image(found, image):
+        descriptor = found.get("Descriptor")
+        return found.get("Id") == image or (isinstance(descriptor, dict) and descriptor.get("digest") == image)
+
+    def revision(self, image, reference=None, manifest=None):
+        """Read the config of the exact running image. In containerd a tag may point to an index, not its platform
+        manifest. Index membership does not identify which manifest supplied the inspect response's Config."""
         found = self.inspected_object(self.inspect("image", image)) or {}
-        config = found.get("Config") if found.get("Id") == image else None
+        if not self.matches_image(found, image) and isinstance(reference, str) and reference and reference != image:
+            found = self.inspected_object(self.inspect("image", reference)) or {}
+        matched = self.matches_image(found, image)
+        manifest = manifest or {}
+        expected = manifest.get("digest", image)
+        platform = manifest.get("platform")
+        if not isinstance(expected, str) or not IMAGE_ID.fullmatch(expected) or (expected != image and not matched):
+            return None
+        if not matched or expected != image:
+            # For an identified index, pin the lookup to that index, not its mutable tag. Otherwise the tag is
+            # only a lookup hint: --platform must return the exact immutable .Image the container named.
+            ref = image if matched else reference
+            parts = ([platform.get(key) for key in ("os", "architecture", "variant")] if isinstance(platform, dict)
+                     else [found.get(key) for key in ("Os", "Architecture", "Variant")])
+            parts = parts[:2] if parts[-1] in (None, "") else parts
+            if not (isinstance(ref, str) and ref and all(isinstance(part, str) and re.fullmatch(r"[a-z0-9._-]+", part)
+                                                         for part in parts)):
+                return None
+            found = self.inspected_object(self.command("image", "inspect", f"--platform={'/'.join(parts)}",
+                                                       "--format", "{{json .}}", "--", ref)) or {}
+            if not self.matches_image(found, expected):
+                return None
+        config = found.get("Config")
         labels = config.get("Labels") if isinstance(config, dict) else None
         label = labels.get(REVISION_LABEL) if isinstance(labels, dict) else None
         return label if isinstance(label, str) and COMMIT_SHA.fullmatch(label) else None
@@ -296,7 +325,7 @@ def observe_containers(name, containers, runner, evidence):
             evidence.append(f"docker inspect {container} failed or returned unexpected output")
             unavailable.append(f"container {container} could not be inspected")
             continue
-        state, image = found
+        state, image, reference, manifest = found
         if state == MISSING:
             evidence.append(f"container {container} ({name}) is absent")
             continue
@@ -306,7 +335,7 @@ def observe_containers(name, containers, runner, evidence):
         if state not in LIVE_CONTAINER_STATES:
             unavailable.append(f"container {container} ({name}) is {state}, so what it runs is not settled")
             continue
-        revision = docker.revision(image)
+        revision = docker.revision(image, reference, manifest)
         evidence.append(f"container {container} runs image {image}"
                         + (f" labelled revision {revision}" if revision else " with no readable revision label"))
         observations.append(Observation(f"container {container}", revision, False))
