@@ -14,6 +14,7 @@
 #                       [--private-ingress INTERFACE,ADDRESS,CLIENT-CIDR[,PORT,PORT]]
 #                       [isolate options | --inbound-only] [--timeout SECONDS] [--confirm-now]
 #   lockdown.sh confirm [ID]   keep the pending change (only if its ID is ID) and load it at boot
+#   lockdown.sh applied-id     the last applied change's ID, and its rollback deadline while it is pending
 #   lockdown.sh rollback [--from-timer]
 #   lockdown.sh status
 #   lockdown.sh boot           load agent isolation, undo any pending change, load the confirmed rules
@@ -715,6 +716,7 @@ apply() {
             nft -f "$rules"
             printf '%s\n' "$id" > "$state/rules.id"
             printf '%s\n' "$id" > "$state/applied.id"
+            rm -f -- "$state/applied.deadline"
             sync
             say "unchanged; the confirmed lockdown stays in place (ID $id)."
             return
@@ -725,6 +727,10 @@ apply() {
     mv -f -- "$staging/rules.nft.new" "$pending"
     printf '%s\n' "$id" > "$state/pending.id"
     printf '%s\n' "$id" > "$state/applied.id"
+    # The rollback deadline (Unix time), taken before the timer starts, so the timer never fires before it: what
+    # applied-id reports with the ID, and setup leaves the host's confirmation time before it.
+    if "$confirm_now"; then rm -f -- "$state/applied.deadline"
+    else printf '%s\n' "$(( $(date +%s) + timeout ))" > "$state/applied.deadline"; fi
     if ! sync; then
         rollback
         die 'Could not prepare lockdown recovery.'
@@ -869,7 +875,14 @@ case ${1:-} in
     rollback) rollback "${2:-}" ;;
     status) status ;;
     boot) boot ;;
-    applied-id) cat "$state/applied.id" 2>/dev/null ;;
+    applied-id)
+        # The last applied change's ID, then its rollback deadline (Unix time) while it is still pending.
+        id=$(cat "$state/applied.id" 2>/dev/null) || exit 0
+        if [[ -f $pending && $(cat "$state/pending.id" 2>/dev/null) == "$id" && -f $state/applied.deadline ]]; then
+            printf '%s %s\n' "$id" "$(cat "$state/applied.deadline")"
+        else
+            printf '%s\n' "$id"
+        fi ;;
     check-private-ingress) check_private_ingress "${2:-}" ;;
     start-private-ingress) start_private_ingress "${2:-}" ;;
     *) sed -n '2,/^set -euo pipefail/{ /^#/p; }' "$self" >&2; exit 2 ;;

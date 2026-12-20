@@ -154,11 +154,25 @@ function Protect-File([string]$Path) {
 }
 
 function Write-Private([string]$Path, [string]$Text) {
-    # Restrict the file before anything is written to it; overwriting keeps that ACL.
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
-    if (-not (Test-Path -LiteralPath $Path)) { [IO.File]::WriteAllText($Path, '') }
-    Protect-File $Path
-    [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false))
+    # Replace Path whole with Text, owner-only: a temporary file beside it is restricted before anything is written to
+    # it, then renamed over Path, and removed again if anything fails.
+    $folder = Split-Path -Parent $Path
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    if (Test-Path -LiteralPath $Path -PathType Container) { Die "Could not save ${Path}: it is a directory." }
+    $tmp = Join-Path $folder ".$(Split-Path -Leaf $Path).$([Guid]::NewGuid().ToString('N')).new"
+    try {
+        [IO.File]::WriteAllText($tmp, '')
+        Protect-File $tmp
+        [IO.File]::WriteAllText($tmp, $Text, (New-Object Text.UTF8Encoding $false))
+        if (Test-Path -LiteralPath $Path) {
+            Protect-File $Path
+            [IO.File]::Replace($tmp, $Path, [NullString]::Value)
+        } else {
+            [IO.File]::Move($tmp, $Path)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+    }
 }
 
 function Read-Env([string]$Path) {
@@ -246,7 +260,7 @@ function Update-SshConfig([string]$Path = (Join-Path $State 'ssh_config')) {
         '  StrictHostKeyChecking yes',
         '  ForwardAgent no', '  ForwardX11 no', '  ServerAliveInterval 30', '  ServerAliveCountMax 3'
     )
-    Write-PrivateAtomically $Path (($lines -join "`n") + "`n")
+    Write-Private $Path (($lines -join "`n") + "`n")
 }
 
 function Invoke-Vm([string[]]$Rest, [switch]$Tty, [string]$Forward = '', [string]$Config = (Join-Path $State 'ssh_config')) {
@@ -564,34 +578,41 @@ function Invoke-Locked([string[]]$Names, [scriptblock]$Body) {
     } finally { foreach ($lock in $locks) { $lock.Dispose() } }
 }
 
-function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblock]$Finish, [string]$Failure,
-                         [switch]$SummaryLast) {
+function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblock]$Finish, [string]$Failure) {
     # Prepare appends uploaded options to Passthrough. Then read setup's lockdown receipt (vm/host_upload.py RECEIPT)
-    # whatever its exit: "none" means no lockdown was applied, so a failure is reported as it is and the upload goes;
-    # an ID is confirmed over fresh SSH before any result is read. Only an outcome the VM alone can settle (a lost
-    # connection, or a receipt that is not one) keeps the upload. With SummaryLast (a shared IRC server, which other
-    # targets discover by its summary), the old summary goes before anything is replaced, and the new one is
-    # published last, after Finish.
+    # over a fresh connection, whatever setup's exit: "none" is setup's own record that it ended without a lockdown, so
+    # a failure is reported as it is and the upload goes; an ID is confirmed over fresh SSH before any result is read.
+    # Every other outcome keeps the upload, for only the VM can settle it: "running" (setup recorded no outcome, and
+    # may still be running), a receipt that cannot be read or is not one, and a lost setup connection (255) unless its
+    # receipt is "none". Finish then finishes from the validated results, publishing the summary (Publish-Summary)
+    # when it is ready to.
     $upload = ''
     try {
         $upload = New-VmUpload
         & $Prepare $upload
         $code = Invoke-SetupUpload $upload ($SetupArgs + $Passthrough) $Failure
         if (-not $Finish) { if ($code -ne 0) { Die $Failure }; return }
-        $read = Read-Vm @('sudo', '-n', 'cat', "$upload/lockdown-confirmation")
-        # ssh's own 255 is a lost connection; any other failure means setup never wrote a receipt.
-        $receipt = if ($read.Code -eq 0) { $read.Text.Trim() } elseif ($read.Code -ne 255) { 'none' } else { '' }
-        if ($receipt -ceq 'none') {
+        $read = Read-Vm @('sudo', '-n', 'cat', "$upload/lockdown-confirmation") -Fresh
+        $receipt = $read.Text.Trim()
+        $kept = ''
+        if ($read.Code -eq 255) { $kept = "$Failure The lockdown receipt could not be read: the connection failed." }
+        elseif ($read.Code -ne 0) { $kept = "$Failure The lockdown receipt could not be read." }
+        elseif ($receipt -ceq 'none') {
             if ($code -eq 0) { Die 'Setup finished without recording its lockdown.' }
             Die $Failure
         }
-        if ($receipt -cne 'off' -and $receipt -cnotmatch '\A[0-9a-f]{16}\z') {
+        elseif ($receipt -ceq 'running') { $kept = "$Failure Setup recorded no outcome, so it may still be running." }
+        elseif ($receipt -cnotmatch '\A(off|[0-9a-f]{16}( [1-9][0-9]*)?)\z') { $kept = 'Invalid lockdown confirmation receipt from the VM.' }
+        if (-not $kept) {
+            $id = ($receipt -split ' ')[0]
+            Confirm-Lockdown $id
+            if ($code -eq 255) { $kept = "$Failure The connection to setup was lost after its lockdown; it may still be finishing." }
+        }
+        if ($kept) {
             Write-Warning "Kept $upload on the VM: it holds this run's private inputs. Remove it once the VM is reachable again."
             $upload = ''
-            if ($read.Code -eq 255) { Die "$Failure The lockdown receipt could not be read: the connection failed." }
-            Die 'Invalid lockdown confirmation receipt from the VM.'
+            Die $kept
         }
-        Confirm-Lockdown $receipt
         if ($code -ne 0) { Die $Failure }
         $encoded = Receive-SetupResults $upload
     } finally { Remove-VmUpload $upload }
@@ -599,16 +620,10 @@ function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblo
     try {
         Expand-SetupResults $encoded $results
         $summary = Read-Env (Join-Path $results 'summary.env')
-        if (($receipt -ceq 'off' -and $summary['SUBSPACE_LOCKDOWN'] -ne '0') -or
-            ($receipt -cne 'off' -and ($summary['SUBSPACE_LOCKDOWN'] -ne '1' -or
-                                       $summary['SUBSPACE_LOCKDOWN_ID'] -cne $receipt))) {
+        if (($id -ceq 'off' -and $summary['SUBSPACE_LOCKDOWN'] -ne '0') -or
+            ($id -cne 'off' -and ($summary['SUBSPACE_LOCKDOWN'] -ne '1' -or $summary['SUBSPACE_LOCKDOWN_ID'] -cne $id))) {
             Die 'Setup summary disagrees with the lockdown receipt.'
         }
-        if ($SummaryLast) {
-            $saved = Join-Path $State 'summary.env'
-            if (Test-Path -LiteralPath $saved -PathType Container) { Die "Could not remove $saved`: it is a directory." }
-            Remove-Item -Force -LiteralPath $saved -ErrorAction SilentlyContinue
-        } else { Publish-Summary $results }
         Require-Private $results
         $errors = Join-Path $results 'artifact-errors.txt'
         if (Test-Path -LiteralPath $errors -PathType Leaf) {
@@ -616,7 +631,6 @@ function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblo
             Die 'Setup finished and the lockdown is confirmed, but it could not gather the files above. Run the installer again.'
         }
         & $Finish $results
-        if ($SummaryLast) { Publish-Summary $results }
     } finally {
         Remove-Item -Recurse -Force -LiteralPath $results -ErrorAction SilentlyContinue
     }
@@ -645,7 +659,7 @@ function Read-SetupResult([string]$Results, [string]$Name) {
 
 function Publish-Summary([string]$Results) {
     # The target's saved summary, which later commands (tunnel, desktop) and other fleets read, replaced whole.
-    Write-PrivateAtomically (Join-Path $State 'summary.env') (Read-SetupResult $Results 'summary.env')
+    Write-Private (Join-Path $State 'summary.env') (Read-SetupResult $Results 'summary.env')
 }
 
 function Confirm-Lockdown([string]$Expected) {
@@ -752,25 +766,9 @@ function Write-AgentsViewConfig {
             }
         } catch { Die 'Could not read the saved AgentsView connection. Pass a new key file or --agentsview-clear-key.' }
     }
-    try { Write-PrivateAtomically $file ((@{ address = $address; apiKey = $key } | ConvertTo-Json) + "`n") }
+    try { Write-Private $file ((@{ address = $address; apiKey = $key } | ConvertTo-Json) + "`n") }
     catch { Die 'Could not save the AgentsView connection.' }
     Say 'Saved the AgentsView connection. Reopen Subspace to load it.'
-}
-
-function Write-PrivateAtomically([string]$File, [string]$Text) {
-    $tmp = "$file.$([Guid]::NewGuid().ToString('N')).new"
-    try {
-        Write-Private $tmp $Text
-        if (Test-Path -LiteralPath $file) {
-            Protect-File $file
-            [IO.File]::Replace($tmp, $file, [NullString]::Value)
-        } else {
-            [IO.File]::Move($tmp, $file)
-        }
-    }
-    finally {
-        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
-    }
 }
 
 function Write-AgentsViewVisibility($Summary) {
@@ -799,30 +797,54 @@ function Write-AgentsViewVisibility($Summary) {
         }
         $current = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) } else { $null }
         if ($current -cne $before) { Die 'The desktop config changed while saving. Close Subspace and run the desktop command again.' }
-        Write-PrivateAtomically $file (($config | ConvertTo-Json -Depth 100) + "`n")
+        Write-Private $file (($config | ConvertTo-Json -Depth 100) + "`n")
     } catch { Die 'Could not save AgentsView visibility for the next desktop launch. Check that config.json contains a JSON object and a boards object.' }
 }
 
-function Write-DesktopConfig([string]$IrcName) {
-    $s = Read-Env (Join-Path $State 'summary.env')
+function Read-SavedRoute([string]$Name) {
+    # The target an earlier run saved in this target's $Name (irc-target, api-target), or ''.
+    $file = Join-Path $State $Name
+    if (-not (Test-Path -LiteralPath $file)) { return '' }
+    try { return ([IO.File]::ReadAllText($file)).Trim() } catch { Die "Could not read ${file}: $($_.Exception.Message)" }
+}
+
+function Assert-IrcServerReady([string]$Name) {
+    # Under Name's lock, stop unless the shared IRC server Name has a published summary. Its publishing marker means
+    # its last setup did not finish (Invoke-IrcServer), never that the server moved.
+    $folder = Join-Path (Join-Path $SubspaceHome 'targets') $Name
+    if (Test-Path -LiteralPath (Join-Path $folder 'publishing')) {
+        Die "The shared IRC server '$Name' did not finish its last setup. Run .\install.ps1 irc-server --target $Name again."
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $folder 'summary.env') -PathType Leaf)) {
+        Die "No shared IRC server '$Name'. Run .\install.ps1 irc-server first."
+    }
+}
+
+function Test-IrcRoute([string]$Name, $Summary) {
+    # Under Name's lock, whether this fleet (Summary) still uses the shared IRC server Name: not once Name's folder is
+    # gone (destroyed) or its summary names another host, both a move. Stops if Name is not ready.
+    $folder = Join-Path (Join-Path $SubspaceHome 'targets') $Name
+    if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return $false }
+    Assert-IrcServerReady $Name
+    return (Read-Env (Join-Path $folder 'summary.env'))['SUBSPACE_IRC_HOST'] -ceq $Summary.SUBSPACE_IRC_HOST
+}
+
+function Write-DesktopConfig([string]$IrcName, [string]$SummaryFile) {
+    # The desktop's connection to this fleet, from SummaryFile, its saved summary, through IrcName, the shared IRC
+    # server target resolved under its lock, if any.
+    $s = Read-Env $SummaryFile
     if (-not $s.SUBSPACE_FLEET_SLUG) { Die 'No fleet summary yet; run the install first.' }
     $universe = $s['SUBSPACE_FLEET_UNIVERSE']
     if ($universe -cnotin @('movies', 'business')) { $universe = 'space' }
-    Write-PrivateAtomically (Join-Path (Get-DesktopDir) 'fleet-universe') "$universe`n"
+    Write-Private (Join-Path (Get-DesktopDir) 'fleet-universe') "$universe`n"
     Write-AgentsViewVisibility $s
-    if (-not $IrcName -and (Test-Path (Join-Path $State 'irc-target'))) { $IrcName = (Get-Content (Join-Path $State 'irc-target') -Raw).Trim() }
-    if ($IrcName) {
-        $ircFile = Join-Path (Join-Path (Join-Path $SubspaceHome 'targets') $IrcName) 'summary.env'
-        # A shared IRC server without its summary is not ready (it is being set up again): never a move.
-        if (-not (Test-Path -LiteralPath $ircFile -PathType Leaf)) {
-            Die "The shared IRC server '$IrcName' is not ready. Run this again once its setup has finished."
-        }
-        $ircSummary = Read-Env $ircFile
-        if ($ircSummary['SUBSPACE_IRC_HOST'] -ne $s.SUBSPACE_IRC_HOST) {
-            # The fleet moved to another IRC server: the saved password and CA no longer apply.
-            $IrcName = ''
-            Remove-Item -Force (Join-Path $State 'irc-target') -ErrorAction SilentlyContinue
-        }
+    if ($s.SUBSPACE_IRC_MODE -ne 'remote') { $IrcName = '' }
+    if ($IrcName -and -not (Test-IrcRoute $IrcName $s)) {
+        # The fleet moved to another IRC server: the saved password and CA no longer apply.
+        $IrcName = ''
+        try { Remove-Item -Force -LiteralPath (Join-Path $State 'irc-target') -ErrorAction Stop }
+        catch [Management.Automation.ItemNotFoundException] { }
+        catch { Die "Could not forget the saved IRC server: $($_.Exception.Message)" }
     }
     if ($s.SUBSPACE_IRC_MODE -eq 'remote' -and -not $IrcName) {
         # Shared IRC that this installer does not manage (--irc remote --irc-host): no saved password or CA.
@@ -935,27 +957,23 @@ function Invoke-Install {
         if ($DatabaseUrlFile) { Die '--api-url uses an API on another host, which keeps its own database: leave out --database-url-file.' }
     } elseif ($ApiEnrolmentTokenFile) { Die '--api-enrolment-token-file goes with --api-url.' }
     $ircState = if ($IrcTarget) { Join-Path (Join-Path $SubspaceHome 'targets') $IrcTarget } else { '' }
-    $route = [pscustomobject]@{ Api = $ApiTarget; Retry = $false }
+    $route = [pscustomobject]@{ Irc = $IrcTarget; Api = $ApiTarget; Retry = $false }
     do {
         $route.Retry = $false
-        Invoke-Locked -Names @($Target, $IrcTarget, $route.Api) -Body {
-            if (-not $ApiTarget -and -not $hosted) {
-                # Discover only the route under the primary lock. If it changed, reacquire the full set in order.
-                $apiFile = Join-Path $State 'api-target'
-                $saved = if (Test-Path -LiteralPath $apiFile) { (Get-Content -LiteralPath $apiFile -Raw).Trim() } else { '' }
-                if ($route.Api -cne $saved) { $route.Api = $saved; $route.Retry = $true; return }
-            }
-            Install-Locked -Hosted $hosted -DryRun $dryRun -IrcState $ircState -ApiName $route.Api
+        Invoke-Locked -Names @($Target, $route.Irc, $route.Api) -Body {
+            # A saved route is read only under the primary lock. If it is not the set held, reacquire it in order.
+            $irc = if ($IrcTarget) { $IrcTarget } else { Read-SavedRoute 'irc-target' }
+            $api = if ($ApiTarget -or $hosted) { $ApiTarget } else { Read-SavedRoute 'api-target' }
+            if ($irc -cne $route.Irc -or $api -cne $route.Api) { $route.Irc = $irc; $route.Api = $api; $route.Retry = $true; return }
+            Install-Locked -Hosted $hosted -DryRun $dryRun -IrcState $ircState -ApiName $route.Api -IrcRoute $route.Irc
         }
     } while ($route.Retry)
 }
 
-function Install-Locked([bool]$Hosted, [bool]$DryRun, [string]$IrcState, [string]$ApiName) {
-    # Invoke-Install under its locks, with its resolved route: ApiName is the shared Subspace API target, given or
-    # saved, if any.
-    if ($IrcTarget -and -not (Read-Env (Join-Path $IrcState 'summary.env')).SUBSPACE_IRC_HOST) {
-        Die "No shared IRC server '$IrcTarget'. Run .\install.ps1 irc-server first."
-    }
+function Install-Locked([bool]$Hosted, [bool]$DryRun, [string]$IrcState, [string]$ApiName, [string]$IrcRoute) {
+    # Invoke-Install under its locks, with its resolved routes: ApiName is the shared Subspace API target, given or
+    # saved, and IrcRoute the shared IRC server's, if any.
+    if ($IrcTarget) { Assert-IrcServerReady $IrcTarget }
     # A further fleet shares the first fleet's Subspace API instead of running its own. A Subspace API on another
     # host replaces another fleet's API, so a saved --api-target from an earlier run is set aside, and forgotten once
     # a real run succeeds.
@@ -1038,18 +1056,23 @@ function Install-Locked([bool]$Hosted, [bool]$DryRun, [string]$IrcState, [string
         return
     }
     Say 'Running subspace-setup on the VM. This takes a while the first time.'
-    $finish = { param($Results) Complete-Install -Results $Results -Hosted $Hosted -IrcName $IrcTarget -ApiName $ApiName }
+    $finish = {
+        param($Results)
+        Complete-Install -Results $Results -Hosted $Hosted -IrcName $IrcTarget -ApiName $ApiName -IrcRoute $IrcRoute
+    }
     Invoke-SetupRun $prepare $setupArgs $finish 'subspace-setup failed on the VM; read its output above.'
 }
 
 function Complete-Install {
     # Invoke-Install's own steps, from its run's results (Invoke-SetupRun). IrcName and ApiName name the shared IRC
-    # server and Subspace API targets, if any; Hosted, a Subspace API on another host (--api-url).
-    param([string]$Results, [bool]$Hosted, [string]$IrcName, [string]$ApiName)
+    # server and Subspace API targets given, if any, and IrcRoute the IRC server resolved under its lock, given or
+    # saved; Hosted, a Subspace API on another host (--api-url).
+    param([string]$Results, [bool]$Hosted, [string]$IrcName, [string]$ApiName, [string]$IrcRoute)
+    Publish-Summary $Results
     $s = Read-Env (Join-Path $State 'summary.env')
     $apiFile = Join-Path $State 'api-target'
     if ($s.SUBSPACE_IRC_MODE -eq 'local') {
-        Write-PrivateAtomically (Join-Path $State 'irc.password') (Read-SetupResult $Results 'irc.password')
+        Write-Private (Join-Path $State 'irc.password') (Read-SetupResult $Results 'irc.password')
     } elseif ($IrcName) {
         # The bundle holds every agent's IRC password: it stays in this run's private results.
         $bundle = Join-Path $Results 'irc-bundle.json'
@@ -1070,7 +1093,7 @@ function Complete-Install {
         Write-Private (Join-Path $State 'irc-target') "$IrcName`n"
     }
     if ($s.SUBSPACE_STARGATE_API -eq '1') {
-        Write-PrivateAtomically (Join-Path $State 'stargate-api.token') (Read-SetupResult $Results 'stargate-api.token')
+        Write-Private (Join-Path $State 'stargate-api.token') (Read-SetupResult $Results 'stargate-api.token')
     }
     if ($ApiName) {
         # Register this fleet with the shared API; the registration holds no secrets.
@@ -1085,7 +1108,7 @@ function Complete-Install {
         Write-Private $apiFile "$ApiName`n"
     }
     if ($Hosted) { Remove-Item -Force -ErrorAction SilentlyContinue $apiFile }
-    Write-DesktopConfig $IrcName
+    Write-DesktopConfig $IrcRoute (Join-Path $State 'summary.env')
     Say "Done. Fleet '$($s.SUBSPACE_FLEET_NAME)' is running on a private VM."
     Note "1. Sign in to the fleet's shared CLIProxyAPI for the models you chose:"
     Note "   Claude: .\install.ps1 providers login claude --target $Target"
@@ -1099,13 +1122,25 @@ function Complete-Install {
 function Invoke-IrcServer {
     Invoke-Locked -Names @($Target) -Body {
         Connect-Target
+        # Fleets find the server by its summary. Before anything changes it, the summary gives way to a marker that its
+        # setup has not finished (Assert-IrcServerReady), which only the finish removes, once the new one is published.
+        $summary = Join-Path $State 'summary.env'
+        if (Test-Path -LiteralPath $summary -PathType Container) { Die "Could not remove ${summary}: it is a directory." }
+        try {
+            Write-Private (Join-Path $State 'publishing') ''
+            if (Test-Path -LiteralPath $summary) { Remove-Item -LiteralPath $summary -Force -ErrorAction Stop }
+        } catch { Die "Could not mark '$Target' as being set up: $($_.Exception.Message)" }
         $setupArgs = @('irc-server', 'setup')
         if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
         $finish = {
             param($Results)
-            Write-PrivateAtomically (Join-Path $State 'ca.pem') (Read-SetupResult $Results 'ca.pem')
+            # The new CA first, then the summary, then the marker goes: the server is ready again.
+            Write-Private (Join-Path $State 'ca.pem') (Read-SetupResult $Results 'ca.pem')
+            Publish-Summary $Results
+            try { Remove-Item -LiteralPath (Join-Path $State 'publishing') -Force -ErrorAction Stop }
+            catch { Die "Could not finish publishing '$Target': $($_.Exception.Message)" }
         }
-        Invoke-SetupRun {} $setupArgs $finish 'subspace-setup irc-server failed on the VM; read its output above.' -SummaryLast
+        Invoke-SetupRun {} $setupArgs $finish 'subspace-setup irc-server failed on the VM; read its output above.'
     }
     Say "Shared IRC server '$Target' is ready. Add fleets with: .\install.ps1 --irc-server $Target ..."
 }
@@ -1358,16 +1393,25 @@ switch ($Command) {
     'tunnel' { Start-Tunnel }
     'desktop' {
         if ($StandaloneAgentsView) { Write-AgentsViewConfig; exit 0 }
-        Get-TargetEnv | Out-Null
-        if ($AgentsViewUrl) {
-            if (-not (Read-Env (Join-Path $State 'summary.env')).SUBSPACE_FLEET_SLUG) { Die 'No fleet summary yet; run the install first.' }
-            Write-AgentsViewConfig
-        }
-        Update-SshConfig
-        if ((Read-Env (Join-Path $State 'summary.env')).SUBSPACE_STARGATE_API -eq '1' -and (Invoke-Vm @('true')) -eq 0) {
-            Save-Private (Join-Path $State 'stargate-api.token') @('sudo', '-n', 'subspace-setup', 'stargate-token')
-        }
-        Write-DesktopConfig $IrcTarget
+        $route = [pscustomobject]@{ Irc = $IrcTarget; Retry = $false }
+        do {
+            $route.Retry = $false
+            Invoke-Locked -Names @($Target, $route.Irc) -Body {
+                # The saved IRC route is read under this target's lock, then held with the IRC server's.
+                $irc = if ($IrcTarget) { $IrcTarget } else { Read-SavedRoute 'irc-target' }
+                if ($irc -cne $route.Irc) { $route.Irc = $irc; $route.Retry = $true; return }
+                Get-TargetEnv | Out-Null
+                if ($AgentsViewUrl) {
+                    if (-not (Read-Env (Join-Path $State 'summary.env')).SUBSPACE_FLEET_SLUG) { Die 'No fleet summary yet; run the install first.' }
+                    Write-AgentsViewConfig
+                }
+                Update-SshConfig
+                if ((Read-Env (Join-Path $State 'summary.env')).SUBSPACE_STARGATE_API -eq '1' -and (Invoke-Vm @('true')) -eq 0) {
+                    Save-Private (Join-Path $State 'stargate-api.token') @('sudo', '-n', 'subspace-setup', 'stargate-token')
+                }
+                Write-DesktopConfig $route.Irc (Join-Path $State 'summary.env')
+            }
+        } while ($route.Retry)
     }
     'ssh' {
         Get-TargetEnv | Out-Null; Update-SshConfig

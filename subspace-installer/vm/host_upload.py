@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 from agent_files import private_file, write_private
 import setup_inputs
@@ -20,23 +21,38 @@ from setup_inputs import Refused
 HOST_INPUTS = "host-inputs"
 # The result naming each artifact setup could not gather for the host (HostUpload.artifact), one per line.
 ARTIFACT_ERRORS = "artifact-errors.txt"
-# The lockdown receipt the host reads before anything else, whatever setup's exit: NO_LOCKDOWN until a lockdown is
-# applied (setup failed or stopped before it, so the host only reports the failure), then its ID, or "off".
-RECEIPT, NO_LOCKDOWN = "lockdown-confirmation", "none"
-# lockdown.sh apply's rollback window (its default timeout): the host must confirm within it over a fresh connection.
+# The lockdown receipt the host reads before anything else, whatever setup's exit. RUNNING from the moment setup
+# admits the upload: no outcome yet, so a host that finds it (setup still running, or killed) settles nothing and
+# keeps the upload. Then exactly one outcome: the applied lockdown's ID with its rollback deadline ("ID DEADLINE", or
+# the ID alone when no rollback is pending), "off", or, written in setup's exit path when it ends without either,
+# NO_LOCKDOWN (setup failed or stopped before the lockdown, so the host only reports the failure).
+RECEIPT, RUNNING, NO_LOCKDOWN = "lockdown-confirmation", "running", "none"
+# The rollback window setup asks lockdown.sh apply for (--timeout): the host must confirm within it over fresh SSH.
 LOCKDOWN_ROLLBACK_SECONDS = 180
-# Everything setup does once the receipt names an applied lockdown (privacy audit, summary, results archive) must end
-# within this, or its whole process group is killed, so the host is left the rest of the rollback window, at least
-# 90 seconds, to read the receipt and confirm over fresh SSH (three connections of at most 20 seconds each).
-POST_RECEIPT_SECONDS = 90
-# The watchdog that enforces it: it kills the group unless the pipe from setup closes first (setup ended or finished).
-WATCHDOG = ("import os, select, signal, sys\n"
-            "pipe, group, seconds = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3])\n"
-            "if not select.select([pipe], [], [], seconds)[0]:\n"
-            "    os.killpg(group, signal.SIGKILL)\n")
+# The host's share of that window, which setup leaves it: one fresh connection reads the receipt, then three check,
+# confirm and check again (confirm_lockdown, Confirm-Lockdown), four connections of at most 20 seconds each
+# (ConnectTimeout), with 10 to spare. From the moment the rollback timer can start until setup ends, everything runs
+# under the deadline the lockdown reports less this, or setup's whole process group is killed (rollback_window).
+CONFIRMATION_SECONDS = 90
+# The watchdog that enforces it: it kills the group at the deadline, an absolute time.time() value, unless the pipe
+# from setup closes first (setup ended or wrote its results). Each line setup writes replaces the deadline.
+WATCHDOG = ("import os, select, signal, sys, time\n"
+            "pipe, group, deadline, pending = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]), b''\n"
+            "while True:\n"
+            "    left = deadline - time.time()\n"
+            "    if left <= 0 or not select.select([pipe], [], [], left)[0]:\n"
+            "        os.killpg(group, signal.SIGKILL)\n"
+            "        break\n"
+            "    data = os.read(pipe, 256)\n"
+            "    if not data:\n"
+            "        break\n"
+            "    *lines, pending = (pending + data).split(b'\\n')\n"
+            "    for line in lines:\n"
+            "        deadline = float(line)\n")
 # The options a host may give a file from its upload (HostUpload.import_): None for a run-only input, which setup
-# reads on this run and never saves; otherwise the saved answer, as a path of keys, that names the persistent copy.
-# irc_ca and database_ca_file are public CA certificates, not credentials.
+# reads where the host put it, on this run only, so removing the upload removes it however setup ends; otherwise the
+# saved answer, as a path of keys, that names the persistent copy. irc_ca and database_ca_file are public CA
+# certificates, not credentials.
 UPLOAD_OPTIONS = {
     "irc_operator_password_file": None,
     "irc_operator_account_password_file": None,
@@ -86,13 +102,13 @@ def answer_strings(value):
         yield value
 
 
-def arm_deadline(seconds):
-    """Start the WATCHDOG for this process group and return the descriptor whose close stops it. The pipe is not
-    inheritable, so only this process holds its write end, and the watchdog runs in its own session, which the kill
-    does not reach."""
+def arm_deadline(deadline):
+    """Start the WATCHDOG for this process group at deadline, a time.time() value, and return the descriptor whose
+    close stops it. The pipe is not inheritable, so only this process holds its write end, and the watchdog runs in
+    its own session, which the kill does not reach."""
     read, write = os.pipe()
     try:
-        subprocess.Popen([sys.executable, "-c", WATCHDOG, str(read), str(os.getpgrp()), str(seconds)], pass_fds=(read,),
+        subprocess.Popen([sys.executable, "-c", WATCHDOG, str(read), str(os.getpgrp()), repr(deadline)], pass_fds=(read,),
                          start_new_session=True, stdin=subprocess.DEVNULL)
     except BaseException:
         os.close(write)
@@ -108,10 +124,10 @@ class HostResults:
 
     def __init__(self, upload, owner):
         self.upload, self.owner = upload, owner
-        self.results, self.errors, self.deadline = {}, [], None
+        self.results, self.errors, self.deadline, self.outcome = {}, [], None, None
         if upload is not None:
             self.check()
-            self.receipt(NO_LOCKDOWN)
+            self.receipt(RUNNING)
 
     def __enter__(self):
         return self
@@ -120,10 +136,15 @@ class HostResults:
         self.close()
 
     def close(self):
-        """End the post-receipt deadline, if armed: the run has finished or stopped."""
-        if self.deadline is not None:
-            os.close(self.deadline)
-            self.deadline = None
+        """Setup's exit path: record NO_LOCKDOWN if no outcome was, then end the deadline, if armed."""
+        try:
+            if self.upload is not None and self.outcome is None:
+                self.outcome = NO_LOCKDOWN
+                self.receipt(NO_LOCKDOWN)
+        finally:
+            if self.deadline is not None:
+                os.close(self.deadline)
+                self.deadline = None
 
     def receipt(self, value):
         write_private(self.upload / RECEIPT, f"{value}\n".encode("ascii"))
@@ -149,17 +170,34 @@ class HostResults:
         """A result file for the host."""
         self.results[name] = text
 
-    def confirmation(self, lockdown_id, seconds=None):
-        """Publish the applied ID before any result work can fail, or explicitly record that lockdown was off. With an
-        applied lockdown, the rest of the run must end within seconds (POST_RECEIPT_SECONDS) or this process group is
-        killed: the host then reads the receipt and confirms in time all the same."""
+    def rollback_window(self):
+        """Call just before lockdown.sh apply, which may start its rollback timer: from then on this process group is
+        killed CONFIRMATION_SECONDS before the window can end, unless setup ends or writes its results first. The
+        deadline is provisional until confirmation() gives the one the lockdown reported, which is no earlier."""
+        if self.upload is not None and self.deadline is None:
+            self.deadline = arm_deadline(time.time() + LOCKDOWN_ROLLBACK_SECONDS - CONFIRMATION_SECONDS)
+
+    def confirmation(self, lockdown_id, rollback=None):
+        """Publish the applied ID with its rollback deadline (rollback, a time.time() value, or None when no rollback
+        is pending) before any result work can fail, or explicitly record that lockdown was off. The rest of the run
+        then ends CONFIRMATION_SECONDS before that deadline, or this process group is killed: the host still reads
+        the receipt and confirms in time."""
         if self.upload is None:
             return
         self.check()
         require(lockdown_id is None or re.fullmatch(r"[0-9a-f]{16}", lockdown_id), "Invalid applied lockdown ID.")
-        if lockdown_id is not None and self.deadline is None:
-            self.deadline = arm_deadline(POST_RECEIPT_SECONDS if seconds is None else seconds)
-        self.receipt(lockdown_id or "off")
+        require(rollback is None or lockdown_id is not None and isinstance(rollback, int) and rollback > 0,
+                "Invalid lockdown rollback deadline.")
+        if rollback is None:
+            if self.deadline is not None:
+                os.close(self.deadline)  # Nothing rolls back: no window to leave the host.
+                self.deadline = None
+        elif self.deadline is None:
+            self.deadline = arm_deadline(rollback - CONFIRMATION_SECONDS)
+        else:
+            os.write(self.deadline, f"{rollback - CONFIRMATION_SECONDS}\n".encode("ascii"))
+        self.outcome = "off" if lockdown_id is None else lockdown_id if rollback is None else f"{lockdown_id} {rollback}"
+        self.receipt(self.outcome)
 
     def artifact(self, name, produce):
         """A result file the host finishes with, from produce(), which runs only for a run with an upload. One that
@@ -173,8 +211,9 @@ class HostResults:
             self.errors.append(f"{name}: {error}")
 
     def finish(self, values):
-        """Write the host's results from a run that set up, with its summary values, in its upload: nothing for a run
-        without one, or a dry run (no values)."""
+        """Write the host's results from a run that set up, with its summary values, in its upload, and end the
+        deadline: nothing for a run without one, or a dry run (no values). Call it as soon as the privacy audit and
+        sync are done; anything after it is informational and runs without a deadline."""
         if self.upload is None or values is None:
             return
         self.check()
@@ -209,42 +248,41 @@ class HostUpload(HostResults):
     def __init__(self, upload, owner, live, inputs):
         super().__init__(upload, owner)
         self.live = live
-        self.staged = (inputs / HOST_INPUTS, inputs.parent / "run-only")
+        self.staged = inputs / HOST_INPUTS
         self.locations = {}  # Each persistent staged copy: where publication puts it.
         require(upload is None or not live.resolve().is_relative_to(upload.resolve()),
                 "The fleet inputs cannot be inside the upload.")
 
     def import_(self, args):
-        """Import only this invocation's uploaded files and point args at the imported copies."""
+        """Check only this invocation's uploaded files, import each persistent one into the copy of the inputs and
+        point args at it. A run-only input stays where it is, in the upload (root's, 0700, checked and used under the
+        setup lock), so the host's removal of the upload removes it however setup ends."""
         if self.upload is None:
             return
         self.check()
-        host_inputs, run_only = self.staged
-        persistent_dir = None
+        persistent_dir, run_only = None, set()
         for key, value in vars(args).items():
             if not isinstance(value, str) or not value or (source := Path(value)).parent != self.upload:
                 continue  # An explicit VM-local path that was not uploaded on this run.
             require(key in UPLOAD_OPTIONS, f"--{key.replace('_', '-')} does not take a file from the host upload.")
-            if UPLOAD_OPTIONS[key] is None:
-                target = run_only / key
-            else:
-                if persistent_dir is None:
-                    host_inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    persistent_dir = Path(tempfile.mkdtemp(prefix="run-", dir=host_inputs))
-                target = persistent_dir / key
             try:
                 require(source.lstat().st_uid == self.owner, f"The uploaded input {source.name} is not owned by root.")
                 data = private_file(source)
             except (OSError, ValueError):
                 raise Refused(f"Cannot read private uploaded input {source.name}.") from None
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if UPLOAD_OPTIONS[key] is None:
+                run_only.add(key)
+                continue
+            if persistent_dir is None:
+                self.staged.mkdir(mode=0o700, parents=True, exist_ok=True)
+                persistent_dir = Path(tempfile.mkdtemp(prefix="run-", dir=self.staged))
+            target = persistent_dir / key
             write_private(target, data)
             setattr(args, key, str(target))
-            if UPLOAD_OPTIONS[key] is not None:
-                self.locations[str(target)] = str(self.live / target.relative_to(host_inputs.parent))
-        for value in vars(args).values():
+            self.locations[str(target)] = str(self.live / target.relative_to(self.staged.parent))
+        for key, value in vars(args).items():
             for item in value if isinstance(value, (tuple, list)) else (value,):
-                if isinstance(item, (str, Path)) and Path(item).is_absolute():
+                if key not in run_only and isinstance(item, (str, Path)) and Path(item).is_absolute():
                     path = Path(item)
                     require(not (path.is_relative_to(self.upload) or path.resolve().is_relative_to(self.upload)),
                             "An option still names a path in the host upload that could not be imported.")
@@ -259,8 +297,8 @@ class HostUpload(HostResults):
             if isinstance(holder, dict) and holder.get(key) in self.locations:
                 holder[key] = self.locations[holder[key]]
         require(not any(Path(value).is_relative_to(folder) for value in answer_strings(result)
-                        for folder in self.staged),
-                "A saved answer still names a file in this run's scratch copy of the inputs.")
+                        for folder in (self.staged, self.upload) if folder is not None),
+                "A saved answer still names a file in this run's scratch copy of the inputs or its upload.")
         return result
 
     def prune(self, answers):

@@ -36,8 +36,8 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 import fleet_setup
-from fleet_setup import (PAYLOAD, SetupError, inner_deadline, password_file, privacy_audit, read_json, require, run,
-                         say, setup_lock, write_json, write_private)
+from fleet_setup import (PAYLOAD, SetupError, apply_lockdown, inner_deadline, password_file, privacy_audit, read_json,
+                         require, run, say, setup_lock, write_json, write_private)
 from host_upload import HostResults, summary_text
 import setup_inputs
 import standard_channels  # On the path through fleet_setup, from the installer's lib.
@@ -593,9 +593,9 @@ def setup(args, host):
             command += ["--ssh-from", address]
         if answers["access"] in ("tailscale", "cloudflare"):
             command.append(f"--{answers['access']}")
-        run(*command)
-        lockdown_id = run(HERE / "lockdown.sh", "applied-id", capture=True)
-    host.confirmation(lockdown_id if answers["lockdown"] else None)
+        lockdown_id = apply_lockdown(host, command, run)
+    else:
+        host.confirmation(None)
     values = {
         "SUBSPACE_IRC_HOST": answers["serverName"], "SUBSPACE_IRC_PORT": answers["port"], "SUBSPACE_IRC_TLS": 1,
         "SUBSPACE_IRC_SELF_SIGNED": 0 if "tlsCert" in answers else 1,
@@ -605,6 +605,8 @@ def setup(args, host):
     }
     write_private(STATE / "summary.env", summary_text(values))
     privacy_audit(host, "WARNING: the privacy audit found problems (FAIL lines above). Fix them before adding fleets.")
+    run("sync")  # Persist the CA, summary and lockdown before the host reads them.
+    host.finish(values)  # The host's results, and the end of the deadline: what follows is informational.
     say(f"shared IRC server {answers['serverName']}:{answers['port']} (TLS) is up on {answers['bind']}.")
     say("add each fleet with 'subspace-setup irc-server add <irc-bundle.json>' (the host installer does this).")
     return values
@@ -725,7 +727,7 @@ def main(argv):
         args = parser.parse_args(rest)
         with setup_lock():
             with HostResults.from_environment(fleet_setup.SECRET_OWNER) as host:
-                host.finish(setup(args, host))
+                setup(args, host)
     elif command == "add":
         require(len(rest) == 1, "Usage: subspace-setup irc-server add FILE|-")
         with setup_lock():

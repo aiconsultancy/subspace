@@ -687,7 +687,9 @@ def configure(args, staging, host):
     setup.host_artifacts(host, args, {{"irc": "local"}}, False)
     host.add("audit.txt", "fixture audit\\n")
     host.add("audit.exit", "0\\n")
-    return {{"SUBSPACE_STARGATE_API": "0", "SUBSPACE_FLEET_NAME": "Fixture A"}}
+    values = {{"SUBSPACE_STARGATE_API": "0", "SUBSPACE_FLEET_NAME": "Fixture A"}}
+    host.finish(values)  # As configure does once its audit and sync are done.
+    return values
 setup.configure = configure
 setup.main(sys.argv[1:])
 ''')

@@ -3463,8 +3463,8 @@ class ExternalDatabaseTests(unittest.TestCase):
                 self.assertNotRegex(dry, r"receive_setup_results|Receive-SetupResults")
                 # The receiver puts a dry run's installer copy in the scratch directory too, never over
                 # /opt/subspace/bootstrap, which only the real run replaces.
-                self.assertRegex(dry, r"(finish_setup_run '' \"The dry run failed; read subspace-setup's output above.\" "
-                                      r'-- "\$\{setup_args\[@\]\}"|Invoke-SetupRun \$prepare \$setupArgs \$null)')
+                self.assertRegex(dry, r"(dry_run_setup \"The dry run failed; read subspace-setup's output above.\" "
+                                      r'"\$\{setup_args\[@\]\}"|Invoke-SetupRun \$prepare \$setupArgs \$null)')
                 # The scratch directory and the operator's password files are removed however the run ends, and
                 # passwords reach the private upload before the receiver acquires the setup lock.
                 for part in cleanup:
@@ -4482,14 +4482,34 @@ class HostUploadSetupTests(unittest.TestCase):
                                        "--name does not take a file from the host upload"):
             fleet_setup.setup(fleet_setup.parse_args([*self.base, "--name", str(upload / "name")]))
 
+    def test_a_run_only_input_is_used_where_the_host_put_it_and_never_copied(self):
+        upload, _ = self.upload(irc_operator_password_file="fixture operator password\n",
+                                database_url_file="postgresql://fixture@db.example.com/subspace\n")
+        args = SimpleNamespace(irc_operator_password_file=str(upload / "irc_operator_password_file"),
+                               database_url_file=str(upload / "database_url_file"))
+        scratch = self.root / "scratch" / "inputs"
+        with patch.object(fleet_setup.setup_inputs, "INHERITED_LOCK", 8):
+            with host_upload.HostUpload(upload, os.getuid(), fleet_setup.INPUTS, scratch) as host:
+                host.import_(args)
+                # Checked (root's, private) and used in place: removing the upload removes it, however setup ends.
+                self.assertEqual(args.irc_operator_password_file, str(upload / "irc_operator_password_file"))
+                self.assertTrue(Path(args.database_url_file).is_relative_to(host.staged), "a persistent one is copied")
+                self.assertEqual([path.name for path in scratch.parent.iterdir()], ["inputs"], "no run-only copy")
+                with self.assertRaisesRegex(fleet_setup.setup_inputs.Refused, "or its upload"):
+                    host.relocate({"databaseUrlFile": args.irc_operator_password_file})
+            (upload / "irc_operator_password_file").chmod(0o644)
+            with host_upload.HostUpload(upload, os.getuid(), fleet_setup.INPUTS, scratch) as host, \
+                    self.assertRaisesRegex(fleet_setup.setup_inputs.Refused, "Cannot read private uploaded input"):
+                host.import_(SimpleNamespace(irc_operator_password_file=str(upload / "irc_operator_password_file")))
+
     def test_no_saved_answer_may_still_name_a_staged_copy(self):
         host = host_upload.HostUpload(None, os.getuid(), fleet_setup.INPUTS, self.root / "scratch" / "inputs")
         staged = host.staged
-        nested = {"mockupPreviews": {"extra": [str(staged[0] / "run-x/file")]}}
+        nested = {"mockupPreviews": {"extra": [str(staged / "run-x/file")]}}
         with self.assertRaisesRegex(fleet_setup.setup_inputs.Refused, "still names a file in this run's scratch"):
             host.relocate(nested)
-        host.locations = {str(staged[0] / "run-x/file"): "/root/fleet/host-inputs/run-x/file"}
-        moved = host.relocate({"mockupPreviews": {"cloudflareCredentialsFile": str(staged[0] / "run-x/file")}})
+        host.locations = {str(staged / "run-x/file"): "/root/fleet/host-inputs/run-x/file"}
+        moved = host.relocate({"mockupPreviews": {"cloudflareCredentialsFile": str(staged / "run-x/file")}})
         self.assertEqual(moved["mockupPreviews"]["cloudflareCredentialsFile"], "/root/fleet/host-inputs/run-x/file")
 
     def test_the_demo_network_is_set_up_before_the_lockdown_and_returned_with_one_audit(self):
@@ -4544,12 +4564,12 @@ class HostUploadSetupTests(unittest.TestCase):
             try:
                 staging = fleet_setup.setup_inputs.Staging(live, fleet_setup.INPUTS, publishing=True)
                 host = host_upload.HostUpload(Path(scratch), os.getuid(), live, fleet_setup.INPUTS)
-                self.addCleanup(host.close)  # The post-receipt deadline it arms once the lockdown applies.
+                self.addCleanup(host.close)
                 self.assertIsNotNone(fleet_setup.configure(args, staging, host))
             finally:
                 fleet_setup.INPUTS, fleet_setup.GUARD = live, None
-        self.assertIsNotNone(host.deadline, "the applied lockdown armed the post-receipt deadline")
-        host.close()
+        self.assertIsNone(host.deadline, "configure wrote the results, which ended the deadline")
+        self.assertEqual(host.outcome, "0123456789abcdef")
         self.assertEqual(host.errors, ["local-demo.json: local-demo-network.sh owner-invite failed with exit code 1."])
         self.assertNotIn("local-demo.json", host.results)
         self.assertEqual(host.results["audit.exit"], "0\n", "the summary and audit still return")
@@ -4640,34 +4660,111 @@ class PrivacyAuditTests(unittest.TestCase):
 
 
 class PostReceiptDeadlineTests(unittest.TestCase):
-    def test_work_blocked_after_the_receipt_is_killed_in_time_for_the_host_to_confirm(self):
-        self.assertLessEqual(host_upload.POST_RECEIPT_SECONDS + 90, host_upload.LOCKDOWN_ROLLBACK_SECONDS,
-                             "the host keeps at least 90 seconds of the rollback window")
+    """The one clock: from before lockdown.sh apply can start its rollback timer until setup writes its results,
+    setup runs under the rollback deadline less the host's confirmation time (host_upload.rollback_window)."""
+
+    def setup_run(self, body, rollback=3, confirmation=1):
+        """Run body as setup does, in its own process group, with the window and the host's share patched small;
+        returns (its result, the receipt it left)."""
         with tempfile.TemporaryDirectory() as folder:
             upload = Path(folder) / "upload"
             upload.mkdir(mode=0o700)
-            # Setup as the receiver runs it, in its own process group: it applies the lockdown, writes the receipt,
-            # then blocks in the post-receipt work (a child it waits for, as the privacy audit is).
             program = textwrap.dedent(f"""
-                import subprocess, sys
+                import subprocess, sys, time
                 from pathlib import Path
                 sys.path.insert(0, {str(fleet_setup.HERE)!r})
                 sys.path.insert(0, {str(Path(fleet_setup.HERE).parent / "lib")!r})
                 import host_upload, setup_inputs
                 setup_inputs.INHERITED_LOCK = 8
+                host_upload.LOCKDOWN_ROLLBACK_SECONDS, host_upload.CONFIRMATION_SECONDS = {rollback}, {confirmation}
                 host = host_upload.HostResults(Path({str(upload)!r}), {os.getuid()})
                 print(Path({str(upload)!r}, host_upload.RECEIPT).read_text().strip(), flush=True)
-                host.confirmation("0123456789abcdef", seconds=1)
-                subprocess.run(["sleep", "30"])
-                """)
+                """) + textwrap.dedent(body)
             started = time.monotonic()
             result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=20,
                                     start_new_session=True)
             self.assertLess(time.monotonic() - started, 10, "the deadline ended the blocked run")
-            self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
-            self.assertEqual(result.stdout.strip(), host_upload.NO_LOCKDOWN, "a run starts with no lockdown recorded")
-            # What the host reads, at once, to confirm the lockdown over fresh SSH.
-            self.assertEqual((upload / host_upload.RECEIPT).read_text(), "0123456789abcdef\n")
+            return result, (upload / host_upload.RECEIPT).read_text()
+
+    def test_the_host_keeps_time_for_four_fresh_connections(self):
+        self.assertGreaterEqual(host_upload.CONFIRMATION_SECONDS, 4 * 20, "one receipt read, status, confirm, status")
+        self.assertLess(host_upload.CONFIRMATION_SECONDS, host_upload.LOCKDOWN_ROLLBACK_SECONDS)
+
+    def test_work_blocked_after_the_receipt_is_killed_in_time_for_the_host_to_confirm(self):
+        # The lockdown reports a rollback 3 s away: setup, blocked in its post-receipt work (a child it waits for,
+        # as the privacy audit is), is killed a second before, with the receipt the host confirms from in place.
+        result, receipt = self.setup_run("""
+            host.rollback_window()
+            deadline = int(time.time()) + 3
+            host.confirmation("0123456789abcdef", deadline)
+            print(deadline, flush=True)
+            subprocess.run(["sleep", "30"])
+            """, rollback=60)
+        self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
+        first, deadline = result.stdout.split()
+        self.assertEqual(first, host_upload.RUNNING, "a run starts with no outcome recorded")
+        self.assertEqual(receipt, f"0123456789abcdef {deadline}\n")
+
+    def test_a_delay_after_the_rollback_timer_starts_but_before_the_receipt_is_killed_too(self):
+        # lockdown.sh apply hangs once its timer may have started: the provisional deadline still ends setup, and the
+        # receipt, still "running", tells the host to settle nothing; the unconfirmed change rolls back on its own.
+        result, receipt = self.setup_run("""
+            host.rollback_window()
+            subprocess.run(["sleep", "30"])
+            """)
+        self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
+        self.assertEqual(receipt, f"{host_upload.RUNNING}\n")
+
+    def test_apply_asks_for_the_window_and_the_receipt_records_the_deadline_it_reports(self):
+        commands, armed, updates = [], [], []
+
+        def run(*command, **_options):
+            commands.append([Path(str(command[0])).name, *map(str, command[1:])])
+            return "0123456789abcdef 4102444800\n" if command[1:2] == ("applied-id",) else ""
+
+        def arm(deadline):
+            armed.append(deadline)
+            read, write = os.pipe()
+            self.addCleanup(os.close, read)
+            return write
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(fleet_setup.setup_inputs, "INHERITED_LOCK", 8), \
+                patch.object(host_upload, "arm_deadline", side_effect=arm), \
+                patch.object(host_upload.os, "write", side_effect=lambda fd, data: updates.append(data) or len(data)):
+            upload = Path(folder) / "upload"
+            upload.mkdir(mode=0o700)
+            with host_upload.HostResults(upload, os.getuid()) as host:
+                before = time.time()
+                self.assertEqual(fleet_setup.apply_lockdown(host, ["lockdown.sh", "apply", "--operator", "ops"], run),
+                                 "0123456789abcdef")
+                self.assertEqual((upload / host_upload.RECEIPT).read_text(), "0123456789abcdef 4102444800\n")
+        self.assertEqual(commands, [["lockdown.sh", "apply", "--operator", "ops", "--timeout", "180"],
+                                    ["lockdown.sh", "applied-id"]])
+        # Armed before apply, provisionally, then moved to the deadline the lockdown reported.
+        self.assertAlmostEqual(armed[0], before + 180 - host_upload.CONFIRMATION_SECONDS, delta=5)
+        self.assertEqual(updates, [f"{4102444800 - host_upload.CONFIRMATION_SECONDS}\n".encode()])
+
+    def test_setup_s_exit_path_records_its_one_outcome(self):
+        result, receipt = self.setup_run("""
+            host.close()
+            """)
+        self.assertEqual((result.returncode, receipt), (0, f"{host_upload.NO_LOCKDOWN}\n"), result.stderr)
+        result, receipt = self.setup_run("""
+            host.confirmation(None)
+            host.close()
+            """)
+        self.assertEqual((result.returncode, receipt), (0, "off\n"), result.stderr)
+        # Written results end the deadline: what follows runs as long as it needs.
+        result, receipt = self.setup_run("""
+            host.rollback_window()
+            host.confirmation("0123456789abcdef", int(time.time()) + 3)
+            host.finish({"SUBSPACE_LOCKDOWN": "1"})
+            assert host.deadline is None
+            time.sleep(4)
+            host.close()
+            """, rollback=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(receipt, r"^0123456789abcdef [0-9]+\n$")
 
 
 class IrcServerSetupTests(unittest.TestCase):
@@ -5014,7 +5111,7 @@ class HostedApiSetupTests(unittest.TestCase):
                     self.assertEqual(stat.S_IMODE(home.parent.stat().st_mode), 0o711)
                 events.append("isolate")
             if command[:2] == (fleet_setup.HERE / "lockdown.sh", "apply"):
-                self.assertEqual(command[2:], ("--inbound-only", "--operator", "operator"))
+                self.assertEqual(command[2:], ("--inbound-only", "--operator", "operator", "--timeout", "180"))
                 events.append("apply")
             if command[0] == fleet_setup.HERE / "audit.sh":
                 events.append("audit")
@@ -5667,10 +5764,10 @@ class HostedApiSetupTests(unittest.TestCase):
         root = Path(fleet_setup.HERE).parents[1]
         shell, powershell = (root / "install.sh").read_text(), (root / "install.ps1").read_text()
         for text, skip, notice, forget, dry in (
-                (shell, '[ -z "$api_target" ] && ! "$hosted" || return 0',
+                (shell, 'if "$hosted"; then lock_routed_targets false; else lock_routed_targets true; fi',
                  'note "Leaving out the saved --api-target', 'if "$hosted"; then rm -f "$state/api-target"; fi',
                  'say "Dry run complete.'),
-                (powershell, 'if (-not $ApiTarget -and -not $hosted)',
+                (powershell, "$api = if ($ApiTarget -or $hosted) { $ApiTarget } else { Read-SavedRoute 'api-target' }",
                  'Write-Host "    Leaving out the saved --api-target',
                  "if ($Hosted) { Remove-Item -Force -ErrorAction SilentlyContinue $apiFile }",
                  "Say 'Dry run complete.")):

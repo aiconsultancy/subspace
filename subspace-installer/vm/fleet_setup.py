@@ -4242,6 +4242,21 @@ def privacy_audit(host, warning):
 DEMO_INSTALL_SECONDS, ARTIFACT_STEP_SECONDS = 600, 60
 
 
+def apply_lockdown(host, command, runner=None):
+    """Run lockdown.sh apply (command) with the host's rollback window, under its deadline from before the rollback
+    timer can start (HostResults.rollback_window), and publish the applied ID and rollback deadline it reports as the
+    host's receipt. Returns the ID. runner runs each command (run, by default)."""
+    runner = runner or run
+    host.rollback_window()
+    runner(*command, "--timeout", str(host_upload.LOCKDOWN_ROLLBACK_SECONDS))
+    reported = (runner(HERE / "lockdown.sh", "applied-id", capture=True) or "").split()
+    require(len(reported) <= 2 and all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in reported[1:]),
+            "lockdown.sh reported an invalid applied change.")
+    lockdown_id = reported[0] if reported else ""
+    host.confirmation(lockdown_id, int(reported[1]) if len(reported) == 2 else None)  # It checks the ID.
+    return lockdown_id
+
+
 def inner_deadline(seconds):
     """The limit, just under seconds (the client's own), for a command run inside a container: killing the client
     (docker compose exec, docker exec) cannot stop an exec already running there."""
@@ -4296,7 +4311,7 @@ def staged_configure(args):
                 require(not args.demo_network_port or host.upload is not None,
                         "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
                 host.import_(args)
-                host.finish(configure(args, None if args.dry_run else staging, host))
+                configure(args, None if args.dry_run else staging, host)
         finally:
             INPUTS, GUARD = live, None
 
@@ -4666,11 +4681,10 @@ def configure(args, staging, host):
             lockdown.append(f"--{answers['access']}")
         if ingress:
             lockdown.extend(["--private-ingress", ingress.network.firewall_target])
-        run(*lockdown)
-        lockdown_id = run(HERE / "lockdown.sh", "applied-id", capture=True)
+        lockdown_id = apply_lockdown(host, lockdown)
     else:
         say("WARNING: lockdown skipped. Run 'sudo subspace-setup lockdown apply' before putting anything on this VM.")
-    host.confirmation(lockdown_id if answers["lockdown"] else None)
+        host.confirmation(None)
     retirement = None
     if ingress:
         ingress.enable(lockdown_id, write_private=write_private, run=run)
@@ -4685,6 +4699,7 @@ def configure(args, staging, host):
     values = summary(answers, members, stargate_api, installed, lockdown_id)
     privacy_audit(host, "WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.")
     run("sync")  # Persist tokens, inputs and lockdown before the host reads them.
+    host.finish(values)  # The host's results, and the end of the deadline: what follows is informational.
     channels = values["SUBSPACE_CHANNELS"].split()
     print()
     say(f"fleet {values['SUBSPACE_FLEET_NAME']} ({values['SUBSPACE_FLEET_SLUG']}) is set up.")

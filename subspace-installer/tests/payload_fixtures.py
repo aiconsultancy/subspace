@@ -214,7 +214,12 @@ elif remote[:3] == ['sudo', '-n', 'bash'] and remote[3].endswith('/receiver.sh')
     if os.environ.get('FIXTURE_PUBLISH') != 'yes':
         shutil.copyfile(os.environ['FIXTURE_RESULTS'], vm + upload + '/result.tgz')
         if 'FIXTURE_NO_RECEIPT' not in os.environ:
-            Path(vm + upload + '/lockdown-confirmation').write_text(os.environ['FIXTURE_LOCKDOWN_RECEIPT'] + '\n')
+            # An applied ID comes with its rollback deadline, as setup records it (vm/host_upload.py RECEIPT).
+            receipt = os.environ['FIXTURE_LOCKDOWN_RECEIPT']
+            receipt = os.environ.get('FIXTURE_RECEIPT_TEXT', receipt + ' 4102444800' if re.fullmatch('[0-9a-f]{16}', receipt) else receipt)
+            Path(vm + upload + '/lockdown-confirmation').write_text(receipt + '\n')
+        if 'FIXTURE_SETUP_LOST' in os.environ:
+            sys.exit(255)  # The setup connection is lost; the receipt is read over a new one.
         sys.exit(int(os.environ.get('FIXTURE_SETUP_EXIT', '0')))
     # Redirect the receiver's fixed system paths into the fake VM, then run the uploaded copy.
     code = patched(Path(vm + receiver).read_bytes(),
