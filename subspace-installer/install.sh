@@ -33,11 +33,9 @@ installer_lib=
 app=/opt/subspace-fleet
 etc=/etc/subspace-fleet
 request_grant=$etc/engineer-requests.json
-# Shared with Python (lib/engineer_grant.py and lib/agent_files.py), which validates them with the same patterns.
+# Shared with lib/engineer_grant.py, which validates it with the same pattern. Revocation needs only this.
 if ! IFS= read -r request_guard_suffix < "$here/lib/engineer-admission.guard" ||
-    [[ ! $request_guard_suffix =~ ^\.[a-z]+$ ]] ||
-    ! IFS= read -r staged_input_bytes < "$here/lib/staged-input.bytes" ||
-    [[ ! $staged_input_bytes =~ ^[1-9][0-9]{0,9}$ ]]; then
+    [[ ! $request_guard_suffix =~ ^\.[a-z]+$ ]]; then
     printf 'subspace-fleet: The installer payload is incomplete; reinstall it.\n' >&2
     exit 1
 fi
@@ -132,6 +130,13 @@ acquire_install_lock() {
 }
 # A mutating run takes the lock before it reads anything installed; a dry run takes none.
 if ! "$dry_run"; then acquire_install_lock /run/lock/subspace-fleet.lock; fi
+
+staged_input_limit() {
+    # Shared with lib/agent_files.py, which validates it with the same pattern; read under the installer lock, so
+    # an incomplete payload goes through the same revocation as a failed snapshot.
+    local limit
+    IFS= read -r limit < "$here/lib/staged-input.bytes" && [[ $limit =~ ^[1-9][0-9]{0,9}$ ]] && printf '%s\n' "$limit"
+}
 
 snapshot_config() {
     # perl-base is Essential on the supported systems, including hosts that have not installed Python yet.
@@ -228,6 +233,9 @@ snapshot_inputs() {
     if [[ -n $config ]]; then
         if "$dry_run"; then
             python3 "$here/lib/installer_io.py" snapshot-input "$config" "$scratch/input-fleet.json"
+        elif ! staged_input_bytes=$(staged_input_limit); then
+            revoke_request_grant || die 'Could not guard local requests.'
+            die 'The installer payload is incomplete; reinstall it.'
         elif ! snapshot_config "$config" "$scratch/input-fleet.json"; then
             revoke_request_grant || die 'Could not guard local requests.'
             die 'Could not snapshot the fleet configuration.'
@@ -321,7 +329,7 @@ if "$dry_run"; then
         if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
         plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
-        if "$no_systemd"; then plan+=(no-systemd); fi
+        if "$no_systemd"; then plan+=(--no-systemd); fi
         python3 "${installer_lib:?}/runtime.py" "${plan[@]}"
         printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
         if "$no_systemd"; then

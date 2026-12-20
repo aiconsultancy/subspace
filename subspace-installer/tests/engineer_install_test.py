@@ -783,7 +783,7 @@ class SettingsTests(unittest.TestCase):
         self.assertLess(script.index("\nresolve_inputs\n"), script.index("\nsnapshot_inputs\n"))
         self.assertLess(script.index("\nsnapshot_inputs\n"), script.index("\ncheck_systemd_mode\n"))
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                            for name in ("acquire_install_lock", "resolve_inputs", "snapshot_config", "snapshot_inputs", "systemd_running",
+                            for name in ("acquire_install_lock", "resolve_inputs", "staged_input_limit", "snapshot_config", "snapshot_inputs", "systemd_running",
                                          "check_systemd_mode"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -796,7 +796,6 @@ class SettingsTests(unittest.TestCase):
             sidecar.touch()
             body = r"""
 here=$1 action=upgrade config=$2 no_systemd=true dry_run=false scratch= wait_for_install_lock=true
-staged_input_bytes=$(cat "$here/lib/staged-input.bytes")
 etc=$3/installed secrets= app_secrets= prune_secrets=false
 installer_lock_busy=false
 export TMPDIR=$3

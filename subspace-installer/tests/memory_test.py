@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -368,6 +369,8 @@ class ReportTests(unittest.TestCase):
         (installer / "install.sh").write_text(script)
         (installer / "lib/runtime.py").write_text("import sys\nprint(' '.join(sys.argv[1:]))\n")
         (installer / "lib/payload.py").touch()  # The dry run checks the payload before invoking plan.
+        for name in ("engineer-admission.guard", "staged-input.bytes"):  # The payload's shared constants.
+            shutil.copyfile(Path(__file__).resolve().parents[1] / "lib" / name, installer / "lib" / name)
         (root / "fleet.json").write_text(EXAMPLE.read_text())
         for flags, last in (([], "false"), (["--no-systemd"], "--no-systemd")):
             with self.subTest(flags):

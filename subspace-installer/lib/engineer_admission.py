@@ -156,14 +156,8 @@ def close(path, *, held):
     lock, the caller may be about to publish one. Return whether a durable guard (rather than deletion) is available
     for publication.
     """
-    if not held:
-        try:
-            if not non_root(grant.read_file(path) or {}):
-                return False
-        except ValueError:
-            return False  # Invalid contents cannot admit anyone.
-        except OSError:
-            pass  # An unreadable grant might still admit.
+    if not held and not might_admit(path):
+        return False
     try:
         raise_publication_guard(path)
     except OSError:
@@ -370,22 +364,45 @@ def publish_stage(stage, *, reapply, state, path):
         admission.publication(users, plan, stage, state=state)
 
 
+def might_admit(path):
+    """Whether the grant on disk could admit a non-root caller once the guard is lifted."""
+    try:
+        return non_root(grant.read_file(path) or {})
+    except ValueError:
+        return False  # Invalid contents cannot admit anyone.
+    except OSError:
+        return True  # An unreadable grant might.
+
+
 def finish(path):
-    """Reopen admission after the installer durably cleared its pending markers and cleaned up."""
-    # Publication already finished under the lock, and lifting the guard only reopens admission: no lock or group.
-    if grant.guarded(path):
-        grant.guard_path(path).unlink(missing_ok=True)
-        durable_file.sync_directory(path.parent)
+    """Reopen admission after the installer durably cleared its pending markers and cleaned up. Lifting a guard
+    that reopens non-root admission is done under the exclusive lock, and undone before it is released if the lift
+    cannot be made durable; a guard over at most root needs neither the lock nor the Engineer's group."""
+    if not grant.guarded(path):
+        return
+    with exclusive_lock(path) if might_admit(path) else nullcontext():
+        guard = grant.guard_path(path)
+        guard.unlink(missing_ok=True)
+        try:
+            durable_file.sync_directory(path.parent)
+        except BaseException:
+            raise_publication_guard(path)
+            raise
 
 
 def drain(path):
-    """Wait for existing handlers after the shell has durably raised the guard; never create a lock."""
-    with ExitStack() as stack:
-        try:
-            fd = stack.enter_context(grant.lock_file(path))
-        except FileNotFoundError:
-            return  # Without a lock no handler can admit.
+    """Wait for existing handlers after the shell has durably raised the guard. Lock the existing protected inode
+    only: never create it, and never consult the group database, which only the listener's check needs."""
+    try:
+        fd = os.open(grant.lock_path(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return  # Without a lock no handler can admit.
+    try:
+        if not grant.root_protected(os.fstat(fd)):
+            raise grant.LockUnavailable("The Engineer admission lock is not a protected regular file owned by root")
         grant.wait_for_lock(fd, path, exclusive=True)
+    finally:
+        os.close(fd)
 
 
 def main(args, *, state=STATE):

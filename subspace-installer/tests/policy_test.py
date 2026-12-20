@@ -4643,7 +4643,7 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
         lock_and_load = script[start:script.index("\nresolve_inputs() {", start)]
         program = ('here=$1 etc=$1 config=$1/source.json action=install dry_run=false wait_for_install_lock=false\n'
                    'export TMPDIR=$1\n'
-                   'request_grant=$etc/engineer-requests.json staged_input_bytes=64\n'
+                   'request_grant=$etc/engineer-requests.json\n'
                    'request_guard=$etc/engineer-requests.json.publishing\n'
                    'die() { printf "%s\\n" "$*" >&2; exit 1; }\n'
                    + lock_and_load.replace("/run/lock/subspace-fleet.lock", '"$1/install.lock"')
@@ -4651,6 +4651,7 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "install.lock").open("w") as lock:
             lib = Path(folder) / "lib"
             lib.mkdir()
+            shutil.copyfile(Path(runtime.__file__).with_name("staged-input.bytes"), lib / "staged-input.bytes")
             (Path(folder) / "source.json").write_text("{}\n")
             grant = Path(folder) / "engineer-requests.json"
             guard = runtime.engineer_grant.guard_path(grant)

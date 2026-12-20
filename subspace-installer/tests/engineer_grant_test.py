@@ -204,6 +204,42 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         self.assertEqual(grant.effective(self.path), {0: "root"}, "closed before activation")
         self.assertFalse(self.rendered.exists(), "nothing staged for publication to admit from")
 
+    def test_a_lift_that_cannot_be_made_durable_restores_the_guard_under_the_lock(self):
+        self.path.write_text(GRANT_TEXT)
+        guard = grant.guard_path(self.path)
+        guard.touch()
+        seen, real_sync = [], admission.durable_file.sync_directory
+
+        def failed_sync(directory):
+            if seen:
+                return real_sync(directory)  # The guard's restoration syncs normally.
+            seen.append(guard.exists())
+            with self.assertRaisesRegex(grant.LockBusy, "held"), \
+                    patch.object(grant, "EXCLUSIVE_WAIT", 0.05), admission.exclusive_lock(self.path):
+                pass  # The lift holds the admission lock across the unlink and the sync.
+            raise OSError("fixture sync failure")
+
+        with (patch.object(grant, "engineer_gid", ENGINEER_GID),
+              patch.object(admission.durable_file, "sync_directory", side_effect=failed_sync),
+              self.assertRaisesRegex(OSError, "fixture sync failure")):
+            admission.finish(self.path)
+        self.assertEqual(seen, [False])
+        self.assertTrue(guard.exists(), "the guard is back before the lock is released")
+        self.assertEqual(grant.effective(self.path), {0: "root"})
+        admission.finish(self.path)
+        self.assertFalse(guard.exists())
+
+    def test_the_drain_locks_the_protected_inode_without_the_group_database(self):
+        lock = grant.lock_path(self.path)
+        with patch.object(grant, "engineer_gid", side_effect=AssertionError("looked up the group")):
+            admission.drain(self.path)
+            self.assertFalse(lock.exists(), "the drain never creates the lock")
+            lock.touch(mode=0o600)  # Root's, but not yet opened to the listener's group.
+            admission.drain(self.path)
+            lock.chmod(0o666)
+            with self.assertRaisesRegex(grant.LockUnavailable, "protected"):
+                admission.drain(self.path)
+
     def test_python_closure_drains_handlers_and_reports_an_unconfirmed_drain(self):
         guard = grant.guard_path(self.path)
         for existing in (False, True):
@@ -659,13 +695,15 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
 
 
 class PayloadValueTests(unittest.TestCase):
-    """install.sh reads the guard suffix and the staged input budget once, at its top level, with the patterns that
-    engineer_grant and agent_files apply when they load them."""
+    """install.sh reads the guard suffix once, at its top level, and the staged input budget under the installer lock
+    (staged_input_limit), with the patterns that engineer_grant and agent_files apply when they load them."""
 
     def test_the_shell_and_python_accept_the_same_payload_values(self):
         installer = (LIB.parent / "install.sh").read_text()
-        block = re.search(r"(?ms)^# Shared with Python.*?^request_guard=.*?$", installer).group(0)
-        script = ('here=$1 request_grant=/grant\n' + block
+        block = re.search(r"(?ms)^# Shared with lib/engineer_grant.py.*?^request_guard=.*?$", installer).group(0)
+        script = ('here=$1 request_grant=/grant\n' + block + "\n" + shell_lifecycle("staged_input_limit")
+                  + '\nstaged_input_bytes=$(staged_input_limit) || '
+                  + '{ echo "The installer payload is incomplete" >&2; exit 1; }'
                   + '\nprintf "%s %s\\n" "$request_guard" "$staged_input_bytes"\n')
         with tempfile.TemporaryDirectory() as folder:
             lib = Path(folder) / "lib"
@@ -733,7 +771,7 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
 
     def test_snapshot_and_real_grant_commands_across_install_failures_and_reapply(self):
         lifecycle = shell_lifecycle("clean_scratch", "request_files_present", "revoke_request_grant",
-                                    "prepare_request_grant", "finalise_install", "snapshot_config")
+                                    "prepare_request_grant", "finalise_install", "staged_input_limit", "snapshot_config")
         stage_config = shell_lifecycle("snapshot_inputs") + """
 dry_run=false
 snapshot_inputs
@@ -747,7 +785,8 @@ prepare_request_grant || exit
                                  ("unreadable-prepare", False), ("unreadable-registered", False), ("stale-operator", False),
                                  ("stale-retained", True), ("stale-retained", False), ("snapshot", False), ("missing-explicit", False),
                                  ("missing-default", False), ("engineer-registration-prepare", False),
-                                 ("engineer-registration-render", False)):
+                                 ("engineer-registration-render", False), ("budget-missing", False),
+                                 ("budget-malformed", False)):
             with self.subTest(failure=failure, reapply=reapply), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 app, checkout = root / "app", root / "checkout"
@@ -755,6 +794,10 @@ prepare_request_grant || exit
                     (directory / "lib").mkdir(parents=True)
                 if failure != "reader":
                     shutil.copyfile(LIB / "engineer_admission.py", checkout / "lib/engineer_admission.py")
+                if failure == "budget-malformed":
+                    (checkout / "lib/staged-input.bytes").write_text("1 MiB\n")
+                elif failure != "budget-missing":  # An incomplete payload: the budget's file is not there.
+                    shutil.copyfile(LIB / "staged-input.bytes", checkout / "lib/staged-input.bytes")
                 shutil.copyfile(LIB / "engineer_admission.py", app / "lib/engineer_admission.py")
                 etc = root / "etc"
                 etc.mkdir()
@@ -934,6 +977,8 @@ finalise_install "${{options[@]}}"
                     self.assertEqual(result.returncode, admission.INVALID_POLICY, result.stderr)
                 if failure == "snapshot":
                     self.assertTrue(source.is_fifo(), "the regular input was swapped just before opening it")
+                if failure.startswith("budget-"):
+                    self.assertEqual(result.returncode, 9, "die() after revoking, before the snapshot")
                 if failure == "retained-render":
                     self.assertIn(b"Fleet service and model proxy UIDs cannot be", result.stderr)
                 if failure in {"grant", "retained-final"}:
@@ -946,7 +991,7 @@ finalise_install "${{options[@]}}"
                 guarded = {"sync", "cleanup", "grant", "retained-render", "retained-final", "scratch-cleanup",
                            "reader", "snapshot", "oversize", "missing-explicit", "missing-default",
                            "unreadable-prepare", "unreadable-registered", "engineer-registration-prepare",
-                           "engineer-registration-render"}
+                           "engineer-registration-render", "budget-missing", "budget-malformed"}
                 if failure in guarded | {"malformed"}:
                     expected = {0: "root"}
                 if failure in {"off", "guard"}:
