@@ -520,7 +520,6 @@ class PrepareTests(unittest.TestCase):
                     if on:
                         self.assertLess(output.getvalue().index("Chief Engineer: on"),
                                         output.getvalue().index("stock %sudo/%admin rules"))
-                    if on:
                         sudoers.touch()
                         for argv in (prepare, plan):
                             with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError("ss-fleet-engineer")), \
@@ -530,7 +529,6 @@ class PrepareTests(unittest.TestCase):
                 self.assertEqual((work / "stage" / "engineer-sudo").exists(), on)
                 staged = json.loads((work / "stage" / "extra-secrets.json").read_text())["engineer"]
                 self.assertEqual(staged.get("irc-password"), "fixture-engineer-password" if on else None)
-
 
     def test_prepare_removes_a_re_created_accounts_rule_and_plan_changes_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -564,7 +562,6 @@ class PrepareTests(unittest.TestCase):
                 with self.assertRaisesRegex(Invalid, "outside this fleet, so its sudo rule was removed"):
                     runtime.main(["prepare", *inputs, str(work / "stage"), "", "false"])
                 self.assertFalse(rule.exists())
-
 
     @unittest.skipIf(os.geteuid() == 0, "root reads every file")
     def test_a_dry_run_without_root_leaves_what_it_cannot_read_to_the_real_run(self):
