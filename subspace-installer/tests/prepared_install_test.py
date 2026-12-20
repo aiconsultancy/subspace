@@ -194,7 +194,9 @@ class PreparedInstallTest(SourcePreflightCase):
             receipt.unlink()
             os.mkfifo(receipt)
         for name, damage in (("fifo", fifo), ("oversized", lambda receipt: os.truncate(receipt, 1 << 30)),
-                             ("bad UTF-8", lambda receipt: receipt.write_bytes(b'{"files": "\xff"}'))):
+                             ("bad UTF-8", lambda receipt: receipt.write_bytes(b'{"files": "\xff"}')),
+                             # A few KiB, but an integer beyond CPython's digit limit: ValueError, not a decode error.
+                             ("huge integer", lambda receipt: receipt.write_text('{"files": ' + "1" * 5000 + "}"))):
             with self.subTest(name):
                 self.prepare_over_a_refused_receipt(damage, source_tools.BUILD_RECEIPT)
 

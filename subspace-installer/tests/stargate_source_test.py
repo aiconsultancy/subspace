@@ -365,6 +365,38 @@ class SourceTest(SourcePreflightCase):
             source_tools.publish(runtime.APP, self.pending, built)
         self.assertEqual(sorted((runtime.APP / "src").iterdir()), before)
 
+    def test_pruning_never_follows_or_breaks_on_pins_it_cannot_trust(self):
+        first = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
+        stage = self.root / "live-stage"
+        stage.mkdir()
+        (stage / "prepared.json").write_text("{}\n")
+        source_tools.pin(runtime.APP, first, stage)
+        second = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "second")))
+        pins = runtime.APP / "src" / source_tools.PINS
+        # A directory named like a pin, and a pin naming an overlong path component: neither fails pruning, and
+        # the directory is not removed, recursively or at all.
+        odd = pins / f"{second.name}--{'0' * 16}"
+        odd.mkdir()
+        (odd / "kept").write_text("fixture\n")
+        overlong = pins / f"other--{'1' * 16}"
+        overlong.write_text("/" + "a" * 300 + "/stage\n")
+        source_tools.prune(runtime.APP, REPO, self.commit)
+        self.assertTrue(first.is_dir(), "a live pin keeps its generation")
+        self.assertTrue((odd / "kept").is_file())
+        self.assertFalse(overlong.exists(), "a pin naming no usable stage is stale")
+        # A symlinked .pins is never followed: no pin it leads to is read or removed, and no generation is pruned.
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        lure = elsewhere / f"{first.name}--{'2' * 16}"
+        lure.write_text("/missing-stage\n")
+        shutil.rmtree(pins)
+        pins.symlink_to(elsewhere)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            source_tools.prune(runtime.APP, REPO, self.commit)
+        self.assertTrue(first.is_dir() and lure.is_file())
+        self.assertIn("kept every Stargate generation", stderr.getvalue())
+
     def test_repair_uses_local_objects_and_requires_dependencies_and_release(self):
         staged = stage_stargate(REPO, self.commit, self.root / "first")
         complete = self.build(staged)

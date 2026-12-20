@@ -1,6 +1,7 @@
 """Verify a Stargate source, then publish its checkout without changing another source's files."""
 
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
 import http.client
@@ -20,7 +21,7 @@ from urllib.request import urlopen
 import zipfile
 
 import engineer_trust
-from fleet_validate import Invalid, require
+from fleet_validate import Invalid, plain_absolute, require
 
 RECEIPT = ".git/subspace-source"
 CA_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
@@ -32,9 +33,10 @@ ENTRYPOINT = "src/main.ts"
 RELEASES = Path(__file__).resolve().parent / "releases.tsv"
 ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 MAX_BUN_ARCHIVE = 256 << 20
-# The most a receipt may hold: a source receipt is three short lines; a build receipt lists every dependency file
-# (a real generation's is about 5 MiB).
-RECEIPT_LIMITS = {RECEIPT: 4096, BUILD_RECEIPT: 64 << 20}
+# The most a receipt may hold: a source receipt is three short lines; a build receipt lists every dependency file.
+# A real generation's build receipt is about 5.1 MiB; 16 MiB is three times that, room for Stargate's dependencies to
+# grow, while malformed JSON at the cap still parses into a few hundred MiB of objects at most, not gigabytes.
+RECEIPT_LIMITS = {RECEIPT: 4096, BUILD_RECEIPT: 16 << 20}
 
 
 class StargateSourceUnavailable(Invalid):
@@ -215,7 +217,11 @@ def verify_installed(repo, ref, directory, *, bun_digest, published=False):
                              label="Installed Stargate source", trusted=engineer_trust.INSTALLER_OWNERS)
     require_entrypoint(directory)
     try:
-        record = json.loads(read_receipt(directory, BUILD_RECEIPT, engineer_trust.INSTALLER_OWNERS))
+        text = read_receipt(directory, BUILD_RECEIPT, engineer_trust.INSTALLER_OWNERS)
+        try:
+            record = json.loads(text)
+        except (ValueError, RecursionError) as error:  # Also an integer beyond the digit limit, or deep nesting.
+            raise Invalid("The Stargate build receipt is not valid JSON.") from error
         binary, digest = record["bunDigest"], record["lockDigest"]
         asset, name = record["bunAsset"], record["lockName"]
         require(set(record) == {"source", "release", "bunAsset", "bunDigest", "lockDigest", "lockName", "files"}
@@ -229,7 +235,7 @@ def verify_installed(repo, ref, directory, *, bun_digest, published=False):
         require(record["files"] == inventory, "Installed Stargate dependency files differ from the build receipt.")
         require(not published or access,
                 "Installed Stargate files' owners or modes differ from their publication.")
-    except (OSError, KeyError, TypeError, json.JSONDecodeError, RecursionError) as error:
+    except (OSError, KeyError, TypeError) as error:
         raise Invalid("The installed Stargate generation has no readable build receipt.") from error
     files = git(directory, "-c", "core.quotePath=false", "ls-files", "--others", "--directory", "--no-empty-directory")
     require(all(path == "node_modules/" or path.endswith("/node_modules/") for path in files.splitlines()),
@@ -587,24 +593,75 @@ def unpin(app, generation, stage):
     pin_path(app, generation, stage).unlink(missing_ok=True)
 
 
-def live_pin(path):
-    """Whether a pin file's prepared stage still exists; a pin whose stage is gone, or that cannot be read as root's
-    short file (bounded, without blocking), is stale."""
-    text, _ = engineer_trust.read_trusted(path, engineer_trust.INSTALLER_OWNERS, engineer_trust.MAX_LINE_FILE)
-    return text is not None and Path(text.strip()).is_absolute() and (Path(text.strip()) / "prepared.json").is_file()
+PIN_NAME = re.compile(r"[A-Za-z0-9._-]{1,200}--[0-9a-f]{16}")
+
+
+def pin_stage(text):
+    """The prepared stage a pin's text names, or None unless it is a plain absolute path the system can probe."""
+    stage = text.strip()
+    parts = stage.split("/")[1:]
+    if plain_absolute(stage) and len(stage.encode()) < 4096 and all(0 < len(part.encode()) <= 255 for part in parts):
+        return Path(stage)
+    return None
+
+
+def pin_entries(app, *, remove_stale=False):
+    """({pin name: whether its prepared stage still exists}, None) of the regular pin files in app/src/.pins, read as
+    root's short files relative to its directory without following links; ({}, None) without pins; or (None, why)
+    if .pins itself cannot be trusted. Anything else named like a pin is not one, and is left alone. remove_stale
+    unlinks, relative to the same directory, each pin file whose stage is gone."""
+    pins = app / "src" / PINS
+    handle, why = engineer_trust.walk(pins, engineer_trust.INSTALLER_OWNERS, engineer_trust.DIRECTORY)
+    if handle is None:
+        return (None, why) if why else ({}, None)
+    entries = {}
+    try:
+        listing = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=handle)
+        try:
+            for name in os.listdir(listing):
+                if not PIN_NAME.fullmatch(name):
+                    continue
+                try:
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=listing)
+                except OSError:
+                    continue  # A link, or gone.
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid not in engineer_trust.INSTALLER_OWNERS
+                        or info.st_mode & 0o022 or info.st_size > engineer_trust.MAX_LINE_FILE):
+                    os.close(fd)  # A directory or anything else named like a pin is left alone.
+                    continue
+                with os.fdopen(fd, "rb") as stream:
+                    data = stream.read(engineer_trust.MAX_LINE_FILE + 1)
+                try:
+                    stage = pin_stage(data.decode())
+                except UnicodeDecodeError:
+                    stage = None
+                entries[name] = stage is not None and (stage / "prepared.json").is_file()
+                if remove_stale and not entries[name]:
+                    with suppress(OSError):
+                        os.unlink(name, dir_fd=listing)
+        finally:
+            os.close(listing)
+    except OSError as error:
+        return None, f"{pins} cannot be listed: {error.strerror or type(error).__name__}"
+    finally:
+        os.close(handle)
+    return entries, None
 
 
 def pinned(app, generation):
-    """Whether a prepared stage that still exists references generation."""
-    return any(live_pin(path) for path in (app / "src" / PINS).glob(f"{generation.name}--*"))
+    """Whether a prepared stage that still exists references generation; True if the pins cannot be trusted."""
+    entries, _ = pin_entries(app)
+    return entries is None or any(live and name.startswith(f"{generation.name}--") for name, live in entries.items())
 
 
 def prune(app, repo, ref):
-    """Once the selected generation is ready, remove stale pins, then only the selected generation's unpinned
-    peers."""
-    for path in (app / "src" / PINS).glob("*--*"):
-        if not live_pin(path):
-            path.unlink(missing_ok=True)
+    """Once the selected generation is ready, remove stale pin files, then only the selected generation's unpinned
+    peers. If the pins cannot be trusted (.pins a link, say), nothing is removed, and it says why."""
+    entries, why = pin_entries(app, remove_stale=True)
+    if entries is None:
+        print(f"subspace-fleet: kept every Stargate generation: {why}", file=sys.stderr)
+        return
     base = checkout_path(app, repo, ref)
     selected = selected_checkout(app, repo, ref)
     for generation in base.parent.glob(base.name + "-*"):
