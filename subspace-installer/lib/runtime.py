@@ -5,6 +5,7 @@ import base64
 from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
+from enum import Enum, auto
 import difflib
 import fcntl
 import grp
@@ -5313,35 +5314,57 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def check_engineer_identity(*, real):
-    user, home = engineer_account()
-    malformed = None
+class Registration(Enum):
+    ABSENT = auto()
+    OURS = auto()
+    FOREIGN = auto()
+    MALFORMED = auto()
+    UNREADABLE = auto()
+
+
+def engineer_registration(user, home):
+    """The Engineer account's fleet registration, with the error behind MALFORMED or UNREADABLE. The account is
+    created during render, but a malformed record counts before it exists."""
     try:
         try:
             current = pwd.getpwnam(user)
         except KeyError:
-            current = None  # The Engineer's account is created during render, but check an existing record.
+            current = None
         ours = account_matches(user, home, current)
-        if current is None:
-            return False
     except people.BadRegistration as error:
-        malformed = f"Malformed registration of Linux user {user}: {error}"
-        ours = False
+        return Registration.MALFORMED, error
     except (OSError, ValueError) as error:
-        if real or not isinstance(error, PermissionError):
+        return Registration.UNREADABLE, error
+    if current is None:
+        return Registration.ABSENT, None
+    return (Registration.OURS if ours else Registration.FOREIGN), None
+
+
+def check_engineer_identity(*, real):
+    """Whether a plan leaves the check to the real run. A foreign or malformed registration raises, a real run
+    revoking the Engineer's sudo first."""
+    user, home = engineer_account()
+    match engineer_registration(user, home):
+        case (Registration.ABSENT | Registration.OURS, _):
+            return False
+        case (Registration.UNREADABLE, error) if real or not isinstance(error, PermissionError):
             raise people.IdentityError(f"Cannot read the registration of Linux user {user}.") from error
-        ours = None
-    if ours is False:
-        if real:
-            try:
-                engineer_install.revoke_sudo()
-            except (OSError, Invalid) as error:
-                print(f"subspace-fleet: Could not remove the Chief Engineer's sudo rule: {error}", file=sys.stderr)
-            else:
-                raise people.IdentityError(malformed or f"Linux user {user} is outside this fleet, so its sudo rule "
-                                            "was removed. Resolve the account collision.")
-        raise people.IdentityError(malformed or f"Linux user {user} is outside this fleet. Resolve the account collision.")
-    return ours is None
+        case (Registration.UNREADABLE, _):
+            return True
+        case (Registration.MALFORMED, error):
+            problem = revoked = f"Malformed registration of Linux user {user}: {error}"
+        case _:
+            problem = f"Linux user {user} is outside this fleet. Resolve the account collision."
+            revoked = (f"Linux user {user} is outside this fleet, so its sudo rule was removed. "
+                       "Resolve the account collision.")
+    if real:
+        try:
+            engineer_install.revoke_sudo()
+        except (OSError, Invalid) as error:
+            print(f"subspace-fleet: Could not remove the Chief Engineer's sudo rule: {error}", file=sys.stderr)
+        else:
+            raise people.IdentityError(revoked)
+    raise people.IdentityError(problem)
 
 
 def engineer_preflight(*, real):
@@ -5992,18 +6015,15 @@ def prepare_flags(verb, tail):
     return "--no-systemd" not in flags, "--reapply" in flags, positional
 
 
-CLOSE_ADMISSION_FOR = {"prepare", "render", "commission-staged"}
-
-
 def main(args):
     verb, *tail = args
     stage = None
     if verb == "commission":
         stage, tail = stage_arg(tail)
-        if stage is not None:
-            verb = "commission-staged"
+    # The verbs of a real install close admission on an identity error; a plan or maintenance cannot.
+    closes = verb in {"prepare", "render"} or (verb == "commission" and stage is not None)
     boundary = (engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError)
-                if verb in CLOSE_ADMISSION_FOR else nullcontext())
+                if closes else nullcontext())
     with boundary:
         run_command(verb, tail, stage=stage)
 
@@ -6208,7 +6228,7 @@ def run_command(verb, tail, *, stage=None):
         render_command(tail)
     elif verb == "usage-guard-summary":
         usage_guard_summary(tail)
-    elif verb in {"commission", "commission-staged"}:
+    elif verb == "commission":
         existing = tail[1:] == ["existing"]
         commission(tail[0] == "true", existing=existing,
                    restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None, stage=stage)

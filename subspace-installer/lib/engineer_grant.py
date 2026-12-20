@@ -26,8 +26,21 @@ MODE = 0o644
 LOCK_GROUP = ENGINEER_USER
 SHARED_WAIT = 0.25  # Seconds; bound the time a waiting listener holds SQLite's writer slot.
 EXCLUSIVE_WAIT = 15.0
-# The bootstrap shell must be able to raise the same guard before Python is available.
-GUARD_SUFFIX = Path(__file__).with_name("engineer-admission.guard").read_text(encoding="ascii").strip()
+
+
+class GuardSuffixInvalid(ValueError):
+    """lib/engineer-admission.guard does not hold the suffix the shell would accept."""
+
+
+def guard_suffix(source=Path(__file__).with_name("engineer-admission.guard")):
+    """The bootstrap shell raises the same guard before Python is available; read its first line as install.sh does."""
+    line, newline, _ = source.read_text(encoding="ascii").partition("\n")
+    if not newline or not re.fullmatch(r"\.[a-z]+", line):
+        raise GuardSuffixInvalid(f"{source} must start with a line such as .publishing")
+    return line
+
+
+GUARD_SUFFIX = guard_suffix()
 
 
 class LockBusy(OSError):

@@ -1110,14 +1110,12 @@ esac
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         revoke_requests = re.search(r"^revoke_request_grant\(\) \{.*?^\}$", script, re.M | re.S).group(0)
-        guard = re.search(r"^guard_request_grant\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         function = re.search(r"^uninstall\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         self.assertLess(function.index("revoke_engineer_sudo"), function.index('rm -rf -- "$app"'))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name in ("app", "etc", "state", "sudoers.d", "bin", "vm", "lib"):
                 (root / name).mkdir()
-            shutil.copyfile(Path(__file__).resolve().parents[1] / "lib/engineer-admission.guard", root / "lib/engineer-admission.guard")
             (root / "vm/private_network.py").write_text(f'''from pathlib import Path
 import sys
 assert sys.argv[1:] == ["remove", "--no-systemd"]
@@ -1130,7 +1128,8 @@ assert grant.is_file() and grant.with_suffix('.json.publishing').is_file()
                 path.write_text("fixture\n")
             program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
                                   "request_grant=$etc/engineer-requests.json",
-                                  "no_systemd=true", 'die() { printf "%s\\n" "$*" >&2; exit 1; }', revoke_requests, guard,
+                                  "request_guard=$etc/engineer-requests.json.publishing",
+                                  "no_systemd=true", 'die() { printf "%s\\n" "$*" >&2; exit 1; }', revoke_requests,
                                   '''python3() { if [[ ${*: -1} == drain ]]; then return 1; fi; command python3 "$@"; }
 cat() { if [[ $* == /proc/1/comm ]]; then echo fixture-init; else command cat "$@"; fi; }
 rm() {
@@ -1166,7 +1165,7 @@ rm() {
             self.assertTrue(path.exists())
             subprocess.run(run, check=True, capture_output=True, env=environment)
             self.assertEqual(sorted(path.name for path in root.rglob("*") if path.is_file()),
-                             ["90-other", "engineer-admission.guard", "private_network.py"])
+                             ["90-other", "private_network.py"])
 
     def test_install_with_engineer_off_revokes_sudo_even_if_the_next_step_fails(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()

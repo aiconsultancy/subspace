@@ -323,8 +323,7 @@ class RequestsTest(Fixture):
         with lock.open("rb") as stalled:
             engineer_grant.fcntl.flock(stalled, engineer_grant.fcntl.LOCK_SH)
             # Keep the actual contention but shorten the wait in the Python drainer.
-            shell = '''
-etc=$1 request_grant=$2 here=$3 python=$4
+            shell = f'etc=$1 request_grant=$2 request_guard=$2{engineer_grant.GUARD_SUFFIX} here=$3 python=$4' + '''
 python3() {
     "$python" -B -c 'import os, sys
 from pathlib import Path
@@ -340,7 +339,7 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
             result = subprocess.run(["bash", "-euc", shell + "\nrevoke_request_grant", "fixture", self.path, self.grant_file,
                                      Path(__file__).resolve().parents[1], sys.executable],
                                     capture_output=True, text=True, timeout=5)
-            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.returncode, 0, "a durable guard is a revocation; the drain only warns")
             self.assertIn("handler drain could not be confirmed", result.stderr)
             self.assertEqual(engineer_grant.read_file(self.grant_file), GRANT)
             conn, sent = self.handle(submission())
@@ -351,10 +350,11 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
     def test_a_guard_sync_failure_reports_unconfirmed_closure_before_any_drain(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = script[script.index("revoke_request_grant() {"):script.index("prepare_request_grant() {")]
-        shell = 'etc=$1 request_grant=$2 here=$3\nsync() { return 13; }\npython3() { exit 9; }\n' + revoke
+        shell = (f'etc=$1 request_grant=$2 request_guard=$2{engineer_grant.GUARD_SUFFIX} here=$3\n'
+                 'sync() { return 13; }\npython3() { exit 9; }\n' + revoke)
         result = subprocess.run(["bash", "-euc", shell + "\nrevoke_request_grant", "fixture", self.path, self.grant_file,
                                  Path(__file__).resolve().parents[1]], capture_output=True, text=True, timeout=5)
-        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Could not durably raise the Engineer admission guard", result.stderr)
         self.assertEqual(engineer_grant.read_file(self.grant_file), GRANT)
         self.assertTrue(engineer_grant.guard_path(self.grant_file).exists())

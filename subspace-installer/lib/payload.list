@@ -32,6 +32,7 @@ lib/engineer_install.py lib/engineer_install.py 0755
 lib/people.py lib/people.py 0644
 lib/engineer_grant.py lib/engineer_grant.py 0644
 lib/engineer-admission.guard lib/engineer-admission.guard 0644
+lib/staged-input.bytes lib/staged-input.bytes 0644
 lib/engineer_admission.py lib/engineer_admission.py 0644
 lib/durable_file.py lib/durable_file.py 0644
 lib/engineer_launcher.py lib/engineer_launcher.py 0755

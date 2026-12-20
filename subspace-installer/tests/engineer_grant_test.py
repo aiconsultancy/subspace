@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 from engineer_install_test import enabled
-from agent_files import MAX_BYTES, read_staged_json
+from agent_files import MAX_BYTES, InputBudgetInvalid, input_budget, read_staged_json
 import durable_file
 import engineer_admission as admission
 import engineer_grant as grant
@@ -44,8 +44,10 @@ def write_json(path, data):
 
 
 def shell_lifecycle(*names):
+    """The named install.sh functions, after the values its top level reads from the payload (PayloadValueTests)."""
     installer = (LIB.parent / "install.sh").read_text()
-    return "\n".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}", installer).group(0) for name in names)
+    values = f"request_guard=${{request_grant:-}}{grant.GUARD_SUFFIX}\nstaged_input_bytes={MAX_BYTES}\n"
+    return values + "\n".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}", installer).group(0) for name in names)
 
 
 class GrantTests(unittest.TestCase):
@@ -90,7 +92,8 @@ class GrantTests(unittest.TestCase):
         isolated = self.root / "minimal"
         isolated.mkdir()
         for name in ("durable_file.py", "engineer_admission.py", "engineer_grant.py", "fleet_validate.py",
-                     "engineer_model.py", "people.py", "agent_files.py", "engineer-admission.guard"):
+                     "engineer_model.py", "people.py", "agent_files.py", "engineer-admission.guard",
+                     "staged-input.bytes"):
             shutil.copyfile(LIB / name, isolated / name)
         runner = """
 import os, sys
@@ -634,6 +637,37 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
             self.assertEqual(grant.effective(self.path), {})
 
 
+class PayloadValueTests(unittest.TestCase):
+    """install.sh reads the guard suffix and the staged input budget once, at its top level, with the patterns that
+    engineer_grant and agent_files apply when they load them."""
+
+    def test_the_shell_and_python_accept_the_same_payload_values(self):
+        installer = (LIB.parent / "install.sh").read_text()
+        block = re.search(r"(?ms)^# Shared with Python.*?^request_guard=.*?$", installer).group(0)
+        script = ('here=$1 request_grant=/grant\n' + block
+                  + '\nprintf "%s %s\\n" "$request_guard" "$staged_input_bytes"\n')
+        with tempfile.TemporaryDirectory() as folder:
+            lib = Path(folder) / "lib"
+            lib.mkdir()
+            for name in ("engineer-admission.guard", "staged-input.bytes"):
+                shutil.copyfile(LIB / name, lib / name)
+            run = ["bash", "-euc", script, "fixture", folder]
+            accepted = subprocess.run(run, capture_output=True, text=True, timeout=5)
+            self.assertEqual(accepted.stdout, f"/grant{grant.GUARD_SUFFIX} {MAX_BYTES}\n", accepted.stderr)
+            for name, text, error, load in (
+                    ("engineer-admission.guard", ".Publishing\n", grant.GuardSuffixInvalid, grant.guard_suffix),
+                    ("engineer-admission.guard", ".publishing", grant.GuardSuffixInvalid, grant.guard_suffix),
+                    ("staged-input.bytes", "01048576\n", InputBudgetInvalid, input_budget)):
+                with self.subTest(name=name, text=text):
+                    (lib / name).write_text(text)
+                    refused = subprocess.run(run, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(refused.returncode, 1)
+                    self.assertIn("installer payload is incomplete", refused.stderr)
+                    with self.assertRaises(error):
+                        load(lib / name)
+                    shutil.copyfile(LIB / name, lib / name)
+
+
 class LifecycleTests(unittest.TestCase):
     def test_shell_snapshot_has_the_same_exact_byte_budget_as_the_staged_reader(self):
         lifecycle = shell_lifecycle("snapshot_config") + '\nsnapshot_config "$1" "$2"\n'
@@ -650,7 +684,7 @@ class LifecycleTests(unittest.TestCase):
                         self.assertEqual(read_staged_json(staged, owner=os.getuid()), {})
 
     def test_shell_before_python_distinguishes_denied_lookup_from_absence(self):
-        lifecycle = shell_lifecycle("request_files_present", "revoke_request_grant", "guard_request_grant", "prepare_request_grant")
+        lifecycle = shell_lifecycle("request_files_present", "revoke_request_grant", "prepare_request_grant")
         script = '''
 etc=$1 request_grant=$1/engineer-requests.json here=${1%/*}
 command() { if [[ $* == '-v python3' ]]; then return 1; fi; builtin command "$@"; }
@@ -663,7 +697,6 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
             identity = {"user": "nobody", "group": "nogroup", "extra_groups": []} if os.getuid() == 0 else {}
             root.chmod(0o755)
             (root / "lib").mkdir(mode=0o755)
-            shutil.copyfile(LIB / "engineer-admission.guard", root / "lib/engineer-admission.guard")
             self.assertEqual(subprocess.run(args, capture_output=True, timeout=5, **identity).returncode, 0)
             etc.mkdir()
             (etc / grant.FILENAME).write_text(GRANT_TEXT)
@@ -680,7 +713,7 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
     def test_snapshot_and_real_grant_commands_across_install_failures_and_reapply(self):
         installer = (LIB.parent / "install.sh").read_text()
         lifecycle = shell_lifecycle("clean_scratch", "request_files_present", "revoke_request_grant",
-                                    "guard_request_grant", "prepare_request_grant", "finalise_install", "snapshot_config")
+                                    "prepare_request_grant", "finalise_install", "snapshot_config")
         start = installer.index("    scratch=$(mktemp -d) ||")
         stage_config = dedent(installer[start:installer.index("    check_secrets_directory\n", start)])
         for failure, reapply in (("bootstrap", False), ("check", False), ("activation", False),
@@ -699,7 +732,6 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
                     (directory / "lib").mkdir(parents=True)
                 if failure != "reader":
                     shutil.copyfile(LIB / "engineer_admission.py", checkout / "lib/engineer_admission.py")
-                shutil.copyfile(LIB / "engineer-admission.guard", checkout / "lib/engineer-admission.guard")
                 shutil.copyfile(LIB / "engineer_admission.py", app / "lib/engineer_admission.py")
                 etc = root / "etc"
                 etc.mkdir()

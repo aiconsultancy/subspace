@@ -4304,14 +4304,14 @@ class PayloadInstallTests(unittest.TestCase):
         lock_and_load = script[start:script.index("\n    check_secrets_directory\n", start)]
         program = ('here=$1 etc=$1 config=$1/source.json action=install wait_for_install_lock=false\n'
                    'export TMPDIR=$1\n'
-                   'request_grant=$etc/engineer-requests.json\n'
+                   'request_grant=$etc/engineer-requests.json staged_input_bytes=64\n'
+                   'request_guard=$etc/engineer-requests.json.publishing\n'
                    'die() { printf "%s\\n" "$*" >&2; exit 1; }\n'
                    + lock_and_load.replace("/run/lock/subspace-fleet.lock", '"$1/install.lock"')
                    + '\nfi\necho unexpected >&2; exit 9\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "install.lock").open("w") as lock:
             lib = Path(folder) / "lib"
             lib.mkdir()
-            shutil.copyfile(Path(runtime.__file__).with_name("engineer-admission.guard"), lib / "engineer-admission.guard")
             (Path(folder) / "source.json").write_text("{}\n")
             grant = Path(folder) / "engineer-requests.json"
             guard = runtime.engineer_grant.guard_path(grant)
@@ -4433,6 +4433,9 @@ class PayloadInstallTests(unittest.TestCase):
             # The installer normally pins PATH; substitute only that line to emulate a minimal host.
             fixture = root / "install.sh"
             fixture.write_text(re.sub(r"^export PATH=.*$", "export PATH", script, count=1, flags=re.M))
+            (root / "lib").mkdir()
+            for name in ("engineer-admission.guard", "staged-input.bytes"):
+                shutil.copyfile(Path(runtime.__file__).with_name(name), root / "lib" / name)
             config = root / "fleet.json"
             config.write_text("{}")
             result = subprocess.run([shutil.which("bash"), fixture, "--config", config, "--dry-run"],

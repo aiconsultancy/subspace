@@ -13,7 +13,21 @@ from fleet_validate import Invalid, require
 
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
-MAX_BYTES = 1024 * 1024
+
+
+class InputBudgetInvalid(ValueError):
+    """lib/staged-input.bytes does not hold the byte budget install.sh would accept."""
+
+
+def input_budget(source=Path(__file__).with_name("staged-input.bytes")):
+    """The staged input budget, shared with install.sh's snapshot; read its first line as the shell does."""
+    line, newline, _ = source.read_text(encoding="ascii").partition("\n")
+    if not newline or not re.fullmatch(r"[1-9][0-9]{0,9}", line):
+        raise InputBudgetInvalid(f"{source} must start with a positive byte count")
+    return int(line)
+
+
+MAX_BYTES = input_budget()
 
 
 def private_file(path, optional=False, dir_fd=None, *, owner=None):

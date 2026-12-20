@@ -29,6 +29,15 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 app=/opt/subspace-fleet
 etc=/etc/subspace-fleet
 request_grant=$etc/engineer-requests.json
+# Shared with Python (lib/engineer_grant.py and lib/agent_files.py), which validates them with the same patterns.
+if ! IFS= read -r request_guard_suffix < "$here/lib/engineer-admission.guard" ||
+    [[ ! $request_guard_suffix =~ ^\.[a-z]+$ ]] ||
+    ! IFS= read -r staged_input_bytes < "$here/lib/staged-input.bytes" ||
+    [[ ! $staged_input_bytes =~ ^[1-9][0-9]{0,9}$ ]]; then
+    printf 'subspace-fleet: The installer payload is incomplete; reinstall it.\n' >&2
+    exit 1
+fi
+request_guard=$request_grant$request_guard_suffix
 state=/var/lib/subspace-fleet
 docker_gpg_sha256=1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
 action=install
@@ -161,26 +170,17 @@ acquire_install_lock() {
     fi
 }
 revoke_request_grant() {
-    # 0: guarded and drained; 1: guarded, drain unconfirmed; 2: could not durably close admission.
-    local suffix
-    if ! IFS= read -r suffix < "$here/lib/engineer-admission.guard" || [[ ! $suffix =~ ^\.[a-z]+$ ]]; then return 2; fi
-    request_guard=$request_grant$suffix
+    # Succeeds once the guard is durable; an unconfirmed drain of existing handlers is reported, not failed.
     if ! mkdir -p -- "$etc" ||
         ! { (set -o noclobber; : > "$request_guard") 2>/dev/null || [[ -e $request_guard || -L $request_guard ]]; } ||
         ! sync -- "$etc"; then
         printf 'subspace-fleet: Could not durably raise the Engineer admission guard.\n' >&2
-        return 2
+        return 1
     fi
     # New non-root requests are already refused. Give existing handlers a bounded drain using the shared lock.
-    if command -v python3 >/dev/null && python3 -B "$here/lib/engineer_admission.py" drain; then return 0; fi
-    printf 'subspace-fleet: Non-root Engineer admissions are guarded; the handler drain could not be confirmed.\n' >&2
-    return 1
-}
-
-guard_request_grant() {
-    local status=0
-    revoke_request_grant || status=$?
-    (( status == 0 || status == 1 ))
+    command -v python3 >/dev/null && python3 -B "$here/lib/engineer_admission.py" drain ||
+        printf 'subspace-fleet: %s\n' >&2 \
+            'Non-root Engineer admissions are guarded; the handler drain could not be confirmed.'
 }
 request_files_present() {
     # Unlike Bash's file tests, lstat distinguishes absence from denied access. perl-base is Essential.
@@ -198,7 +198,7 @@ prepare_request_grant() {
     else code=$?
     fi
     if [[ $code == "$invalid_policy" ]]; then return "$code"; fi
-    guard_request_grant || die 'Could not durably revoke the local Engineer request grant.'
+    revoke_request_grant || die 'Could not durably revoke the local Engineer request grant.'
     printf 'subspace-fleet: Could not prepare Engineer admissions; non-root requests are closed.\n' >&2
     return "$code"
 }
@@ -229,16 +229,17 @@ snapshot_config() {
             print $bytes or exit 1;
         }
         close(STDOUT) or exit 1;
-    ' -- "$1" 1048576 > "$2"  # agent_files.MAX_BYTES, also enforced by the staged readers.
+    ' -- "$1" "$staged_input_bytes" > "$2"  # agent_files.MAX_BYTES, also enforced by the staged readers.
 }
 
 acquire_install_lock /run/lock/subspace-fleet.lock
 if [[ $action != uninstall ]]; then
-    scratch=$(mktemp -d) || { guard_request_grant || die 'Could not revoke the local Engineer request grant.'; die 'Could not stage fleet inputs.'; }
+    scratch=$(mktemp -d) || { revoke_request_grant || die 'Could not revoke the local Engineer request grant.'; die 'Could not stage fleet inputs.'; }
     # Narrow and prepare must see the same policy; a later source edit belongs to the next install.
     if ! snapshot_config "$config" "$scratch/input-fleet.json"; then
-        guard_request_grant || die 'Could not revoke the local Engineer request grant.'
-        die 'Could not snapshot the fleet config; supply a readable regular file no larger than 1 MiB with --config.'
+        revoke_request_grant || die 'Could not revoke the local Engineer request grant.'
+        die "Could not snapshot the fleet config; supply a readable regular file no larger than" \
+            "$staged_input_bytes bytes with --config."
     fi
     config=$scratch/input-fleet.json
     prepare_request_grant || exit
@@ -315,7 +316,7 @@ uninstall() {
     local unit pid1 failed=false
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
-    guard_request_grant ||
+    revoke_request_grant ||
         { printf 'subspace-fleet: Could not revoke the local Engineer request grant.\n' >&2; failed=true; }
     revoke_engineer_sudo || { printf 'subspace-fleet: Could not revoke the Chief Engineer sudo rule.\n' >&2; failed=true; }
     if "$failed"; then die 'Uninstall stopped before teardown because access revocation failed.'; fi
