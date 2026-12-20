@@ -851,50 +851,81 @@ else:
                     ': > "$isolation"',
                     'rollback_unit=test-rollback; active_rollback_unit() { echo "$rollback_unit"; }',
                     'lock_state() { :; }; finish_confirmation() { :; }; cancel_rollback() { :; }; stop_rollback_timer() { :; }; sync() { :; }',
-                    'say() { :; }; sshd() { return 1; }; restore_pending() { rm -- "$pending"; }',
+                    'say() { :; }; in_recovery() { return 1; }; restore_pending() { rm -- "$pending"; }',
                     'systemctl() { echo "$*"; }; nft() { echo "restore rules"; }; delete_table() { echo "remove rules"; }',
+                    'finish_recovery() { if [[ -f $rules ]]; then nft -f "$rules"; else delete_table subspace_lockdown; fi; }',
                     *(function.replace("/etc/systemd/system/", '$state/') for function in functions),
                     f"rollback {'--from-timer' if pending else ''}",
                 ]), "bash", str(root)], capture_output=True, check=True, text=True)
                 self.assertEqual(result.stdout.splitlines(), [f"{action} {private_network.UNIT.name}", firewall])
 
     def test_only_a_completed_recovery_is_a_verified_rollback(self):
-        # The sshd settings are restored, then the rules reload fails: confirm-id reports an unknown outcome (1), not
-        # a verified rollback (42), until a later rollback finishes the recovery.
+        # A failed record sync, rules reload or sshd validation cannot certify rollback. A retry must first finish
+        # recovery, before a fresh apply can touch anything.
         source = (VM / "lockdown.sh").read_text()
         functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group() for name in
-                     ("stop_private_ingress", "restore_pending", "rollback", "confirmed_id", "awaiting_confirmation")]
+                     ("stop_private_ingress", "restore_pending", "finish_recovery", "rollback", "boot", "apply",
+                      "confirmed_id", "awaiting_confirmation")]
+        functions.append(re.search(r"^in_recovery\(\).*?$", source, re.M).group())
         functions.append(re.search(r"^confirm_id\(\) \(.*?^\)$", source, re.M | re.S).group())
         ident = "fedcba9876543210"
         body = r'''
-state=$1 pending=$1/pending.nft rules=$1/rules.nft backup=$1/backup recovering=$1/recovering
+state=$1 pending=$1/pending.nft rules=$1/rules.nft backup=$1/backup recovering=$1/recovering isolation=$1/isolation
 sshd_conf=$1/sshd.conf private_ingress_unit=fixture.service rollback_unit=fixture
-lock_state() { :; }; finish_confirmation() { :; }; cancel_rollback() { :; }; sync() { :; }; say() { :; }
-die() { echo "$*" >&2; exit 1; }; systemctl() { :; }; sshd() { :; }; reload_sshd() { :; }
-nft() { if [[ $1 == -f ]]; then [[ -e $state/reloads ]]; fi; }
+lock_state() { :; }; finish_confirmation() { :; }; cancel_rollback() { touch "$state/timer-stopped"; }; say() { :; }
+active_rollback_unit() { echo fixture; }; ensure_nft() { :; }
+die() { echo "$*" >&2; exit 1; }; reload_sshd() { :; }
+sync() { [[ ! -e $state/fail-sync ]]; }
+systemctl() { [[ $1 != is-active || ! -e $state/timer-stopped ]]; }
+sshd() { [[ $1 == -t && ! -e $state/fail-sshd ]]; }
+nft() { [[ $1 != -f || ! -e $state/fail-rules ]]; }
+parse() { touch "$state/apply-entered"; die 'fixture stops after the recovery gate'; }
 '''
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+        def attempt(failure, root):
             (root / "rules.nft").write_text("# lockdown-id 0123456789abcdef\nold rules\n")
             (root / "pending.nft").write_text("new rules\n")
             (root / "pending.id").write_text(ident + "\n")
             (root / "sshd.conf").write_text("new settings\n")
             (root / "backup").write_text("old settings\n")
+            if failure == "create":
+                # Refuse the record rather than following an entry that is not a regular file.
+                (root / "recovering").mkdir()
+            else:
+                (root / f"fail-{failure}").touch()
 
             def run(*commands):
                 return subprocess.run(["bash", "-euc", "\n".join([body, *functions, *commands]), "fixture", root],
                                       capture_output=True, text=True, timeout=5)
 
             self.assertNotEqual(run("rollback").returncode, 0)
-            self.assertEqual((root / "sshd.conf").read_text(), "old settings\n", "the sshd settings were restored")
+            expected = "new settings\n" if failure in {"create", "sync"} else "old settings\n"
+            self.assertEqual((root / "sshd.conf").read_text(), expected)
             self.assertTrue((root / "recovering").exists())
             result = run(f"confirm_id {ident}")
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("still in progress", result.stderr)
-            (root / "reloads").touch()
-            self.assertEqual(run("rollback").returncode, 0)
+            if failure == "rules":
+                refused = run('apply "$state"')
+                self.assertEqual(refused.returncode, 1, refused.stderr)
+                self.assertIn("sudo subspace-setup lockdown rollback", refused.stderr)
+                self.assertFalse((root / "apply-entered").exists())
+                self.assertFalse((root / "pending.nft").exists())
+            if failure == "create":
+                (root / "recovering").rmdir()
+                self.assertEqual(run(f"confirm_id {ident}").returncode, 1, "the failed rollback stopped its timer")
+            else:
+                (root / f"fail-{failure}").unlink()
+            if failure == "rules":
+                self.assertIn("fixture stops after the recovery gate", run('apply "$state"').stderr)
+                self.assertTrue((root / "apply-entered").is_file())
+            else:
+                self.assertEqual(run("boot" if failure == "sshd" else "rollback").returncode, 0)
             self.assertFalse((root / "recovering").exists())
             self.assertEqual(run(f"confirm_id {ident}").returncode, 42, "now a verified rollback")
+
+        for failure in ("create", "sync", "sshd", "rules"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                attempt(failure, Path(directory))
 
     def test_an_interrupted_rollback_retry_keeps_at_least_one_armed_timer(self):
         source = (VM / "lockdown.sh").read_text()
@@ -980,6 +1011,7 @@ cancel_rollback() {
                 body = r'''
 state=$1 pending=$1/pending.nft rules=$1/rules.nft backup=$1/backup recovering=$1/recovering interruption=$2
 lock_state() { :; }; systemctl() { :; }; nft() { :; }; say() { :; }; die() { echo "$*" >&2; exit 1; }
+in_recovery() { return 1; }; active_rollback_unit() { echo fixture; }
 cancel_rollback() { :; }
 sync() { if [[ $interruption == sync-error && $pending -ef $rules ]]; then return 42; fi; }
 mv() {

@@ -183,6 +183,7 @@ class PayloadTests(PayloadFixture):
         profile.mkdir()
         (state / "local-demo-port").write_text("23456\n")
         (profile / "connection.json").mkdir()  # Publication stops on its final profile write.
+        (state / "local-demo-profile").write_text(f"{profile}\n")  # The legacy profile was only partly written.
         receipt = self.work / "demo-result.json"
         receipt.write_text(json.dumps({"address": "100.64.0.1", "controlCA": "fixture", "fleetCA": "fixture"}))
         entry = r'''
@@ -193,6 +194,9 @@ local_demo_forward() { [ "${FAIL_FORWARD:-0}" = 0 ]; }
 write_private() { local dest=$1; shift 2; "$@" > "$dest"; }
 die() { echo "$*" >&2; exit 1; }
 '''
+        inspected = subprocess.run(["bash", "-euc", entry + helpers + '\nread_local_demo_profile\nprintf "%s" "$demo_state"',
+                                    "fixture", state, profile, receipt], capture_output=True, timeout=5, check=True)
+        self.assertEqual(inspected.stdout, b"publishing")
         argv = ["bash", "-euc", entry + helpers + '\ncheck_local_demo_profile\nfinish_local_demo "$receipt"',
                 "fixture", state, profile, receipt]
         failed = subprocess.run(argv, capture_output=True, timeout=5)
@@ -207,6 +211,10 @@ die() { echo "$*" >&2; exit 1; }
         self.assertEqual(retried.returncode, 0, retried.stderr)
         self.assertEqual((state / "local-demo-profile").read_text(), f"ready\n{profile}\n")
         self.assertTrue((profile / "connection.json").is_file())
+        (state / "local-demo-profile").write_text(f"{profile}\n")
+        inspected = subprocess.run(["bash", "-euc", entry + helpers + '\nread_local_demo_profile\nprintf "%s" "$demo_state"',
+                                    "fixture", state, profile, receipt], capture_output=True, timeout=5, check=True)
+        self.assertEqual(inspected.stdout, b"ready")
 
     def test_a_failure_before_the_lockdown_reports_it_and_removes_the_upload(self):
         secret = self.work / "database-url"
@@ -684,6 +692,42 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("did not finish its last setup", result.stdout + result.stderr)
                 self.assertFalse(log.exists(), "unready route is refused before reaching SSH")
+
+    def test_main_s_name_only_binding_upgrades_only_at_the_fleets_original_endpoint(self):
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            with self.subTest(powershell=powershell):
+                if powershell:
+                    self.powershell_host()
+                fleet, profile = self.irc_fleet()
+                binding = fleet / "irc-target"
+                binding.write_text("example\n")
+                server = self.home / "targets/example/summary.env"
+                server.write_text("SUBSPACE_IRC_HOST=moved.example.com\nSUBSPACE_IRC_PORT=6697\n")
+                refused = self.desktop(powershell, profile)
+                output = "".join(refused.communicate(timeout=30))
+                self.assertNotEqual(refused.returncode, 0, output)
+                self.assertIn("legacy IRC server has moved", output)
+                self.assertEqual(binding.read_text(), "example\n")
+                self.assertFalse(profile.exists())
+                server.write_text("SUBSPACE_IRC_HOST=IRC.Example.COM\nSUBSPACE_IRC_PORT=06697\n")
+                upgraded = self.desktop(powershell, profile)
+                output = "".join(upgraded.communicate(timeout=30))
+                self.assertEqual(upgraded.returncode, 0, output)
+                self.assertEqual(binding.read_text(), "example\nirc.example.com\n6697\n")
+                network, = json.loads((profile / "irc/config.json").read_text())["networks"]
+                self.assertEqual((network["id"], network["host"], network["port"]), ("example", "irc.example.com", 6697))
+
+    def test_bash_does_not_ignore_extra_or_unterminated_binding_lines(self):
+        fleet, profile = self.irc_fleet()
+        for text in ("example\nirc.example.com\n6697", "example\nirc.example.com\n6697\nextra", "example\nirc.example.com\n6697\n\n"):
+            with self.subTest(text=text):
+                (fleet / "irc-target").write_text(text)
+                run = self.desktop(False, profile)
+                output = "".join(run.communicate(timeout=30))
+                self.assertNotEqual(run.returncode, 0, output)
+                self.assertIn("Invalid saved IRC binding", output)
 
     def test_moves_do_not_require_the_old_saved_irc_server_to_be_ready(self):
         for powershell in (False, True):

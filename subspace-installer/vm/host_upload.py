@@ -27,7 +27,6 @@ RECEIPT, RUNNING, APPLYING, NO_LOCKDOWN, STOPPED = "lockdown-confirmation", "run
 LOCKDOWN_ROLLBACK_SECONDS = 180
 # Two fresh connections (35 seconds each, remote limits 5 and 15 seconds in both hosts), plus ten seconds' margin.
 CONFIRMATION_SECONDS = 80
-deadline_armed = False  # Setup is serial under its VM lock.
 # The options a host may give a file from its upload (HostInputs.import_): None for a run-only input, which setup
 # reads where the host put it, on this run only, so removing the upload removes it however setup ends; otherwise the
 # saved answer, as a path of keys, that names the persistent copy. irc_ca and database_ca_file are public CA
@@ -112,6 +111,7 @@ class SetupResults:
     """A VM-local run still applies and audits its firewall but has no host to report to."""
 
     from_host = False
+    armed = False
 
     def __enter__(self):
         return self
@@ -149,6 +149,10 @@ class HostResults(SetupResults):
     """One admitted host upload's receipt and results, under the setup lock."""
 
     from_host = True
+
+    @property
+    def armed(self):
+        return self.deadline is not None
 
     def __init__(self, upload, owner):
         self.upload, self.owner = upload, owner
@@ -193,10 +197,8 @@ class HostResults(SetupResults):
         """Call just before lockdown.sh apply, which may start its rollback timer: from then on this process group is
         killed CONFIRMATION_SECONDS before the window can end, unless setup exits first. The
         deadline is provisional until confirmation() gives the one the lockdown reported, which is no earlier."""
-        global deadline_armed
-        require(not deadline_armed, "The lockdown deadline is already armed.")
+        require(not self.armed, "The lockdown deadline is already armed.")
         self.deadline = arm_deadline(time.monotonic() + LOCKDOWN_ROLLBACK_SECONDS - CONFIRMATION_SECONDS, self.upload)
-        deadline_armed = True
         self.receipt(APPLYING)
 
     def confirmation(self, lockdown_id, rollback=None, monotonic=None):
@@ -217,11 +219,9 @@ class HostResults(SetupResults):
         self.receipt("off" if lockdown_id is None else lockdown_id if rollback is None else f"{lockdown_id} {rollback}")
 
     def end_deadline(self):
-        global deadline_armed
         if self.deadline is not None:
             os.close(self.deadline)
             self.deadline = None
-            deadline_armed = False
 
     def artifact(self, name, produce):
         """A result file the host finishes with, from produce(), which runs only for a run with an upload. One that

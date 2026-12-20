@@ -917,32 +917,47 @@ function Test-IrcEndpoint($Summary, $Route) {
 }
 
 function Read-IrcBinding {
-    if ($IrcTarget) { return [pscustomobject]@{ Name = $IrcTarget; HostName = ''; Port = ''; Source = 'given' } }
+    if ($IrcTarget) { return [pscustomobject]@{ Name = $IrcTarget; HostName = ''; Port = ''; Source = 'given'; Legacy = $false } }
     $file = Join-Path $State 'irc-target'
-    if (-not (Test-Path -LiteralPath $file)) { return [pscustomobject]@{ Name = ''; HostName = ''; Port = ''; Source = 'saved' } }
+    if (-not (Test-Path -LiteralPath $file)) { return [pscustomobject]@{ Name = ''; HostName = ''; Port = ''; Source = 'saved'; Legacy = $false } }
     $lines = [IO.File]::ReadAllLines($file)
-    if ($lines.Count -ne 3) { Die 'Invalid saved IRC binding.' }
+    if ($lines.Count -notin @(1, 3) -or $lines[0] -cnotmatch '\A[a-z0-9][a-z0-9-]*\z') { Die 'Invalid saved IRC binding.' }
+    if ($lines.Count -eq 1) { return [pscustomobject]@{ Name = $lines[0]; HostName = ''; Port = ''; Source = 'saved'; Legacy = $true } }
     $endpoint = Get-IrcEndpoint $lines[1] $lines[2]
-    if ($lines[0] -cnotmatch '\A[a-z0-9][a-z0-9-]*\z' -or $null -eq $endpoint) { Die 'Invalid saved IRC binding.' }
-    return [pscustomobject]@{ Name = $lines[0]; HostName = $endpoint.HostName; Port = $endpoint.Port; Source = 'saved' }
+    if ($null -eq $endpoint) { Die 'Invalid saved IRC binding.' }
+    return [pscustomobject]@{ Name = $lines[0]; HostName = $endpoint.HostName; Port = $endpoint.Port; Source = 'saved'; Legacy = $false }
 }
 
 function Resolve-IrcRoute($Binding, [bool]$Installing) {
     $route = [pscustomobject]@{ Name = $Binding.Name; HostName = $Binding.HostName; Port = $Binding.Port
-        Source = $Binding.Source; Used = $false; Seeds = $false; SelfSigned = $false }
+        Source = $Binding.Source; Legacy = $Binding.Legacy; Used = $false; Seeds = $false; SelfSigned = $false }
     if (-not $route.Name) { return $route }
     $folder = Join-Path (Join-Path $SubspaceHome 'targets') $route.Name
     if ($route.Source -eq 'saved') {
         if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return $route }
+        $fleet = $null
+        if ($route.Legacy -or -not $Installing) { $fleet = Read-Env (Join-Path $State 'summary.env') }
+        if ($route.Legacy) {
+            # Main saved only the target's name. Recover its old endpoint from this fleet, not the named server.
+            $saved = Get-IrcEndpoint $fleet['SUBSPACE_IRC_HOST'] $fleet['SUBSPACE_IRC_PORT']
+            if ($fleet['SUBSPACE_IRC_MODE'] -cne 'remote' -or $null -eq $saved) {
+                Die 'The legacy IRC binding has no saved fleet endpoint; specify --irc-server.'
+            }
+            $route.HostName = $saved.HostName
+            $route.Port = $saved.Port
+        }
         if ($Installing) { if (-not (Test-UsesSavedIrc $route)) { return $route } }
-        elseif (-not (Test-IrcEndpoint (Read-Env (Join-Path $State 'summary.env')) $route)) { return $route }
+        elseif (-not (Test-IrcEndpoint $fleet $route)) { return $route }
     }
     Assert-IrcServerReady $route.Name
     $server = Read-Env (Join-Path $folder 'summary.env')
     $endpoint = Get-IrcEndpoint $server['SUBSPACE_IRC_HOST'] $server['SUBSPACE_IRC_PORT']
     if ($null -eq $endpoint) { Die 'The shared IRC summary has no valid endpoint.' }
     if ($route.Source -eq 'saved' -and ($route.HostName -cne $endpoint.HostName -or
-                                      $route.Port -cne $endpoint.Port)) { return $route }
+                                      $route.Port -cne $endpoint.Port)) {
+        if ($route.Legacy) { Die 'The legacy IRC server has moved; specify --irc-server to select it explicitly.' }
+        return $route
+    }
     $route.HostName = $endpoint.HostName
     $route.Port = $endpoint.Port
     if ($route.Source -eq 'given' -and -not $Installing -and
@@ -967,7 +982,7 @@ function Commit-IrcRoute($Route, [ValidateSet('install', 'desktop')][string]$Mod
     # Save or forget the resolved IRC binding (Assert-IrcRoute).
     $path = Join-Path $State 'irc-target'
     if ($Route.Used) {
-        if ($Mode -ceq 'install') { Write-Private $path "$($Route.Name)`n$($Route.HostName)`n$($Route.Port)`n" }
+        if ($Mode -ceq 'install' -or $Route.Legacy) { Write-Private $path "$($Route.Name)`n$($Route.HostName)`n$($Route.Port)`n" }
     } elseif ($Mode -ceq 'install' -or $Route.Source -eq 'saved') { [IO.File]::Delete($path) }
 }
 

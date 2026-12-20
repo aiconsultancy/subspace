@@ -1122,6 +1122,19 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(bundle["humans"], ["admiral"])
         self.assertEqual(bundle["rearAdmiral"], "atlas")
 
+    def test_a_case_only_irc_host_change_keeps_the_managed_connection_and_audit(self):
+        flags = ["--non-interactive", "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
+                 "--operator", "operator", "--irc", "remote", "--irc-auth", "password", "--no-api"]
+        saved, members, config, _, _ = self.generate([*flags, "--irc-host", "irc.example.com", "--managed-shared-irc"])
+        saved.update(ircHost="Irc.Example.Com", fleetAudit=True)
+        config["irc"]["host"] = "IRC.Example.COM"
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
+        answers = fleet_setup.gather(fleet_setup.parse_args([*flags, "--irc-host", "iRC.example.COM"]), saved)
+        self.assertTrue(answers["managedSharedIrc"])
+        self.assertTrue(answers["fleetAudit"])
+        rendered = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate())
+        self.assertEqual(rendered["irc"]["host"], "irc.example.com")
+
     def test_the_sizing_counts_the_api_setup_runs_on_this_vm_whatever_its_sign_in(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"]
         local = runtime.memory.reserve(api_here=True, irc_here=True)
@@ -4738,6 +4751,7 @@ start_private_ingress 0123456789abcdef
 '''
         confirm_id = re.search(r"^confirm_id\(\) \(.*?^\)$", source, re.M | re.S).group()
         confirmation = common + "\n" + functions("lock_state", "confirmed_id", "awaiting_confirmation", "finish_confirmation") + "\n" + confirm_id + '''
+in_recovery() { [[ -e $recovering ]]; }
 nft() { :; }; systemctl() { :; }
 confirm_id 0123456789abcdef
 '''
@@ -4765,10 +4779,47 @@ confirm_id 0123456789abcdef
         self.assertLess(host_upload.CONFIRMATION_SECONDS, host_upload.LOCKDOWN_ROLLBACK_SECONDS)
 
     def test_timed_commands_cannot_leave_the_armed_watchdog_group(self):
-        with patch.object(host_upload, "deadline_armed", True), patch.object(fleet_setup.subprocess, "Popen") as launch:
+        host = SimpleNamespace(armed=True)
+        with patch.object(fleet_setup.subprocess, "Popen") as launch:
             with self.assertRaisesRegex(fleet_setup.SetupError, "cannot leave the lockdown watchdog"):
-                fleet_setup.run("true", timeout=1)
+                fleet_setup.run("true", timeout=1, host=host)
             launch.assert_not_called()
+
+    def test_watchdog_still_owns_a_stalled_scratch_cleanup_after_the_archive_is_written(self):
+        def verify(upload):
+            self.assertTrue((upload / "result.tgz").is_file())
+            self.assertTrue((upload / "scratch-cleanup-started").is_file())
+            self.assertTrue((upload / "setup-stopped").is_file())
+
+        result, receipt = self.setup_run('''
+            import contextlib, os
+            from types import SimpleNamespace
+            import fleet_setup
+
+            class Scratch:
+                def __enter__(self):
+                    return host.upload.parent / "scratch"
+
+                def __exit__(self, *_):
+                    (host.upload / "scratch-cleanup-started").touch()
+                    time.sleep(30)
+
+            def finish(args, staging, results, uploads):
+                results.applying()
+                results.confirmation("0123456789abcdef", int(time.time()) + 3, int(time.monotonic()) + 3)
+                results.finish({"SUBSPACE_LOCKDOWN": 1})
+
+            fleet_setup.configure = finish
+            fleet_setup.setup_lock = contextlib.nullcontext
+            fleet_setup.tempfile.TemporaryDirectory = lambda **_: Scratch()
+            fleet_setup.setup_inputs.Staging = lambda *_a, **_kw: object()
+            fleet_setup.INPUTS = host.upload.parent / "live"
+            fleet_setup.SECRET_OWNER = os.getuid()
+            os.environ["SUBSPACE_SETUP_UPLOAD"] = str(host.upload)
+            fleet_setup.staged_configure(SimpleNamespace(dry_run=False, demo_network_port=0))
+            ''', after=verify)
+        self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
+        self.assertTrue(receipt.startswith("0123456789abcdef "))
 
     def test_work_blocked_after_the_receipt_is_killed_in_time_for_the_host_to_confirm(self):
         # The lockdown reports a rollback 3 s away: setup, blocked in its post-receipt work (a child it waits for,

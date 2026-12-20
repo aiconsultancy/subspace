@@ -323,11 +323,16 @@ change_id() {
 }
 
 reload_sshd() {
-    if systemctl is-active --quiet ssh.service; then
-        systemctl reload ssh.service
-    elif systemctl is-active --quiet sshd.service; then
-        systemctl reload sshd.service
-    fi
+    local unit code
+    for unit in ssh.service sshd.service; do
+        code=0
+        systemctl is-active --quiet "$unit" || code=$?
+        case $code in
+            0) systemctl reload "$unit"; return ;;
+            3|4) ;;  # Inactive or not installed. At boot there may be no running daemon yet.
+            *) return "$code" ;;
+        esac
+    done
 }
 
 lock_state() {
@@ -730,14 +735,15 @@ apply() {
             *) args+=("$1"); shift ;;
         esac
     done
-    command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables; }
+    lock_state
+    ( finish_recovery ) || die 'Lockdown recovery is unfinished. Fix the errors above and run sudo subspace-setup lockdown rollback before applying again.'
+    finish_confirmation
+    ensure_nft 9>&-
     parse "${args[@]}"
     render_lockdown "$staging/rules.nft.new" "$staging/sshd.conf.new"
     nft -c -f "$staging/rules.nft.new" || die 'The generated firewall rules are invalid; nothing changed.'
     id=$(change_id "$staging/rules.nft.new" "$staging/sshd.conf.new")
 
-    lock_state
-    finish_confirmation
     if ! "$inbound_only" && { isolation_wanted || [[ -f $isolation ]]; }; then
         load_isolation "$staging"
     else
@@ -796,14 +802,34 @@ apply() {
 
 restore_pending() {
     [[ -f $backup ]] || die 'Could not find the previous sshd settings for this pending change.'
-    : > "$recovering" && sync -f -- "$state"
+    if ! { (set -o noclobber; : > "$recovering") 2>/dev/null || [[ -f $recovering && ! -L $recovering ]]; } ||
+        ! sync -f -- "$state"; then
+        die 'Could not durably record lockdown recovery; sshd settings were left untouched.'
+    fi
     if [[ -s $backup ]]; then
-        cp -p -- "$backup" "$sshd_conf.new"
-        mv -f -- "$sshd_conf.new" "$sshd_conf"
+        cp -p -- "$backup" "$sshd_conf.new" && mv -f -- "$sshd_conf.new" "$sshd_conf" || return 1
     else
-        rm -f -- "$sshd_conf" "$sshd_conf.new"
+        rm -f -- "$sshd_conf" "$sshd_conf.new" || return
     fi
     rm -f -- "$pending" "$state/pending.id" "$backup"
+}
+
+in_recovery() { [[ -e $recovering || -L $recovering ]]; }
+
+finish_recovery() {
+    in_recovery || return 0
+    [[ -f $recovering && ! -L $recovering ]] || return 1
+    if [[ -f $pending ]]; then restore_pending || return; fi
+    if [[ -f $rules ]]; then
+        nft -f "$rules" || return
+    else
+        local tables
+        tables=$(nft list tables) || return
+        if [[ $'\n'$tables$'\n' == *$'\ntable inet subspace_lockdown\n'* ]]; then
+            nft delete table inet subspace_lockdown || return
+        fi
+    fi
+    sshd -t && reload_sshd && sync -f -- "$state" && rm -f -- "$recovering"
 }
 
 confirmed_id() {
@@ -831,6 +857,7 @@ finish_confirmation() {
 confirm() {
     local expected=${1:-} actual candidate=$state/confirm.new LC_ALL=C
     lock_state
+    if in_recovery; then die 'Lockdown recovery is unfinished. Run sudo subspace-setup lockdown rollback.'; fi
     finish_confirmation
     if ! awaiting_confirmation; then
         [[ -n $expected && $(confirmed_id) == "$expected" ]] && return 0
@@ -864,8 +891,11 @@ confirm_id() (
     lock_state
     finish_confirmation
     # A rollback still in progress is no verified outcome yet.
-    [[ ! -e $recovering ]] || die "A rollback is still in progress; lockdown $expected cannot be verified yet."
+    if in_recovery; then die "A rollback is still in progress; lockdown $expected cannot be verified yet."; fi
     if awaiting_confirmation; then
+        # A rollback that could not create its recovery record already stopped the timer. Its pending ID is not a
+        # verified outcome, and must not be used to confirm or report a replacement.
+        systemctl is-active --quiet "$(active_rollback_unit).timer" || die 'The pending rollback timer is no longer active.'
         actual=$(cat -- "$state/pending.id")
         [[ $actual =~ ^[0-9a-f]{16}$ ]] || die 'The pending change has no valid ID.'
         nft list table inet subspace_lockdown >/dev/null
@@ -887,12 +917,12 @@ boot() {
     finish_confirmation
     if [[ -f $isolation ]]; then nft -f "$isolation" || true; fi
     if [[ -f $pending ]]; then
-        # Best effort: the confirmed rules must load even if the old sshd settings are missing.
-        if [[ -f $backup ]]; then restore_pending; else rm -f -- "$pending" "$state/pending.id"; fi
+        # Load the confirmed firewall even if the previous sshd settings cannot be restored.
+        if [[ ! -f $backup && -f $rules ]]; then nft -f "$rules"; fi
+        restore_pending
     fi
-    if [[ -f $rules ]]; then nft -f "$rules"; fi
-    # sshd starts at boot from the restored settings, and the rules are loaded: any recovery is complete.
-    rm -f -- "$recovering"
+    if in_recovery; then finish_recovery
+    elif [[ -f $rules ]]; then nft -f "$rules"; fi
 }
 
 delete_table() {
@@ -911,7 +941,7 @@ rollback() {
     else
         cancel_rollback
     fi
-    if [[ -f $pending || -f $recovering ]]; then
+    if [[ -f $pending ]] || in_recovery; then
         # A recovery an earlier rollback began and did not finish is finished, not skipped.
         if [[ -f $rules ]] && grep -Eq '^[[:space:]]*chain private_ingress[[:space:]]*\{' "$rules"; then
             stop_private_ingress stop
@@ -919,14 +949,7 @@ rollback() {
             stop_private_ingress disable --now
         fi
         if [[ -f $pending ]]; then restore_pending; fi
-        if [[ -f $rules ]]; then
-            nft -f "$rules"
-        else
-            delete_table subspace_lockdown
-        fi
-        if sshd -t; then reload_sshd; fi
-        rm -f -- "$recovering"
-        sync
+        finish_recovery
         if [[ -f $rules ]]; then
             say 'rolled back to the last confirmed lockdown.'
         else

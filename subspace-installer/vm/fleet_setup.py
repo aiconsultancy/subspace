@@ -248,7 +248,7 @@ def write_json(path, data):
     write_private(path, json_text(data))
 
 
-def run(*args, check=True, capture=False, env=None, input_text=None, timeout=None, keep_stdin=True):
+def run(*args, check=True, capture=False, env=None, input_text=None, timeout=None, keep_stdin=True, host=None):
     """keep_stdin=False gives the command no standard input (unless input_text is its input), so it cannot read
     on from setup's own: a script piped to 'subspace-setup token' over SSH, say."""
     stdin = subprocess.DEVNULL if input_text is None and not keep_stdin else None
@@ -257,7 +257,7 @@ def run(*args, check=True, capture=False, env=None, input_text=None, timeout=Non
     if timeout is None:
         result = subprocess.run(argv, check=False, text=True, env=env, input=input_text, stdin=stdin, stdout=stdout)
     else:
-        require(not host_upload.deadline_armed, "A timed setup command cannot leave the lockdown watchdog's process group.")
+        require(host is None or not host.armed, "A timed setup command cannot leave the lockdown watchdog's process group.")
         with subprocess.Popen(argv, text=True, env=env, stdin=subprocess.PIPE if input_text is not None else stdin,
                               stdout=stdout, start_new_session=True) as child:
             try:
@@ -687,11 +687,12 @@ def gather(args, saved):
         chosen[key] = value
     answers["irc"] = args.irc or answers.get("irc", "local")
     if answers["irc"] == "remote":
+        host = normalise_irc_host(pick("ircHost", args.irc_host, "Shared IRC server's DNS name"))
+        answers["ircHost"] = host
         if args.managed_shared_irc:
             answers["managedSharedIrc"] = True
-        elif args.irc_host and args.irc_host != saved.get("ircHost"):
+        elif args.irc_host and host != normalise_irc_host(saved.get("ircHost")):
             answers.pop("managedSharedIrc", None)
-        pick("ircHost", args.irc_host, "Shared IRC server's DNS name")
         if args.irc_port is not None:
             answers["ircPort"] = args.irc_port
         answers.setdefault("ircPort", IRC_TLS)
@@ -2376,13 +2377,17 @@ def new_fleet(saved):
     return not saved and not (INPUTS / "fleet.json").exists() and not (FLEET_ETC / "fleet.json").exists()
 
 
+def normalise_irc_host(host):
+    return host.lower() if isinstance(host, str) else host
+
+
 def same_remote_irc(answers, saved, installed):
     """Compare the selected IRC connection to the effective settings of the last install."""
     prior = installed.get("irc") or {}
     previous_auth = (prior.get("auth", "certificate") if prior.get("mode") == "remote"
                      else saved.get("ircAuth", "password"))
     return (prior.get("mode", saved.get("irc")) == "remote"
-            and prior.get("host", saved.get("ircHost")) == answers.get("ircHost")
+            and normalise_irc_host(prior.get("host", saved.get("ircHost"))) == normalise_irc_host(answers.get("ircHost"))
             and prior.get("port", saved.get("ircPort", IRC_TLS)) == answers.get("ircPort")
             and previous_auth == answers.get("ircAuth"))
 
@@ -4245,15 +4250,15 @@ def inner_deadline(seconds):
     return str(max(1, int(seconds) - 3))
 
 
-def demo_network_result(args):
-    """The local demo's Headscale for the host: installed, with the desktop key and owner invite it asked for."""
+def install_demo_network(args, host):
+    """Install the demo's Headscale and return the desktop pairing inputs as a best-effort result."""
     port = str(args.demo_network_port)
     script = HERE / "local-demo-network.sh"
-    run(script, "install", port, inner_deadline(DEMO_INSTALL_SECONDS), timeout=DEMO_INSTALL_SECONDS, keep_stdin=False)
+    run(script, "install", port, inner_deadline(DEMO_INSTALL_SECONDS), timeout=DEMO_INSTALL_SECONDS, keep_stdin=False, host=host)
     step = inner_deadline(ARTIFACT_STEP_SECONDS)
     try:
         result = {"address": run(script, "address", port, step, capture=True, timeout=ARTIFACT_STEP_SECONDS,
-                                 keep_stdin=False),
+                                 keep_stdin=False, host=host),
                   "controlCA": LOCAL_DEMO_CONTROL_CA.read_text(),
                   "fleetCA": (INPUTS / SECRETS_DIR / LOCAL_DEMO_CA[0]).read_text()}
     except (OSError, UnicodeError):
@@ -4261,22 +4266,22 @@ def demo_network_result(args):
     for action, requested in (("desktop-key", args.demo_desktop_key), ("owner-invite", args.demo_owner_invite)):
         if requested:
             result[action] = run(script, action, port, step, capture=True, timeout=ARTIFACT_STEP_SECONDS,
-                                 keep_stdin=False) + "\n"
+                                 keep_stdin=False, host=host) + "\n"
     return json.dumps(result) + "\n"
 
 
 def host_artifacts(host, args, answers, stargate_api):
     """The files a host finishes with, gathered after activation and before the lockdown's rollback timer starts,
     each with a time limit; one that cannot be made is carried as an error (HostResults.artifact). The local demo's
-    network also installs here (demo_network_result), so its result is gathered with the rest."""
+    network installs here, so setup can report a failed install without abandoning lockdown."""
     if args.demo_network_port:
-        host.artifact("local-demo.json", lambda: demo_network_result(args))
+        host.artifact("local-demo.json", lambda: install_demo_network(args, host))
     if answers["irc"] == "local":
         host.artifact("irc.password", lambda: irc_secret("irc-admin") + "\n")
     if stargate_api:
         host.artifact("stargate-api.token",
                       lambda: run(FLEET_APP / "lib/fleetctl.py", "api-token", capture=True, timeout=ARTIFACT_STEP_SECONDS,
-                                  keep_stdin=False) + "\n")
+                                  keep_stdin=False, host=host) + "\n")
     if args.shared_api_target:
         host.artifact("fleet-registration.json", lambda: json.dumps(fleet_registration(answers)) + "\n")
 
@@ -4286,12 +4291,12 @@ def staged_configure(args):
     installer's check has passed (configure), and works on the live inputs from then on."""
     global INPUTS, GUARD
     live = INPUTS
-    # Each resource is entered as it is made, so one refused later (HostInputs) still closes the receipt.
+    # Enter the watchdog first: it must still cover the scratch directory's potentially slow removal.
     with setup_lock(), contextlib.ExitStack() as stack:
         try:
-            INPUTS = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="subspace-setup-"))) / "inputs"
             upload = host_upload.take_upload()
             host = stack.enter_context(host_upload.setup_results(upload, SECRET_OWNER))
+            INPUTS = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="subspace-setup-"))) / "inputs"
             uploads = host_upload.HostInputs(upload, SECRET_OWNER, live, INPUTS)
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
             require(not args.demo_network_port or (args.local_demo and not args.dry_run and host.from_host),
@@ -4687,11 +4692,11 @@ def configure(args, staging, host, uploads):
     # The VM's memory, each engine's limits and why, limits set by hand, and swap, for the operator and their agent
     # (installer README, 'Memory limits and swap'). --captain-memory, --rear-admiral-memory and --swap change them.
     try:
-        run(FLEET_APP / "lib/runtime.py", "memory-summary", check=False, timeout=15, keep_stdin=False)
+        run(FLEET_APP / "lib/runtime.py", "memory-summary", check=False, timeout=15, keep_stdin=False, host=host)
     except SetupError as error:
         say(f"WARNING: {error}")
     try:
-        if run(FLEET_APP / "lib/providers.sh", "status", check=False, timeout=15, keep_stdin=False):
+        if run(FLEET_APP / "lib/providers.sh", "status", check=False, timeout=15, keep_stdin=False, host=host):
             say("next: bring the agents online by signing CLIProxyAPI in to a provider account "
                 "(INSTALL.md, 'Bring the agents online').")
     except SetupError as error:

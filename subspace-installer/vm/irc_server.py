@@ -704,7 +704,7 @@ def main(argv):
     command = argv[0] if argv and not argv[0].startswith("-") else "setup"
     rest = argv[1:] if argv and not argv[0].startswith("-") else argv
     if command == "setup":
-        parser = argparse.ArgumentParser(prog="subspace-setup irc-server")
+        parser = argparse.ArgumentParser(prog="subspace-setup irc-server", allow_abbrev=False)
         parser.add_argument("--server-name", help="DNS name fleets and desktops use, for example irc.example.ts.net")
         parser.add_argument("--bind", help="private address for the TLS listener (default: the Tailscale or private address)")
         parser.add_argument("--port", type=int, help="TLS port (default 6697)")

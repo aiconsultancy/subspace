@@ -138,7 +138,7 @@ local_demo=false
 hosted=false  # The fleet's Subspace API is on another host (--api-url), not a saved shared target (do_install).
 # The resolved IRC binding, with its source and disposition. Only a used route has its readiness checked.
 irc_route=()
-readonly irc_name=0 irc_host=1 irc_port=2 irc_source=3 irc_use=4 irc_seeds=5 irc_self_signed=6
+readonly irc_name=0 irc_host=1 irc_port=2 irc_source=3 irc_use=4 irc_seeds=5 irc_self_signed=6 irc_legacy=7
 passthrough=()
 upload=  # This run's private upload directory on the VM (open_upload), removed when the run ends.
 keep_upload=false  # Retain the upload until the outcome table authorises deletion.
@@ -378,7 +378,7 @@ lock_routed_targets() {
     # not the set held, the whole set is taken again in order and read again, before either secondary target is read
     # or anything live is done. installing resolves the IRC route for an install (resolve_irc_route). Sets irc_route
     # and api_target.
-    local use_saved_api=false installing=false mode name host port endpoint api held_irc=$irc_target held_api=$api_target
+    local use_saved_api=false installing=false mode name host port extra endpoint api held_irc=$irc_target held_api=$api_target
     for mode; do
         case $mode in
             saved-api) use_saved_api=true ;;
@@ -390,11 +390,18 @@ lock_routed_targets() {
         take_target_locks "$target" "$held_irc" "$held_api"
         name=$irc_target host='' port='' api=$api_target
         if [ -z "$name" ] && [ -f "$state/irc-target" ]; then
-            { IFS= read -r name && IFS= read -r host && IFS= read -r port; } < "$state/irc-target" ||
-                die 'Could not read the saved IRC binding.'
+            {
+                IFS= read -r name || die 'Could not read the saved IRC binding.'
+                if IFS= read -r host; then
+                    IFS= read -r port || die 'Invalid saved IRC binding.'
+                    if IFS= read -r extra || [ -n "$extra" ]; then die 'Invalid saved IRC binding.'; fi
+                    endpoint=$(irc_endpoint "$host" "$port") || die 'Invalid saved IRC endpoint.'
+                    host=${endpoint% *} port=${endpoint#* }
+                elif [ -n "$host" ]; then
+                    die 'Invalid saved IRC binding.'  # Not a complete third line, nor a legacy name only.
+                fi
+            } < "$state/irc-target" || die 'Could not read the saved IRC binding.'
             [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || die 'Invalid saved IRC target.'
-            endpoint=$(irc_endpoint "$host" "$port") || die 'Invalid saved IRC endpoint.'
-            host=${endpoint% *} port=${endpoint#* }
         fi
         if [ -z "$api" ] && "$use_saved_api"; then api=$(saved_route api-target) || exit 1; fi
         if [ "$name" = "$held_irc" ] && [ "$api" = "$held_api" ]; then
@@ -418,13 +425,14 @@ irc_endpoint() {
     printf '%s %s\n' "$host" "$port"
 }
 
-irc_endpoint_in() {
-    # irc_endpoint_in SUMMARY HOST PORT: whether the summary file names remote IRC at HOST PORT (irc_endpoint's), as
-    # install.ps1's Test-IrcEndpoint checks.
-    local endpoint
+summary_irc_endpoint() {
     grep -qsFx 'SUBSPACE_IRC_MODE=remote' "$1" || return 1
-    endpoint=$(irc_endpoint "$(sed -n 's/^SUBSPACE_IRC_HOST=//p' "$1")" "$(sed -n 's/^SUBSPACE_IRC_PORT=//p' "$1")") &&
-        [ "$endpoint" = "$2 $3" ]
+    irc_endpoint "$(sed -n 's/^SUBSPACE_IRC_HOST=//p' "$1")" "$(sed -n 's/^SUBSPACE_IRC_PORT=//p' "$1")"
+}
+
+irc_endpoint_in() {
+    local endpoint
+    endpoint=$(summary_irc_endpoint "$1") && [ "$endpoint" = "$2 $3" ]
 }
 
 uses_saved_irc() {
@@ -459,13 +467,19 @@ irc_server_ready() {
 }
 
 resolve_irc_route() {
-    local installing=$1 name=$2 host=$3 port=$4 source=saved server summary endpoint server_host server_port
+    local installing=$1 name=$2 host=$3 port=$4 source=saved legacy=false server summary endpoint server_host server_port
     if [ -n "$irc_target" ]; then source=given; fi
-    irc_route=("$name" "$host" "$port" "$source" superseded '' '')
+    irc_route=("$name" "$host" "$port" "$source" superseded '' '' false)
     [ -n "$name" ] || return 0
     server=$home/targets/$name
     if [ "$source" = saved ]; then
         [ -d "$server" ] || return 0
+        if [ -z "$host" ]; then
+            if "$local_demo"; then return 0; fi
+            # Main saved only the target's name. Recover its old endpoint from this fleet, not the named server.
+            endpoint=$(summary_irc_endpoint "$state/summary.env") || die 'The legacy IRC binding has no saved fleet endpoint; specify --irc-server.'
+            host=${endpoint% *} port=${endpoint#* } legacy=true
+        fi
         if "$installing"; then uses_saved_irc "$host" "$port" || return 0
         elif ! irc_endpoint_in "$state/summary.env" "$host" "$port"; then return 0
         fi
@@ -476,12 +490,15 @@ resolve_irc_route() {
                             "$(sed -n 's/^SUBSPACE_IRC_PORT=//p' <<< "$summary")") ||
         die 'The shared IRC summary has no valid endpoint.'
     server_host=${endpoint% *} server_port=${endpoint#* }
-    if [ "$source" = saved ] && [ "$host $port" != "$endpoint" ]; then return 0; fi
+    if [ "$source" = saved ] && [ "$host $port" != "$endpoint" ]; then
+        if "$legacy"; then die 'The legacy IRC server has moved; specify --irc-server to select it explicitly.'; fi
+        return 0
+    fi
     if [ "$source" = given ] && ! "$installing" &&
         ! irc_endpoint_in "$state/summary.env" "$server_host" "$server_port"; then return 0; fi
     irc_route=("$name" "$server_host" "$server_port" "$source" used
                "$(sed -n 's/^SUBSPACE_IRC_CERTIFICATE_SEEDS=//p' <<< "$summary")"
-               "$(sed -n 's/^SUBSPACE_IRC_SELF_SIGNED=//p' <<< "$summary")")
+               "$(sed -n 's/^SUBSPACE_IRC_SELF_SIGNED=//p' <<< "$summary")" "$legacy")
 }
 
 check_irc_route() {
@@ -497,7 +514,7 @@ check_irc_route() {
 commit_irc_route() {
     # commit_irc_route install|desktop: save or forget the resolved IRC binding (check_irc_route).
     if [ "${irc_route[irc_use]}" = used ]; then
-        if [ "$1" = install ]; then
+        if [ "$1" = install ] || "${irc_route[irc_legacy]}"; then
             write_private "$state/irc-target" 0600 printf '%s\n' "${irc_route[@]:0:3}" || die 'Could not save the IRC binding.'
         fi
     elif [ "$1" = install ] || [ "${irc_route[irc_source]}" = saved ]; then
@@ -1419,14 +1436,14 @@ do_install() {
 }
 
 finish_install() {
-    local file name=${irc_route[irc_name]}
+    local file
     publish_summary
     check_irc_route
     if "$local_demo"; then
         file=$(setup_result local-demo.json) || exit 1
         finish_local_demo "$file"
     else
-        finish_fleet_results "$name"
+        finish_fleet_results
     fi
     # Only once everything else is in place: a retry keeps the binding it started from.
     commit_irc_route install
@@ -1449,8 +1466,8 @@ finish_install() {
 }
 
 finish_fleet_results() {
-    # finish_fleet_results IRC_NAME: keep this run's results on this computer and on the targets it shares.
-    local file name=$1
+    # Keep this run's results on this computer and on the targets it shares.
+    local file name=${irc_route[irc_name]}
     if [ "$SUBSPACE_IRC_MODE" = local ]; then
         file=$(setup_result irc.password) || exit 1
         write_private "$state/irc.password" 0600 cat -- "$file" || die "Could not save $state/irc.password."
@@ -1551,7 +1568,11 @@ read_local_demo_profile() {
     record=$(cat -- "$state/local-demo-profile") || die 'Could not read the local demo profile record.'
     case $record in
         publishing$'\n'*|ready$'\n'*) demo_state=${record%%$'\n'*}; demo_profile=${record#*$'\n'} ;;
-        *) die 'Invalid local demo profile record.' ;;
+        *$'\n'*|'') die 'Invalid local demo profile record.' ;;
+        *)
+            demo_profile=$record
+            demo_state=publishing
+            if [ -f "$record/connection.json" ] && [ -f "$record/embedded-network.json" ]; then demo_state=ready; fi ;;
     esac
 }
 
