@@ -205,6 +205,8 @@ class Evidence(Enum):
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
                     Outcome.PENDING: "recheck without repeating the repair",
+                    Outcome.CLEARED: "monitor", Outcome.ANSWERED: "read the request result",
+                    Outcome.BACKOFF: "retry after model backoff", Outcome.HELD: "inspect now", Outcome.FAILED: "inspect now",
                     Outcome.DEFERRED: "retry after installer exits", Outcome.REMOVED: "none: no repair needed",
                     Outcome.UNVERIFIED: "check again after backoff"}
 
