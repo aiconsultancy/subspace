@@ -3,7 +3,6 @@
 
     engineer_reapply_unit.py UNIT           the installer reapply, as its transient unit UNIT runs it
     engineer_reapply_unit.py --lease        the lease broker: both installer locks, sent on the socket at stdin
-    engineer_reapply_unit.py --clean UNIT   remove UNIT's leftover staging directory, once UNIT has ended
     engineer_reapply_unit.py --sweep        remove leftover staging directories for units confirmed absent
 
 Any other arguments exit UNCONFIGURED.
@@ -48,8 +47,9 @@ ROOT = 0
 BASH = "/bin/bash"  # As lib/dispatch.py runs install.sh: nothing is executed from the staging tree itself.
 SHA256SUM = "/usr/bin/sha256sum"  # As install_payload_manifest runs it.
 # Root's alone, not a shared temporary directory: each run stages in STAGING/UNIT, named for its transient unit, so
-# one left by a killed run is found and removed (--clean) once its unit has ended.
+# one left by a killed run is found and removed (--sweep) once its unit is absent.
 STAGING = Path("/run/subspace-fleet-reapply")
+SWEEP_SHOW_TIMEOUT = 5  # One budget for the whole batch, below the Engineer's eight-second command deadline.
 RECEIPT = re.compile(REAPPLY_UNIT.pattern + r"\.json")
 NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
 LIST = "lib/payload.list"
@@ -247,10 +247,8 @@ def main(argv):
         with socket.socket(fileno=0) as channel:
             send_lease(channel)
         return 0
-    if len(argv) == 2 and argv[0] == "--clean" and REAPPLY_UNIT.fullmatch(argv[1]):
-        return clean(argv[1])
     if argv == ["--sweep"]:
-        return clean()
+        return sweep()
     if len(argv) != 1 or not REAPPLY_UNIT.fullmatch(argv[0]):
         return UNCONFIGURED
     name = argv[0]
@@ -282,16 +280,20 @@ def remove_staging(name):
     shutil.rmtree(path)
 
 
-def unit_absent(name):
-    """Read an explicit not-found state with no queued job, never infer absence from a command failure."""
+def absent_units(names):
+    """The requested names with an explicit not-found state and no queued job in one systemd reply."""
+    if not names:
+        return set()
     try:
-        shown = subprocess.run([SYSTEMCTL, "show", "--all", "--property=Id,LoadState,ActiveState,Job", "--", name],
-                               capture_output=True, text=True, timeout=2, check=False)
+        shown = subprocess.run([SYSTEMCTL, "show", "--all", "--property=Id,LoadState,ActiveState,Job", "--", *sorted(names)],
+                               capture_output=True, text=True, timeout=SWEEP_SHOW_TIMEOUT, check=False)
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
-        return False
-    props = show_blocks(shown.stdout).get(name, {})
-    return (shown.returncode in {0, 1, 4} and props.get("LoadState") == "not-found"
-            and props.get("ActiveState") == "inactive" and props.get("Job") in {"", "0"})
+        return set()
+    if shown.returncode not in {0, 1, 4}:
+        return set()
+    return {name for name, props in show_blocks(shown.stdout).items() if name in names
+            and props.get("LoadState") == "not-found" and props.get("ActiveState") == "inactive"
+            and props.get("Job") in {"", "0"}}
 
 
 def sweep_staging():
@@ -302,13 +304,14 @@ def sweep_staging():
         return
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT or info.st_mode & 0o022:
         raise Untrusted(STAGING)
-    for path in STAGING.iterdir():
-        if REAPPLY_UNIT.fullmatch(path.name) and not path.is_symlink() and path.is_dir() and unit_absent(path.name):
-            remove_staging(path.name)
+    names = {path.name for path in STAGING.iterdir()
+             if REAPPLY_UNIT.fullmatch(path.name) and not path.is_symlink() and path.is_dir()}
+    for name in sorted(absent_units(names)):
+        remove_staging(name)
 
 
-def clean(name=None):
-    """Under both installer locks, clean a known finished unit before unload, or sweep already absent units."""
+def sweep():
+    """Under both installer locks, sweep staging left by already absent units."""
     with locked(SETUP_LOCK) as setup:
         if setup is None:
             return BUSY
@@ -316,10 +319,7 @@ def clean(name=None):
             if install is None:
                 return BUSY
             try:
-                if name is None:
-                    sweep_staging()
-                else:
-                    remove_staging(name)
+                sweep_staging()
             except Untrusted:
                 return UNPROTECTED
             except OSError:
@@ -330,7 +330,7 @@ def clean(name=None):
 def reapply(tree, install, config, receipt, name):
     """With both locks held: stage tree's payload in STAGING/name, check the copy, record the run and run it. The
     directory is removed last, after the exit is recorded; a failure to remove it is logged, not the run's, and the
-    Engineer removes it once the unit has ended (clean)."""
+    Engineer sweeps it once the unit is absent."""
     private = STAGING / name
     try:
         STAGING.mkdir(mode=0o700, exist_ok=True)

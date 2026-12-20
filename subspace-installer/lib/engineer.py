@@ -21,10 +21,10 @@ from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERT
 from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY,
                             GATEWAY_CHECK, INSTALL_LOCK, INSTALLER, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK,
                             PASS_CHECK, PROXY, PROXY_CHECK, REPORT_NEXT_STEP, REPORTED_CHECKS, SETUP_LOCK, SUDO,
-                            SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, CommandResult, Fault, LockState, Outcome,
-                            PassResult, Repair, RepairStatus, ScanResult, Settlement, reapply_paths, runs)
+                            STOPPED_ON_PURPOSE, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, CommandResult, Fault,
+                            LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult, Settlement, reapply_paths, runs)
 from engineer_probes import (Probe, Probes, classify, completed_run, fleet_input, irc_reachable, is_timer_job,
-                             number, officer_applies, targets, timer_jobs)
+                             number, officer_applies, stopped_on_purpose, targets, timer_jobs)
 import engineer_reapplier as reapplier
 from engineer_report import fleet_line, report_line, restored_count
 from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
@@ -143,7 +143,7 @@ class Fleet:
             elif probe.why:
                 unavailable[probe.check] = probe.why
 
-        jobs, runs_read, starting, unread = set(), set(), set(), set()
+        jobs, runs_read, starting, unread, stopped = set(), set(), set(), set(), set()
         now, installed_jobs = self.clock(), timer_jobs(units)
         for unit in units:
             props = properties.get(unit, {})
@@ -154,6 +154,7 @@ class Fleet:
                 if completed_run(props):
                     runs_read.add(runs(unit))
             if assessment.skipped:
+                stopped.add(unit)
                 continue
             if assessment.starting:
                 starting.add(unit)
@@ -189,7 +190,7 @@ class Fleet:
         return ScanResult(dict(sorted(health.items())), endpoints, not probes.invalid, faults, jobs=frozenset(jobs),
                           listed=listed, runs_read=frozenset(runs_read), required=frozenset(required), properties=properties,
                           starting=frozenset(starting), unread=frozenset(unread), endpoint_faults=endpoint_faults,
-                          unavailable=unavailable)
+                          unavailable=unavailable, stopped=frozenset(stopped))
 
     def repair(self, fault):
         if fault.action not in SYSTEMCTL_VERBS:
@@ -223,38 +224,14 @@ class Fleet:
             return self.scan().after_repair(units, None, {})
         self.sleep(STARTUP_GRACE)
         baseline = self.show_all(units, PROPERTIES)
-        if units:
+        jobs = timer_jobs(units)
+        if any(not stopped_on_purpose(props := baseline.get(unit, {}), is_timer_job(props, unit in jobs))
+               for unit in units):
             self.sleep(SETTLE_SECONDS)
         scan = self.scan()
         candidates, definitions = scan.stability_candidates(units, baseline)
-        verified, failures = self.sample_stability(baseline, scan.properties, candidates)
+        verified, failures = sample_stability(baseline, scan.properties, candidates)
         return scan.after_repair(units, verified | definitions, failures)
-
-    def sample_stability(self, baseline, after, units):
-        """(Units that stayed up, confirmed failures) from two samples. A missing sample says neither."""
-        stable, failures = set(), {}
-        if not units:
-            return stable, failures
-        stamp = "StateChangeTimestampMonotonic"
-        restarts = "NRestarts"
-        for unit in units:
-            old, fresh = baseline.get(unit, {}), after.get(unit, {})
-            service = unit.endswith(".service")
-            then, now = (number(props.get(stamp)) for props in (old, fresh))
-            first, last = (number(props.get(restarts)) for props in (old, fresh))
-            before, after_state = old.get("ActiveState"), fresh.get("ActiveState")
-            sampled = bool(then and now)
-            changed = sampled and then != now
-            counted = first is not None and last is not None
-            restarted = service and counted and first != last
-            if before == "active" and after_state in {"failed", "inactive", "deactivating"}:
-                failures[unit] = after_state
-            elif changed or restarted:
-                failures[unit] = "restarted again"
-            elif before == after_state == "active" and sampled and (not service or counted):
-                stable.add(unit)
-        return stable, failures
-
 
 # What settling the finished reapply left (Engineer.settle_reapply): the scan that verified it, if any, the lock the
 # pass goes on with, and whether its lease found both locks free (freed), as PassResult.freed.
@@ -309,17 +286,11 @@ def ladder_rows(run, outcome, results, attempts, now, recovered=False):
 
 
 def recheck_rows(run, resolved, outcome, rows):
-    """The writes for (row, owning run ID) pairs still pending from this run."""
+    """Write only rows still pending from this run; a recheck never clears a different action's rows."""
     updates = {**resolved, FLEET: outcome} if run.fleet_wide else resolved
-    climbs, clears = [], []
-    for target, result in updates.items():
-        row, owner = rows[target]
-        if row is None or owner != run.id or row.outcome is not Outcome.PENDING:
-            continue
-        climbs.append(Climb(target, run.fault.action, row.attempts, row.after, result))
-        if target != FLEET and result is Outcome.RESTORED:
-            clears.append(Clear(target, run.fault.action))
-    return climbs, clears
+    return [Climb(target, run.fault.action, row.attempts, row.after, result)
+            for target, result in updates.items() if (row := rows[target]) is not None
+            and row.run == run.id and row.outcome is Outcome.PENDING]
 
 
 def aggregate(results, pending, fleet_wide):
@@ -337,11 +308,32 @@ def aggregate(results, pending, fleet_wide):
     return outcome, after
 
 
+def sample_stability(baseline, final, units):
+    """Units that stayed up and confirmed failures. A changed timestamp alone proves neither."""
+    stable, failures = set(), {}
+    stamp, restarts = "StateChangeTimestampMonotonic", "NRestarts"
+    for unit in units:
+        old, fresh = baseline.get(unit, {}), final.get(unit, {})
+        service = unit.endswith(".service")
+        then, now = (number(props.get(stamp)) for props in (old, fresh))
+        first, last = (number(props.get(restarts)) for props in (old, fresh))
+        before_state, final_state = old.get("ActiveState"), fresh.get("ActiveState")
+        counted = first is not None and last is not None
+        if before_state == "active" and final_state in {"failed", "inactive", "deactivating"}:
+            failures[unit] = final_state
+        elif service and counted and first != last:
+            failures[unit] = "restarted again"
+        elif before_state == final_state == "active" and then and then == now and (not service or counted):
+            stable.add(unit)
+    return stable, failures
+
+
 def seen_after(run, scan, outcome, counted, pending):
     """What a settled run's verification says was seen after it: removed, the fleet-wide count (aggregate), the
     target's pending reason, its fault as scan saw it, or whether scan saw it respond."""
     if outcome is Outcome.REMOVED:
-        return "removed"
+        return (STOPPED_ON_PURPOSE if all(scan.terminal_reason(unit) == STOPPED_ON_PURPOSE for unit in run.units)
+                else "removed")
     if run.fleet_wide:
         return counted
     if run.fault.key in pending:
@@ -352,7 +344,7 @@ def seen_after(run, scan, outcome, counted, pending):
 
 
 def participant(scan, unit, *, deferred=False):
-    if scan.gone(unit):
+    if scan.terminal_reason(unit) is not None:
         return Outcome.REMOVED
     if deferred:
         return Outcome.DEFERRED
@@ -374,7 +366,7 @@ class Engineer:
     @staticmethod
     def verdict(run, scan, repair=None):
         """(outcome, {unit: Outcome}, what was seen after, verification) for run, from the pass after it alone. A unit
-        the live inventory no longer lists (ScanResult.gone) is REMOVED: neither restored nor a failure."""
+        the live inventory no longer lists, or systemd shows intentionally stopped, is REMOVED: neither restored nor failed."""
         deferred = repair is not None and repair.status is RepairStatus.BUSY
         results = {unit: participant(scan, unit, deferred=deferred) for unit in run.units}
         pending = {unit: scan.verification_pending[unit] for unit, result in results.items() if result is Outcome.PENDING}
@@ -396,7 +388,7 @@ class Engineer:
 
     def report(self, run, outcome, after, scan, error, results):
         """The report line of run, settled or rechecked, with error, its repair's, if any."""
-        unverified = [check for key in run.units for check in scan.failing_dependents(key)
+        unverified = [check for key in run.units if scan.terminal_reason(key) is None for check in scan.failing_dependents(key)
                       if check not in scan.endpoints]
         channel, next_step = self.config.irc.channel, REPORT_NEXT_STEP[outcome]
         if run.fleet_wide:
@@ -499,9 +491,8 @@ class Engineer:
         """(the Settlement that updates run, {unit: Outcome} resolved now) once scan resolves any participant its
         verification still awaits, else None. The outcome and what was seen after come from every participant's
         result again (aggregate); the verification keeps its first checks and records the evidence that resolved each
-        participant; a still-queued report is replaced. Each resolved participant's ladder row for the action, while
-        it still records the pending outcome, takes its result (a restored one clears its other rows), and the fleet's
-        row takes the run's new outcome while this is its last settled run."""
+        participant; a still-queued report is replaced. Only pending ladder rows still owned by this run take the
+        new outcome."""
         pending = dict(verification["verificationPending"])
         resolved = {unit: result for unit in pending if (result := participant(scan, unit)) is not Outcome.PENDING}
         if not resolved:
@@ -520,11 +511,10 @@ class Engineer:
         if pending:
             updated["verificationPending"] = pending
         targets = {*resolved, FLEET} if run.fleet_wide else resolved
-        rows = {target: (self.journal.ladder(target, action), self.journal.latest_settled(target, action))
-                for target in targets}
-        climbs, clears = recheck_rows(run, resolved, outcome, rows)
+        rows = {target: self.journal.ladder(target, action) for target in targets}
+        climbs = recheck_rows(run, resolved, outcome, rows)
         report = self.report(run, outcome, after, scan, verification.get("repairError"), results)
-        return Settlement(outcome, updated, report, climbs, clears, results), resolved
+        return Settlement(outcome, updated, report, climbs, results=results), resolved
 
     def accept_scan(self):
         scan = self.fleet.scan()
@@ -557,9 +547,9 @@ class Engineer:
         """Commit a scan's removals, settlements and timer episodes together."""
         novel = []
         with self.journal.transaction():
-            if scan.listed is not None:
+            if scan.listed is not None or scan.stopped:
                 self.journal.write_drop([(target, action) for target, action, _ in self.journal.retry_rows()
-                                         if action is not Action.WATCH and scan.gone(target)])
+                                         if action is not Action.WATCH and scan.terminal_reason(target) is not None])
             yield novel
             novel[:0] = self.observe_timers(scan)
         for fault in novel:
@@ -570,7 +560,8 @@ class Engineer:
         its job complete a run that did not fail, or the live inventory no longer lists it, and a failed run opens one,
         journalled and reported once, so failure, success and failure within a pass are two episodes."""
         self.journal.write_drop([(target, Action.WATCH) for target in self.journal.targets(Action.WATCH)
-                                 if target not in scan.faults and (scan.gone(target) or target in scan.runs_read)])
+                                 if target not in scan.faults and (scan.terminal_reason(target) is not None
+                                                                   or target in scan.runs_read)])
         observed = []
         for fault in scan.faults.values():
             if fault.action is Action.WATCH and not self.recorded(fault.key, Action.WATCH):
@@ -796,13 +787,13 @@ class Engineer:
     @staticmethod
     def ended(target, scan):
         """Whether target's ladder row ends with scan: only on what scan positively saw, never on what it missed. The
-        fleet's ends once its inputs, the unit list included, were read and every unit is restored, and the
-        installer locks' once a pass got through; any other once scan.restored judges its target restored."""
+        fleet's ends once its inputs, the unit list included, were read and all remaining units are restored; the
+        installer locks' once a pass got through; any other when its target was restored or positively ended."""
         if target == FLEET:
             return scan.fleet_restored()
         if target in (INSTALLER, PASS_CHECK):
             return True
-        return scan.restored(target)
+        return scan.terminal_reason(target) is not None or scan.restored(target)
 
 
 def load_config(path):

@@ -152,7 +152,7 @@ class FleetWideTest(Fixture):
         timer_job = engineer.Fault(model.runs(job), "failed", "timer job failed; its timer runs it again", Action.WATCH)
         self.fleet.after_reapply = lambda: self.fleet.faults.update(
             {GATEWAY: fault(observed="unit unavailable", action=Action.OBSERVE), timer_job.key: timer_job})
-        self.db.execute("INSERT INTO retry VALUES (?, 'reapply', 1, 0, 'unresolved')", (job,))
+        self.db.execute("INSERT INTO retry VALUES (?, 'reapply', 1, 0, 'unresolved', 0)", (job,))
         self.db.commit()
         self.passes(1000, 1000)
         self.assertEqual(sorted((item.key, item.action) for item in self.novel),
@@ -238,7 +238,7 @@ class FleetWideTest(Fixture):
 
     def test_a_unit_backing_off_at_the_fleet_action_joins_the_run_another_unit_triggers(self):
         # The gateway's restart failed and is backing off: it is at a reapply, but cannot trigger one itself.
-        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 5000, 'unresolved')", (GATEWAY,))
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 5000, 'unresolved', 0)", (GATEWAY,))
         self.db.commit()
         self.fleet.faults[GATEWAY] = fault()
         self.passes(1000)
@@ -251,7 +251,7 @@ class FleetWideTest(Fixture):
         self.assertEqual(json.loads(verification)["units"], {OTHER: "restored", GATEWAY: "restored"})
 
     def test_an_unresolved_participant_escalates_at_once_whatever_its_restart_cooldown(self):
-        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 5000, 'unresolved')", (GATEWAY,))
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 5000, 'unresolved', 0)", (GATEWAY,))
         self.db.commit()
         self.fleet.faults[GATEWAY], self.fleet.faults[OTHER] = fault(), fault(OTHER, Action.REAPPLY)
         self.fleet.crashes.add(GATEWAY)  # The reapply leaves it unresolved, its restart still backing off.
@@ -342,18 +342,15 @@ class FleetWideTest(Fixture):
                          [("reapply", "restored")])
         self.assertEqual(len(self.fleet.repairs), 2)
 
-    def test_a_unit_listed_but_stopped_on_purpose_keeps_its_ladder_until_it_is_no_longer_listed(self):
+    def test_a_unit_listed_but_stopped_on_purpose_ends_its_ladder(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
         self.fleet.works[Action.REAPPLY] = False
         self.passes(1000, 1000)
         rows = self.rows("SELECT action FROM retry WHERE target=? ORDER BY action", (GATEWAY,))
         self.assertEqual(rows, [("escalate",), ("reapply",)])
         del self.fleet.faults[GATEWAY]
-        self.fleet.skipped.add(GATEWAY)  # The operator stopped and disabled it: listed, but not observed.
-        self.passes(9000)
-        self.assertEqual(self.rows("SELECT action FROM retry WHERE target=? ORDER BY action", (GATEWAY,)), rows)
-        self.fleet.units.remove(GATEWAY)  # Uninstalled: the inventory no longer lists it.
-        self.passes(9100)
+        self.fleet.skipped.add(GATEWAY)  # The operator stopped and disabled it while its ladder backed off.
+        self.passes(1001)
         self.assertEqual(self.rows("SELECT action FROM retry WHERE target=?", (GATEWAY,)), [])
 
     def test_a_participant_removed_by_the_reapply_is_recorded_removed_and_never_escalated(self):
@@ -401,7 +398,7 @@ class FleetWideTest(Fixture):
         self.assertEqual(self.rows("SELECT target FROM retry"), [])
 
     def test_a_pass_that_launches_a_reapply_first_ends_the_rows_it_saw_restored(self):
-        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 900, 'restored')", (OTHER,))  # A: recovered.
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 900, 'restored', 0)", (OTHER,))  # A: recovered.
         self.db.commit()
         self.fleet.hung = True  # B's reapply is still running when the pass ends.
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
@@ -528,7 +525,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
         self.vm.gateway_up = self.vm.dashboard = True
         live = "example-live.service"  # Installed since the Engineer started: only the live inventory names it.
-        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 0, 'unresolved')", (live,))
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 0, 'unresolved', 0)", (live,))
         self.db.commit()
         self.job.check()  # No units file: the startup snapshot is probed, but proves nothing gone.
         self.assertEqual(self.rows("SELECT target FROM retry WHERE target=?", (live,)), [(live,)])
@@ -539,7 +536,7 @@ class ReapplyLaunchTest(unittest.TestCase):
     def test_a_healthy_fallback_scan_cannot_end_the_fleet_ladder(self):
         self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
         self.vm.gateway_up = True
-        self.db.execute("INSERT INTO retry VALUES ('fleet', 'reapply', 1, 0, 'unresolved')")
+        self.db.execute("INSERT INTO retry VALUES ('fleet', 'reapply', 1, 0, 'unresolved', 0)")
         self.db.commit()
         scan = self.job.fleet.scan()
         self.assertTrue(scan.restored(GATEWAY))
@@ -583,13 +580,15 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.settings.pop("api")  # Without an API the check does not apply.
         self.assertTrue(self.job.fleet.scan().restored(GATEWAY))
 
-    def test_a_unit_stopped_and_disabled_on_purpose_is_listed_but_not_observed(self):
+    def test_a_unit_stopped_and_disabled_on_purpose_is_terminal_not_restored(self):
         self.vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
         self.vm.gateway_properties = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
         scan = self.job.fleet.scan()
         self.assertIn(GATEWAY, scan.listed)
-        self.assertFalse(scan.covers(GATEWAY) or scan.restored(GATEWAY))
-        self.assertFalse(self.job.ended(GATEWAY, scan), "a ladder kept, not ended by the stop")
+        self.assertTrue(scan.covers(GATEWAY))
+        self.assertFalse(scan.restored(GATEWAY))
+        self.assertEqual(scan.terminal_reason(GATEWAY), "stopped on purpose")
+        self.assertTrue(self.job.ended(GATEWAY, scan))
 
     def test_a_launch_that_times_out_is_settled_from_its_unit(self):
         self.vm.launch_rc = 125  # command()'s timeout: systemd had already queued the job.
@@ -847,8 +846,8 @@ class ReapplyLaunchTest(unittest.TestCase):
                        stable, {**service_stable, "NRestarts": "invalid"}):
             for before, after in ((sample, service_stable), (service_stable, sample), (sample, sample)):
                 with self.subTest(before=before, after=after):
-                    self.assertEqual(self.job.fleet.sample_stability({service: before, timer: stable},
-                                                                     {service: after, timer: stable}, [service, timer]),
+                    self.assertEqual(engineer.sample_stability({service: before, timer: stable},
+                                                               {service: after, timer: stable}, [service, timer]),
                                      ({timer}, {}))
 
 

@@ -256,9 +256,7 @@ class Reapplier:
         return Settle(run, INTERRUPTED if state is None else INCOMPLETE)
 
     def release(self, name):
-        """Unload only a positively identified finished transient reapply, including an exited oneshot, once any
-        staging directory a killed run left is removed under the installer locks (engineer_reapply_unit.py --clean):
-        until then it stays loaded, so a later sweep tries again."""
+        """Unload only a positively identified finished transient reapply, including an exited oneshot."""
         if not REAPPLY_UNIT.fullmatch(name):
             return
         props, ok = self.fleet.show(name, PROPERTIES)
@@ -267,8 +265,6 @@ class Reapplier:
             isinstance(state, Repair) and state.status is RepairStatus.APPLIED)
         if (props.get("LoadState"), props.get("Transient")) != ("loaded", "yes") or not (
                 finished and (state is ENDED or isinstance(state, Repair))):
-            return
-        if self.fleet.root("/usr/bin/python3", "-B", HELPER, "--clean", name).returncode != 0:
             return
         for verb in ("stop", "reset-failed"):
             self.fleet.root(SYSTEMCTL, verb, "--", name)

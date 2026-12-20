@@ -110,24 +110,6 @@ class ReapplyUnitTest(unittest.TestCase):
         self.assertEqual(staged, [reapply.STAGING / self.receipt.stem / "subspace-installer"])
         self.assertTrue((reapply.STAGING / self.receipt.stem).is_dir())
 
-    def test_clean_removes_only_a_named_root_owned_staging_directory_under_both_locks(self):
-        name, leftover = self.receipt.stem, reapply.STAGING / self.receipt.stem
-        leftover.mkdir(parents=True)
-        (leftover / "install.sh").write_text("#!/bin/sh\n")
-        for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
-            with self.subTest(lock=lock), open(lock, "a") as holder:
-                fcntl.flock(holder, fcntl.LOCK_EX)
-                self.assertEqual(reapply.main(["--clean", name]), reapply.BUSY)
-                self.assertTrue(leftover.exists(), "nothing is removed while an installer holds a lock")
-        self.assertEqual(reapply.main(["--clean", name]), 0)
-        self.assertFalse(leftover.exists())
-        self.assertEqual(reapply.main(["--clean", name]), 0, "none left is clean")
-        target = self.path / "elsewhere"
-        target.mkdir()
-        leftover.symlink_to(target)
-        self.assertEqual(reapply.main(["--clean", name]), model.UNPROTECTED, "a link is never followed")
-        self.assertTrue(target.exists())
-
     def test_sweep_starts_from_staging_but_only_removes_confirmed_absent_units(self):
         reapply.STAGING.mkdir()
         names = [f"{model.REAPPLY}-{index}-1000.service" for index in range(1, 7)]
@@ -135,26 +117,35 @@ class ReapplyUnitTest(unittest.TestCase):
         for name in (*names[:-1], "unrelated.service"):
             (reapply.STAGING / name).mkdir()
         (reapply.STAGING / linked).symlink_to(self.path, target_is_directory=True)
-        reported = {absent: (1, "not-found", "inactive", "0"), queued: (0, "not-found", "inactive", "42"),
-                    running: (0, "loaded", "active", "0"), incomplete: (0, "not-found", "inactive", None)}
-
-        def show(argv, **kwargs):
-            name = argv[-1]
-            if name == unreadable:
-                raise subprocess.TimeoutExpired(argv, 2)
-            code, load, state, job = reported[name]
-            text = f"Id={name}\nLoadState={load}\nActiveState={state}\n"
-            return subprocess.CompletedProcess(argv, code, text + (f"Job={job}\n" if job is not None else ""))
-
-        with patch.object(reapply.subprocess, "run", side_effect=show) as command:
+        output = (f"Id={running}\nLoadState=loaded\nActiveState=active\nJob=0\n\n"
+                  f"Id={absent}\nLoadState=not-found\nActiveState=inactive\nJob=0\n\n"
+                  f"Id={queued}\nLoadState=not-found\nActiveState=inactive\nJob=42\n\n"
+                  f"Id={incomplete}\nLoadState=not-found\nActiveState=inactive\n\n"
+                  f"Id={linked}\nLoadState=not-found\nActiveState=inactive\nJob=0\n")
+        with patch.object(reapply.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, output)) as command:
             for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
                 with open(lock, "a") as holder:
                     fcntl.flock(holder, fcntl.LOCK_EX)
                     self.assertEqual(reapply.main(["--sweep"]), reapply.BUSY)
             command.assert_not_called()
             self.assertEqual(reapply.main(["--sweep"]), 0)
-        self.assertEqual({call.args[0][-1] for call in command.call_args_list}, set(names[:-1]))
+        command.assert_called_once()
+        args, kwargs = command.call_args
+        self.assertEqual(set(args[0][args[0].index("--") + 1:]), set(names[:-1]))
+        self.assertLess(kwargs["timeout"], 8)
         self.assertEqual({path.name for path in reapply.STAGING.iterdir()}, {*names[1:], "unrelated.service"})
+        self.assertTrue((reapply.STAGING / unreadable).is_dir())
+        self.assertTrue((reapply.STAGING / linked).is_symlink())
+
+    def test_a_timed_out_batch_keeps_every_staging_directory(self):
+        name = self.receipt.stem
+        leftover = reapply.STAGING / name
+        leftover.mkdir(parents=True)
+        output = f"Id={name}\nLoadState=not-found\nActiveState=inactive\nJob=0\n".encode()
+        with patch.object(reapply.subprocess, "run", side_effect=subprocess.TimeoutExpired([], 5, output=output)) as run:
+            self.assertEqual(reapply.main(["--sweep"]), 0)
+        run.assert_called_once()
+        self.assertTrue(leftover.is_dir())
 
     def test_the_payload_must_match_file_for_file_including_optional_files(self):
         self.assertTrue(self.matches())
@@ -267,7 +258,7 @@ class ReapplyUnitTest(unittest.TestCase):
     def test_an_invalid_unit_name_never_takes_the_locks(self):
         with patch.object(reapply, "locked") as locked:
             self.assertEqual(reapply.main(["not-a-reapply.service"]), model.UNCONFIGURED)
-            for argv in ([], [self.receipt.stem, "extra"], ["--clean"], ["--clean", "not-a-reapply.service"],
+            for argv in ([], [self.receipt.stem, "extra"], ["--clean"], ["--clean", self.receipt.stem],
                          ["--lease", "extra"]):
                 with self.subTest(argv=argv):
                     self.assertEqual(reapply.main(argv), model.UNCONFIGURED, "a wrong argument count is unconfigured")

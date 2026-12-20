@@ -14,7 +14,6 @@ record, including every attempt count, backoff and due time.
     journal.awaiting()                            the settled runs whose verification still awaits a participant, as
                                                   (Run, verification)
     journal.ladder(target, action)                target's ladder row for action, as a Ladder, or None
-    journal.latest_settled(target, action)        the last settled run of action that wrote target's ladder row
     with journal.transaction():                   one transaction for the writes in it:
         journal.insert_run(fault, units)              a started run, as a Run
         journal.write_settlement(run_id, settlement, status=None)
@@ -36,7 +35,8 @@ record, including every attempt count, backoff and due time.
                                                   small JSON values, such as the last pass
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
-action, how often it was tried, when it may be tried again and how the last try ended. Standard library only.
+action, how often it was tried, when it may be tried again, and the outcome and ID of the run that owns it.
+Standard library only.
 """
 
 from collections import namedtuple
@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE TABLE IF NOT EXISTS retry (
     target TEXT NOT NULL, action TEXT NOT NULL, attempts INTEGER NOT NULL, after INTEGER NOT NULL,
-    outcome TEXT NOT NULL, PRIMARY KEY (target, action)
+    outcome TEXT NOT NULL, run INTEGER NOT NULL, PRIMARY KEY (target, action)
 );
 CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT 'queued',
                                     refusals INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0,
@@ -71,8 +71,7 @@ CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state
 CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 """
 VERSION = 2
-# A ladder row: how often its action was tried on its target, when it may be tried again and how the last try ended.
-Ladder = namedtuple("Ladder", "attempts after outcome")
+Ladder = namedtuple("Ladder", "attempts after outcome run")
 
 
 def prepare(db, *, create=True):
@@ -177,7 +176,7 @@ class Journal:
         self.write_run(run_id, settlement)
         if settlement.report is not None:
             self.queue_report(run_id, settlement.report)
-        self.write_ladder(settlement)
+        self.write_ladder(run_id, settlement)
         for key, value in (status or {}).items():
             self.put_status(key, value)
 
@@ -187,18 +186,21 @@ class Journal:
         self.write_run(run_id, settlement)
         if settlement.report is not None:
             self.db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'", (settlement.report, run_id))
-        self.write_ladder(settlement)
+        # A recheck cannot reinsert an expired row or update one written by another run.
+        self.db.executemany("UPDATE retry SET outcome=? WHERE target=? AND action=? AND run=? AND outcome=?",
+                            [(climb.outcome.value, climb.target, climb.action.value, run_id, Outcome.PENDING.value)
+                             for climb in settlement.climbs])
 
     def write_run(self, run_id, settlement):
         self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
                         (settlement.outcome.value, json.dumps(settlement.verification), run_id))
 
-    def write_ladder(self, settlement):
+    def write_ladder(self, run_id, settlement):
         for climb in settlement.climbs:
-            self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
+            self.db.execute("""INSERT INTO retry (target, action, attempts, after, outcome, run) VALUES (?, ?, ?, ?, ?, ?)
                             ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,
-                            after=max(retry.after, excluded.after), outcome=excluded.outcome""",
-                            (climb.target, climb.action.value, climb.attempts, climb.after, climb.outcome.value))
+                            after=max(retry.after, excluded.after), outcome=excluded.outcome, run=excluded.run""",
+                            (climb.target, climb.action.value, climb.attempts, climb.after, climb.outcome.value, run_id))
         for target, kept in settlement.clears:
             self.write_clear(target, kept)
 
@@ -215,18 +217,9 @@ class Journal:
             (Outcome.PENDING.value, Outcome.UNRESOLVED.value))]
 
     def ladder(self, target, action):
-        row = self.db.execute("SELECT attempts, after, outcome FROM retry WHERE target=? AND action=?",
+        row = self.db.execute("SELECT attempts, after, outcome, run FROM retry WHERE target=? AND action=?",
                               (target, action.value)).fetchone()
-        return None if row is None else Ladder(row[0], row[1], Outcome(row[2]))
-
-    def latest_settled(self, target, action):
-        # A fleet-wide run writes for its target even when every participant was removed.
-        row = self.db.execute("""SELECT max(id) FROM runs WHERE action=? AND outcome NOT IN (?, ?)
-            AND ((target=? AND (target=? OR outcome<>?)) OR EXISTS (
-                SELECT 1 FROM json_each(runs.verification, '$.units') WHERE key=? AND value<>?
-            ))""", (action.value, Outcome.STARTED.value, Outcome.DEFERRED.value, target,
-                    FLEET, Outcome.REMOVED.value, target, Outcome.REMOVED.value)).fetchone()
-        return row[0]
+        return None if row is None else Ladder(row[0], row[1], Outcome(row[2]), row[3])
 
     def queue_report(self, run_id, message):
         self.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run_id, message))

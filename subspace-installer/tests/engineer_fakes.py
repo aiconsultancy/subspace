@@ -65,7 +65,7 @@ class FleetVM:
         self.commands = []
         self.lock_paths = (path / "setup-lease.lock", path / "install-lease.lock")
         self.lease_silent = self.lease_stuck = self.lease_unsignalled = False
-        self.officer_wrapper, self.curl_wrapper_fails, self.cleaned, self.clean_rc = None, False, [], 0
+        self.officer_wrapper, self.curl_wrapper_fails = None, False
         self.gateway_status = None
 
     @property
@@ -251,11 +251,6 @@ class FleetVM:
             if self.officer_wrapper is not None:  # The wrapper failed: (exit, whether the shell started).
                 rc, started = self.officer_wrapper
                 output = output if started else ""
-        elif exe == "python3" and args[3:4] == ("--clean",):
-            self.assert_root(root)
-            assert args[1:3] == ("-B", str(engineer_model.APP / "lib/engineer_reapply_unit.py")), args
-            self.cleaned.append(args[4])
-            rc = self.clean_rc
         elif exe == "python3" and args[3:] == ("--sweep",):
             self.assert_root(root)
             assert args[1:3] == ("-B", str(engineer_model.APP / "lib/engineer_reapply_unit.py")), args
@@ -312,7 +307,7 @@ class FakeFleet:
         self.inbox, self.units, self.faults = inbox, [GATEWAY, TIMER], {}
         self.works = dict.fromkeys(Action, True)
         self.status = None  # Every repair returns this status instead, for example BUSY.
-        self.busy, self.repairs, self.cleaned, self.clean_rc = False, [], [], 0
+        self.busy, self.repairs, self.swept, self.sweep_rc = False, [], [], 0
         self.reapplies, self.hung = {}, False  # Loaded reapply units' WAITING or Repair, as show() says.
         self.abandoned = False  # Whether the lease child is left unreaped after each lease.
         self.leased, self.lease_refused, self.lease_unavailable, self.verified_leased = False, False, False, []
@@ -334,9 +329,12 @@ class FakeFleet:
         units = {unit: None if unit in self.starting or unit in self.unread else unit not in self.faults
                  for unit in self.units if unit not in self.skipped}
         jobs = frozenset(self.jobs & set(self.units))
-        return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, dict(self.faults),
+        faults = {key: item for key, item in self.faults.items() if engineer_model.unit_of(key) not in self.skipped}
+        properties = {unit: self.properties(unit) for unit in self.units if unit not in self.unread}
+        return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, faults,
                                    jobs=jobs, listed=frozenset(self.units), runs_read=frozenset(map(engineer_model.runs, jobs)),
-                                   starting=frozenset(self.starting), unread=frozenset(self.unread))
+                                   starting=frozenset(self.starting), unread=frozenset(self.unread), properties=properties,
+                                   stopped=frozenset(self.skipped & set(self.units)))
 
     def apply(self, action, targets):
         self.repairs.append((action, None if action in engineer.FLEET_WIDE else targets[0]))
@@ -354,15 +352,14 @@ class FakeFleet:
         return self.apply(fault.action, reloads if fault.action is Action.RELOAD else [fault.key])
 
     def root(self, *args, timeout=None):
-        """systemd-run, which queues a reapply, systemctl stop and reset-failed, which unload one, or the helper's
-        --clean, which removes its staging directory."""
+        """Queue or unload a reapply unit, or ask the helper to sweep leftovers."""
         if args[0] == "/usr/bin/systemd-run":
             self.launch_reapply(args[3].removeprefix("--unit="))
         elif args[1:2] in (("stop",), ("reset-failed",)):
             self.reapplies.pop(args[-1], None)
-        elif args[3:4] == ("--clean",):
-            self.cleaned.append(args[4])
-            return engineer.CommandResult(self.clean_rc, "")
+        elif args[3:] == ("--sweep",):
+            self.swept.append(frozenset(self.reapplies))
+            return engineer.CommandResult(self.sweep_rc, "")
         return engineer.CommandResult(0, "")
 
     def launch_reapply(self, unit):
@@ -426,13 +423,18 @@ class FakeFleet:
         pass
 
     def show_all(self, units, _properties):
-        return {unit: {"ActiveState": "active"} for unit in units
-                if self.inventory and unit in self.units and unit not in (self.starting | self.unread | self.skipped)}
-
-    def sample_stability(self, baseline, after, units):
         self.verified_leased.append(self.leased)
-        failures = dict.fromkeys(set(units) & self.crashes, "restarted again")
-        return set(units) - failures.keys() - self.missing_samples, failures
+        return {unit: self.properties(unit, baseline=True) for unit in units
+                if self.inventory and unit in self.units and unit not in self.unread}
+
+    def properties(self, unit, *, baseline=False):
+        state = "inactive" if unit in self.skipped else "activating" if unit in self.starting else "active"
+        props = {"LoadState": "loaded", "ActiveState": state,
+                 "UnitFileState": "disabled" if unit in self.skipped else "enabled",
+                 "NRestarts": "1" if unit in self.crashes and not baseline else "0"}
+        if baseline or unit not in self.missing_samples:
+            props["StateChangeTimestampMonotonic"] = "1000000"
+        return props
 
     def installer_lock(self):
         return engineer.LockState.HELD if self.busy else engineer.LockState.FREE

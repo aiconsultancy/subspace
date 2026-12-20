@@ -121,7 +121,7 @@ class PassWiringTest(Fixture):
         self.assertEqual(self.job.journal.status(keys.LAST_PASS)["deferred"], "installer reapply running")
 
     def test_the_fleet_backoff_expires_once_no_unit_is_faulty_whatever_else_is(self):
-        self.db.execute("INSERT INTO retry VALUES ('fleet', 'reapply', 3, 999, 'restored')")
+        self.db.execute("INSERT INTO retry VALUES ('fleet', 'reapply', 3, 999, 'restored', 0)")
         self.db.commit()
         job = "example-medical.service"
         self.fleet.units.append(job)
@@ -146,16 +146,15 @@ class PassWiringTest(Fixture):
         self.job.reapplies.sweep()
         self.assertEqual(sorted(self.fleet.reapplies), sorted([reapply_unit(9, 900), unit_of(self.db, run.id)]))
 
-    def test_a_finished_units_staging_is_cleaned_under_the_locks_before_it_is_unloaded(self):
+    def test_a_finished_unit_is_unloaded_even_when_the_sweep_cannot_take_the_locks(self):
         finished, running = reapply_unit(1, 500), reapply_unit(9, 900)
         self.fleet.reapplies = {finished: engineer.Repair(engineer.RepairStatus.APPLIED), running: reapplier.WAITING}
-        self.fleet.clean_rc = model.BUSY  # An installer holds a lock: the unit stays loaded for a later sweep.
+        self.fleet.sweep_rc = model.BUSY  # An installer holds a lock: a later sweep can still find the staging.
         self.job.reapplies.sweep()
-        self.assertEqual((self.fleet.cleaned, sorted(self.fleet.reapplies)), ([finished], sorted([finished, running])))
-        self.fleet.clean_rc = 0
+        self.assertEqual((self.fleet.swept, list(self.fleet.reapplies)), ([{running}], [running]))
+        self.fleet.sweep_rc = 0
         self.job.reapplies.sweep()
-        self.assertEqual((self.fleet.cleaned, list(self.fleet.reapplies)), ([finished, finished], [running]),
-                         "a running unit's staging is never touched")
+        self.assertEqual((self.fleet.swept, list(self.fleet.reapplies)), ([{running}, {running}], [running]))
 
     def test_a_timer_jobs_missing_or_invalid_definition_is_repaired_and_its_failed_run_watched(self):
         job = "example-medical.service"

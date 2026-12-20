@@ -258,7 +258,7 @@ class FleetIntegrationTest(unittest.TestCase):
     def test_unreadable_fleet_json_neither_restarts_the_proxy_nor_expires_its_ladder(self):
         self.vm.gateway_up, self.vm.gateway_setting_broken = True, False
         self.vm.files[self.vm.config["fleetConfig"]] = "not JSON"
-        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 900, 'unresolved')", (engineer.PROXY,))
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 900, 'unresolved', 0)", (engineer.PROXY,))
         self.db.commit()
         self.job.check()
         self.assertEqual(self.vm.repairs(), [])
@@ -579,7 +579,7 @@ class EngineerTest(unittest.TestCase):
         other = "example-other.service"
         self.fleet.units.append(other)
         self.fleet.faults.update({other: fault(other), GATEWAY: fault()})
-        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 0, 'unresolved')", (other,))
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 0, 'unresolved', 0)", (other,))
         self.db.commit()
         self.job.check()
         # The other unit's failed restart makes its fault a reapply, which runs first and restores both units.
@@ -663,7 +663,7 @@ class EngineerTest(unittest.TestCase):
 
     def test_a_brief_lock_does_not_recharge_an_expired_high_backoff(self):
         self.fleet.faults[GATEWAY] = fault()
-        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 7, 999, 'restored')", (GATEWAY,))
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 7, 999, 'restored', 0)", (GATEWAY,))
         self.db.commit()
         self.fleet.status = RepairStatus.BUSY
         self.passes(1000)

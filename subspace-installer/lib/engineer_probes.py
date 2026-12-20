@@ -75,6 +75,13 @@ def completed_run(props):
     return props.get("LoadState") == "loaded" and (state == "failed" or success)
 
 
+def stopped_on_purpose(props, job):
+    loaded = props.get("LoadState") == "loaded"
+    file_state = props.get("UnitFileState")
+    return (props.get("ActiveState") == "inactive" and not (loaded and job)
+            and (file_state in DISABLED or loaded and (props.get("Type") == "oneshot" or file_state not in ENABLED)))
+
+
 def classify(name, props, now, job) -> UnitAssessment:
     """What a unit's systemd properties mean. now is the monotonic clock in
     seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not answer.
@@ -90,8 +97,7 @@ def classify(name, props, now, job) -> UnitAssessment:
         # unit's does.
         failed = Fault(runs(name), state, "timer job failed; its timer runs it again", Action.WATCH)
         return UnitAssessment(fault=failed if state == "failed" else None)
-    if state == "inactive" and (props.get("UnitFileState") in DISABLED or oneshot and loaded
-                                or loaded and props.get("UnitFileState") not in ENABLED):
+    if stopped_on_purpose(props, job):
         # Do not let a failed endpoint probe override an intentional stop either.
         return SKIP
     changed = number(props.get("StateChangeTimestampMonotonic"))

@@ -177,7 +177,7 @@ class Outcome(str, Enum):
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
                     Outcome.PENDING: "recheck without repeating the repair",
-                    Outcome.DEFERRED: "retry after installer exits", Outcome.REMOVED: "none: it is uninstalled"}
+                    Outcome.DEFERRED: "retry after installer exits", Outcome.REMOVED: "none: no repair needed"}
 
 
 class RepairStatus(Enum):
@@ -205,6 +205,9 @@ class Repair:
         return self.status is RepairStatus.APPLIED or self.may_have_changed
 
 
+STOPPED_ON_PURPOSE = "stopped on purpose"
+
+
 @dataclass(frozen=True)
 class ScanResult:
     """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults, the
@@ -229,6 +232,7 @@ class ScanResult:
     verification_pending: dict[str, str] = field(default_factory=dict)
     endpoint_faults: dict = field(default_factory=dict)
     unavailable: dict[str, str] = field(default_factory=dict)  # Checks that could not be made here, and why.
+    stopped: frozenset = frozenset()  # Units systemd positively showed as intentionally inactive.
 
     @property
     def faults(self):
@@ -267,12 +271,12 @@ class ScanResult:
 
     def with_stability_failures(self, failures):
         """Keep failed settle checks without changing the later scan's diagnoses or raw observations."""
-        remaining = {unit: fault for unit, fault in failures.items() if not self.gone(unit)}
+        remaining = {unit: fault for unit, fault in failures.items() if self.terminal_reason(unit) is None}
         return replace(self, stability_failures=remaining)
 
     def stability_candidates(self, units, baseline):
         """Previously active daemons and timers need both samples; a timer's job only needs a healthy definition."""
-        present = {unit for unit in units if not self.gone(unit)}
+        present = {unit for unit in units if self.terminal_reason(unit) is None}
         active = sorted(unit for unit in present - self.jobs if baseline.get(unit, {}).get("ActiveState") == "active")
         return active, {unit for unit in present & self.jobs if self.health(unit) is True}
 
@@ -280,7 +284,7 @@ class ScanResult:
         """Record evidence for this repair's participants. None means it did not run, so no stability was tested."""
         pending = {}
         for unit in units:
-            if self.gone(unit) or unit in failures:
+            if self.terminal_reason(unit) is not None or unit in failures:
                 continue
             if unit in self.starting:
                 pending[unit] = "still starting" if verified is None else "still starting after the repair"
@@ -303,14 +307,14 @@ class ScanResult:
         kept = {unit: fault for unit, fault in previous.stability_failures.items()
                 if not (unit in self.verified_units and self.restored(unit))}
         pending = {unit: reason for unit, reason in previous.verification_pending.items()
-                   if not self.gone(unit) and unit not in self.repair_units
+                   if self.terminal_reason(unit) is None and unit not in self.repair_units
                    and self.fault_of(unit, include_unread=False) is None}
         return replace(self.with_stability_failures({**kept, **self.stability_failures}),
                        verification_pending={**pending, **self.verification_pending})
 
     def fault_of(self, key, *, include_unread):
-        """One fault assessment: pending checks and ordinary startup do not fail; positive stability evidence does."""
-        if key in self.verification_pending:
+        """One fault assessment: terminal, pending and starting units do not fail without positive evidence."""
+        if self.terminal_reason(key) is not None or key in self.verification_pending:
             return None
         stability = self.stability_failures.get(key)
         if key in self.starting:
@@ -328,12 +332,21 @@ class ScanResult:
         only if their state was read."""
         if key == CONFIG:
             return self.config_ok is not None
-        return key in self.units or key in self.endpoints or key in self.faults or key in self.runs_read
+        return (key in self.units or key in self.endpoints or key in self.faults or key in self.runs_read
+                or unit_of(key) in self.stopped)
 
     def gone(self, key):
         """Whether key is a unit, or its runs, that the readable live inventory no longer lists."""
         unit = unit_of(key)
         return self.listed is not None and bool(UNIT.fullmatch(unit)) and unit not in self.listed
+
+    def terminal_reason(self, key):
+        """The positive observation that ends a participant without a failure, if any."""
+        if self.gone(key):
+            return "removed"
+        if unit_of(key) in self.stopped:
+            return STOPPED_ON_PURPOSE
+        return None
 
     def failing_dependents(self, key):
         """The checks key depends on (DEPENDENT_CHECKS) that apply here and did not pass: failed, or not made."""
@@ -347,10 +360,10 @@ class ScanResult:
         return self.health(key) is True and (key not in self.repair_units or key in self.verified_units)
 
     def fleet_restored(self):
-        """The fleet ladder can end only when its inputs and units were checked and no stability failure remains."""
+        """The fleet ladder can end only when its inputs and remaining units are verified."""
         return (self.config_ok is True and self.listed is not None and not self.stability_failures
                 and not self.verification_pending
-                and all(self.restored(unit) for unit in self.units))
+                and all(self.terminal_reason(unit) is not None or self.restored(unit) for unit in self.units))
 
 
 # Why a pass stopped before its repairs were done, as status shows it (PassResult.stopped).
@@ -382,6 +395,8 @@ class PassResult:
         status = {"installerLock": self.checked.value}
         if self.scan is not None:
             status.update(checks=self.scan.checks(), faults=self.scan.confirmed_faults())
+            if self.scan.stopped:
+                status["stoppedUnits"] = dict.fromkeys(sorted(self.scan.stopped), STOPPED_ON_PURPOSE)
             if self.scan.verification_pending:
                 status["verificationPending"] = self.scan.verification_pending
             if unavailable := self.scan.unavailable_checks():
