@@ -11,6 +11,8 @@ import stat
 
 # A run inside another (rename-officers' switch) can re-enter locks it already holds.
 HELD = set()
+# The verified launcher's descriptor, counted in HELD for its path only, stays held until process exit.
+INHERITED_LOCK = None
 
 
 class Refused(Exception):
@@ -31,10 +33,29 @@ def area(live):
     return live.with_name(f".{live.name}.setup")
 
 
+def adopt_inherited_lock(path):
+    """Verify the launcher's descriptor once and retain the lock for this process's life."""
+    try:
+        descriptor = int(os.environ.pop("SUBSPACE_SETUP_LOCK_FD"))
+        opened = os.fstat(descriptor)
+        current = os.stat(path, follow_symlinks=False)
+        if not (stat.S_ISREG(current.st_mode) and os.path.samestat(opened, current) and opened.st_uid == os.getuid()):
+            raise ValueError("the inherited descriptor is not this account's setup lock")
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.set_inheritable(descriptor, False)
+    except (OSError, ValueError, OverflowError) as error:
+        raise Refused(f"Could not use the inherited subspace-setup lock {path} ({error}).") from None
+    return descriptor
+
+
 @contextlib.contextmanager
 def lock(path, waiting):
-    """Hold path's lock, calling waiting() on contention."""
+    """Hold path's lock, calling waiting() on contention; a launcher lock only covers its own path."""
+    global INHERITED_LOCK
     path = Path(path)
+    if path not in HELD and INHERITED_LOCK is None and "SUBSPACE_SETUP_LOCK_FD" in os.environ:
+        INHERITED_LOCK = adopt_inherited_lock(path)
+        HELD.add(path)
     if path in HELD:
         yield
         return

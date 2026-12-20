@@ -80,13 +80,6 @@ def api_secrets():
     return {**officer_secrets(), "apiToken": "eyJhbGciOiJub25lIn0.eyJzdWIiOiJhZG1pbiJ9.admin"}
 
 
-def officer_secrets(*extra):
-    """Passwords for the example's rear admiral and captain, plus any extra accounts."""
-    return {"proxyKey": "fixture-model-proxy-key", "ircPasswords": {
-        account: "fixture-password" for account in ("example-atlas", "example-ouzel", *extra)
-    }}
-
-
 def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=False):
     """runtime.extra_snapshot, whose installed and deferred are required keywords, with the tests' defaults."""
     return runtime.extra_snapshot(cfg, directory, previous, prune, installed=installed, deferred=deferred)
@@ -5314,7 +5307,7 @@ prepare_request_grant() { echo narrow; }
         package = Path(__file__).resolve().parents[1]
         self.assertIn('python3 "$here/lib/payload.py" --snapshot "$scratch" "$app"',
                       (package / "install.sh").read_text())
-        text = ("# A comment\n\n    # an indented comment\nlib/payload.list - -\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
+        text = ("# A comment\r\n\nlib/payload.list - -\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
                 "../skill/SKILL.md lib/SKILL.md 0644 optional\n")
         with tempfile.TemporaryDirectory() as folder:
             here = Path(folder) / "installer"
@@ -5329,7 +5322,7 @@ prepare_request_grant() { echo narrow; }
             stage.mkdir()
 
             def read_rows(text):
-                listing.write_text(text)
+                listing.write_bytes(text.encode())
                 return subprocess.run(["bash", "-c", RUN_PAYLOAD + 'run_payload "$@"', "payload",
                                        str(here / "lib/payload.py"), "--snapshot", stage, here.parent / "app"],
                                       capture_output=True, text=True)
@@ -5351,7 +5344,7 @@ prepare_request_grant() { echo narrow; }
             self.assertEqual(list(read_payload(here, optional=True)), [row[0] for row in present])
             self.assertEqual(list(read_payload(here, optional=False)), [row[0] for row in required])
             for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra",
-                         "lib/a.py lib/a.py 0644 maybe", "lib/a.py lib/a.py 0644 optional extra"):
+                         "lib/a.py lib/a.py 0644 maybe", "lib/a.py lib/a.py 0644 optional extra", "  # comment"):
                 with self.subTest(line=line):
                     result = read_rows(line + "\n")
                     self.assertNotEqual(result.returncode, 0)

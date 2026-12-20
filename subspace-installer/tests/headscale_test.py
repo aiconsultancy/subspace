@@ -101,44 +101,33 @@ class HeadscaleTest(unittest.TestCase):
             root = Path(directory)
             state, profile = root / "state", root / "profile"
             state.mkdir()
+            profile.mkdir()
             (state / "local-demo-port").write_text("23456\n")
             (state / "api.crt").write_text("stale api cert\n")
             (state / "irc.crt").write_text("stale irc cert\n")
             control_pem = "-----BEGIN CERTIFICATE-----\nCONTROL\n-----END CERTIFICATE-----\n"
             ca_pem = "-----BEGIN CERTIFICATE-----\nSHARED_ROOT\n-----END CERTIFICATE-----\n"
-            (root / "vm-control.crt").write_text(control_pem)
-            (root / "vm-ca.crt").write_text(ca_pem)
+            (root / "finish.json").write_text(json.dumps({
+                "address": "100.64.0.1", "controlCA": control_pem, "fleetCA": ca_pem,
+                "desktop-key": "tskey-auth-fixture\n", "owner-invite": "spair1." + "0" * 64 + "\n"}))
             text = INSTALL.read_text()
             start = text.index("finish_local_demo() {\n")
             end = text.index("\n}\n", start) + 3
+            writer = text.index("write_private() {\n")
+            write_private = text[writer:text.index("\n}\n", writer) + 3]
             script = root / "run.sh"
             script.write_text(f"""#!/usr/bin/env bash
 set -euo pipefail
 state={state}
-payload_dir={INSTALL.parent}
 desktop_dir() {{ printf '%s\\n' {profile}; }}
 write_fleet_universe() {{ :; }}
-vm() {{
-    case "$*" in
-        *" address "*) printf '100.64.0.1\\n' ;;
-    esac
-}}
-fetch_private() {{
-    local dest=$1
-    shift
-    case "$*" in
-        */etc/subspace-local-network/control.crt) cp {root / "vm-control.crt"} "$dest" ;;
-        */root/fleet/fleet.secrets/local-demo-ca.crt) cp {root / "vm-ca.crt"} "$dest" ;;
-        *desktop-key*) printf 'tskey-auth-fixture\\n' >"$dest" ;;
-        *owner-invite*) printf 'spair1.%064d\\n' 0 >"$dest" ;;
-        *) exit 1 ;;
-    esac
-}}
 local_demo_forward() {{ :; }}
 say() {{ :; }}
 note() {{ :; }}
+die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
+{write_private}
 {text[start:end]}
-finish_local_demo
+finish_local_demo {root / "finish.json"}
 """)
             result = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -149,6 +138,7 @@ finish_local_demo
             self.assertNotEqual(network["control_ca_pem"], network["api_ca_pem"])
             self.assertFalse((state / "api.crt").exists())
             self.assertFalse((state / "irc.crt").exists())
+            self.assertEqual((state / "local-demo-profile").read_text(), f"ready\n{profile}\n")
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -64,6 +65,7 @@ from installer_io import INSTALL_LOCK as INSTALLER_LOCK, Deferred  # noqa: E402
 import fleet_records  # noqa: E402
 import fleet_sections  # noqa: E402
 import fleet_validate  # noqa: E402
+import host_upload  # noqa: E402
 import irc_accounts  # noqa: E402
 import memory  # noqa: E402
 import mockups  # noqa: E402
@@ -111,6 +113,7 @@ VAULT = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]")
 # fleet's web server, the only account besides root and the operators that may reach the demo API's site.
 LOCAL_DEMO_NETWORK_USER = "subspace-local-network"
 LOCAL_DEMO_CA = ("local-demo-ca.crt", "local-demo-ca.key")
+LOCAL_DEMO_CONTROL_CA = Path("/etc/subspace-local-network/control.crt")
 LOCAL_DEMO_LEAF_DAYS = 825
 LOCAL_DEMO_RENEW_SECONDS = 30 * 86400
 LOCAL_DEMO_API_TLS = ("local-demo-api.crt", "local-demo-api.key")
@@ -161,7 +164,7 @@ TOOLCHAIN_RECORD = "toolchains.json"
 # token): once a run has published, setup reads and writes them only through GUARD.
 FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR = "fleet.json", "fleet.secrets.json", "fleet.secrets"
 INSTALLER_INPUTS = (FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR)
-INSTALL_INPUTS = (*INSTALLER_INPUTS, TOOLCHAIN_RECORD, "irc-tls", "api-irc-auth")
+INSTALL_INPUTS = (*INSTALLER_INPUTS, TOOLCHAIN_RECORD, "irc-tls", "api-irc-auth", host_upload.HOST_INPUTS)
 # Where detection reads the repositories: the rear admiral's reference checkouts, which hold every repository,
 # private ones included, as the mirror service refreshes them. Officers' homes hold their per-user tools.
 REFERENCES = Path("/var/lib/subspace-fleet/references")
@@ -240,20 +243,38 @@ def write_private(path, text, mode=0o600):
     guarded(path, wrote=True)
 
 
+def json_text(data):
+    return json.dumps(data, indent=2, sort_keys=False) + "\n"
+
+
 def write_json(path, data):
-    write_private(path, json.dumps(data, indent=2, sort_keys=False) + "\n")
+    write_private(path, json_text(data))
 
 
-def run(*args, check=True, capture=False, env=None, input_text=None, timeout=None, keep_stdin=True):
+def run(*args, check=True, capture=False, env=None, input_text=None, timeout=None, keep_stdin=True, host=None):
     """keep_stdin=False gives the command no standard input (unless input_text is its input), so it cannot read
     on from setup's own: a script piped to 'subspace-setup token' over SSH, say."""
     stdin = subprocess.DEVNULL if input_text is None and not keep_stdin else None
-    try:
-        result = subprocess.run([str(arg) for arg in args], check=False, text=True, env=env, input=input_text,
-                                stdin=stdin, stdout=subprocess.PIPE if capture else None, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise SetupError(f"{Path(str(args[0])).name} {args[1] if len(args) > 1 else ''} did not finish within "
-                         f"{timeout} seconds.") from None
+    argv = [str(arg) for arg in args]
+    stdout = subprocess.PIPE if capture else None
+    if timeout is None:
+        result = subprocess.run(argv, check=False, text=True, env=env, input=input_text, stdin=stdin, stdout=stdout)
+    else:
+        require(host is None or not host.armed, "A timed setup command cannot leave the lockdown watchdog's process group.")
+        with subprocess.Popen(argv, text=True, env=env, stdin=subprocess.PIPE if input_text is not None else stdin,
+                              stdout=stdout, start_new_session=True) as child:
+            try:
+                output, _ = child.communicate(input_text, timeout=timeout)
+            except BaseException as error:
+                # The leader may already have exited while a descendant still holds an output pipe.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                child.communicate()
+                if not isinstance(error, subprocess.TimeoutExpired):
+                    raise
+                raise SetupError(f"{Path(argv[0]).name} {argv[1] if len(argv) > 1 else ''} did not finish within "
+                                 f"{timeout} seconds.") from None
+            result = subprocess.CompletedProcess(argv, child.returncode, output)
     if check and result.returncode:
         raise SetupError(f"{Path(str(args[0])).name} {args[1] if len(args) > 1 else ''} failed with exit code {result.returncode}.")
     return result.stdout.strip() if capture else result.returncode
@@ -261,8 +282,18 @@ def run(*args, check=True, capture=False, env=None, input_text=None, timeout=Non
 
 # Answers ---------------------------------------------------------------------
 
+def decimal_port(value):
+    """A port given on the command line, as the host installers read one: plain decimal digits only (no sign, spaces or
+    underscores), leading zeros allowed."""
+    if not re.fullmatch(r"[0-9]+", value):
+        raise argparse.ArgumentTypeError("use plain decimal digits")
+    return int(value)
+
+
 def parse_args(argv):
-    parser = argparse.ArgumentParser(prog="subspace-setup", description="Set up a Subspace fleet on this VM.")
+    # One option grammar with the host installers: an option is spelled in full, never abbreviated.
+    parser = argparse.ArgumentParser(prog="subspace-setup", description="Set up a Subspace fleet on this VM.",
+                                     allow_abbrev=False)
     parser.add_argument("--name", help="fleet display name, for example 'Example Fleet'")
     parser.add_argument("--slug", help="stable fleet ID; defaults to the name in lower case")
     parser.add_argument("--universe", choices=("space", "movies", "business"),
@@ -308,7 +339,7 @@ def parse_args(argv):
     parser.add_argument("--irc", choices=["local", "remote"],
                         help="local runs Ergo on this VM; remote uses a shared IRC server for several fleets")
     parser.add_argument("--irc-host", help="shared IRC server's DNS name (remote mode; must match its TLS certificate)")
-    parser.add_argument("--irc-port", type=int, help="shared IRC server's TLS port (default 6697)")
+    parser.add_argument("--irc-port", type=decimal_port, help="shared IRC server's TLS port (default 6697)")
     parser.add_argument("--irc-ca", help="absolute path on this VM to the shared server's CA certificate (PEM)")
     parser.add_argument("--managed-shared-irc", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--irc-auth", choices=["certificate", "password"],
@@ -418,6 +449,10 @@ def parse_args(argv):
     parser.add_argument("--no-lockdown", dest="lockdown", action="store_false", default=None,
                         help="skip the inbound firewall and SSH hardening (not recommended; agent isolation stays)")
     parser.add_argument("--inputs", default=str(INPUTS), help=argparse.SUPPRESS)
+    # The host's local demo: its loopback Headscale port, and whether it needs a desktop key and an owner invite.
+    parser.add_argument("--demo-network-port", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--demo-desktop-key", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--demo-owner-invite", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true", help="validate the inputs only, changing nothing")
     parser.add_argument("--non-interactive", action="store_true", help="never prompt; fail on missing answers")
     parser.add_argument("--initiative", help="adopt an existing initiative, by its UUID, as the fleet's, instead of "
@@ -655,11 +690,12 @@ def gather(args, saved):
         chosen[key] = value
     answers["irc"] = args.irc or answers.get("irc", "local")
     if answers["irc"] == "remote":
+        host = normalise_irc_host(pick("ircHost", args.irc_host, "Shared IRC server's DNS name"))
+        answers["ircHost"] = host
         if args.managed_shared_irc:
             answers["managedSharedIrc"] = True
-        elif args.irc_host and args.irc_host != saved.get("ircHost"):
+        elif args.irc_host and host != normalise_irc_host(saved.get("ircHost")):
             answers.pop("managedSharedIrc", None)
-        pick("ircHost", args.irc_host, "Shared IRC server's DNS name")
         if args.irc_port is not None:
             answers["ircPort"] = args.irc_port
         answers.setdefault("ircPort", IRC_TLS)
@@ -2355,13 +2391,17 @@ def new_fleet(saved):
     return not saved and not (INPUTS / "fleet.json").exists() and not (FLEET_ETC / "fleet.json").exists()
 
 
+def normalise_irc_host(host):
+    return host.lower() if isinstance(host, str) else host
+
+
 def same_remote_irc(answers, saved, installed):
     """Compare the selected IRC connection to the effective settings of the last install."""
     prior = installed.get("irc") or {}
     previous_auth = (prior.get("auth", "certificate") if prior.get("mode") == "remote"
                      else saved.get("ircAuth", "password"))
     return (prior.get("mode", saved.get("irc")) == "remote"
-            and prior.get("host", saved.get("ircHost")) == answers.get("ircHost")
+            and normalise_irc_host(prior.get("host", saved.get("ircHost"))) == normalise_irc_host(answers.get("ircHost"))
             and prior.get("port", saved.get("ircPort", IRC_TLS)) == answers.get("ircPort")
             and previous_auth == answers.get("ircAuth"))
 
@@ -4148,7 +4188,7 @@ def irc_bundle(answers, members, secret_store, certificates=None):
     return bundle
 
 
-def summary(answers, members, stargate_api, installed, lockdown_id=""):
+def summary(answers, members, stargate_api, installed):
     """installed: the fleet configuration the run installed."""
     local = answers["irc"] == "local"
     view = installed.get("agentsview", {})
@@ -4190,10 +4230,8 @@ def summary(answers, members, stargate_api, installed, lockdown_id=""):
         "SUBSPACE_OPERATOR": answers["operator"],
         "SUBSPACE_ACCESS": answers["access"],
         "SUBSPACE_LOCKDOWN": "1" if answers["lockdown"] else "0",
-        "SUBSPACE_LOCKDOWN_ID": lockdown_id,
         **({"SUBSPACE_HOSTED_API": answers["apiUrl"]} if answers.get("apiUrl") else {}),
     }
-    write_private(INPUTS / "summary.env", "".join(f"{key}={value}\n" for key, value in values.items()))
     return values
 
 
@@ -4219,16 +4257,71 @@ def setup_lock():
     return setup_inputs.lock(SETUP_LOCK, lambda: say("waiting for another subspace-setup run on this VM to finish"))
 
 
+# How long each local demo network step may take before it is carried as an artifact error, so the lockdown still
+# follows: the install downloads Headscale, every other step is local.
+DEMO_INSTALL_SECONDS, ARTIFACT_STEP_SECONDS = 600, 60
+
+
+def inner_deadline(seconds):
+    """The limit, just under seconds (the client's own), for a command run inside a container: killing the client
+    (docker compose exec, docker exec) cannot stop an exec already running there."""
+    return str(max(1, int(seconds) - 3))
+
+
+def install_demo_network(args, host):
+    """Install the demo's Headscale and return the desktop pairing inputs as a best-effort result."""
+    port = str(args.demo_network_port)
+    script = HERE / "local-demo-network.sh"
+    run(script, "install", port, inner_deadline(DEMO_INSTALL_SECONDS), timeout=DEMO_INSTALL_SECONDS, keep_stdin=False, host=host)
+    step = inner_deadline(ARTIFACT_STEP_SECONDS)
+    try:
+        result = {"address": run(script, "address", port, step, capture=True, timeout=ARTIFACT_STEP_SECONDS,
+                                 keep_stdin=False, host=host),
+                  "controlCA": LOCAL_DEMO_CONTROL_CA.read_text(),
+                  "fleetCA": (INPUTS / SECRETS_DIR / LOCAL_DEMO_CA[0]).read_text()}
+    except (OSError, UnicodeError):
+        raise SetupError("Cannot read the local demo's certificates.") from None
+    for action, requested in (("desktop-key", args.demo_desktop_key), ("owner-invite", args.demo_owner_invite)):
+        if requested:
+            result[action] = run(script, action, port, step, capture=True, timeout=ARTIFACT_STEP_SECONDS,
+                                 keep_stdin=False, host=host) + "\n"
+    return json.dumps(result) + "\n"
+
+
+def host_artifacts(host, args, answers, stargate_api):
+    """The files a host finishes with, gathered after activation and before the lockdown's rollback timer starts,
+    each with a time limit; one that cannot be made is carried as an error (HostResults.artifact). The local demo's
+    network installs here, so setup can report a failed install without abandoning lockdown."""
+    if args.demo_network_port:
+        host.artifact("local-demo.json", lambda: install_demo_network(args, host))
+        return
+    if answers["irc"] == "local":
+        host.artifact("irc.password", lambda: irc_secret("irc-admin") + "\n")
+    if stargate_api:
+        host.artifact("stargate-api.token",
+                      lambda: run(FLEET_APP / "lib/fleetctl.py", "api-token", capture=True, timeout=ARTIFACT_STEP_SECONDS,
+                                  keep_stdin=False, host=host) + "\n")
+    if args.shared_api_target:
+        host.artifact("fleet-registration.json", lambda: json.dumps(fleet_registration(answers)) + "\n")
+
+
 def staged_configure(args):
     """Configure with the fleet's inputs copied: a dry run discards its copy; a real run publishes its own once the
     installer's check has passed (configure), and works on the live inputs from then on."""
     global INPUTS, GUARD
     live = INPUTS
-    with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
-        INPUTS = Path(scratch) / "inputs"
+    # Enter the watchdog first: it must still cover the scratch directory's potentially slow removal.
+    with setup_lock(), contextlib.ExitStack() as stack:
         try:
+            upload = host_upload.take_upload()
+            host = stack.enter_context(host_upload.setup_results(upload, SECRET_OWNER))
+            INPUTS = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="subspace-setup-"))) / "inputs"
+            uploads = host_upload.HostInputs(upload, SECRET_OWNER, live, INPUTS)
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            return configure(args, None if args.dry_run else staging)
+            require(not args.demo_network_port or (args.local_demo and not args.dry_run and host.from_host),
+                    "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
+            uploads.import_(args)
+            configure(args, None if args.dry_run else staging, host, uploads)
         finally:
             INPUTS, GUARD = live, None
 
@@ -4292,13 +4385,18 @@ def setup(args):
     global INPUTS
     INPUTS = Path(args.inputs)
     require(args.dry_run or os.geteuid() == 0, "Run subspace-setup as root (sudo).")
+    require(args.demo_network_port or not (args.demo_desktop_key or args.demo_owner_invite),
+            "--demo-desktop-key and --demo-owner-invite need --demo-network-port.")
     # Every run works on a private copy of the inputs: a dry run's answers, generated secrets and fleet files, a
     # database URL file it is given included, never become the next real run's, and a real run's only once the
     # installer accepts them.
     return staged_configure(args)
 
 
-def configure(args, staging):
+def configure(args, staging, host, uploads):
+    """Set the fleet up and publish its results, or check it in a dry run. host is the run's HostResults, which
+    collects the files a host needs from steps it cannot repeat: the local demo's network, a shared IRC server's
+    bundle, the desktop's artifacts and the privacy audit."""
     global INPUTS, GUARD
     if not args.dry_run:
         guard_engineer_grant()
@@ -4361,10 +4459,11 @@ def configure(args, staging):
     # The plan, its check and the install all give Stargate its Fleet API or none, so a site naming it is checked
     # as it is installed.
     stargate_api = fleet_api_choice(answers["stargateApi"], stargate)
+    saved_uploads = uploads.relocate(answers)
     if ingress:
-        save_answers(answers)
+        save_answers(saved_uploads)
     else:
-        save_answers_keeping_ingress(answers, saved)
+        save_answers_keeping_ingress(saved_uploads, saved)
     if enrolment:
         store_enrolment_token(enrolment)
     # A dry run neither reads nor writes Key Vault: a value the copied store lacks is made up for validation.
@@ -4405,14 +4504,14 @@ def configure(args, staging):
         operator = irc_operator(args)
         certificates = officer_certificates(members, generate=not args.dry_run)
         if answers.get("managedSharedIrc") and not args.dry_run:
-            irc_bundle(answers, members, secret_store, certificates)
+            host.add("irc-bundle.json", json_text(irc_bundle(answers, members, secret_store, certificates)))
         elif args.dry_run:
             for line in certificate_lines(answers, certificates):
                 say(line)
         if operator and args.dry_run:
             check_certificates(answers, members, certificates, operator, register=False)
     elif not local_irc:
-        irc_bundle(answers, members, secret_store)
+        host.add("irc-bundle.json", json_text(irc_bundle(answers, members, secret_store)))
     if external_database(answers):
         for line in external_plan(answers, args.migrate):
             say(line)
@@ -4445,7 +4544,7 @@ def configure(args, staging):
         if answers["toolchains"] == "derive":
             propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
         say("dry run complete; nothing on this VM changed")
-        return
+        return None
 
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
@@ -4465,6 +4564,7 @@ def configure(args, staging):
     # certificates. From here every path is the live inputs' (the planned inputs name the copy's).
     staging.publish()
     INPUTS = staging.live
+    answers = uploads.relocate(answers)
     GUARD = setup_inputs.Guard(INPUTS, INSTALL_INPUTS, staging.published)
     config_path, secrets_path = INPUTS / FLEET_CONFIG, INPUTS / FLEET_SECRETS
     if certificates:
@@ -4562,6 +4662,8 @@ def configure(args, staging):
         GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
         GUARD = None
         installer(config_path)
+        # The install is active: no service still loads an uploaded copy the answers no longer name.
+        uploads.prune(answers)
         # What was installed, which every later step goes by.
         installed = read_json(config_path, {}) or {}
         if not answers["api"]:
@@ -4578,36 +4680,16 @@ def configure(args, staging):
         # Each repository's basic check as a crew member; a failure is reported, never fatal.
         run(FLEET_APP / "lib/runtime.py", "verify-toolchains", check=False)
 
-    lockdown_id = ""
-    if answers["lockdown"]:
-        lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
-        for address in answers["sshFrom"]:
-            lockdown += ["--ssh-from", address]
-        for value in answers["allowPorts"]:
-            lockdown += ["--allow-port", str(value)]
-        if answers["access"] in ("tailscale", "cloudflare"):
-            lockdown.append(f"--{answers['access']}")
-        if ingress:
-            lockdown.extend(["--private-ingress", ingress.network.firewall_target])
-        run(*lockdown)
-        lockdown_id = run(HERE / "lockdown.sh", "applied-id", capture=True)
-    else:
-        say("WARNING: lockdown skipped. Run 'sudo subspace-setup lockdown apply' before putting anything on this VM.")
+    # Before the lockdown's rollback timer starts: the host confirms the lockdown only once this run has ended.
+    host_artifacts(host, args, answers, stargate_api)
     retirement = None
-    if ingress:
-        ingress.enable(lockdown_id, write_private=write_private, run=run)
-    else:
+    if not ingress:
         try:
             private_network.retire_account(run=run)
         except private_network.RetirementBlocked as error:
-            # The proxy is stopped and isolation no longer exempts the account. Stopping now would only skip the
-            # host's confirmation of this lockdown, so it rolls back, and fail every later run the same way.
             retirement = error
             say(f"WARNING: {error}")
-    values = summary(answers, members, stargate_api, installed, lockdown_id)
-    if run(HERE / "audit.sh", check=False):
-        say("WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.")
-    run("sync")  # Persist tokens, inputs and lockdown before the host reads them.
+    values = summary(answers, members, stargate_api, installed)
     channels = values["SUBSPACE_CHANNELS"].split()
     print()
     say(f"fleet {values['SUBSPACE_FLEET_NAME']} ({values['SUBSPACE_FLEET_SLUG']}) is set up.")
@@ -4634,13 +4716,42 @@ def configure(args, staging):
         say(f"forward these loopback ports to reach it: {values['SUBSPACE_PORTS']}")
     # The VM's memory, each engine's limits and why, limits set by hand, and swap, for the operator and their agent
     # (installer README, 'Memory limits and swap'). --captain-memory, --rear-admiral-memory and --swap change them.
-    run(FLEET_APP / "lib/runtime.py", "memory-summary", check=False)
-    if run(HERE / "providers.sh", "status", check=False):
-        say("next: bring the agents online by signing CLIProxyAPI in to a provider account "
-            "(INSTALL.md, 'Bring the agents online').")
-    if retirement:
+    try:
+        run(FLEET_APP / "lib/runtime.py", "memory-summary", check=False, timeout=15, keep_stdin=False, host=host)
+    except SetupError as error:
+        say(f"WARNING: {error}")
+    try:
+        if run(FLEET_APP / "lib/providers.sh", "status", check=False, timeout=15, keep_stdin=False, host=host):
+            say("next: bring the agents online by signing CLIProxyAPI in to a provider account "
+                "(INSTALL.md, 'Bring the agents online').")
+    except SetupError as error:
+        say(f"WARNING: {error}")
+    lockdown_id = ""
+    if answers["lockdown"]:
+        lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
+        for address in answers["sshFrom"]:
+            lockdown += ["--ssh-from", address]
+        for value in answers["allowPorts"]:
+            lockdown += ["--allow-port", str(value)]
+        if answers["access"] in ("tailscale", "cloudflare"):
+            lockdown.append(f"--{answers['access']}")
+        if ingress:
+            lockdown.extend(["--private-ingress", ingress.network.firewall_target])
+        lockdown_id = host.apply_lockdown(lockdown, run)
+        # The relay can start only once its exact firewall rules are in place.
+        if ingress:
+            ingress.enable(lockdown_id, write_private=write_private, run=run)
+    else:
+        say("WARNING: lockdown skipped. Run 'sudo subspace-setup lockdown apply' before putting anything on this VM.")
+        host.confirmation(None)
+    values["SUBSPACE_LOCKDOWN_ID"] = lockdown_id
+    write_private(INPUTS / "summary.env", host_upload.summary_text(values))
+    host.privacy_audit("WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.", say)
+    run("sync")
+    if retirement is not None:
         # Again last, where the summary and audit cannot scroll it away.
         say(f"WARNING: {retirement}")
+    host.finish(values)
 
 
 def remote_irc_next_step(answers, operator):
@@ -5200,16 +5311,16 @@ def crew_names_supported():
         return False
 
 
-def print_secret(args):
+def irc_secret(name):
     store = read_json(INPUTS / "generated-secrets.json", {})
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("irc", "local") == "local",
             "This fleet uses a shared IRC server, which holds the human accounts. Ask it with "
             "'sudo subspace-setup irc-server secret <account>' on that host.")
     names = {"irc-admin": f"irc-{answers.get('admin', '')}", "irc-operator": "irc-operator"}
-    value = store.get(names[args.name])
+    value = store.get(names[name])
     require(value, "That secret has not been generated yet. Run setup first.")
-    sys.stdout.write(value + "\n")
+    return value
 
 
 def print_token(_args):
@@ -5222,7 +5333,7 @@ def main(argv):
     if argv and argv[0] == "secret":
         parser = argparse.ArgumentParser(prog="subspace-setup secret")
         parser.add_argument("name", choices=["irc-admin", "irc-operator"])
-        print_secret(parser.parse_args(argv[1:]))
+        sys.stdout.write(irc_secret(parser.parse_args(argv[1:]).name) + "\n")
     elif argv and argv[0] == "token":
         print_token(argv[1:])
     elif argv and argv[0] == "irc-bundle":
