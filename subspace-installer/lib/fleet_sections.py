@@ -6,14 +6,13 @@ Engineer's Git reader and trust rules; it never imports runtime.py. Tests patch 
 HTTPS_GIT_URL for local Git fixtures, and LAUNCH_RECORDS for a fixture launch directory."""
 
 from collections import namedtuple
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from engineer_git import read_repository, run as git_run
+from engineer_git import object_id, read_repository, run as git_run, verified_tree
 import engineer_trust
 import fleet_records
 from fleet_validate import (COMMIT_SHA, ETC, HTTPS_GIT_URL, LOOPBACK, LOOPBACK_HOSTS, MEMBER_ID, UUID, Invalid,
@@ -30,6 +29,11 @@ IRC_PAYLOAD_AUTHOR = "Subspace setup"
 IRC_PAYLOAD_EMAIL = "setup@example.com"
 IRC_PAYLOAD_DATE = "946684800 +0000"  # 2000-01-01T00:00:00Z in Git's internal format.
 IRC_PAYLOAD_MESSAGE = "subspace-irc from setup payload"
+# .local was ignored by the shipped IRC .gitignore; keep it out at copy time too.
+IRC_PAYLOAD_IGNORED = {".env", "__pycache__", ".local"}
+IRC_PAYLOAD_UNSUPPORTED = {".git", ".gitattributes"}
+# Only the historical .gitignore is known to affect none of the remaining entries.
+IRC_PAYLOAD_IGNORE_BLOB = "b77ef7219d2fc552bd7ab5673a684349b5fe4d47"
 
 
 def irc_payload_commit(tree):
@@ -37,12 +41,31 @@ def irc_payload_commit(tree):
     if not tree or not COMMIT_SHA.fullmatch(tree):
         return None
 
-    def object_id(kind, data):
-        return hashlib.sha1(f"{kind} {len(data)}\0".encode("ascii") + data).hexdigest()
-
     root = object_id("tree", b"40000 subspace-irc\0" + bytes.fromhex(tree))
     identity = f"{IRC_PAYLOAD_AUTHOR} <{IRC_PAYLOAD_EMAIL}> {IRC_PAYLOAD_DATE}"
     return object_id("commit", f"tree {root}\nauthor {identity}\ncommitter {identity}\n\n{IRC_PAYLOAD_MESSAGE}\n".encode("ascii"))
+
+
+def canonical_irc_tree(run_git, root):
+    """Whether every hashed subtree describes the files setup copies and stages without conversion."""
+    excluded = {name.encode("ascii") for name in IRC_PAYLOAD_IGNORED | IRC_PAYLOAD_UNSUPPORTED}
+    pending, seen, remaining = {root}, set(), 8192
+    while pending:
+        tree = pending.pop()
+        entries = verified_tree(run_git, tree)
+        if entries is None or not entries or len(entries) > remaining or len(seen) >= 256:
+            return False
+        remaining -= len(entries)
+        seen.add(tree)
+        for name, (mode, oid) in entries.items():
+            if name in excluded or (name == b".gitignore" and (mode, oid) != (b"100644", IRC_PAYLOAD_IGNORE_BLOB)):
+                return False
+            if mode == b"40000":
+                if oid not in seen:
+                    pending.add(oid)
+            elif mode not in {b"100644", b"100755"}:
+                return False  # Symlinks and submodules are not projected as ordinary tracked files.
+    return True
 
 
 STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"

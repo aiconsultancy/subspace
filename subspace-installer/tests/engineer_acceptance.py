@@ -122,7 +122,21 @@ def current_payload(tree, run):
     return record
 
 
-def source_evidence(settings, deployment=None, *, payload=None, private_fixture=False):
+def derived_irc_matches(inventory, pin, payload):
+    # This is the survey's attestation, not just its declared pin. Bind it to the payload and pin read here.
+    try:
+        reports = inventory["components"]
+        irc = reports["irc"]
+        subspace = reports["subspace"]["deployedSource"]
+        return (pin is not None and irc["status"] == "match" and irc["sourceModel"] == "payload-derived"
+                and irc["desiredPin"]["commit"] == irc["runningRevision"]["commit"] == pin
+                and subspace["commit"] == payload["commit"] and subspace["localChanges"] is False
+                and same_repository(subspace["repo"], payload["repo"]))
+    except (KeyError, TypeError):
+        return False
+
+
+def source_evidence(settings, deployment=None, *, payload=None, private_fixture=False, inventory=None):
     """Classify installed source choices without exporting paths, repository names or credentials."""
     components = settings["components"]
     origins = {}
@@ -144,6 +158,11 @@ def source_evidence(settings, deployment=None, *, payload=None, private_fixture=
     clean = (isinstance(payload, dict) and payload.get("localChanges") is False
              and origins["subspace"][1] is not None and payload.get("commit") == origins["subspace"][1]
              and same_repository(payload.get("repo"), components.get("subspace", {}).get("repo")))
+    irc = components.get("irc", {})
+    if irc.get("derivedFrom") == "subspace":
+        pin = origins["irc"][1]
+        verified_irc = irc.get("repo") is None and clean and derived_irc_matches(inventory, pin, payload)
+        origins["irc"] = (origins["subspace"][0] if verified_irc else Origin.UNKNOWN), pin
     classification = classify_source(origins, configured=configured, verified=verified, clean=clean,
                                      private_fixture=private_fixture)
     return {"components": {name: {"origin": origin, "pinStatus": "known" if pin else "unknown", "pin": pin}
@@ -306,6 +325,7 @@ class Harness:
         # The dashboard socket lives in the gateway account's private directory.
         self.probes = probes.Probes(self.run, self.run)
         self.settings_path = model.ETC / GATEWAY_SETTINGS
+        self._inventory_result = None
         with self.journal() as journal:
             self.checkpoint = journal.last_run_id()
 
@@ -732,12 +752,26 @@ class Harness:
         if any(run > self.checkpoint and state is ReportState.UNCERTAIN for run, state in states.items()):
             raise Failure("a report is uncertain: IRC delivery could not be confirmed")
 
-    def inventory(self):
+    def captured_inventory(self):
         script = model.APP / "lib/engineer_inventory.py"
         if not script.is_file():
+            return None
+        if self._inventory_result is None:
+            self._inventory_result = self.evidence.record("inventory.json", self.as_engineer(
+                "/usr/bin/python3", script, "--config", model.ENGINEER_CONFIG, timeout=600, capture=True))
+        return self._inventory_result
+
+    def source_inventory(self):
+        try:
+            result = self.captured_inventory()
+            return json.loads(result.stdout) if result and result.returncode == 0 else None
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return None
+
+    def inventory(self):
+        result = self.captured_inventory()
+        if result is None:
             raise Skipped("engineer_inventory.py is not installed")
-        result = self.evidence.record("inventory.json", self.as_engineer("/usr/bin/python3", script, "--config",
-                                      model.ENGINEER_CONFIG, timeout=600, capture=True))
         if result.returncode:
             raise Failure("engineer_inventory.py failed")
         # Inventory output is untrusted and may contain structured secrets. Export only the command outcome.
@@ -805,8 +839,10 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
                     payload = current_payload(tree, evidence.run)
                 except (OSError, ValueError):
                     payload = None
+                derived = settings["components"].get("irc", {}).get("derivedFrom") == "subspace"
                 source = source_evidence(settings, harness.deployment_pins(settings), payload=payload,
-                                         private_fixture=args.fixture_cell == "private-pin")
+                                         private_fixture=args.fixture_cell == "private-pin",
+                                         inventory=harness.source_inventory() if derived and payload else None)
                 evidence.write("source.json", source)
                 SCENARIOS[args.scenario].run(harness)
             finally:

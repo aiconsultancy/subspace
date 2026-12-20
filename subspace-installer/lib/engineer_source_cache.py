@@ -104,7 +104,11 @@ class SourceCache:
             if inspect_pin is not None:
                 # The pin has been verified at its own remote. This local probe uses the trees already fetched.
                 no_transport = tuple((f"protocol.{scheme}.allow", "never") for scheme in self.schemes)
-                inspect_pin(lambda *args: self.git(dest, *args, config=no_transport, env={"GIT_NO_LAZY_FETCH": "1"}), pin)
+                def objects(*args, binary=False):
+                    return self.git(dest, *args, config=no_transport, binary=binary,
+                                    env={"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
+
+                inspect_pin(objects, pin)
             upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags)
             shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
             if not shallow.ok:

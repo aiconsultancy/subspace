@@ -973,6 +973,28 @@ class ReinstallProblemsTest(unittest.TestCase):
 
 
 class SourceEvidenceTest(unittest.TestCase):
+    def test_derived_irc_keeps_oss_and_private_pin_classification(self):
+        components = {name: {"repo": acceptance.PUBLIC_SOURCES[name], "ref": char * 40}
+                      for name, char in (("subspace", "a"), ("stargate", "b"))}
+        pins = {name: {"repository": item["repo"].removeprefix("https://github.com/").removesuffix(".git"),
+                       "commit": item["ref"]} for name, item in components.items()}
+        pin = "c" * 40
+        components["irc"] = {"derivedFrom": "subspace", "ref": pin}
+        payload = {"repo": components["subspace"]["repo"], "commit": "a" * 40, "localChanges": False}
+        inventory = {"components": {"subspace": {"deployedSource": payload}, "irc": {"status": "match",
+                      "sourceModel": "payload-derived", "desiredPin": {"commit": pin}, "runningRevision": {"commit": pin}}}}
+        for configured in (False, True):
+            settings = {"components": components, "deploymentRepositoryUrl": "fixture" if configured else None}
+            result = acceptance.source_evidence(settings, pins, payload=payload, private_fixture=configured,
+                                                inventory=inventory)
+            self.assertEqual(result["classification"], "private-pin" if configured else "OSS")
+            self.assertTrue(result["commitPinned"])
+            self.assertEqual(result["components"]["irc"], {"origin": "public", "pinStatus": "known", "pin": pin})
+        inventory["components"]["irc"]["runningRevision"]["commit"] = "d" * 40
+        result = acceptance.source_evidence({"components": components}, payload=payload, inventory=inventory)
+        self.assertEqual(result["classification"], "unknown")
+        self.assertFalse(result["commitPinned"])
+
     def test_dirty_bootstrap_invalidates_a_clean_source_record(self):
         with tempfile.TemporaryDirectory() as folder:
             tree = Path(folder)

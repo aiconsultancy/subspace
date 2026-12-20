@@ -430,15 +430,9 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
     live = component.live(name, spec, roster, host.runner, repositories, evidence)
     desired = decision.desired
     derived = derived_pin(desired, declared)
-    # The label is measured, but a synthetic pin is not yet a basis for comparison until its origin is proved.
-    if derived:
-        unknown = decision.unknown
-        if any(d.state is State.PIN and d.commit == desired.commit and d.repo is not None for d in declared):
-            unknown += ("a remote is also declared for the payload-derived IRC pin",)
-        comparison = decision._replace(desired=None, unknown=unknown)
-    else:
-        comparison = decision
-    assessed = assess(comparison, Observed.merge(live, payload))
+    if derived and any(d.state is State.PIN and d.commit == desired.commit and d.repo is not None for d in declared):
+        decision = decision._replace(unknown=(*decision.unknown, "a remote is also declared for the payload-derived IRC pin"))
+    assessed = assess(decision, Observed.merge(live, payload))
     if omitted(decision, assessed):
         return None
     for unit, directory, running in live.launches:
@@ -562,13 +556,14 @@ def inventory(config, host, *, deployment_failure=None):
     if commit:
         checkout = entries["subspace"].spec.get("checkout")
         for directory in dict.fromkeys(filter(None, (checkout, BOOTSTRAP_CHECKOUT))):
-            tree = read_subtree(directory, host.trusted, host.runner, commit, "subspace-irc")
+            tree = read_subtree(directory, host.trusted, host.runner, commit, "subspace-irc",
+                                check=fleet_sections.canonical_irc_tree)
             if tree is not None:
                 break
 
     def inspect_pin(run_git, pin):
         nonlocal tree
-        tree = subtree_id(run_git, pin, "subspace-irc")
+        tree = subtree_id(run_git, pin, "subspace-irc", check=fleet_sections.canonical_irc_tree)
 
     # Finish all local observations before the first potentially slow network operation.
     for name, (pin, oss) in fetches.items():

@@ -29,13 +29,14 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
             "irc": {"derivedFrom": "subspace", "ref": revision, "containers": ["irc"]},
         }, fleet=self.fx.fleet({"irc": local}))
 
-    def test_payload_irc_matches_the_acceptance_revision_offline(self):
-        tree = "36b9616eabd1b2519545ea1018c73f1bfa07ce9a"
-        revision = "55a49cf56f3e7fcb5c223bafc582f31bdb92dc14"
-        remote = self.fx.subspace_oss
-        # We only need the root tree's entry, not a second copy of the historical subtree or its blobs.
-        root = git("mktree", "--missing", cwd=remote, input=f"040000 tree {tree}\tsubspace-irc\n")
-        parent = git("commit-tree", root, "-m", "Fixture payload", cwd=remote)
+    def test_historical_irc_payload_revision_vector(self):
+        self.assertEqual(inv.fleet_sections.irc_payload_commit("36b9616eabd1b2519545ea1018c73f1bfa07ce9a"),
+                         "55a49cf56f3e7fcb5c223bafc582f31bdb92dc14")
+
+    def test_payload_irc_matches_offline(self):
+        remote, parent = self.fx.subspace_oss, self.fx.u1
+        tree = git("rev-parse", f"{parent}:subspace-irc", cwd=remote)
+        revision = inv.fleet_sections.irc_payload_commit(tree)
         config = self.payload_irc_config(remote, parent, revision, checkout=remote)
         runner = Runner(containers={"irc": f"running|irc-image|{revision}"})
         report = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
@@ -53,14 +54,29 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
         revision = git("hash-object", "-t", "commit", "--stdin", cwd=fx.subspace_oss,
                        input=f"tree {root}\nauthor {identity}\ncommitter {identity}\n\nsubspace-irc from setup payload\n")
         changed = fx.commit(fx.subspace_oss, "subspace-irc/compose.yaml", "services: {new: {}}\n")
-        for parent, declared, label in ((changed, revision, revision), (fx.u1, revision, "a" * 40),
-                                        (fx.u1, "a" * 40, revision)):
+        for parent, declared, label, expected in ((changed, revision, revision, "unknown"),
+                                                  (fx.u1, revision, "a" * 40, "drift"),
+                                                  (fx.u1, "a" * 40, revision, "drift")):
             with self.subTest(parent=parent, declared=declared, label=label):
                 config = self.payload_irc_config(fx.subspace_oss, parent, declared, checkout=fx.subspace_oss)
                 runner = Runner(containers={"irc": f"running|irc-image|{label}"})
                 report = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
-                self.assertEqual((report["status"], report["sourceModel"]), ("unknown", "unknown"), report["evidence"])
+                self.assertEqual((report["status"], report["sourceModel"]), (expected, "unknown"), report["evidence"])
                 self.assertIsNone(report["incorporatedUpstream"])
+                self.assertFalse(runner.fetches())
+
+    def test_payload_irc_rejects_noncanonical_entries_even_with_matching_labels(self):
+        fx = self.fx
+        for name in ("nested/.env", "nested/__pycache__/cached", "nested/.gitattributes", "nested/.gitignore"):
+            with self.subTest(name=name):
+                remote = fx.remote("case-" + name.replace("/", "-") + ".git")
+                fx.commit(remote, "subspace-irc/compose.yaml", "services: {}\n")
+                parent = fx.commit(remote, "subspace-irc/" + name, "fixture\n")
+                revision = inv.fleet_sections.irc_payload_commit(git("rev-parse", f"{parent}:subspace-irc", cwd=remote))
+                config = self.payload_irc_config(remote, parent, revision, checkout=remote)
+                runner = Runner(containers={"irc": f"running|irc-image|{revision}"})
+                report = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+                self.assertEqual((report["status"], report["sourceModel"]), ("unknown", "unknown"))
                 self.assertFalse(runner.fetches())
 
     def test_payload_irc_uses_the_verified_fork_tree_without_fetching_the_irc_pin(self):

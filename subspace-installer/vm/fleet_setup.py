@@ -2141,15 +2141,23 @@ def irc_source(work):
     only when that folder does. It stays in the prepared stage until apply publishes it under the installer lock."""
     source = PAYLOAD / "subspace-irc"
     require((source / "compose.yaml").is_file(), "The payload has no subspace-irc/compose.yaml.")
-    shutil.copytree(source, work / "subspace-irc", ignore=shutil.ignore_patterns(".env", "__pycache__"))
-    env = {**os.environ, "GIT_AUTHOR_NAME": fleet_sections.IRC_PAYLOAD_AUTHOR, "GIT_AUTHOR_EMAIL": fleet_sections.IRC_PAYLOAD_EMAIL,
-           "GIT_COMMITTER_NAME": fleet_sections.IRC_PAYLOAD_AUTHOR, "GIT_COMMITTER_EMAIL": fleet_sections.IRC_PAYLOAD_EMAIL,
-           "GIT_AUTHOR_DATE": fleet_sections.IRC_PAYLOAD_DATE, "GIT_COMMITTER_DATE": fleet_sections.IRC_PAYLOAD_DATE}
-    run("git", "-C", work, "init", "-q")
-    run("git", "-C", work, "add", "-A")
-    run("git", "-C", work, "-c", "commit.gpgsign=false", "commit", "-q", "-m", fleet_sections.IRC_PAYLOAD_MESSAGE,
-        env=env)
-    return run("git", "-C", work, "rev-parse", "HEAD", capture=True)
+    def ignore(_directory, names):
+        require(not fleet_sections.IRC_PAYLOAD_UNSUPPORTED.intersection(names),
+                "The IRC payload must not carry Git metadata or attributes.")
+        return fleet_sections.IRC_PAYLOAD_IGNORED.intersection(names)
+
+    shutil.copytree(source, work / "subspace-irc", ignore=ignore)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
+               GIT_AUTHOR_NAME=fleet_sections.IRC_PAYLOAD_AUTHOR, GIT_AUTHOR_EMAIL=fleet_sections.IRC_PAYLOAD_EMAIL,
+               GIT_COMMITTER_NAME=fleet_sections.IRC_PAYLOAD_AUTHOR, GIT_COMMITTER_EMAIL=fleet_sections.IRC_PAYLOAD_EMAIL,
+               GIT_AUTHOR_DATE=fleet_sections.IRC_PAYLOAD_DATE, GIT_COMMITTER_DATE=fleet_sections.IRC_PAYLOAD_DATE)
+    git = ("git", "-C", work, "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null",
+           "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "commit.gpgsign=false")
+    run(*git, "init", "-q", "--template=", "--object-format=sha1", env=env)
+    run(*git, "add", "--all", env=env)
+    run(*git, "commit", "-q", "-m", fleet_sections.IRC_PAYLOAD_MESSAGE, env=env)
+    return run(*git, "rev-parse", "HEAD", capture=True, env=env)
 
 
 def key_matches_cert(certificate, key):

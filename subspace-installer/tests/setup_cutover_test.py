@@ -22,6 +22,7 @@ import stargate_source_fixture as stargate_fixture  # noqa: E402
 from stargate_source_fixture import BUN_DIGEST, FORK, REPO, SourcePreflightCase, stage_stargate  # noqa: E402
 import setup_stubs  # noqa: E402
 import stargate_source as source_tools  # noqa: E402
+import engineer_git  # noqa: E402
 
 setup = stargate_fixture.load_setup()
 runtime = setup.runtime
@@ -34,6 +35,31 @@ def setUpModule():
 
 
 class SetupCutoverTest(SourcePreflightCase):
+    def test_real_irc_source_and_the_verifier_use_the_same_projection(self):
+        work, payload = self.root / "generated-irc", self.root / "payload-fixture"
+        source = payload / "subspace-irc"
+        (source / "nested").mkdir(parents=True)
+        (source / "compose.yaml").write_bytes(b"services: {}\r\n")
+        (source / ".gitignore").write_text(".env\n.local/\n__pycache__/\n")
+        (source / "nested/helper").write_text("fixture\n")
+        (source / "nested/helper").chmod(0o755)
+        (source / "nested/.env").write_text("ignored fixture\n")
+        excludes = self.root / "excludes"
+        excludes.write_text("compose.yaml\nhelper\n")
+        config = self.root / "gitconfig"
+        config.write_text(f"[core]\nexcludesFile = {excludes}\nautocrlf = true\nfileMode = false\n")
+        with patch.object(setup, "PAYLOAD", payload), patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            revision = real_irc_source(work)
+        checked = engineer_git.read_subtree(work, {0, os.getuid()}, engineer_git.run, revision, "subspace-irc",
+                                             check=setup.fleet_sections.canonical_irc_tree)
+        self.assertIsNotNone(checked)
+        self.assertEqual(setup.fleet_sections.irc_payload_commit(checked), revision)
+        listed = self.git(work, "ls-tree", "-r", revision)
+        self.assertIn("100755 blob", listed)
+        self.assertNotIn("nested/.env", listed)
+        blob = self.git(work, "rev-parse", f"{revision}:subspace-irc/compose.yaml")
+        self.assertEqual(blob, engineer_git.object_id("blob", b"services: {}\r\n"))
+
     def test_annotated_tag_object_is_refused_before_any_live_write(self):
         args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", self.tag])
         before = self.snapshot()
