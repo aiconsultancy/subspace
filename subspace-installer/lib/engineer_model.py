@@ -862,6 +862,12 @@ class ReportState(str, Enum):
     UNCERTAIN = "uncertain"
 
 
+def check_state(value):
+    """Whether value is a check's recorded state (ScanResult.checks): True, False, or None for unavailable, which
+    never counts as healthy (CompletedPass.healthy)."""
+    return value is None or type(value) is bool
+
+
 class LastPass:
     """Decode the journal's pass records, keeping held observations distinct from recovery evidence."""
 
@@ -880,7 +886,7 @@ class LastPass:
         if not isinstance(status, dict) or type(status.get("at")) is not int:
             raise ValueError("lastPass must be an object with an at field")
         at, checks, faults = status["at"], status.get("checks", {}), status.get("faults", [])
-        if not isinstance(checks, dict) or any(type(value) is not bool for value in checks.values()):
+        if not isinstance(checks, dict) or not all(map(check_state, checks.values())):
             raise ValueError("Invalid lastPass checks")
         if not isinstance(faults, list) or any(not isinstance(value, str) for value in faults):
             raise ValueError("Invalid lastPass faults")
@@ -897,7 +903,7 @@ class LastPass:
 @dataclass(frozen=True)
 class CompletedPass(LastPass):
     at: int
-    checks: dict[str, bool]
+    checks: dict[str, bool | None]
     faults: tuple[str, ...]
     run_id: int
 
@@ -912,7 +918,7 @@ class CompletedPass(LastPass):
 class HeldPass(LastPass):
     at: int
     held_since: int
-    checks: dict[str, bool]
+    checks: dict[str, bool | None]
     faults: tuple[str, ...]
 
     reason: str = LOCK_HELD
