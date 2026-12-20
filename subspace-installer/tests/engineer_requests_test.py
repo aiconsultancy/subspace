@@ -245,13 +245,28 @@ class RequestsTest(Fixture):
         conn = Mock()
         with passwd({"viewer": OPERATOR}):
             cfg = {**enabled(), "operators": ["viewer"]}
-            humans = people.HumanUids(people.firewall_uids(cfg),
-                                      engineer_admission.fresh(engineer_admission.policy({"enabled": True})))
-            self.assertEqual(humans, people.HumanUids(people.FirewallPeople({OPERATOR}, set()), {0: "root"}))
-            self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", humans.requests),
+            self.assertEqual(people.firewall_uids(cfg), people.FirewallPeople({OPERATOR}, set()))
+            requests = engineer_admission.fresh(engineer_admission.policy({"enabled": True}))
+            self.assertEqual(requests, {0: "root"})
+            self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", requests),
                                            credentials=lambda _: OPERATOR))
         conn.recv.assert_not_called()
         self.assertEqual(json.loads(conn.sendall.call_args.args[0]), {"reply": "not-authorised"})
+
+    def test_publication_guard_also_blocks_a_connection_that_already_received_ready(self):
+        path = self.granted("installed.json", {OPERATOR: "example-operator"})
+        conn, journal = Mock(), Mock()
+
+        def guarded_body(_size):
+            engineer_grant.guard_path(path).touch()
+            return json.dumps(submission()).encode() + b"\n"
+
+        conn.recv.side_effect = guarded_body
+        with patch.object(intake, "account_name", return_value="example-operator"):
+            self.assertFalse(intake.handle(conn, journal, path, credentials=lambda _: OPERATOR))
+        self.assertEqual([json.loads(call.args[0]) for call in conn.sendall.call_args_list],
+                         [{"reply": "ready"}, {"reply": "retry"}])
+        journal.enqueue_request.assert_not_called()
 
     def test_one_validation_rule_refuses_bad_text_ids_and_numbers(self):
         conn, sent = self.handle(None, raw=b"x" * (intake.MAX_FRAME + 1))

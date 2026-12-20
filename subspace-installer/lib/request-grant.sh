@@ -8,12 +8,6 @@ request_grant_exists() {
     [[ -e $grant || -L $grant ]]
 }
 
-fail_closed_request_grant() {
-    request_grant_exists || return 0
-    # An installed reader that understands root-only can retain an existing root pair. Otherwise refuse everyone.
-    python3 -B "$app/lib/engineer_admission.py" root-only || revoke_request_grant
-}
-
 narrow_request_grant() {
     local code
     local -r invalid_policy=65  # engineer_admission.INVALID_POLICY (EX_DATAERR)
@@ -21,14 +15,14 @@ narrow_request_grant() {
     if ! command -v python3 >/dev/null && ! request_grant_exists; then return 0; fi
     if python3 -B "$1" narrow "$2"; then return 0; else code=$?; fi
     # EX_DATAERR means the command narrowed successfully despite invalid policy. All other failures must revoke.
-    [[ $code == "$invalid_policy" ]] || fail_closed_request_grant || return
+    [[ $code == "$invalid_policy" ]] || revoke_request_grant || return
     return "$code"
 }
 
 stage_request_config() {
     # Narrow and prepare must see the same policy. Later edits to the source file are for the next install.
     if [[ ! -f $config ]] || ! install -m 0600 -- "$config" "$scratch/input-fleet.json"; then
-        fail_closed_request_grant
+        revoke_request_grant
         die 'Could not snapshot the fleet config; supply a regular file with --config.'
     fi
     config=$scratch/input-fleet.json
@@ -36,6 +30,6 @@ stage_request_config() {
 }
 
 publish_request_grant() {
-    # Publication and pending-marker cleanup are one transition in runtime.py.
+    # Publication and pending-marker cleanup are one guarded transition.
     python3 "$app/lib/runtime.py" grant-requests "$scratch" "$@"
 }

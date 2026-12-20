@@ -17,6 +17,21 @@ LIMIT = 64 * 1024  # bytes
 OWNER = 0
 
 
+def guard_path(path):
+    return path.with_name(path.name + ".publishing")
+
+
+def guarded(path):
+    """Any entry at the guard path, or inability to check it, restricts admission to root."""
+    try:
+        guard_path(path).lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def encode(grant):
     """The grant file's text for {UID: account name}, UIDs in order: the one encoder, which raises ValueError unless
     the text fits LIMIT and reads back as exactly that grant."""
@@ -47,7 +62,7 @@ def decode(text):
 
 
 def load(path):
-    """The checked grant at path, or None if there is none. An invalid or unreadable file, a directory included,
+    """The grant in effect at path, or None if there is none. An invalid or unreadable file, a directory included,
     raises ValueError. The descriptor's metadata is checked before anything is read, and it is closed on every
     path."""
     try:
@@ -62,18 +77,25 @@ def load(path):
             raise ValueError("The local request grant must be a protected regular file owned by root")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             raw = stream.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise ValueError("The local request grant is too large")
+        grant = decode(raw.decode("utf-8"))
+        if guarded(path):
+            return {0: grant[0]} if 0 in grant else {}
+        # Check after reading and checking the guard, with the original inode still open. Another install may
+        # have replaced a provisional grant and lowered its guard while this reader held the earlier file.
+        if not os.path.samestat(info, path.lstat()):
+            return {}
+        return grant
     except OSError as error:
         raise ValueError("Cannot read the local request grant") from error
     finally:
         os.close(fd)
-    if len(raw) > LIMIT:
-        raise ValueError("The local request grant is too large")
-    return decode(raw.decode("utf-8"))
 
 
-def effective(path=None):
+def effective(path):
     """An absent or invalid grant admits nobody. Use load for diagnostics."""
     try:
-        return load(PATH if path is None else path) or {}
+        return load(path) or {}
     except ValueError:
         return {}

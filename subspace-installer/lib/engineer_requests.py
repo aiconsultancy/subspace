@@ -240,6 +240,9 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
         except (KeyError, TypeError, ValueError, RecursionError):
             reply(conn, COMMON, Reply.INVALID)
             return False
+        if uid != 0 and engineer_grant.effective(grant_path).get(uid) != grant[uid]:
+            reply(conn, COMMON, Reply.RETRY)
+            return False
         try:
             kind, body = operation.handle(journal, query)
             reply(conn, replies(operation), kind, body)

@@ -29,6 +29,11 @@ def require(condition, message="Invalid input."):
         raise Invalid(message)
 
 
+def boolean(value):
+    require(type(value) is bool, "Expected true or false.")
+    return value
+
+
 def linux_users(value, label):
     require(isinstance(value, list), f"{label} must be an array.")
     users = [checked_name(user, LINUX_USER, f"{label} Linux username") for user in value]

@@ -3151,8 +3151,11 @@ packages, checkouts or services change. The next connection is refused without
 a restart, even if a later step fails or the configuration has another error.
 New identities are admitted only after the configuration checks, service
 activation and commissioning succeed, when the installer resolves the
-installed configuration's requesters again and publishes the grant, before it
-marks the install complete. `--no-systemd` leaves only the narrowed grant.
+prepared requesters and their service-account exclusions again. While the
+installer publishes the grant and clears the pending markers,
+`engineer-requests.json.publishing` keeps admission root-only. If that
+publication fails, the guard stays; a successful operator install can admit
+non-root requesters again. `--no-systemd` leaves only the narrowed grant.
 Revoke before removing an account so a later account with the
 same UID is not granted. `engineer.py status` shows the grant in effect and
 the observed listener (`stopped` without its runtime directory, `listening`

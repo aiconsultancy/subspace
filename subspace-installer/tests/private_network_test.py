@@ -1126,13 +1126,27 @@ assert not Path({str(root / 'etc/engineer-requests.json')!r}).exists()
                          root / "sudoers.d" / "90-other"):
                 path.write_text("fixture\n")
             program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
-                                  "no_systemd=true", '. "$1"', revoke_requests,
+                                  "no_systemd=true", 'die() { printf "%s\\n" "$*" >&2; exit 1; }', '. "$1"', revoke_requests,
                                   revoke.replace("/etc/sudoers.d", str(root / "sudoers.d")),
                                   function.replace("/usr/local/bin", str(root / "bin")),
                                   "uninstall"])
             helper = Path(runtime.__file__).parent / "request-grant.sh"
-            subprocess.run(["bash", "-euc", program, "uninstall-fixture", helper], check=True, capture_output=True,
-                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+            run = ["bash", "-euc", program, "uninstall-fixture", helper]
+            environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+            rule = root / "sudoers.d/ss-fleet-engineer"
+            rule.unlink()
+            rule.mkdir()
+            failed = subprocess.run(run, capture_output=True, text=True, env=environment)
+            self.assertEqual(failed.returncode, 1, failed.stderr)
+            self.assertIn("Uninstall stopped before teardown", failed.stderr)
+            self.assertTrue((root / "app").is_dir())
+            self.assertTrue((root / "etc/engineer.json").exists())
+            path = root / "etc/engineer-requests.json"
+            self.assertFalse(path.exists(), "a sudo failure does not skip request revocation")
+            rule.rmdir()
+            rule.write_text("fixture\n")
+            path.write_text("fixture\n")
+            subprocess.run(run, check=True, capture_output=True, env=environment)
             self.assertEqual(sorted(path.name for path in root.rglob("*") if path.is_file()),
                              ["90-other", "private_network.py"])
 

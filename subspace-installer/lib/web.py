@@ -28,6 +28,7 @@ from uuid import UUID
 from agent_files import private_directory, private_file, write_private
 import mockups
 import officer_code
+import people
 from fleet_validate import LINUX_USER, Invalid
 
 
@@ -224,29 +225,12 @@ def loopback_gateway(value, sites, services, members, *, reserved=(), officer_co
             "enginePorts": aliases, "httpsEgress": addresses}
 
 
-def overlay_uids(sites):
-    """The service accounts of the overlay nodes that forward to these sites, by UID."""
-    uids = {}
-    for site in sites:
-        if user := site.get("overlayUser"):
-            try:
-                uids[pwd.getpwnam(user).pw_uid] = user
-            except KeyError:
-                raise Invalid(f"Site {site['name']}: overlayUser {user} is not a Linux account on this VM.") from None
-    return uids
-
-
-def gateway_uid(gateway, sites, protected):
+def gateway_uid(gateway, user, protected):
     # A local user must never claim the listener while the authenticating gateway is stopped.
     cutoff = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start").read_text().strip()
     require(cutoff.isdecimal() and gateway["port"] < int(cutoff),
             "loopbackGateway port must require a bind capability on this host.")
-    overlays = overlay_uids(sites)
-    try:
-        user = pwd.getpwnam(gateway["user"])
-    except KeyError:
-        raise Invalid("The loopbackGateway account does not exist.") from None
-    require(user.pw_uid not in protected | overlays.keys() and user.pw_uid != 0
+    require(user.pw_uid not in protected and user.pw_uid != 0
             and user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
             "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
     return user.pw_uid
@@ -639,11 +623,16 @@ def web_server(name, uid):
 def check_host(sites):
     """Refuse an address this VM does not have, an overlay account it does not have, and a port another process
     already listens on there."""
+    people.overlay_uids(people.overlay_users(sites))
+    check_listeners(sites)
+
+
+def check_listeners(sites):
+    """Check addresses and port ownership, without resolving the overlay accounts again."""
     if not sites:
         return
     for site in sites:
         require(owned(site["address"]), f"Site {site['name']}: this VM does not have the address {site['address']}.")
-    overlay_uids(sites)
     sockets = listening()
     for site in sites:
         for host, number, name, uid in sockets:

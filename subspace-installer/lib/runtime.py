@@ -34,6 +34,7 @@ import engineer_admission
 import engineer_grant
 import engineer_install
 import engineer_model
+import engineer_request_install
 from fleet_proxy import PROXY_KEY_ENV
 import fleet_records
 import fleet_checkout
@@ -51,7 +52,7 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import (COMMIT_SHA, GIT_URL, LINUX_USER, PROXY_PORT, Invalid, absolute, channel, checked_name,
+from fleet_validate import (COMMIT_SHA, GIT_URL, LINUX_USER, PROXY_PORT, Invalid, absolute, boolean, channel, checked_name,
                             fleet_member_id, fleet_slug, host, irc_account_name, linux_users, port, require, secret_text)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
@@ -296,11 +297,6 @@ def dedicated_irc_account(value, role, expression, irc, agents, others=()):
     reserved = reserved_irc_accounts(irc, agents, others) | {account.lower() for account in irc["allowedAccounts"]}
     require(name not in reserved, f"Use a dedicated {role} IRC account.")
     return name
-
-
-def boolean(value):
-    require(type(value) is bool, "Expected true or false.")
-    return value
 
 
 def not_standard(slug, label, value, expected, plain=False):
@@ -4084,8 +4080,8 @@ def agent_egress(values):
 
 
 def render_firewall(cfg, engines, firewall: people.FirewallPeople, collector_uid=None):
-    """The fleet's firewall; its people are resolved once by render (firewall_uids), model proxies
-    included. It reads the service registry again, after provisioning, and checks only what a first install's new
+    """The fleet's firewall; its people, including model proxies, are resolved before provisioning.
+    It reads the service registry after provisioning, and checks only what a first install's new
     service accounts can change: that none of them is a person's UID."""
     admins, services, proxies = firewall.operators, people.fleet_service_uids(STATE, strict=True), firewall.proxies
     people.check_service_uids(admins, services | proxies)
@@ -4152,9 +4148,11 @@ def render_firewall(cfg, engines, firewall: people.FirewallPeople, collector_uid
         if service in ports:
             service_clients.setdefault(service, set()).add(web_uid)
     gateway_rules = None
+    overlays = people.overlay_uids(people.overlay_users(cfg["sites"]))
     if local_gateway := cfg.get("loopbackGateway"):
-        protected = people.gateway_protected(firewall, services) | clients | proxy_clients | {web_uid}
-        local_gateway_uid = web.gateway_uid(local_gateway, cfg["sites"], protected)
+        protected = (people.gateway_protected(firewall, services) | clients | proxy_clients | {web_uid}
+                     | set(overlays.values()))
+        local_gateway_uid = web.gateway_uid(local_gateway, people.gateway_account(local_gateway["user"]), protected)
         targets = {ports[service] for service in local_gateway["services"]}
         for service in local_gateway["services"]:
             service_clients.setdefault(service, set()).add(local_gateway_uid)
@@ -4168,7 +4166,7 @@ def render_firewall(cfg, engines, firewall: people.FirewallPeople, collector_uid
                 targets.add(port)
         gateway_rules = (local_gateway_uid, local_gateway["port"], targets, aliases, local_gateway["httpsEgress"])
     # A loopback site's listener is for its overlay node's forwarding alone (web.check_host found the account).
-    loopback_sites = {(site["address"], site["port"]): {pwd.getpwnam(site["overlayUser"]).pw_uid}
+    loopback_sites = {(site["address"], site["port"]): {overlays[site["overlayUser"]]}
                       for site in cfg["sites"] if "overlayUser" in site}
     config = ETC / "firewall.nft"
     write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
@@ -5292,30 +5290,25 @@ def engineer_preflight(*, real):
 
 def render(cfg, extra, prune=False, *, install=True):
     """Converge the system from cfg. The Engineer's sudo goes first, before anything can fail: revoked without the
-    Engineer, and revoked by name if its account is not this fleet's. An install render then resolves the people its
-    firewall uses (firewall_uids), checked against the registered services, before anything is written; a
-    maintenance render (install False) resolves none. Requesters are prepare's and grant-requests's (check_hosts)."""
+    Engineer, and revoked by name if its account is not this fleet's."""
     if not (engineer := cfg["engineer"]):
         engineer_install.revoke_sudo()
     else:
         check_engineer_identity(real=True)
-    firewall = people.firewall_uids(cfg) if install else None
-    if install:
-        people.check_service_uids(firewall.operators, people.fleet_service_uids(STATE, strict=True) | firewall.proxies)
     if engineer:
         engineer_install.check_sudo()
-    render_fleet(cfg, extra, prune, install=install, firewall=firewall)
+    render_fleet(cfg, extra, prune, install=install)
     if engineer:
         engineer_install.grant_sudo(write)
 
 
-def render_fleet(cfg, extra, prune, *, install: bool, firewall: people.FirewallPeople | None):
+def render_fleet(cfg, extra, prune, *, install: bool):
     """Install the firewall with resolved people, or render for maintenance without resolving them."""
-    require(not install or firewall is not None, "Install render requires resolved firewall people.")
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
+    firewall = people.firewall_uids(cfg) if install else None
     provision_accounts(cfg)
     write(slug_path, cfg["slug"] + "\n")
     roots = captain_roots(cfg)
@@ -5836,35 +5829,14 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
-REQUEST_INPUT = "engineer-admission.json"
-
-
-def admission_input(cfg):
-    """Copy only the inputs needed to re-resolve local admissions from the validated fleet, never its credentials."""
-    gateway = cfg["loopbackGateway"]
-    return {"users": cfg["engineer"]["requestUsers"] if cfg["engineer"] else None,
-            "operators": cfg["operators"], "proxies": people.slack_model_proxy_users(cfg),
-            "sites": [{"name": site["name"], "overlayUser": site["overlayUser"]}
-                      for site in cfg["sites"] if site.get("overlayUser")],
-            "gateway": {"user": gateway["user"], "port": gateway["port"]} if gateway else None}
-
-
-def check_hosts(inputs, requests, *, strict):
-    """The host identity preflight prepare, plan and grant-requests make: every person and model proxy resolved, with
-    requests the local requesters (fresh, or retained on reapply), none a registered fleet service's UID (strict: the
-    registry must be readable) or a proxy's, and the loopback gateway's account none of them."""
-    firewall = people.resolve_firewall(inputs["operators"], inputs["proxies"])
-    humans = people.HumanUids(firewall, requests)
-    services = people.fleet_service_uids(STATE, strict=strict)
-    sites = inputs["sites"]
-    people.check_people(humans, services, web.overlay_uids(sites))
-    if local_gateway := inputs["gateway"]:
-        web.gateway_uid(local_gateway, sites, people.gateway_protected(firewall, services) | requests.keys())
-    try:
-        engineer_grant.encode(requests)  # The checked encoder, without publishing (grant_requests).
-    except ValueError:
-        raise Invalid("The local Engineer request grant cannot be written: it must fit "
-                      f"{engineer_grant.LIMIT} bytes and name valid UIDs and accounts.") from None
+def check_network_hosts(cfg, exclusions, accounts):
+    """Network preflight only: validate dashboard operators, dedicated proxies and the bind-capable gateway."""
+    firewall = people.resolve_firewall(cfg["operators"], people.slack_model_proxy_users(cfg),
+                                       accounts.by_name, accounts.by_uid)
+    people.check_service_uids(firewall.operators, exclusions.registered | firewall.proxies)
+    if gateway := cfg["loopbackGateway"]:
+        protected = people.gateway_protected(firewall, exclusions.registered) | set(exclusions.overlays.values())
+        web.gateway_uid(gateway, exclusions.gateway, protected)
 
 
 def checked_config(directory):
@@ -5872,46 +5844,6 @@ def checked_config(directory):
     name, as the commands that run on an installed fleet read them."""
     return validate(read_json(directory / "fleet.json", private=True),
                     read_json(directory / "secrets.json", private=True), check_files=False)
-
-
-def grant_requests(tail):
-    """Commit the grant and clear pending, using only the prepared admission input and current host identities."""
-    tail, reapply = reapply_args(tail)
-    require(len(tail) == 1 and not tail[0].startswith("--"), "grant-requests takes STAGE [--reapply].")
-    inputs = read_json(Path(tail[0]) / REQUEST_INPUT, private=True)
-    requests = configured_requests(inputs["users"], reapply=reapply)
-    if requests:
-        check_hosts(inputs, requests, strict=True)
-    commit_request_grant(requests)
-
-
-def commit_request_grant(requests):
-    """On any write or cleanup error, restore the narrowed grant or fail closed by removing it."""
-    path = ETC / engineer_grant.FILENAME
-    narrowed = engineer_grant.effective(path)
-    try:
-        engineer_admission.publish(requests, path=path)
-        # Clear pending last, so a failed cleanup leaves the install pending.
-        (STATE / "pending-fleet-checkouts").unlink(missing_ok=True)
-        (STATE / "pending").unlink(missing_ok=True)
-    except (OSError, KeyboardInterrupt):
-        try:
-            engineer_admission.publish(narrowed, path=path)
-        except (OSError, KeyboardInterrupt):
-            try:
-                engineer_admission.publish({}, path=path)
-            except (OSError, KeyboardInterrupt):
-                raise Invalid("Could not durably revoke the Engineer request grant after publication failed.") from None
-            raise Invalid("Could not restore the narrowed Engineer request grant; local requests were revoked.") from None
-        raise Invalid("Could not commit the Engineer request grant; the narrowed grant was restored.") from None
-
-
-def configured_requests(users, *, reapply):
-    """The local requesters an install checks and publishes: on reapply, only the still-current pairs of the grant in
-    effect, narrowed by policy (a repair never adds one); else the policy resolved afresh."""
-    users = None if users is None else frozenset(users)
-    return (engineer_admission.retained(users, path=ETC / engineer_grant.FILENAME) if reapply
-            else engineer_admission.fresh(users))
 
 
 def usage_guard_summary(tail):
@@ -5926,7 +5858,8 @@ def render_command(tail):
     require(prune in ("true", "false"), "render's PRUNE must be true or false.")
     config, private = read_json(config_path), read_json(secrets_path, private=True)
     saved_config, prior = installed_fleet_config(ETC / "fleet.json")
-    cfg = check_inputs(config, private, saved_config, prior, installed_only=True, preparing=False)
+    cfg = validate(config, private, installed=prior)
+    check_inputs(cfg, saved_config, installed_only=True)
     # Say once per install which captains keep a root other than the workspace, and why.
     for root in captain_roots(cfg).values():
         if root["notice"]:
@@ -5934,18 +5867,9 @@ def render_command(tail):
     render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune == "true")
 
 
-def reapply_args(tail):
-    return (tail[:-1], True) if tail[-1:] == ["--reapply"] else (tail, False)
-
-
-def check_inputs(config, private, saved_config, prior, *, installed_only, preparing):
-    """Validate the fleet against installed inputs, and check its files, identities and Stargate source."""
+def check_inputs(cfg, saved_config, *, installed_only):
+    """Check the validated fleet's installed state and Stargate source."""
     installed = ETC / "fleet.json"
-    require(isinstance(private, dict), "secrets must be an object.")
-    cfg = validate(config, private, installed=prior)
-    if not installed_only and cfg["engineer"]:
-        if engineer_preflight(real=preparing) and not preparing:
-            print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
     slug_path = STATE / "slug"
     if slug_path.exists() and os.access(slug_path, os.R_OK):
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5968,10 +5892,10 @@ def check_inputs(config, private, saved_config, prior, *, installed_only, prepar
         require_ready_offer_parent_source(cfg, installed_only=False)
     if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
         require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"], installed_only=installed_only)
-    return cfg
 
 
-COMMANDS = {"grant-requests": grant_requests,
+COMMANDS = {"grant-requests": lambda tail: engineer_request_install.grant_requests(
+                tail, state=STATE, path=engineer_grant.PATH, read_json=read_json),
             "usage-guard-summary": usage_guard_summary, "render": render_command}
 
 
@@ -5987,10 +5911,13 @@ def main(args):
     if verb in {"prepare", "plan"}:
         # Real installs have already narrowed the grant against this config snapshot under the installer lock.
         preparing = verb == "prepare"
-        tail, reapply = reapply_args(tail)
+        tail, reapply = engineer_request_install.reapply_args(tail)
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         saved_config, prior = installed_fleet_config(ETC / "fleet.json")
-        cfg = check_inputs(config, private, saved_config, prior, installed_only=False, preparing=preparing)
+        cfg = validate(config, private, installed=prior)
+        if cfg["engineer"] and engineer_preflight(real=preparing) and not preparing:
+            print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
+        check_inputs(cfg, saved_config, installed_only=False)
         cache = ETC / "extra-secrets.json"
         prune = tail[-1] == "true"
         directory = Path(tail[-2]) if tail[-2] else None
@@ -6011,10 +5938,15 @@ def main(args):
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
         web.check_files(cfg["sites"], site_files)
-        web.check_host(cfg["sites"])
-        # Host identities: people, requesters and model proxies against the services and the loopback gateway.
-        inputs = admission_input(cfg)
-        check_hosts(inputs, configured_requests(inputs["users"], reapply=reapply), strict=preparing)
+        web.check_listeners(cfg["sites"])
+        # Both checks use this phase's same passwd lookups. Publication repeats only the requester check.
+        inputs = engineer_request_install.admission_input(cfg)
+        accounts = engineer_admission.Accounts()
+        requests = engineer_admission.configured_requests(inputs["users"], reapply=reapply,
+                                                          path=engineer_grant.PATH, accounts=accounts)
+        exclusions = engineer_request_install.resolve_exclusions(inputs, state=STATE, strict=preparing, accounts=accounts)
+        check_network_hosts(cfg, exclusions, accounts)
+        engineer_request_install.check_eligible(requests, exclusions)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:
@@ -6033,7 +5965,7 @@ def main(args):
             print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
         if preparing:
             stage = Path(tail[2])
-            (stage / REQUEST_INPUT).write_text(json_text(inputs))
+            (stage / engineer_request_install.REQUEST_INPUT).write_text(json_text(inputs))
             if cfg["irc"]["mode"] == "local":
                 config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
             (stage / "fleet.json").write_text(json_text(config))

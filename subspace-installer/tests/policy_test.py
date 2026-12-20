@@ -4275,14 +4275,22 @@ class IrcCertificateTests(unittest.TestCase):
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
+    def test_missing_config_is_a_usage_error_before_the_lock(self):
+        script = Path(__file__).resolve().parents[1] / "install.sh"
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(["bash", script, "upgrade", "--config", Path(folder) / "missing.json"],
+                                    capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Supply an existing fleet config with --config", result.stderr)
+
     def test_missing_request_helper_revokes_only_after_acquiring_the_install_lock(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        lock_and_load = script[script.index("\nacquire_install_lock() {"):script.index("\nscratch=$(mktemp -d) ||")]
-        program = ('here=$1 etc=$1 wait_for_install_lock=false\n'
+        lock_and_load = script[script.index("\nacquire_install_lock() {"):script.index("\n    scratch=$(mktemp -d) ||")]
+        program = ('here=$1 etc=$1 action=install wait_for_install_lock=false\n'
                    'die() { printf "%s\\n" "$*" >&2; exit 1; }\n'
                    + lock_and_load.replace("/run/lock/subspace-fleet.lock", '"$1/install.lock"')
-                   + '\necho unexpected >&2; exit 9\n')
+                   + '\nfi\necho unexpected >&2; exit 9\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "install.lock").open("w") as lock:
             grant = Path(folder) / "engineer-requests.json"
             old = '{"0":"root","1700":"maintainer"}\n'
@@ -4343,7 +4351,6 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertNotIn(skill, manifest.read_text())
             self.assertIn("lib/payload.list", manifest.read_text())
             self.assertIn("lib/request-grant.sh", manifest.read_text())
-            self.assertEqual((app / "lib/request-grant.sh").read_bytes(), (here / "lib/request-grant.sh").read_bytes())
             # The manifest checks the payload it was made from, as a repair checks a bootstrap against it.
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
             self.assertEqual((app / "lib/runtime.py").read_bytes(), (here / "lib/runtime.py").read_bytes())

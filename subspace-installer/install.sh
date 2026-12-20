@@ -68,8 +68,10 @@ done
 if [[ $action == uninstall ]]; then
     [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false ]] || die 'Uninstall uses the installed fleet.'
 else
+    if [[ -n $config ]] || "$dry_run"; then
+        [[ -f ${config:-$etc/fleet.json} ]] || die 'Supply an existing fleet config with --config.'
+    fi
     config=${config:-$etc/fleet.json}
-    if "$dry_run"; then [[ -f $config ]] || die 'Supply a fleet config with --config.'; fi
     if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
         secrets=${secrets:-$etc/secrets.json}
     else
@@ -153,13 +155,13 @@ revoke_request_grant() {
     rm -f -- "$etc/engineer-requests.json" && sync -- "$etc"
 }
 acquire_install_lock /run/lock/subspace-fleet.lock
-# shellcheck source-path=SCRIPTDIR source=lib/request-grant.sh
-. "$here/lib/request-grant.sh" || {
-    revoke_request_grant || die 'Could not load the request grant helper or durably revoke the grant.'
-    die 'Could not load the request grant helper; local requests were revoked.'
-}
-scratch=$(mktemp -d) || { fail_closed_request_grant; die 'Could not stage fleet inputs.'; }
 if [[ $action != uninstall ]]; then
+    # shellcheck source-path=SCRIPTDIR source=lib/request-grant.sh
+    . "$here/lib/request-grant.sh" || {
+        revoke_request_grant || die 'Could not load the request grant helper or durably revoke the grant.'
+        die 'Could not load the request grant helper; local requests were revoked.'
+    }
+    scratch=$(mktemp -d) || { revoke_request_grant; die 'Could not stage fleet inputs.'; }
     stage_request_config
     check_secrets_directory
 fi
@@ -223,16 +225,20 @@ disable_units() {
 
 revoke_engineer_sudo() {
     local path=/etc/sudoers.d/ss-fleet-engineer
-    [[ -L $path || ! -d $path ]] || die "$path is a directory, not the Chief Engineer's rule."
+    if [[ ! -L $path && -d $path ]]; then
+        printf "subspace-fleet: %s is a directory, not the Chief Engineer's rule.\n" "$path" >&2
+        return 1
+    fi
     rm -f -- "$path"
 }
 
 uninstall() {
-    local unit
+    local unit failed=false
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
-    revoke_engineer_sudo
-    revoke_request_grant
+    revoke_engineer_sudo || { printf 'subspace-fleet: Could not revoke the Chief Engineer sudo rule.\n' >&2; failed=true; }
+    revoke_request_grant || { printf 'subspace-fleet: Could not revoke the local Engineer request grant.\n' >&2; failed=true; }
+    if "$failed"; then die 'Uninstall stopped before teardown because access revocation failed.'; fi
     rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.

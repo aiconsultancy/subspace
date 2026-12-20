@@ -336,12 +336,13 @@ class SettingsTests(unittest.TestCase):
                 account.assert_not_called()
 
     def test_operators_are_looked_up_before_anything_is_written(self):
-        with patch.object(runtime, "write") as write, \
+        with tempfile.TemporaryDirectory() as state, patch.object(runtime, "STATE", Path(state)), \
+                patch.object(runtime, "write") as write, \
                 patch.object(runtime, "provision_accounts") as provision, \
-                patch.object(runtime, "check_engineer_identity"), \
+                patch.object(runtime, "check_crew_ids"), \
                 patch.object(people, "firewall_uids", side_effect=Invalid("fixture operators")):
             with self.assertRaisesRegex(Invalid, "fixture operators"):
-                runtime.render(enabled(), {})
+                runtime.render_fleet(enabled(), {}, False, install=True)
         write.assert_not_called()
         provision.assert_not_called()
 
@@ -508,18 +509,14 @@ class SudoTests(unittest.TestCase):
     def test_render_checks_sudoers_once_after_identity(self):
         order = []
 
-        def firewall(_cfg):
-            order.append("hosts")
-            return people.FirewallPeople(set(), set())
-
         with patch.object(runtime, "check_engineer_identity", side_effect=lambda **_: order.append("identity")), \
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
              patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \
-             patch.object(people, "firewall_uids", side_effect=firewall), \
-             patch.object(people, "fleet_service_uids", return_value=set()):
+             patch.object(people, "firewall_uids") as resolve:
             runtime.render(enabled(), {})
-        self.assertEqual(order, ["identity", "hosts", "sudoers", "render", "grant"])
+        resolve.assert_not_called()
+        self.assertEqual(order, ["identity", "sudoers", "render", "grant"])
 
     def test_a_failing_host_preflight_never_leaves_a_stale_rule(self):
         # The Engineer's account is not this fleet's: its rule goes, by name, before the host preflight could fail.

@@ -11,15 +11,17 @@ def slack_model_proxy_users(cfg):
     return sorted({entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry})
 
 
-def slack_model_proxy_uids(users):
+def slack_model_proxy_uids(users, lookup=None, primary=None):
     """Resolve dedicated proxy accounts. The host checks exclude UID overlap with people."""
     uids = set()
+    lookup = lookup or pwd.getpwnam
+    primary = primary or pwd.getpwuid
     for user in users:
         require(not user.startswith("ss-"),
                 "A Slack participant's modelProxyUser must be its dedicated service account.")
         try:
-            uid = pwd.getpwnam(user).pw_uid
-            primary_name = pwd.getpwuid(uid).pw_name
+            uid = lookup(user).pw_uid
+            primary_name = primary(uid).pw_name
         except KeyError:
             raise Invalid(f"Create the Slack participant service account {user} before the installer upgrade.") from None
         require(uid != 0 and primary_name == user,
@@ -34,27 +36,37 @@ class FirewallPeople:
     proxies: set[int]
 
 
-@dataclass(frozen=True)
-class HumanUids:
-    firewall: FirewallPeople
-    requests: dict[int, str]  # UID to canonical passwd name
-
-
-def resolve_firewall(operators, proxies):
-    return FirewallPeople({linux_uid(user, "operatorUsers") for user in operators}, slack_model_proxy_uids(proxies))
+def resolve_firewall(operators, proxies, lookup=None, primary=None):
+    return FirewallPeople({linux_uid(user, "operatorUsers", lookup) for user in operators},
+                          slack_model_proxy_uids(proxies, lookup, primary))
 
 
 def firewall_uids(cfg):
     """The people the firewall uses: the dashboard operators and the model proxies. No requester is resolved: their
-    exclusions are check_hosts's, at prepare and grant-requests."""
+    exclusions are checked at prepare and grant-requests."""
     return resolve_firewall(cfg["operators"], slack_model_proxy_users(cfg))
 
 
-def check_people(humans, services, overlays):
-    """Keep people separate from fleet services and model proxies, and requesters separate from site overlays."""
-    for uid, user in overlays.items():
-        require(uid not in humans.requests, f"A site's overlayUser {user} shares a UID with an Engineer request user.")
-    check_service_uids(humans.firewall.operators | set(humans.requests), services | humans.firewall.proxies)
+def overlay_users(sites):
+    return sorted({site["overlayUser"] for site in sites if site.get("overlayUser")})
+
+
+def overlay_uids(users, lookup=None):
+    lookup = lookup or pwd.getpwnam
+    result = {}
+    for user in users:
+        try:
+            result[user] = lookup(user).pw_uid
+        except KeyError:
+            raise Invalid(f"overlayUser {user} is not a Linux account on this VM.") from None
+    return result
+
+
+def gateway_account(user, lookup=None):
+    try:
+        return (lookup or pwd.getpwnam)(user)
+    except KeyError:
+        raise Invalid("The loopbackGateway account does not exist.") from None
 
 
 def check_service_uids(people, services):
@@ -80,8 +92,8 @@ def fleet_service_uids(state, *, strict):
     return set()
 
 
-def linux_uid(user, label):
+def linux_uid(user, label, lookup=None):
     try:
-        return pwd.getpwnam(user).pw_uid
+        return (lookup or pwd.getpwnam)(user).pw_uid
     except KeyError:
         raise Invalid(f"Every {label} entry must name an existing Linux account.") from None

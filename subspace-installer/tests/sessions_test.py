@@ -815,11 +815,11 @@ class InstalledFleet(unittest.TestCase):
             self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "a failed install never widens the grant")
             runtime.render(cfg, extra)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "render never publishes the grant")
-        inputs = self.etc / runtime.REQUEST_INPUT
-        inputs.write_text(json.dumps(runtime.admission_input(cfg)))
+        inputs = self.etc / runtime.engineer_request_install.REQUEST_INPUT
+        inputs.write_text(json.dumps(runtime.engineer_request_install.admission_input(cfg)))
         inputs.chmod(0o600)
         with passwd({"maintainer": 1700}):
-            runtime.grant_requests([str(self.etc)])
+            runtime.main(["grant-requests", str(self.etc)])
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()
