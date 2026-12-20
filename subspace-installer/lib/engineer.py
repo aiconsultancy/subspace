@@ -20,6 +20,7 @@ import re
 import engineer_jobs as jobs
 from engineer_launcher import check_model_settings
 import engineer_config
+import engineer_survey as survey
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
 from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY,
@@ -909,6 +910,7 @@ def status(args):
                       summaryError="Engineer journal summary unavailable without a valid configuration")
     else:
         result["skippedUnits"] = list(config.skipped_units)
+        result["inventory"] = survey.latest(config.state_dir)  # The survey unit's latest stored summary.
         try:
             summary = jobs.summary_at(config.database)
             json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.

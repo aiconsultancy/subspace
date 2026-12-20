@@ -998,6 +998,10 @@ class InstalledFleet(unittest.TestCase):
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {},
                  "engineer": engineer_cache(cfg)}
+        credential = self.etc / "engineer/git-credentials"
+        credential.parent.mkdir(mode=0o700)
+        credential.write_text("https://fixture:synthetic-token@git.example.com\n")
+        credential.chmod(0o600)
         self.events.clear()
         runtime.render(cfg, extra)
         writes = [name for event, name in self.events if event == "write"]
@@ -1007,6 +1011,22 @@ class InstalledFleet(unittest.TestCase):
         self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
+        # Only the survey loads the credential, with an empty fallback: a credential removed after render (to revoke a
+        # token) starts the survey with none instead of failing it with 243/CREDENTIALS, and repairs never load it.
+        for name in runtime.engineer_install.UNITS:
+            unit = (self.systemd / name).read_text()
+            self.assertNotIn("synthetic-token", unit)
+            loads = [line for line in unit.splitlines() if line.startswith(("LoadCredential=", "SetCredential="))]
+            self.assertEqual(loads, [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
+                             if name == runtime.engineer_model.SURVEY else [], name)
+        # A credential the survey may not use (readable by others) is left out with a warning; the render goes on.
+        credential.chmod(0o644)
+        with contextlib.redirect_stderr(io.StringIO()) as warned:
+            runtime.render(cfg, extra)
+        self.assertIn("survey runs without its Git credential", warned.getvalue())
+        self.assertNotIn("Credential=", (self.systemd / runtime.engineer_model.SURVEY).read_text())
+        credential.chmod(0o600)
+        self.assertNotIn("synthetic-token", (self.etc / "engineer.json").read_text())
         self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()

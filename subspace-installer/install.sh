@@ -986,6 +986,12 @@ else
     fi
     "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
 fi
+if ! "$no_systemd" && [[ -e $scratch/engineer-enabled ]]; then
+    # The Chief Engineer's source survey (engineer_model.SURVEY), best effort once the fleet has cut over: never part
+    # of the install, which goes on if it cannot start.
+    systemctl --no-block start subspace-fleet-engineer-survey.service || printf '%s\n' \
+        'subspace-fleet: warning: the Chief Engineer survey did not start; its daily check starts it again.' >&2
+fi
 if "$prune_secrets"; then
     python3 "$app/lib/runtime.py" prune-app-keys
 fi

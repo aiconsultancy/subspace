@@ -4860,6 +4860,29 @@ def record_provisioned_accounts(extra, names):
     write(ETC / "extra-secrets.json", json_text(extra), 0o600, pending=False, durable=True)
 
 
+def irc_build_verified(checkout, ref):
+    """Whether the IRC source at checkout builds its irc service (a build: key in that service of
+    subspace-irc/compose.yaml) from a work tree clean at ref, so a revision label states its build input."""
+    try:
+        lines = (checkout / "subspace-irc/compose.yaml").read_text().splitlines()
+    except OSError:
+        return False
+    # Only attest the bundled Compose layout. Other build contexts and additional build inputs are unknown.
+    try:
+        index = lines.index("services:")
+    except ValueError:
+        return False
+    if lines[index + 1:index + 4] != ["  irc:", "    build:", "      context: ."]:
+        return False
+    if any(line.startswith("      ") for line in lines[index + 4:index + 5]):
+        return False
+    git = ["git", "-C", str(checkout)]
+    head = subprocess.run([*git, "rev-parse", "--verify", "HEAD^{commit}"], capture_output=True, text=True)
+    status = subprocess.run([*git, "status", "--porcelain", "--untracked-files=normal", "--ignored"],
+                            capture_output=True, text=True)
+    return head.returncode == status.returncode == 0 and head.stdout.strip() == ref and not status.stdout
+
+
 def render_irc(cfg, service_passwords, extra):
     local = cfg["irc"]["compose"]
     config_dir = ETC / "irc"
@@ -4914,6 +4937,12 @@ def render_irc(cfg, service_passwords, extra):
             service_env[var] = f"/run/subspace/{filename}"
     history = local["history"]
     service = {"environment": service_env, "volumes": volumes}
+    if cfg["engineer"]:
+        # The Engineer's survey observes the container by this name, and its image's revision only when it is verified
+        # build input: a build the source defines, from a checkout clean at the pin. Else the revision stays unknown.
+        service["container_name"] = engineer_model.IRC_CONTAINER
+        if irc_build_verified(source_checkout(APP, "irc", local["ref"]), local["ref"]):
+            service["build"] = {"labels": {"org.opencontainers.image.revision": local["ref"]}}
     override = {"services": {"irc": service}}
     service_env["IRC_HISTORY_DATABASE"] = history["database"]
     history_path = config_dir / "history-password"
@@ -5639,9 +5668,10 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
             settings["bots"] = [*options["bots"], *settings.get("bots", [])]
         name = "stargate" if is_primary else f"stargate-{group}"
         config_path = save_settings(name, settings, user)
-        runtime_path = save_settings(group, {
-            "environment": environment, "config": str(config_path), "entrypoint": str(checkout / STARGATE_MAIN),
-        }, user)
+        entrypoint = str(checkout / STARGATE_MAIN)
+        runtime_path = save_settings(group, {"environment": environment, "config": str(config_path),
+                                             "entrypoint": entrypoint}, user)
+        write(fleet_sections.next_launch_path(runtime_path), json_text({"entrypoint": entrypoint}), 0o644)
         checks.append([user, str(runtime_path)])
         units.append(serve_unit(
             group, "Stargate fleet gateway", " ".join(gateway_unit_argv(APP, runtime_path)), user, after,

@@ -435,8 +435,8 @@ class InventoryTests(InventoryTestCase):
             calls = []
 
             def runner(args, env):
-                calls.append(args[3])
-                return listing if args[3] == "container" else inspection
+                calls.append(args[5])
+                return listing if args[5] == "container" else inspection
 
             with self.subTest(inspection=inspection, listing=listing):
                 self.assertEqual(observe.Docker(runner).container("irc"), found)

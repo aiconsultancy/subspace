@@ -86,6 +86,7 @@ python3 -B /installer/tests/engineer_inventory_declarations_test.py
 runuser -u fixture-operator -- python3 -B /installer/tests/engineer_inventory_git_test.py
 python3 -B /installer/tests/engineer_inventory_fetch_test.py
 python3 -B /installer/tests/engineer_inventory_sections_test.py
+python3 -B /installer/tests/engineer_survey_test.py
 python3 -B /installer/tests/engineer_config_test.py
 python3 -B /installer/tests/git_source_test.py
 python3 -B /installer/tests/private_network_test.py

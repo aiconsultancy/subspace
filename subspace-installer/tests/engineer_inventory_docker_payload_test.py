@@ -1,5 +1,7 @@
 """Offline tests: Docker and installed payload evidence."""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -12,11 +14,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_git as git_reader  # noqa: E402
 import engineer_inventory as inv  # noqa: E402
 import engineer_observe as observe  # noqa: E402
+import engineer_model as model  # noqa: E402
 from engineer_model import GATEWAY  # noqa: E402
 from engineer_inventory_fixture import Runner, SourceInventoryTestCase, inventory, url  # noqa: E402
 
 
 class DockerPayloadEvidenceTests(SourceInventoryTestCase):
+    @staticmethod
+    @contextlib.contextmanager
+    def restored(directory):
+        """Leave directory searchable again for the fixture's cleanup."""
+        try:
+            yield
+        finally:
+            directory.chmod(0o700)
+
     def test_docker_is_asked_of_the_local_daemon_and_any_other_shape_is_unavailable(self):
         calls, answers = [], iter([{"Name": "/ergo", "State": "running", "Image": "sha256:" + "a" * 64},
                                    {"Name": "/ergo", "State": {"Status": "running"}, "Image": "sha256:" + "a" * 64},
@@ -32,7 +44,7 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
         self.assertEqual(refused.unavailable, ["container ergo could not be inspected"], "a State that is no object")
         self.assertEqual([seen.commit for seen in unlabelled.observations], [None], "a Config that is no object")
         for args, env in calls:
-            self.assertEqual(args[:3], [observe.DOCKER, "--host", observe.DOCKER_HOST])
+            self.assertEqual(args[:5], [*observe.SUDO, observe.DOCKER, "--host", observe.DOCKER_HOST])
             self.assertFalse({"DOCKER_HOST", "DOCKER_CONTEXT"} & env.keys(), "never the caller's daemon or context")
 
 
@@ -141,6 +153,71 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
                 self.assertEqual(irc["runningRevision"]["commit"], revision, "the container's own label is ignored")
                 self.assertEqual(irc["status"], "match" if revision else "unknown")
 
+
+    def test_the_stock_local_irc_container_is_inspected_through_sudo(self):
+        # The installer names the compose project's IRC container (engineer_install.settings), whose image carries
+        # the IRC checkout's revision (runtime.render_irc); the Engineer reads Docker only via its sudo grant.
+        fx = self.fx
+        config = fx.config({"irc": {"containers": [model.IRC_CONTAINER]}}, fleet=fx.fleet({"irc": fx.local_irc(fx.u1)}))
+        for label, status in ((fx.u1, "match"), (fx.u2, "drift")):
+            with self.subTest(label=label):
+                sent = []
+
+                class Sent(Runner):
+                    def __call__(self, args, *rest, **options):
+                        sent.append(list(args))
+                        return super().__call__(args, *rest, **options)
+
+                runner = Sent(containers={model.IRC_CONTAINER: f"running|sha256:def|{label}"})
+                irc = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+                self.assertEqual((irc["status"], irc["runningRevision"]["commit"]), (status, label))
+                docker = [args for args in sent if observe.DOCKER in args]
+                self.assertTrue(docker and all(args[:3] == [*observe.SUDO, observe.DOCKER] for args in docker))
+                self.assertTrue(all(args[5] in ("inspect", "container") for args in docker), "read-only commands")
+
+    def test_root_only_declarations_are_read_through_the_engineer_s_sudo_grant(self):
+        # As on a stock install, the service account cannot reach the installed fleet.json (root's, mode 0600, here
+        # behind a directory it cannot search); the fixed-scope sudo read applies the same rules, so the pinned IRC
+        # container reaches match, and a refused or failed privileged read stays unknown.
+        fx = self.fx
+        fleet = fx.fleet({"irc": fx.local_irc(fx.u1)})
+        fleet.chmod(0o600)
+        config = fx.config({"irc": {"containers": [model.IRC_CONTAINER]}}, fleet=fleet)
+        privileged = []
+
+        class Root(Runner):
+            def __call__(self, args, *rest, **options):
+                if tuple(args[:2]) != observe.SUDO or observe.DOCKER in args:
+                    return super().__call__(args, *rest, **options)
+                privileged.append(args[2:])
+                fleet.parent.chmod(0o700)  # What root can do.
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        observe.main(args[5:])
+                except SystemExit:
+                    return git_reader.Result(1, "", "refused")
+                finally:
+                    fleet.parent.chmod(0o000)
+                return git_reader.Result(0, out.getvalue())
+
+        fleet.parent.chmod(0o000)
+        with patch.object(observe, "PRIVILEGED_INPUTS", (fleet,)), self.restored(fleet.parent):
+            runner = Root(containers={model.IRC_CONTAINER: f"running|sha256:def|{fx.u1}"})
+            irc = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+            if os.geteuid() != 0:
+                self.assertEqual(privileged, [["/usr/bin/python3", "-B", str(observe.APP / "lib/engineer_observe.py"),
+                                               "read", str(fleet), privileged[0][-1]]])
+            self.assertEqual((irc["status"], irc["desiredPin"]["source"]), ("match", "installed fleet.json"))
+            fleet.parent.chmod(0o700)
+            fleet.chmod(0o666)  # The same refusal rules as root: writable by others.
+            fleet.parent.chmod(0o000)
+            irc = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+            self.assertEqual(irc["status"], "unknown")
+            self.assertIn("unknown: installed fleet.json cannot be read", irc["evidence"])
+            self.assertEqual(len(privileged), 2 if os.geteuid() != 0 else 0)
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            observe.main(["read", "/etc/shadow", "0"])  # Nothing outside the fixed inputs.
+        self.assertEqual(out.getvalue(), "")
 
     def test_a_paused_container_runs_its_image_and_one_in_transition_is_unavailable(self):
         fx = self.fx

@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
 import people
-from fixture import example_config, firewall_names, firewall_users, passwd  # noqa: E402
+from fixture import example_config, firewall_names, firewall_users, officer_secrets, passwd  # noqa: E402
 import fleet_records  # noqa: E402
 import fleet_sections  # noqa: E402
 import github_app
@@ -4370,6 +4370,26 @@ payload.main(sys.argv[2:])' "$@"
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
+    def test_the_engineer_survey_starts_after_the_cutover_and_never_fails_the_install(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        start = script.index('\nstart_services\nif "$no_systemd"; then')
+        end = script.index("\nfi\n", script.index("subspace-fleet-engineer-survey.service", start)) + 4
+        for rc, enabled in ((0, True), (1, True), (0, False)):
+            with self.subTest(rc=rc, enabled=enabled), tempfile.TemporaryDirectory() as folder:
+                if enabled:
+                    (Path(folder) / "engineer-enabled").touch()
+                program = (f"set -euo pipefail\nscratch={folder} app={folder} no_systemd=false prune_secrets=false\n"
+                           "die() { echo \"$*\" >&2; exit 1; }; python3() { :; }\n"
+                           "start_services() { echo cutover; }\n"
+                           f"systemctl() {{ echo \"systemctl $*\"; return {rc}; }}\n"
+                           + script[start:end] + "echo installed\n")
+                result = subprocess.run(["bash", "-c", program], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = ["cutover", *(["systemctl --no-block start subspace-fleet-engineer-survey.service"] if enabled else []),
+                            "installed"]
+                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual("the Chief Engineer survey did not start" in result.stderr, rc != 0)
+
     def test_engineer_units_reconcile_after_sudo_even_if_the_fleet_check_fails(self):
         installer = Path(__file__).resolve().parents[1]
         script = (installer / "install.sh").read_text()
@@ -4380,11 +4400,12 @@ class PayloadInstallTests(unittest.TestCase):
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('\npython3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
-        # The real rendered inventory: the service and timer start; the daily check has no [Install].
+        # The real rendered inventory: the service and timer start; the daily check and survey have no [Install].
         files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                                     Path("/etc/subspace-fleet/engineer.json"),
                                                     Path("/opt/subspace-fleet"))
-        service, worker, daily, timer = units = list(files)
+        service, worker, daily, timer, survey = units = list(files)
+        self.maxDiff = None
         program = r"""
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false unit_files_reloaded=false
 here=$3 python=$4 installer_lib=$3/lib
@@ -4428,8 +4449,9 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
 }
 """ + '{functions}\nload_engineer_units "$installer_lib"\n' + activate + '\n'
         active = [f"{unit} loaded active running" for unit in units]
-        retire_all = [f"stop -- {timer}", f"stop -- {daily} {worker} {service}",
-                      f"disable --no-reload -- {service} {worker} {daily} {timer}", "daemon-reload"]
+        disable_all = [f"disable --no-reload -- {service} {worker} {daily} {timer} {survey}", "daemon-reload"]
+        retire_all = [f"stop -- {timer}", f"stop -- {daily} {worker} {survey} {service}", *disable_all]
+        retire_fired = [f"stop -- {timer}", f"stop -- {daily} {worker} {service}", *disable_all]  # The survey unloaded.
         scenarios = {
             "on: enabled and restarted": dict(
                 on=True, loaded=active,
@@ -4449,7 +4471,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
             # Its file gone, a dangling link keeps the timer loaded but inactive: never stopped, and the link goes.
             "off: a dangling link's inactive unit": dict(
                 gone=[timer], link=True, loaded=[*active[:3], f"{timer} not-found inactive dead"],
-                expected=["render", f"stop -- {daily} {worker} {service}", f"disable --no-reload -- {service} {worker} {daily}",
+                expected=["render", f"stop -- {daily} {worker} {service}",
+                          f"disable --no-reload -- {service} {worker} {daily} {survey}",
                           "daemon-reload", "fleet-check"], gone_after=units),
             # A VM that never had the Engineer, with a changed fleet unit (the install is pending) and a failing fleet
             # check: nothing reloads before the check, so the fleet's change is loaded only by start_services.
@@ -4467,14 +4490,14 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                         f"{timer} loaded active waiting"],
                 fired=[f"{service} loaded inactive dead", f"{daily} loaded activating start", f"{worker} loaded active running",
                        f"{timer} loaded inactive dead"], fired_jobs=[f"7 {service} start waiting"],
-                expected=["render", *retire_all, "fleet-check"], gone_after=units),
+                expected=["render", *retire_fired, "fleet-check"], gone_after=units),
             "off: a queued start completes between the second pair of reads": dict(
                 loaded=[f"{service} loaded inactive dead", f"{daily} loaded inactive dead",
                         f"{timer} loaded active waiting"],
                 fired=[f"{service} loaded inactive dead", f"{daily} loaded activating start", f"{worker} loaded active running",
                        f"{timer} loaded inactive dead"], fired_jobs=[f"7 {service} start waiting"],
                 complete=[f"{service} loaded active running", f"{daily} loaded activating start", f"{worker} loaded active running"],
-                expected=["render", *retire_all, "fleet-check"], gone_after=units),
+                expected=["render", *retire_fired, "fleet-check"], gone_after=units),
             "off: a failed reload leaves the obligation on disk": dict(
                 loaded=active, fail_reload=True, expected=["render", *retire_all], code=42, gone_after=units, marker=True),
             # The retry after that failed reload: the Engineer's settings are still there, so its reload is finished

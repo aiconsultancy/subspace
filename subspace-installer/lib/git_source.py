@@ -1,6 +1,5 @@
 """A Git remote's identities, which the installer and the Chief Engineer share; the patterns a Git source must match
-are fleet_validate's (HTTPS_GIT_URL, COMMIT_SHA). This module ships in the installer payload ahead of the Engineer
-credential wiring change."""
+are fleet_validate's (HTTPS_GIT_URL, COMMIT_SHA). This module ships with the installed source inventory."""
 
 import re
 from urllib.parse import unquote, urlsplit, urlunsplit

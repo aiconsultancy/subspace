@@ -125,6 +125,8 @@ class Runner:
         self.git_errors, self.images = git_errors or {}, images
 
     def __call__(self, args, env=None, timeout=120, binary=False, umask=-1, *, grouped=False):
+        if tuple(args[:3]) == (*observe.SUDO, observe.DOCKER):
+            args = args[2:]  # Docker is read via the Engineer's sudo grant (observe.Docker); recorded without it.
         self.calls.append(list(args))
         for path, error in self.git_errors.items():
             if args[0] == "git" and any(arg.endswith(f"={path}") for arg in args):
