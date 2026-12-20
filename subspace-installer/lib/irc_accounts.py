@@ -245,10 +245,9 @@ def require_modes(connection, channel):
         raise IrcError(f"{channel} must exist and report invite-only and secret modes.")
 
 
-def signed_in(connection, host, client_pem, account):
+def signed_in(connection, host, client_pem, account, name):
     """Register the connection signed in, by SASL PLAIN with account or EXTERNAL with client_pem: SignInRefused
     unless the server confirms the sign-in."""
-    name = nick()
     connection.send("CAP REQ :sasl")
     connection.send(f"NICK {name}")
     connection.send(f"USER {name} 0 * :subspace-setup")
@@ -269,22 +268,23 @@ def signed_in(connection, host, client_pem, account):
         if command != "903":
             raise SignInRefused(f"The IRC server {host} refused the certificate's sign-in.")
     connection.send("CAP END")
-    _, command, params = connection.until("001", "FAIL")
+    _, command, params = connection.until("001", "FAIL", "432", "433", "436", "437")
     if command == "FAIL":
         raise IrcError(f"The IRC server {host} refused the connection: {params[-1] if params else ''}")
-    return name
+    if command != "001" or not params or params[0].lower() != name.lower():
+        raise SignInRefused(f"The IRC server {host} did not accept the gateway nickname {name}.")
 
 
-def require_channel_access(host, port, ca_file, channel, client_pem=None, account=None):
+def require_channel_access(host, port, ca_file, channel, client_pem=None, account=None, *, nickname):
     """Prove an account can use the channel: sign in (SignInRefused if refused), read its invite-only and secret
     modes, then JOIN it (JoinRefused if refused) and PART at once, sending it no message."""
     connection = Connection(host, port, ca_file, client_pem)
     try:
-        name = signed_in(connection, host, client_pem, account)
+        signed_in(connection, host, client_pem, account, nickname)
         require_modes(connection, channel)
         connection.send(f"JOIN {channel}")
         source, command, params = connection.until("JOIN", "403", "405", "471", "473", "474", "475", "477", "489")
-        if command != "JOIN" or source != name:
+        if command != "JOIN" or source.lower() != nickname.lower() or not params or params[0].lower() != channel.lower():
             raise JoinRefused(f"the server refused JOIN {channel} ({command} {params[-1] if params else ''})".strip())
         connection.send(f"PART {channel} :subspace-setup")
     finally:

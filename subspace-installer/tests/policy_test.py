@@ -50,10 +50,7 @@ def officer_tools(cfg):
 def selection_args(verb, work):
     stage = work / f"stage-{verb}"
     stage.mkdir(exist_ok=True)
-    return ["--stage", str(stage)] + (["--bun", str(work / "bun"), "--bun-asset", "a" * 64,
-                                                                    "--bun-archive", str(work / "bun.archive"),
-                                                                    "--bun-member", "bun"]
-                                      if verb == "prepare" else [])
+    return ["--stage", str(stage)] + (["--bun", str(work / "bun")] if verb == "prepare" else [])
 
 
 # Tests never reach the network: Git's anonymous repository check is replaced here; RepositoryAccessTests

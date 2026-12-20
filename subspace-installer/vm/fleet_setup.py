@@ -3665,7 +3665,7 @@ def agent_reader(answers, members, config):
         def get(path):
             try:
                 # Bun keeps no transpiler cache for this read, so a dry run writes nothing.
-                result = subprocess.run([FLEET_APP / "bin/bun", source.entry, "subspace", "request", "--socket",
+                result = subprocess.run([source.bun, source.entry, "subspace", "request", "--socket",
                                          socket, f"/api/v1{path}"], capture_output=True, text=True, timeout=30,
                                         check=False, stdin=subprocess.DEVNULL,
                                         env={**os.environ, "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0"})
@@ -4751,13 +4751,9 @@ def installed_plan(answers):
     return plan
 
 
-def staged_bundle(agent_id, account, generate):
-    """The new IRC certificate for an officer's new account, made once and kept for re-runs, or None."""
+def staged_bundle(agent_id):
+    """The existing staged certificate for an officer's new account, or None."""
     path = INPUTS / "rename" / agent_id / runtime.IRC_CLIENT_PEM
-    if not path.exists() and generate:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(path.parent.parent, 0o700)
-        write_private(path, runtime.new_irc_bundle(account))
     return path if path.exists() else None
 
 
@@ -4906,7 +4902,7 @@ def rename(args, checkout):
     if officers and certificate and not args.dry_run:
         for person, _, new, *_ in plan:
             officer = person["id"]
-            bundle = staged_bundle(officer, new, False)
+            bundle = staged_bundle(officer)
             if bundle is None:
                 bundle = checkout.parent / "rename-bundles" / officer / runtime.IRC_CLIENT_PEM
                 bundle.parent.mkdir(mode=0o700, parents=True)
@@ -4921,7 +4917,7 @@ def rename(args, checkout):
                 "administrator may rename: pass --api-admin-token-file with a token of an administrator of that API. "
                 "Nothing was changed.")
         operator = irc_operator(args)
-        staged = checked_bundles or {person["id"]: staged_bundle(person["id"], new, False)
+        staged = checked_bundles or {person["id"]: staged_bundle(person["id"])
                                     for person, _, new, *_ in plan if certificate}
         # Every new name must be free on the IRC server and in the API, or this fleet's own.
         current = [INPUTS / "fleet.secrets" / person["id"] / runtime.IRC_CLIENT_PEM for person, *_ in plan]
@@ -4983,7 +4979,7 @@ def rename(args, checkout):
             rename_irc_certificates(answers, plan, staged, operator)
         elif answers.get("irc") == "remote":
             rename_irc_passwords(answers, members, checked.store)
-        require_audit_access(answers, checked, plan, staged)
+        require_audit_access(answers, checked)
         # 2. The API's agent records, in place, and the ships' channels.
         renames = [{"old": old, "name": new_api, "nick": new, "channel": channel}
                    for _, old, new, _, new_api, channel in plan]
@@ -5092,22 +5088,25 @@ def rename_irc_certificates(answers, plan, staged, operator):
                      "keep signing in to their old accounts; nothing else was changed.")
 
 
-def require_audit_access(answers, checked, plan, staged):
+def require_audit_access(answers, checked):
     """Once the new accounts are bound, and before the API records or the gateway change: the rear admiral's new
     identity signs in and can join the remote Fleet Audit channel (runtime.check_remote_audit with join), a refused
     sign-in reported apart from a refused channel."""
     if answers.get("irc") != "remote":
         return
     _, prior = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
-    person, *_ = plan[0]
     unchanged = "Nothing in the API or the gateway was changed; run 'sudo subspace-setup rename-officers' again."
     try:
         cfg = runtime.validate(checked.config, checked.private, check_files=False, installed=prior)
         if not cfg["irc"]["auditChannel"]:
             return
-        if "caFile" in checked.irc_files:  # The CA setup gave prepare, which the installed copy names only later.
-            cfg["irc"]["caFile"] = checked.irc_files["caFile"]
-        bundles = {person["id"]: staged[person["id"]].read_text()} if answers.get("ircAuth") == "certificate" else {}
+        officer = cfg["members"][0]["id"]
+        bundles = {}
+        if cfg["irc"]["auth"] == "certificate":
+            path = checked.directory / "irc-certs" / f"{officer}.pem"
+            bundle = runtime.read_irc_bundle(path)
+            require(bundle is not None, "The prepared rear admiral certificate is missing.")
+            bundles[officer] = bundle
         runtime.check_remote_audit(cfg, bundles, join=True)
     except runtime.Invalid as error:
         raise SetupError(f"{error} {unchanged}") from None

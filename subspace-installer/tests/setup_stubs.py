@@ -3,8 +3,10 @@
 Each module installs them from setUpModule; unittest removes them when the module's tests end, so under
 'unittest discover' no stand-in outlives its module."""
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -58,10 +60,6 @@ def installed_source(cfg, **_):
     return StagedStargate(repo, ref, selected_checkout(runtime.APP, repo, ref))
 
 
-# Each stand-in prepare's PreparedInstall, by its stage, for the stand-in apply.
-HANDOFFS = {}
-
-
 def prepared_stage(config, private, extra, directory):
     """A published prepared install of config, private and extra for the fixture generation of config's pin, as
     render takes one."""
@@ -69,9 +67,8 @@ def prepared_stage(config, private, extra, directory):
     source = installed_source({"stargate": {"repo": pin.get("repo", runtime.STARGATE_REPO),
                                             "ref": pin.get("ref", runtime.STARGATE_REF)}})
     directory.mkdir(mode=0o700, exist_ok=True)
-    prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_asset="a" * 64, lock_digest="b" * 64)
-    runtime.PreparedInstall(directory, prepared, runtime.PlanResult(None, (), False, False, False), "bun",
-                            source.path).record()
+    prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_digest="a" * 64, lock_digest="b" * 64)
+    runtime.PreparedInstall(directory, prepared, runtime.PlanResult(None, (), False, False, False), source.path).record()
     for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", extra)):
         runtime.write_private(directory / name, runtime.json_text(value).encode())
     return directory
@@ -113,67 +110,130 @@ STUBS = {
     # Stargate's newest release: a run without --stargate-ref installs this one.
     "latest_stargate": lambda: ("v0.0.0", "d" * 40),
     # A pinned commit's files: none has a Fleet API unless a test says so.
-    "stage_source": staged_files(runtime),
 }
 
 
+def staged_checkout(files=()):
+    def stage(_app, selection, directory, _hint):
+        source = staged_files(runtime, files)(selection.repo, selection.ref, directory, selection.release)
+        (directory / ".git/subspace-source").write_text(f"{source.repo}\n{source.ref}\n{source.release}\n")
+        return source
+    return stage
+
+
+def is_installer(fleet_setup, command):
+    return bool(command) and Path(command[0]) == fleet_setup.INSTALLER / "install.sh"
+
+
+def effective_uid(fleet_setup, uid):
+    """Simulate a setup caller without changing the owner checks in the actual stage decoder."""
+    host = fleet_setup.os
+
+    class SetupOS:
+        def geteuid(self):
+            return uid
+
+        def __getattr__(self, name):
+            return getattr(host, name)
+
+    return patch.object(fleet_setup, "os", SetupOS())
+
+
+def fake_install(fleet_setup, args, capture, inspect):
+    """The install.sh boundary, with real protocol files but no host changes."""
+    def option(name):
+        return Path(args[args.index(name) + 1]) if name in args else None
+
+    action = args[0]
+    if action == "apply-prepared":
+        stage = Path(args[1])
+        late = runtime.read_json(Path(args[2]), private=True) if len(args) == 3 else None
+        if late is not None:
+            runtime.finalise_prepared(stage, Path(args[2]))
+        handoff = runtime.PreparedInstall.parse(stage)
+        runtime.write_private(stage / "fleet.secrets.json", (stage / "secrets.json").read_bytes())
+        secrets_dir = fleet_setup.INPUTS / fleet_setup.SECRETS_DIR
+        inspect(stage / "fleet.json", stargate=handoff.source, dry_run=False, late=late,
+                secrets_dir=secrets_dir if secrets_dir.is_dir() else None)
+        return ""
+
+    checkout = Path(args[1]) if action == "prepare-stargate" else option("--stargate-checkout")
+    stage = Path(args[2]) if action == "prepare-stargate" else None
+    path, secrets, secrets_dir = option("--config"), option("--secrets"), option("--secrets-dir")
+    config = runtime.read_json(path)
+    private = runtime.read_json(secrets, private=True)
+    repo, ref = (config["stargate"][key] for key in ("repo", "ref"))
+    source = StagedStargate(repo, ref, checkout)
+    result = option("--plan-result") if stage is None else stage / "plan.json"
+    if stage is not None:
+        stage.mkdir(mode=0o700, exist_ok=True)
+    audit = args[args.index("--audit-identity") + 1] if "--audit-identity" in args else None
+    inspect(path, stargate=source, dry_run=stage is None, secrets_dir=secrets_dir, quiet=capture,
+            prepare=stage, result=result, audit=audit)
+    if stage is not None:
+        try:
+            runtime.snapshot_irc_files(stage, config)
+            cfg = runtime.validate(config, private, check_files=False)
+        except runtime.Invalid as error:
+            raise fleet_setup.SetupError(str(error)) from None
+        plan = runtime.PlanResult.parse(json.loads(result.read_text())) if result.exists() else runtime.plan_result(cfg)
+        bundles = ({path.parent.name: path.read_text() for path in secrets_dir.glob(f"*/{runtime.IRC_CLIENT_PEM}")}
+                   if secrets_dir is not None else {})
+        runtime.write_prepare_stage(stage, cfg, config, private, runtime.InstallInputs({}, {"tokens": {}}, bundles, {}))
+        # The handoff describes a candidate inside its own stage, just as prepare does.
+        candidate = stage / "stargate"
+        shutil.copytree(checkout, candidate, symlinks=True)
+        prepared = PreparedStargate(repo, ref, candidate, "", bun_digest="a" * 64, lock_digest="b" * 64)
+        runtime.PreparedInstall(stage, prepared, plan).record()
+    elif not result.exists():
+        cfg = runtime.validate(config, private, check_files=False)
+        result.write_text(json.dumps(runtime.plan_result(cfg).wire()))
+    return ""
+
+
+@contextmanager
+def patch_installer(fleet_setup, observer=None, *, side_effect=None):
+    """Inspect or fail an install.sh invocation without replacing setup's handoff functions."""
+    original = fleet_setup.run
+    inspect = observer if observer is not None else Mock(side_effect=side_effect)
+
+    def run(*command, **kwargs):
+        if is_installer(fleet_setup, command):
+            return fake_install(fleet_setup, command[1:], kwargs.get("capture", False), inspect)
+        return original(*command, **kwargs)
+
+    with patch.object(fleet_setup, "run", side_effect=run):
+        yield inspect
+
+
+@contextmanager
+def host_commands(fleet_setup, *, side_effect=None, return_value=""):
+    """Stub the other host commands without intercepting the install.sh boundary."""
+    original = fleet_setup.run
+    host = Mock(side_effect=side_effect, return_value=return_value)
+
+    def run(*command, **kwargs):
+        if is_installer(fleet_setup, command):
+            return original(*command, **kwargs)
+        return host(*command, **kwargs)
+
+    with patch.object(fleet_setup, "run", side_effect=run):
+        yield host
+
+
 def install(fleet_setup, *names):
-    """Replace the named fleet_setup functions (STUBS) and its setup lock, a file of this module's own, until the
-    module's tests end."""
+    """Install the offline source, installer and setup lock boundaries for one test module."""
     folder = tempfile.TemporaryDirectory(prefix="subspace-setup-test-")
     unittest.addModuleCleanup(folder.cleanup)
-    def select(request, *, dispatch, directory):
-        pin = fleet_setup.resolve_stargate(request, dispatch=dispatch)
-        return fleet_setup.stage_source(pin.repo, pin.ref, directory, release=pin.release)
-
-    def plan(config, secrets, staged, *, secrets_dir=None, audit=None, quiet=False):
-        with tempfile.TemporaryDirectory() as temporary:
-            result = Path(temporary) / "plan.json"
-            fleet_setup.installer(config, stargate=staged, dry_run=True, secrets_dir=secrets_dir, quiet=quiet,
-                                  result=result, audit=audit)
-            return fleet_setup.DryRun(runtime.PlanResult.parse(json.loads(result.read_text())))
-
-    handoffs = HANDOFFS
-
-    def prepare(config, secrets, staged, output, *, secrets_dir=None, audit=None, quiet=False):
-        output.mkdir(exist_ok=True)
-        result = output / "plan.json"
-        fleet_setup.installer(config, stargate=staged, dry_run=False, secrets_dir=secrets_dir,
-                              quiet=quiet, prepare=output, result=result, audit=audit)
-        prepared = PreparedStargate(**staged.pin(), path=staged.path, release=staged.release,
-                                    bun_asset="a" * 64, lock_digest="b" * 64)
-        handoff = handoffs[output] = runtime.PreparedInstall(
-            output, prepared, runtime.PlanResult.parse(json.loads(result.read_text())), "bun")
-        for source, name in ((config, "fleet.json"), (secrets, "secrets.json")):
-            runtime.write_private(output / name, source.read_bytes())
-        runtime.write_private(output / "extra-secrets.json", b'{"tokens": {}}')
-        raw = json.loads(config.read_text())
-        irc_files = {key: block[key] for key, block in runtime.irc_tls_paths(raw).items()}
-        return handoff, raw, json.loads(secrets.read_text()), irc_files
-
-    def apply(*, directory, late):
-        """The prepared inputs with the late values, as a stand-in installer's fleet.json and fleet.secrets.json."""
-        if late:
-            runtime.write_private(directory / "late.json", json.dumps(late).encode())
-            runtime.finalise_prepared(directory, directory / "late.json")
-        runtime.write_private(directory / "fleet.secrets.json", (directory / "secrets.json").read_bytes())
-        secrets_dir = fleet_setup.INPUTS / fleet_setup.SECRETS_DIR
-        fleet_setup.installer(directory / "fleet.json", stargate=handoffs[directory].source, dry_run=False, late=late,
-                              secrets_dir=secrets_dir if secrets_dir.is_dir() else None)
-
-    for module, attribute, value in ((fleet_setup, "stage_source", staged_files(runtime)),
-                                     (fleet_setup, "stage_selected", select),
-                                     (fleet_setup, "installer", Mock(side_effect=write_empty_plan)),
-                                     (fleet_setup, "installer_plan", plan), (fleet_setup, "installer_prepare", prepare),
-                                     (fleet_setup, "installer_apply", apply),
+    boundary = patch_installer(fleet_setup)
+    boundary.__enter__()
+    unittest.addModuleCleanup(boundary.__exit__, None, None, None)
+    for module, attribute, value in ((fleet_setup.stargate_source, "stage_stargate", staged_checkout()),
                                      (fleet_setup, "irc_source", lambda: "a" * 40),
-                                     (runtime, "stargate_features", fixture_features)):
-        patcher = patch.object(module, attribute, value, create=True)
-        patcher.start()
-        unittest.addModuleCleanup(patcher.stop)
-    for attribute, value in (*((name, STUBS[name]) for name in names),
-                             ("SETUP_LOCK", Path(folder.name) / "setup.lock"),
-                             ("FLEET_ETC", Path(folder.name) / "installed")):
-        patcher = patch.object(fleet_setup, attribute, value, create=True)
+                                     (runtime, "stargate_features", fixture_features),
+                                     *((fleet_setup, name, STUBS[name]) for name in names),
+                                     (fleet_setup, "SETUP_LOCK", Path(folder.name) / "setup.lock"),
+                                     (fleet_setup, "FLEET_ETC", Path(folder.name) / "installed")):
+        patcher = patch.object(module, attribute, value)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)

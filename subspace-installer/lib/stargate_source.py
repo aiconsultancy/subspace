@@ -19,6 +19,7 @@ CA_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 BUILD_RECEIPT = ".git/subspace-build.json"
+BUN = ".git/subspace-bun"
 ENTRYPOINT = "src/main.ts"
 
 
@@ -63,7 +64,7 @@ class StagedStargate(StargatePin):
 
 @dataclass(frozen=True, kw_only=True)
 class PreparedStargate(StagedStargate):
-    bun_asset: str
+    bun_digest: str
     lock_digest: str
 
 
@@ -148,7 +149,22 @@ def require_entrypoint(directory):
             f"Stargate needs its gateway entrypoint {ENTRYPOINT} as a regular file in the checkout.")
 
 
-def verify_installed(repo, ref, directory, *, bun_asset=None):
+def file_digest(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_bun(path, digest):
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o755 and file_digest(path) == digest:
+            return
+    except OSError:
+        pass
+    raise Invalid("The prepared Bun has changed or is not executable. Prepare the install again.")
+
+
+def verify_installed(repo, ref, directory, *, bun_digest=None):
     source = verify_checkout(repo, ref, directory, status_flags=("--untracked-files=no",),
                              label="Installed Stargate source")
     require_entrypoint(directory)
@@ -156,12 +172,13 @@ def verify_installed(repo, ref, directory, *, bun_asset=None):
         receipt = directory / BUILD_RECEIPT
         require(not receipt.is_symlink(), "The Stargate build receipt is not a regular file.")
         record = json.loads(receipt.read_text())
-        asset, digest = record["bunAsset"], record["lockDigest"]
-        require(set(record) == {"source", "release", "bunAsset", "lockDigest", "files"}
+        binary, digest = record["bunDigest"], record["lockDigest"]
+        require(set(record) == {"source", "release", "bunDigest", "lockDigest", "files"}
                 and record["source"] == source.pin() and record["release"] == source.release
-                and re.fullmatch(r"[0-9a-f]{64}", asset) and digest == lock_digest(directory)
-                and (bun_asset is None or asset == bun_asset),
+                and re.fullmatch(r"[0-9a-f]{64}", binary) and digest == lock_digest(directory)
+                and (bun_digest is None or binary == bun_digest),
                 "The Stargate build receipt has a different source or Bun pin.")
+        verify_bun(directory / BUN, binary)
         require(record["files"] == dependency_inventory(directory),
                 "Installed Stargate dependency files differ from the build receipt.")
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
@@ -169,7 +186,7 @@ def verify_installed(repo, ref, directory, *, bun_asset=None):
     files = git(directory, "-c", "core.quotePath=false", "ls-files", "--others", "--directory", "--no-empty-directory")
     require(all(path == "node_modules/" or path.endswith("/node_modules/") for path in files.splitlines()),
             "The installed Stargate generation contains unexpected files.")
-    return PreparedStargate(repo, ref, directory, source.release, bun_asset=asset, lock_digest=digest)
+    return PreparedStargate(repo, ref, directory, source.release, bun_digest=binary, lock_digest=digest)
 
 
 def cached_source(repo, ref, directory):
@@ -321,21 +338,23 @@ def check_bundle(bun, checkout, scratch):
             f"{errors[0] if errors else 'bun build failed'}.")
 
 
-def build_candidate(bun, source, cache, bun_asset):
+def build_candidate(bun, source, cache, bun_digest):
     verify_staged(source.repo, source.ref, source.path)
     digest = lock_digest(source.path)
     install_dependencies(bun, source.path, cache)
     require(lock_digest(source.path) == digest, "The Stargate lockfile changed during the frozen install.")
     check_bundle(bun, source.path, cache.parent)
+    shutil.copy2(bun, source.path / BUN)
     (source.path / BUILD_RECEIPT).write_text(json.dumps({"source": source.pin(), "release": source.release,
-        "bunAsset": bun_asset, "lockDigest": digest, "files": dependency_inventory(source.path)}) + "\n")
-    return verify_installed(source.repo, source.ref, source.path, bun_asset=bun_asset)
+        "bunDigest": bun_digest, "lockDigest": digest, "files": dependency_inventory(source.path)}) + "\n")
+    return PreparedStargate(**source.pin(), path=source.path, release=source.release,
+                            bun_digest=bun_digest, lock_digest=digest)
 
 
-def reusable(app, source, bun_asset):
+def reusable(app, source, bun_digest):
     try:
         path = selected_checkout(app, source.repo, source.ref)
-        installed = verify_installed(source.repo, source.ref, path, bun_asset=bun_asset)
+        installed = verify_installed(source.repo, source.ref, path, bun_digest=bun_digest)
         if installed.release == source.release:
             return installed
     except (OSError, Invalid, subprocess.SubprocessError):
@@ -382,30 +401,35 @@ def prune(app, repo, ref, keep):
             shutil.rmtree(generation)
 
 
-def publish(app, pending, source, keep=()):
-    """Select source as its repository and commit's generation and return that generation: the verified one already
-    selected, or a verified copy of source, after which the ones it replaced are pruned (prune)."""
-    if installed := reusable(app, source, source.bun_asset):
-        return installed.path
+def publish(app, pending, source, keep=(), *, reuse=False):
+    """Select exactly the generation prepare pinned, or verify and promote its staged candidate."""
     base = checkout_path(app, source.repo, source.ref)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    selector_path = base.with_suffix(".current")
     # The installer lock excludes any other writer. Abandoned work folders were never selected.
     for leftover in base.parent.glob(".stargate-*"):
         if leftover.is_dir() and not leftover.is_symlink():
             shutil.rmtree(leftover)
     with tempfile.TemporaryDirectory(prefix=".stargate-", dir=base.parent) as stage:
         work = Path(stage)
-        candidate = work / "checkout"
-        copy_checkout(source.ref, source.path, candidate)
-        receipt = source.path / BUILD_RECEIPT
-        require(receipt.is_file() and not receipt.is_symlink(), "The Stargate build receipt is missing.")
-        shutil.copyfile(receipt, candidate / BUILD_RECEIPT)
-        verify_installed(source.repo, source.ref, candidate, bun_asset=source.bun_asset)
-        subprocess.run(["chmod", "-R", "a+rX", candidate], check=True)
-        destination = base.with_name(f"{base.name}-{work.name.removeprefix('.stargate-')}")
-        candidate.rename(destination)
+        if reuse:
+            destination = source.path
+            verify_bun(destination / BUN, source.bun_digest)
+        else:
+            candidate = work / "checkout"
+            copy_checkout(source.ref, source.path, candidate)
+            for name in (BUILD_RECEIPT, BUN):
+                file = source.path / name
+                require(file.is_file() and not file.is_symlink(), f"The prepared Stargate file {name} is missing.")
+                shutil.copy2(file, candidate / name)
+            verify_installed(source.repo, source.ref, candidate, bun_digest=source.bun_digest)
+            subprocess.run(["chmod", "-R", "a+rX", candidate], check=True)
+            destination = base.with_name(f"{base.name}-{work.name.removeprefix('.stargate-')}")
+            candidate.rename(destination)
         selector = work / "current"
         selector.symlink_to(destination.name)
-        pending.touch()
-        selector.replace(base.with_suffix(".current"))
+        if not selector_path.is_symlink() or selector_path.readlink() != Path(destination.name):
+            pending.touch()
+            selector.replace(selector_path)
     prune(app, source.repo, source.ref, {*keep, source.path})
     return destination

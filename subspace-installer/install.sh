@@ -56,34 +56,39 @@ USAGE
 
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 
+prepare_stargate_entry() {
+    (( $# >= 3 )) && [[ $2 != -* && $3 != -* ]] ||
+        die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.'
+    action=$1
+    stargate_path=$(realpath -- "$2")
+    stargate_output=$(realpath -m -- "$3")
+    shift 3
+    # Its own allowlist: explicit inputs and the audit identity, nothing else.
+    while (( $# )); do
+        case $1 in
+            --config) config=${2:?missing config file}; shift 2 ;;
+            --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
+            --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
+            --audit-identity)
+                [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
+                audit_identity=$2; shift 2 ;;
+            *) die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.' ;;
+        esac
+    done
+}
+
+apply_prepared_entry() {
+    (( $# == 2 || $# == 3 )) || die 'apply-prepared needs DIR and, optionally, LATE.'
+    action=$1
+    prepared_install=$(realpath -- "$2")
+    if (( $# == 3 )); then late_values=$(realpath -- "$3"); fi
+    config=$prepared_install/fleet.json
+    secrets=$prepared_install/secrets.json
+}
+
 case ${1:-} in
-    prepare-stargate)
-        (( $# >= 3 )) && [[ $2 != -* && $3 != -* ]] ||
-            die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.'
-        action=$1
-        stargate_path=$(realpath -- "$2")
-        stargate_output=$(realpath -m -- "$3")
-        shift 3
-        # Its own allowlist: explicit inputs and the audit identity, nothing else.
-        while (( $# )); do
-            case $1 in
-                --config) config=${2:?missing config file}; shift 2 ;;
-                --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
-                --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
-                --audit-identity)
-                    [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
-                    audit_identity=$2; shift 2 ;;
-                *) die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.' ;;
-            esac
-        done ;;
-    apply-prepared)
-        (( $# == 2 || $# == 3 )) || die 'apply-prepared needs DIR and, optionally, LATE.'
-        action=$1
-        prepared_install=$(realpath -- "$2")
-        if (( $# == 3 )); then late_values=$(realpath -- "$3"); fi
-        config=$prepared_install/fleet.json
-        secrets=$prepared_install/secrets.json
-        shift "$#" ;;
+    prepare-stargate) prepare_stargate_entry "$@"; shift "$#" ;;
+    apply-prepared) apply_prepared_entry "$@"; shift "$#" ;;
 esac
 while (( $# )); do
     case $1 in
@@ -372,7 +377,7 @@ SOURCE
 
 release_row() {
     awk -v tool="$1" -v arch="$arch" '$1 == tool && $2 == arch { print; found++ } END { exit found != 1 }' \
-        "$here/lib/releases.tsv"
+        "${2:-$here/lib/releases.tsv}"
 }
 
 fetch_release_archive() {
@@ -399,7 +404,7 @@ install_releases() {
     local inputs=$1 row tool target_arch version _repo asset checksum member record previous archive
     while IFS= read -r row; do
         read -r tool target_arch version _repo asset checksum member <<< "$row"
-        [[ $target_arch == "$arch" && $tool != bun ]] || continue
+        [[ $target_arch == "$arch" ]] || continue
         [[ $tool != agentsview || ! -e $inputs/skip-agentsview ]] || continue
         [[ $tool != caddy || ! -e $inputs/skip-caddy ]] || continue
         record="$app/bin/.$tool"
@@ -526,21 +531,20 @@ start_services() {
 }
 
 prepare_inputs() {
-    local stage=$1 row archive member checksum version
+    local stage=$1 row archive member version
     local -a options=()
     if ! command -v python3 >/dev/null; then ensure_packages python3; fi
     ensure_packages git ca-certificates curl unzip
     # prepare checks the sites' certificates with openssl.
     if ! command -v openssl >/dev/null; then ensure_packages openssl; fi
-    row=$(release_row bun)
-    read -r _ _ version _ _ checksum member <<< "$row"
-    # The stage keeps the verified archive and the member apply installs from it (runtime.py publish-stargate).
+    row=$(release_row bun "$here/lib/bun-releases.tsv")
+    read -r _ _ version _ _ _ member <<< "$row"
     archive=$(fetch_release_archive "$row" "bun-v$version")
     extract_release "$archive" "$member" "$scratch/build-bun"
     chmod 0700 "$scratch/build-bun"
     if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
     python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" --stage "$stage" --bun "$scratch/build-bun" \
-        --bun-asset "$checksum" --bun-archive "$archive" --bun-member "$member" "$config" "$secrets" "$prune_secrets"
+        "$config" "$secrets" "$prune_secrets"
 }
 
 prepare_stargate() {
@@ -565,7 +569,6 @@ install_fleet() {
     install_releases "$inputs"
     install -d -m 0711 "$etc"
     # Copy and use the validated snapshots so startup never reads a changed input file.
-    install_file "$inputs/fleet.json" "$etc/fleet.json" 0600
     install_file "$inputs/secrets.json" "$etc/secrets.json" 0600
     install_file "$inputs/extra-secrets.json" "$etc/extra-secrets.json" 0600
     ensure_packages openssh-client tmux zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
@@ -614,6 +617,7 @@ install_fleet() {
             install_file "$file" "$etc/irc-files/${file##*/}" 0600
         done
     fi
+    install_file "$inputs/installed-fleet.json" "$etc/fleet.json" 0600
     # The files fleet.json's sites name, which runtime.py prepare checked: this directory holds exactly them.
     install -d -m 0700 "$etc/sites"
     for file in "$etc/sites/"*; do

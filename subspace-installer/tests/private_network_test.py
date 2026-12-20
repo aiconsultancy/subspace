@@ -27,7 +27,7 @@ import setup_stubs  # noqa: E402
 def setUpModule():
     # Setup reaches no network here: no pinned Stargate commit is fetched and no Stargate source is checked, which
     # setup_test covers.
-    setup_stubs.install(fleet_setup, "stage_source", "latest_stargate")
+    setup_stubs.install(fleet_setup, "latest_stargate")
 
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
@@ -193,12 +193,14 @@ class SetupTests(setup_stubs.OfflineStargateTest):
                     order.append("summary")
                     return {"SUBSPACE_CHANNELS": "#starbase #command #ouzel", "SUBSPACE_FLEET_NAME": "Example Fleet",
                             "SUBSPACE_FLEET_SLUG": "example-fleet", "SUBSPACE_PORTS": "6667"}
+                stack.enter_context(setup_stubs.effective_uid(fleet_setup, 0))
+                stack.enter_context(setup_stubs.host_commands(fleet_setup, side_effect=run))
+                stack.enter_context(setup_stubs.patch_installer(fleet_setup, side_effect=setup_stubs.write_empty_plan))
                 for target, attribute, value in (
-                        (fleet_setup.pwd, "getpwnam", {}), (fleet_setup.os, "geteuid", {"return_value": 0}),
+                        (fleet_setup.pwd, "getpwnam", {}),
                         (fleet_setup, "say", {"side_effect": said.append}), (fleet_setup, "print", {"create": True}),
-                        (fleet_setup, "installer", {"side_effect": setup_stubs.write_empty_plan}),
                         (fleet_setup.runtime, "provision_selected_accounts", {}),
-                        (fleet_setup, "run", {"side_effect": run}), (fleet_setup, "check_outbound", {}),
+                        (fleet_setup, "check_outbound", {}),
                         (fleet_setup, "irc_source", {"return_value": "a" * 40}),
                         (fleet_setup, "installed_features", {}),
                         (fleet_setup, "summary", {"side_effect": summary})):

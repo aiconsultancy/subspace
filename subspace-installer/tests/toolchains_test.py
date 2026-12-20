@@ -34,7 +34,7 @@ import setup_stubs  # noqa: E402
 
 def setUpModule():
     # Setup never fetches a pinned Stargate commit here: none has a Fleet API.
-    setup_stubs.install(fleet_setup, "stage_source", "latest_stargate")
+    setup_stubs.install(fleet_setup, "latest_stargate")
     # Setup without private ingress removes the proxy and retires the account its receipt records: never the
     # host's. remove() runs systemctl and unlinks the proxy's files itself, so it is a stub here, and nothing may
     # reach the private network module's own command runner.
@@ -1160,10 +1160,10 @@ class ScreenshotTests(unittest.TestCase):
             stage.mkdir()
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.object(screenshots, "release", return_value="ubuntu:24.04"), \
+                    patch.object(runtime, "require_stargate_capabilities"), \
                     patch.object(runtime, "prepare_stargate_install"), \
                     contextlib.redirect_stdout(io.StringIO()):
-                runtime.main(["prepare", "--bun", "fixture-bun", "--bun-asset", "a" * 64, "--bun-archive", "fixture.zip",
-                              "--bun-member", "bun",
+                runtime.main(["prepare", "--bun", "fixture-bun",
                               "--stage", str(stage), str(work / "fleet.json"), str(work / "fleet.secrets.json"),
                               "false"])
             self.assertEqual((stage / "screenshot-packages").read_text().split(), expected)
@@ -1590,7 +1590,7 @@ class SetupRecordTests(unittest.TestCase):
         self.assertIn("  go@1.26: shared (/opt/subspace-fleet/toolchains); confirmed", output.getvalue())
         self.assertIn("Repositories examined: none", output.getvalue())
         output = io.StringIO()
-        with contextlib.redirect_stdout(output), patch.object(fleet_setup.os, "geteuid", return_value=0):
+        with contextlib.redirect_stdout(output), setup_stubs.effective_uid(fleet_setup, 0):
             fleet_setup.toolchains_command(["detect", "--json"])
         proposal = json.loads(output.getvalue())
         self.assertEqual(proposal["repositories"], ["harbour-api"])
@@ -1617,7 +1617,7 @@ class SetupRecordTests(unittest.TestCase):
 
         output = io.StringIO()
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "say", side_effect=said.append), \
-                patch.object(fleet_setup, "installer", side_effect=installer), \
+                setup_stubs.patch_installer(fleet_setup, side_effect=installer), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 contextlib.redirect_stdout(output):
             fleet_setup.setup(fleet_setup.parse_args(argv))
@@ -1653,10 +1653,10 @@ class SetupRecordTests(unittest.TestCase):
                 installed.mkdir(exist_ok=True)
                 shutil.copyfile(args[0], installed / "fleet.json")
 
-        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
+        with patch.object(fleet_setup.pwd, "getpwnam"), setup_stubs.effective_uid(fleet_setup, 0), \
                 patch.object(fleet_setup, "say", side_effect=said.append), patch.object(fleet_setup, "FLEET_ETC", installed), \
-                patch.object(fleet_setup, "installer", side_effect=installer), \
-                patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "api_down"), \
+                setup_stubs.patch_installer(fleet_setup, side_effect=installer), \
+                setup_stubs.host_commands(fleet_setup, side_effect=run), patch.object(fleet_setup, "api_down"), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), \
                 patch.object(fleet_setup, "installed_features"), \
