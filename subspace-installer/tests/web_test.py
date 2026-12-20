@@ -530,6 +530,7 @@ class ActivationTests(unittest.TestCase):
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         function = re.search(r"^start_services\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
+        function = re.search(r"^engineer_units=\([^\n]*\)\n", script, re.M).group(0) + function
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             (root / "etc").mkdir()
@@ -546,6 +547,7 @@ class ActivationTests(unittest.TestCase):
 no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} app={root}/app
 systemctl() {{ echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi; }}
 python3() {{
+    if [[ $1 == -B ]]; then shift; fi  # install.sh runs the payload's Python without bytecode.
     if [[ $2 == preview-publisher ]]; then echo subspace-fleet-preview-publisher.service; return 0; fi
     echo "python3 $2"
     if [[ $2 == activate-proxy ]]; then [[ $2 != "{failing}" ]]; else return {share}; fi

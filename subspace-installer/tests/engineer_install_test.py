@@ -99,8 +99,9 @@ class CredentialTests(unittest.TestCase):
         path.write_text(password + "\n")
         path.chmod(0o600)
 
-    def snapshot(self, cfg, previous=None, *, prune=False, supplied=False):
-        return runtime.extra_snapshot(cfg, self.secrets if supplied else None, lambda: {"engineer": previous or {}}, prune)["engineer"]
+    def snapshot(self, cfg, previous=None, *, prune=False, supplied=False, installed=frozenset()):
+        return runtime.extra_snapshot(cfg, self.secrets if supplied else None, {"engineer": previous or {}}, prune,
+                                      installed)["engineer"]
 
     def test_local_passwords_survive_prune_disabling_and_switching_accounts(self):
         first = self.snapshot(self.local)
@@ -168,25 +169,16 @@ class CredentialTests(unittest.TestCase):
         self.assertEqual(runtime.credential_cache(path), {})
         path.write_text("{}")
         path.chmod(0o600)
-
-        def previous():
-            return runtime.credential_cache(path)
-
         with patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
                 patch.object(runtime.os, "geteuid", return_value=1000), \
                 patch.object(runtime.os, "open", side_effect=PermissionError):
-            with self.assertRaises(runtime.installer_io.Deferred):
-                previous()
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                self.assertEqual(runtime.extra_snapshot(self.remote, None, previous, False)["engineer"], {})
-            self.assertIn("The real run checks: Cannot read the protected credential cache", output.getvalue())
+            with self.assertRaisesRegex(runtime.installer_io.Deferred, "real run checks: Cannot read the protected"):
+                runtime.credential_cache(path)
+        # main prints the deferral and passes None: nothing cached is resolved, but a supplied file is still checked.
+        self.assertEqual(runtime.extra_snapshot(self.remote, None, None, False)["engineer"], {})
         self.supply("x" * 300)
-        with patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
-                patch.object(runtime.os, "geteuid", return_value=1000), \
-                patch.object(runtime.installer_io, "read_protected_cache", side_effect=runtime.installer_io.Deferred("fixture")):
-            with self.assertRaisesRegex(Invalid, "engineer IRC password"):
-                runtime.extra_snapshot(self.remote, self.secrets, previous, False)
+        with self.assertRaisesRegex(Invalid, "engineer IRC password"):
+            runtime.extra_snapshot(self.remote, self.secrets, None, False)
 
     def test_invalid_cached_credentials_raise_invalid(self):
         self.supply("fixture-remote-password")
@@ -198,7 +190,7 @@ class CredentialTests(unittest.TestCase):
                        {"lastRemote": {**last, "identity": {**identity, "port": True}}},
                        {"lastRemote": {**last, "digest": "0" * 64}}):
             with self.subTest(fields=type(record)), self.assertRaisesRegex(Invalid, "Invalid Chief Engineer credential cache"):
-                runtime.extra_snapshot(self.remote, None, lambda: {"engineer": record}, False)
+                runtime.extra_snapshot(self.remote, None, {"engineer": record}, False)
 
     def test_retired_local_names_cannot_be_claimed_even_with_engineer_off_and_pruning(self):
         cached = self.snapshot(self.local)
@@ -215,6 +207,35 @@ class CredentialTests(unittest.TestCase):
         remote = {**self.remote, "engineer": None,
                   "irc": {**self.remote["irc"], "allowedAccounts": [account]}}
         self.assertEqual(self.snapshot(remote, cached, prune=True), cached)
+
+    def test_a_first_claim_of_a_name_the_installed_fleet_holds_is_refused(self):
+        # The medical ship's account, retired in the same upgrade, still holds its password on the local server.
+        installed = {"irc": {**LOCAL_IRC, "compose": {"operator": "ircop", "ref": "0" * 40}},
+                     "rearAdmiral": {"id": "atlas", "account": "example-atlas"}, "captains": [{"id": "ouzel"}],
+                     "medical": {"enabled": True, "account": "example-medical"}}
+        claims = runtime.installed_irc_claims(installed)
+        self.assertEqual(claims, {"example-atlas", "ouzel", "example-medical", "ircop",
+                                  *(name.lower() for name in LOCAL_IRC["allowedAccounts"])})
+        self.assertEqual(runtime.installed_irc_claims({**installed, "irc": self.remote["irc"]}), set())
+        self.assertEqual(runtime.installed_irc_claims({"irc": "broken"}), set())
+        medical = enabled(LOCAL_IRC, account="example-medical")
+        with self.assertRaisesRegex(Invalid, "already held by another account of this fleet. Choose an unused"):
+            self.snapshot(medical, installed=claims)
+        # A name the Engineer already holds keeps its password, whatever the installed fleet says.
+        held = self.snapshot(medical)
+        self.assertEqual(self.snapshot(medical, held, installed=claims), held)
+        # Remote IRC has its own accounts.
+        self.supply("fixture-remote-password")
+        self.snapshot(enabled(account="example-medical"), supplied=True, installed=claims)
+
+    def test_a_supplied_local_password_is_refused_with_the_engineer_on_or_off(self):
+        self.supply("fixture-local-password")
+        for cfg in (self.local, {**self.local, "engineer": None}):
+            with self.subTest(on=bool(cfg["engineer"])), \
+                    self.assertRaisesRegex(Invalid, "The installer manages the local Chief Engineer password"):
+                self.snapshot(cfg, supplied=True)
+        # Remote IRC reads the file only while the Engineer is on.
+        self.assertEqual(self.snapshot({**self.remote, "engineer": None}, supplied=True), {})
 
     def test_bad_cache_metadata_is_rejected_before_deferral_and_after_open(self):
         path = self.secrets.parent / "extra-secrets.json"
@@ -328,7 +349,7 @@ class SettingsTests(unittest.TestCase):
         written = {}
         with patch.object(runtime, "write", lambda path, content, *_a, **_k: written.__setitem__(path.name, content)), \
                 patch.object(runtime, "directory", lambda *_args: None):
-            saved = runtime.extra_snapshot(cfg, None, lambda: {}, False)
+            saved = runtime.extra_snapshot(cfg, None, {}, False)
             password = EngineerCredentials.load(saved["engineer"]).password(cfg)
             runtime.render_irc(cfg, {"example-engineer": password})
         self.assertIn({"name": "example-engineer", "password": password},

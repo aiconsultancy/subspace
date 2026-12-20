@@ -3119,10 +3119,13 @@ running fleet, add the section and run the installer or `subspace-setup`.
 Local Ergo seeds the account and channel with an installer-generated password.
 The installer keeps one local password per account, even when pruning, changing
 accounts or switching to remote IRC. Remove any `fleet-engineer/irc-password`
-file before using local IRC. To change the local password, choose a new
-`engineer.account`. If the credential cache was lost and the newly generated
-password cannot sign in to the old Ergo account, choose a new account. Names
-kept in the cache remain reserved on local IRC even when the Engineer is off.
+file before using local IRC, whether the Engineer is on or off. To change the
+local password, choose a new `engineer.account`. If the credential cache was
+lost and the newly generated password cannot sign in to the old Ergo account,
+choose a new account. Names kept in the cache remain reserved on local IRC even
+when the Engineer is off. A new `engineer.account` cannot take a name another
+account of the installed fleet holds on local IRC, such as a medical ship's
+retired in the same upgrade: choose an unused name.
 
 On remote IRC, register the account, grant it the channel and supply its password
 in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`). Use a distinct remote
@@ -3155,7 +3158,9 @@ or its service is absent, and separately checks that the Engineer can run one
 command through sudo without a password. `/etc/subspace-fleet/engineer.json` gives the Engineer its
 components' sources, its units and its IRC sign-in.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
-and depends on no other fleet service. `subspace-fleet-engineer-daily.timer`
+and depends on no other fleet service. The installer starts its units right
+after verifying sudo, or stops, disables and removes them when the Engineer is
+off, before it checks the rest of the fleet. `subspace-fleet-engineer-daily.timer`
 runs the same check daily, even if the service has stopped.
 
 ## Crew quota

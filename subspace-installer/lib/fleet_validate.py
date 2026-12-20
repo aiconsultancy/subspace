@@ -48,6 +48,11 @@ def string(value, label, maximum=100, minimum=1, message=None):
     return value
 
 
+def remote_irc_password(value, label, message=None):
+    """A service account's password on a remote IRC server: any short printable string."""
+    return string(value, label, 256, message=message)
+
+
 def checked_name(value, expression, label, message=None):
     """value, a string that matches expression, a pattern or its text, in full."""
     require(isinstance(value, str) and re.fullmatch(expression, value), message or f"Invalid {label}.")

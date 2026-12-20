@@ -111,7 +111,7 @@ class PrepareTests(unittest.TestCase):
                 (bootstrap / "subspace-installer/install.sh").chmod(0o755)
                 runtime.main(plan)
                 runtime.main(prepare)
-                self.assertTrue((work / "stage/engineer-sudo").exists())
+                self.assertTrue((work / "stage/engineer-enabled").exists())
 
     def test_prepare_asks_install_sh_for_sudo_only_when_the_engineer_is_on(self):
         for on in (True, False):
@@ -170,7 +170,7 @@ class PrepareTests(unittest.TestCase):
                             runtime.main(plan)
                         check.assert_not_called()
                         self.assertIn("The real run installs sudo and checks its policy", output.getvalue())
-                self.assertEqual((work / "stage" / "engineer-sudo").exists(), on)
+                self.assertEqual((work / "stage" / "engineer-enabled").exists(), on)
                 staged = json.loads((work / "stage" / "extra-secrets.json").read_text())["engineer"]
                 self.assertEqual(staged.get("lastRemote", {}).get("password"), "fixture-engineer-password" if on else None)
 

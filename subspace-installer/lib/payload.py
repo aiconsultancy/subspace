@@ -1,11 +1,11 @@
 """Read the fleet installer's payload list, snapshot its manifest and check the installed files."""
 
 import hashlib
-import os
 from pathlib import Path
 import stat
 import sys
 
+import installer_io
 from payload_manifest import ABSENT_PREFIX, MANIFEST_HEADER, parse_manifest
 
 PAYLOAD_MODES = {"-", "0644", "0755"}
@@ -15,6 +15,9 @@ ROOT_UID = 0
 ROOT_DIRECTORY = Path("/")
 MANIFEST = "installer-payload.sha256"
 ROWS = "payload.rows"
+# The directories install.sh makes under the application directory beside the payload's own: its tools, its source
+# checkouts and their shared files.
+INSTALLER_DIRECTORIES = ("bin", "src", "lib", "share")
 
 
 def payload_text(text, base):
@@ -99,7 +102,11 @@ def targets(stage, destination):
 
 
 def check_destination(stage, destination):
+    """Refuse an application directory, payload directory or installer-made directory (INSTALLER_DIRECTORIES) that
+    is not a protected directory, before anything is installed."""
     protected_directory(destination, missing_ok=True)
+    for name in INSTALLER_DIRECTORIES:
+        protected_directory(destination / name, missing_ok=True)
     for _, installed, _ in targets(stage, destination):
         protected_directory(installed.parent, missing_ok=True)
 
@@ -128,9 +135,11 @@ def main(argv):
                 check_destination(Path(argv[1]), Path(argv[2]))
             except PermissionError as error:
                 # A dry run without root leaves only a path it cannot read to the real run.
-                if os.geteuid() == 0:
-                    raise ValueError(f"Cannot check the installer payload destination: {error.filename}.") from None
-                print(f"The real run checks the installer payload destination: cannot read {error.filename}.")
+                problem = installer_io.unreadable(f"Cannot check the installer payload destination: cannot read "
+                                                  f"{error.filename}.")
+                if not isinstance(problem, installer_io.Deferred):
+                    raise problem from None
+                print(problem)
         elif len(argv) == 3 and argv[0] == "--verify-installed":
             verify_installed(Path(argv[1]), Path(argv[2]))
         else:

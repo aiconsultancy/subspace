@@ -4645,8 +4645,13 @@ class HostedApiSetupTests(unittest.TestCase):
         def group_writable():
             (app / "lib").mkdir(parents=True)
             (app / "lib").chmod(0o775)
+
+        def regular_bin():
+            # A directory install.sh makes outside the payload list, as a regular file.
+            app.mkdir()
+            (app / "bin").write_text("not a directory\n")
         for engineer in (False, True):
-            for unsafe in (linked, group_writable):
+            for unsafe in (linked, group_writable, regular_bin):
                 with self.subTest(engineer=engineer, unsafe=unsafe.__name__):
                     config = json.loads(live.read_text())
                     config["engineer"] = {"enabled": True, "account": "example-engineer"} if engineer else {}

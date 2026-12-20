@@ -469,15 +469,34 @@ checkout_source() {
 engineer_units=(subspace-fleet-engineer.service subspace-fleet-engineer-daily.timer)
 
 start_engineer() {
-    # Render grants and verifies sudo last. Activate the independent repair service before checking the fleet.
-    if "$no_systemd" || [[ ! -e $scratch/engineer-sudo ]]; then
+    # Render grants and verifies the Engineer's sudo last, or revoked it before anything else. Reconcile its units
+    # from the rendered inventory before checking the fleet, so the independent repair service runs, or is gone,
+    # whatever fails later.
+    if "$no_systemd"; then
         return
     fi
-    local activation=start
-    if [[ -e $state/pending ]]; then activation=restart; fi
+    local unit
+    local -a rendered=() retiring=()
+    for unit in "${engineer_units[@]}"; do
+        if grep -qxF -- "$unit" "$etc/units"; then
+            rendered+=("$unit")
+        elif [[ -f /etc/systemd/system/$unit ]] && grep -qxF -- "$unit" "$etc/retired-units"; then
+            retiring+=("$unit")
+        fi
+    done
+    if (( ${#retiring[@]} )); then
+        disable_units "${retiring[@]}"
+        for unit in "${retiring[@]}"; do
+            rm -f -- "/etc/systemd/system/$unit"
+        done
+    fi
     systemctl daemon-reload
-    systemctl enable --no-reload "${engineer_units[@]}"
-    systemctl "$activation" "${engineer_units[@]}"
+    if (( ${#rendered[@]} )); then
+        local activation=start
+        if [[ -e $state/pending ]]; then activation=restart; fi
+        systemctl enable --no-reload "${rendered[@]}"
+        systemctl "$activation" "${rendered[@]}"
+    fi
 }
 
 start_services() {
@@ -491,8 +510,8 @@ start_services() {
         mapfile -t retired < "$etc/retired-units"
     fi
     while IFS= read -r unit; do
-        if [[ -e $scratch/engineer-sudo && ( $unit == "${engineer_units[0]}" || $unit == "${engineer_units[1]}" ) ]]; then
-            continue  # start_engineer already activated these independently.
+        if [[ $unit == "${engineer_units[0]}" || $unit == "${engineer_units[1]}" ]]; then
+            continue  # start_engineer already reconciled these independently.
         fi
         if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then
             units+=("$unit")
@@ -550,7 +569,7 @@ if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
 python3 -B "$runtime" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
-if [[ -e $scratch/engineer-sudo ]]; then
+if [[ -e $scratch/engineer-enabled ]]; then
     prepare_engineer_sudo
 else
     revoke_engineer_sudo
