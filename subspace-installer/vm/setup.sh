@@ -27,6 +27,9 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 here=$(cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")" && pwd)
 die() { printf 'subspace-setup: %s\n' "$*" >&2; exit 1; }
+helper() { "$@" 8>&-; }
+setup_fd=''
+if [[ -e /proc/$$/fd/8 ]]; then setup_fd=8; fi
 
 (( EUID == 0 )) || die 'Run with sudo.'
 # shellcheck disable=SC1091
@@ -47,24 +50,29 @@ for arg in "$@"; do [[ $arg == --dry-run ]] && dry_run=true; done
 if (( ${#need[@]} )); then
     # Setup cannot run, not even a dry run, without these; the one thing a dry run may change on the VM.
     "$dry_run" && printf 'subspace-setup: the dry run first installs %s, which setup needs to run.\n' "${need[*]}"
-    apt-get update -qq 8>&-
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${need[@]}" 8>&-
+    helper apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive helper apt-get install -y --no-install-recommends "${need[@]}"
 fi
 command=${1:-setup}
 case $command in
-    irc-server) shift; exec python3 -B "$here/irc_server.py" "$@" ;;
-    lockdown) shift; "$here/lockdown.sh" "$@" 8>&- ;;
-    providers) shift; "$here/providers.sh" "$@" 8>&- ;;
-    audit) "$here/audit.sh" 8>&- ;;
-    stargate-token) /usr/local/bin/subspace-fleetctl api-token 8>&- ;;
+    irc-server) shift; SUBSPACE_SETUP_LOCK_FD=$setup_fd exec python3 -B "$here/irc_server.py" "$@" ;;
+    lockdown) shift; helper "$here/lockdown.sh" "$@"; exit ;;
+    providers) shift; helper "$here/providers.sh" "$@"; exit ;;
+    audit) helper "$here/audit.sh"; exit ;;
+    stargate-token) helper /usr/local/bin/subspace-fleetctl api-token; exit ;;
     status)
-        if [[ -f /root/fleet/summary.env ]]; then cat /root/fleet/summary.env; fi
-        if [[ -f /root/irc/summary.env ]]; then cat /root/irc/summary.env; fi
-        systemctl --no-pager --plain list-units 'subspace-*' 8>&- || true
+        if [[ -f /root/fleet/summary.env ]]; then helper cat /root/fleet/summary.env; fi
+        if [[ -f /root/irc/summary.env ]]; then helper cat /root/irc/summary.env; fi
+        helper systemctl --no-pager --plain list-units 'subspace-*' || true
         # Each engine's live memory limits and use, swap, and fleet processes killed for memory since boot.
-        if [[ -x /usr/local/bin/subspace-fleetctl ]]; then /usr/local/bin/subspace-fleetctl memory 8>&- || true; fi
-        "$here/lockdown.sh" status 8>&- || true
+        if [[ -x /usr/local/bin/subspace-fleetctl ]]; then helper /usr/local/bin/subspace-fleetctl memory || true; fi
+        if [[ -x /usr/local/sbin/subspace-lockdown ]]; then
+            helper /usr/local/sbin/subspace-lockdown status || true
+        else
+            printf '%s\n' 'Lockdown has never been applied on this VM.'
+        fi
+        exit 0
         ;;
-    -h|--help|help) sed -n '2,21p' "${BASH_SOURCE[0]}"; exec python3 -B "$here/fleet_setup.py" --help ;;
-    *) exec python3 -B "$here/fleet_setup.py" "$@" ;;
+    -h|--help|help) helper sed -n '2,21p' "${BASH_SOURCE[0]}"; set -- --help ;;
 esac
+SUBSPACE_SETUP_LOCK_FD=$setup_fd exec python3 -B "$here/fleet_setup.py" "$@"

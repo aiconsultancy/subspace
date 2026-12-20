@@ -18,16 +18,11 @@ trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 platform=$(uname -s)
 case $platform in MINGW*|MSYS*|CYGWIN*) windows=true ;; *) windows=false ;; esac
-# Git's own message after reason when the command fails; read_git also says how to get a checkout Git can read.
+# Capture Git's diagnostic once; a checkout read failure also explains the supported alternatives.
 checked_git() {
-    reason=$1
-    shift
-    "$@" 2> "$work/git-error" || die "$reason: $(cat "$work/git-error")"
-}
-read_git() {
-    reason=$1
-    shift
-    "$@" 2> "$work/git-error" || refuse "$reason: $(cat "$work/git-error")"
+    on_failure=$1 reason=$2
+    shift 2
+    "$@" 2> "$work/git-error" || "$on_failure" "$reason: $(cat "$work/git-error")"
 }
 json() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
@@ -59,13 +54,13 @@ origin() {
 }
 
 start_snapshot() {
-    prefix=$(read_git 'Git cannot read this checkout' git rev-parse --show-prefix)
+    prefix=$(checked_git refuse 'Git cannot read this checkout' git rev-parse --show-prefix)
     [ -z "$prefix" ] || refuse 'The .git here is not a checkout Git can use.'
     # Git before 2.29 rejects --object-format even for SHA-1.
     format=$(git rev-parse --show-object-format 2>/dev/null) || format=sha1
     [ "$format" != sha256 ] || set -- --object-format=sha256
-    checked_git 'Could not start the snapshot' git init -q --bare --template= "$@" "$work/git"
-    objects=$(checked_git "Git cannot find this checkout's objects" git rev-parse --git-path objects)
+    checked_git die 'Could not start the snapshot' git init -q --bare --template= "$@" "$work/git"
+    objects=$(checked_git die "Git cannot find this checkout's objects" git rev-parse --git-path objects)
     objects=$(cd "$objects" && if "$windows"; then pwd -W 2>/dev/null || pwd -P; else pwd -P; fi) ||
         refuse "Git cannot find this checkout's objects."
     mkdir -p "$work/git/objects/info" "$work/git/info"
@@ -98,36 +93,36 @@ require_public() {
 
 # The snapshot's tree, staged in the checkout as `git add -A` would, from every entry of its own index.
 stage_snapshot() {
-    read_git "Git cannot read this checkout's index" git ls-files -s -z -- "$@" > "$work/staged"
-    checked_git 'Could not seed the payload snapshot' scratch update-index -z --index-info < "$work/staged"
-    checked_git 'Git could not snapshot the installer payload' scratch add -A -- "$@"
+    checked_git refuse "Git cannot read this checkout's index" git ls-files -s -z -- "$@" > "$work/staged"
+    checked_git die 'Could not seed the payload snapshot' scratch update-index -z --index-info < "$work/staged"
+    checked_git die 'Git could not snapshot the installer payload' scratch add -A -- "$@"
     if ! "$windows"; then
-        checked_git 'Could not list the installer payload' scratch ls-files -z -- "$@" > "$work/files"
+        checked_git die 'Could not list the installer payload' scratch ls-files -z -- "$@" > "$work/files"
         # Git archive widens modes to 0644/0755.
         xargs -0 -n 128 sh "$work/check-modes" checkout < "$work/files" > "$work/private" ||
             die 'Could not check the installer payload modes.'
         require_public
     fi
-    checked_git 'Could not snapshot the installer payload' scratch write-tree
+    checked_git die 'Could not snapshot the installer payload' scratch write-tree
 }
 
 record_checkout() {
-    tree=$1
-    shift
+    head=$1 tree=$2
+    shift 2
     commit=$(json "$head")
     if url=$(origin); then repo=$(json "$url"); fi
-    previous=$(checked_git 'Could not read the committed payload tree' git ls-tree "$head" -- "$@")
-    current=$(checked_git 'Could not read the snapshot tree' snap ls-tree "$tree" -- "$@")
+    previous=$(checked_git die 'Could not read the committed payload tree' git ls-tree "$head" -- "$@")
+    current=$(checked_git die 'Could not read the snapshot tree' snap ls-tree "$tree" -- "$@")
     if [ "$previous" = "$current" ]; then dirty=false; else dirty=true; fi
 }
 
 pack_checkout() {
     command -v git >/dev/null || refuse 'This is a Git checkout, and Git is not installed.'
     start_snapshot
-    head=$(read_git "Git cannot read this checkout's HEAD" git rev-parse --verify 'HEAD^{commit}')
+    head=$(checked_git refuse "Git cannot read this checkout's HEAD" git rev-parse --verify 'HEAD^{commit}')
     tree=$(stage_snapshot "$@")
-    record_checkout "$tree" "$@"
-    checked_git 'Could not package the installer' \
+    record_checkout "$head" "$tree" "$@"
+    checked_git die 'Could not package the installer' \
         snap -c tar.umask=0022 archive --format=tar.gz -o "$work/payload.tgz" "$tree"
 }
 
@@ -152,7 +147,8 @@ pack_release() {
 listed roots
 set --
 while IFS= read -r root || [ -n "$root" ]; do
-    case /$root/ in *//*|*/./*|*/../*|/-*) die "Invalid payload root: $root" ;; esac
+    # As in install.ps1: relative slash-separated parts, no dot, dot-dot, empty or option-like part.
+    case /$root/ in *//*|*/./*|*/../*|*/-*|*\\*|*:*) die "Invalid payload root: $root" ;; esac
     set -- "$@" "$root"
 done < "$work/roots"
 [ "$#" -gt 0 ] || die 'The payload roots list names no directory.'

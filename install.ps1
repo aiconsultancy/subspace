@@ -465,29 +465,47 @@ function Read-PayloadList([string]$Name) {
         Where-Object { $_ -and -not $_.StartsWith('#') }
 }
 
+function Test-PlainPayloadPath([string]$Entry, [switch]$File) {
+    # Like pack-payload.sh: a relative slash-separated path, with no empty, dot, dot-dot or option-like parts.
+    if ($File -and $Entry -cnotmatch '\A[A-Za-z0-9._/-]+\z') { Die "Invalid mtree path: $Entry" }
+    $parent = $Root
+    $parts = $Entry.Split('/')
+    for ($i = 0; $i -lt $parts.Count; $i++) {
+        $part = $parts[$i]
+        if ($part -in @('', '.', '..') -or $part.Contains('\') -or $part.Contains(':') -or $part.StartsWith('-')) {
+            Die "Invalid payload path: $Entry"
+        }
+        $parent = Join-Path $parent $part
+        try { $item = Get-Item -LiteralPath $parent -Force -ErrorAction Stop }
+        catch [Management.Automation.ItemNotFoundException] {
+            if ($File) { return $false }
+            throw
+        }
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Die "Installer payload path contains a symbolic link or reparse point: $parent"
+        }
+        if ($File -and $i -eq $parts.Count - 1) {
+            if ($item -isnot [IO.FileInfo]) { Die "Installer payload executable is not a regular file: $parent" }
+        } elseif (-not $item.PSIsContainer) {
+            Die "Installer payload root must use real directories: $parent"
+        }
+    }
+    return $true
+}
+
 function New-ReleasePayload([string]$Scratch) {
     # A tree without .git, as a release archive: tar.exe keeps no executable bits, so the files the VM runs directly
     # are added again with their mode from an mtree manifest; the later entry wins when the VM unpacks.
-    $manifest = Join-Path $Scratch 'executables.mtree'
-    $lines = @('#mtree') + @(Read-PayloadList 'executables' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
-        ForEach-Object { "$_ type=file mode=0755 uid=0 gid=0 contents=$_" })
-    [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n")
     $excludes = @(Read-PayloadList 'excludes' | ForEach-Object { '--exclude'; $_ })
     $roots = @(Read-PayloadList 'roots')
     if (-not $roots.Count) { Die 'The payload roots list names no directory.' }
     foreach ($entry in $roots) {
-        $parent = $Root
-        foreach ($part in $entry.Split('/')) {
-            if ($part -in @('', '.', '..') -or $part.Contains('\') -or $part.StartsWith('-')) {
-                Die "Invalid payload root: $entry"
-            }
-            $parent = Join-Path $parent $part
-            $directory = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
-            if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                Die "Installer payload root must use real directories: $parent"
-            }
-        }
+        Test-PlainPayloadPath $entry | Out-Null
     }
+    $manifest = Join-Path $Scratch 'executables.mtree'
+    $lines = @('#mtree') + @(Read-PayloadList 'executables' | Where-Object { Test-PlainPayloadPath $_ -File } |
+        ForEach-Object { "$_ type=file mode=0755 uid=0 gid=0 contents=$_" })
+    [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n")
     & tar.exe -czf (Join-Path $Scratch 'payload.tgz') @excludes @roots "@$manifest"
     if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
     [IO.File]::WriteAllText((Join-Path $Scratch 'source.json'), "{`"repo`":null,`"commit`":null,`"localChanges`":null}`n")

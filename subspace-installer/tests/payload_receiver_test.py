@@ -91,13 +91,14 @@ fi''')
 import os
 from pathlib import Path
 import setup_inputs
+setup_inputs.adopt_inherited_lock(Path({str(self.lock)!r}))
 with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected second lock")):
     print((Path(__file__).parents[1] / "fixture.txt").read_text().strip())
 assert setup_inputs.LOCKED
 assert "SUBSPACE_SETUP_LOCK_FD" not in os.environ
 assert not os.get_inheritable(8)
 # This second use must not re-open or recheck the descriptor.
-setup_inputs.adopt_setup_lock = lambda _: (_ for _ in ()).throw(AssertionError("adopted twice"))
+setup_inputs.adopt_inherited_lock = lambda _: (_ for _ in ()).throw(AssertionError("adopted twice"))
 with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected second lock")):
     pass
 ''')
@@ -265,6 +266,8 @@ fi''')
         for name, mode, message in (("vm/setup.sh", 0o644, "The payload's setup.sh is not executable."),
                                     ("vm/audit.sh", None, "The payload has no subspace-installer/vm/audit.sh."),
                                     ("vm/lockdown.sh", 0o644, "The payload's lockdown.sh is not executable."),
+                                    ("install.sh", None, "The payload has no subspace-installer/install.sh."),
+                                    ("vm/docker.sh", None, "The payload has no subspace-installer/vm/docker.sh."),
                                     ("lib/fleet_records.py", None, "The payload has no subspace-installer/lib/fleet_records.py.")):
             path = self.root / "subspace-installer" / name
             data, original = path.read_bytes(), stat.S_IMODE(path.stat().st_mode)
@@ -278,6 +281,52 @@ fi''')
                 finally:
                     path.write_bytes(data)
                     path.chmod(original)
+
+    @receiver_tools
+    def test_receiver_needs_a_regular_launcher_that_confirms_the_contract(self):
+        self.archive(publish=True)
+        installed = self.installed_files()
+        launcher = self.installed.with_suffix(".setup").read_bytes()
+        candidate = self.setup.with_name("setup-launcher.sh")
+        candidate.write_text("#!/bin/bash\nexit 0\n")
+        self.assertIn("did not confirm the payload contract", self.archive(publish=True, fails=True))
+        self.assertEqual(self.installed_files(), installed)
+        self.assertEqual(self.installed.with_suffix(".setup").read_bytes(), launcher)
+        candidate.unlink()
+        outside = self.work / "outside-launcher.sh"
+        outside.write_text("#!/bin/bash\nprintf 'SUBSPACE-PAYLOAD-OK-1\\n'\n")
+        candidate.symlink_to(outside)
+        self.assertIn("has no regular launcher file", self.archive(publish=True, fails=True))
+        self.assertEqual(self.installed_files(), installed)
+        self.assertEqual(self.installed.with_suffix(".setup").read_bytes(), launcher)
+        self.assert_no_staging()
+
+    @receiver_tools
+    def test_previous_launcher_starts_new_tree_after_failed_launcher_publication(self):
+        vm = self.setup.parent
+        candidate = vm / "setup-launcher.sh"
+        # The old executable only knows the old contract, which requires an old-only startup module.
+        first = candidate.read_text()
+        candidate.write_text(first.replace("startup=(", "startup=(vm/old-only.py"))
+        (vm / "old-only.py").touch()
+        self.assertEqual(self.receive("old", self.archive()).returncode, 0)
+        launcher = self.installed.with_suffix(".setup")
+        old = launcher.read_bytes()
+        self.assertIn(b"startup=(vm/old-only.py", old)
+
+        (vm / "old-only.py").unlink()
+        (vm / "new-only.py").touch()
+        candidate.write_text(first.replace("startup=(", "startup=(vm/new-only.py"))
+        self.setup.write_text('#!/bin/sh\nprintf "new setup ran\\n"\n')
+        self.vm_mv(f"[[ ${{@: -1}} != {shlex.quote(str(launcher))} ]] || exit 72")
+        result = self.receive("new", self.archive())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"could not publish the launcher", result.stderr)
+        self.assertEqual(launcher.read_bytes(), old)
+        self.assertFalse((self.installed / "subspace-installer/vm/old-only.py").exists())
+        self.assertTrue((self.installed / "subspace-installer/vm/new-only.py").exists())
+        run = self.launcher("setup")
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, "new setup ran"), run.stderr)
 
     @receiver_tools
     def test_receiver_runs_the_archived_script_after_the_worktree_changes(self):
@@ -307,23 +356,30 @@ exec {git} "$@"
                               capture_output=True, text=True, timeout=timeout)
 
     @receiver_tools
-    def test_only_stable_lockdown_recovery_bypasses_the_setup_lock(self):
+    def test_lock_free_commands_bypass_the_setup_lock(self):
         seen = self.work / "seen"
         self.setup.write_text(f"#!/bin/sh\n[ -e /proc/$$/fd/8 ] && fd=held || fd=none\n"
                               f'echo "$1 ${{SUBSPACE_SETUP_LOCK_FD:-unset}} $fd" >> {shlex.quote(str(seen))}\n')
         self.assertEqual(self.receive("first", self.archive()).returncode, 0)
-        recovery = re.search(r"(?m)^\s+([a-z|]+)\) shift; exec /usr/local/sbin/subspace-lockdown", LAUNCHER)[1].split("|")
+        recovery = re.search(r"(?ms)^\s+([a-z|]+)\)\n\s+\[\[ -x /usr/local/sbin/subspace-lockdown", LAUNCHER)[1].split("|")
+        bypass = re.search(r"(?m)^\s+([a-z|-]+)\) ;;$", LAUNCHER)[1].split("|")
         with self.lock.open("rb") as other:
             fcntl.flock(other, fcntl.LOCK_EX)
             for command in recovery:
                 with self.subTest(command=command):
                     result = self.launcher("lockdown", command)
                     self.assertEqual((result.returncode, result.stdout.strip()), (0, f"stable lockdown {command}"))
+            self.lockdown.unlink()
+            absent = self.launcher("lockdown", "status")
+            self.assertNotEqual(absent.returncode, 0)
+            self.assertIn("Lockdown has never been applied on this VM.", absent.stderr)
+            for command in bypass:
+                self.assertEqual(self.launcher(command).returncode, 0, f"{command} never waits for the lock")
             for command in ("irc-server", "help", "secret", "token", "audit"):
                 with self.subTest(command=command), self.assertRaises(subprocess.TimeoutExpired):
                     self.launcher(command, timeout=.2)
         self.assertEqual(self.launcher("setup").returncode, 0)
-        self.assertEqual(seen.read_text().splitlines(), ["setup 8 held"])
+        self.assertEqual(seen.read_text().splitlines(), [*(f"{name} unset none" for name in bypass), "setup unset held"])
 
     @receiver_tools
     def test_each_step_of_the_switch_leaves_a_usable_command_and_the_next_run_completes_it(self):

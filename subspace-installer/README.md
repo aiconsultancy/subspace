@@ -2168,16 +2168,17 @@ registration to you, as it does on its own PostgreSQL.
 
 ### Upgrade, switching and uninstall
 
-On an installed VM, `subspace-setup` takes the setup lock before opening the
-bootstrap payload and holds it until the command exits. Every command that
-imports the payload's Python uses this lock so it cannot load a mixture of old
-and new modules. Even quick commands such as `secret` and `token` may wait
-behind setup, a reapply or a payload upload. The Chief Engineer defers a
-reapply while setup holds the lock, including during a dry run.
+Every `subspace-setup` command that imports the payload's Python takes the
+setup lock before opening bootstrap and holds it until exit, so it cannot
+load a mixture of old and new modules. Even `secret` and `token` can wait
+behind setup, a reapply or a payload upload. The Chief Engineer defers reapply
+while setup holds the lock, including during a dry run. The separate
+`providers`, `stargate-token` and `status` commands do not take this lock.
 
 `subspace-setup lockdown confirm`, `rollback` and `status` go straight to the
 stable `/usr/local/sbin/subspace-lockdown`, without opening bootstrap or
-waiting for its lock. If an upload is killed between renames and leaves only
+waiting for its lock. If lockdown has never been applied, they say so.
+If an upload is killed between renames and leaves only
 the previous tree aside, rerun the upload to restore it before running setup.
 
 - **Upgrades keep the setting.** Setup saves the file's path in

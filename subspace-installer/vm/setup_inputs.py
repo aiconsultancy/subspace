@@ -11,7 +11,7 @@ import stat
 
 # Whether this process holds the lock: a run inside another (rename-officers' switch) takes it again freely.
 LOCKED = False
-INHERITED = os.environ.pop("SUBSPACE_SETUP_LOCK_FD", None)
+INHERITED = os.environ.pop("SUBSPACE_SETUP_LOCK_FD", None) or None
 if INHERITED is not None:
     with contextlib.suppress(OSError, ValueError, OverflowError):
         os.set_inheritable(int(INHERITED), False)
@@ -35,9 +35,11 @@ def area(live):
     return live.with_name(f".{live.name}.setup")
 
 
-def adopt_setup_lock(path):
+def adopt_inherited_lock(path):
     """Verify the launcher's descriptor once and retain the lock for this process's life."""
     global LOCKED
+    if INHERITED is None:
+        return
     try:
         descriptor = int(INHERITED)
         opened = os.fstat(descriptor)
@@ -54,8 +56,6 @@ def adopt_setup_lock(path):
 def lock(path, waiting):
     """Hold path's exclusive lock for the block, calling waiting() first if another process holds it."""
     global LOCKED
-    if not LOCKED and INHERITED is not None:
-        adopt_setup_lock(path)
     if LOCKED:
         yield
         return

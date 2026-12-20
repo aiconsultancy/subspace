@@ -56,7 +56,14 @@ def setup_contract():
     package = REPO / "subspace-installer"
     dispatch = re.findall(r'"\$here/([\w.-]+\.(?:py|sh))"', (package / "vm/setup.sh").read_text())
     executed = {"vm/setup.sh", *(f"vm/{name}" for name in dispatch if name.endswith(".sh"))}
-    pending = [f"vm/{name}" for name in dispatch if name.endswith(".py")]
+    entrypoints = [f"vm/{name}" for name in dispatch if name.endswith(".py")]
+    for path in entrypoints:
+        for node in ast.walk(ast.parse((package / path).read_text())):
+            if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.left, ast.Name)
+                    and node.left.id in {"HERE", "INSTALLER"} and isinstance(node.right, ast.Constant)
+                    and isinstance(node.right.value, str) and node.right.value.endswith(".sh")):
+                executed.add(("vm/" if node.left.id == "HERE" else "") + node.right.value)
+    pending = entrypoints.copy()
     startup = {"vm/setup-launcher.sh"}
     while pending:
         path = pending.pop()
@@ -560,6 +567,20 @@ exit $LASTEXITCODE
             packaged(publish=True)
             self.assertTrue((self.installed / "subspace-installer/vm/setup.sh").stat().st_mode & 0o111)
             self.assertFalse((self.installed / PATHS[0] / self.tracked.name).stat().st_mode & 0o111)
+        self.assert_invalid_root_refused(packaged)
+        vm = self.setup.parent
+        external = vm.rename(self.work / "outside-vm")
+        vm.symlink_to(external, target_is_directory=True)
+        self.assertIn("contains a symbolic link or reparse point", packaged(fails=True))
+        self.assertFalse(self.capture.exists(), "Windows did not include files via a linked directory")
+        vm.unlink()
+        external.rename(vm)
+        target = self.work / "outside.sh"
+        target.write_text("never put these bytes in the release\n")
+        self.setup.unlink()
+        self.setup.symlink_to(target)
+        self.assertIn("contains a symbolic link or reparse point", packaged(fails=True))
+        self.assertFalse(self.capture.exists(), "Windows did not include the linked file's target")
 
     def assert_windows_checkout_modes(self, archive):
         """Without executable bits on disk (core.fileMode false), a tracked file keeps its index mode and a new one,
@@ -769,6 +790,19 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         (self.root / "subspace-installer/host-payload/roots").write_text("# nothing\r\n\r\n")
         self.assertIn("The payload roots list names no directory", self.archive(fails=True))
         self.assertFalse(self.capture.exists(), "nothing reaches the VM")
+
+    def assert_invalid_root_refused(self, archive):
+        roots = self.root / "subspace-installer/host-payload/roots"
+        original = roots.read_bytes()
+        roots.write_bytes(original + b"scripts/../subspace-api\n")
+        try:
+            self.assertIn("Invalid payload", archive(fails=True))
+            self.assertFalse(self.capture.exists())
+        finally:
+            roots.write_bytes(original)
+
+    def test_release_refuses_an_invalid_root(self):
+        self.assert_invalid_root_refused(self.archive)
 
     def test_roots_keeps_an_unterminated_final_line(self):
         roots = self.root / "subspace-installer/host-payload/roots"

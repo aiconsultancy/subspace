@@ -14,6 +14,7 @@ command_path=/usr/local/sbin/subspace-setup
 die() { printf 'receive-payload: %s\n' "$*" >&2; exit 1; }
 [[ $mode == install || $mode == dry-run ]] || die "unknown mode $mode."
 
+# Kept identical to setup-launcher.sh: both must lock before opening any code under bootstrap.
 take_setup_lock() {
     local lock=/run/subspace-setup.lock
     [[ ! -L $lock ]] || die "$lock is a symbolic link; remove it, then try again."
@@ -48,8 +49,14 @@ restore() {
 trap restore EXIT
 trap 'exit 1' HUP INT TERM
 tar --warning=no-unknown-keyword --no-same-owner -xzf - -C "$stage" || die 'could not unpack the payload.'
-why=$(bash "$stage/subspace-installer/vm/setup-launcher.sh" --check "$stage" 2>&1) ||
-    die "${why:-the payload has no launcher.}"
+launcher=$stage/subspace-installer/vm/setup-launcher.sh
+# Check the path before executing the staged contract, which checks the rest of the tree.
+for path in "$stage/subspace-installer" "$stage/subspace-installer/vm"; do
+    [[ -d $path && ! -L $path ]] || die 'The payload has no real launcher directory.'
+done
+[[ -f $launcher && ! -L $launcher ]] || die 'The payload has no regular launcher file.'
+response=$(bash "$launcher" --check "$stage" 2>&1) || die "${response:-The payload launcher check failed.}"
+[[ $response == SUBSPACE-PAYLOAD-OK-1 ]] || die 'The payload launcher did not confirm the payload contract.'
 [[ ! -e $stage/source.json && ! -L $stage/source.json ]] || die 'the payload must not carry its own source.json.'
 base64 -d <<<"$record" > "$stage/source.json" || die 'the source record is not Base64.'
 chmod 644 "$stage/source.json"

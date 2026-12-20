@@ -35,7 +35,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from fleet_setup import PAYLOAD, SetupError, password_file, read_json, require, run, say, setup_lock, write_json, write_private
+from fleet_setup import PAYLOAD, SETUP_LOCK, SetupError, password_file, read_json, require, run, say, setup_lock, write_json, write_private
+import setup_inputs
 import standard_channels  # On the path through fleet_setup, from the installer's lib.
 
 HERE = Path(__file__).resolve().parent
@@ -746,8 +747,9 @@ def main(argv):
 
 if __name__ == "__main__":
     try:
+        setup_inputs.adopt_inherited_lock(SETUP_LOCK)
         main(sys.argv[1:])
-    except SetupError as error:
+    except (SetupError, setup_inputs.Refused) as error:
         sys.exit(f"subspace-setup: {error}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"subspace-setup: {error}")

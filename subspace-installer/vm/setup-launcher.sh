@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # subspace-setup's launcher, installed as PAYLOAD.setup beside the payload tree it runs (receive-payload.sh).
 #   PAYLOAD.setup [COMMAND ...]      run PAYLOAD's subspace-setup
-#   setup-launcher.sh --check TREE   exit 0 if TREE meets the payload contract, else say what it lacks
-# Every command that reads from the payload takes the setup lock before opening the tree, including commands that
-# import its Python modules. Only stable lockdown recovery bypasses it. Keep fd 8 with the command that owns the lock;
-# close it in helper programs that must not keep the lock alive after that command exits.
+#   setup-launcher.sh --check TREE   print SUBSPACE-PAYLOAD-OK-1 if TREE meets this version's contract
+# All payload Python entry points hold the setup lock. Lockdown recovery and the commands in the bypass table
+# do not wait. Keep fd 8 with the command that owns the lock; close it in helpers so they cannot outlive the lock holder.
 set -euo pipefail
 die() { printf 'subspace-setup: %s\n' "$*" >&2; exit 1; }
 
 # Executed scripts and the local Python import closure of the entry points in setup.sh.
-executed=(vm/setup.sh vm/audit.sh vm/lockdown.sh vm/providers.sh)
+executed=(install.sh vm/docker.sh vm/setup.sh vm/audit.sh vm/lockdown.sh vm/providers.sh)
 startup=(
     vm/setup-launcher.sh vm/fleet_setup.py vm/irc_server.py vm/postgres_check.py vm/private_network.py vm/setup_inputs.py
     lib/agent_files.py lib/agentsview.py lib/crew_mapping.py lib/fleet_checkout.py lib/fleet_records.py
@@ -33,6 +32,7 @@ contract() {
 if [[ ${1:-} == --check ]]; then
     [[ $# == 2 ]] || die "Usage: setup-launcher.sh --check TREE"
     why=$(contract "$2") || { printf '%s\n' "$why" >&2; exit 1; }
+    printf '%s\n' SUBSPACE-PAYLOAD-OK-1
     exit 0
 fi
 (( EUID == 0 )) || die 'Run with sudo.'
@@ -42,7 +42,9 @@ launcher=$(realpath -- "${BASH_SOURCE[0]}")
 tree=${launcher%.setup}
 if [[ ${1:-} == lockdown ]]; then
     case ${2:-} in
-        confirm|rollback|status) shift; exec /usr/local/sbin/subspace-lockdown "$@" ;;
+        confirm|rollback|status)
+            [[ -x /usr/local/sbin/subspace-lockdown ]] || die 'Lockdown has never been applied on this VM.'
+            shift; exec /usr/local/sbin/subspace-lockdown "$@" ;;
     esac
 fi
 
@@ -58,11 +60,16 @@ take_setup_lock() {
         flock 8
     fi
 }
-take_setup_lock
-export SUBSPACE_SETUP_LOCK_FD=8
+# Kept identical to receive-payload.sh: both must lock before opening any code under bootstrap.
+case ${1:-setup} in
+    providers|stargate-token|status) ;;
+    *) take_setup_lock ;;
+esac
 if [[ ! -e $tree && ! -L $tree ]]; then
     aside=("$tree".old.*)
     [[ ! -d ${aside[0]} ]] || die 'A payload upload stopped mid-swap; the previous tree is still aside. Rerun the upload.'
 fi
-why=$(contract "$tree") || die "$why Run the host installer again."
-exec "$tree/subspace-installer/vm/setup.sh" "$@"
+entry=$tree/subspace-installer/vm/setup.sh
+# Only an upload checks a version's contract. This launcher may survive an upload of a newer tree.
+[[ -f $entry && ! -L $entry && -x $entry ]] || die 'The payload has no executable setup.sh. Run the host installer again.'
+exec "$entry" "$@"
