@@ -96,23 +96,33 @@ def non_root(requests):
 
 
 @contextmanager
-def exclusive_lock(path):
-    """Create or tighten the stable inode under its lock, never replacing it behind a listener."""
+def exclusive_lock(path, *, listener=False):
+    """Lock the stable inode, creating it if missing and never replacing it behind a listener. Only publication
+    (listener) opens it to the Engineer's group: revocation and cleanup must work once that group is gone."""
     fd = os.open(grant.lock_path(path), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
     try:
         info = os.fstat(fd)
         require(grant.root_protected(info),
                 "The Engineer admission lock is not a protected regular file owned by root.")
         grant.wait_for_lock(fd, path, exclusive=True)
-        gid = grant.engineer_gid()
-        if info.st_gid != gid or stat.S_IMODE(info.st_mode) != grant.LOCK_MODE:
-            os.fchmod(fd, 0o600)
-            os.fchown(fd, grant.OWNER, gid)
-            os.fchmod(fd, grant.LOCK_MODE)
+        if listener:
+            open_to_listener(fd, info)
+        elif stat.S_IMODE(info.st_mode) & ~grant.LOCK_MODE:
+            os.fchmod(fd, stat.S_IMODE(info.st_mode) & grant.LOCK_MODE)  # Tighten a legacy mode; no group needed.
             os.fsync(fd)
         yield
     finally:
         os.close(fd)
+
+
+def open_to_listener(fd, info):
+    """Give the locked inode the group and mode the Engineer's listener requires."""
+    gid = grant.engineer_gid()
+    if info.st_gid != gid or stat.S_IMODE(info.st_mode) != grant.LOCK_MODE:
+        os.fchmod(fd, 0o600)
+        os.fchown(fd, grant.OWNER, gid)
+        os.fchmod(fd, grant.LOCK_MODE)
+        os.fsync(fd)
 
 
 def retained_file(path):
@@ -265,7 +275,7 @@ def pinned(path, *, lock=True, create=False, accounts=None):
         try:
             present = might_admit = grant_present(path)
             if lock and (present or create):
-                stack.enter_context(exclusive_lock(path))
+                stack.enter_context(exclusive_lock(path, listener=create))
                 locked = True
             current = retained_file(path) if present or create else {}
             might_admit = non_root(current)
@@ -357,17 +367,10 @@ def publish_stage(stage, *, reapply, state, path):
 
 def finish(path):
     """Reopen admission after the installer durably cleared its pending markers and cleaned up."""
-    if not grant.guarded(path):
-        return
-    try:
-        grant.lock_path(path).lstat()
-    except FileNotFoundError:
-        # Without a lock no listener can admit, so a host without the Engineer needs neither lock nor group.
+    # Publication already finished under the lock, and lifting the guard only reopens admission: no lock or group.
+    if grant.guarded(path):
         grant.guard_path(path).unlink(missing_ok=True)
-        return
-    with exclusive_lock(path):
-        # A crash that brings the marker back only denies requests.
-        grant.guard_path(path).unlink(missing_ok=True)
+        durable_file.sync_directory(path.parent)
 
 
 def drain(path):

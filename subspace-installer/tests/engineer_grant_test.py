@@ -166,16 +166,25 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         revoke = (f"etc={self.root} request_grant={self.path} here={LIB.parent}\n"
                   "python3() { return 0; }\n"  # The drain finds no lock: nothing can admit.
                   + shell_lifecycle("revoke_request_grant") + "\nrevoke_request_grant\n")
-        for policy, args in ((None, ()), ([], ("--reapply",))):
-            with self.subTest(policy=policy), patch.object(grant, "engineer_gid", ENGINEER_GID):
+        lock = grant.lock_path(self.path)
+        for policy, args, leftover in ((None, (), False), ([], ("--reapply",), False), (None, (), True)):
+            with self.subTest(policy=policy, leftover=leftover), patch.object(grant, "engineer_gid", ENGINEER_GID):
+                if leftover:  # Uninstall or Clear left the lock; the Engineer's group went later.
+                    lock.touch(mode=0o640)
                 subprocess.run(["bash", "-euc", revoke], check=True, capture_output=True, timeout=5)
                 self.assertTrue(guard.exists(), "the failed install's guard")
                 self.stage_policy(policy)
                 self.publish(*args)
                 admission.finish(self.path)
                 self.assertFalse(guard.exists())
-                self.assertFalse(grant.lock_path(self.path).exists())
+                self.assertEqual(lock.exists(), leftover)
                 self.assertFalse(self.path.exists())
+        # Narrowing revokes a stale grant under the leftover lock without the group.
+        self.path.write_text(GRANT_TEXT)
+        self.stage_policy(None)
+        with patch.object(grant, "engineer_gid", ENGINEER_GID):
+            self.assertEqual(admission.main(["narrow", str(self.inputs)]), 0)
+        self.assertFalse(self.path.exists())
 
     def test_render_closes_a_retained_grant_that_a_changed_service_binding_overlaps(self):
         cfg = enabled(requestUsers=["maintainer"])
@@ -201,7 +210,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         for existing in (False, True):
             with self.subTest(existing=existing):
                 self.path.write_text(GRANT_TEXT)
-                with admission.exclusive_lock(self.path):
+                with admission.exclusive_lock(self.path, listener=True):
                     pass  # The listener's stable lock.
                 guard.unlink(missing_ok=True)
                 if existing:
@@ -568,7 +577,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         # the same group/mode contract and use the listener's actual read-only opener.
         gid = 1700 if os.geteuid() == 0 else os.getegid()
         with patch.object(grant, "engineer_gid", return_value=gid):
-            with admission.exclusive_lock(self.path):
+            with admission.exclusive_lock(self.path, listener=True):
                 pass
             self.assertEqual(grant.lock_health(self.path), "ready")
         lock = grant.lock_path(self.path)
