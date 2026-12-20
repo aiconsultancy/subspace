@@ -2,6 +2,7 @@
 state, with Inbox for IRC."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -393,9 +394,12 @@ class FakeFleet:
     def verify(self, action, repair, units):
         self.verified_leased.append(self.leased)
         scan = self.scan()
-        return scan.with_stability_failures({
+        failures = {
             unit: engineer.Fault(unit, "restarted again", "fixture crash", action)
-            for unit in units if repair.needs_stability_check and unit in self.crashes and scan.units.get(unit)})
+            for unit in units if repair.needs_stability_check and unit in self.crashes and scan.units.get(unit)}
+        verified = frozenset(unit for unit in units if repair.needs_stability_check and scan.units.get(unit)
+                             and unit not in failures)
+        return replace(scan.with_stability_failures(failures), verified_units=verified)
 
     def installer_lock(self):
         return engineer.LockState.HELD if self.busy else engineer.LockState.FREE

@@ -195,13 +195,14 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(engineer_model.PASS_CHECK, "observed")])
         self.assertNotIn("fixture parser bug", self.inbox.messages[0])
 
-    def test_json_decoder_limits_report_config_and_still_let_a_timer_start(self):
+    def test_invalid_json_reports_config_and_still_lets_a_timer_start(self):
         self.vm.files[str(engineer_model.ETC / "units")] = TIMER + "\n"
         path = self.vm.config["fleetConfig"]
         for count, document in enumerate((b'{"oversized":' + b"1" * 5000 + b"}",
-                                          b'{"nested":' + b"[" * 5000 + b"0" + b"]" * 5000 + b"}"), 1):
+                                          b'{"nested":' + b"[" * 5000 + b"0" + b"]" * 5000 + b"}",
+                                          b'{"ignored":NaN}', b'{"ignored":Infinity}', b'{"ignored":-Infinity}'), 1):
             with self.subTest(count=count):
-                self.now += 100
+                self.now += 3600
                 self.vm.files[path] = document
                 self.vm.unit_properties[TIMER] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
                 self.job.check()
@@ -291,6 +292,8 @@ class FleetIntegrationTest(unittest.TestCase):
                                                                     "agentUrl": "http://127.0.0.1:3001/\u0000"}})),
                            (str(engineer_model.ETC / "stargate.json"),
                             json.dumps({"dashboard": True, "dataDirectory": "/var/lib/example\u0001"})),
+                           (str(engineer_model.ETC / "stargate.json"),
+                            json.dumps({"dashboard": True, "dataDirectory": "/var/lib/example\u0085"})),
                            (str(engineer_model.ETC / "stargate.json"),
                             json.dumps({"dashboard": True, "dataDirectory": "/var/lib/\udcff"}))):
             with self.subTest(path=Path(path).name, data=data[-40:]):

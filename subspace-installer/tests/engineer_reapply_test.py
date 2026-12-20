@@ -431,14 +431,18 @@ class FleetWideTest(Fixture):
                          [("watch", "observed"), ("reapply", "started")])
 
     def test_a_completed_receipt_beats_a_helper_killed_in_cleanup(self):
-        for receipt, expected in (({"started": True, "exit": 0}, (True, None)),
-                                  ({"started": True}, (False, reapplier.INCOMPLETE_RUN))):
+        for state, receipt, expected in (
+            (reapplier.ENDED, {"started": True, "exit": 0}, (True, None)),
+            (reapplier.ENDED, {"started": True}, (False, reapplier.INCOMPLETE_RUN)),
+            (engineer.Repair(RepairStatus.APPLIED), {"started": True}, (True, None)),
+            (engineer.Repair(RepairStatus.APPLIED), {"started": True, "exit": 1}, (False, reapplier.INCOMPLETE_RUN)),
+        ):
             with self.subTest(receipt=receipt):
                 for table in ("runs", "retry", "reports"):
                     self.db.execute(f"DELETE FROM {table}")
                 self.db.commit()
                 run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1", "fixture", Action.REAPPLY), [GATEWAY])
-                self.fleet.reapplies[unit_of(self.db, run.id)] = reapplier.ENDED
+                self.fleet.reapplies[unit_of(self.db, run.id)] = state
                 self.fleet.receipts[unit_of(self.db, run.id)] = receipt
                 self.passes(1000)
                 verification = json.loads(self.rows("SELECT verification FROM runs WHERE id=?", (run.id,))[0][0])
@@ -470,7 +474,9 @@ class FleetWideTest(Fixture):
                   "ExecMainCode": "2", "ExecMainStatus": "9"}
         crashed = {"LoadState": "loaded", "ActiveState": "failed", "SubState": "failed", "Result": "exit-code",
                    "ExecMainCode": "1", "ExecMainStatus": "1"}
-        for label, props in (("helper failure before staging", crashed), ("OOM kill during staging", killed)):
+        zero = {**crashed, "ActiveState": "active", "SubState": "exited", "Result": "success", "ExecMainStatus": "0"}
+        for label, props in (("helper failure before staging", crashed), ("OOM kill during staging", killed),
+                             ("normal zero without a receipt", zero)):
             with self.subTest(label):
                 for table in ("runs", "retry", "reports"):
                     self.db.execute(f"DELETE FROM {table}")
@@ -534,7 +540,9 @@ class PassWiringTest(Fixture):
         self.passes(1000, 1000 + 31 * 60)
         self.assertIn("held for 31 min", self.inbox.messages[-1])
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
-        self.fleet.reapplies[unit_of(self.db, run.id)] = engineer.Repair(engineer.RepairStatus.APPLIED)
+        name = unit_of(self.db, run.id)
+        self.fleet.reapplies[name] = engineer.Repair(engineer.RepairStatus.APPLIED)
+        self.fleet.receipts[name] = {"started": True}
         self.fleet.busy, self.fleet.faults[OTHER] = False, fault(OTHER)
         self.fleet.units.append(OTHER)
         self.fleet.status = engineer.RepairStatus.BUSY  # Installer B, after the settlement's lease found it free.
@@ -980,7 +988,8 @@ class ReapplyLaunchTest(unittest.TestCase):
                 with self.subTest(before=before, after=after):
                     scan = model.ScanResult({}, {}, True, {}, properties={service: before, timer: stable})
                     with patch.object(self.job.fleet, "show_all", return_value={service: after, timer: stable}) as show:
-                        self.assertEqual(self.job.fleet.unsteady(scan, [service, timer]), {service: "stability unverified"})
+                        self.assertEqual(self.job.fleet.sample_stability(scan, [service, timer]),
+                                         ({timer}, {service: "stability unverified"}))
                     show.assert_called_once_with([service, timer], engineer.PROPERTIES)
 
 

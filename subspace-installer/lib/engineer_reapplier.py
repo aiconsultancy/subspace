@@ -47,10 +47,13 @@ def launch_argv(name, tree, fleet_config, state_dir):
     """systemd-run's command for the reapply unit name: a oneshot with no start deadline, so a slow installer is
     never stopped mid-write, which RemainAfterExit keeps loaded with its result, logging to the fleet's root-only
     journal namespace, never a report. It runs engineer_reapply_unit.py on tree with the installed inputs."""
+    service = ("/usr/bin/python3", "-B", APP / "lib/engineer_reapply_unit.py", tree, fleet_config,
+               receipt_path(state_dir, name))
+    # systemd expands ExecStart arguments even on versions without --expand-environment.
+    literal = tuple(str(arg).replace("$", "$$").replace("%", "%%") for arg in service)
     return ("/usr/bin/systemd-run", "--quiet", "--no-block", "--unit=" + name, "--service-type=oneshot",
             "--property=RemainAfterExit=yes", "--property=LogNamespace=subspace-fleet",
-            "--property=StandardOutput=journal", "--property=StandardError=journal", "/usr/bin/python3", "-B",
-            APP / "lib/engineer_reapply_unit.py", tree, fleet_config, receipt_path(state_dir, name))
+            "--property=StandardOutput=journal", "--property=StandardError=journal", *literal)
 
 
 def exited(code):
@@ -146,8 +149,8 @@ class Reapplier:
         pass. A completed receipt settles it. The unit's exit only interprets a missing or start-only receipt: with
         none, a BUSY or refusing helper stopped before install.sh (its own Repair), any other finished unit stopped
         before the installer ran (NOT_STARTED), and one gone is LOST if systemd showed it before (recorded against the
-        run), else NEVER_SHOWN; with a recorded start, the installer ran without recording its exit: INCOMPLETE for a
-        unit that finished, INTERRUPTED for one gone."""
+        run), else NEVER_SHOWN. With a recorded start, a normal zero exit proves success; otherwise the run is
+        INCOMPLETE for a unit that finished or INTERRUPTED for one gone."""
         run = self.journal.pending(Action.REAPPLY)
         if run is None:
             return None
@@ -167,6 +170,8 @@ class Reapplier:
             return Settle(run, state if isinstance(state, Repair) and refused(state) else NOT_STARTED)
         if found != STARTED:
             return Settle(run, found)
+        if isinstance(state, Repair) and state.status is RepairStatus.APPLIED:
+            return Settle(run, state)
         return Settle(run, INTERRUPTED if state is None else INCOMPLETE)
 
     def release(self, name):

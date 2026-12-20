@@ -195,7 +195,7 @@ def run_staged(tree, private, install, config, receipt):
     try:
         write_receipt(receipt, {"started": True, "exit": code})
     except (OSError, ValueError):
-        pass  # The unit's own result still says how it ended; the receipt only says it ran.
+        pass  # The start receipt and the unit's normal zero exit can still prove success.
     return 1 if code < 0 or code == BUSY or code in ERRORS else code
 
 

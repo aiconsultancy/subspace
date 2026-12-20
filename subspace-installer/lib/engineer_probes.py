@@ -123,7 +123,7 @@ def officer_applies(installed):
 def argument(value):
     """value, installed text a probe passes to a subprocess, as a URL or a path: a string with no NUL or other
     control character and no lone surrogate, which no argument can carry. Raises Invalid, before any probe runs."""
-    require(isinstance(value, str) and all(ord(c) >= 32 and ord(c) != 127 for c in value))
+    require(isinstance(value, str) and all(not (ord(c) < 32 or 127 <= ord(c) <= 159) for c in value))
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
@@ -152,8 +152,11 @@ def health_input(value):
 
 def json_object(text):
     """Decode an installed JSON object without reporting its private contents."""
+    def reject_constant(_):
+        raise ValueError
+
     try:
-        return health_input(json.loads(text))
+        return health_input(json.loads(text, parse_constant=reject_constant))
     except (ValueError, RecursionError):
         raise Invalid("Invalid installed health input.") from None
 
@@ -170,8 +173,8 @@ def live_units(text):
 def targets(units):
     """The runnable units among units the Engineer supports and may repair: never a bare template (name@.service),
     which only its instances run, nor its own units (SELF). The live and startup inventories both go through it."""
-    return tuple(unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit) and "@." not in unit
-                 and unit not in SELF)
+    return tuple(unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit) and unit not in SELF
+                 and not unit.rsplit(".", 1)[0].endswith("@"))
 
 
 @dataclass(frozen=True)

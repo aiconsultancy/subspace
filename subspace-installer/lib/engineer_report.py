@@ -55,9 +55,3 @@ def fleet_line(run, fault, outcome: Outcome, units, scan, channel, next_step, re
     head = (f"{label(fault)} {outcome.value}, {restored_count(units)} units restored{listed}; "
             f"{detail(fault, repair_error)}")
     return line(run, head, scan, channel, next_step, unverified)
-
-
-def alert_line(run, fault, outcome: Outcome, after, channel, next_step):
-    """A condition reported once, without a pass to show: what was seen and why, its outcome and what comes next."""
-    head = f"{fault.key[:TARGET_LIMIT]} {fault.observed}; {detail(fault)}; {label(fault)}: {outcome.value} ({after})"
-    return line(run, head, None, channel, next_step)

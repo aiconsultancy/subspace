@@ -11,9 +11,69 @@ import engineer_journal as keys
 import engineer_model as model
 from engineer_model import Action
 import engineer_probes
+import engineer_reapplier as reapplier
 
 
 class VerificationTests(Fixture):
+    def test_timeout_after_pid_one_takes_restart_does_not_restore_an_activating_unit(self):
+        vm = FleetVM(self.path)
+        vm.config["units"] = [GATEWAY, TIMER]
+        vm.gateway_properties = "LoadState=loaded\nActiveState=failed\nNeedDaemonReload=yes\n"
+        vm.unit_properties[TIMER] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
+        sleeps = []
+
+        def run(*args, **kwargs):
+            result = vm.run(*args, **kwargs)
+            if "daemon-reload" in args:
+                # The reload starts it, but the second sample sees it failed again.
+                vm.unit_properties[GATEWAY] = ("LoadState=loaded\nActiveState=active\nNRestarts=0\n"
+                                               "StateChangeTimestampMonotonic=1000000\n")
+                vm.restarts_after[GATEWAY] = (1, "LoadState=loaded\nActiveState=failed\n")
+            if "restart" in args:
+                self.assertEqual(args[-1], GATEWAY)
+                vm.gateway_properties = ("LoadState=loaded\nActiveState=activating\nNRestarts=0\n"
+                                         "StateChangeTimestampMonotonic=1000000\n")
+                return subprocess.CompletedProcess(args, engineer.COMMAND_TIMEOUT)
+            return result
+
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n{TIMER}\n"
+        fleet = engineer.Fleet(self.job.config, run=run, irc_probe=lambda _: True, sleep=sleeps.append)
+        self.job.fleet = self.job.reapplies.fleet = fleet
+        self.passes(1000)
+        self.assertEqual(self.rows("SELECT action, outcome FROM runs ORDER BY id"),
+                         [("reload", "unresolved"), ("start", "restored"), ("restart", "unresolved")])
+        self.assertEqual(sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS] * 3)
+        self.assertEqual(self.rows("SELECT action, outcome FROM retry WHERE target=? ORDER BY action", (GATEWAY,)),
+                         [("reload", "unresolved"), ("restart", "unresolved")])
+        self.assertFalse(self.job.journal.status(keys.LAST_PASS)["checks"][GATEWAY])
+
+    def test_a_repair_that_could_not_launch_is_not_treated_as_possibly_applied(self):
+        fleet = engineer.Fleet(self.job.config)
+        with patch.object(subprocess, "run", side_effect=FileNotFoundError):
+            repair = fleet.repair(fault())
+        self.assertIs(repair.status, model.RepairStatus.FAILED)
+        self.assertFalse(repair.needs_stability_check)
+
+    def test_a_skipped_unit_with_carried_stability_failure_blocks_fleet_expiry(self):
+        before = self.fleet.scan().with_stability_failures({GATEWAY: fault()})
+        self.fleet.skipped.add(GATEWAY)
+        scan = self.fleet.scan().carrying(before)
+        self.db.execute("INSERT INTO retry VALUES (?, 'reload', 1, 900, 'unresolved')", (model.FLEET,))
+        self.job.expire(scan)
+        self.assertNotIn(GATEWAY, scan.units)
+        self.assertEqual(self.rows("SELECT target FROM retry"), [(model.FLEET,)])
+
+    def test_systemd_run_escapes_only_the_service_argv_and_keeps_the_receipt_path_literal(self):
+        root = self.path / "${HOME}-%n"
+        name = f"{model.REAPPLY}-1-1000.service"
+        tree, config = root / "$USER", str(root / "%i.json")
+        argv = reapplier.launch_argv(name, tree, config, root)
+        self.assertIn("--unit=" + name, argv)
+        self.assertEqual(argv[-3:], (f"{self.path}/$${{HOME}}-%%n/$$USER",
+                                     f"{self.path}/$${{HOME}}-%%n/%%i.json",
+                                     f"{self.path}/$${{HOME}}-%%n/reapply/{name}.json"))
+        self.assertEqual(reapplier.receipt_path(root, name), root / "reapply" / f"{name}.json")
+
     def test_reload_evidence_does_not_hide_the_stop_a_later_repair_observes(self):
         self.fleet.faults.update({GATEWAY: fault(action=engineer.Action.RELOAD), OTHER: fault(OTHER)})
         self.fleet.crashes.add(GATEWAY)
@@ -43,8 +103,8 @@ class VerificationTests(Fixture):
         output = (f"Id={OTHER}\nActiveState=active\nNRestarts=0\nStateChangeTimestampMonotonic=1000000\n\n"
                   f"Id={GATEWAY}\nActiveState=active\nNRestarts=0\nStateChangeTimestampMonotonic=1000000\n".encode())
         with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("systemctl", 8, output=output)) as run:
-            self.assertEqual(fleet.unsteady(scan, [GATEWAY, OTHER, absent]),
-                             dict.fromkeys((GATEWAY, absent), "stability unverified"))
+            self.assertEqual(fleet.sample_stability(scan, [GATEWAY, OTHER, absent]),
+                             ({OTHER}, dict.fromkeys((GATEWAY, absent), "stability unverified")))
         run.assert_called_once()
 
     def test_timeout_on_a_timer_job_line_ending_does_not_confirm_its_definition(self):
@@ -109,11 +169,12 @@ class VerificationTests(Fixture):
 
         self.job.fleet = engineer.Fleet(self.job.config, run=run, irc_probe=lambda _: True)
         self.job.reapplies.fleet = self.job.fleet
-        inventory.write_text(f"{GATEWAY}\n{template}\n")
+        instance = "example@.hidden.service"
+        inventory.write_text(f"{GATEWAY}\n{template}\n{instance}\n")
         scan = self.job.fleet.scan()
-        self.assertEqual((set(scan.units), scan.listed), ({GATEWAY}, frozenset({GATEWAY, template})))
+        self.assertEqual((set(scan.units), scan.listed), ({GATEWAY, instance}, frozenset({GATEWAY, template, instance})))
         self.assertFalse(scan.gone(template), "listed, so never removed")
-        self.assertEqual(engineer.targets([GATEWAY, template]), (GATEWAY,), "the startup inventory too")
+        self.assertEqual(engineer.targets([GATEWAY, template, instance]), (GATEWAY, instance), "the startup inventory too")
         self.db.execute("INSERT INTO retry VALUES (?, 'reapply', 1, 900, 'unresolved')", (model.FLEET,))
         self.db.commit()
         self.passes(1000)
@@ -212,7 +273,9 @@ class VerificationTests(Fixture):
                                          [GATEWAY])
         crashed = self.job.journal.begin(fault(TIMER, Action.START), [TIMER])
         self.assertEqual([run.id for run in self.job.journal.started_runs()], [crashed.id])
-        self.job.accepted(self.fleet.scan())
+        scan = self.fleet.scan()
+        with self.job.accepting(scan) as novel:
+            novel.extend(self.job.reconcile(scan))
         self.assertEqual(self.rows("SELECT id FROM runs WHERE outcome='started'"), [(reapply.id,)])
 
 

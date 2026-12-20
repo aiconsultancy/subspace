@@ -145,7 +145,7 @@ class LockState(Enum):
 class Repair:
     status: RepairStatus
     reason: str | None = None
-    may_have_changed: bool = False  # A failed or interrupted reapply can still have run the installer.
+    may_have_changed: bool = False  # A failed or interrupted command may still have changed the fleet.
 
     @property
     def needs_stability_check(self):
@@ -169,6 +169,7 @@ class ScanResult:
     required: frozenset = frozenset()
     properties: dict = field(default_factory=dict)
     stability_failures: dict = field(default_factory=dict)
+    verified_units: frozenset = frozenset()  # Successful stability samples, or a valid timer-job definition.
 
     def checks(self):
         return {**self.units, **dict.fromkeys(self.stability_failures, False), **self.endpoints,
@@ -179,12 +180,11 @@ class ScanResult:
         remaining = {unit: fault for unit, fault in failures.items() if not self.gone(unit)}
         return replace(self, stability_failures=remaining)
 
-    def carrying(self, previous, checked=()):
+    def carrying(self, previous):
         """This scan with previous's stability failures carried forward through the pass, the one carry-forward: an
-        earlier failure stays, for the pass's status and expiry, unless this scan's own verification checked the unit
-        (checked) and saw it restored, which supersedes it."""
+        earlier failure stays, for the pass's status and expiry, unless this scan positively verified its restoration."""
         kept = {unit: fault for unit, fault in previous.stability_failures.items()
-                if not (unit in checked and self.restored(unit))}
+                if not (unit in self.verified_units and self.restored(unit))}
         return self.with_stability_failures({**kept, **self.stability_failures})
 
     def assessment_fault(self, key):
@@ -212,6 +212,11 @@ class ScanResult:
         one assessment a settlement, an escalation, a report and a ladder's expiry all make. A key it did not observe
         is never restored."""
         return self.assessment_fault(key) is None and self.covers(key) and not self.failing_dependents(key)
+
+    def fleet_restored(self):
+        """The fleet ladder can end only when its inputs and units were checked and no stability failure remains."""
+        return (self.config_ok is True and self.listed is not None and not self.stability_failures
+                and all(self.restored(unit) for unit in self.units))
 
 
 # Why a pass stopped before its repairs were done, as status shows it (PassResult.stopped).
