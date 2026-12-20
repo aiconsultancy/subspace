@@ -18,11 +18,12 @@ from unittest.mock import DEFAULT, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
+import engineer_grant  # noqa: E402
 import engineer_install  # noqa: E402
-import engineer_model  # noqa: E402
 from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS  # noqa: E402
 from fleet_proxy import PROXY_KEY_ENV  # noqa: E402
-from policy_test import example_config, officer_secrets, passwd  # noqa: E402
+from fixture import passwd  # noqa: E402
+from policy_test import example_config, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 import people  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
@@ -437,16 +438,16 @@ class SettingsTests(unittest.TestCase):
             runtime.render(cfg, {}, install=False)
 
     def test_the_one_grant_encoder_writes_only_what_reads_back(self):
-        self.assertEqual(engineer_model.encode_grant({1700: "maintainer", 0: "root"}), GRANT_TEXT)
+        self.assertEqual(engineer_grant.encode({1700: "maintainer", 0: "root"}), GRANT_TEXT)
         for grant in ({1700: "Bad Name"}, {2**32 - 1: "maintainer"}, {"1700": "maintainer"},
                       {uid: "a" * 32 for uid in range(1, 3000)}):
             with self.subTest(grant=len(grant)), self.assertRaisesRegex(ValueError, "Malformed local request grant"):
-                engineer_model.encode_grant(grant)
+                engineer_grant.encode(grant)
 
-    def test_an_install_checks_host_identities_after_narrowing_and_before_anything_else(self):
+    def test_prepare_checks_host_identities_before_anything_changes_and_publishing_comes_before_pending_clears(self):
         installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        order = [installer.index(step) for step in ('python3 "$runtime" prepare', 'narrow-requests "$scratch/',
-                                                    'check-hosts "$scratch"', 'install -d -m 0755 "$app"')]
+        order = [installer.index(step) for step in ('python3 "$runtime" prepare', 'install -d -m 0755 "$app"',
+                                                    'runtime.py" grant-requests', 'rm -f -- "$state/pending-fleet')]
         self.assertEqual(order, sorted(order))
         proxy = {"users": ["UFIXTURE2"], "channels": ["CFIXTURE1"], "modelProxyUser": "example-proxy",
                  "backend": {"url": "http://localhost:4120", "directory": "/srv/participants"}}
@@ -473,8 +474,11 @@ class SettingsTests(unittest.TestCase):
             self.assertIs(render.call_args.args[2], False)
             runtime.main(["render", "fleet.json", "secrets.json", "true"])
             self.assertIs(render.call_args.args[2], True)
-            with self.assertRaises(TypeError):
-                runtime.main(["render", "fleet.json", "secrets.json", "true", "/tmp/stage"])
+            for argv in (["fleet.json"], ["fleet.json", "secrets.json", "true", "/tmp/stage"]):
+                with self.subTest(argv=argv), self.assertRaisesRegex(Invalid, r"render takes CONFIG SECRETS \[PRUNE\]"):
+                    runtime.main(["render", *argv])
+            with self.assertRaisesRegex(Invalid, "PRUNE must be true or false"):
+                runtime.main(["render", "fleet.json", "secrets.json", "yes"])
 
     def test_grant_requests_publishes_the_installed_fleets_checked_grant(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -486,19 +490,24 @@ class SettingsTests(unittest.TestCase):
             for name in ("fleet.json", "secrets.json"):
                 (etc / name).chmod(0o600)
             (etc / "identity").mkdir()
+            grant = etc / "engineer-requests.json"
             with (patch.object(runtime, "ETC", etc), patch.object(runtime, "STATE", etc),
-                  patch.object(engineer_model, "GRANT_OWNER", os.getuid()), patch.object(os, "fchown"),
+                  patch.multiple(engineer_grant, PATH=grant, OWNER=os.getuid()), patch.object(os, "fchown"),
                   passwd({"maintainer": 1700})):
                 runtime.main(["grant-requests"])
-                self.assertEqual(engineer_model.load_grant(engineer_model.request_grant_path(etc)),
-                                 {0: "root", 1700: "maintainer"})
+                self.assertEqual(engineer_grant.load(), {0: "root", 1700: "maintainer"})
                 (etc / "identity" / "ss-gateway").write_text("1700\n")  # Now a fleet service's UID.
                 with self.assertRaisesRegex(Invalid, "Fleet service and model proxy UIDs cannot be"):
                     runtime.main(["grant-requests"])
                 (etc / "identity" / "ss-gateway").unlink()
+                # A resolved grant too large to write fails the command itself, leaving the grant as it was.
+                with patch.object(engineer_grant, "LIMIT", 20), \
+                        self.assertRaisesRegex(Invalid, "request grant cannot be written: it must fit 20 bytes"):
+                    runtime.main(["grant-requests"])
+                self.assertEqual(engineer_grant.load(), {0: "root", 1700: "maintainer"})
                 (etc / "fleet.json").write_text(json.dumps({**config, "engineer": {"enabled": False}}))
                 runtime.main(["grant-requests"])
-                self.assertFalse(engineer_model.request_grant_path(etc).exists(), "the Engineer off: no grant")
+                self.assertFalse(grant.exists(), "the Engineer off: no grant")
 
     def test_installer_only_publishes_admissions_after_activation_and_commissioning(self):
         installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -509,7 +518,7 @@ class SettingsTests(unittest.TestCase):
             etc, scratch = work / "etc", work / "scratch"
             etc.mkdir()
             scratch.mkdir()
-            path = engineer_model.request_grant_path(etc)
+            path = etc / "engineer-requests.json"
             old = {0: "root", 1700: "kept", 1703: "removed"}
             new = {0: "root", 1700: "kept", 1702: "added"}
             helper = work / "fixture.py"
@@ -518,16 +527,18 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, {str(Path(runtime.__file__).parent)!r})
-import engineer_install
-import engineer_model
+import engineer_grant
 import runtime
 etc, scratch, failure = map(Path, sys.argv[1:4])
 command, *args = sys.argv[4:]
-with patch.object(runtime, "ETC", etc), patch.object(engineer_model, "GRANT_OWNER", os.getuid()), patch.object(os, "fchown"):
-    if command == "narrow-requests":
-        runtime.main([command, *args])
+with patch.object(runtime, "ETC", etc), patch.multiple(engineer_grant, PATH=etc / "engineer-requests.json",
+                                                         OWNER=os.getuid()), patch.object(os, "fchown"):
+    if command == "prepare":  # As prepare narrows from the validated request policy.
+        engineer_grant.narrow(["kept", "added"], runtime.write, runtime.remove)
     elif command == "grant-requests":  # As the installed fleet.json resolves it.
-        engineer_install.grant_requests(etc, {new!r}, runtime.write, runtime.remove)
+        if failure.name == "grant":
+            sys.exit(5)
+        engineer_grant.publish({new!r}, runtime.write, runtime.remove)
     elif command == "commission" and args[-1] != "existing" and failure.name == "commission":
         sys.exit(8)
     elif command == "check" and failure.name == "check":
@@ -545,17 +556,19 @@ die() { exit 9; }
             register = work / "lib/fleetctl.py"
             register.write_text("#!/bin/sh\nexit 0\n")
             register.chmod(0o755)
-            (scratch / "request-users.json").write_text(json.dumps(["kept", "added"]))  # As prepare records them.
-            for failure in ("before-render", "check", "activation", "commission", "none"):
+            for failure in ("before-render", "check", "activation", "commission", "grant", "none"):
                 with self.subTest(failure=failure):
-                    path.write_text(engineer_model.encode_grant(old))
+                    path.write_text(engineer_grant.encode(old))
+                    (scratch / "pending").touch()
                     middle = 'exit 6\n' if failure == "before-render" else ""
                     result = subprocess.run(["bash", "-euc", shell + early + middle + late, "fixture", etc, scratch,
                                              failure, work], env={**os.environ, "PYTHON": sys.executable},
                                             capture_output=True, timeout=10)
                     self.assertEqual(result.returncode == 0, failure == "none", result.stderr)
-                    self.assertEqual(engineer_model.decode_grant(path.read_text()),
+                    self.assertEqual(engineer_grant.decode(path.read_text()),
                                      new if failure == "none" else {0: "root", 1700: "kept"})
+                    self.assertEqual((scratch / "pending").exists(), failure != "none",
+                                     "the install stays pending unless its grant was published")
 
     def test_reinstall_replaces_an_invalid_utf8_grant_at_its_original_path(self):
         class FixturePath(type(Path())):
@@ -565,14 +578,15 @@ die() { exit 9; }
                 return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_gid=0, st_size=info.st_size)
 
         with tempfile.TemporaryDirectory() as folder, patch.object(runtime.os, "fchown"):
-            path = engineer_model.request_grant_path(FixturePath(folder))
+            path = FixturePath(folder) / "engineer-requests.json"
             path.write_bytes(b"\xff")
             path.chmod(0o644)
-            engineer_install.narrow_requests(path.parent, [], runtime.write, runtime.remove)
-            self.assertEqual(engineer_model.decode_grant(path.read_text()), {})
-            engineer_install.grant_requests(path.parent, {0: "root", 1700: "maintainer"}, runtime.write,
-                                            runtime.remove)
-            self.assertEqual(engineer_model.decode_grant(path.read_text()), {0: "root", 1700: "maintainer"})
+            with patch.object(engineer_grant, "PATH", path):
+                engineer_grant.narrow(["maintainer"], runtime.write, runtime.remove)
+                self.assertFalse(path.exists(), "an unreadable grant narrows to nobody: no file, never {}")
+                path.write_bytes(b"\xff")
+                engineer_grant.publish({0: "root", 1700: "maintainer"}, runtime.write, runtime.remove)
+            self.assertEqual(engineer_grant.decode(path.read_text()), {0: "root", 1700: "maintainer"})
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
         cfg = enabled()
@@ -713,9 +727,10 @@ class SudoTests(unittest.TestCase):
         with patch.object(runtime, "check_engineer_identity", side_effect=lambda **_: order.append("identity")), \
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
-             patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")):
+             patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \
+             patch.object(runtime, "check_hosts", side_effect=lambda *_, **__: order.append("hosts")):
             runtime.render(enabled(), {})
-        self.assertEqual(order, ["identity", "sudoers", "render", "grant"])
+        self.assertEqual(order, ["hosts", "identity", "sudoers", "render", "grant"])
 
     def test_only_an_unreadable_sudoers_path_is_left_to_the_real_run(self):
         self.drop_ins.rmdir()
@@ -732,7 +747,8 @@ class SudoTests(unittest.TestCase):
     def test_a_render_without_the_engineer_revokes_its_sudo_before_anything_can_fail(self):
         self.rule.write_text(RULE)
         cfg = validate(example_config(), officer_secrets(), check_files=False)
-        with patch.object(runtime, "check_crew_ids", side_effect=Invalid("fixture failure")):
+        with patch.object(runtime, "check_crew_ids", side_effect=Invalid("fixture failure")), \
+                patch.object(runtime, "check_hosts"):
             with self.assertRaisesRegex(Invalid, "fixture failure"):
                 runtime.render(cfg, {})
             self.assertFalse(self.rule.exists())
@@ -742,7 +758,7 @@ class SudoTests(unittest.TestCase):
 
 
 class PrepareTests(unittest.TestCase):
-    def test_prepare_and_narrow_do_not_need_a_deleted_dashboard_account(self):
+    def test_prepare_revokes_before_any_other_check_can_stop_it(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             etc, stage = root / "etc", root / "stage"
@@ -758,19 +774,27 @@ class PrepareTests(unittest.TestCase):
             secrets.mkdir(parents=True, mode=0o700)
             (secrets / "irc-password").write_text("fixture-engineer-password\n")
             (secrets / "irc-password").chmod(0o600)
-            path = engineer_model.request_grant_path(etc)
-            path.write_text(GRANT_TEXT)
+            path = etc / "engineer-requests.json"
+            prepare = ["prepare", str(root / "fleet.json"), str(private), str(stage), str(secrets.parent), "false"]
             with (patch.object(runtime, "ETC", etc), patch.object(runtime, "STATE", root / "state"),
-                  patch.object(engineer_model, "GRANT_OWNER", os.getuid()), patch.object(os, "fchown"),
-                  patch.object(runtime, "engineer_preflight"), patch.object(runtime, "readable_without_credentials", return_value=True),
-                  patch.object(runtime, "require_officer_tool_sources"), passwd({})):
-                runtime.main(["prepare", str(root / "fleet.json"), str(private), str(stage), str(secrets.parent), "false"])
-                self.assertEqual(json.loads((stage / "request-users.json").read_text()), [])
-                runtime.main(["narrow-requests", str(stage / "request-users.json")])
-                self.assertEqual(engineer_model.load_grant(path), {0: "root"})
-                with self.assertRaisesRegex(Invalid, "Every operatorUsers entry must name an existing Linux account"):
+                  patch.multiple(engineer_grant, PATH=path, OWNER=os.getuid()), patch.object(os, "fchown"),
+                  patch.object(runtime, "engineer_preflight"),
+                  patch.object(runtime, "readable_without_credentials", return_value=True),
+                  patch.object(runtime, "require_officer_tool_sources")):
+                # A deleted dashboard account fails the host check, and an unrelated network check fails too; either
+                # way the removed requester was already revoked.
+                for accounts, failing in (({}, None), ({"deleted": 1800}, Invalid("fixture network check"))):
+                    path.write_text(GRANT_TEXT)
+                    with self.subTest(failing=failing), passwd(accounts), \
+                            patch.object(runtime, "check_sign_in", side_effect=failing), \
+                            self.assertRaisesRegex(Invalid, "fixture network check" if failing else
+                                                   "Every operatorUsers entry must name an existing Linux account"):
+                        runtime.main(prepare)
+                    self.assertEqual(engineer_grant.load(), {0: "root"})
+                deleted = "Every operatorUsers entry must name an existing Linux account"
+                with passwd({}), self.assertRaisesRegex(Invalid, deleted):
                     runtime.render(validate(config, officer_secrets(), check_files=False), {})
-                self.assertEqual(engineer_model.load_grant(path), {0: "root"})
+                self.assertEqual(engineer_grant.load(), {0: "root"})
 
     def test_prepare_asks_install_sh_for_sudo_only_when_the_engineer_is_on(self):
         for on in (True, False):

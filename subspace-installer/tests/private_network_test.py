@@ -1142,7 +1142,7 @@ import sys
             rule.write_text("fixture rule\n")
             program = "\n".join((revoke.replace("/etc/sudoers.d", folder),
                                  'die() { printf "%s\\n" "$*" >&2; exit 1; }',
-                                 'python3() { [[ $2 == prepare || $2 == narrow-requests || $2 == check-hosts ]]; }',
+                                 'python3() { [[ $2 == prepare ]]; }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
                                  'runtime=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
                                  f'scratch="{folder}" app=fixture state=fixture', fragment))

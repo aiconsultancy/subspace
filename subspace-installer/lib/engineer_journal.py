@@ -42,7 +42,8 @@ import json
 import sqlite3
 import time
 
-from engineer_model import OBSERVED, OPEN, RETIRABLE, Action, Fault, Job, JobKind, JobState, Outcome, Receipt, Request
+from engineer_model import (MAX_FRAME, OBSERVED, OPEN, RETIRABLE, Action, Fault, Job, JobKind, JobState, Outcome,
+                            Receipt, Request)
 
 RECENT_RUN_LIMIT = 6
 
@@ -66,10 +67,6 @@ SCHEMA = ["""CREATE TABLE runs (
     WHERE kind='request' OR state NOT IN ('done', 'failed')"""]
 VERSION = 1
 BUSY_MS = 5000  # How long a connection waits for another writer's lock (prepare), at most once per lock.
-
-
-# The largest receipt field read back, in bytes: a frame (engineer_requests.MAX_FRAME) holds no more.
-RECEIPT_FIELD_LIMIT = 16 * 1024
 
 
 class JournalDataError(ValueError):
@@ -262,31 +259,35 @@ class Journal:
         return id_
 
     def request_result(self, caller, job_id) -> Receipt | None:
-        # Decode text here, not in sqlite3's fetch: invalid UTF-8 is bad receipt data, not a failed SQL query.
-        # Preserve the type separately; a blob must not pass as text just because its bytes happen to decode. A
-        # field longer than RECEIPT_FIELD_LIMIT bytes is refused in the query, before it is read.
-        row = self.db.execute("SELECT id, CAST(state AS BLOB), attempts, due, "
-                              "CASE WHEN length(CAST(answer AS BLOB)) <= :limit THEN CAST(answer AS BLOB) END, "
-                              "CASE WHEN length(CAST(cause AS BLOB)) <= :limit THEN CAST(cause AS BLOB) END, "
-                              "typeof(state), typeof(answer), typeof(cause), "
-                              "max(coalesce(length(CAST(state AS BLOB)), 0), "
-                              "coalesce(length(CAST(answer AS BLOB)), 0), "
-                              "coalesce(length(CAST(cause AS BLOB)), 0)) <= :limit FROM model_jobs "
-                              "WHERE id=:id AND kind=:kind AND caller=:caller",
-                              {"limit": RECEIPT_FIELD_LIMIT, "id": job_id, "kind": JobKind.REQUEST.value,
-                               "caller": caller}).fetchone()
+        """The caller's request job_id as a Receipt, None if it has none, or JournalDataError for a row no valid
+        write makes. The query checks every projected value first, each text column's type and length in bytes (at
+        most MAX_FRAME) and each number's type, and returns none of them for an invalid row, so nothing oversized or
+        mistyped is read. Text is decoded here, not in sqlite3's fetch: invalid UTF-8 is bad receipt data, not a
+        failed SQL query, and a blob never passes as text because its bytes happen to decode."""
+        cursor = self.db.cursor()
+        cursor.row_factory = sqlite3.Row
+        row = cursor.execute("""
+            SELECT id, valid, CASE WHEN valid THEN CAST(state AS BLOB) END AS state,
+                   CASE WHEN valid THEN attempts END AS attempts, CASE WHEN valid THEN due END AS due,
+                   CASE WHEN valid THEN CAST(answer AS BLOB) END AS answer,
+                   CASE WHEN valid THEN CAST(cause AS BLOB) END AS cause
+            FROM (SELECT id, state, attempts, due, answer, cause,
+                         typeof(state) = 'text' AND length(CAST(state AS BLOB)) <= :limit
+                         AND typeof(attempts) = 'integer' AND typeof(due) = 'integer'
+                         AND typeof(answer) IN ('text', 'null') AND coalesce(length(CAST(answer AS BLOB)), 0) <= :limit
+                         AND typeof(cause) IN ('text', 'null') AND coalesce(length(CAST(cause AS BLOB)), 0) <= :limit
+                         AS valid
+                  FROM model_jobs WHERE id = :id AND kind = :kind AND caller = :caller)""",
+                             {"limit": MAX_FRAME, "id": job_id, "kind": JobKind.REQUEST.value,
+                              "caller": caller}).fetchone()
         if row is None:
             return None
-        id_, raw, attempts, due, answer, cause, state_type, answer_type, cause_type, bounded = row
         try:
-            if not bounded:
-                raise ValueError("Stored receipt field too large")
-            if state_type != "text" or any(kind not in {"text", "null"} for kind in (answer_type, cause_type)):
-                raise ValueError("Invalid stored text type")
-            state = JobState(raw.decode("utf-8"))
-            return Receipt(id_, state, attempts, due if state is JobState.QUEUED else None,
-                           answer.decode("utf-8") if answer is not None else None,
-                           cause.decode("utf-8") if cause is not None else None)
+            if not row["valid"]:
+                raise ValueError("Invalid stored receipt")
+            state = JobState(row["state"].decode("utf-8"))
+            return Receipt(row["id"], state, row["attempts"], row["due"] if state is JobState.QUEUED else None,
+                           *(None if row[key] is None else row[key].decode("utf-8") for key in ("answer", "cause")))
         except (ValueError, TypeError):
             raise JournalDataError("Invalid stored Engineer request receipt") from None
 

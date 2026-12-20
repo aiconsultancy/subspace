@@ -13,9 +13,14 @@ def linux_users(value, label):
     return users
 
 
+def request_users(cfg):
+    """engineer.requestUsers, or none while the Engineer is off."""
+    return cfg["engineer"]["requestUsers"] if cfg["engineer"] else []
+
+
 def slack_model_proxy_uids(cfg):
     """The dedicated proxy accounts may not be shared with a dashboard operator or a local requester."""
-    names = {*cfg["operators"], *((cfg["engineer"] or {}).get("requestUsers", []))}
+    names = {*cfg["operators"], *request_users(cfg)}
     settings = [person.get("slack", {}).get("participants", {}) for person in cfg["members"]]
     users = {entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry}
     uids = set()
@@ -43,11 +48,10 @@ class HumanUids:
 
 
 def human_uids(cfg):
-    """Resolve dashboard operators by UID, requesters by their canonical passwd identity and the model proxies, and
-    check that no person is a model proxy."""
-    engineer = cfg["engineer"]
-    granted = {0: pwd.getpwuid(0).pw_name} if engineer else {}
-    for user in engineer["requestUsers"] if engineer else []:
+    """Resolve, by name only, the dashboard operators to UIDs, the requesters to their canonical passwd identity and
+    the model proxies to UIDs. Checking them against each other and the fleet's services is runtime.check_hosts'."""
+    granted = {0: pwd.getpwuid(0).pw_name} if cfg["engineer"] else {}
+    for user in request_users(cfg):
         uid = linux_uid(user, "engineer.requestUsers")
         try:
             require(pwd.getpwuid(uid).pw_name == user,
@@ -55,10 +59,8 @@ def human_uids(cfg):
         except KeyError:
             raise Invalid("Every engineer.requestUsers entry must name an existing Linux account.") from None
         granted[uid] = user
-    humans = HumanUids({linux_uid(user, "operatorUsers") for user in cfg["operators"]}, granted,
-                       slack_model_proxy_uids(cfg))
-    check_people(humans, set())
-    return humans
+    return HumanUids({linux_uid(user, "operatorUsers") for user in cfg["operators"]}, granted,
+                     slack_model_proxy_uids(cfg))
 
 
 def check_people(humans, services):
@@ -69,9 +71,9 @@ def check_people(humans, services):
 
 
 def gateway_protected(humans, services):
-    """The UIDs the loopback gateway's account may never be: root, the fleet's people and its services. The model
-    proxy accounts are the caller's to add, with its other proxy clients."""
-    return {0, *humans.operators, *humans.requests, *services}
+    """The UIDs the loopback gateway's account may never be: root, the fleet's people, its model proxies and its
+    services."""
+    return {0, *humans.operators, *humans.requests, *humans.proxies, *services}
 
 
 def fleet_service_uids(state, *, strict):

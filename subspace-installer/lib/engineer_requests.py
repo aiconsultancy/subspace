@@ -30,13 +30,13 @@ import threading
 import time
 import uuid
 
+import engineer_grant
 from engineer_journal import BUSY_MS, Journal, JournalDataError, RequestReused, contention
-from engineer_model import (ENGINEER_RUNTIME, ETC, REQUEST_TEXT_LIMIT, Receipt, Request, load_grant,
-                            request_grant_path, valid_request_number, valid_text)
+from engineer_model import (ENGINEER_RUNTIME, MAX_FRAME, REQUEST_TEXT_LIMIT, Receipt, Request, valid_request_number,
+                            valid_text)
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 ORIGIN = "local"
-MAX_FRAME = 16 * 1024
 TIMEOUT = 2
 # How long a client waits for each reply, the hello included. The server reads a body within TIMEOUT, and admission
 # waits up to BUSY_MS for each journal lock it takes, the write lock and then the commit, so that a request made
@@ -68,15 +68,14 @@ REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid requ
 
 
 def describe():
-    """Report the grant in effect and the independently observed listener state."""
-    path = request_grant_path(ETC)
+    """The grant in effect, a dict or None, why it cannot be read if it cannot (grantError: every request is then
+    refused), and the listener as observed."""
+    path, status = engineer_grant.PATH, {"grant": None, "listener": intake_state(SOCKET)}
     try:
-        grant = load_grant(path)
-        if grant is not None:
-            grant = {str(uid): name for uid, name in grant.items()}
+        grant = engineer_grant.load(path)
     except ValueError:
-        grant = f"{path} unreadable or malformed; every request is refused"
-    return {"grant": grant, "listener": intake_state(SOCKET)}
+        return {**status, "grantError": f"{path} unreadable or malformed; every request is refused"}
+    return {**status, "grant": None if grant is None else {str(uid): name for uid, name in grant.items()}}
 
 
 def tagged(kind, **body):
@@ -113,11 +112,7 @@ def submit_request(journal, request):
 
 
 def request_status(journal, query):
-    try:
-        receipt = journal.request_result(*query)
-    except JournalDataError:
-        print("Engineer local request not answered: status failed: JournalDataError", file=sys.stderr, flush=True)
-        return Reply.UNAVAILABLE, {}
+    receipt = journal.request_result(*query)
     return (Reply.NOT_FOUND, {}) if receipt is None else (Reply.RECEIPT, receipt.to_wire())
 
 
@@ -214,10 +209,15 @@ def reply(conn, allowed, kind, **body):
     conn.sendall(data + b"\n")
 
 
+def log(op, reason):
+    """Say why op was not answered, without anything the caller sent or the journal holds (failure)."""
+    print(f"Engineer local request not answered: {op} {reason}", file=sys.stderr, flush=True)
+
+
 def handle(conn, journal, grant_path, credentials=peer_uid):
     """Answer one caller. True only after a journal answer is delivered, which resets the listener's backoff; a busy
-    journal asks the caller to retry. Other SQLite errors also restart the listener; malformed stored data
-    makes just that request unavailable."""
+    journal asks the caller to retry. Other SQLite errors also restart the listener; malformed stored data, or a
+    reply larger than a frame, makes just that request unavailable."""
     conn.settimeout(TIMEOUT)
     try:
         uid = credentials(conn)
@@ -225,7 +225,7 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
         # effect now names it. No claimed identity is consulted.
         grant = {}
         with suppress(ValueError):
-            grant = load_grant(grant_path) or {}
+            grant = engineer_grant.load(grant_path) or {}
         if uid not in grant or account_name(uid) != grant[uid]:
             reply(conn, HELLO, Reply.NOT_AUTHORISED)
             return False
@@ -240,23 +240,18 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
             return False
         try:
             kind, body = operation.handle(journal, query)
+            reply(conn, replies(operation), kind, **body)
+            return True
         except sqlite3.Error as error:
-            # Never the request's text in the log (failure).
-            print(f"Engineer local request not answered: {frame['op']} failed: {failure(error)}", file=sys.stderr,
-                  flush=True)
+            log(frame["op"], f"failed: {failure(error)}")
             with suppress(OSError):
                 reply(conn, COMMON, Reply.RETRY)
             if not contention(error):
                 raise
-            return False
-        try:
-            reply(conn, replies(operation), kind, **body)
-        except Oversized:
-            print(f"Engineer local request not answered: {frame['op']} reply exceeds the frame limit",
-                  file=sys.stderr, flush=True)
+        except (JournalDataError, Oversized) as error:
+            log(frame["op"], f"failed: {type(error).__name__}")
             reply(conn, COMMON, Reply.UNAVAILABLE)
-            return False
-        return kind != Reply.UNAVAILABLE
+        return False
     except (OSError, struct.error):
         return False  # An unconfirmed result, which the client retries with the same request ID.
 
@@ -311,7 +306,7 @@ def serve(database, grant_path, path=SOCKET, sleep=time.sleep):
 
 def start(database):
     """Run serve() in a daemon thread, which ends with the service. Without a grant file it refuses every caller."""
-    thread = threading.Thread(target=serve, args=(database, request_grant_path(ETC)), daemon=True)
+    thread = threading.Thread(target=serve, args=(database, engineer_grant.PATH), daemon=True)
     thread.start()
     return thread
 

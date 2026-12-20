@@ -455,8 +455,8 @@ class FleetIntegrationTest(unittest.TestCase):
         grant = self.path / "engineer-requests.json"
         grant.write_text('{"0": "root"}')
         with patch.object(engineer.intake, "SOCKET", absent), redirect_stdout(io.StringIO()) as out, \
-                patch.object(engineer.intake, "ETC", self.path), \
-                patch("engineer_model.GRANT_OWNER", os.getuid()):
+                patch.object(engineer.intake.engineer_grant, "PATH", grant), \
+                patch.object(engineer.intake.engineer_grant, "OWNER", os.getuid()):
             engineer.main(["status", "--config", str(config_path)])
         self.assertEqual(json.loads(out.getvalue())["localIntake"], {"grant": {"0": "root"}, "listener": "stopped"})
 
@@ -465,7 +465,8 @@ class FleetIntegrationTest(unittest.TestCase):
         path = self.path / "engineer.json"
         path.unlink()
         for data in (None, "not JSON"):
-            with self.subTest(data=data), patch.object(engineer.intake, "ETC", self.path), \
+            with self.subTest(data=data), \
+                    patch.object(engineer.intake.engineer_grant, "PATH", self.path / "engineer-requests.json"), \
                     patch.object(engineer.intake, "SOCKET", socket_path), redirect_stdout(io.StringIO()) as out:
                 if data is not None:
                     path.write_text(data)

@@ -23,13 +23,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
-import engineer_model  # noqa: E402
 import engineer_requests as intake  # noqa: E402
 import people  # noqa: E402
 from engineer_install_test import enabled  # noqa: E402
-from policy_test import passwd  # noqa: E402
+from fixture import passwd  # noqa: E402
 from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
-from engineer_model import (PROXY_CHECK, REQUEST_TEXT_LIMIT, ModelStatus, encode_grant,  # noqa: E402
+import engineer_grant  # noqa: E402
+from engineer_grant import encode as encode_grant  # noqa: E402
+from engineer_model import (PROXY_CHECK, REQUEST_TEXT_LIMIT, ModelStatus,  # noqa: E402
                             valid_request_number, valid_text)
 
 
@@ -109,7 +110,8 @@ class Fixture(unittest.TestCase):
         # The account names the kernel gives each UID now; None when it cannot say.
         self.names = {**GRANT, OUTSIDER: "example-outsider", **SELF}
         self.grant_file = self.granted("engineer-requests.json", GRANT)
-        for patcher in (patch.object(engineer_model, "GRANT_OWNER", os.getuid()), patch.object(intake, "ETC", self.path)):
+        for patcher in (patch.object(engineer_grant, "OWNER", os.getuid()),
+                        patch.object(engineer_grant, "PATH", self.grant_file)):
             patcher.start()
             self.addCleanup(patcher.stop)
         names = patch.object(intake, "account_name", lambda uid: self.names.get(uid))
@@ -191,9 +193,13 @@ class RequestsTest(Fixture):
         self.assertIs(kind, intake.Reply.ADMITTED)
         cases = (("state='lost'", "JournalDataError"),
                  ("state='queued', answer=CAST(X'FF' AS TEXT)", "JournalDataError"),
-                 (f"answer=printf('%0{intake.MAX_FRAME}d', 1)", "status reply exceeds the frame limit"),
-                 # Refused by length in the query, never read: 10 MB of stored answer.
-                 ("answer=hex(zeroblob(5000000))", "status failed: JournalDataError"))
+                 (f"answer=printf('%0{intake.MAX_FRAME}d', 1)", "status failed: Oversized"),
+                 # Refused in the query, never read: 10 MB of stored answer or state, and numbers that are not.
+                 ("answer=hex(zeroblob(5000000))", "status failed: JournalDataError"),
+                 ("answer=NULL, state=hex(zeroblob(5000000))", "status failed: JournalDataError"),
+                 # Not digits, which INTEGER affinity would store as a number.
+                 ("state='queued', attempts='one'", "status failed: JournalDataError"),
+                 ("attempts=0, due=X'00'", "status failed: JournalDataError"))
         for update, message in cases:
             with self.subTest(fault=message), redirect_stderr(StringIO()) as errors:
                 with closing(sqlite3.connect(self.database)) as db, db:
@@ -485,10 +491,11 @@ class RequestsTest(Fixture):
                         engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
                     seen = json.loads(output.getvalue())["localIntake"]
                     self.assertEqual(seen["listener"], "listening")
+                    self.assertIsNone(seen["grant"])
                     if bad is None:
-                        self.assertIsNone(seen["grant"])
+                        self.assertNotIn("grantError", seen)
                     else:
-                        self.assertIn("unreadable or malformed", seen["grant"])
+                        self.assertIn("unreadable or malformed", seen["grantError"])
                 self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.NOT_AUTHORISED, None))
             path.write_text(encode_grant(SELF))
             self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.ADMITTED, 1))
@@ -510,7 +517,7 @@ class RequestsTest(Fixture):
                 conn, sent = self.handle(submission())
                 self.assertEqual(sent, [intake.tagged("not-authorised")])
                 conn.recv.assert_not_called()
-                self.assertIn("unreadable or malformed", intake.describe()["grant"])
+                self.assertIn("unreadable or malformed", intake.describe()["grantError"])
 
     def test_worker_answer_is_available_to_the_requester_without_an_irc_report(self):
         self.start_server()

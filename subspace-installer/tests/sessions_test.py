@@ -23,7 +23,7 @@ from urllib.error import HTTPError, URLError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
-from policy_test import passwd  # noqa: E402
+from fixture import passwd  # noqa: E402
 import runtime  # noqa: E402
 import sessions  # noqa: E402
 
@@ -778,7 +778,7 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(Path, "unlink", unlink):
             self.render(config, secrets)
         self.assertFalse(marker.exists())
-        # Turning off the Engineer revokes its sudo rule first; the request grant is the installer's (narrow-requests).
+        # Turning off the Engineer revokes its sudo rule first; the request grant is prepare's to narrow.
         self.assertEqual([event for event in self.events if event != ("unlink", "ss-fleet-engineer")][0],
                          ("unlink", "ouzel.ready"))
         self.assertEqual(list(self.gateway()[0]), ["atlas"])
@@ -793,7 +793,8 @@ class InstalledFleet(unittest.TestCase):
         for name, value in (("SUDOERS", sudoers), ("SUDO", (sys.executable,)), ("VISUDO", sys.executable)):
             self.start(patch.object(runtime.engineer_install, name, value))
         self.start(patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
-        self.start(patch.object(runtime.engineer_model, "GRANT_OWNER", os.getuid()))
+        grant_path = self.etc / "engineer-requests.json"
+        self.start(patch.multiple(runtime.engineer_grant, PATH=grant_path, OWNER=os.getuid()))
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "engineer": {"irc-password": "fixture-engineer-password"}}
         self.events.clear()
@@ -805,7 +806,6 @@ class InstalledFleet(unittest.TestCase):
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
         self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
-        grant_path = self.etc / "engineer-requests.json"
         grant_path.write_text('{"0":"root"}')
         cfg["engineer"]["requestUsers"] = ["maintainer"]
         with passwd({"maintainer": 1700}):
@@ -815,8 +815,7 @@ class InstalledFleet(unittest.TestCase):
             self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "a failed install never widens the grant")
             runtime.render(cfg, extra)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "render never publishes the grant")
-        runtime.engineer_install.grant_requests(self.etc, {0: "root", 1700: "maintainer"}, runtime.write,
-                                                runtime.remove)
+        runtime.engineer_grant.publish({0: "root", 1700: "maintainer"}, runtime.write, runtime.remove)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()
@@ -831,7 +830,7 @@ class InstalledFleet(unittest.TestCase):
         config.pop("engineer")
         self.render(config, secrets)
         self.assertTrue(grant_path.exists(), "render itself leaves grant transitions to the installer")
-        runtime.engineer_install.narrow_requests(self.etc, None, runtime.write, runtime.remove)
+        runtime.engineer_grant.narrow(None, runtime.write, runtime.remove)
         self.assertFalse(grant_path.exists())
         self.assertFalse((drop_ins / "ss-fleet-engineer").exists())
         self.assertNotIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())

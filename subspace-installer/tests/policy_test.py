@@ -23,6 +23,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
+from fixture import passwd  # noqa: E402
 import fleet_records  # noqa: E402
 import github_app
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository
@@ -84,14 +85,6 @@ def officer_secrets(*extra):
         account: "fixture-password" for account in ("example-atlas", "example-ouzel", *extra)
     }}
 
-
-@contextlib.contextmanager
-def passwd(accounts):
-    """passwd holding root and accounts, {name: UID}; a name that shares a UID is an alias of the first name."""
-    names = {**{uid: name for name, uid in reversed(accounts.items())}, 0: "root"}
-    with patch.object(runtime.pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid={"root": 0, **accounts}[name])), \
-            patch.object(runtime.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name=names[uid])):
-        yield
 
 
 class CrewMappingPolicyTests(unittest.TestCase):

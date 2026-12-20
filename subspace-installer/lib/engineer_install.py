@@ -159,37 +159,10 @@ def payload_source():
     return origin
 
 
-def narrow_requests(etc, users, write, remove):
-    """Before an install changes anything else, revoke by name alone, so a deleted account cannot stop it: with the
-    Engineer off (users None, as prepare recorded it) remove the local request grant, else keep only root and the
-    names still in users. A grant that cannot be read is narrowed to nothing."""
-    path = engineer_model.request_grant_path(etc)
-    if users is None:
-        remove(path)
-        return
-    try:
-        old = engineer_model.load_grant(path)
-    except ValueError:
-        old = {}
-    if old is not None:
-        kept = {uid: name for uid, name in old.items() if uid == 0 or name in users}
-        write(path, engineer_model.encode_grant(kept), 0o644, pending=False, durable=True)
-
-
-def grant_requests(etc, grant, write, remove):
-    """Publish the full local request grant, {UID: name} resolved and checked from the installed fleet.json, at the
-    install's success boundary; none (the Engineer off) removes it."""
-    path = engineer_model.request_grant_path(etc)
-    if grant:
-        write(path, engineer_model.encode_grant(grant), 0o644, pending=False, durable=True)
-    else:
-        remove(path)
-
-
 def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
     make requests over IRC, and the expected sessionModel identity, OpenCode profile and proxy key. The local request
-    grant has its own file (grant_requests)."""
+    grant has its own file (engineer_grant.py)."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
         "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **payload_source()},

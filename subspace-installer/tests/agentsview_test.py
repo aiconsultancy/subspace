@@ -13,7 +13,7 @@ import agentsview  # noqa: E402
 import runtime  # noqa: E402
 import people  # noqa: E402
 import fleet_setup  # noqa: E402
-from policy_test import passwd  # noqa: E402
+from fixture import passwd  # noqa: E402
 
 
 class AgentsViewTests(unittest.TestCase):

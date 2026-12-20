@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
 import agentsview
 import crew_mapping
+import engineer_grant
 import engineer_install
 import people
 import engineer_model
@@ -5299,14 +5300,15 @@ def engineer_preflight(*, real):
 
 
 def render(cfg, extra, prune=False, *, install=True):
-    """Converge the system from cfg. An install render resolves the fleet's people and model proxies first, for its
-    firewall; a maintenance render (install False) neither resolves nor checks them."""
-    humans = people.human_uids(cfg) if install else None
-    if engineer := cfg["engineer"]:
+    """Converge the system from cfg. Without the Engineer its sudo goes first; then an install render checks the
+    host's identities (check_hosts), for its firewall too, before anything is written; a maintenance render (install
+    False) neither resolves nor checks them."""
+    if not (engineer := cfg["engineer"]):
+        engineer_install.revoke_sudo()  # Before anything can fail.
+    humans = check_hosts(cfg, strict=True) if install else None
+    if engineer:
         check_engineer_identity(real=True)
         engineer_install.check_sudo()
-    else:
-        engineer_install.revoke_sudo()
     render_fleet(cfg, extra, prune, install=install, humans=humans)
     if engineer:
         engineer_install.grant_sudo(write)
@@ -5838,11 +5840,6 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
-def render_arguments(config, secrets, prune="false"):
-    """render's arguments: CONFIG SECRETS [PRUNE]."""
-    return config, secrets, prune
-
-
 def check_hosts(cfg, *, strict):
     """The host identity preflight a plan and an install make before anything changes: every person and model proxy
     resolved, none a registered fleet service's UID (strict: the registry must be readable) or a proxy's, and the
@@ -5851,78 +5848,102 @@ def check_hosts(cfg, *, strict):
     services = people.fleet_service_uids(STATE, strict=strict)
     people.check_people(humans, services)
     if local_gateway := cfg["loopbackGateway"]:
-        web.gateway_uid(local_gateway, cfg["sites"], people.gateway_protected(humans, services) | humans.proxies)
+        web.gateway_uid(local_gateway, cfg["sites"], people.gateway_protected(humans, services))
+    try:
+        engineer_grant.encode(humans.requests)  # The checked encoder, without publishing (grant_requests).
+    except ValueError:
+        raise Invalid("The local Engineer request grant cannot be written: it must fit "
+                      f"{engineer_grant.LIMIT} bytes and name valid UIDs and accounts.") from None
     return humans
+
+
+def checked_config(directory):
+    """The installed-format fleet.json and secrets.json in directory, validated without checking the files they
+    name, as the commands that run on an installed fleet read them."""
+    return validate(read_json(directory / "fleet.json", private=True),
+                    read_json(directory / "secrets.json", private=True), check_files=False)
+
+
+def grant_requests(tail):
+    """At the install's success boundary, before it clears pending: publish the local request grant from the
+    installed fleet.json, checked again (check_hosts), or remove it with the Engineer off."""
+    require(not tail, "grant-requests takes no arguments.")
+    engineer_grant.publish(check_hosts(checked_config(ETC), strict=True).requests, write, remove)
+
+
+def usage_guard_summary(tail):
+    configured = checked_config(ETC)
+    print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
+
+
+def render_command(tail):
+    """render CONFIG SECRETS [PRUNE]: converge the installed fleet."""
+    require(len(tail) in (2, 3), "render takes CONFIG SECRETS [PRUNE]")
+    config_path, secrets_path, prune = (*tail, "false")[:3]
+    require(prune in ("true", "false"), "render's PRUNE must be true or false.")
+    *_, cfg, _ = fleet_inputs("render", config_path, secrets_path)
+    # Say once per install which captains keep a root other than the workspace, and why.
+    for root in captain_roots(cfg).values():
+        if root["notice"]:
+            print(root["notice"])
+    render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune == "true")
+
+
+def fleet_inputs(verb, config_path, secrets_path):
+    """(config, private, cfg, saved_config): the fleet's inputs for prepare, plan or render, validated, and checked
+    against what is installed. prepare first narrows the local request grant (engineer_grant.narrow) from the
+    validated request policy alone, under the installer lock, so no later check can stop a revocation."""
+    config, private = read_json(config_path), read_json(secrets_path, private=True)
+    installed = ETC / "fleet.json"
+    saved_config, prior = installed_fleet_config(installed)
+    cfg = validate(config, private, installed=prior)
+    if verb == "prepare":
+        engineer_grant.narrow(people.request_users(cfg) if cfg["engineer"] else None, write, remove)
+    if verb == "plan" and cfg["engineer"] and engineer_preflight(real=False):
+        print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
+    if verb == "prepare" and cfg["engineer"]:
+        engineer_preflight(real=True)
+    slug_path = STATE / "slug"
+    if slug_path.exists() and os.access(slug_path, os.R_OK):
+        require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
+    if os.access(SESSIONS, os.R_OK | os.X_OK):
+        # Refuse a changed crew roster or first repository before anything is installed.
+        captain_pins(cfg)
+        rear_pin(cfg)
+    # A new captain's crew are named; the installed fleet says which captains are new. A dry run that cannot read it
+    # leaves the check to the real run.
+    if saved_config is not None or not installed.exists():
+        check_new_crew_named(cfg, saved_config or {})
+    require_usage_guard_source(cfg, installed_only=verb == "render")
+    require_fleet_chat_source(cfg, installed_only=verb == "render")
+    if cfg["incidentMonitoring"] and verb != "render":
+        require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
+    require_peer_message_source(cfg, installed_only=verb == "render")
+    require_slack_participant_source(cfg, installed_only=verb == "render")
+    require_officer_tool_sources(cfg, installed_only=verb == "render")
+    if verb != "render":
+        require_ready_offer_parent_source(cfg, installed_only=False)
+    if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
+        require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"], installed_only=verb == "render")
+    return config, private, cfg, saved_config
+
+
+COMMANDS = {"grant-requests": grant_requests, "usage-guard-summary": usage_guard_summary, "render": render_command}
 
 
 def main(args):
     verb, *tail = args
-    if verb == "narrow-requests":
-        # The request users prepare recorded (null with the Engineer off), never fleet.json read again.
-        engineer_install.narrow_requests(ETC, read_json(Path(tail[0])), write, remove)
-        return
-    if verb in {"check-hosts", "grant-requests"}:
-        # check-hosts: an install's host identity preflight, on the inputs prepare checked, before anything but the
-        # grant's narrowing changes. grant-requests: the full grant, from the installed fleet.json, at the end.
-        directory = Path(tail[0]) if verb == "check-hosts" else ETC
-        cfg = validate(read_json(directory / "fleet.json", private=True),
-                       read_json(directory / "secrets.json", private=True), check_files=False)
-        humans = check_hosts(cfg, strict=True)
-        if verb == "grant-requests":
-            engineer_install.grant_requests(ETC, humans.requests, write, remove)
-        return
-    if verb == "usage-guard-summary":
-        config = read_json(ETC / "fleet.json", private=True)
-        configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
-        print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
+    if verb in COMMANDS:
+        COMMANDS[verb](tail)
         return
     # install.sh --dry-run --no-systemd: the plan says what a run that leaves systemd and swap alone would do.
     managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
     if not managed:
         tail = tail[:-1]
-    if verb == "render":
-        tail = list(render_arguments(*tail))
-    if verb in {"prepare", "plan", "render"}:
-        config, private = read_json(tail[0]), read_json(tail[1], private=True)
+    if verb in {"prepare", "plan"}:
+        config, private, cfg, saved_config = fleet_inputs(verb, tail[0], tail[1])
         cache = ETC / "extra-secrets.json"
-        installed = ETC / "fleet.json"
-        saved_config, prior = installed_fleet_config(installed)
-        cfg = validate(config, private, installed=prior)
-        if verb == "plan" and cfg["engineer"] and engineer_preflight(real=False):
-            print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
-        if verb == "prepare" and cfg["engineer"]:
-            engineer_preflight(real=True)
-        slug_path = STATE / "slug"
-        if slug_path.exists() and os.access(slug_path, os.R_OK):
-            require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
-        if os.access(SESSIONS, os.R_OK | os.X_OK):
-            # Refuse a changed crew roster or first repository before anything is installed.
-            captain_pins(cfg)
-            rear_pin(cfg)
-        # A new captain's crew are named; the installed fleet says which captains are new. A dry run that cannot
-        # read it leaves the check to the real run.
-        if saved_config is not None or not installed.exists():
-            check_new_crew_named(cfg, saved_config or {})
-        prune = (tail[2] if verb == "render" else tail[-1]) == "true"
-        require_usage_guard_source(cfg, installed_only=verb == "render")
-        require_fleet_chat_source(cfg, installed_only=verb == "render")
-        if cfg["incidentMonitoring"] and verb != "render":
-            require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
-        require_peer_message_source(cfg, installed_only=verb == "render")
-        require_slack_participant_source(cfg, installed_only=verb == "render")
-        require_officer_tool_sources(cfg, installed_only=verb == "render")
-        if verb != "render":
-            require_ready_offer_parent_source(cfg, installed_only=False)
-        if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
-            require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"],
-                                       installed_only=verb == "render")
-        if verb == "render":
-            # Say once per install which captains keep a root other than the workspace, and why.
-            for root in captain_roots(cfg).values():
-                if root["notice"]:
-                    print(root["notice"])
-            render(cfg, read_json(cache, private=True), prune)
-            return
+        prune = tail[-1] == "true"
         directory = Path(tail[-2]) if tail[-2] else None
         previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}
         if saved_config and directory is None:
@@ -5942,10 +5963,8 @@ def main(args):
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
         web.check_files(cfg["sites"], site_files)
         web.check_host(cfg["sites"])
-        # A plan checks host identities here; an install does once it has narrowed the local request grant by name
-        # (narrow-requests, then check-hosts), so a deleted account cannot prevent its revocation.
-        if verb == "plan":
-            check_hosts(cfg, strict=False)
+        # Host identities, checked on the same validated inputs that narrowed an install's grant (fleet_inputs).
+        check_hosts(cfg, strict=verb == "prepare")
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:
@@ -5991,9 +6010,6 @@ def main(args):
             if cfg["engineer"]:
                 # install.sh keeps the rule and installs sudo only if its executable is missing.
                 (stage / "engineer-sudo").touch()
-            # What narrowing the local request grant needs (narrow-requests): its users, null with the Engineer off.
-            (stage / "request-users.json").write_text(json_text(cfg["engineer"]["requestUsers"] if cfg["engineer"]
-                                                                else None))
             sources = [cfg["stargate"]["repo"], cfg["stargate"]["ref"], cfg["irc"]["mode"]]
             if cfg["irc"]["mode"] == "local":
                 sources.extend(cfg["irc"]["compose"][key] for key in ("repo", "ref"))

@@ -478,10 +478,6 @@ if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
 python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
-# Revoke local Engineer requests by name first, so a deleted account cannot stop it, then check host identities
-# before anything else changes.
-python3 "$runtime" narrow-requests "$scratch/request-users.json"
-python3 "$runtime" check-hosts "$scratch"
 [[ -e $scratch/engineer-sudo ]] || revoke_engineer_sudo
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
 install -d -m 0711 "$etc"
@@ -614,7 +610,8 @@ summary=(memory-summary)
 if "$no_systemd"; then summary+=(no-systemd); fi
 python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
 if ! "$no_systemd"; then
-    rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
+    # Publish local Engineer request admissions, checked again, while a failure still leaves the install pending.
     python3 "$app/lib/runtime.py" grant-requests
+    rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
 fi
 printf 'Fleet installation complete.\n'

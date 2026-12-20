@@ -5,13 +5,10 @@ The service, its probes, journal, installer and engineer_settlement all use thes
 
 from dataclasses import asdict, dataclass, fields, replace
 from enum import Enum
-import json
-import os
 from pathlib import Path
 import re
-import stat
 
-from fleet_validate import LINUX_USER, UNIT
+from fleet_validate import UNIT
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
@@ -24,11 +21,7 @@ ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_RUNTIME = "subspace-fleet-engineer"
 REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every intake admits it
-# The local request grant: root and the engineer.requestUsers an install render resolved and checked, as
-# {UID: account name}. Only an install writes it (root's, 0644: UIDs and names are not secret); the Engineer reads it
-# for every connection, so a revocation applies as soon as it is written.
-GRANT_LIMIT = 64 * 1024
-GRANT_OWNER = 0
+MAX_FRAME = 16 * 1024  # bytes: one local request or reply frame, and so the largest receipt field read back
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
@@ -164,60 +157,6 @@ class Job:
     started: int | None
     scan_failures: int
     version: int
-
-
-def encode_grant(grant):
-    """The grant file's text for {UID: account name}, UIDs in order: the one encoder, which raises ValueError unless
-    the text fits GRANT_LIMIT and reads back as exactly that grant."""
-    text = json.dumps({str(uid): grant[uid] for uid in sorted(grant)}, indent=2) + "\n"
-    if len(text.encode("utf-8")) > GRANT_LIMIT or decode_grant(text) != grant:
-        raise ValueError("Malformed local request grant")
-    return text
-
-
-def request_grant_path(directory=ETC):
-    return directory / "engineer-requests.json"
-
-
-def load_grant(path):
-    """Return the checked grant, or None if absent. Invalid and unreadable files raise ValueError."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise ValueError("Cannot open the local request grant") from error
-    with os.fdopen(fd, "rb") as stream:
-        try:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != GRANT_OWNER or info.st_mode & 0o022:
-                raise ValueError("The local request grant must be a protected regular file owned by root")
-            raw = stream.read(GRANT_LIMIT + 1)
-        except OSError as error:
-            raise ValueError("Cannot read the local request grant") from error
-    if len(raw) > GRANT_LIMIT:
-        raise ValueError("The local request grant is too large")
-    return decode_grant(raw.decode("utf-8"))
-
-
-def decode_grant(text):
-    """The grant file's {UID: account name}. Raises ValueError unless every key is a canonical decimal UID (at most
-    10 digits, below 2**32 - 1), unique, and every name an account name."""
-    def pairs(items):
-        grant = {}
-        for key, name in items:
-            if not (isinstance(key, str) and re.fullmatch(r"0|[1-9][0-9]{0,9}", key) and int(key) < 2**32 - 1
-                    and int(key) not in grant and isinstance(name, str) and LINUX_USER.fullmatch(name)):
-                raise ValueError("Malformed local request grant")
-            grant[int(key)] = name
-        return grant
-    try:
-        grant = json.loads(text, object_pairs_hook=pairs)
-    except RecursionError:
-        raise ValueError("Malformed local request grant") from None
-    if not isinstance(grant, dict):
-        raise ValueError("Malformed local request grant")
-    return grant
 
 
 def valid_request_number(value):

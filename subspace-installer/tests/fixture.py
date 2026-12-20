@@ -2,6 +2,7 @@
 
 import base64
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -16,12 +17,23 @@ import subprocess
 import sys
 from threading import Thread
 from time import monotonic, sleep
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, url2pathname, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from standard_channels import command  # noqa: E402
+
+
+@contextmanager
+def passwd(accounts):
+    """passwd holding root and accounts, {name: UID}; a name that shares a UID is an alias of the first name."""
+    names = {**{uid: name for name, uid in reversed(accounts.items())}, 0: "root"}
+    with patch.object(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid={"root": 0, **accounts}[name])), \
+            patch.object(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name=names[uid])):
+        yield
 
 
 FLEET = "00000000-0000-0000-0000-000000000002"
