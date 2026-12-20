@@ -235,8 +235,9 @@ class SourcePreflightCase(unittest.TestCase):
         record = runtime.fleet_sections.launch_record(runtime.PRIMARY_GATEWAY)
         record.parent.mkdir(exist_ok=True)
         bun = runtime.fleet_sections.identity(os.stat(generation / source_tools.BUN))
+        head = source_tools.read_checkout(generation, source_tools.engineer_trust.trusted_uids()).ref
         record.write_text(runtime.fleet_sections.encode_launch(runtime.fleet_sections.Launch(
-            self.invocation, str(generation), source_tools.read_checkout(generation).ref, True, bun)))
+            self.invocation, str(generation), head, True, bun)))
 
     def systemctl_show(self, _runner, unit, *properties):
         """engineer_observe.systemctl_show of the fixture's primary gateway: active once started."""

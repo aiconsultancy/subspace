@@ -86,7 +86,7 @@ class PreparedInstallTest(SourcePreflightCase):
                 with patch.object(runtime, "STARGATE_REF", ref):
                     stage.chmod(0o700)
                     self.prepare_runtime([str(config), str(secrets), "--stage", str(stage), "false"])
-                staged = source_tools.read_checkout(stage / "stargate")
+                staged = source_tools.read_checkout(stage / "stargate", source_tools.engineer_trust.trusted_uids())
                 self.assertEqual((stage / "bun").read_bytes(), BUN_BINARY)
                 self.assertEqual(staged.pin(), {"repo": runtime.STARGATE_REPO, "ref": ref})
                 installed = self.etc / "fleet.json"
@@ -102,7 +102,8 @@ class PreparedInstallTest(SourcePreflightCase):
                 receipt.chmod(0o700)
                 self.prepare_runtime(["--stargate-checkout", str(checked_out), str(config), str(secrets),
                                       "--stage", str(receipt), "false"])
-            self.assertEqual(source_tools.read_checkout(receipt / "stargate").ref, newer)
+            staged = source_tools.read_checkout(receipt / "stargate", source_tools.engineer_trust.trusted_uids())
+            self.assertEqual(staged.ref, newer)
             self.assertEqual(len(self.fetches), count)
 
     def test_guided_repeat_reuses_a_verified_installed_generation(self):
@@ -134,6 +135,59 @@ class PreparedInstallTest(SourcePreflightCase):
             self.assertNotIn("features", json.loads((stage / "prepared.json").read_text()))
             # A warm VM's prepared run still owns its Bun.
             self.assertEqual((stage / "bun").read_bytes(), BUN_BINARY)
+
+    def prepare_over_a_refused_receipt(self, damage):
+        """Run prepare with the selected, running generation's source receipt damaged: within a time limit, it must
+        build from the freshly staged source instead of reusing that generation. Returns the prepared source."""
+        scratch = self.root / "stage"
+        scratch.mkdir(mode=0o700)
+        source = stage_stargate(REPO, self.commit, scratch / "stargate")
+        applied = self.publish(self.build(source))
+        self.apply(applied)
+        damage(applied / source_tools.RECEIPT)
+        stage = self.root / "refused"
+        stage.mkdir(mode=0o700)
+        config = example_config()
+        config.update(stargate=source.pin(), usageGuard={"enabled": False})
+        runtime.write_private(scratch / "fleet.json", json.dumps(config).encode())
+        runtime.write_private(scratch / "secrets.json", json.dumps(officer_secrets()).encode())
+        failures = []
+
+        def prepare():
+            try:
+                runtime.main(["prepare", "--stage", str(stage), str(scratch / "fleet.json"),
+                              str(scratch / "secrets.json"), "false"])
+            except BaseException as error:  # Reported below, from the test's own thread.
+                failures.append(error)
+
+        with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies), \
+             patch.object(source_tools, "check_bundle"), \
+             patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root / "state"), \
+             patch.object(runtime, "unreadable_repositories", return_value=[]), \
+             patch.object(runtime, "proxy_accounts", return_value=[]), \
+             patch.object(source_tools, "acquire_bun", self.acquire_bun), \
+             patch.object(runtime, "prepare_stargate_install", wraps=runtime.prepare_stargate_install) as reached:
+            worker = threading.Thread(target=prepare, daemon=True)
+            worker.start()
+            worker.join(60)
+            self.assertFalse(worker.is_alive(), "prepare must not block on the receipt")
+        self.assertEqual(failures, [])
+        reached.assert_called_once()
+        with patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            prepared = runtime.PreparedInstall.parse(stage).source
+        self.assertNotEqual(prepared.path, applied, "the damaged generation is not reused")
+        self.assertEqual(prepared.pin(), source.pin())
+        return prepared
+
+    def test_a_fifo_receipt_in_the_selected_generation_is_a_cache_miss_without_hanging(self):
+        def fifo(receipt):
+            receipt.unlink()
+            os.mkfifo(receipt)
+        self.prepare_over_a_refused_receipt(fifo)
+
+    def test_an_oversized_receipt_in_the_selected_generation_is_a_cache_miss_unread(self):
+        # Sparse: refused by its size before any of it is read.
+        self.prepare_over_a_refused_receipt(lambda receipt: os.truncate(receipt, 1 << 30))
 
     def test_only_late_local_api_values_cross_into_the_prepared_run(self):
         stage = self.root / "late-inputs"

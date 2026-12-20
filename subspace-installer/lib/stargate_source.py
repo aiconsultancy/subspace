@@ -143,15 +143,12 @@ def require_remote_trust():
     require(os.access(CA_BUNDLE, os.R_OK), "Install ca-certificates before checking the Stargate source.")
 
 
-def read_checkout(directory, trusted=None):
-    """The StagedStargate directory's receipt names, checked against its Git HEAD (and release tag). With trusted, the
-    receipt must be a regular file only those accounts can change, read bounded and without blocking."""
+def read_checkout(directory, trusted):
+    """The StagedStargate directory's receipt names, checked against its Git HEAD (and release tag). The receipt must
+    be a regular file only the trusted accounts can change, read bounded, without following links or blocking."""
     try:
-        if trusted is None:
-            text = (directory / RECEIPT).read_text()
-        else:
-            text, why = engineer_trust.read_trusted(directory / RECEIPT, trusted, engineer_trust.MAX_LINE_FILE)
-            require(text is not None, f"Unreadable Stargate checkout receipt: {why or 'it is missing'}.")
+        text, why = engineer_trust.read_trusted(directory / RECEIPT, trusted, engineer_trust.MAX_LINE_FILE)
+        require(text is not None, f"Unreadable Stargate checkout receipt: {why or 'it is missing'}.")
         repo, ref, release, end = text.split("\n")
         require(repo and not end and COMMIT_SHA.fullmatch(ref) and (not release or RELEASE.fullmatch(release))
                 and git(directory, "rev-parse", "HEAD") == ref, "Invalid Stargate checkout receipt.")
@@ -162,9 +159,9 @@ def read_checkout(directory, trusted=None):
         raise Invalid("The Stargate checkout does not match its verified source receipt. Re-run the installer.") from None
 
 
-def verify_checkout(repo, ref, directory, *, status_flags, label):
+def verify_checkout(repo, ref, directory, *, status_flags, label, trusted):
     try:
-        source = read_checkout(directory)
+        source = read_checkout(directory, trusted)
         require(source.pin() == {"repo": repo, "ref": ref}, "the checkout does not match the selected source")
         require(not git(directory, "status", "--porcelain", *status_flags), "the checkout has changed since preflight")
         return source
@@ -174,8 +171,9 @@ def verify_checkout(repo, ref, directory, *, status_flags, label):
 
 
 def verify_staged(repo, ref, directory):
+    # This run stages it (or root's setup, for this root run), so only root and this account may change it.
     source = verify_checkout(repo, ref, directory, status_flags=("--untracked-files=all", "--ignored"),
-                             label="Staged Stargate source")
+                             label="Staged Stargate source", trusted=engineer_trust.trusted_uids())
     require_entrypoint(directory)
     return source
 
@@ -205,7 +203,7 @@ def verify_installed(repo, ref, directory, *, bun_digest, published=False):
     """The PreparedStargate a built generation's receipt and tree prove; with published, also its published access
     (inspect_generation, from the same walk as its dependency files)."""
     source = verify_checkout(repo, ref, directory, status_flags=("--untracked-files=no",),
-                             label="Installed Stargate source")
+                             label="Installed Stargate source", trusted=engineer_trust.INSTALLER_OWNERS)
     require_entrypoint(directory)
     try:
         receipt = directory / BUILD_RECEIPT
