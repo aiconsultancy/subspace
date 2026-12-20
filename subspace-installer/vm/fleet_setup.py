@@ -3190,17 +3190,18 @@ def planned_api_block(answers):
 
 def replace_tree(source, target, *ignored):
     """Copy source to target through a staging folder beside it, replacing what an earlier run left. The copy is
-    readable by every account and writable by its owner alone, as chmod -R a+rX,go-w makes it, with executables kept
-    executable: a container's own user reads it, whatever modes the workstation's checkout had (its umask, Windows)."""
+    readable by every account and writable by its owner alone (a+rX,go-w): a container's own user reads it, whatever
+    modes the workstation's checkout had. A symbolic link is refused, never followed into a file it would publish."""
     staging = target.with_name(target.name + ".new")
     shutil.rmtree(staging, ignore_errors=True)
-    shutil.copytree(source, staging, ignore=shutil.ignore_patterns(*ignored))
-    for folder, _, files in os.walk(staging):
-        for path in (folder, *(os.path.join(folder, name) for name in files)):
-            info = os.lstat(path)
-            if not stat.S_ISLNK(info.st_mode):
-                execute = 0o111 if stat.S_ISDIR(info.st_mode) or info.st_mode & 0o111 else 0
-                os.chmod(path, (stat.S_IMODE(info.st_mode) | 0o444 | execute) & ~0o022)
+    shutil.copytree(source, staging, symlinks=True, ignore=shutil.ignore_patterns(*ignored))
+    links = [Path(folder, name) for folder, dirs, files in os.walk(staging) for name in dirs + files
+             if Path(folder, name).is_symlink()]
+    if links:
+        shutil.rmtree(staging)
+        raise SetupError(f"{source} holds a symbolic link, {links[0].relative_to(staging)}: "
+                         "publish regular files only.")
+    run("chmod", "-R", "a+rX,go-w", staging)
     shutil.rmtree(target, ignore_errors=True)
     staging.rename(target)
 

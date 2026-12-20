@@ -5913,27 +5913,36 @@ class HostInstallerTests(unittest.TestCase):
             self.assertEqual(ssh("--", "df", "-h", "--yes", "--target", "other", "--local"),
                              ["-F", config, "subspace-target", "df", "-h", "--yes", "--target", "other", "--local"])
 
-    def test_a_long_subspace_home_keeps_the_ssh_control_socket_short_and_private(self):
+    def test_a_subspace_home_too_long_for_the_control_socket_shares_no_connections(self):
+        # 103 usable socket bytes: $home/cm, "/", %C's 40 and ssh's 17-byte suffix. Counted in bytes, not characters.
         script = (Path(fleet_setup.HERE).parents[1] / "install.sh").read_text()
         function = re.search(r"^remote_connect\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
-        for length in (1, 120):
-            with self.subTest(length=length), tempfile.TemporaryDirectory(dir="/tmp") as temp:
-                home = Path(temp) / ("h" * length)
-                state = home / "targets/example"
-                state.mkdir(parents=True)
-                (state / "known_hosts").write_text("vm.example.com ssh-ed25519 AAAA\n")
-                program = (f"set -euo pipefail\nhome={shlex.quote(str(home))} state={shlex.quote(str(state))}\n"
-                           "remote=ops@vm.example.com identity= ssh_proxy= ssh_port=22 host_key=\n"
-                           "die() { echo \"$*\" >&2; exit 1; }; say() { :; }; note() { :; }\n"
-                           "ssh() { :; }; ssh-keygen() { return 1; }; load_target() { :; }; vm() { :; }\n"
-                           f"{function}remote_connect\n")
-                subprocess.run(["bash", "-c", program], check=True, capture_output=True, text=True)
-                control = re.search(r'ControlPath "(.*)/%C"', (state / "ssh_config").read_text()).group(1)
-                self.assertEqual(control, str(home / "cm") if length == 1 else f"/tmp/subspace-cm-{os.getuid()}")
-                self.assertLess(len(control) + len("/") + 40 + 17, 104, "room for %C and ssh's suffix")
-                info = os.lstat(control)
-                self.assertTrue(stat.S_ISDIR(info.st_mode))
-                self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode)), (os.getuid(), 0o700))
+        with tempfile.TemporaryDirectory() as temp:
+            spare = 45 - len(os.fsencode(temp)) - len("/") - len("/cm")
+            self.assertGreater(spare, 2, "the temporary directory leaves room for a home")
+            paths = []
+            for name, multiplexed in (("h" * spare, True), ("i" * spare, True), ("h" * (spare + 1), False),
+                                      ("i" * (spare + 1), False), ("é" + "h" * (spare - 1), False)):
+                with self.subTest(name=name):
+                    home = Path(temp) / name
+                    state = home / "targets/example"
+                    state.mkdir(parents=True)
+                    (state / "known_hosts").write_text("vm.example.com ssh-ed25519 AAAA\n")
+                    program = (f"set -euo pipefail\nhome={shlex.quote(str(home))} state={shlex.quote(str(state))}\n"
+                               "remote=ops@vm.example.com identity= ssh_proxy= ssh_port=22 host_key=\n"
+                               "die() { echo \"$*\" >&2; exit 1; }; say() { :; }; note() { :; }\n"
+                               "ssh() { :; }; ssh-keygen() { return 1; }; load_target() { :; }; vm() { :; }\n"
+                               f"{function}remote_connect\n")
+                    subprocess.run(["bash", "-c", program], check=True, capture_output=True, text=True,
+                                   env={**os.environ, "LC_ALL": "C.UTF-8"})
+                    config = (state / "ssh_config").read_text()
+                    if multiplexed:
+                        self.assertIn(f'ControlMaster auto\n  ControlPath "{home}/cm/%C"', config)
+                        paths.append(re.search(r'ControlPath "(.*)"', config).group(1))
+                    else:
+                        self.assertIn("ControlMaster no\n  ControlPath none\n", config)
+            # Two homes with the same endpoint never share a socket: each its own, or none.
+            self.assertEqual(len(set(paths)), 2)
 
     @unittest.skipUnless(shutil.which("pwsh"), "needs PowerShell (pwsh)")
     def test_install_ps1_ssh_runs_a_command_under_strict_mode(self):
@@ -5970,34 +5979,43 @@ class HostInstallerTests(unittest.TestCase):
 
 class PublishedTreeTests(unittest.TestCase):
     def test_a_payload_packed_under_umask_027_is_published_world_readable(self):
-        # A checkout made under umask 027 (or on Windows) packs group-only modes; the host's receipt removes only
-        # group and other write. What setup publishes for the API's own user is readable by every account.
+        # A checkout made under umask 027 (or on Windows) packs group-only modes, and a file can still be group or
+        # other-writable when setup publishes it: the API's own user reads what setup publishes, which only root writes.
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             checkout, payload = root / "checkout", root / "payload"
-            previous = os.umask(0o027)
+            previous = os.umask(0o027)  # The checkout's and the extraction's, whatever the runner's own is.
             try:
                 (checkout / "subspace-api/src").mkdir(parents=True)
                 (checkout / "subspace-api/package.json").write_text("{}\n")
                 (checkout / "subspace-api/src/index.ts").write_text("\n")
                 (checkout / "subspace-api/entrypoint.sh").write_text("#!/bin/sh\n")
                 (checkout / "subspace-api/entrypoint.sh").chmod(0o750)
-                (checkout / "subspace-api/group-writable").write_text("\n")
-                (checkout / "subspace-api/group-writable").chmod(0o664)
+                payload.mkdir()
+                packed = subprocess.run(["tar", "-czf", "-", "-C", str(checkout), "subspace-api"], check=True,
+                                        capture_output=True).stdout
+                subprocess.run(["tar", "--no-same-owner", "-xzf", "-", "-C", str(payload)], input=packed, check=True)
             finally:
                 os.umask(previous)
-            payload.mkdir()
-            packed = subprocess.run(["tar", "-czf", "-", "-C", str(checkout), "subspace-api"], check=True,
-                                    capture_output=True).stdout
-            subprocess.run(["tar", "--no-same-owner", "-xzf", "-", "-C", str(payload)], input=packed, check=True)
-            subprocess.run(["chmod", "-R", "go-w", str(payload)], check=True)
-            self.assertEqual(stat.S_IMODE((payload / "subspace-api/package.json").stat().st_mode), 0o640)
+            source = payload / "subspace-api"
+            (source / "writable").write_text("\n")
+            (source / "writable").chmod(0o666)
+            self.assertEqual(stat.S_IMODE((source / "package.json").stat().st_mode), 0o640)
             target = root / "api"
-            fleet_setup.replace_tree(payload / "subspace-api", target, "node_modules")
+            fleet_setup.replace_tree(source, target, "node_modules")
             modes = {str(path.relative_to(target)): stat.S_IMODE(path.stat().st_mode)
                      for path in (target, *target.rglob("*"))}
             self.assertEqual(modes, {".": 0o755, "src": 0o755, "package.json": 0o644, "src/index.ts": 0o644,
-                                     "entrypoint.sh": 0o755, "group-writable": 0o644})
+                                     "entrypoint.sh": 0o755, "writable": 0o644})
+            # A symbolic link is refused, never followed into a private file it would publish world-readable.
+            private = root / "private"
+            private.write_text("secret\n")
+            private.chmod(0o600)
+            (source / "linked").symlink_to(private)
+            with self.assertRaisesRegex(fleet_setup.SetupError, "symbolic link, linked"):
+                fleet_setup.replace_tree(source, target, "node_modules")
+            self.assertFalse((root / "api.new").exists())
+            self.assertFalse((target / "linked").exists())
 
 
 class IrcServerTests(unittest.TestCase):

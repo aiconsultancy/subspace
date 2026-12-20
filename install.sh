@@ -466,14 +466,12 @@ remote_connect() {
     case $remote in *@*) user=${remote%@*}; host=${remote#*@} ;; *) die "--remote needs USER@HOST." ;; esac
     case "$user$host" in *[!A-Za-z0-9._@:%-]*) die "Unexpected characters in $remote." ;; esac
     [ -z "$identity" ] || [ -f "$identity" ] || die "No SSH key at $identity."
-    # A socket path holds about 104 bytes, and ssh adds a 17-byte suffix to %C's 40 while it sets one up: with a long
-    # SUBSPACE_HOME, the connections share a short directory of this user's own instead.
-    local control=$home/cm
-    if (( ${#control} > 46 )); then control=/tmp/subspace-cm-$(id -u); fi
-    mkdir -p "$state"
-    mkdir -m 700 "$control" 2>/dev/null || true
-    [ -d "$control" ] && [ ! -L "$control" ] && [ -O "$control" ] || die "Could not use $control for SSH connections."
-    chmod 700 "$home" "$home/targets" "$state" "$control"
+    mkdir -p "$state" "$home/cm"
+    chmod 700 "$home" "$home/targets" "$state" "$home/cm"
+    # A socket path has 103 usable bytes, and ssh adds a 17-byte suffix to %C's 40 while it sets one up: with a
+    # SUBSPACE_HOME too long for that, the saved configuration shares no connections.
+    local multiplex=true
+    if (( $(printf %s "$home/cm" | LC_ALL=C wc -c) > 45 )); then multiplex=false; fi
     {
         printf 'Host subspace-target\n'
         printf '  HostName %s\n  User %s\n  Port %s\n' "$host" "$user" "$ssh_port"
@@ -482,7 +480,11 @@ remote_connect() {
         printf '  UserKnownHostsFile "%s"\n  GlobalKnownHostsFile none\n' "$state/known_hosts"
         printf '  StrictHostKeyChecking yes\n  ForwardAgent no\n  ForwardX11 no\n'
         printf '  ServerAliveInterval 30\n  ServerAliveCountMax 3\n'
-        printf '  ControlMaster auto\n  ControlPath "%s/%%C"\n  ControlPersist 60\n' "$control"
+        if "$multiplex"; then
+            printf '  ControlMaster auto\n  ControlPath "%s/cm/%%C"\n  ControlPersist 60\n' "$home"
+        else
+            printf '  ControlMaster no\n  ControlPath none\n'
+        fi
     } > "$state/ssh_config"
     if [ -s "$state/known_hosts" ] && [ -n "$host_key" ]; then
         # An explicit fingerprint always wins: keep only that key, or check the host again
