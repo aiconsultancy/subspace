@@ -351,6 +351,7 @@ class SourceTest(SourcePreflightCase):
         staged = stage_stargate(REPO, self.commit, self.root / "first")
         complete = self.build(staged)
         active = self.publish(complete)
+        self.apply(active)
         self.assertIsNone(source_tools.reusable(runtime.APP, complete, "b" * 64, BUN_ASSET))
         (active / "node_modules/one/index.js").unlink()
         self.assertTrue((active / "node_modules/one/package.json").exists())

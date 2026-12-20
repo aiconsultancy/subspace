@@ -43,11 +43,12 @@ def install_stubs():
 
 
 def stage_stargate(repo, ref, directory, release=None):
-    """Stage repo at ref into directory offline, as the installer does, looking a pinned commit's release up."""
-    hint = runtime.stargate_fetch_hint(repo)
+    """Stage repo at ref into directory, as the installer does, looking a pinned commit's release up: offline only
+    from a generation of the applied gateway's repository (runtime.installed_stargate)."""
+    hint, applied = runtime.stargate_fetch_hint(repo), runtime.installed_stargate()
     if release is None:
-        release = source_tools.lookup_release(runtime.APP, repo, ref, hint)
-    return REAL_STAGE(runtime.APP, source_tools.StargateSelection(repo, ref, release), directory, hint)
+        release = source_tools.lookup_release(runtime.APP, repo, ref, hint, applied)
+    return REAL_STAGE(runtime.APP, source_tools.StargateSelection(repo, ref, release), directory, hint, applied=applied)
 
 
 def installer_copy(root, etc):
@@ -210,6 +211,10 @@ class SourcePreflightCase(unittest.TestCase):
     def publish(self, source):
         source_tools.publish(runtime.APP, self.pending, source)
         return source_tools.selected_checkout(runtime.APP, source.repo, source.ref)
+
+    def apply(self, generation):
+        """Render the gateway on generation, as an applied install does (runtime.applied_stargate)."""
+        (self.etc / "gateway.json").write_text(json.dumps({"entrypoint": str(generation / source_tools.ENTRYPOINT)}))
 
     def stage_handoff(self, stage, source=None, required_late=()):
         source = source or source_tools.PreparedStargate(REPO, self.commit, stage / "stargate", bun_digest=BUN_DIGEST,

@@ -99,12 +99,13 @@ class OfflineStargateTest(unittest.TestCase):
     """Isolate unrelated plan/render tests; each test can opt back into real source checks."""
 
     def run(self, result=None):
-        def stage(_app, selected, directory, _hint):
+        def stage(_app, selected, directory, _hint, **_):
             return staged_files(runtime)(selected.repo, selected.ref, directory, selected.release)
 
         with patch.object(runtime.stargate_source_tools, "lookup_release", return_value=""), \
              patch.object(runtime.stargate_source_tools, "stage_stargate", stage), \
              patch.object(runtime, "applied_stargate", applied_source), \
+             patch.object(runtime, "installed_stargate", lambda: None), \
              patch.object(runtime, "stargate_features", fixture_features), \
              patch.object(runtime, "require_stargate_capabilities", lambda *_: None):
             return super().run(result)
@@ -130,7 +131,7 @@ STUBS = {
 
 
 def staged_checkout(files=()):
-    def stage(_app, selection, directory, _hint):
+    def stage(_app, selection, directory, _hint, **_):
         source = staged_files(runtime, files)(selection.repo, selection.ref, directory, selection.release)
         (directory / ".git/subspace-source").write_text(f"{source.repo}\n{source.ref}\n{source.release}\n")
         return source

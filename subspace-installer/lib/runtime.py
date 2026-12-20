@@ -1439,6 +1439,14 @@ def applied_stargate():
         raise Invalid("Could not inspect the applied Stargate gateway. Check the installed gateway or rerun the installer.") from error
 
 
+def installed_stargate():
+    """The applied gateway's checkout, or None before one is applied: only its repository is staged offline."""
+    try:
+        return applied_stargate()
+    except Invalid:
+        return None
+
+
 def usage_guard_config(value):
     config = fields(value, "usageGuard", "enabled claude codex")
     result = {"enabled": boolean(config.get("enabled", True))}
@@ -6690,7 +6698,7 @@ def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, pre
     stargate_source_tools.require_git()
     if checkout is None:
         source = stargate_source_tools.stage_pin(APP, stargate_source_tools.StargatePin(repo, ref), target,
-                                                 stargate_fetch_hint(repo))
+                                                 stargate_fetch_hint(repo), installed_stargate())
     else:
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
     features = stargate_features(source.path)
