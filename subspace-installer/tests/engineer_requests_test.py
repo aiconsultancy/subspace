@@ -250,9 +250,7 @@ class RequestsTest(Fixture):
         conn = Mock()
         with passwd({"viewer": OPERATOR}):
             cfg = {**enabled(), "operators": ["viewer"]}
-            services = people.resolve(people.inputs(cfg), state=self.path, strict=True, accounts=people.Accounts())
-            hosts = people.with_operators(services, cfg["operators"])
-            self.assertEqual(hosts.operators, {OPERATOR})
+            self.assertEqual(people.operator_uids(cfg["operators"]), {OPERATOR})
             requests = engineer_admission.fresh(engineer_admission.policy({"enabled": True}), people.Accounts())
             self.assertEqual(requests, {0: "root"})
             self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", requests),

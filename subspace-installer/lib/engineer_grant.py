@@ -4,6 +4,7 @@ can widen it after success. The Engineer reads it for every connection, so a rev
 written. Root's, mode 0644: UIDs and names are not secret."""
 
 from contextlib import ExitStack, contextmanager
+import errno
 import fcntl
 import grp
 import json
@@ -32,6 +33,10 @@ class LockBusy(OSError):
 
 class LockUnavailable(OSError):
     pass
+
+
+class GrantUnreadable(OSError):
+    """The grant could not be inspected, so its contents cannot be classified as malformed or absent."""
 
 
 def engineer_gid():
@@ -125,13 +130,17 @@ def encode(grant):
     return text
 
 
+def valid_uid(uid):
+    return type(uid) is int and 0 <= uid < 2**32 - 1
+
+
 def decode(text):
     """The grant file's {UID: account name}. Raises ValueError unless every key is a canonical decimal UID (at most
     10 digits, below 2**32 - 1), unique, and every name an account name."""
     def pairs(items):
         grant = {}
         for key, name in items:
-            if not (isinstance(key, str) and re.fullmatch(r"0|[1-9][0-9]{0,9}", key) and int(key) < 2**32 - 1
+            if not (isinstance(key, str) and re.fullmatch(r"0|[1-9][0-9]{0,9}", key) and valid_uid(int(key))
                     and int(key) not in grant and isinstance(name, str) and LINUX_USER.fullmatch(name)):
                 raise ValueError("Malformed local request grant")
             grant[int(key)] = name
@@ -153,7 +162,14 @@ def _read_file(path):
         yield None, None
         return
     except OSError as error:
-        raise ValueError("Cannot open the local request grant") from error
+        if error.errno == errno.ELOOP:
+            try:
+                is_link = stat.S_ISLNK(path.lstat().st_mode)
+            except OSError:
+                is_link = False
+            if is_link:
+                raise ValueError("The local request grant cannot be a symbolic link") from None
+        raise GrantUnreadable("Cannot open the local request grant") from error
     try:
         info = os.fstat(fd)
         if not root_protected(info):
@@ -164,13 +180,13 @@ def _read_file(path):
             raise ValueError("The local request grant is too large")
         yield decode(raw.decode("utf-8")), info
     except OSError as error:
-        raise ValueError("Cannot read the local request grant") from error
+        raise GrantUnreadable("Cannot read the local request grant") from error
     finally:
         os.close(fd)
 
 
 def read_file(path):
-    """Raw validated grant, or None when absent. An invalid or unreadable file raises ValueError."""
+    """Raw validated grant, or None when absent. Invalid raises ValueError; I/O failures raise GrantUnreadable."""
     with _read_file(path) as (grant, _):
         return grant
 

@@ -246,17 +246,18 @@ class SiteTests(unittest.TestCase):
         for entry in cfg["sites"]:
             entry.setdefault("target", 8080)
         uids = {runtime.VIEW: 701, "ss-example": 703, runtime.GATEWAY: 704, runtime.web.USER: 705,
-                "example-router": 706, "other-router": 707}
+                "example-router": 706, "other-router": 707, runtime.PROXY: 708}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "identity").mkdir()
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
-                hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=True, accounts=people.Accounts())
-                hosts = people.with_operators(hosts, cfg["operators"])
-                runtime.render_firewall(cfg, {"example": 4096}, hosts)
+                inputs = people.rendered_hosts(cfg, runtime.firewall_users(cfg, collector=True))
+                hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
+                operators = people.operator_uids(cfg["operators"])
+                runtime.render_firewall(cfg, {"example": 4096}, hosts, operators)
                 # Without anything to serve, the web server has no rule of its own.
-                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, hosts)
+                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, hosts, operators)
                 # A management site's API origin is allowed on HTTPS at the address it resolves to; one that does not
                 # resolve is reported and left out.
                 destinations = runtime.network.destinations
@@ -271,8 +272,8 @@ class SiteTests(unittest.TestCase):
                            for host in ("api.example.com", "missing.example.com")]
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
-                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096}, hosts)
-                runtime.render_firewall(cfg, {"example": 4096}, hosts, collector_uid=708)
+                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096}, hosts, operators)
+                runtime.render_firewall(cfg, {"example": 4096}, hosts, operators, collector=True)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
@@ -470,9 +471,9 @@ class AgentEgressTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
-                hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=True, accounts=people.Accounts())
-                hosts = people.with_operators(hosts, cfg["operators"])
-                runtime.render_firewall(cfg, {}, hosts)
+                inputs = people.rendered_hosts(cfg, runtime.firewall_users(cfg))
+                hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
+                runtime.render_firewall(cfg, {}, hosts, people.operator_uids(cfg["operators"]))
         resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
         rendered = write.call_args_list[0].args[1]
         self.assertIn("meta skuid { 701, 702 } jump officer_destinations", rendered)
@@ -631,16 +632,17 @@ class FleetPolicyTests(unittest.TestCase):
                     patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
                 saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
-                hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=True, accounts=people.Accounts())
-                hosts = people.with_operators(hosts, cfg["operators"])
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts)
+                inputs = people.rendered_hosts(cfg, runtime.firewall_users(cfg))
+                hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
+                operators = people.operator_uids(cfg["operators"])
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts, operators)
                 initial = firewall.read_text()
                 unit = (root / runtime.FIREWALL).read_text()
                 self.assertIn(f"ExecReload=/usr/sbin/nft -f {firewall}\n", unit)
                 # The web server still serves an operator site after OfficerCode is disabled.
                 cfg = {**cfg, "officerCode": None, "sites": [{"upstream": "dashboard", "target": 8070}]}
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts)
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts, operators)
                 updated = firewall.read_text()
                 self.assertEqual(json.loads(saved.read_text())["retired"], 4096)
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4103}))
@@ -3022,7 +3024,7 @@ class OfficerSlackTests(unittest.TestCase):
             self.assertIn('tcp dport 8080 meta skuid != { 0, 850 }', rules)
             hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=False, accounts=people.Accounts())
             with self.assertRaisesRegex(Invalid, "cannot be operators"):
-                runtime.check_network_hosts(cfg, people.with_operators(hosts, ["fixture-participant"]))
+                people.check_network_hosts(cfg, hosts, people.operator_uids(["fixture-participant"]))
 
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]

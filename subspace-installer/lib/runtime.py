@@ -1396,7 +1396,7 @@ def engineer_config(value, irc, agents, medical):
             "model": parse_model_ref(value["model"], "engineer model") if "model" in value
             else dict(ENGINEER_DEFAULT_MODEL),
             "requestAccounts": accounts,
-            "requestUsers": sorted(users),
+            "requestUsers": users,
             "deploymentRepository": None if repository is None else pattern(
                 repository, GIT_URL, "engineer deploymentRepository Git URL")}
 
@@ -4078,11 +4078,24 @@ def agent_egress(values):
     return list(dict.fromkeys(entries))
 
 
-def render_firewall(cfg, engines, hosts: people.HostPeople, collector_uid=None):
+def firewall_users(cfg, *, collector=False):
+    users = [*(officer_account(person)[0] for person in cfg["members"]), GATEWAY, VIEW]
+    if web.enabled(cfg):
+        users.append(web.USER)
+    if officer_history_enabled(cfg):
+        users.append(VIEW_READER)
+    if cfg["engineer"]:
+        users.append(engineer_model.ENGINEER_USER)
+    if collector:
+        users.append(PROXY)
+    return users
+
+
+def render_firewall(cfg, engines, hosts: people.HostPeople, operators, *, collector=False):
     """Render the firewall from the same host identities already checked in network preflight."""
-    admins, proxies = hosts.operators, hosts.proxies
-    officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
-    gateway_uid = pwd.getpwnam(GATEWAY).pw_uid
+    bindings = hosts.bindings
+    officers = {person["id"]: bindings[officer_account(person)[0]] for person in cfg["members"]}
+    gateway_uid = bindings[GATEWAY]
     clients = {*officers.values(), gateway_uid}
     native = [person for person in cfg["members"] if person["harness"]["type"] == "claude-sdk"]
     irc = cfg["irc"]
@@ -4102,7 +4115,7 @@ def render_firewall(cfg, engines, hosts: people.HostPeople, collector_uid=None):
     # Only an origin on this host needs the rule (others leave by another interface), so one that does not resolve
     # is reported and left out, not fatal.
     web_allowed = set()
-    web_uid = pwd.getpwnam(web.USER).pw_uid if web.enabled(cfg) else None
+    web_uid = bindings[web.USER] if web.enabled(cfg) else None
     if web_uid is not None:
         web_ports, origins = web.egress(cfg, engines)
         for number in web_ports & engine_clients.keys():
@@ -4120,7 +4133,7 @@ def render_firewall(cfg, engines, hosts: people.HostPeople, collector_uid=None):
     history_reader = None
     if officer_history_enabled(cfg):
         ports["agentsview-history"] = cfg["agentsview"]["historyPort"]
-        history_reader = pwd.getpwnam(VIEW_READER).pw_uid
+        history_reader = bindings[VIEW_READER]
     if cfg["stargate"]["api"]:
         ports["stargate-api"] = cfg["stargate"]["api"]["port"]
     preview_clients = set()
@@ -4131,12 +4144,12 @@ def render_firewall(cfg, engines, hosts: people.HostPeople, collector_uid=None):
         for uid in preview_clients:
             allowed.update(network.destinations(LOOPBACK, ports["previews"], uid))
     service_clients = {"previews": preview_clients} if preview_clients else {}
-    proxy_clients = set(proxies)
-    if collector_uid is not None:
-        proxy_clients.add(collector_uid)
+    proxy_clients = set(hosts.proxies)
+    if collector:
+        proxy_clients.add(bindings[PROXY])
     if cfg["engineer"]:
         # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
-        proxy_clients.add(pwd.getpwnam(engineer_model.ENGINEER_USER).pw_uid)
+        proxy_clients.add(bindings[engineer_model.ENGINEER_USER])
     if proxy_clients:
         service_clients["proxy"] = proxy_clients
     # The web server reaches only the fleet services its sites name that this firewall guards.
@@ -4162,7 +4175,7 @@ def render_firewall(cfg, engines, hosts: people.HostPeople, collector_uid=None):
     loopback_sites = {(site["address"], site["port"]): {hosts.overlays[site["overlayUser"]]}
                       for site in cfg["sites"] if "overlayUser" in site}
     config = ETC / "firewall.nft"
-    write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
+    write(config, network.rules(ports, operators, clients, bindings[VIEW],
                                 officers=officers.values(), dns=dns, allowed=allowed, clients=service_clients,
                                 loopback_sites=loopback_sites, history_reader=history_reader,
                                 web_uid=web_uid, web_allowed=web_allowed, engine_clients=engine_clients,
@@ -5291,16 +5304,21 @@ def render_engineer_preflight():
     engineer_install.check_sudo()
 
 
+def checked_hosts(host_inputs, *, users=None, strict=True, reapply=False, preflight=None):
+    with engineer_admission.pinned(engineer_grant.PATH, lock=strict) as admission:
+        # If the Engineer's preflight fails, don't leave old admission live after its identity loses verification.
+        if preflight is not None:
+            preflight()
+        hosts, _ = admission.decide(host_inputs, users, state=STATE, strict=strict, reapply=reapply)
+    return hosts
+
+
 def preflight_hosts(cfg):
-    host_inputs = people.inputs(cfg)
-    with engineer_admission.pinned(engineer_grant.PATH) as admission:
-        if cfg["engineer"]:
-            render_engineer_preflight()
-        hosts = admission.hosts(host_inputs, state=STATE, strict=True)
-    check_network_hosts(cfg, people.with_operators(hosts, host_inputs.operators))
+    hosts = checked_hosts(people.inputs(cfg), preflight=render_engineer_preflight if cfg["engineer"] else None)
+    people.check_network_hosts(cfg, hosts, people.operator_uids(cfg["operators"]))
 
 
-def render(cfg, extra, prune=False, *, install=True):
+def render(cfg, extra, prune=False, *, install=True, stage=None):
     """Converge the system from cfg. The Engineer's sudo goes first, before anything can fail: revoked without the
     Engineer, and revoked by name if its account is not this fleet's."""
     if not cfg["engineer"]:
@@ -5309,13 +5327,13 @@ def render(cfg, extra, prune=False, *, install=True):
         preflight_hosts(cfg)
     elif cfg["engineer"]:
         render_engineer_preflight()
-    hosts = render_fleet(cfg, extra, prune, install=install)
+    hosts = render_fleet(cfg, extra, prune, install=install, request_stage=stage)
     if cfg["engineer"]:
         engineer_install.grant_sudo(write)
     return hosts
 
 
-def render_fleet(cfg, extra, prune, *, install: bool):
+def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
     """Install the firewall with resolved people, or render for maintenance without resolving them."""
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
@@ -5599,17 +5617,23 @@ def render_fleet(cfg, extra, prune, *, install: bool):
     previews = render_mockups(cfg)
     units.extend(previews)
     replaced = []
+    hosts = None
     if install:
-        hosts = rendered_hosts(cfg)
+        collector = collector_uid is not None
+        hosts = checked_hosts(people.rendered_hosts(cfg, firewall_users(cfg, collector=collector)))
+        operators = people.operator_uids(cfg["operators"])
+        people.check_host_separation(cfg, hosts, operators)
+        require(not collector or hosts.bindings[PROXY] == collector_uid,
+                "The proxy UID changed while rendering its collector configuration.")
         replaced = web.migrate(ETC, SYSTEMD)
         units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
-    elif web_unit in previous_units:
-        # The paired management panel's credential is also install-only.
-        units.append(web_unit)
-    # Checkout changes keep the installed listeners and network policy.
-    if install:
-        units.insert(0, render_firewall(cfg, ports, hosts, collector_uid))
+        units.insert(0, render_firewall(cfg, ports, hosts, operators, collector=collector))
+        if request_stage is not None:
+            engineer_admission.record_rendered_hosts(request_stage, hosts)
     else:
+        # Checkout changes keep the installed listeners and network policy.
+        if web_unit in previous_units:
+            units.append(web_unit)
         units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
@@ -5617,7 +5641,7 @@ def render_fleet(cfg, extra, prune, *, install: bool):
     units.extend(engineer_units(cfg, extra, units))
     retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
-    return hosts if install else None
+    return hosts
 
 
 def retire_units(units, unit_file, previous_units, replaced):
@@ -5844,30 +5868,6 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
-def check_host_separation(cfg, hosts):
-    """Check disjoint host roles and the resolved gateway's ability to own a privileged listener."""
-    people.check_separation(hosts)
-    if gateway := cfg["loopbackGateway"]:
-        web.check_gateway_host(gateway, hosts.gateway)
-
-
-def check_network_hosts(cfg, hosts):
-    """Network preflight includes listeners; final render checks only the resolved roles and gateway."""
-    check_host_separation(cfg, hosts)
-    web.check_listeners(cfg["sites"])
-
-
-def rendered_hosts(cfg):
-    """All render-time service UIDs are now known, but their roles have not been activated."""
-    # Read the complete registry and passwd again, not from before the last registration.
-    host_inputs = people.inputs(cfg)
-    with engineer_admission.pinned(engineer_grant.PATH) as admission:
-        hosts = admission.hosts(host_inputs, state=STATE, strict=True)
-    hosts = people.with_operators(hosts, host_inputs.operators)
-    check_host_separation(cfg, hosts)
-    return hosts
-
-
 def checked_config(directory):
     """The installed-format fleet.json and secrets.json in directory, validated without checking the files they
     name, as the commands that run on an installed fleet read them."""
@@ -5903,9 +5903,7 @@ def render_command(tail):
     for root in captain_roots(cfg).values():
         if root["notice"]:
             print(root["notice"])
-    hosts = render(cfg, read_json((ETC if stage is None else stage) / "extra-secrets.json", private=True), prune == "true")
-    if stage is not None:
-        engineer_admission.record_rendered_hosts(stage, hosts)
+    render(cfg, read_json((ETC if stage is None else stage) / "extra-secrets.json", private=True), prune == "true", stage=stage)
 
 
 def check_inputs(cfg, saved_config, *, installed_only):
@@ -5936,16 +5934,17 @@ def check_inputs(cfg, saved_config, *, installed_only):
 
 
 def prepare_flags(verb, tail):
-    """Read the trailing plan/prepare options without passing them to the positional inputs."""
-    flags = set()
-    if verb == "plan":
-        require("--reapply" not in tail, "--reapply is only for a real upgrade.")
-    allowed = {"no-systemd"} if verb == "plan" else {"--reapply"}
-    while tail and tail[-1] in allowed:
-        flag = tail.pop()
-        require(flag not in flags, f"Duplicate {flag} option.")
-        flags.add(flag)
-    return "no-systemd" not in flags, "--reapply" in flags
+    """Return managed, reapply and the positional inputs without modifying the arguments."""
+    flags, positional = set(), []
+    for arg in tail:
+        if arg not in {"--no-systemd", "--reapply"}:
+            positional.append(arg)
+            continue
+        require(arg not in flags, f"Duplicate {arg} option.")
+        flags.add(arg)
+    require("--reapply" not in flags or verb == "prepare", "--reapply is only for a real upgrade.")
+    require("--no-systemd" not in flags or verb == "plan", "--no-systemd is only a plan option here.")
+    return "--no-systemd" not in flags, "--reapply" in flags, positional
 
 
 def main(args):
@@ -5953,17 +5952,15 @@ def main(args):
     if verb in {"prepare", "plan"}:
         # Real installs have already narrowed the grant against this config snapshot under the installer lock.
         preparing = verb == "prepare"
-        managed, reapply = prepare_flags(verb, tail)
+        managed, reapply, tail = prepare_flags(verb, tail)
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         saved_config, prior = installed_fleet_config(ETC / "fleet.json")
         cfg = validate(config, private, installed=prior)
         host_inputs = people.inputs(cfg)
         inputs = engineer_admission.admission_input(cfg["engineer"], host_inputs)
-        with engineer_admission.pinned(engineer_grant.PATH, lock=preparing) as admission:
-            prepare_engineer(cfg, real=preparing)
-            hosts = admission.hosts(host_inputs, state=STATE, strict=preparing)
-            admission.requests(inputs.users, hosts, reapply=reapply)
-        check_network_hosts(cfg, people.with_operators(hosts, host_inputs.operators))
+        hosts = checked_hosts(host_inputs, users=inputs.users, strict=preparing, reapply=reapply,
+                              preflight=lambda: prepare_engineer(cfg, real=preparing))
+        people.check_network_hosts(cfg, hosts, people.operator_uids(cfg["operators"]))
         check_inputs(cfg, saved_config, installed_only=False)
         cache = ETC / "extra-secrets.json"
         prune = tail[-1] == "true"

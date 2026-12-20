@@ -1,7 +1,7 @@
 """Write the local Engineer admission grant under the installer lock; the listener never imports this module."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace as update
 import json
 import os
@@ -29,11 +29,11 @@ def policy(section):
 
 @dataclass(frozen=True)
 class AdmissionInput:
-    users: tuple[str, ...] | None
+    users: frozenset[str] | None
     hosts: people.HostInputs
 
     def to_json(self):
-        return {"users": None if self.users is None else list(self.users), "proxies": list(self.hosts.proxies),
+        return {"users": None if self.users is None else sorted(self.users), "proxies": list(self.hosts.proxies),
                 "overlays": list(self.hosts.overlays), "gateway": self.hosts.gateway}
 
     @classmethod
@@ -46,12 +46,12 @@ class AdmissionInput:
         require(isinstance(data["overlays"], list), "Invalid staged site overlay accounts.")
         proxies = tuple(linux_users(data["proxies"], "model proxy accounts"))
         overlays = tuple(checked_name(name, LINUX_USER, "site overlay account") for name in data["overlays"])
-        return cls(None if users is None else tuple(linux_users(users, "engineer.requestUsers")),
-                   people.HostInputs((), proxies, overlays, gateway))
+        return cls(None if users is None else frozenset(linux_users(users, "engineer.requestUsers")),
+                   people.HostInputs(proxies, overlays, gateway))
 
 
 def admission_input(engineer, host_inputs):
-    return AdmissionInput(tuple(engineer["requestUsers"]) if engineer else None, update(host_inputs, operators=()))
+    return AdmissionInput(engineer["requestUsers"] if engineer else None, host_inputs)
 
 
 def root_name(accounts):
@@ -82,24 +82,19 @@ def narrow(users, current):
 
 
 def configured_requests(users, *, reapply, current, accounts):
-    names = None if users is None else frozenset(users)
     if not reapply:
-        return fresh(names, accounts)
-    return {uid: name for uid, name in narrow(names, current).items() if accounts.owns(uid, name)}
+        return fresh(users, accounts)
+    return {uid: name for uid, name in narrow(users, current).items() if accounts.owns(uid, name)}
 
 
 def check_eligible(requests, hosts):
-    if excluded := requests.keys() & hosts.service_uids:
-        require(not excluded & (hosts.registered | hosts.proxies),
-                "Fleet service and model proxy UIDs cannot be Engineer request users.")
-        for user, uid in hosts.overlays.items():
-            require(uid not in excluded, f"A site's overlayUser {user} shares a UID with an Engineer request user.")
-        raise Invalid("The loopbackGateway account cannot be an Engineer request user.")
-    try:
-        grant.encode(requests)
-    except ValueError:
-        raise Invalid("The local Engineer request grant cannot be written: it must fit "
-                      f"{grant.LIMIT} bytes and name valid UIDs and accounts.") from None
+    roles = [(hosts.registered | hosts.proxies, "Fleet service and model proxy UIDs cannot be Engineer request users.")]
+    roles.extend(({uid}, f"A site's overlayUser {user} shares a UID with an Engineer request user.")
+                 for user, uid in hosts.overlays.items())
+    if hosts.gateway is not None:
+        roles.append(({hosts.gateway.pw_uid}, "The loopbackGateway account cannot be an Engineer request user."))
+    for uids, reason in roles:
+        require(not requests.keys() & uids, reason)
 
 
 @contextmanager
@@ -146,6 +141,15 @@ def raise_publication_guard(path):
     durable_file.write_durable(grant.guard_path(path), "", 0o644)
 
 
+def confirmed_guard(path):
+    """The listener treats uncertainty as guarded; an install needs proof that the marker is present."""
+    try:
+        grant.guard_path(path).lstat()
+    except OSError:
+        return False
+    return True
+
+
 def guard_or_delete(path):
     """With the exclusive lock held, close non-root admission even if the guard cannot be written."""
     try:
@@ -182,10 +186,11 @@ class Admission:
         self.path, self.current, self.locked = path, current, locked
         self._accounts = people.Accounts()
 
-    def hosts(self, host_inputs, *, state, strict):
+    def decide(self, host_inputs, users=None, *, reapply=False, state, strict):
+        """Resolve one phase's hosts, check retained users, and return the proposed grant alongside the hosts."""
         hosts = people.resolve(host_inputs, state=state, strict=strict, accounts=self._accounts)
         self._check_retained(hosts)
-        return hosts
+        return hosts, self.requests(users, hosts, reapply=reapply)
 
     def _check_retained(self, hosts):
         retained = {uid: name for uid, name in self.current.items() if uid != 0}
@@ -199,19 +204,34 @@ class Admission:
             check_eligible(verified, hosts)
 
     def requests(self, users, hosts, *, reapply):
+        if users is None:
+            return {}
         requests = configured_requests(users, reapply=reapply, current=self.current, accounts=self._accounts)
         if requests:
             check_eligible(requests, hosts)
+            try:
+                grant.encode(requests)
+            except ValueError:
+                raise Invalid("The local Engineer request grant cannot be written: it must fit "
+                              f"{grant.LIMIT} bytes and name valid UIDs and accounts.") from None
         return requests
 
 
 @contextmanager
 def pinned(path, *, lock=True, create=False):
-    """Pin a real install's retained grant and fail closed on errors; a plan cannot change it."""
-    present = os.path.lexists(path)
+    """Pin a real install's retained grant and fail closed on errors; a plan cannot change it.
+
+    Callers keep Engineer preflight inside this boundary so an unreadable registration or failed sudo check cannot
+    leave the old admission grant open. Dashboard operator and listener checks are independent of admission.
+    """
     with ExitStack() as stack:
-        might_admit, locked = present, False
+        might_admit, locked = True, False
         try:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                might_admit = False
+            present = might_admit
             if lock and (present or create):
                 stack.enter_context(exclusive_lock(path))
                 locked = True
@@ -219,7 +239,7 @@ def pinned(path, *, lock=True, create=False):
             might_admit = any(uid != 0 for uid in current)
             yield Admission(path, current, locked=locked)
         except BaseException:
-            if lock and might_admit and os.path.lexists(path) and not grant.guarded(path):
+            if lock and might_admit and not confirmed_guard(path):
                 if locked:
                     guard_or_delete(path)
                 else:
@@ -252,10 +272,10 @@ def narrow_config(config, path):
         reason = str(error)
     except (OSError, ValueError, RecursionError):
         reason = "the fleet config could not be read as JSON"
-    if os.path.lexists(path):
-        with exclusive_lock(path):
+    with pinned(path) as admission:
+        if admission.locked:
             names = users if reason is None else frozenset()
-            requests = narrow(names, retained_file(path))
+            requests = narrow(names, admission.current)
             if not unchanged(requests, path):
                 write_grant(requests, path)
     if reason is None:
@@ -266,26 +286,38 @@ def narrow_config(config, path):
 
 
 def record_rendered_hosts(stage, hosts):
-    durable_file.write_durable(stage / RENDERED_UIDS, json.dumps(sorted(hosts.service_uids)) + "\n", 0o600)
+    data = {"uids": sorted(hosts.service_uids), "bindings": hosts.bindings}
+    durable_file.write_durable(stage / RENDERED_UIDS, json.dumps(data, sort_keys=True) + "\n", 0o600)
+
+
+def read_rendered_hosts(stage):
+    data = read_private_json(stage / RENDERED_UIDS)
+    error = "Invalid staged Engineer exclusions from render."
+    require(isinstance(data, dict) and data.keys() == {"uids", "bindings"}, error)
+    uids, bindings = data["uids"], data["bindings"]
+    require(isinstance(uids, list) and all(map(grant.valid_uid, uids)) and isinstance(bindings, dict)
+            and all(LINUX_USER.fullmatch(name) and grant.valid_uid(uid) for name, uid in bindings.items()), error)
+    require(set(bindings.values()) <= set(uids), error)
+    return set(uids), bindings
 
 
 def publish_stage(stage, *, reapply, state, path):
-    data = None
-    if not os.path.lexists(path) and not grant.guarded(path):
+    with pinned(path) as existing:
         data = AdmissionInput.from_json(read_private_json(stage / REQUEST_INPUT))
-        if data.users is None or reapply:
+        no_grant_to_update = not existing.locked and not grant.guarded(path) and (data.users is None or reapply)
+        if no_grant_to_update:
             return  # A fresh disabled install or retain-only reapply needs no lock or host lookups.
-    with pinned(path, create=True) as admission:
-        data = data or AdmissionInput.from_json(read_private_json(stage / REQUEST_INPUT))
-        requests = {}
-        if not (data.users is None or (reapply and not admission.current)):
-            activated = read_private_json(stage / RENDERED_UIDS)
-            require(isinstance(activated, list) and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in activated),
-                    "Invalid staged Engineer exclusions from render.")
-            hosts = admission.hosts(data.hosts, state=state, strict=True)
-            requests = admission.requests(data.users, hosts, reapply=reapply)
-            require(not requests.keys() & set(activated), "A UID used by this install's rendered roles cannot request Engineer work.")
-        replace(requests, path)
+        with (nullcontext(existing) if existing.locked else pinned(path, create=True)) as admission:
+            requests = {}
+            if not (data.users is None or (reapply and not admission.current)):
+                activated, bindings = read_rendered_hosts(stage)
+                # The render's named bindings and the current registry must both still exclude service identities.
+                current = update(data.hosts, services=tuple(bindings))
+                hosts, requests = admission.decide(current, data.users, state=state, strict=True, reapply=reapply)
+                require(hosts.bindings == bindings, "A rendered service's passwd binding changed; rerun the installer.")
+                require(not requests.keys() & activated,
+                        "A UID used by this install's rendered roles cannot request Engineer work.")
+            replace(requests, path)
 
 
 def finish(path):

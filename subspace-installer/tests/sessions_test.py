@@ -419,6 +419,19 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime.screenshots, "flint_ready", return_value=False))
         self.start(patch.object(runtime.subprocess, "run"))
         self.start(patch.object(runtime, "account", side_effect=lambda user, home, mode=0o700, group=None: home))
+        # The account stub never provisions passwd entries. Allocate fixture UIDs for otherwise absent service users
+        # but keep real lookup failures for operator names and preserve explicitly mocked passwd entries.
+        service_uids, linux_uid = {}, runtime.people.linux_uid
+
+        def fixture_uid(user, label, accounts):
+            try:
+                return linux_uid(user, label, accounts)
+            except runtime.Invalid:
+                if label != "fleet service account":
+                    raise
+                return service_uids.setdefault(user, 2100 + len(service_uids))
+
+        self.start(patch.object(runtime.people, "linux_uid", side_effect=fixture_uid))
         # The migration needs the web server's group, which this host lacks: web_test.py covers it.
         self.start(patch.object(runtime.web, "migrate", return_value=[]))
         self.start(patch.object(runtime.web, "adapt", side_effect=lambda caddy, text: {"adapted": len(text)}))
@@ -822,10 +835,12 @@ class InstalledFleet(unittest.TestCase):
         with passwd({"fixture-operator": 1700}), patch.object(runtime, "check_inputs") as check:
             runtime.main(["render", "--stage", str(stage), "false"])
         self.assertEqual(check.call_args.args[1]["operatorUsers"], ["fixture-operator"])
-        self.assertEqual(runtime.render_firewall.call_args.args[2].operators, {1700})
+        self.assertEqual(runtime.render_firewall.call_args.args[3], {1700})
         self.assertEqual(json.loads(edited.read_text())["operatorUsers"], ["not-in-passwd"])
         record = stage / runtime.engineer_admission.RENDERED_UIDS
-        self.assertEqual(json.loads(record.read_text()), [1900])
+        rendered = json.loads(record.read_text())
+        bindings = runtime.render_firewall.call_args.args[2].bindings
+        self.assertEqual(rendered, {"uids": sorted({1900, *bindings.values()}), "bindings": bindings})
         self.assertEqual(record.stat().st_mode & 0o777, 0o600)
         (self.etc / "secrets.json").write_text("not JSON\n")
         with patch.object(runtime.sessions.SessionRecord, "load", return_value=None):
@@ -880,7 +895,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
         self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
         grant_path.write_text('{"0":"root"}')
-        cfg["engineer"]["requestUsers"] = ["maintainer"]
+        cfg["engineer"]["requestUsers"] = frozenset({"maintainer"})
         with passwd({"maintainer": 1700}):
             with patch.object(runtime.engineer_install, "grant_sudo", side_effect=runtime.Invalid("sudo check failed")), \
                     self.assertRaisesRegex(runtime.Invalid, "sudo check failed"):

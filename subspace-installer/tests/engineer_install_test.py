@@ -50,7 +50,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(enabled()["engineer"], {
             "account": "example-engineer", "channel": "#example-fleet-starbase", "checkIntervalSeconds": 300,
             "model": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
-            "deploymentRepository": None, "requestAccounts": [], "requestUsers": []})
+            "deploymentRepository": None, "requestAccounts": [], "requestUsers": frozenset()})
         self.assertEqual(enabled(checkIntervalSeconds=60, model="openai-proxy/gpt-6.2-sol#high",
                                  channel="#example-fleet-ouzel")["engineer"]["checkIntervalSeconds"], 60)
         for settings, message in (
@@ -341,7 +341,7 @@ class SettingsTests(unittest.TestCase):
                 patch.object(runtime, "provision_accounts") as provision, \
                 patch.object(runtime, "render_engineer_preflight"), \
                 patch.object(runtime, "check_crew_ids"), \
-                patch.object(people, "with_operators", side_effect=Invalid("fixture operators")):
+                patch.object(people, "operator_uids", side_effect=Invalid("fixture operators")):
             with self.assertRaisesRegex(Invalid, "fixture operators"):
                 runtime.render(enabled(), {})
         write.assert_not_called()
@@ -376,11 +376,13 @@ class SettingsTests(unittest.TestCase):
                   patch.object(runtime, "SYSTEMD", path), patch.object(runtime.network, "resolvers", return_value=[]),
                   patch.object(runtime, "write", lambda target, text, *_: target.write_text(text)),
                   patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uids[user]))):
-                operators = people.resolve(people.inputs(cfg), state=path, strict=True, accounts=people.Accounts())
-                operators = people.with_operators(operators, cfg["operators"])
-                runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098}, operators)
+                inputs = people.rendered_hosts(cfg, runtime.firewall_users(cfg))
+                hosts = people.resolve(inputs, state=path, strict=True, accounts=people.Accounts())
+                operators = people.operator_uids(cfg["operators"])
+                runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098}, hosts, operators)
                 before = (path / "firewall.nft").read_text().splitlines()
-                runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, operators)
+                with patch.object(runtime.pwd, "getpwnam", side_effect=AssertionError("firewall resolved a new UID")):
+                    runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, hosts, operators)
                 after = (path / "firewall.nft").read_text().splitlines()
         self.assertEqual(len(before), len(after))
         change, = [(old, new) for old, new in zip(before, after) if old != new]
@@ -550,7 +552,7 @@ class SudoTests(unittest.TestCase):
         self.rule.write_text(RULE)
         cfg = validate(example_config(), officer_secrets(), check_files=False)
         with patch.object(runtime, "check_crew_ids", side_effect=Invalid("fixture failure")), \
-                patch.object(people, "resolve", return_value=people.HostPeople(set(), set(), {}, None, set())), \
+                patch.object(people, "resolve", return_value=people.HostPeople(set(), {}, None, set())), \
                 patch.object(people, "fleet_service_uids", return_value=set()):
             with self.assertRaisesRegex(Invalid, "fixture failure"):
                 runtime.render(cfg, {})
@@ -587,7 +589,7 @@ class PrepareTests(unittest.TestCase):
                         contextlib.redirect_stdout(io.StringIO()) as output:
                     (work / "sudoers.d").mkdir()
                     prepare = ["prepare", *inputs, str(work / "stage"), directory, "false"]
-                    plan = ["plan", *inputs, directory, "false", "no-systemd"]
+                    plan = ["plan", *inputs, directory, "false", "--no-systemd"]
                     runtime.main(prepare)
                     self.assertEqual("stock %sudo/%admin rules" in output.getvalue(), on)
                     output.truncate(0)
@@ -637,7 +639,7 @@ class PrepareTests(unittest.TestCase):
                     patch.object(runtime.pwd, "getpwnam", lambda _user: stranger), \
                     contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
-                    runtime.main(["plan", *inputs, "", "false", "no-systemd"])
+                    runtime.main(["plan", *inputs, "", "false", "--no-systemd"])
                 self.assertEqual(rule.read_text(), RULE)
                 with self.assertRaisesRegex(Invalid, "outside this fleet, so its sudo rule was removed"):
                     runtime.main(["prepare", *inputs, str(work / "stage"), "", "false"])
@@ -665,7 +667,7 @@ class PrepareTests(unittest.TestCase):
             sudoers.write_text(f"@includedir {work / 'sudoers.d'}\n")
             inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
             secrets = str(work / "secrets")
-            plan = ["plan", *inputs, secrets, "false", "no-systemd"]
+            plan = ["plan", *inputs, secrets, "false", "--no-systemd"]
             account = SimpleNamespace(pw_uid=990, pw_dir=str(work / "state/engineer"))
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \

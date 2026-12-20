@@ -438,13 +438,11 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
 
 @contextmanager
 def opened(path):
-    """What run, check and model-worker share: the configuration at path, resolved, its resolved path and the
-    journal."""
-    path = path.resolve()
+    """What run, check and model-worker share: the configuration at the resolved path and its journal."""
     config = load_config(path)
     config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(sqlite3.connect(config.journal_path)) as db:
-        yield config, path, db
+        yield config, db
 
 
 def status(args):
@@ -470,14 +468,15 @@ def status(args):
 
 def passes(args, once):
     """Run repair passes under the check lock. Only the long-running service starts local request intake."""
-    with opened(args.config) as (config, _, db), (config.state_dir / "check.lock").open("a") as lock:
+    with opened(args.config.resolve()) as (config, db), (config.state_dir / "check.lock").open("a") as lock:
         if not once:
             intake.start(config.journal_path)
         run_passes(Engineer(db, Fleet(config), config), lock, once=once)
 
 
 def model_worker(args):
-    with opened(args.config) as (config, path, db):
+    path = args.config.resolve()
+    with opened(path) as (config, db):
         check_model_settings(path)  # Only the worker needs the model settings.
         jobs.ModelWorker(Journal(db), Fleet(config), config, path).loop()
 

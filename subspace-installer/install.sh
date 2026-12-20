@@ -132,7 +132,7 @@ if "$dry_run"; then
         payload_rows >/dev/null
         plan=(plan "$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
-        if "$no_systemd"; then plan+=(no-systemd); fi
+        if "$no_systemd"; then plan+=(--no-systemd); fi
         python3 "$runtime" "${plan[@]}"
         printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
         if "$no_systemd"; then
@@ -207,16 +207,32 @@ finalise_install() {
     python3 -B "$app/lib/engineer_admission.py" finish
 }
 
+snapshot_config() {
+    # perl-base is Essential on the supported systems, including hosts that have not installed Python yet.
+    # Open non-blocking before checking the descriptor so a FIFO cannot hold the installer or retain its old grant.
+    perl -MFcntl=O_RDONLY,O_NONBLOCK -e '
+        sysopen(my $source, $ARGV[0], O_RDONLY | O_NONBLOCK) or exit 1;
+        -f $source or exit 1;
+        while (1) {
+            my $size = sysread($source, my $bytes, 65536);
+            defined($size) or exit 1;
+            last unless $size;
+            print $bytes or exit 1;
+        }
+        close(STDOUT) or exit 1;
+    ' -- "$1" > "$2"
+}
+
 acquire_install_lock /run/lock/subspace-fleet.lock
 if [[ $action != uninstall ]]; then
     scratch=$(mktemp -d) || { revoke_request_grant || die 'Could not revoke the local Engineer request grant.'; die 'Could not stage fleet inputs.'; }
     # Narrow and prepare must see the same policy; a later source edit belongs to the next install.
-    if [[ ! -f $config ]] || ! install -m 0600 -- "$config" "$scratch/input-fleet.json"; then
+    if ! snapshot_config "$config" "$scratch/input-fleet.json"; then
         revoke_request_grant || die 'Could not revoke the local Engineer request grant.'
         die 'Could not snapshot the fleet config; supply a regular file with --config.'
     fi
     config=$scratch/input-fleet.json
-    prepare_request_grant
+    prepare_request_grant || exit
     check_secrets_directory
 fi
 if ! "$no_systemd"; then
@@ -694,4 +710,5 @@ python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the mem
 if ! "$no_systemd"; then
     finalise_install "${grant_options[@]}"
 fi
+# Admission has committed; a closed output pipe must not turn a successful install into a failure.
 printf 'Fleet installation complete.\n' || true

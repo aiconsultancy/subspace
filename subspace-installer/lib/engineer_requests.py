@@ -79,7 +79,7 @@ def describe():
               "lockHealth": engineer_grant.lock_health(path)}
     try:
         grant = engineer_grant.effective(path)
-    except ValueError:
+    except (ValueError, engineer_grant.GrantUnreadable):
         return {**status, "grantError": f"{path} unreadable or malformed; every request is refused"}
     return {**status, "grant": None if grant is None else {str(uid): name for uid, name in grant.items()}}
 
@@ -148,7 +148,7 @@ def authorised_name(path, uid):
     """Read both the effective grant and the peer's current passwd identity, never cached across body reads."""
     try:
         name = (engineer_grant.effective(path) or {}).get(uid)
-    except ValueError:
+    except (ValueError, engineer_grant.GrantUnreadable):
         return None
     return name if name is not None and people.Accounts().owns(uid, name) else None
 
