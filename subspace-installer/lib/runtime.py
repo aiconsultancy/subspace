@@ -5372,9 +5372,12 @@ def engineer_preflight(*, real):
     return engineer_install.preflight(real=real) or deferred
 
 
-def resolve_hosts(cfg, *, accounts, strict=True, services=None):
-    """Resolve service and operator identities independently and check only their network role separation."""
+def resolve_hosts(cfg, *, accounts, strict=True, services=None, admit=None):
+    """Resolve service and operator identities independently and check only their network role separation. admit
+    checks the retained Engineer grant against the service identities first, so no dashboard error can skip it."""
     hosts = people.resolve(people.inputs(cfg, services), state=STATE, strict=strict, accounts=accounts)
+    if admit is not None:
+        admit(hosts)
     operators = people.operator_uids(cfg["operators"], accounts)
     people.check_separation(hosts, operators)
     if gateway := cfg["loopbackGateway"]:
@@ -5392,7 +5395,10 @@ def render(cfg, extra, prune=False, *, install=True, stage=None):
         engineer_install.check_sudo()
     if install:
         # Refuse operator overlap and unsafe gateway ownership before creating accounts or writing firewall rules.
-        resolve_hosts(cfg, accounts=people.Accounts())
+        accounts = people.Accounts()
+        admit = None if stage is None else (
+            lambda hosts: engineer_admission.check_retained(engineer_grant.PATH, hosts, accounts=accounts))
+        resolve_hosts(cfg, accounts=accounts, admit=admit)
     render_fleet(cfg, extra, prune, install=install, request_stage=stage)
     if cfg["engineer"]:
         engineer_install.grant_sudo(write)
@@ -5694,12 +5700,12 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
     replaced = []
     if install:
         users = FirewallUsers(**roles, collector=PROXY if collector_uid is not None else None)
-        hosts, operators = resolve_hosts(cfg, accounts=accounts, services=owners.uids())
+        admit = None if request_stage is None else (lambda hosts: engineer_admission.check_rendered(
+            request_stage, hosts, engineer_grant.PATH, accounts=accounts))
+        hosts, operators = resolve_hosts(cfg, accounts=accounts, services=owners.uids(), admit=admit)
         replaced = web.migrate(ETC, SYSTEMD)
         units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines], owners=owners))
         units.insert(0, render_firewall(cfg, ports, hosts, operators, users))
-        if request_stage is not None:
-            engineer_admission.check_rendered(request_stage, hosts, engineer_grant.PATH, accounts=accounts)
     else:
         # Checkout changes keep the installed listeners and network policy.
         if web_unit in previous_units:
@@ -6044,9 +6050,11 @@ def run_command(verb, tail, *, stage=None):
         if cfg["engineer"] and engineer_preflight(real=preparing) and not preparing:
             print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
         accounts = people.Accounts()
-        hosts, _ = resolve_hosts(cfg, accounts=accounts, strict=preparing)
-        with engineer_admission.pinned(engineer_grant.PATH, lock=preparing, accounts=accounts) as admission:
-            admission.check(users, hosts.identities, reapply=reapply)
+        def admit(hosts):
+            with engineer_admission.pinned(engineer_grant.PATH, lock=preparing, accounts=accounts) as admission:
+                admission.check(users, hosts.identities, reapply=reapply)
+
+        resolve_hosts(cfg, accounts=accounts, strict=preparing, admit=admit)
         web.check_listeners(cfg["sites"])
         check_inputs(cfg, saved_config, installed_only=False)
         cache = ETC / "extra-secrets.json"

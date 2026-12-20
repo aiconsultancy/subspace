@@ -346,11 +346,16 @@ def read_rendered_hosts(stage):
     return people.ServiceIdentities(**data)
 
 
-def check_rendered(stage, hosts, path, *, accounts):
-    """Before activation, close admission if the retained grant overlaps the services render stages, and record
-    them for publication. New requesters are resolved only at publication."""
+def check_retained(path, hosts, *, accounts):
+    """Close admission if the retained grant names a stale requester or overlaps hosts' service identities."""
     with pinned(path, accounts=accounts) as admission:
         admission.close_stale(hosts.identities)
+
+
+def check_rendered(stage, hosts, path, *, accounts):
+    """Before activation, check the retained grant against the services render stages, then record them for
+    publication. New requesters are resolved only at publication."""
+    check_retained(path, hosts, accounts=accounts)
     record_rendered_hosts(stage, hosts)
 
 

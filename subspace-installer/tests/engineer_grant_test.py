@@ -624,6 +624,19 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
             self.assertFalse(grant.guarded(self.path))
             self.assertEqual(grant.effective(self.path), {0: "root", 1700: "maintainer"})
 
+    def test_the_retained_grant_is_checked_before_dashboard_operators(self):
+        cfg = {**enabled(requestUsers=["maintainer"]), "operators": ["departed"]}
+        self.path.write_text(GRANT_TEXT)
+        for web, closed in ((1800, False), (1700, True)):
+            with (self.subTest(overlap=closed), passwd({"maintainer": 1700, "ss-fleet-web": web}),
+                  self.assertRaisesRegex(Invalid, "service and model proxy UIDs" if closed else "operatorUsers")):
+                accounts = people.Accounts()
+                runtime.resolve_hosts(cfg, accounts=accounts, services={"ss-fleet-web": web}, admit=lambda hosts:
+                                      admission.check_retained(self.path, hosts, accounts=accounts))
+            with self.subTest(overlap=closed):
+                self.assertEqual(grant.guarded(self.path), closed)
+                self.assertEqual(grant.effective(self.path), {0: "root"} if closed else {0: "root", 1700: "maintainer"})
+
     def test_only_prepare_can_take_the_reapply_option(self):
         with self.assertRaisesRegex(Invalid, "only for a real upgrade"):
             runtime.prepare_flags("plan", ["--reapply", "--no-systemd"])
