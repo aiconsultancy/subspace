@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_compare import ComparisonError, DeploymentBaseline, compare  # noqa: E402
+from engineer_compare import ComparisonError, DeploymentBaseline, compare, sql_code  # noqa: E402
 from engineer_git import run  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_source_cache import FetchError, SourceCache  # noqa: E402
@@ -141,7 +141,9 @@ class CompareTests(unittest.TestCase):
             drizzle + "0004_delete.sql": "DELETE FROM tokens WHERE expired;\n",
             drizzle + "0005_rename.sql": "ALTER TABLE work RENAME TO tasks;\n",
             drizzle + "0006_function.sql": "CREATE FUNCTION tidy() RETURNS void AS $$ BEGIN END $$ LANGUAGE plpgsql;\n",
-            drizzle + "0008_create.sql": "CREATE TABLE notes (id int);\n"})
+            drizzle + "0008_create.sql": "CREATE TABLE notes (id int); -- DROP is only mentioned here\n",
+            drizzle + "0009_commented.sql": "DELETE /* clear stale inbox entries */ FROM issue_notifications;\n",
+            drizzle + "0010_call.sql": "CALL tidy();\n"})
         with self.cache.work_store(self.upstream.as_uri()) as store:
             found = {row["path"].removeprefix(drizzle): (row["status"][:1], row["risk"], row["reasons"])
                      for row in compare(store.objects, base, candidate)["migrations"]}
@@ -152,10 +154,23 @@ class CompareTests(unittest.TestCase):
             "0003_moved.sql": ("R", flagged, ["UPDATE SET"]),
             "0004_delete.sql": ("A", flagged, ["DELETE FROM"]),
             "0005_rename.sql": ("A", flagged, ["RENAME"]),
-            "0006_function.sql": ("A", review, ["procedural or dynamic SQL"]),
+            "0006_function.sql": ("A", review, ["SQL this scanner cannot read safely"]),
             "0007_binary.sql": ("A", review, ["the SQL could not be read"]),
             "0008_create.sql": ("A", "no flag found", []),
+            "0009_commented.sql": ("A", flagged, ["DELETE FROM"]),
+            "0010_call.sql": ("A", review, ["procedural or dynamic SQL"]),
         })
+
+    def test_comments_are_blanked_and_unreadable_sql_is_refused(self):
+        self.assertEqual(sql_code("DELETE /* a */ FROM t; -- DROP\nSELECT 1"), "DELETE   FROM t;  \nSELECT 1")
+        self.assertEqual(sql_code("SELECT '--'; DROP TABLE t; SELECT \"a/*b\", `c--d`"),
+                         "SELECT '--'; DROP TABLE t; SELECT \"a/*b\", `c--d`")
+        self.assertEqual(sql_code("SELECT 'it''s'; -- note"), "SELECT 'it''s';  ")
+        for text in ("SELECT 'open", "/* open", "/* a /* nested */ */ DROP TABLE t;", "SELECT E'\\''; DROP TABLE t;",
+                     "DO $body$ BEGIN END $body$;"):
+            with self.subTest(text=text):
+                self.assertIsNone(sql_code(text))
+        self.assertEqual(sql_code("SELECT value'x'"), "SELECT value'x'", "only a lone E starts an escape string")
 
     def fork(self):
         fork = self.root / "fork"

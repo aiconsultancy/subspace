@@ -298,9 +298,44 @@ SQL_FLAGS = {name: re.compile(pattern, re.I) for name, pattern in (
     ("TRUNCATE", r"\bTRUNCATE\b"), ("DELETE FROM", r"\bDELETE\s+FROM\b"), ("UPDATE SET", r"\bUPDATE\b[^;]*?\bSET\b"),
     ("RENAME", r"\bRENAME\b"))}
 # Code whose effect the flags cannot judge: procedural or dynamic SQL.
-SQL_OPAQUE = re.compile(r"\$\$|\bEXECUTE\b|\bCALL\b|\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE|TRIGGER|RULE)\b",
-                        re.I)
+SQL_OPAQUE = re.compile(r"\bEXECUTE\b|\bCALL\b|\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE|TRIGGER|RULE)\b", re.I)
 FLAGGED, UNFLAGGED, REVIEW = "potentially irreversible", "no flag found", "needs review"
+SQL_QUOTES = "'\"`"  # string literals, and quoted identifiers in PostgreSQL and SQLite
+
+
+def sql_code(text):
+    """text with every comment blanked, so that no comment between keywords hides a statement from the flags, or None
+    for SQL this scanner cannot read safely: an unterminated string, identifier or comment, a nested comment, an
+    escape string (E'...', whose backslashes can end it early) or dollar quoting."""
+    code, index = [], 0
+    while index < len(text):
+        char = text[index]
+        if text.startswith("--", index):
+            end = text.find("\n", index)
+            code.append(" ")
+            index = len(text) if end < 0 else end
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0 or "/*" in text[index + 2:end]:
+                return None
+            code.append(" ")
+            index = end + 2
+        elif char in SQL_QUOTES:
+            if char == "'" and re.search(r"(?:^|[^\w$])[eE]\Z", text[max(0, index - 2):index]):
+                return None
+            end = index + 1
+            while (end := text.find(char, end)) >= 0 and text.startswith(char * 2, end):
+                end += 2
+            if end < 0:
+                return None
+            code.append(text[index:end + 1])
+            index = end + 1
+        elif char == "$":
+            return None
+        else:
+            code.append(char)
+            index += 1
+    return "".join(code)
 
 
 def migration_risk(objects, candidate, change):
@@ -311,9 +346,11 @@ def migration_risk(objects, candidate, change):
     text, _ = commit_file(objects, candidate, change.after, 8 * MAX_RECORD)
     if text is None:
         return REVIEW, ["the SQL could not be read"]
-    if flags := [name for name, pattern in SQL_FLAGS.items() if pattern.search(text)]:
+    if (code := sql_code(text)) is None:
+        return REVIEW, ["SQL this scanner cannot read safely"]
+    if flags := [name for name, pattern in SQL_FLAGS.items() if pattern.search(code)]:
         return FLAGGED, flags
-    if SQL_OPAQUE.search(text):
+    if SQL_OPAQUE.search(code):
         return REVIEW, ["procedural or dynamic SQL"]
     return UNFLAGGED, []
 
