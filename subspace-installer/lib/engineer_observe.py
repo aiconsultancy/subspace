@@ -17,9 +17,9 @@ local changes, which is drift. The record proves that alone, so the checkout's H
 changes now, even after it moved, are diagnostics. See fleet_sections.measure_launch for the record's limits. A target
 is absent only when that is confirmed (an inactive or failed unit, a stopped or confirmed removed container); one in
 transition with nothing live to sample, in a state systemd does not define, or that cannot be read, is unavailable. IRC
-is a oneshot; its containers' image revisions are its only live evidence, read through the local Docker daemon. What a
-unit would run on its next start is diagnostics only: only what its process runs now counts. Deployed evidence: the installed
-Subspace payload's source.json, which the host installer writes as it copies the payload. Every input is absent, read or
+is a oneshot; its containers' image revisions are its only live evidence, read through the local Docker daemon. A
+gateway's next launch is diagnostic only; its running process may be sampled via the Engineer's existing sudo grant.
+Deployed evidence is the installed Subspace payload's source.json. Every input is absent, read or
 unavailable, and only the last is a reason nothing can match. APP is a test seam for the installed launcher path;
 systemctl, Docker and process reads use the injected runner and process functions.
 """

@@ -237,7 +237,7 @@ class SiteTests(unittest.TestCase):
             "agentsview": {"enabled": True, "port": 8080}, "dashboard": {"port": 8070}, "proxy": {"port": 8317},
             "stargate": {"api": {"port": 8484}}, "operators": [], "agentEgress": [], "irc": {"mode": "remote"},
             "members": [{"id": "example", "harness": {"type": "opencode"}}], "mockupPreviews": {"enabled": False},
-            "officerCode": None, "sites": [
+            "officerCode": None, "engineer": None, "sites": [
                 *({**self.site, "upstream": upstream, "target": port}
                   for upstream, port in (("agentsview", 8080), ("cliproxy", 8317))),
                 *({**self.site, "name": name, "address": "127.0.0.1", "port": 18444, "overlayUser": "example-router"}
@@ -259,9 +259,9 @@ class SiteTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
                     patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
-                runtime.render_firewall(cfg, {"example": 4096})
+                runtime.render_firewall(cfg, {"example": 4096}, runtime.operator_uids(cfg))
                 # Without anything to serve, the web server has no rule of its own.
-                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096})
+                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, runtime.operator_uids(cfg))
                 # A management site's API origin is allowed on HTTPS at the address it resolves to; one that does not
                 # resolve is reported and left out.
                 destinations = runtime.network.destinations
@@ -276,8 +276,8 @@ class SiteTests(unittest.TestCase):
                            for host in ("api.example.com", "missing.example.com")]
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
-                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096})
-                runtime.render_firewall(cfg, {"example": 4096}, collector_uid=708)
+                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096}, runtime.operator_uids(cfg))
+                runtime.render_firewall(cfg, {"example": 4096}, runtime.operator_uids(cfg), collector_uid=708)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
@@ -476,7 +476,7 @@ class AgentEgressTests(unittest.TestCase):
                     patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
-                runtime.render_firewall(cfg, {})
+                runtime.render_firewall(cfg, {}, runtime.operator_uids(cfg))
         resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
         rendered = write.call_args_list[0].args[1]
         self.assertIn("meta skuid { 701, 702 } jump officer_destinations", rendered)
@@ -643,14 +643,14 @@ class FleetPolicyTests(unittest.TestCase):
                     patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
                 saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), runtime.operator_uids(cfg))
                 initial = firewall.read_text()
                 unit = (root / runtime.FIREWALL).read_text()
                 self.assertIn(f"ExecReload=/usr/sbin/nft -f {firewall}\n", unit)
                 # The web server still serves an operator site after OfficerCode is disabled.
                 cfg = {**cfg, "officerCode": None, "sites": [{"upstream": "dashboard", "target": 8070}]}
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), runtime.operator_uids(cfg))
                 updated = firewall.read_text()
                 self.assertEqual(json.loads(saved.read_text())["retired"], 4096)
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4103}))
@@ -3915,8 +3915,8 @@ class OfficerModelTests(unittest.TestCase):
                           "claude-proxy/claude-opus-5-5#xhigh"])
         self.assertEqual(runtime.session_model(cfg["members"][1]["harness"]),
                          {"providerID": "claude-proxy", "id": "claude-opus-5-5", "variant": "xhigh"})
-        self.assertEqual(runtime.officer_models_line(cfg),
-                         "Officer models: atlas on claude-fable-5-2 at high effort; ouzel, vireo on claude-opus-5-5 "
+        self.assertEqual(runtime.models_line(cfg),
+                         "Models: atlas on claude-fable-5-2 at high effort; ouzel and vireo on claude-opus-5-5 "
                          "at xhigh effort. The model proxy needs a claude account for them.")
 
     def test_the_fleet_then_the_role_then_the_officer_override_the_default(self):
@@ -3988,6 +3988,15 @@ class OfficerModelTests(unittest.TestCase):
                 self.assertEqual(self.harnesses(self.config({"captain": {"model": model, "effort": effort}}))["ouzel"],
                                  ("claude", model, effort))
 
+    def test_open_code_references_round_trip_without_narrowing_officer_model_ids(self):
+        for choice in ({"family": "codex", "model": "fixture/custom", "effort": None},
+                       {"family": "codex", "model": "gpt-6.2-sol", "effort": "high"}):
+            with self.subTest(choice=choice):
+                self.assertEqual(runtime.parse_model_ref(runtime.model_ref(**choice), "fixture model"), choice)
+                self.assertEqual(runtime.model_choice("opencode", **choice), tuple(choice.values()))
+        with self.assertRaisesRegex(Invalid, "Reasoning effort '' is not available for the fixture model"):
+            runtime.parse_model_ref("openai-proxy/gpt-6.2-sol#", "fixture model")
+
     def test_codex_extra_high_is_explicit_for_supported_models(self):
         for model in ("gpt-5.4", "gpt-6.2-sol"):
             with self.subTest(model):
@@ -4055,8 +4064,8 @@ class OfficerModelTests(unittest.TestCase):
             with self.subTest(verb), self.assertRaises(Invalid) as refused:
                 main(verb)
             message = str(refused.exception)
-            self.assertIn("signed in to codex accounts only, which cannot serve claude-fable-5-2 (claude account), "
-                          "claude-opus-5-5 (claude account), the model of atlas, ouzel, vireo", message)
+            self.assertIn("signed in to codex accounts only, which cannot serve claude-fable-5-2 (claude account) and "
+                          "claude-opus-5-5 (claude account), the models of atlas, ouzel and vireo", message)
             self.assertIn("providers login claude", message)
             self.assertIn("--captain-model and --rear-admiral-model", message)
             self.assertNotIn("access_token", message)

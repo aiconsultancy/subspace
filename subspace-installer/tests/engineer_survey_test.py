@@ -143,7 +143,8 @@ class SurveyTests(InventoryTestCase):
         cfg = runtime.validate(raw, officer_secrets(), check_files=False)
         settings = engineer_install.settings(cfg, home=self.state, irc={}, units=[], etc=self.fx.root,
                                              app=app, bootstrap=self.fx.root / "bootstrap",
-                                             stargate_checkout=app / "src/stargate")
+                                             stargate_checkout=app / "src/stargate", model=cfg["engineer"]["model"],
+                                             operators=set(), proxy_key_env="FIXTURE_PROXY_KEY")
         self.config.write_text(json.dumps(settings))
         # Isolated Python adds only the installed lib directory. The fixture has no running units to inspect.
         program = """

@@ -18,8 +18,12 @@ from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_prote
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
-# The model the Engineer will use unless engineer.model names another.
-DEFAULT_MODEL = "claude-proxy/claude-opus-5-5"
+# Its settings, with its IRC password and the proxy key, and its OpenCode model profile: <etc>/<name>.json, both
+# root's and readable by the Engineer's group alone.
+SETTINGS = "engineer"
+PROFILE = "engineer-opencode"
+FILES = (SETTINGS, PROFILE)
+RUNTIME_DIRECTORY = "subspace-fleet-engineer"
 # The existing root-equivalent grant also lets the survey sample an installer gateway's process as root.
 SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
@@ -248,12 +252,13 @@ def probe_sudo():
                RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=PROBE_TIMEOUT + 1).returncode == 0
 
 
-def unit_files(home, config, app):
+def unit_files(home, etc, app):
     """{unit: text} for the Engineer's service and daily check. The service depends on no other fleet unit and has
     no sandbox that would stop sudo, so it runs whatever else has failed."""
+    config = etc / f"{SETTINGS}.json"
     common = [f"User={USER}", f"WorkingDirectory={home}", "UMask=0077",
               "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
-    credential = config.parent / "engineer/git-credentials"
+    credential = etc / "engineer/git-credentials"
     if os.path.lexists(credential):
         fd, why = walk(credential, {0, installer_io.ROOT_UID})
         require(fd is not None, f"Cannot load the Chief Engineer's Git credential: {why or 'file disappeared'}.")
@@ -267,6 +272,7 @@ def unit_files(home, config, app):
     return {
         ENGINEER_SERVICE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
                             "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
+                            f"RuntimeDirectory={RUNTIME_DIRECTORY}", "RuntimeDirectoryMode=0711",
                             f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py run --config {config}", "",
                             "[Install]", "WantedBy=multi-user.target", ""]),
         DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
@@ -321,8 +327,10 @@ def payload_source(bootstrap):
     return origin
 
 
-def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout):
-    """engineer.json: the fleet, its inputs, each component's source, the units to watch and the IRC sign-in."""
+def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, model, operators, proxy_key_env):
+    """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
+    make requests, and the model: its reference, its OpenCode model profile, and the proxy key with the environment
+    variable the profile reads it from."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
         "subspace": {"checkout": str(bootstrap), **payload_source(bootstrap)},
@@ -340,7 +348,10 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout):
         # A private bare repository the Engineer refreshes itself.
         "deploymentRepository": str(home / "deployment.git") if repository else None,
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
-        "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": engineer["model"],
+        "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": model,
+        "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
+        "proxyKeyEnv": proxy_key_env,
+        "requestAccounts": engineer["requestAccounts"], "requestOperatorUids": sorted({0, *operators}),
     }
 
 

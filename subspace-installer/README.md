@@ -220,14 +220,15 @@ requires a particular model or effort. These grants apply to the captain's
 pinned root on new and existing fleets.
 
 Both the dry run and the install stop if the model proxy has signed-in
-accounts but none can serve an officer's model:
+accounts but none can serve an officer's or the
+[Chief Engineer's](#chief-engineer) model (`engineer.model`):
 
 - A `claude-*` model needs a Claude account.
 - A `gpt-*` model needs a Codex account.
 
-The message names the officers and the login to run. Before the first
-sign-in the dry run only names the account type the officers need. Models
-of other providers are not checked.
+The message names the officers or the Chief Engineer and the login to run.
+Before the first sign-in the dry run only lists each model and the account
+type it needs. Models of other providers are not checked.
 
 A fleet that `subspace-setup` set up before these defaults, and whose
 `fleet.json` names no officer model, keeps `gpt-5.4` at the provider's
@@ -3116,13 +3117,16 @@ or failed. It reapplies the installer, with the installed inputs, when a
 unit is missing or invalid, a setting has changed or a restart did not
 restore the service. If reapplying does not restore it either, it records a
 novel fault. It reports each repair to its IRC channel and queues the
-reports while IRC is down. It uses no model yet and does not yet take
-requests from operators or prepare updates: those come in later releases.
+reports while IRC is down. The installer prepares the model access and
+request path described below. Model repairs, operator requests and update
+preparation come in a later release.
 
 Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
 seconds (300). `model` records the model it will use
-(`claude-proxy/claude-opus-5-5`). `deploymentRepository` optionally names the
+(`claude-proxy/claude-opus-5-5#xhigh`): a `claude-proxy/` or `openai-proxy/` model
+with an optional `#effort`. Like an officer's, it needs a signed-in account
+of its family ([officer models](#officer-models)). `deploymentRepository` optionally names the
 HTTPS Git URL of the fleet's deployment repository. To add the Engineer to a
 running fleet, add the section and run the installer or `subspace-setup`.
 
@@ -3156,6 +3160,27 @@ password in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`). Use a
 distinct remote password. Even after pruning, the installer refuses a password
 used on local IRC or the last remote password if it belonged to a different
 endpoint or account.
+
+`requestAccounts` lists the IRC accounts that may send the Engineer
+requests once IRC intake is available. It is empty by default. It cannot
+name an officer, the medical ship, the Engineer or the local IRC operator.
+With standalone IRC permissions, each must be in `irc.allowedAccounts`.
+Like IRC, both lists compare accounts without case.
+On the VM, the local intake will let root and `operatorUsers` submit requests
+through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
+creates the directory when the service starts. Only the Engineer can create
+its socket there, and it will check the caller's Linux user on each connection.
+
+When a repair needs a model, the Engineer uses the fleet's existing model
+proxy and provider, as the officers do. Its firewall rule lets it reach the
+proxy and no other service the fleet's firewall guards. The fleet's proxy client key is in
+`/etc/subspace-fleet/engineer.json` beside its IRC password (root's, mode
+`0640`, readable by the Engineer's group), and each install rewrites it, so
+a rotated key reaches the Engineer. `engineer.json` also names the
+environment variable its model profile reads the key from.
+`/etc/subspace-fleet/engineer-opencode.json`, its model profile, holds its
+model and the proxy provider settings, and names no key, agents, MCP
+servers or plugins.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
@@ -3612,7 +3637,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). Optional `prekRepositories` and `mbxMinFreeGiB` control [build preparation and recovery](#build-preparation-and-recovery). |
 | `memory` | Optional. The engines' [memory and task limits](#memory-limits-and-swap): `max`, `high`, `swapMax` and `tasksMax` for every officer, and in `captain` and `rearAdmiral` blocks for a role; sizes such as `24G`, `none` or `0` for no limit (`swapMax: 0` is no swap), or `auto` for the installer's own value. Without them the installer sizes each engine from the VM's memory and the fleet. `swap` is `auto` (the default: a swap file when the VM has none), a size, or `none` to leave swap alone. `localApi: true` says the Subspace API and its PostgreSQL run on this VM, so the sizing leaves them their room; `subspace-setup` sets it whenever it runs the API here. |
 | `medical` | Optional [medical ship](#medical-ship) Sentry polling and IRC alerts. |
-| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model` and `deploymentRepository`. |
+| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts` and `deploymentRepository`. |
 | `usage` | Optional [crew quota](#crew-quota) notices, with a Slack `reportChannel` and provider selection. The rear admiral posts them through `stakeholders.slack` or its own Slack bot, so one of them is required. |
 | `api` | Optional `url` (origin or ending in `/api`), `vmHost`, `fleetApiUrl` (where a desktop reaches the Fleet API, when not through the SSH tunnel; needs `stargate.api`; see [Subspace API registration](#subspace-api-registration)) `initiatives` (array of UUIDs) and `agentUrl` (the API's agent listener on this VM's loopback, such as `http://127.0.0.1:3001`; see [The API's agent listener](#the-apis-agent-listener)), or `enrolment: true` for [a hosted Subspace API](#a-hosted-subspace-api), which excludes `agentUrl` and `apiToken`. HTTPS required except on loopback. The matching `apiToken` needs organisation administrator permissions. With it, the [registration's naming rules](#subspace-api-registration) apply to the rear admiral's name, ship names and accounts. |
 | `agentDispatch` | Optional [agent dispatch](#agent-dispatch): `enabled` (default `false`), `pollIntervalSeconds` (120), `answerTimeoutSeconds` (300) and `retryLadderSeconds` (`[3600, 10800, 21600, 43200]`). On, it needs `api`, a captain with crew, an OpenCode rear admiral and `rearAdmiralApiToken`. |

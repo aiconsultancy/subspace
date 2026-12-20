@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test the shared Git source rules, shipped in the installer payload ahead of the Engineer credential wiring."""
+"""Test the Git source rules shared by the installer and the installed source inventory."""
 
 from pathlib import Path
 import sys
