@@ -270,6 +270,8 @@ def merge_record(pull, objects, *, default_head, tested_head, plan_upstream):
     if any(not result.ok for result in trees):
         raise ForgeError("could not compare the tested and merged trees")
     tested_tree, merged_tree = [commit_sha(result.stdout.strip()) for result in trees]
+    matches = tested_tree == merged_tree
     return {"pullRequest": pull.number, "testedHead": tested_head, "mergedCommit": merged,
-            "incorporatedUpstream": upstream, "upstreamEvidence": "trailer" if claims else "plan",
-            "testedTreeMatches": tested_tree == merged_tree}
+            "intendedUpstream": upstream, "incorporatedUpstream": upstream if matches else None,
+            "upstreamEvidence": ("trailer" if claims else "plan") if matches else None,
+            "testedTreeMatches": matches}

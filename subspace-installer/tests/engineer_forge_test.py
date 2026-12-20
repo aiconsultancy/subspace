@@ -188,18 +188,33 @@ class ForgeTests(unittest.TestCase):
             row = Pull(17, BRANCH, "main", tested, "merged", merged)
             record = merge_record(row, objects, default_head=merged, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(record, {"pullRequest": 17, "testedHead": tested, "mergedCommit": merged,
-                                      "incorporatedUpstream": SHA, "upstreamEvidence": "trailer",
+                                      "intendedUpstream": SHA, "incorporatedUpstream": SHA, "upstreamEvidence": "trailer",
                                       "testedTreeMatches": True})
             with self.assertRaisesRegex(ForgeError, "default branch"):
                 merge_record(row, objects, default_head=base, tested_head=tested, plan_upstream=SHA)
             with self.assertRaisesRegex(ForgeError, "trailer"):
                 merge_record(row, objects, default_head=merged, tested_head=tested, plan_upstream=MERGED)
-            (repo / "file").write_text("Edited during the merge")
-            git("commit", "-qam", "Post-merge edits", cwd=repo)
-            edited = git("rev-parse", "HEAD", cwd=repo)
-            result = merge_record(Pull(17, BRANCH, "main", tested, "merged", edited), objects,
-                                  default_head=edited, tested_head=tested, plan_upstream=SHA)
+            git("switch", "-qc", "release", base, cwd=repo)
+            git("merge", "--squash", BRANCH, cwd=repo)
+            git("commit", "-qm", "Squash without a trailer", cwd=repo)
+            release = git("rev-parse", "HEAD", cwd=repo)
+            result = merge_record(Pull(18, BRANCH, "release", tested, "merged", release), objects,
+                                  default_head=release, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(result["upstreamEvidence"], "plan")
+            self.assertEqual(result["incorporatedUpstream"], SHA)
+
+            git("switch", "-qc", "another-release", base, cwd=repo)
+            git("merge", "--squash", BRANCH, cwd=repo)
+            git("rm", "-f", "file", cwd=repo)
+            (repo / "notes").write_text("Only the release notes were retained")
+            git("add", "notes", cwd=repo)
+            git("commit", "-qm", "Squash dropped tested change", "-m", f"Upstream-Commit: {SHA}", cwd=repo)
+            edited = git("rev-parse", "HEAD", cwd=repo)
+            result = merge_record(Pull(19, BRANCH, "another-release", tested, "merged", edited), objects,
+                                  default_head=edited, tested_head=tested, plan_upstream=SHA)
+            self.assertEqual(result["intendedUpstream"], SHA)
+            self.assertIsNone(result["incorporatedUpstream"])
+            self.assertIsNone(result["upstreamEvidence"])
             self.assertFalse(result["testedTreeMatches"])
 
             db = sqlite3.connect(":memory:")
