@@ -5,7 +5,7 @@ import re
 
 from engineer_git import MAX_BLOB, commit_file
 from engineer_source_cache import FetchError
-from stargate_pin import Hold, Pin, hold_applies, ordered_tags, parse_hold, parse_pin, release_pattern
+from stargate_pin import Hold, Pin, PinError, hold_applies, ordered_tags, parse_hold, parse_pin, release_pattern
 
 RUNTIME = "subspace-installer/lib/runtime.py"
 HOLD = "subspace-installer/stargate-hold.json"
@@ -50,7 +50,7 @@ def release_stream(component, provenance, upstream, tag_pattern):
     desired, oss = upstream
     try:
         pattern = release_pattern(tag_pattern)
-    except ValueError as error:
+    except PinError as error:
         raise FetchError(str(error)) from None
     return Stream(oss if provenance.model == "private-fork" else desired.repo, pattern)
 
@@ -87,7 +87,7 @@ def read_recommendation(objects, commit):
         raise FetchError("the candidate has no installer runtime.py")
     try:
         return Recommendation(parse_pin(runtime), parse_hold(read_file(objects, commit, HOLD, 8192)))
-    except ValueError as error:
+    except PinError as error:
         raise FetchError(f"the candidate's {error}") from None
 
 

@@ -3,7 +3,7 @@
 The pin is runtime.py's STARGATE_RELEASE (a vX.Y.Z tag) and STARGATE_REF (that tag's commit), each assigned on
 exactly one line. A hold, subspace-installer/stargate-hold.json, keeps the pin on its release for a reviewed reason;
 it applies only while the pin is its `pinned` release, the latest release is its `holding` one and the day is on or
-before its `until`. Every function is pure and raises ValueError for text that breaks these rules; each caller maps
+before its `until`. Every function is pure and raises PinError for text that breaks these rules; each caller maps
 that to its own error. Standard library only.
 """
 
@@ -21,10 +21,14 @@ HOLD_KEYS = {"pinned", "holding", "reason", "until"}
 NOT_THE_PIN, SUPERSEDED, LAPSED = "not the pin", "superseded", "lapsed"
 
 
+class PinError(ValueError):
+    """Text that breaks the pin, hold or release tag rules."""
+
+
 def release_pattern(tag_pattern):
     """The release tags a pins.json pattern names: its one * is a release number, so no pre-release matches."""
     if not isinstance(tag_pattern, str) or len(tag_pattern) > 160 or tag_pattern.count("*") != 1:
-        raise ValueError("a release tag pattern must contain exactly one version placeholder (*)")
+        raise PinError("a release tag pattern must contain exactly one version placeholder (*)")
     prefix, suffix = tag_pattern.split("*")
     return re.compile(re.escape(prefix) + VERSION + re.escape(suffix))
 
@@ -67,9 +71,9 @@ def parse_pin(text):
                                        ("STARGATE_REF", REF_LINE, SHA.fullmatch, "a full commit")):
         matches = pattern.findall(text)
         if len(matches) != 1:
-            raise ValueError(f"runtime.py must assign {name} on exactly one line, not {len(matches)}")
+            raise PinError(f"runtime.py must assign {name} on exactly one line, not {len(matches)}")
         if not valid(matches[0]):
-            raise ValueError(f"runtime.py's {name} is not {kind}: {matches[0]!r}")
+            raise PinError(f"runtime.py's {name} is not {kind}: {matches[0]!r}")
         found.append(matches[0])
     return Pin(*found)
 
@@ -81,20 +85,20 @@ def parse_hold(text):
     try:
         hold = json.loads(text)
     except ValueError as error:
-        raise ValueError(f"stargate-hold.json is not JSON: {error}") from None
+        raise PinError(f"stargate-hold.json is not JSON: {error}") from None
     if not isinstance(hold, dict) or set(hold) != HOLD_KEYS:
-        raise ValueError(f"stargate-hold.json must have exactly the keys {', '.join(sorted(HOLD_KEYS))}")
+        raise PinError(f"stargate-hold.json must have exactly the keys {', '.join(sorted(HOLD_KEYS))}")
     for key in ("pinned", "holding"):
         if version(hold[key]) is None:
-            raise ValueError(f"stargate-hold.json's {key} must be a vX.Y.Z tag")
+            raise PinError(f"stargate-hold.json's {key} must be a vX.Y.Z tag")
     if version(hold["holding"]) <= version(hold["pinned"]):
-        raise ValueError("stargate-hold.json's holding must be newer than its pinned")
+        raise PinError("stargate-hold.json's holding must be newer than its pinned")
     if not isinstance(hold["reason"], str) or len(hold["reason"].strip()) < 10:
-        raise ValueError("stargate-hold.json needs a reason a reviewer can read")
+        raise PinError("stargate-hold.json needs a reason a reviewer can read")
     try:
         until = datetime.date.fromisoformat(hold["until"])
     except (TypeError, ValueError):
-        raise ValueError("stargate-hold.json's until must be a date, YYYY-MM-DD") from None
+        raise PinError("stargate-hold.json's until must be a date, YYYY-MM-DD") from None
     return Hold(hold["pinned"], hold["holding"], hold["reason"], until)
 
 
