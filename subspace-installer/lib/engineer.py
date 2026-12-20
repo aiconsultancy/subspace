@@ -3,7 +3,8 @@
 
 import argparse
 from collections import namedtuple
-from contextlib import closing
+from contextlib import closing, contextmanager
+import engineer_requests as intake
 from dataclasses import dataclass, replace
 import fcntl
 import json
@@ -15,6 +16,9 @@ import sys
 import time
 import traceback
 
+import re
+import engineer_jobs as jobs
+from engineer_launcher import check_model_settings
 import engineer_config
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
@@ -57,7 +61,6 @@ HELD_LIMIT, UNCONFIRMED_LIMIT = 30 * 60, 3
 # Actions that act on the whole fleet, not one unit: configuration first, then systemd's definitions.
 FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
 
-
 def boot_time():
     """The elapsed clock, including suspend, and the boot that clock belongs to."""
     boot_id = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
@@ -90,6 +93,15 @@ class EngineerConfig:
     irc: IrcSettings
     units: tuple
     skipped_units: tuple
+    pins: dict[str, str | None] | None = None
+
+    @property
+    def database(self):
+        return self.state_dir / "engineer.sqlite3"
+
+    @property
+    def check_lock(self):
+        return self.state_dir / "check.lock"
 
 
 class Fleet:
@@ -128,6 +140,15 @@ class Fleet:
         aliases = {name: props for props in blocks.values() for name in props.get("Names", "").split()}
         by_name = {**aliases, **blocks}
         return {name: by_name[name] for name in names if name in by_name}, result.returncode
+
+    def recent_error_ids(self, unit):
+        """Message IDs of unit's recent errors: identifiers only. The output has no free text, only these and
+        journalctl's fixed cursor, timestamp and boot ID fields."""
+        if not unit or not UNIT.fullmatch(unit):
+            return []
+        result = self.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", unit, "-n", "8",
+                           "--since=-15min", "-p", "err", "--output=json", "--output-fields=MESSAGE_ID", capture=True)
+        return re.findall(r'"MESSAGE_ID"\s*:\s*"([a-f0-9]{32})"', result.stdout or "") if result.returncode == 0 else []
 
     def scan(self):
         """One pass's observations, timestamped before systemd or endpoint I/O can delay the sample."""
@@ -285,6 +306,7 @@ class Engineer:
     def __init__(self, db, fleet, config, connect=connection, clock=time.time):
         self.fleet, self.config, self.connect = fleet, config, connect
         self.journal = Journal(db, clock)
+        self.skipped = []
         self.reapplies = reapplier.Reapplier(fleet, self.journal, config.state_dir)
         # Whether reapply staging needs a sweep: at startup, and after each settled reapply, until one completes.
         self.sweep_due = True
@@ -378,6 +400,7 @@ class Engineer:
     def write_escalation(self, run, fault, evidence):
         """Insert and settle the escalation of fault, observed from run's evidence, in the caller's transaction."""
         escalated = self.journal.insert_run(fault, [fault.key])
+        self.journal.queue_escalation(fault)
         self.write_observation(escalated, fault, fault.observed, {"escalates": run.id, "evidence": evidence},
                                climbs=self.observed_climbs(escalated))
 
@@ -391,6 +414,8 @@ class Engineer:
     def write_observed(self, fault, scan):
         """Insert and settle an observation in the caller's transaction."""
         run = self.journal.insert_run(fault, [fault.key])
+        if fault.action is Action.ESCALATE:
+            self.journal.queue_escalation(fault)
         self.write_observation(run, fault, fault.observed, {"checks": scan.checks()}, scan=scan,
                                climbs=self.observed_climbs(run))
 
@@ -553,6 +578,10 @@ class Engineer:
             self.record_observed(fault, scan)
             return scan, False
         run = self.journal.begin(fault, units)
+        if jobs.conflicts(self.journal, self.fleet):
+            self.journal.withdraw(run)
+            self.skipped.extend(units)
+            return scan, False
         repair = self.fleet.repair(fault)
         if repair.status is RepairStatus.BUSY:
             # Nothing changed and this scan was already accepted. Record the deferral, not its evidence twice.
@@ -683,6 +712,7 @@ class Engineer:
         """One pass, recorded. Malformed input never ends supervision: as any other fault, it is reported once and
         then backs off until a pass succeeds; a free lock seen before it still ends a held episode, and a held one
         starts none."""
+        self.skipped.clear()
         previous = self.journal.status(HELD_SINCE)
         checked = self.fleet.installer_lock()
         try:
@@ -708,6 +738,10 @@ class Engineer:
         once, and send any queued reports unless the pass saw IRC down."""
         pending = self.pending()
         now, status = self.journal.now(), result.to_status(pending=pending)
+        if result.scan is not None:
+            jobs.retire(self.journal, result.scan)
+        if self.skipped:
+            status["skippedRepairs"] = self.skipped
         since = self.held_since(result, previous, now)
         self.expire_refused()
         if since is not None:
@@ -716,7 +750,7 @@ class Engineer:
                 self.alert(HELD_ALERTED, since, Fault(INSTALLER, f"held for {(now - since) // 60} min",
                                                       "an installer or maintenance has held its lock across passes"),
                            "held", {"heldSince": since})
-        self.journal.set_statuses({HELD_SINCE: since, LAST_PASS: {"at": now, **status}})
+        self.journal.set_statuses({HELD_SINCE: since, LAST_PASS: {"at": now, "lastRunID": self.journal.last_run_id(), **status}})
         if result.scan is None or result.scan.endpoints.get(IRC_CHECK) is not False:
             self.flush()
 
@@ -727,6 +761,10 @@ class Engineer:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
             return self.observe_only(Fault(INSTALLER_CHECK, "check failed", "could not check the installer locks"), checked,
                                      checked)
+        # A held lock is also a successful probe, even if this pass cannot scan or repair the fleet.
+        if (self.journal.attempts(INSTALLER_CHECK, Action.OBSERVE.value)
+                and not self.journal.blocked(INSTALLER_CHECK, Action.OBSERVE.value)):
+            self.journal.drop([(INSTALLER_CHECK, Action.OBSERVE)])
         awaiting = self.journal.awaiting()  # A repair settled this pass is rechecked on a later pass.
         # The poll only decides whether to try settlement; settle_reapply resolves the run again under its lease.
         match self.reapplies.poll():
@@ -769,7 +807,10 @@ class Engineer:
             if action is Action.REAPPLY:
                 # The reapply changes the VM after this pass, which saw the lock free: what it saw counts first.
                 self.expire(scan)
-                return PassResult(checked, lock, scan, self.reapplies.launch(fault, units), freed)
+                launched = self.reapplies.launch(fault, units)
+                if launched is None:
+                    self.skipped.extend(units)
+                return PassResult(checked, lock, scan, launched, freed)
             scan, deferred = self.carry_out(fault, units, scan)
             if deferred:
                 return PassResult(checked, LockState.HELD, scan, freed=freed)
@@ -804,7 +845,7 @@ class Engineer:
     def ended(target, scan):
         """Whether target's ladder row ends with scan: only on what scan positively saw, never on what it missed. The
         fleet's ends once its inputs, the unit list included, were read and all remaining units are restored; the
-        installer locks' once a pass got through; any other when its target was restored or positively ended."""
+        installer's once a pass got through; any other when its target was restored or positively ended."""
         if target == FLEET:
             return scan.fleet_restored()
         if target in (INSTALLER, PASS_CHECK):
@@ -827,7 +868,7 @@ def load_config(path):
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
     return EngineerConfig(paths.state, paths.config, interval, irc_settings, targets(supported),
-                          skipped)
+                          skipped, {name: spec.get("ref") for name, spec in data["components"].items()})
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
@@ -848,24 +889,65 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
         sleep(engineer.config.interval)
 
 
+@contextmanager
+def opened(path):
+    """What run, check and model-worker share: the configuration at the resolved path and its journal."""
+    config = load_config(path)
+    config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(sqlite3.connect(config.database)) as db:
+        yield config, db
+
+
+def status(args):
+    """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it. The
+    intake is shown whatever else fails; a summary that cannot be read or serialised is reported as unavailable."""
+    result = {"localIntake": intake.describe()}
+    try:
+        config = load_config(args.config.resolve())
+    except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.
+        result.update(configError=f"Engineer configuration unavailable ({type(error).__name__})",
+                      summaryError="Engineer journal summary unavailable without a valid configuration")
+    else:
+        result["skippedUnits"] = list(config.skipped_units)
+        try:
+            summary = jobs.summary_at(config.database)
+            json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as error:
+            result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
+        else:
+            result.update(summary)
+    print(json.dumps(result))
+
+
+def passes(args, once):
+    """Run repair passes under the check lock. Only the long-running service starts local request intake."""
+    with opened(args.config.resolve()) as (config, db), (config.state_dir / "check.lock").open("a") as lock:
+        if not once:
+            intake.start(config.database)
+        run_passes(Engineer(db, Fleet(config), config), lock, once=once)
+
+
+def model_worker(args):
+    path = args.config.resolve()
+    with opened(path) as (config, db):
+        check_model_settings(path)  # Only the worker needs the model settings.
+        jobs.ModelWorker(Journal(db), Fleet(config), config, path).loop()
+
+
+VERBS = {"run": lambda args: passes(args, once=False), "check": lambda args: passes(args, once=True),
+         "status": status, "model-worker": model_worker}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("verb", choices=("run", "check", "status"))
+    parser.add_argument("verb", choices=VERBS)
     parser.add_argument("--config", type=Path, default=ENGINEER_CONFIG)
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.verb != "status":
         require(args.config == ENGINEER_CONFIG and not ENGINEER_CONFIG.is_symlink(),
                 f"Engineer repairs require the installed configuration at {ENGINEER_CONFIG}")
-    config = load_config(args.config)
-    directory = config.state_dir
-    database = directory / "engineer.sqlite3"
-    if args.verb == "status":
-        print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
-        return
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
-        run_passes(Engineer(db, Fleet(config), config), lock, once=args.verb == "check")
+    VERBS[args.verb](args)
 
 
 if __name__ == "__main__":

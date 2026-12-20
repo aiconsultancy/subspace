@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
+from engineer_model import (MODEL_WORKER, APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault, Transition, UnitAssessment, number, runs)
 from fleet_sections import UNITS
 from fleet_validate import PROXY_PORT, UNIT, Invalid, argument, fleet_member_id, irc_account_name, mapping, port, require
@@ -100,6 +100,9 @@ def classify(name, props, now, job, job_type=None) -> UnitAssessment:
     """The unit's health and transition from one systemd sample. `now` is monotonic seconds, `job` means timer job,
     and `job_type` is from list-jobs if the queued ID could be matched."""
     load, state = props.get("LoadState"), props.get("ActiveState")
+    if name == MODEL_WORKER:
+        return UnitAssessment(fault=None if state == "active" else
+                              Fault(name, "not active", "observed service is not running", Action.WATCH))
     oneshot = props.get("Type") == "oneshot"
     loaded = load == "loaded"
     if loaded and job:

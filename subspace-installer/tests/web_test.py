@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import mockups  # noqa: E402
 import network  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
+import people  # noqa: E402
 import web  # noqa: E402
 
 
@@ -278,29 +279,35 @@ class FileTests(unittest.TestCase):
 class HostTests(unittest.TestCase):
     sites = web.config([site()], UPSTREAMS, RESERVED)
 
+    def test_a_stalled_socket_probe_fails_with_a_bounded_timeout(self):
+        expired = subprocess.TimeoutExpired("ss", timeout=5)
+        with patch.object(web.subprocess, "run", side_effect=expired) as run, \
+                self.assertRaisesRegex(Invalid, "Cannot list the listening sockets"):
+            web.listening()
+        self.assertEqual(run.call_args.kwargs["timeout"], 5)
+
     def test_an_address_the_vm_lacks_or_a_taken_port_is_refused(self):
         with patch.object(web, "owned", return_value=False), \
                 self.assertRaisesRegex(Invalid, "Site fleet-api: this VM does not have the address 10.20.0.6"):
-            web.check_host(self.sites)
+            web.check_listeners(self.sites)
         overlay = web.config([site(address="127.0.0.1", port=18444, overlayUser="subspace-missing-router",
                                    allow=["127.0.0.1/32"])], UPSTREAMS, RESERVED)
-        with patch.object(web, "owned", return_value=True), \
-                self.assertRaisesRegex(Invalid, "overlayUser subspace-missing-router is not a Linux account"):
-            web.check_host(overlay)
+        with self.assertRaisesRegex(Invalid, "overlayUser subspace-missing-router is not a Linux account"):
+            people.overlay_uids(people.overlay_users(overlay), people.Accounts())
         ss = ("LISTEN 0 511 10.20.0.6:443 0.0.0.0:* users:((\"httpd\",pid=123,fd=6)) uid:0 ino:1 sk:1\n"
               "LISTEN 0 511 [::]:80 [::]:* uid:0 ino:2 sk:2\n")
         with patch.object(web, "owned", return_value=True), \
                 patch.object(web.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ss, "")):
             self.assertEqual(web.listening()[1], ("::", 80, None, 0))
             with self.assertRaisesRegex(Invalid, r"httpd \(root\) already listens on 10.20.0.6:443"):
-                web.check_host(self.sites)
+                web.check_listeners(self.sites)
         accounts = {0: "root", 33: "www-data", 997: "ss-fleet-officer-code", 999: "ss-fleet-web", 1001: "ss-ouzel"}
 
         def check(line):
             with patch.object(web, "owned", return_value=True), \
                     patch.object(web.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, line, "")), \
                     patch.object(web.pwd, "getpwuid", side_effect=lambda uid: SimpleNamespace(pw_name=accounts[uid])):
-                web.check_host(self.sites)
+                web.check_listeners(self.sites)
 
         refused = [
             ("LISTEN 0 4096 *:443 *:* uid:33", r"another process \(www-data\) already listens on \*:443"),
@@ -527,7 +534,7 @@ class MigrationTests(unittest.TestCase):
 class ActivationTests(unittest.TestCase):
     def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False, reload_pending=False,
                  engineer_off=False, assert_intact=False, direct=False, links=False, lost_link=False, retry=False,
-                 unit_read=0):
+                unit_read=0, collector_disable_fails=False):
         """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -588,6 +595,7 @@ engineer_unit_names=({engineer_unit})
 systemctl() {{
     if [[ $1 == list-jobs || $1 == list-units ]]; then return 0; fi
     echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi
+    if {str(collector_disable_fails).lower()} && [[ $1 == disable && $* == *usage-collect* ]]; then return 1; fi
     if [[ $1 == enable ]] && {str(links).lower()}; then
         mkdir -p -- "{wants.parent}"
         ln -sfn -- "{unit_dir / units[0]}" "{wants}"
@@ -631,6 +639,7 @@ echo activated
             if direct:
                 result.collector_files = [(root / "systemd" / unit).exists() for unit in collector_units]
                 result.retired_list = (root / "etc/retired-units").exists()
+                result.pending = (root / "pending").exists()
             if engineer_off and no_systemd:
                 self.assertTrue((unit_dir / engineer_unit).is_file())
                 self.assertTrue((root / "etc/engineer.json").is_file())
@@ -741,8 +750,28 @@ echo activated
         retire = lines.index("systemctl disable --no-reload -- subspace-fleet-usage-collect.service "
                              "subspace-fleet-usage-collect.timer")
         self.assertLess(cutover, retire)
+        self.assertLess(retire, lines.index("systemctl restart -- subspace-fleet-firewall.service "
+                                            "subspace-fleet-web.service subspace-fleet-proxy.service"))
         self.assertEqual(result.collector_files, [False, False])
         self.assertFalse(result.retired_list)
+        # An unrelated unit's restart fails: the collector is already retired, and the list stays for the next run.
+        result = self.activate(pending=True, direct=True, share=0, failing="restart")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.collector_files, [False, False])
+        self.assertTrue(result.retired_list)
+
+    def test_collector_disable_failure_after_cutover_still_restarts_the_fleet(self):
+        result = self.activate(pending=True, direct=True, share=0, collector_disable_fails=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not retire the usage collector after cutover", result.stderr)
+        self.assertLess(result.stdout.index("python3 activate-proxy"), result.stdout.index(
+            "systemctl disable --no-reload -- subspace-fleet-usage-collect.service"))
+        self.assertLess(result.stdout.index("systemctl disable --no-reload -- subspace-fleet-usage-collect.service"),
+                        result.stdout.index("systemctl restart -- subspace-fleet-firewall.service "
+                                            "subspace-fleet-web.service subspace-fleet-proxy.service"))
+        self.assertEqual(result.collector_files, [True, True])
+        self.assertTrue(result.retired_list)
+        self.assertTrue(result.pending)
 
     def test_reload_or_enable_failure_leaves_the_live_proxy_and_collector_alone(self):
         for failing in ("daemon-reload", "enable"):

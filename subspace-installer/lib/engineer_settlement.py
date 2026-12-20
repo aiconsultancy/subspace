@@ -1,8 +1,10 @@
 """Model settlement and retirement. Retirement leaves the retry row: another escalation waits for expiry on a healthy pass."""
 
-from engineer_model import RETIRABLE, JobKind, JobState, ModelStatus, Outcome, ModelSettlement
+from dataclasses import dataclass
+from engineer_model import PROXY, PROXY_CHECK, RETIRABLE, JobKind, JobState, ModelStatus, Outcome, ModelSettlement
 
 
+PRELAUNCH_DELAY = 60
 BACKOFF = (300, 900, 3600)
 
 
@@ -42,3 +44,39 @@ def retirement(job, scan):
     if scan.restored(job.target):
         return "cleared" if job.state is JobState.HELD else "cleared before launch"
     return None
+
+
+@dataclass(frozen=True)
+class Launch:
+    """Claim the job and start an attempt."""
+
+
+@dataclass(frozen=True)
+class Defer:
+    """Try again after delay seconds; reason is shown in status, and scan_failed counts toward the scan limit."""
+    delay: int
+    reason: str
+    scan_failed: bool = False
+
+
+@dataclass(frozen=True)
+class Retired:
+    """Close the job without an attempt, for reason (retirement)."""
+    reason: str
+
+
+def admission(job, scan, stale_attempt=False):
+    """Whether a queued job may start an attempt now, from scan, the pass just made (None if it failed), and whether
+    an earlier attempt's state could not be cleared away. No I/O."""
+    if scan is None:
+        return Defer(scan_retry_after(job), "fleet scan failed", scan_failed=True)
+    if reason := retirement(job, scan):
+        return Retired(reason)
+    if job.kind is JobKind.FAULT and job.target not in scan.faults:
+        return Defer(PRELAUNCH_DELAY, "target clear; waiting for it to stay so")
+    # The model reaches its provider only through the proxy: never spend an attempt while it is down or unknown.
+    if scan.endpoints.get(PROXY_CHECK) is not True or PROXY in scan.faults:
+        return Defer(PRELAUNCH_DELAY, "model proxy down or unknown")
+    if stale_attempt:
+        return Defer(PRELAUNCH_DELAY, "an earlier attempt's state could not be removed")
+    return Launch()

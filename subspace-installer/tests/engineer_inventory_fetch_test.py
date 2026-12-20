@@ -267,6 +267,55 @@ Path(sys.argv[1]).write_text(str(child.pid))
                 self.assertRaisesRegex(inv.FetchError, "cache is quarantined"), cache.locked(oss):
             self.fail("the next run must not reuse the cache")
 
+    def test_a_sigterm_recorded_between_commands_starts_no_further_git(self):
+        # Between grouped commands only locked()'s handler runs: what it records stops the next command from starting.
+        oss = url(self.fx.subspace_oss)
+        for step in ("check_quarantine", "prepare_repository"):
+            with self.subTest(step=step):
+                root = self.fx.root / f"between-{step}"
+                root.mkdir(mode=0o700)
+                previous, started = signal.getsignal(signal.SIGTERM), []
+
+                def runner(args, env=None, **options):
+                    started.append(args)
+                    return git_reader.run(args, env, **options)
+
+                cache = SourceCache(root, runner, schemes=("file",))
+                real = getattr(SourceCache, step)
+
+                def terminated(*args, real=real):
+                    result = real(cache, *args)
+                    signal.raise_signal(signal.SIGTERM)
+                    return result
+
+                with patch.object(cache, step, side_effect=terminated), \
+                        self.assertRaises(git_reader.Terminated) as stopped:
+                    cache.merge_base(oss, self.fx.u2, oss)
+                self.assertEqual(stopped.exception.code, 143)
+                self.assertFalse(any("fetch" in args for args in started), started)
+                self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+                with SourceCache(root, Runner(), schemes=("file",)).locked(oss):
+                    pass  # The lock was released.
+
+    def test_a_failed_quarantine_write_is_reported_even_with_a_sigterm_pending(self):
+        oss = url(self.fx.subspace_oss)
+        root = self.fx.root / "unrecorded"
+        root.mkdir(mode=0o700)
+
+        def stuck(args, env=None, **options):
+            if "--filter=tree:0" in args:
+                raise git_reader.GroupUncertain(123456)
+            return git_reader.run(args, env, **options)
+
+        def full(_fd):
+            signal.raise_signal(signal.SIGTERM)
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        cache = SourceCache(root, stuck, schemes=("file",))
+        with patch("engineer_source_cache.os.fsync", side_effect=full), \
+                self.assertRaisesRegex(inv.FetchError, "could not use the source cache: No space left on device"):
+            cache.merge_base(oss, self.fx.u2, oss)
+
     def test_sigterm_with_an_unconfirmed_group_syncs_quarantine_and_exits_143(self):
         root = self.fx.root / "signal-quarantine"
         root.mkdir(mode=0o700)
