@@ -860,6 +860,8 @@ def prepared_stage(config_path, secrets_path):
     import runtime
     import stargate_source
 
+    baseline = WORK / "local-installed-baseline.json"
+    runtime.write_private(baseline, json.dumps(runtime.installed_inputs()).encode())
     generation = runtime.applied_stargate()
     source = stargate_source.read_checkout(generation)
     checkout, stage = WORK / "local-checkout", WORK / "local-stage"
@@ -875,7 +877,7 @@ def prepared_stage(config_path, secrets_path):
                        check=True)
     (checkout / stargate_source.RECEIPT).write_text(f"{source.repo}\n{source.ref}\n{source.release}\n")
     subprocess.run(["/installer/install.sh", "prepare-stargate", str(checkout), str(stage), "--config",
-                    str(config_path), "--secrets", str(secrets_path)], check=True)
+                    str(config_path), "--secrets", str(secrets_path), "--installed-baseline", str(baseline)], check=True)
     subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "publish-stargate", str(stage)], check=True)
     return stage
 

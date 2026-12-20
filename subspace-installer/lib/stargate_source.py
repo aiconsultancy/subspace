@@ -259,6 +259,9 @@ def copy_checkout(ref, original, directory, *, prepared=False):
             "The staged Stargate checkout needs self-contained Git metadata.")
     require((metadata / "HEAD").read_text().strip() == ref, "The staged Stargate checkout does not match the selected source.")
     git(directory, "init", "--quiet")
+    # A packed replacement can change what Git checks out without changing the selected commit ID.
+    require(not git(directory, "--no-replace-objects", "for-each-ref", "refs/replace/"),
+            "The staged Stargate checkout contains replacement refs.")
     git(directory, "read-tree", ref)
 
 

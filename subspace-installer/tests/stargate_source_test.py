@@ -50,6 +50,13 @@ class SourceTest(SourcePreflightCase):
         with self.assertRaisesRegex(runtime.Invalid, "changed since preflight"):
             source_tools.verify_staged(REPO, self.commit, stage.path)
 
+    def test_import_rejects_packed_replacement_refs(self):
+        stage = stage_stargate(REPO, self.commit, self.root / "stage")
+        self.git(stage.path, "update-ref", "refs/replace/" + "a" * 40, self.commit)
+        self.git(stage.path, "pack-refs", "--all")
+        with self.assertRaisesRegex(runtime.Invalid, "replacement refs"):
+            source_tools.import_checkout(REPO, self.commit, stage.path, self.root / "owned")
+
     def test_import_verifies_the_owned_copy_not_the_original_index(self):
         stage = stage_stargate(REPO, self.commit, self.root / "stage")
         with patch.object(source_tools, "CA_BUNDLE", self.root / "missing-ca"):
