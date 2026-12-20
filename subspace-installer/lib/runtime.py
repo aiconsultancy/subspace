@@ -34,13 +34,11 @@ import engineer_admission
 import engineer_grant
 import engineer_install
 import engineer_model
-import fleet_checkout
 from fleet_proxy import PROXY_KEY_ENV
 import fleet_records
-from fleet_validate import (COMMIT_SHA, GIT_URL, LINUX_USER, PROXY_PORT, Invalid, absolute, channel, checked_name,
-                            fleet_member_id, fleet_slug, host, irc_account_name, port, require, secret_text)
-from github_policy import github_repository, officer_github_repositories
+import fleet_checkout
 import irc_accounts
+from github_policy import github_repository, officer_github_repositories
 import memory
 import mockups
 import network
@@ -53,6 +51,8 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
+from fleet_validate import (COMMIT_SHA, GIT_URL, LINUX_USER, PROXY_PORT, Invalid, absolute, channel, checked_name,
+                            fleet_member_id, fleet_slug, host, irc_account_name, port, require, secret_text)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -1381,7 +1381,6 @@ def engineer_options(value):
     value = fields(value, "engineer", allowed)
     if (users := engineer_admission.policy(value)) is None:
         return None
-    require(all(not name.startswith("ss-") for name in users), "engineer.requestUsers cannot name fleet service users.")
     return {**value, "requestUsers": sorted(users)}
 
 
@@ -2216,15 +2215,6 @@ def json_text(data):
 def mark_install_pending():
     if TRACK_INSTALL_CHANGES.get():
         (STATE / "pending").touch()
-
-
-def remove(path):
-    """Remove path if it is there, with the removal on disk."""
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return
-    sessions.sync_directory(path.parent)
 
 
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
@@ -5856,19 +5846,17 @@ def compose(args):
 def check_hosts(cfg, requests, *, strict):
     """The host identity preflight prepare, plan and grant-requests make: every person and model proxy resolved, with
     requests the local requesters (fresh, or retained on reapply), none a registered fleet service's UID (strict: the
-    registry must be readable) or a proxy's, and the loopback gateway's account none of them. Returns the fleet's
-    HumanUids."""
+    registry must be readable) or a proxy's, and the loopback gateway's account none of them."""
     humans = people.human_uids(cfg, requests)
     services = people.fleet_service_uids(STATE, strict=strict)
     people.check_people(humans, services, web.overlay_uids(cfg["sites"]))
     if local_gateway := cfg["loopbackGateway"]:
-        web.gateway_uid(local_gateway, cfg["sites"], people.gateway_protected(humans, services, humans.requests))
+        web.gateway_uid(local_gateway, cfg["sites"], people.gateway_protected(humans.firewall, services, requests))
     try:
-        engineer_grant.encode(humans.requests)  # The checked encoder, without publishing (grant_requests).
+        engineer_grant.encode(requests)  # The checked encoder, without publishing (grant_requests).
     except ValueError:
         raise Invalid("The local Engineer request grant cannot be written: it must fit "
                       f"{engineer_grant.LIMIT} bytes and name valid UIDs and accounts.") from None
-    return humans
 
 
 def checked_config(directory):
@@ -5880,14 +5868,13 @@ def checked_config(directory):
 
 def grant_requests(tail):
     """At the install's success boundary, before it clears pending: publish the local request grant from the
-    installed fleet.json, checked again (check_hosts). Uninstall revokes; a repair can only retain admissions."""
-    require(tail in ([], ["--reapply"], ["--revoke"]), "grant-requests takes only --reapply or --revoke.")
-    grant = {}
-    if tail != ["--revoke"]:
-        cfg = checked_config(ETC)
-        grant = check_hosts(cfg, configured_requests(cfg, reapply=tail == ["--reapply"]), strict=True).requests
-    engineer_admission.publish(grant, lambda path, text: write(path, text, 0o644, pending=False, durable=True),
-                               path=ETC / engineer_grant.FILENAME)
+    prepared fleet and secrets snapshot, against current host identities. A repair can only retain admissions."""
+    tail, reapply = reapply_args(tail)
+    require(len(tail) == 1 and not tail[0].startswith("--"), "grant-requests takes STAGE [--reapply].")
+    cfg = checked_config(Path(tail[0]))
+    requests = configured_requests(cfg, reapply=reapply)
+    check_hosts(cfg, requests, strict=True)
+    engineer_admission.publish(requests, path=ETC / engineer_grant.FILENAME)
 
 
 def configured_requests(cfg, *, reapply):

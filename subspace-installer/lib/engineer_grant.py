@@ -69,3 +69,11 @@ def load(path):
     if len(raw) > LIMIT:
         raise ValueError("The local request grant is too large")
     return decode(raw.decode("utf-8"))
+
+
+def effective(path=None):
+    """An absent or invalid grant admits nobody. Use load for diagnostics."""
+    try:
+        return load(PATH if path is None else path) or {}
+    except ValueError:
+        return {}

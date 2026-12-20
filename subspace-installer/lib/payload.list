@@ -32,6 +32,7 @@ lib/engineer_install.py lib/engineer_install.py 0755
 lib/people.py lib/people.py 0644
 lib/engineer_grant.py lib/engineer_grant.py 0644
 lib/engineer_admission.py lib/engineer_admission.py 0644
+lib/request-grant.sh lib/request-grant.sh 0644
 lib/engineer_launcher.py lib/engineer_launcher.py 0755
 lib/engineer_systemd.py lib/engineer_systemd.py 0755
 lib/engineer-shell lib/engineer-shell 0755

@@ -86,7 +86,6 @@ def officer_secrets(*extra):
     }}
 
 
-
 class CrewMappingPolicyTests(unittest.TestCase):
     def test_only_the_rear_admiral_gets_the_tool_when_the_fleet_api_is_enabled(self):
         config = example_config()
@@ -4319,6 +4318,8 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertTrue((state / "pending").exists())
             self.assertNotIn(skill, manifest.read_text())
             self.assertIn("lib/payload.list", manifest.read_text())
+            self.assertIn("lib/request-grant.sh", manifest.read_text())
+            self.assertEqual((app / "lib/request-grant.sh").read_bytes(), (here / "lib/request-grant.sh").read_bytes())
             # The manifest checks the payload it was made from, as a repair checks a bootstrap against it.
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
             self.assertEqual((app / "lib/runtime.py").read_bytes(), (here / "lib/runtime.py").read_bytes())

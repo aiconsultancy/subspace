@@ -227,9 +227,7 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
         uid = credentials(conn)
         # Authorise before the client sends its body: the peer's UID, and the name it has now, as the grant in
         # effect now names it. No claimed identity is consulted.
-        grant = {}
-        with suppress(ValueError):
-            grant = engineer_grant.load(grant_path) or {}
+        grant = engineer_grant.effective(grant_path)
         if uid not in grant or account_name(uid) != grant[uid]:
             reply(conn, HELLO, Reply.NOT_AUTHORISED)
             return False

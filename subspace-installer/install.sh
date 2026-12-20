@@ -148,37 +148,12 @@ acquire_install_lock() {
         exit "$code"
     fi
 }
-fail_closed_request_grant() {
-    local grant=$etc/engineer-requests.json code
-    [[ -e $grant || -L $grant ]] || return 0
-    # A previous installation can still narrow using its own standalone reader. If no reader can run, the
-    # absent grant refuses everyone rather than retaining stale admissions (including any unverified root pair).
-    if command -v python3 >/dev/null && [[ -f $app/lib/engineer_admission.py ]]; then
-        if python3 -B "$app/lib/engineer_admission.py" narrow /dev/null; then return 0
-        else code=$?; [[ $code != 2 ]] || return 0; fi
-    fi
-    rm -f -- "$grant"
-}
+# shellcheck source-path=SCRIPTDIR source=lib/request-grant.sh
+. "$here/lib/request-grant.sh"
 acquire_install_lock /run/lock/subspace-fleet.lock
 scratch=$(mktemp -d) || { fail_closed_request_grant; die 'Could not stage fleet inputs.'; }
 if [[ $action != uninstall ]]; then
-    # Narrow and prepare must see the same policy. Later edits to the source file are for the next install.
-    if [[ ! -f $config ]] || ! install -m 0600 -- "$config" "$scratch/input-fleet.json"; then
-        fail_closed_request_grant
-        die 'Could not snapshot the fleet config; supply a regular file with --config.'
-    fi
-    config=$scratch/input-fleet.json
-    if command -v python3 >/dev/null; then
-        if python3 -B "$here/lib/engineer_admission.py" narrow "$config"; then :
-        else
-            code=$?
-            [[ $code == 2 ]] || fail_closed_request_grant
-            exit "$code"
-        fi
-    elif [[ -e $etc/engineer-requests.json || -L $etc/engineer-requests.json ]]; then
-        fail_closed_request_grant
-        die 'Install Python 3 to check the local Engineer request grant.'
-    fi
+    stage_request_config
     check_secrets_directory
 fi
 if ! "$no_systemd"; then
@@ -250,7 +225,7 @@ uninstall() {
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
     revoke_engineer_sudo
-    python3 "$runtime" grant-requests --revoke
+    revoke_request_grant
     rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
@@ -649,8 +624,6 @@ summary=(memory-summary)
 if "$no_systemd"; then summary+=(no-systemd); fi
 python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
 if ! "$no_systemd"; then
-    # Publish local Engineer request admissions, checked again, while a failure still leaves the install pending.
-    python3 "$app/lib/runtime.py" grant-requests "${grant_options[@]}"
-    rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
+    publish_request_grant "${grant_options[@]}"
 fi
 printf 'Fleet installation complete.\n'

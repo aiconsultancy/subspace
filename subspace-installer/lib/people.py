@@ -35,18 +35,15 @@ def slack_model_proxy_uids(cfg, requesters):
 
 
 @dataclass(frozen=True)
-class HumanUids:
-    """The fleet's people as the kernel names them: the dashboard operators' UIDs; the local requesters,
-    as {UID: canonical passwd name}; and the Slack participants' model proxy UIDs, which are no person's."""
+class FirewallPeople:
     operators: set[int]
-    requests: dict[int, str]
     proxies: set[int]
 
 
 @dataclass(frozen=True)
-class FirewallPeople:
-    operators: set[int]
-    proxies: set[int]
+class HumanUids:
+    firewall: FirewallPeople
+    requests: dict[int, str]  # UID to canonical passwd name
 
 
 def operator_uids(cfg):
@@ -55,7 +52,7 @@ def operator_uids(cfg):
 
 def human_uids(cfg, requests):
     """The fleet's people with requests, the checked local requesters (fresh, or retained on reapply)."""
-    return HumanUids(operator_uids(cfg), requests, slack_model_proxy_uids(cfg, requests.values()))
+    return HumanUids(FirewallPeople(operator_uids(cfg), slack_model_proxy_uids(cfg, requests.values())), requests)
 
 
 def firewall_uids(cfg):
@@ -64,11 +61,11 @@ def firewall_uids(cfg):
     return FirewallPeople(operator_uids(cfg), slack_model_proxy_uids(cfg, ()))
 
 
-def check_people(humans, services, overlays=None):
+def check_people(humans, services, overlays):
     """Keep people separate from fleet services and model proxies, and requesters separate from site overlays."""
-    for uid, user in (overlays or {}).items():
+    for uid, user in overlays.items():
         require(uid not in humans.requests, f"A site's overlayUser {user} shares a UID with an Engineer request user.")
-    check_service_uids(humans.operators | set(humans.requests), services | humans.proxies)
+    check_service_uids(humans.firewall.operators | set(humans.requests), services | humans.firewall.proxies)
 
 
 def check_service_uids(people, services):
@@ -76,10 +73,10 @@ def check_service_uids(people, services):
             "Fleet service and model proxy UIDs cannot be operators or Engineer request users.")
 
 
-def gateway_protected(humans, services, requests=()):
+def gateway_protected(firewall, services, requests=()):
     """The UIDs the loopback gateway's account may never be: root, the fleet's people, its model proxies and its
     services."""
-    return {0, *humans.operators, *requests, *humans.proxies, *services}
+    return {0, *firewall.operators, *requests, *firewall.proxies, *services}
 
 
 def fleet_service_uids(state, *, strict):
