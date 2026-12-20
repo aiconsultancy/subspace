@@ -625,7 +625,7 @@ def web_server(name, uid):
     return account_name(uid) in (USER, *REPLACED_ACCOUNTS) and name in (None, "caddy")
 
 
-def check_host(sites):
+def check_host(sites, *, deferred_overlay_user=None):
     """Refuse an address this VM does not have, an overlay account it does not have, and a port another process
     already listens on there."""
     if not sites:
@@ -636,7 +636,8 @@ def check_host(sites):
             try:
                 pwd.getpwnam(user)
             except KeyError:
-                raise Invalid(f"Site {site['name']}: overlayUser {user} is not a Linux account on this VM.") from None
+                if user != deferred_overlay_user:
+                    raise Invalid(f"Site {site['name']}: overlayUser {user} is not a Linux account on this VM.") from None
     sockets = listening()
     for site in sites:
         for host, number, name, uid in sockets:

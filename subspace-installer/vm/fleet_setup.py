@@ -32,6 +32,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from dataclasses import dataclass
+import fcntl
 import hashlib
 from ipaddress import ip_address
 import json
@@ -105,7 +106,7 @@ UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 VAULT = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]")
 # The local demo's overlay node (vm/local-demo-network.sh), which forwards the overlay's HTTPS port to the
 # fleet's web server, the only account besides root and the operators that may reach the demo API's site.
-LOCAL_DEMO_NETWORK_USER = "subspace-local-network"
+LOCAL_DEMO_NETWORK_USER = runtime.DEMO_OVERLAY_USER
 LOCAL_DEMO_CA = ("local-demo-ca.crt", "local-demo-ca.key")
 LOCAL_DEMO_LEAF_DAYS = 825
 LOCAL_DEMO_RENEW_SECONDS = 30 * 86400
@@ -238,13 +239,14 @@ def write_json(path, data):
     write_private(path, json.dumps(data, indent=2, sort_keys=False) + "\n")
 
 
-def run(*args, check=True, capture=False, env=None, input_text=None, timeout=None, keep_stdin=True, cwd=None):
+def run(*args, check=True, capture=False, env=None, input_text=None, timeout=None, keep_stdin=True, cwd=None, pass_fds=()):
     """keep_stdin=False gives the command no standard input (unless input_text is its input), so it cannot read
     on from setup's own: a script piped to 'subspace-setup token' over SSH, say."""
     stdin = subprocess.DEVNULL if input_text is None and not keep_stdin else None
     try:
         result = subprocess.run([str(arg) for arg in args], check=False, text=True, env=env, input=input_text,
-                                stdin=stdin, stdout=subprocess.PIPE if capture else None, timeout=timeout, cwd=cwd)
+                                stdin=stdin, stdout=subprocess.PIPE if capture else None, timeout=timeout, cwd=cwd,
+                                pass_fds=pass_fds)
     except subprocess.TimeoutExpired:
         raise SetupError(f"{Path(str(args[0])).name} {args[1] if len(args) > 1 else ''} did not finish within "
                          f"{timeout} seconds.") from None
@@ -2217,13 +2219,15 @@ def installer_plan(config, secrets, staged, *, secrets_dir=None, audit=None, qui
         return runtime.PlanResult.parse(json.loads(result.read_text()))
 
 
-def installer_prepare(config, secrets, staged, output, *, secrets_dir=None, audit=None, quiet=False):
+def installer_prepare(config, secrets, staged, output, *, secrets_dir=None, audit=None, quiet=False, demo=False):
     """Prepare the run with explicit inputs, and read the private handoff."""
     args = ["prepare-stargate", staged.path, output, "--config", config, "--secrets", secrets]
     if secrets_dir:
         args += ["--secrets-dir", secrets_dir]
     if audit:
         args += ["--audit-identity", audit]
+    if demo:
+        args.append("--defer-demo-overlay-user")
     say("preparing the fleet installer inputs and Stargate generation")
     run(INSTALLER / "install.sh", *args, capture=quiet)
     handoff = runtime.PreparedInstall.parse(output)
@@ -2231,14 +2235,15 @@ def installer_prepare(config, secrets, staged, output, *, secrets_dir=None, audi
     return handoff
 
 
-def installer_apply(prepared, late):
+def installer_apply(prepared, late, lock_fd):
     """Apply the prepared install, giving it only the values the local API produced after prepare."""
     args = ["apply-prepared", prepared.directory]
     if late:
         runtime.write_private(prepared.late_path, json.dumps(late).encode())
         args.append(prepared.late_path)
     say("applying the prepared fleet installation")
-    run(INSTALLER / "install.sh", *args)
+    run(INSTALLER / "install.sh", *args, pass_fds=(lock_fd,),
+        env={**os.environ, "SUBSPACE_INSTALL_LOCK_FD": str(lock_fd)})
 
 
 @contextlib.contextmanager
@@ -2366,7 +2371,7 @@ def configure_decision_outcome_dms(answers, rear, features):
         require(mode == "auto",
                 "Decision outcome DMs need an OpenCode rear admiral. Pass --no-decision-outcome-dms to opt out.")
         return
-    if mode == "auto" and not runtime.decision_dms_supported(features, planned_dispatch(answers, previous, api)):
+    if mode == "auto" and not runtime.decision_dms_supported(features, planned_dispatch(answers, previous, api), signed=True):
         say("Leaving decision outcome DMs off: this Stargate lacks compatible decision DMs or morning summary support.")
         return
     answers["decisionOutcomeDms"] = True
@@ -2439,11 +2444,11 @@ def finished_inputs(checked, late):
         config, private, _ = runtime.completed_inputs(checked.prepared, late)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
-    def live_path(key):
+    def live_path(key, _relative):
         submitted = Path(checked.file_paths[key])
         return INPUTS / submitted.relative_to(checked.inputs) if submitted.is_relative_to(checked.inputs) else submitted
 
-    return runtime.rebase(config, live_path), private
+    return runtime.rebase_submitted(config, live_path), private
 
 
 def registration_inputs(checked, late):
@@ -2489,7 +2494,7 @@ def select(answers, members, *, real, directory, renaming=False):
         args = config_path, secrets_path, stargate
         options = dict(secrets_dir=secrets_dir, audit=audit, quiet=renaming)
         if real:
-            prepared = installer_prepare(*args, directory.with_name("candidate"), **options)
+            prepared = installer_prepare(*args, directory.with_name("candidate"), **options, demo=answers.get("localDemo", False))
             return Preflight(prepared, prepared.plan, prepared.config(), prepared.secrets(), paths, INPUTS, store, hook)
         return Preflight(None, installer_plan(*args, **options), config, private, paths, INPUTS, store, hook)
 
@@ -4177,7 +4182,25 @@ def setup_lock():
     return setup_inputs.lock(SETUP_LOCK, lambda: say("waiting for another subspace-setup run on this VM to finish"))
 
 
-def staged_configure(args, *, checked=None):
+@contextlib.contextmanager
+def installer_cutover(prepared):
+    """Check freshness under the installer's lock, retaining its open description through the apply child."""
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    with os.fdopen(os.open(runtime.INSTALL_LOCK, flags, 0o600), "r+") as lock:
+        info = os.fstat(lock.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+                "The fleet installer lock must be a protected regular file owned by the installer account.")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            runtime.require(runtime.PreparedInstall.parse(prepared.directory) == prepared,
+                            "The installer handoff changed after prepare. Re-run setup.")
+            runtime.check_prepared(prepared, verify_source=True)
+        except runtime.Invalid as error:
+            raise SetupError(str(error)) from None
+        yield lock.fileno()
+
+
+def staged_configure(args, *, checked=None, installer_fd=None):
     """Configure with the fleet's inputs copied: a dry run discards its copy; a real run publishes its own once the
     installer's check has passed (configure), and works on the live inputs from then on."""
     global INPUTS, GUARD
@@ -4186,7 +4209,7 @@ def staged_configure(args, *, checked=None):
         INPUTS = Path(scratch) / "inputs"
         try:
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            return prepare_configuration(args, staging, Path(scratch), checked)
+            return prepare_configuration(args, staging, Path(scratch), checked, installer_fd)
         finally:
             INPUTS, GUARD = live, None
 
@@ -4256,7 +4279,7 @@ def setup(args):
     return staged_configure(args)
 
 
-def prepare_configuration(args, staging, scratch, checked: Preflight | None):
+def prepare_configuration(args, staging, scratch, checked: Preflight | None, installer_fd=None):
     INPUTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(INPUTS, 0o700)
     saved = read_json(INPUTS / "answers.json", {})
@@ -4328,15 +4351,18 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None):
         problems += local_name_problems(answers, members, api_reader(answers))
     require_names(problems)
     if checked is None:
-        if answers.get("localDemo") and not args.dry_run:
-            local_demo_network_user()
         checked = select(answers, members, real=not args.dry_run, directory=scratch / "stargate")
     plan = checked.plan
     teams_user = plan.teams_user
     check_teams_metadata_user(answers, teams_user)
     if not args.dry_run:
         answers["stargate"] = checked.prepared.source.pin()  # The resolved pin is saved; the request was this run's.
-        return configure(args, staging, checked, answers, saved, members, ingress, certificates, operator, record)
+        cutover = installer_cutover(checked.prepared) if installer_fd is None else contextlib.nullcontext(installer_fd)
+        with cutover as lock_fd:
+            staging.require_unchanged()
+            if answers.get("localDemo"):
+                local_demo_network_user()
+            return configure(args, staging, checked, answers, saved, members, ingress, certificates, operator, record, lock_fd)
     if ingress:
         save_answers(answers)
     else:
@@ -4353,7 +4379,7 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None):
     say("dry run complete; nothing on this VM changed")
 
 
-def configure(args, staging, checked: Preflight, answers, saved, members, ingress, certificates, operator, record):
+def configure(args, staging, checked: Preflight, answers, saved, members, ingress, certificates, operator, record, lock_fd):
     global INPUTS, GUARD
     plan = checked.plan
     teams_user = plan.teams_user
@@ -4387,7 +4413,9 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
     GUARD = setup_inputs.Guard(INPUTS, INSTALL_INPUTS, staging.published)
     config_path, secrets_path = INPUTS / FLEET_CONFIG, INPUTS / FLEET_SECRETS
     if certificates:
-        certificates = officer_certificates(members, generate=False)
+        certificates = {person["account"]: (checked.prepared.irc_bundle_path(person["id"]),
+                                           runtime.irc_fingerprint(checked.prepared.irc_bundle(person["id"]), person["id"]))
+                        for person in members}
         if not answers.get("managedSharedIrc"):
             # Printed only now that the certificates they bind are the fleet's.
             for line in certificate_lines(answers, certificates):
@@ -4482,7 +4510,7 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
         write_fleet(config_path, config)
         write_json(secrets_path, private)
         GUARD = None
-        installer_apply(checked.prepared, late)
+        installer_apply(checked.prepared, late, lock_fd)
         # What was installed, which every later step goes by.
         installed = read_json(FLEET_ETC / FLEET_CONFIG, {}) or {}
         if not answers["api"]:
@@ -4587,7 +4615,7 @@ def local_demo_network_user():
         run("useradd", "--system", "--user-group", "--home-dir", f"/var/lib/{LOCAL_DEMO_NETWORK_USER}",
             "--shell", "/usr/sbin/nologin", LOCAL_DEMO_NETWORK_USER)
         say(f"created the local demo's overlay account {LOCAL_DEMO_NETWORK_USER} (a system account with no home), "
-            "which the fleet installer's check needs; it stays if this run is refused, and the next run uses it")
+            "which the fleet's local demo site needs")
 
 
 def local_demo_api_tls(folder):
@@ -4806,8 +4834,8 @@ def rename_officers(argv):
     args = rename_parser().parse_args(argv)
     INPUTS = Path(args.inputs)
     require(args.dry_run or os.geteuid() == 0, "Run subspace-setup as root (sudo).")
-    with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-rename-source-") as scratch:
-        return rename(args, Path(scratch) / "stargate")
+    with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-rename-source-") as scratch, contextlib.ExitStack() as live:
+        return rename(args, Path(scratch) / "stargate", live)
 
 
 def rename_subjects(plan, record, call):
@@ -4820,7 +4848,7 @@ def rename_subjects(plan, record, call):
     return {**record, "subjects": subjects}
 
 
-def rename(args, checkout):
+def rename(args, checkout, live):
     """rename-officers, with the setup lock held."""
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("slug"), "Set the fleet up first.")
@@ -4932,6 +4960,7 @@ def rename(args, checkout):
         else:
             say("dry run: the real run runs setup again with the new names. Nothing on this VM changed.")
         return
+    lock_fd = live.enter_context(installer_cutover(checked.prepared))
     if officers and certificate:
         for officer, prepared_bundle in checked_bundles.items():
             destination = INPUTS / "rename" / officer / runtime.IRC_CLIENT_PEM
@@ -4979,7 +5008,7 @@ def rename(args, checkout):
     # 4. Switch: the fleet's inputs, Stargate, the officers' configuration and the summary, as a re-run does. A run
     # that stops here, or whose certificates do not sign in yet, is resumed from here by the next one.
     say("running setup with the new names")
-    staged_configure(parse_args(["--non-interactive"]), checked=checked)
+    staged_configure(parse_args(["--non-interactive"]), checked=checked, installer_fd=lock_fd)
     if officers or pending:
         finish_rename(plan)
 

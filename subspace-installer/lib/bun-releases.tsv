@@ -1,3 +1,0 @@
-# tool arch version repository asset sha256 archive-member
-bun amd64 1.4.4 oven-sh/bun bun-linux-x64-baseline.zip e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76 bun-linux-x64-baseline/bun
-bun arm64 1.4.4 oven-sh/bun bun-linux-aarch64.zip baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e bun-linux-aarch64/bun

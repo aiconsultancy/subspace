@@ -15,6 +15,7 @@ import runtime
 from stargate_source import PreparedStargate, StagedStargate, checkout_path, selected_checkout
 
 real_features = runtime.stargate_features
+real_check_prepared = runtime.check_prepared
 
 
 def tree_features(path):
@@ -192,7 +193,7 @@ def fake_install(fleet_setup, args, capture, inspect):
         shutil.copytree(checkout, candidate, symlinks=True)
         prepared = PreparedStargate(repo, ref, candidate, "", bun_digest="a" * 64, lock_digest="b" * 64, bun_asset="c" * 64)
         runtime.PreparedInstall(stage, prepared, plan, required_late=runtime.pending_late(private, extra),
-                                checkout_rows=tuple(rows)).record()
+                                checkout_rows=tuple(rows), installed=runtime.installed_inputs()).record()
     elif not result.exists():
         cfg = runtime.validate(config, private, check_files=False)
         result.write_text(json.dumps(runtime.plan_result(cfg).wire()))
@@ -210,7 +211,8 @@ def patch_installer(fleet_setup, observer=None, *, side_effect=None):
             return fake_install(fleet_setup, command[1:], kwargs.get("capture", False), inspect)
         return original(*command, **kwargs)
 
-    with patch.object(fleet_setup, "run", side_effect=run):
+    with patch.object(fleet_setup, "run", side_effect=run), \
+            patch.object(runtime, "check_prepared", side_effect=lambda handoff, **_: real_check_prepared(handoff)):
         yield inspect
 
 
@@ -241,6 +243,11 @@ def install(fleet_setup, *names):
                                      (runtime, "stargate_features", fixture_features),
                                      *((fleet_setup, name, STUBS[name]) for name in names),
                                      (fleet_setup, "SETUP_LOCK", Path(folder.name) / "setup.lock"),
+                                     (runtime, "INSTALL_LOCK", Path(folder.name) / "installer.lock"),
+                                     (runtime, "ETC", Path(folder.name) / "installed"),
+                                     (runtime, "STATE", Path(folder.name) / "state"),
+                                     (runtime, "SESSIONS", Path(folder.name) / "installed" / "sessions"),
+                                     (runtime, "IRC_CERTS", Path(folder.name) / "installed" / "irc-certs"),
                                      (fleet_setup, "FLEET_ETC", Path(folder.name) / "installed")):
         patcher = patch.object(module, attribute, value)
         patcher.start()

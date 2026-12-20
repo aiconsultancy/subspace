@@ -63,6 +63,8 @@ python3 /installer/tests/fixture.py officer_file_tools "$work"
 # Every Stargate source marker the installer probes is in the pinned release. A probe that finds nothing
 # leaves a setting out, which for the morning briefing turns it on, so a pin bump must not pass unnoticed.
 pinned=$(dirname "$(dirname "$(jq -r .entrypoint "$etc/gateway.json")")")
+test -x "$app/bin/bun"
+cmp "$app/bin/bun" "$(jq -r .bun "$etc/gateway.json")"
 python3 -B - "$app/lib" "$pinned" <<'PY'
 from pathlib import Path
 import sys
@@ -132,9 +134,11 @@ watcher="$stargate/src/backends/quota/quota-watch.ts"
 [[ -f "$watcher" ]] || watcher="$stargate/src/quota-watch.ts"
 printf '\n// Old installer quota extension\n' >> "$watcher"
 sha256sum "$watcher" > "$work/old-watcher"
+printf 'stale base Bun\n' > "$app/bin/bun"
 "$installer" upgrade --no-systemd > "$work/repair"
 repaired=$(dirname "$(dirname "$(jq -r .entrypoint "$etc/gateway.json")")")
 [[ $repaired != "$stargate" && -f $repaired/src/main.ts ]]
+cmp "$app/bin/bun" "$(jq -r .bun "$etc/gateway.json")"
 git -C "$repaired" diff --exit-code HEAD
 sha256sum --check "$work/old-watcher"
 (
@@ -143,7 +147,7 @@ sha256sum --check "$work/old-watcher"
 ) > "$work/before"
 "$installer" upgrade --no-systemd > "$work/repeat"
 [[ $(jq -r .entrypoint "$etc/gateway.json") == "$repaired/src/main.ts" ]]
-[[ ! -e $state/stargate-activated && -d $stargate ]]  # Render alone neither activates nor prunes.
+[[ -d $stargate ]]  # Render alone never prunes.
 git -C "$repaired" diff --exit-code HEAD
 sha256sum --check "$work/old-watcher"
 if grep -Eq '(^Installed|bun install|apt-get)' "$work/repeat"; then

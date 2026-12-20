@@ -4045,12 +4045,12 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
         with patch.object(runtime, "read_irc_bundle", return_value="current fixture certificate"), \
                 patch.object(runtime.irc_accounts, "require_private_channel", side_effect=probe):
             runtime.check_remote_audit(cfg, runtime.audit_signer(cfg, {"atlas": "prepared fixture certificate"}, False))
-            runtime.check_remote_audit(cfg, runtime.audit_signer(cfg, {}, False))
+            with self.assertRaisesRegex(runtime.Invalid, "Bind the rear admiral's IRC certificate"):
+                runtime.audit_signer(cfg, {}, False)
             with patch.object(runtime, "installed_identity", return_value=cfg) as installed:
                 runtime.check_remote_audit(cfg, runtime.audit_signer(cfg, {"atlas": "prepared fixture certificate"}, True))
             installed.assert_called_once_with(cfg)
-        self.assertEqual(checked, ["prepared fixture certificate", "current fixture certificate",
-                                   "current fixture certificate"])
+        self.assertEqual(checked, ["prepared fixture certificate", "current fixture certificate"])
 
     def test_the_installed_audit_identity_needs_the_same_validated_server_and_officer(self):
         validated = runtime.validate(self.config, self.SECRETS, check_files=False)

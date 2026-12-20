@@ -36,6 +36,7 @@ stargate_output=
 prepared_install=
 late_values=
 audit_identity=
+defer_demo_overlay_user=false
 
 usage() {
     cat <<'USAGE'
@@ -69,6 +70,7 @@ prepare_stargate_entry() {
             --config) config=${2:?missing config file}; shift 2 ;;
             --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
             --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
+            --defer-demo-overlay-user) defer_demo_overlay_user=true; shift ;;
             --audit-identity)
                 [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
                 audit_identity=$2; shift 2 ;;
@@ -92,6 +94,10 @@ apply_prepared_entry() {
 case ${1:-} in
     prepare-stargate) prepare_stargate_entry "$@"; shift "$#" ;;
     apply-prepared) apply_prepared_entry "$@"; shift "$#" ;;
+    prepare-bun)
+        (( $# == 3 )) && [[ -d $2 && ! -L $2 && -O $2 && ( $3 == guided || $3 == packages-ready ) ]] ||
+            die 'prepare-bun needs a private stage and its package mode.'
+        action=$1; stargate_output=$(realpath -- "$2"); package_mode=$3; shift 3 ;;
     *)
 while (( $# )); do
     case $1 in
@@ -192,6 +198,13 @@ dry_plan() {
 # exit 75 when another fleet installer holds it.
 acquire_install_lock() {
     local code
+    if [[ ${action:-} == apply-prepared && -n ${SUBSPACE_INSTALL_LOCK_FD:-} ]]; then
+        [[ $SUBSPACE_INSTALL_LOCK_FD =~ ^[0-9]+$ && /proc/self/fd/$SUBSPACE_INSTALL_LOCK_FD -ef $1 ]] ||
+            die 'The inherited installer lock is not the fleet installer lock.'
+        exec 9>&"$SUBSPACE_INSTALL_LOCK_FD"
+        flock -n 9 || die 'The inherited installer lock is not held by setup.'
+        return
+    fi
     exec 9>"$1"
     if "$wait_for_install_lock"; then
         flock 9
@@ -408,12 +421,17 @@ install_releases() {
         [[ $tool != caddy || ! -e $inputs/skip-caddy ]] || continue
         record="$app/bin/.$tool"
         if [[ -x $app/bin/$tool && -f $record ]] &&
-            read -r previous < "$record" && [[ $previous == "$checksum" ]]; then
+            read -r previous < "$record" && [[ $previous == "$checksum" ]] &&
+            { [[ $tool != bun ]] || cmp -s -- "$inputs/bun" "$app/bin/bun"; }; then
             continue
         fi
-        archive=$(fetch_release_archive "$row")
-        extract_release "$archive" "$member" "$scratch/$tool" "$asset"
-        install_file "$scratch/$tool" "$app/bin/$tool" 0755
+        if [[ $tool == bun ]]; then
+            install_file "$inputs/bun" "$app/bin/bun" 0755
+        else
+            archive=$(fetch_release_archive "$row")
+            extract_release "$archive" "$member" "$scratch/$tool" "$asset"
+            install_file "$scratch/$tool" "$app/bin/$tool" 0755
+        fi
         printf '%s\n' "$checksum" > "$record"
         printf 'Installed %s %s\n' "$tool" "$version"
     done < "$here/lib/releases.tsv"
@@ -530,20 +548,19 @@ start_services() {
 }
 
 prepare_bun() {
-    local row=$1 asset=$2 checksum=$3 version=$4 member=$5 archive cached
-    if cached=$(python3 "$runtime" cached-bun "$checksum"); then
-        cp -- "$cached" "$scratch/build-bun"
-    else
-        local cache=$state/release-cache
-        install -d -m 0700 "$cache"
-        archive=$cache/$checksum-$asset
-        if [[ ! -f $archive ]] || ! printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status; then
-            cached=$(fetch_release_archive "$row" "bun-v$version")
-            install -m 0600 "$cached" "$archive"
-        fi
-        extract_release "$archive" "$member" "$scratch/build-bun" "$asset"
+    local stage=$1 row version asset checksum member archive downloaded
+    row=$(release_row bun "$here/lib/releases.tsv")
+    read -r _ _ version _ asset checksum member <<< "$row"
+    local cache=$state/release-cache
+    install -d -m 0700 "$cache"
+    archive=$cache/$checksum-$asset
+    if [[ ! -f $archive ]] || ! printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status; then
+        downloaded=$(fetch_release_archive "$row" "bun-v$version")
+        install -m 0600 "$downloaded" "$archive"
     fi
-    chmod 0700 "$scratch/build-bun"
+    extract_release "$archive" "$member" "$stage/bun" "$asset"
+    chmod 0755 "$stage/bun"
+    printf '%s\n' "$checksum"
 }
 
 ensure_base_packages() {
@@ -552,31 +569,29 @@ ensure_base_packages() {
 }
 
 prepare_inputs() {
-    local stage=$1 row member version asset checksum
+    local stage=$1 mode=$2
     local -a options=()
-    ensure_base_packages
-    row=$(release_row bun "$here/lib/bun-releases.tsv")
-    read -r _ _ version _ asset checksum member <<< "$row"
-    prepare_bun "$row" "$asset" "$checksum" "$version" "$member"
     if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
-    python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" --stage "$stage" --bun "$scratch/build-bun" \
-        --bun-asset "$checksum" "$config" "$secrets" "$prune_secrets"
+    if "$defer_demo_overlay_user"; then options+=(--defer-demo-overlay-user); fi
+    python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" --stage "$stage" --acquire-bun "$mode" \
+        "$config" "$secrets" "$prune_secrets"
 }
 
 prepare_stargate() {
     mkdir -m 0700 -- "$stargate_output"
-    prepare_inputs "$stargate_output"
+    prepare_inputs "$stargate_output" guided
 }
 
 install_fleet() {
-    local inputs rows file member key bundle commissioned
+    local inputs rows file member key commissioned
     local -a publish_options=() source system_packages screenshot_packages summary
     require_systemd
     if [[ -n $prepared_install ]]; then
         inputs=$prepared_install
         if [[ -n $late_values ]]; then publish_options=(--late "$late_values"); fi
     else
-        prepare_inputs "$scratch"
+        ensure_base_packages
+        prepare_inputs "$scratch" packages-ready
         inputs=$scratch
     fi
     python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
@@ -613,14 +628,6 @@ install_fleet() {
                 die "Invalid RSA private key for $member."
             install -d -m 0700 "$etc/github-apps/$member"
             install_file "$key" "$etc/github-apps/$member/github-app.pem" 0600
-        done
-    fi
-    # Officers' IRC certificate bundles supplied in the secrets directory. The render gives each to the gateway
-    # user that serves its officer, and generates any that are missing with openssl (runtime.py irc_certificates).
-    install -d -m 0711 "$etc/irc-certs"
-    if [[ -d $inputs/irc-certs ]]; then
-        for bundle in "$inputs/irc-certs/"*.pem; do
-            install_file "$bundle" "$etc/irc-certs/${bundle##*/}" 0600
         done
     fi
     local family
@@ -716,7 +723,12 @@ install_fleet() {
     printf 'Fleet installation complete.\n'
 }
 
-if "$dry_run"; then
+if [[ $action == prepare-bun ]]; then
+    # A private callback from runtime prepare, after checks, under the parent installer's lock.
+    scratch=$(mktemp -d)
+    if [[ $package_mode == guided ]]; then ensure_base_packages >&2; fi
+    prepare_bun "$stargate_output"
+elif "$dry_run"; then
     dry_plan
 else
     acquire_install_lock /run/lock/subspace-fleet.lock

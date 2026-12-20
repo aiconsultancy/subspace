@@ -633,7 +633,10 @@ class UsageGuardAnswersTests(setup_stubs.OfflineStargateTest):
                     patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
                     patch.object(fleet_setup, "preflight", side_effect=fixture_preflight), setup_stubs.host_commands(fleet_setup), \
                     patch.object(runtime, "provision_selected_accounts"), \
-                    patch.object(fleet_setup, "check_certificates") as check, publish_and_drop_the_copy(), \
+                    patch.object(fleet_setup, "check_certificates", side_effect=lambda *a, **_: [
+                        self.assertEqual(path.read_bytes(), (Path(root) / "fleet.secrets" / path.name.removesuffix(".pem")
+                                                            / runtime.IRC_CLIENT_PEM).read_bytes())
+                        for path, _fingerprint in a[2].values()]) as check, publish_and_drop_the_copy(), \
                     setup_stubs.patch_installer(fleet_setup, side_effect=stop_after_prepare), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "installed"):
                 fleet_setup.setup(args)
@@ -641,8 +644,10 @@ class UsageGuardAnswersTests(setup_stubs.OfflineStargateTest):
             self.assertTrue(check.call_args.kwargs["register"])
             for person in ("atlas", "ouzel"):
                 path, fingerprint = bound[person]
-                self.assertEqual(path, Path(root) / "fleet.secrets" / person / runtime.IRC_CLIENT_PEM)
-                self.assertEqual(fingerprint, runtime.irc_fingerprint(path.read_text(), str(path)))
+                self.assertEqual(path.parent.name, "irc-certs")
+                self.assertEqual(path.name, f"{person}.pem")
+                saved = Path(root) / "fleet.secrets" / person / runtime.IRC_CLIENT_PEM
+                self.assertEqual(fingerprint, runtime.irc_fingerprint(saved.read_text(), str(saved)))
             # The server is managed: setup binds the certificates itself and prints no operator lines.
             self.assertFalse(any("CERT ADD" in line for line in said), said)
 
@@ -1246,7 +1251,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(run.call_args.args[:2], ("useradd", "--system"))
         self.assertEqual(run.call_args.args[-1], fleet_setup.LOCAL_DEMO_NETWORK_USER)
 
-    def test_configure_creates_the_missing_overlay_account_before_its_one_preflight(self):
+    def test_a_refused_preflight_does_not_create_the_local_demo_overlay_account(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         events = []
         args = fleet_setup.parse_args(["--local-demo", "--non-interactive", "--operator", "operator",
@@ -1263,7 +1268,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             events.append("account")
 
         def preflight(*_):
-            self.assertEqual(events, ["account"])
+            self.assertEqual(events, [])
             events.append("prepare")
             raise fleet_setup.SetupError("stop at preflight")
 
@@ -1274,7 +1279,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
              patch.object(fleet_setup, "preflight", side_effect=preflight), \
              self.assertRaisesRegex(fleet_setup.SetupError, "stop at preflight"):
             fleet_setup.prepare_configuration(args, None, root, None)
-        self.assertEqual(events, ["account", "prepare"])
+        self.assertEqual(events, ["prepare"])
 
     def test_local_demo_api_and_irc_share_one_private_root_and_migrate(self):
         secrets_dir = fleet_setup.INPUTS / "fleet.secrets"
@@ -3001,7 +3006,8 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         bundle = fleet_setup.INPUTS / "payload"
         signed = {**self.api, "enrolment": True}
         fresh, _, _ = answers_for(self.argv)
-        decision_features = runtime.StargateFeatures(bundle, frozenset({"decision_dms"}), frozenset(), {}, runtime.APP / "bin/bun")
+        decision_features = runtime.StargateFeatures(bundle, frozenset({"decision_dms", "assignment_requests"}),
+                                                     frozenset(), {}, runtime.APP / "bin/bun")
         self.assertEqual(fresh["decisionOutcomeMode"], "auto")
         with patch.object(fleet_setup, "PAYLOAD", bundle), patch.object(
                 fleet_setup, "planned_api_block", return_value=signed):

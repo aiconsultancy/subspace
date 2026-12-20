@@ -1188,7 +1188,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         bun.chmod(0o755)
         receipt.write_text(json.dumps({"source": source.pin(), "release": "", "bunAsset": "a" * 64,
                                        "bunDigest": runtime.stargate_source_tools.file_digest(bun),
-                                       "lockDigest": "b" * 64, "files": {}}) + "\n")
+                                       "lockDigest": "b" * 64, "lockName": "bun.lock", "files": {}}) + "\n")
         servers = {4096 + index: FakeOpenCode() for index in range(3)}
         with patch.object(runtime.sessions, "OpenCode",
                           side_effect=lambda url, _password: servers[int(url.rsplit(":", 1)[1])]), \

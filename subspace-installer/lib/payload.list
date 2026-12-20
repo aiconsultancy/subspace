@@ -7,7 +7,6 @@ install.sh - -
 lib/payload.list - -
 lib/payload.py - -
 lib/releases.tsv - -
-lib/bun-releases.tsv - -
 lib/runtime.py lib/runtime.py 0755
 lib/stargate_source.py lib/stargate_source.py 0644
 lib/agentsview.py lib/agentsview.py 0755
