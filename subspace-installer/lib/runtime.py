@@ -4456,10 +4456,10 @@ def model_users(cfg):
     """(who, {family, model, effort}) for everything that calls the model proxy: each officer, by ID, and the Chief
     Engineer when it is on."""
     users = [(person["id"], person["harness"]) for person in cfg["members"]]
-    return users + ([("the Chief Engineer", cfg["engineer"]["model"])] if cfg.get("engineer") else [])
+    return users + ([("the Chief Engineer", cfg["engineer"]["model"])] if cfg["engineer"] else [])
 
 
-def unserved_officers(cfg, accounts):
+def unserved_models(cfg, accounts):
     """Officers, and the Chief Engineer, whose Claude or GPT model no signed-in account serves, as (who, model,
     account type). Nothing is checked before the first sign-in, nor a model of another provider."""
     if not accounts:
@@ -4472,18 +4472,19 @@ def unserved_officers(cfg, accounts):
     return unserved
 
 
-def officer_models_line(cfg):
+def models_line(cfg):
     """The officers' and the Chief Engineer's models and efforts, and the account type CLIProxyAPI needs for them."""
+    users = model_users(cfg)
     groups = {}
-    for who, choice in model_users(cfg):
+    for who, choice in users:
         groups.setdefault((choice["model"], choice["effort"]), []).append(who)
-    kinds = sorted({kind for _, choice in model_users(cfg)
-                    for kind, prefix in [FAMILY_ACCOUNTS[choice["family"]]]
+    kinds = sorted({kind for _, choice in users for kind, prefix in [FAMILY_ACCOUNTS[choice["family"]]]
                     if choice["model"].startswith(prefix)})
-    parts = [f"{', '.join(ids)} on {model}" + (f" at {effort} effort" if effort else " at the provider's default effort")
+    parts = [f"{memory.join(ids)} on {model}"
+             + (f" at {effort} effort" if effort else " at the provider's default effort")
              for (model, effort), ids in groups.items()]
     need = f" The model proxy needs a {' and a '.join(kinds)} account for them." if kinds else ""
-    return f"Officer models: {'; '.join(parts)}.{need}"
+    return f"Models: {'; '.join(parts)}.{need}"
 
 
 def captain_tools_line(cfg):
@@ -4558,7 +4559,7 @@ def policy_lines(cfg):
 
 def unserved_message(unserved, accounts):
     models = ", ".join(sorted({f"{model} ({kind} account)" for _, model, kind in unserved}))
-    officers = ", ".join(officer for officer, _, _ in unserved)
+    officers = memory.join(officer for officer, _, _ in unserved)
     logins = " and ".join(sorted({ACCOUNT_LOGINS[kind] for _, _, kind in unserved}))
     return (f"The model proxy is signed in to {', '.join(sorted(accounts))} accounts only, which cannot serve "
             f"{models}, the model of {officers}. Sign it in to such an account (./install.sh providers login "
@@ -5943,10 +5944,11 @@ def main(args):
         # The real run would stop before it clones anything, so the dry run stops too, saying how to go on.
         unreadable = unreadable_repositories(cfg)
         require(not unreadable, unreadable_message(unreadable))
-        # Officers whose model no signed-in account serves would stay silent, so both runs stop.
+        # Officers, or a Chief Engineer, whose model no signed-in account serves would stay silent or fail at their
+        # first call, so both runs stop.
         accounts = proxy_accounts()
-        unserved = unserved_officers(cfg, accounts)
-        require(not unserved, unserved_message(unserved, accounts))
+        if unserved := unserved_models(cfg, accounts):
+            raise Invalid(unserved_message(unserved, accounts))
         if verb == "plan":
             state = f"on — {engineer_install.USER} gets passwordless sudo (root-equivalent)" if cfg["engineer"] else "off"
             print(f"Chief Engineer: {state}.")
@@ -5997,7 +5999,7 @@ def main(args):
             count = sum(len(person["crew"]) for person in cfg["members"])
             print(f"Fleet {cfg['slug']} has {len(cfg['members']) - 1} captains, {count} crew and one rear admiral. "
                   f"IRC mode is {cfg['irc']['mode']}. Crew run as their captain and have no IRC accounts.")
-            print(officer_models_line(cfg))
+            print(models_line(cfg))
             print(f"AgentsView: {'on' if cfg['agentsview']['enabled'] else 'off'}.")
             if cfg["usageGuard"]["enabled"] and saved_config and "usageGuard" not in saved_config:
                 print("This upgrade enables the usage guard. Pass --no-usage-guard in guided setup to keep it off.")

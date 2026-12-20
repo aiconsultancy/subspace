@@ -212,14 +212,15 @@ requires a particular model or effort. These grants apply to the captain's
 pinned root on new and existing fleets.
 
 Both the dry run and the install stop if the model proxy has signed-in
-accounts but none can serve an officer's model:
+accounts but none can serve an officer's or the
+[Chief Engineer's](#chief-engineer) model (`engineer.model`):
 
 - A `claude-*` model needs a Claude account.
 - A `gpt-*` model needs a Codex account.
 
-The message names the officers and the login to run. Before the first
-sign-in the dry run only names the account type the officers need. Models
-of other providers are not checked.
+The message names the officers or the Chief Engineer and the login to run.
+Before the first sign-in the dry run only lists each model and the account
+type it needs. Models of other providers are not checked.
 
 A fleet that `subspace-setup` set up before these defaults, and whose
 `fleet.json` names no officer model, keeps `gpt-5.4` at the provider's
@@ -3114,7 +3115,8 @@ Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
 seconds (300). `model` records the model it will use
 (`claude-proxy/claude-opus-5-5#xhigh`): a `claude-proxy/` or `openai-proxy/` model
-with an optional `#effort`. `deploymentRepository` optionally names the
+with an optional `#effort`. Like an officer's, it needs a signed-in account
+of its family ([officer models](#officer-models)). `deploymentRepository` optionally names the
 HTTPS Git URL of the fleet's deployment repository. To add the Engineer to a
 running fleet, add the section and run the installer or `subspace-setup`.
 

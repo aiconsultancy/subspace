@@ -3857,8 +3857,8 @@ class OfficerModelTests(unittest.TestCase):
                           "claude-proxy/claude-opus-5-5#xhigh"])
         self.assertEqual(runtime.session_model(cfg["members"][1]["harness"]),
                          {"providerID": "claude-proxy", "id": "claude-opus-5-5", "variant": "xhigh"})
-        self.assertEqual(runtime.officer_models_line(cfg),
-                         "Officer models: atlas on claude-fable-5-2 at high effort; ouzel, vireo on claude-opus-5-5 "
+        self.assertEqual(runtime.models_line(cfg),
+                         "Models: atlas on claude-fable-5-2 at high effort; ouzel and vireo on claude-opus-5-5 "
                          "at xhigh effort. The model proxy needs a claude account for them.")
 
     def test_the_fleet_then_the_role_then_the_officer_override_the_default(self):
@@ -4007,7 +4007,7 @@ class OfficerModelTests(unittest.TestCase):
                 main(verb)
             message = str(refused.exception)
             self.assertIn("signed in to codex accounts only, which cannot serve claude-fable-5-2 (claude account), "
-                          "claude-opus-5-5 (claude account), the model of atlas, ouzel, vireo", message)
+                          "claude-opus-5-5 (claude account), the model of atlas, ouzel and vireo", message)
             self.assertIn("providers login claude", message)
             self.assertIn("--captain-model and --rear-admiral-model", message)
             self.assertNotIn("access_token", message)
