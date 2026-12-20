@@ -19,8 +19,8 @@ from systemd_show import queued_job
 SUDO = ("/usr/bin/sudo", "-n")
 ETC = fleet_validate.ETC
 APP = Path("/opt/subspace-fleet")
-# The local IRC service's container: runtime.py's compose project subspace-fleet-irc pins it to its default name, and its
-# image carries the IRC checkout's revision (render_irc), which the Engineer's survey observes.
+# The local IRC service's container: runtime.py's compose project subspace-fleet-irc pins it to its default name,
+# and its image carries the IRC checkout's revision (render_irc), which the Engineer's survey observes.
 IRC_CONTAINER = "subspace-fleet-irc-irc-1"
 ENGINEER_CONFIG = ETC / "engineer.json"
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")

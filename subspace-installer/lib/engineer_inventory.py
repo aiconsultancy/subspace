@@ -54,8 +54,8 @@ from engineer_declare import (IRC_ANSWER, NOTHING, PINS_SOURCE, STARGATE_ANSWER,
                               decode_fleet, from_file, irc_fleet, pins, stargate_fleet)
 from engineer_git import Head, read_repository, run, unknown_snapshot
 from engineer_model import BOOTSTRAP_CHECKOUT
-from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_reader, read_input,
-                              read_unit)
+from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_reader,
+                              read_input, read_unit)
 from engineer_source_cache import FetchError, credential_config, source_cache
 import engineer_trust
 from engineer_trust import named_uids, read_trusted, trusted_uids

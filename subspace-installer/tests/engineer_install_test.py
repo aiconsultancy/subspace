@@ -459,8 +459,8 @@ class SettingsTests(unittest.TestCase):
                         self.assertEqual(engineer_install.payload_source(Path(folder)), origin)
                     self.assertEqual(len(errors.getvalue().splitlines()), int(warned))
         self.assertEqual(settings["components"]["irc"], {
-            "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.fleet_sections.SUBSPACE_REPO, "ref": "1" * 40,
-            "containers": ["subspace-fleet-irc-irc-1"]})
+            "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.fleet_sections.SUBSPACE_REPO,
+            "ref": "1" * 40, "containers": ["subspace-fleet-irc-irc-1"]})
         self.assertEqual((settings["deploymentRepository"], settings["deploymentRepositoryUrl"]),
                          (str(home / "deployment.git"), url))
         self.assertEqual((settings["checkIntervalSeconds"], settings["units"]),
