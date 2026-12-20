@@ -58,6 +58,10 @@ class PreparedInstallTest(SourcePreflightCase):
                                  "--stargate-checkout", stage.path], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Would install", result.stdout)
+        refused = subprocess.run(["bash", copied / "install.sh", "--config", config, "--stargate-checkout", stage.path],
+                                 capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("A staged checkout needs a dry run", refused.stderr)
 
     def test_prepare_leaves_default_unpinned_across_installer_upgrades(self):
         (self.repo / "fixture").write_text("Fixture update\n")

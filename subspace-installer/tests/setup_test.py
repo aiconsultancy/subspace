@@ -85,6 +85,7 @@ def setUpModule():
     # files itself, so it is a stub here, and nothing may reach the private network module's own command runner.
     setup_stubs.install(fleet_setup, *setup_stubs.STUBS)
     for target, attribute, value in (
+            (stargate_source, "lookup_release", {"return_value": ""}),
             (fleet_setup.private_network, "ACCOUNT_RECEIPT", {"new": Path("/nonexistent/receipt")}),
             (fleet_setup.private_network, "remove", {}),
             (fleet_setup.private_network, "command",
@@ -1074,9 +1075,8 @@ class StargateRepositoryTests(setup_stubs.OfflineStargateTest):
     def test_custom_public_pin_is_checked_even_with_the_fleet_api_off(self):
         args = fleet_setup.parse_args([*self.argv, "--stargate-api", "off", "--stargate-ref", "a" * 40])
         with patch.object(stargate_source, "stage_stargate", git_stage), \
-                patch.object(stargate_source, "stage_stargate", git_stage), \
                 patch.object(stargate_source, "git",
-                             side_effect=["", "", subprocess.CalledProcessError(1, "git")]) as git, \
+                             side_effect=["", subprocess.CalledProcessError(1, "git")]) as git, \
                 self.assertRaisesRegex(fleet_setup.SetupError, r"Could not fetch Stargate .* Open outbound HTTPS"):
             fleet_setup.setup(args)
         self.assertIn("fetch", git.call_args.args)

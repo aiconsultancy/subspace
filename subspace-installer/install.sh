@@ -100,7 +100,7 @@ usage() {
 Usage: install.sh [install|upgrade|uninstall] [--config FILE] [--secrets FILE]
                   [--secrets-dir DIR] [--prune-secrets] [--dry-run] [--no-systemd]
                   [--verify-toolchains] [--no-wait] [--stargate-checkout DIR]
-                  [--verify-toolchains] [--no-wait] [--bootstrap-preview DIR]
+                  [--bootstrap-preview DIR]
 Config is required for the first install. Upgrade reuses the saved inputs by
 default. Uninstall stops the fleet and retains its accounts and persistent data.
 --verify-toolchains runs each repository's basic check as a crew member would
@@ -108,14 +108,13 @@ after installing, and reports pass or fail per repository without failing.
 Exit 75 is reserved for --no-wait when another fleet installer holds the lock. Exit 76: the new
 Stargate gateway is active but a later step failed; run the installer again to finish. Exit 77:
 a step failed before activation and candidate gateways may run on the next restart or still be running.
---stargate-checkout reuses a verified checkout staged by guided setup for the selected repository and commit.
+--stargate-checkout reuses guided setup's checkout for a dry run.
 Internal guided setup actions: prepare-stargate CHECKOUT OUTPUT --config FILE --secrets FILE
 [--secrets-dir DIR] [--audit-identity installed] [--irc-checkout DIR] [--defer-demo-overlay-user]
 [--installed-baseline FILE]; apply-prepared DIR [LATE]. --audit-identity installed checks a remote
 Fleet Audit channel as the installed rear admiral (dry run or prepare). --irc-checkout is setup's
 local IRC checkout, which apply publishes; --defer-demo-overlay-user leaves the local demo's overlay
 account to setup; --installed-baseline is setup's record of the installed inputs it read.
-Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
 --bootstrap-preview checks the incoming bootstrap during a guided dry run only.
 With systemd as PID 1, --no-systemd (install, upgrade or uninstall) is refused
 while the Chief Engineer is installed or the config enables it; run without it,
@@ -263,6 +262,7 @@ case ${1:-} in
                 *) die "Unknown argument $1" ;;
             esac
         done
+        [[ -z $stargate_path || $dry_run == true ]] || die 'A staged checkout needs a dry run.'
         [[ -z $plan_result || $dry_run == true ]] || die 'A plan result needs a dry run.'
         [[ -z $audit_identity || $dry_run == true ]] ||
             die 'An audit identity is for a dry run or prepare-stargate.'

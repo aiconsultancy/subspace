@@ -508,6 +508,29 @@ class SetupCutoverTest(SourcePreflightCase):
                 runtime.stop_gateways(invocations)
         self.assertEqual(stopped, [[primary], [primary]], "only the corrupt rosters stop unchanged live gateways")
 
+    def test_first_gateway_retry_after_saving_config_but_before_render(self):
+        invocations = self.root / "invocations.json"
+        runtime.write_private(self.etc / "fleet.json", b"{}")
+        units = SimpleNamespace(returncode=0, stdout="other.service enabled enabled\n")
+
+        def systemctl(command, **_):
+            if command[1] == "list-unit-files":
+                self.assertIn("--type=service", command)
+                self.assertNotIn("subspace-fleet-gateway*.service", command)
+                return units
+            return SimpleNamespace(returncode=0, stdout="")
+
+        with (patch.object(runtime, "UNITS", self.etc / "units"),
+              patch.object(runtime, "RETIRED_UNITS", self.etc / "retired-units"),
+              patch.object(runtime, "SYSTEMD", self.root),
+              patch.object(runtime.subprocess, "run", side_effect=systemctl)):
+            runtime.record_invocations(invocations)
+            self.assertEqual(json.loads(invocations.read_text()), {})
+            units.stdout += "subspace-fleet-gateway.service disabled enabled\n"
+            self.assertFalse(runtime.first_gateway_install())
+            units.stdout, units.returncode = "", 1
+            self.assertFalse(runtime.first_gateway_install())
+
     def test_a_missing_installed_roster_blocks_render_and_an_empty_or_missing_candidate_is_unknown(self):
         record = self.etc / "gateway-checks.json"
         invocations = self.root / "invocations.json"

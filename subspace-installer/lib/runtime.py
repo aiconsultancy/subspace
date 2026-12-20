@@ -5501,7 +5501,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         # The socket directories are owned by groups created with the officer accounts above.
         sockets = agent_socket_directories(cfg, owners)
     configure_github_officer_tools(cfg, source, homes)
-    reconcile_workspaces(cfg, homes)
+    reconcile_workspaces(cfg, homes, provision=provision)
     databases, engines = [], []
     registrations, environments = {}, {}
     controls = {person["id"]: fleet_control(cfg, person, pins.get(person["id"]), rear_session, gateway_home, pins)
@@ -5585,12 +5585,17 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         if person["crew"]:
             opts["ready"].append(ready_marker(agent_id))
 
-    checks = []
+    # On a first install, publish the roster before writing anything a gateway could start.
+    # An interrupted upgrade keeps its existing roster until the new units have been rendered.
+    checks = [GatewayCheck(options["user"], str(ETC / f"{group}.json")) for group, options in groups.items()]
+    roster = ETC / "gateway-checks.json"
+    first = not os.path.lexists(roster)
+    if first:
+        write(roster, json_text(checks))
     checkout = source.path
-    for group, options in groups.items():
+    for (group, options), check in zip(groups.items(), checks, strict=True):
         user, home, environment = options["user"], options["home"], options["environment"]
         data = home / ("gateway" if user != GATEWAY else "data")
-        check = GatewayCheck(user, str(ETC / f"{group}.json"))
         is_primary = check.primary
         settings = {"dataDirectory": str(data), "dashboard": is_primary, "irc": options["irc"]}
         writable = [home, *options["writable"]]
@@ -5653,8 +5658,8 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
             toolchain=not options["native"], service_options=options["service"],
         ))
         require(units[-1] == check.unit, "The rendered gateway unit does not match its settings.")
-        checks.append(check)
-    write(ETC / "gateway-checks.json", json_text(checks))
+    if not first:
+        write(roster, json_text(checks))
     dash = cfg["dashboard"]
     bind = dash["bind"]
     units.append(serve_unit("dashboard", "Stargate dashboard",
@@ -5964,7 +5969,7 @@ def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, prepar
     if saved_config and not prune:
         saved_people = [saved_config["rearAdmiral"], *saved_config["captains"]]
     if saved_config and previous and "slack" not in previous:
-        tokens = previous["tokens"]
+        tokens = previous.get("tokens", {})
         previous["slack"] = {saved_config["rearAdmiral"]["id"]: {
             name: tokens.pop(name) for name in ("slack-app-token", "slack-bot-token") if name in tokens
         }}
@@ -6592,15 +6597,24 @@ def invocation_id(unit):
 
 def first_gateway_install():
     """Prove this host has no installed or loaded gateways before accepting an absent roster."""
-    if any(os.path.lexists(path) for path in (ETC / "fleet.json", UNITS, RETIRED_UNITS, ETC / "gateway.json")):
+    # fleet.json is saved before render, even on a failed first install.
+    if any(os.path.lexists(path) for path in (UNITS, RETIRED_UNITS, ETC / "gateway.json")):
         return False
     try:
         if any(GATEWAY_UNIT.fullmatch(path.name) for path in SYSTEMD.iterdir()):
             return False
         for command in ("list-units", "list-unit-files", "list-jobs"):
-            shown = subprocess.run(["systemctl", command, "--no-legend", "--plain", "--", "subspace-fleet-gateway*.service"],
+            # list-unit-files exits 1 on an unmatched pattern. List all services instead so a
+            # failed systemd query is still distinguishable from a clean first installation.
+            filters = ["--type=service"] if command == "list-unit-files" else ["--", "subspace-fleet-gateway*.service"]
+            shown = subprocess.run(["systemctl", command, "--no-legend", "--plain", *filters],
                                    capture_output=True, text=True, timeout=PROBE_TIMEOUT)
-            if shown.returncode or shown.stdout.strip():
+            if shown.returncode:
+                return False
+            if command == "list-unit-files":
+                if any(GATEWAY_UNIT.fullmatch(line.split()[0]) for line in shown.stdout.splitlines() if line.strip()):
+                    return False
+            elif shown.stdout.strip():
                 return False
     except (OSError, subprocess.SubprocessError):
         return False
