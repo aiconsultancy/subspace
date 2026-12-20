@@ -225,13 +225,23 @@ class VerificationTests(Fixture):
         self.job.journal.settle(second.id, self.job.settlement(second, pending))
         self.fleet.unread.clear()
         restored = self.fleet.verify(first.units, sample=True)
+        rows = {target: self.job.journal.ladder(target, Action.REAPPLY) for target in (model.FLEET, GATEWAY)}
+        self.assertEqual({row.run for row in rows.values()}, {second.id})
+        # The recheck only says what it intends; the journal's guarded update (owner and pending) decides.
         older, _ = self.job.recheck(first, first_verification, restored)
         self.assertIs(older.outcome, model.Outcome.RESTORED)
-        self.assertFalse(older.climbs or older.clears)
-        (_, _), (second, verification) = self.job.journal.awaiting()
+        self.assertEqual({change.target for change in older.changes}, {model.FLEET, GATEWAY})
+        with self.job.journal.transaction():
+            self.job.journal.write_update(first.id, older)
+        self.assertEqual({target: self.job.journal.ladder(target, Action.REAPPLY) for target in rows}, rows)
+        (second, verification), = self.job.journal.awaiting()
         newer, _ = self.job.recheck(second, verification, restored)
-        self.assertEqual({row.target for row in newer.climbs}, {model.FLEET, GATEWAY})
-        self.assertEqual(newer.clears, [model.Clear(GATEWAY, Action.REAPPLY)])
+        self.assertEqual(newer.clears, (model.Clear(GATEWAY, Action.REAPPLY),))
+        with self.job.journal.transaction():
+            self.job.journal.write_update(second.id, newer)
+        for target in rows:
+            ladder = self.job.journal.ladder(target, Action.REAPPLY)
+            self.assertEqual((ladder.run, ladder.outcome), (second.id, model.Outcome.RESTORED))
 
     def test_an_older_reloads_recheck_cannot_clear_a_newer_restarts_row(self):
         fault_, units = self.job.fleet_fault(Action.RELOAD, [fault(action=Action.RELOAD)])

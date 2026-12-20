@@ -242,6 +242,78 @@ class PassWiringTest(Fixture):
         self.assertEqual((outcome, verification["actionSucceeded"]), ("restored", True))
         self.assertNotIn("repairError", verification, "settled as completed, never as interrupted")
 
+    def test_only_the_resolution_under_the_lease_settles_a_launch_the_poll_saw_unconfirmed(self):
+        # The poll sees no unit and no receipt past the launch grace (NEVER_SHOWN); before the lease, the unit or a
+        # completed receipt appears. Only what the lease sees commits: never an unconfirmed launch.
+        for appeared in ("unit", "receipt"):
+            with self.subTest(appeared=appeared):
+                if appeared == "receipt":
+                    self.setUp()  # A fresh journal and fleet.
+                self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+                self.fleet.lost = True
+                self.passes(1000)
+                self.fleet.lost = False
+                unit, run = unit_of(self.db, 1), self.job.journal.pending(Action.REAPPLY)
+                self.now = 1000 + reapplier.LAUNCH_GRACE + 40
+                self.assertEqual(self.job.reapplies.poll(), reapplier.Settle(run, reapplier.NEVER_SHOWN))
+                lease = self.fleet.lease
+
+                def appeared_in_between(appeared=appeared, unit=unit):
+                    if appeared == "unit":
+                        self.fleet.reapplies[unit] = reapplier.WAITING
+                    else:
+                        self.fleet.receipts[unit] = {"started": True, "exit": 0}
+                        self.fleet.faults.pop(GATEWAY)
+                    return lease()
+
+                with patch.object(self.fleet, "lease", side_effect=appeared_in_between):
+                    self.passes(self.now)
+                self.assertIsNone(self.job.journal.status(keys.UNCONFIRMED_COUNT))
+                self.assertEqual(self.rows("SELECT COUNT(*) FROM retry WHERE target='fleet'"),
+                                 [(int(appeared == "receipt"),)], "no unconfirmed launch's cooldown")
+                (outcome,), = self.rows("SELECT outcome FROM runs WHERE action='reapply'")
+                if appeared == "unit":
+                    self.assertEqual(outcome, "started")
+                    self.assertEqual(self.job.journal.status(keys.LAST_PASS)["deferred"], "installer reapply running")
+                else:
+                    self.assertEqual(outcome, "restored")
+
+    def test_a_lease_unavailable_hold_is_timed_on_the_boot_clock_it_launched_from(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.hung, self.inbox.up = True, False
+        self.elapsed = 5000
+        self.passes(1000)
+        self.fleet.reapplies[unit_of(self.db, 1)] = engineer.Repair(RepairStatus.APPLIED)
+        self.fleet.lease_unavailable = True
+        # Wall time says 31 minutes, the boot clock five: not yet pending too long.
+        self.elapsed, self.now = 5000 + 5 * 60, 1000 + 31 * 60
+        self.job.check()
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM runs WHERE target='fleet' AND action='observe'"), [(0,)])
+        self.elapsed, self.now = 5000 + 31 * 60, 1000 + 32 * 60
+        self.job.check()
+        (observed,), = self.rows("SELECT observed FROM runs WHERE target='fleet' AND action='observe'")
+        self.assertEqual(observed, "reapply #1 pending for 31 min")
+
+    def test_a_lease_that_finds_the_locks_free_ends_a_held_episode_even_when_it_then_holds(self):
+        self.db.execute("INSERT INTO status VALUES (?, '500')", (keys.HELD_SINCE,))
+        self.db.commit()
+        run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
+        name = unit_of(self.db, run.id)
+        self.fleet.reapplies[name] = engineer.Repair(RepairStatus.APPLIED)
+        self.fleet.receipts[name] = {"started": True, "exit": 0}
+        lease = self.fleet.lease
+
+        def unreadable_under_the_lease():
+            self.fleet.receipts[name] = b"{"  # Torn: the run stays pending for another pass.
+            return lease()
+
+        with patch.object(self.fleet, "installer_lock", return_value=engineer.LockState.HELD), \
+                patch.object(self.fleet, "lease", side_effect=unreadable_under_the_lease):
+            self.passes(1000)
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE id=?", (run.id,)), [("started",)])
+        self.assertEqual(self.job.journal.status(keys.LAST_PASS)["deferred"], reapplier.RECEIPT_UNREADABLE)
+        self.assertIsNone(self.job.journal.status(keys.HELD_SINCE), "the lease saw both locks free")
+
     def test_a_held_reapply_is_timed_on_the_boot_clock_it_launched_from(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
         self.fleet.hung, self.inbox.up = True, False
