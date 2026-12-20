@@ -398,7 +398,7 @@ class FleetIntegrationTest(unittest.TestCase):
             config_path.write_text(json.dumps(self.vm.config))
             if pin in (None, "a" * 40):
                 engineer.load_config(config_path)
-                self.assertEqual(engineer_model.reapply_paths(self.vm.config)[2], self.path / "bootstrap")
+                self.assertEqual(engineer_model.reapply_paths(self.vm.config).checkout, self.path / "bootstrap")
             else:
                 with self.assertRaisesRegex(Invalid, "full lowercase commit SHA"):
                     engineer.load_config(config_path)
@@ -919,8 +919,10 @@ class LoadConfigTest(unittest.TestCase):
         config = self.config()
         config.update(stateDir="/example/%state", fleetConfig="/example/$fleet.json")
         config["components"]["subspace"]["checkout"] = "/example/%$tree"
-        self.assertEqual(engineer_model.reapply_paths(config),
+        paths = engineer_model.reapply_paths(config)
+        self.assertEqual((paths.state, paths.config, paths.checkout),
                          (Path("/example/%state"), "/example/$fleet.json", Path("/example/%$tree")))
+        self.assertEqual(paths.components, config["components"])
 
     def test_host_names_and_addresses_are_accepted(self):
         for host, name in (("irc.example.com", "irc.example.com"), ("IRC.Example.com.", "irc.example.com"),

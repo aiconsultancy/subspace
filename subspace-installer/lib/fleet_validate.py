@@ -29,6 +29,16 @@ def mapping(value, label, message=None):
     return value
 
 
+def argument(value):
+    """Installed text passed to a subprocess: no control character or lone surrogate."""
+    require(isinstance(value, str) and all(not (ord(c) < 32 or 127 <= ord(c) <= 159) for c in value))
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Invalid("Installed input is not valid subprocess text.") from None
+    return value
+
+
 def checked_name(value, expression, label, message=None):
     """value, a string that matches expression, a pattern or its text, in full."""
     require(isinstance(value, str) and re.fullmatch(expression, value), message or f"Invalid {label}.")

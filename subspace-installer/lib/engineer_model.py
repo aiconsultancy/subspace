@@ -10,7 +10,7 @@ from enum import Enum
 from pathlib import Path
 import re
 
-from fleet_validate import UNIT, Invalid, absolute, mapping, require
+from fleet_validate import UNIT, absolute, argument, mapping, require
 
 
 SUDO = ("/usr/bin/sudo", "-n")
@@ -76,14 +76,7 @@ class CommandResult:
     started: bool = True
 
 
-def argument(value):
-    """Installed text passed to a subprocess: no control character or lone surrogate."""
-    require(isinstance(value, str) and all(not (ord(c) < 32 or 127 <= ord(c) <= 159) for c in value))
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        raise Invalid("Installed input is not valid subprocess text.") from None
-    return value
+ReapplyPaths = namedtuple("ReapplyPaths", "state config checkout components")
 
 
 def reapply_paths(data):
@@ -92,13 +85,13 @@ def reapply_paths(data):
     config = argument(absolute(data.get("fleetConfig"), "fleetConfig"))
     components = mapping(data.get("components"), "components")
     require("subspace" in components, "components must include subspace")
-    subspace = mapping(components["subspace"], "components.subspace")
-    checkout = subspace.get("checkout")
+    components = {name: mapping(component, f"components.{name}") for name, component in components.items()}
+    checkout = components["subspace"].get("checkout")
     if checkout is not None:
         checkout = Path(argument(absolute(checkout, "components.subspace.checkout")))
         require(checkout != checkout.parent and ".." not in checkout.parts,
                 "components.subspace.checkout must name a non-root directory without '..'")
-    return state, config, checkout
+    return ReapplyPaths(state, config, checkout, components)
 
 
 def receipt_path(state_dir, name):
@@ -233,18 +226,23 @@ class ScanResult:
     endpoint_faults: dict = field(default_factory=dict)
     unavailable: dict[str, str] = field(default_factory=dict)  # Checks that could not be made here, and why.
     stopped: frozenset = frozenset()  # Units systemd positively showed as intentionally inactive.
+    stopping: frozenset = frozenset()
+    observed_at: float | None = None  # Monotonic, like systemd's transition timestamps.
+    verifying_since: int | None = None  # Journal time, persisted with pending verification.
 
     @property
     def faults(self):
-        """Repair diagnoses keep systemd precedence; a starting unit gets no endpoint diagnosis."""
+        """Repair diagnoses keep systemd precedence; a transitioning unit gets no endpoint diagnosis."""
         return {**self.system_faults, **{key: fault for key, fault in self.endpoint_faults.items()
-                                        if key not in self.system_faults and key not in self.starting}}
+                                        if key not in self.system_faults and key not in self.starting
+                                        and key not in self.stopping}}
 
     def health(self, unit):
         """True for a pass, False only for a confirmed failure, None for missing or pending evidence."""
         if self.fault_of(unit, include_unread=False) is not None:
             return False
-        if unit in self.starting or unit in self.unread or unit in self.verification_pending or self.failing_dependents(unit):
+        if (unit in self.starting or unit in self.stopping or unit in self.unread or unit in self.verification_pending
+                or self.failing_dependents(unit)):
             return None
         if unit == CONFIG:
             return self.config_ok
@@ -254,8 +252,7 @@ class ScanResult:
 
     def confirmed_faults(self):
         """The failures this pass confirmed, even if an endpoint is the only usable evidence."""
-        return [key for key in dict.fromkeys((*self.faults, *self.stability_failures, *self.units))
-                if self.fault_of(key, include_unread=False) is not None]
+        return [key for key, healthy in self.checks().items() if healthy is False]
 
     def unavailable_checks(self):
         """{check or unit: why} for each this pass could not assess."""
@@ -265,9 +262,11 @@ class ScanResult:
 
     def checks(self):
         """Every check this pass made or could not make: True, False (a confirmed failure) or None (unavailable)."""
-        units = {*self.units, *self.stability_failures, *self.verification_pending}
-        return {**{unit: self.health(unit) for unit in units}, **dict.fromkeys(self.unavailable), **self.endpoints,
-                **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
+        targets = dict.fromkeys((*self.units, *self.faults, *self.stability_failures, *self.verification_pending,
+                                 *sorted(self.runs_read), *self.unavailable, *self.endpoints))
+        if self.config_ok is not None:
+            targets[CONFIG] = None
+        return {target: self.health(target) for target in targets}
 
     def with_stability_failures(self, failures):
         """Keep failed settle checks without changing the later scan's diagnoses or raw observations."""
@@ -285,9 +284,8 @@ class ScanResult:
         for unit in units:
             if self.terminal_reason(unit) is not None or unit in failures:
                 continue
-            if unit in self.starting:
-                state = self.properties.get(unit, {}).get("ActiveState")
-                transition = "still stopping" if state == "deactivating" else "still starting"
+            if unit in self.starting or unit in self.stopping:
+                transition = "still stopping" if unit in self.stopping else "still starting"
                 pending[unit] = transition if verified is None else f"{transition} after the repair"
             elif self.fault_of(unit, include_unread=False) is None:
                 if verified is None:
@@ -315,10 +313,10 @@ class ScanResult:
 
     def fault_of(self, key, *, include_unread):
         """One fault assessment: terminal, pending and starting units do not fail without positive evidence."""
-        if self.terminal_reason(key) is not None or key in self.verification_pending:
+        if self.terminal_reason(key) is not None:
             return None
         stability = self.stability_failures.get(key)
-        if key in self.starting:
+        if key in self.starting or key in self.stopping or key in self.verification_pending:
             return stability
         system = self.system_faults.get(key) if key not in self.unread else None
         if fault := system or self.endpoint_faults.get(key) or stability:

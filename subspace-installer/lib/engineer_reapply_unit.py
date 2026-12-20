@@ -79,17 +79,25 @@ def locked(path):
         os.close(descriptor)
 
 
+@contextmanager
+def installer_locks():
+    """Take both installer locks in order, or yield None if either is busy."""
+    with locked(SETUP_LOCK) as setup:
+        if setup is None:
+            yield None
+            return
+        with locked(INSTALL_LOCK) as install:
+            yield None if install is None else (setup, install)
+
+
 def send_lease(channel):
     """Transfer the same locked file descriptions; closing our copies does not release the receiver's locks."""
     if os.geteuid() != ROOT:
         raise PermissionError("Run the Engineer lease broker as root.")
-    with locked(SETUP_LOCK) as setup:
-        if setup is not None:
-            with locked(INSTALL_LOCK) as install:
-                if install is not None:
-                    channel.sendmsg([LEASE_GRANTED],
-                                   [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [setup, install]))])
-                    return
+    with installer_locks() as locks:
+        if locks is not None:
+            channel.sendmsg([LEASE_GRANTED], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", locks))])
+            return
     channel.sendall(LEASE_REFUSED)
 
 
@@ -252,19 +260,17 @@ def main(argv):
     if len(argv) != 1 or not REAPPLY_UNIT.fullmatch(argv[0]):
         return UNCONFIGURED
     name = argv[0]
-    with locked(SETUP_LOCK) as setup:
-        if setup is None:
+    with installer_locks() as locks:
+        if locks is None:
             return BUSY
-        with locked(INSTALL_LOCK) as install:
-            if install is None:
-                return BUSY
-            try:
-                data = mapping(json.loads(read_checked(ENGINEER_CONFIG, MAX_CONFIG_BYTES, protected=True)),
-                               "Engineer configuration")
-                state, config, tree = reapply_paths(data)
-            except (OSError, ValueError, RecursionError):
-                return UNCONFIGURED
-            return reapply(tree or BOOTSTRAP_CHECKOUT, install, config, receipt_path(state, name), name)
+        _, install = locks
+        try:
+            data = mapping(json.loads(read_checked(ENGINEER_CONFIG, MAX_CONFIG_BYTES, protected=True)),
+                           "Engineer configuration")
+            paths = reapply_paths(data)
+        except (OSError, ValueError, RecursionError):
+            return UNCONFIGURED
+        return reapply(paths.checkout or BOOTSTRAP_CHECKOUT, install, paths.config, receipt_path(paths.state, name), name)
 
 
 def remove_staging(name):
@@ -312,18 +318,15 @@ def sweep_staging():
 
 def sweep():
     """Under both installer locks, sweep staging left by already absent units."""
-    with locked(SETUP_LOCK) as setup:
-        if setup is None:
+    with installer_locks() as locks:
+        if locks is None:
             return BUSY
-        with locked(INSTALL_LOCK) as install:
-            if install is None:
-                return BUSY
-            try:
-                sweep_staging()
-            except Untrusted:
-                return UNPROTECTED
-            except OSError:
-                return UNSTAGED
+        try:
+            sweep_staging()
+        except Untrusted:
+            return UNPROTECTED
+        except OSError:
+            return UNSTAGED
     return 0
 
 

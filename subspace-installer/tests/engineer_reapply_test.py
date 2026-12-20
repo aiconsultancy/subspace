@@ -660,6 +660,8 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.repair_works = True
         self.db.execute("DELETE FROM retry")
         self.db.commit()
+        # A restarted Engineer sweeps the unit its previous process settled before it crashed.
+        self.job = engineer.Engineer(self.db, self.job.fleet, self.job.config, self.inbox.connect, lambda: self.now)
         self.job.check()
         self.assertEqual(list(self.vm.reapplies), [unit_of(self.db, 3)], "the leftover is unloaded")
         self.assertEqual(self.rows("SELECT id, action, outcome FROM runs"),

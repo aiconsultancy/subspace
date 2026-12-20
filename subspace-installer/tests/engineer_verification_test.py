@@ -86,7 +86,7 @@ class VerificationTests(Fixture):
                 self.assertNotIn(check, scan.endpoints)
                 self.assertNotIn(unit, scan.endpoint_faults)
                 self.assertIn(name, scan.faults[model.CONFIG].cause)
-                self.assertEqual(engineer.participant(scan, unit), model.Outcome.PENDING)
+                self.assertIsNone(engineer.participant(scan, unit))
                 self.assertFalse(any("/usr/bin/curl" in args and any("/api/fleet" in arg or "/v1/models" in arg
                                                                      for arg in args) for args in vm.commands))
                 del vm.files[path]
@@ -401,7 +401,10 @@ class VerificationTests(Fixture):
                          [("reload", "unresolved"), ("restart", "verification pending")])
         self.assertEqual(self.job.journal.status(keys.LAST_PASS)["verificationPending"][GATEWAY],
                          "still starting after the repair")
-        self.assertIsNone(self.job.journal.status(keys.LAST_PASS)["checks"][GATEWAY])
+        (verification,), = self.rows("SELECT verification FROM runs WHERE action='restart'")
+        self.assertIsNone(json.loads(verification)["checks"][GATEWAY])
+        self.assertIs(self.job.journal.status(keys.LAST_PASS)["checks"][GATEWAY], False,
+                      "the pass retains the reload's confirmed failure")
 
     def test_a_repair_that_could_not_launch_is_not_treated_as_possibly_applied(self):
         fleet = engineer.Fleet(self.job.config)
@@ -482,9 +485,9 @@ class VerificationTests(Fixture):
         self.assertEqual(sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS])
         self.assertEqual(vm.repairs(), [])
 
-    def real_verification(self, vm, sleeps):
+    def real_verification(self, vm, sleeps, clock=lambda: 3):
         vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
-        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, clock=lambda: 3, sleep=sleeps.append)
+        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, clock=clock, sleep=sleeps.append)
         self.job.fleet = self.job.reapplies.fleet = fleet
 
     def test_a_failed_disabled_unit_then_seen_inactive_settles_without_a_ladder(self):
@@ -565,13 +568,15 @@ class VerificationTests(Fixture):
 
     def test_a_hanging_oneshot_resolves_when_its_start_timeout_precedes_the_cap(self):
         vm = FleetVM(self.path)
-        self.real_verification(vm, [])
-        vm.unit_properties[GATEWAY] = ("LoadState=loaded\nType=oneshot\nUnitFileState=enabled\nActiveState=activating\n"
-                                       "NRestarts=0\nStateChangeTimestampMonotonic=1000000\nTimeoutStartUSec=30s\n")
         run = self.job.journal.begin(fault(), [GATEWAY])
-        self.passes(run.started, run.started + 30)
+        # Verification began long after dispatch, and this transition began one second before the first sample.
+        start = run.started + 80
+        self.real_verification(vm, [], clock=lambda: self.now - start + 10)
+        vm.unit_properties[GATEWAY] = ("LoadState=loaded\nType=oneshot\nUnitFileState=enabled\nActiveState=activating\n"
+                                       "NRestarts=0\nStateChangeTimestampMonotonic=9000000\nTimeoutStartUSec=30s\n")
+        self.passes(start, start + 28)
         self.assertEqual(self.pending_verification(), [(run.id, GATEWAY, Action.RESTART)])
-        self.passes(run.started + 31)
+        self.passes(start + 29)
         self.assertEqual(self.pending_verification(), [])
         summary = self.job.journal.summary()["lastRun"]
         self.assertEqual(summary["outcome"], "unresolved")
@@ -579,6 +584,74 @@ class VerificationTests(Fixture):
         self.assertEqual(summary["verification"]["after"], engineer.STARTUP_OVERDUE)
         self.assertNotIn("verificationPending", self.job.journal.status(keys.LAST_PASS))
         self.assertEqual(vm.repairs(), [])
+
+    def test_a_long_reapply_gets_a_fresh_verification_window_for_starting_or_stopping(self):
+        for transition, reason in (("starting", engineer.STARTUP_OVERDUE), ("stopping", engineer.STOP_OVERDUE)):
+            with self.subTest(transition=transition):
+                # Dispatch time is deliberately already past the cap at the first verification sample.
+                now = 1000 if transition == "starting" else 3000
+                self.now = now
+                self.fleet.starting.clear()
+                self.fleet.stopping.clear()
+                fault_, units = self.job.fleet_fault(Action.REAPPLY, [fault(action=Action.REAPPLY)])
+                run = self.job.journal.begin(fault_, units)
+                self.fleet.reapplies[unit_of(self.db, run.id)] = model.Repair(model.RepairStatus.APPLIED)
+                self.fleet.receipts[unit_of(self.db, run.id)] = {"started": True, "exit": 0}
+                getattr(self.fleet, transition).add(GATEWAY)
+                settled = now + engineer.VERIFICATION_LIMIT + 10
+                self.passes(settled, settled + engineer.VERIFICATION_LIMIT - 1)
+                (_, evidence), = self.job.journal.awaiting()
+                self.assertEqual(evidence["verifyingSince"], settled)
+                self.assertEqual(list(evidence["verificationPending"]), [GATEWAY])
+                self.passes(settled + engineer.VERIFICATION_LIMIT)
+                self.assertFalse(self.job.journal.awaiting())
+                (outcome, evidence), = self.rows("SELECT outcome, verification FROM runs WHERE id=?", (run.id,))
+                self.assertEqual((outcome, json.loads(evidence)["unitReasons"]), ("unresolved", {GATEWAY: reason}))
+
+    def test_a_later_timer_scan_settles_a_pending_reload_that_it_sees_stopped(self):
+        self.fleet.faults.update({GATEWAY: fault(action=Action.RELOAD), TIMER: fault(TIMER, Action.START)})
+        repair = self.fleet.repair
+        self.db.execute("""CREATE TRIGGER keep_pending_reload BEFORE DELETE ON retry
+                           WHEN OLD.action='reload' AND OLD.target<>'fleet'
+                            AND (SELECT outcome FROM runs WHERE id=OLD.run)='verification pending'
+                           BEGIN SELECT raise(ABORT, 'reload still pending'); END""")
+
+        def repairs(item):
+            result = repair(item)
+            if item.action is Action.RELOAD:
+                self.fleet.starting.add(GATEWAY)
+            elif item.key == TIMER:
+                self.fleet.starting.clear()
+                self.fleet.skipped.add(GATEWAY)
+            return result
+
+        with patch.object(self.fleet, "repair", side_effect=repairs):
+            self.passes(1000)
+        (outcome, evidence), = self.rows("SELECT outcome, verification FROM runs WHERE action='reload'")
+        self.assertEqual((outcome, json.loads(evidence)["unitReasons"]), ("removed", {GATEWAY: "stopped on purpose"}))
+        self.assertFalse(self.job.journal.awaiting())
+        self.assertEqual(self.rows("SELECT target FROM retry WHERE target=?", (GATEWAY,)), [])
+
+    def test_a_prior_stability_failure_wins_over_pending_evidence_only_in_the_pass(self):
+        older = self.fleet.scan().with_stability_failures({GATEWAY: fault(observed="restarted again")})
+        self.fleet.starting.add(GATEWAY)
+        newer = self.fleet.verify([GATEWAY], sample=True)
+        self.assertIsNone(engineer.participant(newer, GATEWAY))
+        combined = newer.carrying(older)
+        self.assertIs(combined.checks()[GATEWAY], False)
+        self.assertIn(GATEWAY, combined.confirmed_faults())
+
+    def test_a_standalone_watch_failure_is_in_the_checks_and_irc_impact(self):
+        unit = "example-helper.service"
+        target = model.runs(unit)
+        self.fleet.units.append(unit)
+        self.fleet.jobs.add(unit)
+        self.fleet.faults[target] = fault(target, Action.WATCH, "failed")
+        self.passes(1000)
+        status = self.job.journal.status(keys.LAST_PASS)
+        self.assertIs(status["checks"][target], False)
+        self.assertIn(target, status["faults"])
+        self.assertIn(f"impact: {target}", self.inbox.messages[0])
 
     def test_reload_evidence_does_not_hide_the_stop_a_later_repair_observes(self):
         self.fleet.faults.update({GATEWAY: fault(action=engineer.Action.RELOAD), OTHER: fault(OTHER)})

@@ -9,8 +9,8 @@ import re
 from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
-                            Fault, argument, runs)
-from fleet_validate import PROXY_PORT, UNIT, Invalid, fleet_member_id, irc_account_name, mapping, port, require
+                            Fault, runs)
+from fleet_validate import PROXY_PORT, UNIT, Invalid, argument, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 from systemd_show import main_exit
 
@@ -18,6 +18,8 @@ from systemd_show import main_exit
 INVALID_LOAD = {"not-found", "bad-setting", "error"}
 ENABLED = {"enabled", "enabled-runtime"}
 DISABLED = {"disabled", "masked", "masked-runtime"}
+STARTING_STATES = {"activating", "reloading"}
+STOPPING_STATES = {"deactivating"}
 
 
 @dataclass(frozen=True)
@@ -25,11 +27,13 @@ class UnitAssessment:
     fault: Fault | None = None
     skipped: bool = False  # Stopped on purpose; do not probe.
     starting: bool = False  # Still within its activation or reload deadline.
+    stopping: bool = False
     unread: bool = False
 
 
 SKIP = UnitAssessment(skipped=True)
 STARTING = UnitAssessment(starting=True)
+STOPPING = UnitAssessment(stopping=True)
 INVENTORY_UNIT = re.compile(r"(?:[A-Za-z0-9:_.@-]|\\x[0-9A-Fa-f]{2})+\."
                             r"(?:service|timer|socket|target|path|mount|automount|device|scope|slice|swap)")
 
@@ -52,6 +56,13 @@ def start_timeout(value):
     if " ".join(amount + unit for amount, unit in tokens) != value:
         return (number(value) or 0) / 1e6
     return sum(int(amount) * seconds[unit] for amount, unit in tokens)
+
+
+def start_expired(props, now):
+    """Compare a finite systemd timeout to the observed transition, on systemd's monotonic clock."""
+    changed = number(props.get("StateChangeTimestampMonotonic"))
+    timeout = start_timeout(props.get("TimeoutStartUSec"))
+    return bool(changed and timeout and now is not None and now - changed / 1e6 >= timeout)
 
 
 def timer_jobs(units):
@@ -89,9 +100,8 @@ def classify(name, props, now, job) -> UnitAssessment:
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
     loaded = load == "loaded"
-    transitioning = state in {"activating", "reloading", "deactivating"}
-    if loaded and state == "deactivating":
-        return STARTING  # A stop in progress is neither a failure nor an intentional terminal stop yet.
+    if loaded and state in STOPPING_STATES:
+        return STOPPING
     if loaded and job:
         # A timer's job is not a daemon: loaded and valid, its definition is healthy whether it waits for its timer,
         # runs or has finished. Its failed runs are their own target (runs()), watched and never repaired, as a
@@ -103,11 +113,10 @@ def classify(name, props, now, job) -> UnitAssessment:
     if stopped_on_purpose(props, job):
         # Do not let a failed endpoint probe override an intentional stop either.
         return SKIP
-    changed = number(props.get("StateChangeTimestampMonotonic"))
-    timeout = start_timeout(props.get("TimeoutStartUSec"))
-    stuck = transitioning and not oneshot and changed and timeout and now - changed / 1e6 >= timeout
+    starting = state in STARTING_STATES
+    stuck = starting and not oneshot and start_expired(props, now)
     looping = props.get("SubState") == "auto-restart" and (number(props.get("NRestarts")) or 0) >= 2
-    if loaded and transitioning and not (stuck or looping):
+    if loaded and starting and not (stuck or looping):
         return STARTING
     if props.get("NeedDaemonReload") == "yes":
         return UnitAssessment(Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD))

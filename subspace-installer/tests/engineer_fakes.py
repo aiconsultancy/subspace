@@ -317,7 +317,7 @@ class FakeFleet:
         self.skipped = set()  # Units listed but stopped on purpose (classify's SKIP): neither healthy nor faulty.
         self.receipts = {}  # engineer_reapply_unit.py's receipts, by unit.
         self.crashes = set()  # Units that start, then crash moments later.
-        self.starting, self.unread, self.missing_samples = set(), set(), set()
+        self.starting, self.stopping, self.unread, self.missing_samples = (set() for _ in range(4))
         self.after_reapply = None
 
     def scan(self):
@@ -326,7 +326,7 @@ class FakeFleet:
                       if engineer_model.unit_of(key) not in self.units}
             faults[engineer.CONFIG] = engineer.Fault(engineer.CONFIG, "invalid or unreadable", "units")
             return engineer.ScanResult({}, {"IRC": self.inbox.up}, False, faults)
-        units = {unit: None if unit in self.starting or unit in self.unread else unit not in self.faults
+        units = {unit: None if unit in (self.starting | self.stopping | self.unread) else unit not in self.faults
                  for unit in self.units if unit not in self.skipped}
         jobs = frozenset(self.jobs & set(self.units))
         faults = {key: item for key, item in self.faults.items() if engineer_model.unit_of(key) not in self.skipped}
@@ -334,7 +334,7 @@ class FakeFleet:
         return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, faults,
                                    jobs=jobs, listed=frozenset(self.units), runs_read=frozenset(map(engineer_model.runs, jobs)),
                                    starting=frozenset(self.starting), unread=frozenset(self.unread), properties=properties,
-                                   stopped=frozenset(self.skipped & set(self.units)))
+                                   stopped=frozenset(self.skipped & set(self.units)), stopping=frozenset(self.stopping))
 
     def apply(self, action, targets):
         self.repairs.append((action, None if action in engineer.FLEET_WIDE else targets[0]))
@@ -427,7 +427,8 @@ class FakeFleet:
                 if self.inventory and unit in self.units and unit not in self.unread}
 
     def properties(self, unit, *, baseline=False):
-        state = "inactive" if unit in self.skipped else "activating" if unit in self.starting else "active"
+        state = ("inactive" if unit in self.skipped else "deactivating" if unit in self.stopping
+                 else "activating" if unit in self.starting else "active")
         props = {"LoadState": "loaded", "ActiveState": state,
                  "UnitFileState": "disabled" if unit in self.skipped else "enabled",
                  "NRestarts": "1" if unit in self.crashes and not baseline else "0"}

@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state
 CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 """
 VERSION = 2
+RUN_COLUMNS = "id, started, units, target, observed, cause, action"
 Ladder = namedtuple("Ladder", "attempts after outcome run")
 
 
@@ -147,7 +148,7 @@ class Journal:
         return Run(run, started, Fault(target, observed, cause, Action(action)), json.loads(units))
 
     def pending(self, action):
-        row = self.db.execute("SELECT id, started, units, target, observed, cause, action FROM runs "
+        row = self.db.execute(f"SELECT {RUN_COLUMNS} FROM runs "
                               "WHERE outcome=? AND action=? AND target=? ORDER BY id DESC LIMIT 1",
                               (Outcome.STARTED.value, action.value, FLEET)).fetchone()
         return None if row is None else self.run_of(row)
@@ -156,7 +157,7 @@ class Journal:
         """The runs a crash left started, as Runs: never the pending fleet reapply, which its Reapplier settles."""
         pending = self.pending(Action.REAPPLY)
         return [self.run_of(row) for row in self.db.execute(
-            "SELECT id, started, units, target, observed, cause, action FROM runs WHERE outcome=? AND id IS NOT ?",
+            f"SELECT {RUN_COLUMNS} FROM runs WHERE outcome=? AND id IS NOT ?",
             (Outcome.STARTED.value, pending and pending.id))]
 
     def recover_reports(self):
@@ -212,7 +213,7 @@ class Journal:
         """The settled runs whose verification still awaits a participant, oldest first, as (Run, verification), even
         when another participant already failed."""
         return [(self.run_of(row[:7]), json.loads(row[7])) for row in self.db.execute(
-            "SELECT id, started, units, target, observed, cause, action, verification FROM runs "
+            f"SELECT {RUN_COLUMNS}, verification FROM runs "
             "WHERE outcome IN (?, ?) AND json_extract(verification, '$.verificationPending') IS NOT NULL ORDER BY id",
             (Outcome.PENDING.value, Outcome.UNRESOLVED.value))]
 

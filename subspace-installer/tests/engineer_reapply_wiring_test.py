@@ -156,6 +156,16 @@ class PassWiringTest(Fixture):
         self.job.reapplies.sweep()
         self.assertEqual((self.fleet.swept, list(self.fleet.reapplies)), ([{running}, {running}], [running]))
 
+    def test_sweep_runs_once_at_startup_and_once_after_settlement_and_reports_a_failure_once(self):
+        self.fleet.sweep_rc = model.UNSTAGED
+        self.passes(1000, 1001)
+        self.assertEqual(len(self.fleet.swept), 1)
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.passes(1010, 1020, 1030)
+        self.assertEqual(len(self.fleet.swept), 2)
+        self.assertEqual(self.rows("SELECT observed, outcome FROM runs WHERE target='reapply staging sweep'"),
+                         [(f"exit {model.UNSTAGED}", "observed")])
+
     def test_a_timer_jobs_missing_or_invalid_definition_is_repaired_and_its_failed_run_watched(self):
         job = "example-medical.service"
         # An unloaded job's definition takes the same ladder as any unit's: a reload first, when systemd asks.

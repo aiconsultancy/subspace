@@ -278,4 +278,4 @@ class Reapplier:
         for name in self.fleet.list_units(REAPPLY + "-*.service"):
             if name != keep:
                 self.release(name)
-        self.fleet.root("/usr/bin/python3", "-B", HELPER, "--sweep")
+        return self.fleet.root("/usr/bin/python3", "-B", HELPER, "--sweep").returncode
