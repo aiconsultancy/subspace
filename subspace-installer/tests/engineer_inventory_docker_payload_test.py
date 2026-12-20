@@ -60,14 +60,19 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
             with self.subTest(parent=parent, declared=declared, label=label):
                 config = self.payload_irc_config(fx.subspace_oss, parent, declared, checkout=fx.subspace_oss)
                 runner = Runner(containers={"irc": f"running|irc-image|{label}"})
-                report = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+                with patch.object(inv, "read_subtree", wraps=inv.read_subtree) as proof:
+                    report = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
                 self.assertEqual((report["status"], report["sourceModel"]), (expected, "unknown"), report["evidence"])
                 self.assertIsNone(report["incorporatedUpstream"])
                 self.assertFalse(runner.fetches())
+                # Known drift: no proof work, and no unknown finding beside it.
+                self.assertEqual(proof.called, expected != "drift")
+                self.assertEqual(bool(report["findings"]["unknown"]), expected != "drift")
 
     def test_payload_irc_rejects_noncanonical_entries_even_with_matching_labels(self):
         fx = self.fx
-        for name in ("nested/.env", "nested/__pycache__/cached", "nested/.gitattributes", "nested/.gitignore"):
+        # A .gitignore is an ordinary file under the projection contract; these names are not.
+        for name in ("nested/.env", "nested/__pycache__/cached", "nested/.gitattributes", "nested/.gitmodules"):
             with self.subTest(name=name):
                 remote = fx.remote("case-" + name.replace("/", "-") + ".git")
                 fx.commit(remote, "subspace-irc/compose.yaml", "services: {}\n")

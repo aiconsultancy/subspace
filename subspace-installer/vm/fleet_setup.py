@@ -1497,7 +1497,8 @@ def prefer_installed_fleet(inputs):
     return read_json(path, inputs) if os.access(path, os.R_OK) else inputs
 
 
-def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, stargate_api=False, history=None, *, hook):
+def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, stargate_api=False, history=None, *, hook,
+                 irc_derived=False):
     # The fleet installer names Starbase, the command channel and the ship channels itself (standard_channels).
     slug = answers["slug"]
     extra_channels = demo_channels() if answers["demo"] else []
@@ -1513,7 +1514,9 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
             "mode": "local",
             "allowedAccounts": [answers["admin"]],
             "advertise": {"host": LOOPBACK, "port": IRC_PLAIN, "tls": False},
-            "compose": {"ref": irc_ref, "payloadDerived": True, "operator": OPERATOR_ACCOUNT, "channels": extra_channels},
+            # irc_derived: irc_ref is irc_source's projection of the payload under the contract the survey verifies.
+            "compose": {"ref": irc_ref, **({"payloadDerived": True} if irc_derived else {}),
+                        "operator": OPERATOR_ACCOUNT, "channels": extra_channels},
         },
     }
     if history:
@@ -2138,15 +2141,15 @@ def irc_source(work):
     """Make a local checkout of subspace-irc from this payload in work, a new folder of this run's private scratch,
     and return its commit. The installer normally fetches the Subspace repository at a pinned commit. A
     deterministic local commit of the shipped subspace-irc folder works offline and for private clones, and changes
-    only when that folder does. It stays in the prepared stage until apply publishes it under the installer lock."""
+    only when that folder does. It stays in the prepared stage until apply publishes it under the installer lock.
+    A folder that meets the projection contract (fleet_sections.irc_payload_problem) is committed exactly as the
+    survey recomputes it, every file staged whatever ignore files say; any other is committed as before, and setup
+    then declares no payload derivation (select)."""
     source = PAYLOAD / "subspace-irc"
     require((source / "compose.yaml").is_file(), "The payload has no subspace-irc/compose.yaml.")
-    def ignore(_directory, names):
-        require(not fleet_sections.IRC_PAYLOAD_UNSUPPORTED.intersection(names),
-                "The IRC payload must not carry Git metadata or attributes.")
-        return fleet_sections.IRC_PAYLOAD_IGNORED.intersection(names)
-
-    shutil.copytree(source, work / "subspace-irc", ignore=ignore)
+    derived = fleet_sections.irc_payload_problem(source) is None
+    shutil.copytree(source, work / "subspace-irc", symlinks=derived,
+                    ignore=shutil.ignore_patterns(*fleet_sections.IRC_PAYLOAD_IGNORED))
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
                GIT_AUTHOR_NAME=fleet_sections.IRC_PAYLOAD_AUTHOR, GIT_AUTHOR_EMAIL=fleet_sections.IRC_PAYLOAD_EMAIL,
@@ -2155,9 +2158,13 @@ def irc_source(work):
     git = ("git", "-C", work, "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null",
            "-c", "core.autocrlf=false", "-c", "core.fileMode=true", "-c", "commit.gpgsign=false")
     run(*git, "init", "-q", "--template=", "--object-format=sha1", env=env)
-    run(*git, "add", "--all", env=env)
+    run(*git, "add", "--all", *(("--force",) if derived else ()), env=env)
     run(*git, "commit", "-q", "-m", fleet_sections.IRC_PAYLOAD_MESSAGE, env=env)
-    return run(*git, "rev-parse", "HEAD", capture=True, env=env)
+    commit = run(*git, "rev-parse", "HEAD", capture=True, env=env)
+    tree = run(*git, "rev-parse", "HEAD:subspace-irc", capture=True, env=env)
+    require(not derived or fleet_sections.irc_payload_commit(tree) == commit,
+            "The payload's IRC commit does not match its projection.")
+    return commit
 
 
 def key_matches_cert(certificate, key):
@@ -2582,9 +2589,10 @@ def monitoring_credentials(answers, watches):
 
 
 def run_inputs(answers, members, secret_store, stargate: stargate_source.StagedStargate, irc_ref, api_block=None,
-               stargate_api=False, token="", history=None, dispatch_token="", *, hook):
+               stargate_api=False, token="", history=None, dispatch_token="", *, hook, irc_derived=False):
     """The fleet installer's inputs, fleet.json and its secrets, as a run writes them."""
-    config = fleet_config(answers, members, irc_ref, stargate.pin(), api_block, stargate_api, history, hook=hook)
+    config = fleet_config(answers, members, irc_ref, stargate.pin(), api_block, stargate_api, history, hook=hook,
+                          irc_derived=irc_derived)
     admin_token = "" if local_signed_api(config) else token
     private = fleet_secrets(secret_store, members, answers["admin"], admin_token, answers["irc"] == "local",
                             certificates=answers.get("ircAuth") == "certificate",
@@ -2602,7 +2610,7 @@ def run_inputs(answers, members, secret_store, stargate: stargate_source.StagedS
 
 
 def planned_run_inputs(answers, members, secret_store, stargate: stargate_source.StagedStargate, *, stargate_api,
-                       hook, mode, irc_ref=None, real=False):
+                       hook, mode, irc_ref=None, real=False, irc_derived=False):
     """The inputs a real run writes, as far as is known before the API runs, for the installer's check: the
     API settings it will have (planned_api_block, from the run's ApiMode, mode) and its Fleet API choice, with
     stand-ins for the tokens it will get."""
@@ -2613,7 +2621,7 @@ def planned_run_inputs(answers, members, secret_store, stargate: stargate_source
                and not external_database(answers) else None)
     return run_inputs(answers, members, secret_store, stargate, irc_ref or hashlib.sha1(b"dry-run").hexdigest(), block,
                       stargate_api, runtime.PLANNED_TOKENS["apiToken"] if block else "", history=history,
-                      dispatch_token=dispatch, hook=hook)
+                      dispatch_token=dispatch, hook=hook, irc_derived=irc_derived)
 
 
 def finished_inputs(checked, late):
@@ -2682,7 +2690,9 @@ def select(answers, members, *, real, scratch, renaming=False):
         irc_hook_files(hook, store)
     irc_checkout = scratch.irc_checkout if real and answers["irc"] == "local" else None
     irc_ref = irc_source(irc_checkout) if irc_checkout else None
+    irc_derived = answers["irc"] == "local" and fleet_sections.irc_payload_problem(PAYLOAD / "subspace-irc") is None
     config, private = planned_run_inputs(answers, members, store, stargate, irc_ref=irc_ref, real=real,
+                                         irc_derived=irc_derived,
                                          stargate_api=fleet_api_choice(answers["stargateApi"], stargate, features),
                                          hook=hook, mode=mode)
     before, audit = ("the rename changes anything", "installed") if renaming else ("the API changes", None)

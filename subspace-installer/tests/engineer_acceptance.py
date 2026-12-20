@@ -136,6 +136,20 @@ def derived_irc_matches(inventory, pin, payload):
         return False
 
 
+def survey_inventory(run, settings, wall=time.time):
+    """The credentialed survey's own inventory for this run, or None: start the systemd survey, which alone holds the
+    source credential (a private Subspace behind an archive bootstrap is proved only with it), wait for it to stop,
+    and use its stored result only if it was written after this start, so on this boot, by this run."""
+    started = int(wall())
+    try:
+        if run(engineer.SYSTEMCTL, "start", "--wait", "--", model.SURVEY, timeout=900).returncode:
+            return None
+        result = json.loads((Path(settings["stateDir"]) / "inventory.json").read_text())
+        return result if type(result.get("at")) is int and result["at"] >= started else None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
 def source_evidence(settings, deployment=None, *, payload=None, private_fixture=False, inventory=None):
     """Classify installed source choices without exporting paths, repository names or credentials."""
     components = settings["components"]
@@ -325,7 +339,6 @@ class Harness:
         # The dashboard socket lives in the gateway account's private directory.
         self.probes = probes.Probes(self.run, self.run)
         self.settings_path = model.ETC / GATEWAY_SETTINGS
-        self._inventory_result = None
         with self.journal() as journal:
             self.checkpoint = journal.last_run_id()
 
@@ -752,26 +765,12 @@ class Harness:
         if any(run > self.checkpoint and state is ReportState.UNCERTAIN for run, state in states.items()):
             raise Failure("a report is uncertain: IRC delivery could not be confirmed")
 
-    def captured_inventory(self):
+    def inventory(self):
         script = model.APP / "lib/engineer_inventory.py"
         if not script.is_file():
-            return None
-        if self._inventory_result is None:
-            self._inventory_result = self.evidence.record("inventory.json", self.as_engineer(
-                "/usr/bin/python3", script, "--config", model.ENGINEER_CONFIG, timeout=600, capture=True))
-        return self._inventory_result
-
-    def source_inventory(self):
-        try:
-            result = self.captured_inventory()
-            return json.loads(result.stdout) if result and result.returncode == 0 else None
-        except (ValueError, OSError, subprocess.SubprocessError):
-            return None
-
-    def inventory(self):
-        result = self.captured_inventory()
-        if result is None:
             raise Skipped("engineer_inventory.py is not installed")
+        result = self.evidence.record("inventory.json", self.as_engineer("/usr/bin/python3", script, "--config",
+                                      model.ENGINEER_CONFIG, timeout=600, capture=True))
         if result.returncode:
             raise Failure("engineer_inventory.py failed")
         # Inventory output is untrusted and may contain structured secrets. Export only the command outcome.
@@ -842,7 +841,8 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
                 derived = settings["components"].get("irc", {}).get("derivedFrom") == "subspace"
                 source = source_evidence(settings, harness.deployment_pins(settings), payload=payload,
                                          private_fixture=args.fixture_cell == "private-pin",
-                                         inventory=harness.source_inventory() if derived and payload else None)
+                                         inventory=survey_inventory(evidence.run, settings) if derived and payload
+                                         else None)
                 evidence.write("source.json", source)
                 SCENARIOS[args.scenario].run(harness)
             finally:

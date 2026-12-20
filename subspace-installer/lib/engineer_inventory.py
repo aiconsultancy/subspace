@@ -546,7 +546,8 @@ def inventory(config, host, *, deployment_failure=None):
         local = component_report(name, component, spec, oss, declared, decision, gateways, host, repositories)
         if local is not None:
             reports[name] = local.report
-            if name == "irc" and derived_pin(decision.desired, declared):
+            # Known drift needs no attribution: no proof work, and no unknown finding beside it.
+            if name == "irc" and derived_pin(decision.desired, declared) and local.report["status"] != "drift":
                 derived_irc = True
             if local.upstream is not None:
                 fetches[name] = local.upstream

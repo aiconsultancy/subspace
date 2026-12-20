@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 from urllib.parse import urlsplit
 
 from engineer_git import object_id, read_repository, run as git_run, verified_tree
@@ -29,11 +30,14 @@ IRC_PAYLOAD_AUTHOR = "Subspace setup"
 IRC_PAYLOAD_EMAIL = "setup@example.com"
 IRC_PAYLOAD_DATE = "946684800 +0000"  # 2000-01-01T00:00:00Z in Git's internal format.
 IRC_PAYLOAD_MESSAGE = "subspace-irc from setup payload"
-# .local was ignored by the shipped IRC .gitignore; keep it out at copy time too.
+# The projection contract setup's payload-derived IRC commit and the survey's verifier share. Its root holds
+# IRC_PAYLOAD_REQUIRED; every entry is a regular file or a directory (no symlinks, submodules or special files); a
+# name in IRC_PAYLOAD_IGNORED is left out at any depth and one in IRC_PAYLOAD_UNSUPPORTED refuses the projection.
+# Ignore and attribute files are never consulted: a .gitignore is an ordinary file, staged with everything else.
+# The verifier also requires Git's canonical tree order.
+IRC_PAYLOAD_REQUIRED = "compose.yaml"
 IRC_PAYLOAD_IGNORED = {".env", "__pycache__", ".local"}
-IRC_PAYLOAD_UNSUPPORTED = {".git", ".gitattributes"}
-# Only the historical .gitignore is known to affect none of the remaining entries.
-IRC_PAYLOAD_IGNORE_BLOB = "b77ef7219d2fc552bd7ab5673a684349b5fe4d47"
+IRC_PAYLOAD_UNSUPPORTED = {".git", ".gitattributes", ".gitmodules"}
 
 
 def irc_payload_commit(tree):
@@ -43,11 +47,37 @@ def irc_payload_commit(tree):
 
     root = object_id("tree", b"40000 subspace-irc\0" + bytes.fromhex(tree))
     identity = f"{IRC_PAYLOAD_AUTHOR} <{IRC_PAYLOAD_EMAIL}> {IRC_PAYLOAD_DATE}"
-    return object_id("commit", f"tree {root}\nauthor {identity}\ncommitter {identity}\n\n{IRC_PAYLOAD_MESSAGE}\n".encode("ascii"))
+    return object_id("commit", f"tree {root}\nauthor {identity}\ncommitter {identity}\n\n{IRC_PAYLOAD_MESSAGE}\n"
+                     .encode("ascii"))
+
+
+def irc_payload_problem(directory):
+    """Why setup cannot project the payload's subspace-irc directory under the contract, or None (the producer's
+    side of canonical_irc_tree)."""
+    try:
+        root = os.lstat(Path(directory) / IRC_PAYLOAD_REQUIRED)
+        if not stat.S_ISREG(root.st_mode):
+            return f"it has no regular {IRC_PAYLOAD_REQUIRED}"
+        pending = [Path(directory)]
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.name in IRC_PAYLOAD_UNSUPPORTED:
+                        return f"it holds {entry.name}"
+                    if entry.name in IRC_PAYLOAD_IGNORED:
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+                    elif not entry.is_file(follow_symlinks=False):
+                        return f"{entry.name} is not a regular file or directory"
+    except OSError as error:
+        return f"it cannot be read: {error.strerror or type(error).__name__}"
+    return None
 
 
 def canonical_irc_tree(run_git, root):
-    """Whether every hashed subtree describes the files setup copies and stages without conversion."""
+    """Whether the hashed subspace-irc tree meets the projection contract (irc_payload_problem's), in Git's
+    canonical order, so it is exactly what setup's projection of the same files commits."""
     excluded = {name.encode("ascii") for name in IRC_PAYLOAD_IGNORED | IRC_PAYLOAD_UNSUPPORTED}
     pending, seen, remaining = {root}, set(), 8192
     while pending:
@@ -55,10 +85,16 @@ def canonical_irc_tree(run_git, root):
         entries = verified_tree(run_git, tree)
         if entries is None or not entries or len(entries) > remaining or len(seen) >= 256:
             return False
+        required = entries.get(IRC_PAYLOAD_REQUIRED.encode("ascii"), (None,))[0]
+        if tree == root and required not in {b"100644", b"100755"}:
+            return False
+        names = list(entries)
+        if names != sorted(names, key=lambda name: name + b"/" if entries[name][0] == b"40000" else name):
+            return False
         remaining -= len(entries)
         seen.add(tree)
         for name, (mode, oid) in entries.items():
-            if name in excluded or (name == b".gitignore" and (mode, oid) != (b"100644", IRC_PAYLOAD_IGNORE_BLOB)):
+            if name in excluded:
                 return False
             if mode == b"40000":
                 if oid not in seen:

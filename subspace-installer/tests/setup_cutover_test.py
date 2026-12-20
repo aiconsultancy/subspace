@@ -35,30 +35,73 @@ def setUpModule():
 
 
 class SetupCutoverTest(SourcePreflightCase):
-    def test_real_irc_source_and_the_verifier_use_the_same_projection(self):
-        work, payload = self.root / "generated-irc", self.root / "payload-fixture"
+    def payload_irc(self, name, populate):
+        """A payload's subspace-irc folder populated by populate, and the Subspace commit that tracks it as it is."""
+        payload = self.root / name
         source = payload / "subspace-irc"
         (source / "nested").mkdir(parents=True)
         (source / "compose.yaml").write_bytes(b"services: {}\r\n")
-        (source / ".gitignore").write_text(".env\n.local/\n__pycache__/\n")
         (source / "nested/helper").write_text("fixture\n")
         (source / "nested/helper").chmod(0o755)
-        (source / "nested/.env").write_text("ignored fixture\n")
+        populate(source)
+        tracked = self.root / f"{name}-subspace"
+        shutil.copytree(payload, tracked, symlinks=True)
+        isolated = ["-c", "core.excludesFile=/dev/null", "-c", "core.autocrlf=false", "-c", "user.name=Fixture",
+                    "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false"]
+        self.git(tracked, "init", "--quiet")
+        self.git(tracked, *isolated, "add", "--all", "--force")
+        self.git(tracked, *isolated, "commit", "--quiet", "-m", "Fixture Subspace")
+        return payload, tracked, self.git(tracked, "rev-parse", "HEAD")
+
+    def verified(self, repository, commit):
+        return engineer_git.read_subtree(repository, {0, os.getuid()}, engineer_git.run, commit, "subspace-irc",
+                                         check=setup.fleet_sections.canonical_irc_tree)
+
+    def test_setup_and_the_verifier_accept_the_same_projection(self):
+        def populate(source):
+            # Ignore files are not consulted: a comment-only edit, or one ignoring a shipped file, changes nothing.
+            (source / ".gitignore").write_text("# a comment-only edit\nnested/\ncompose.yaml\n")
+        payload, tracked, commit = self.payload_irc("accepted", populate)
+        (payload / "subspace-irc/nested/.env").write_text("never tracked, and left out at any depth\n")
         excludes = self.root / "excludes"
         excludes.write_text("compose.yaml\nhelper\n")
         config = self.root / "gitconfig"
         config.write_text(f"[core]\nexcludesFile = {excludes}\nautocrlf = true\nfileMode = false\n")
+        self.assertIsNone(setup.fleet_sections.irc_payload_problem(payload / "subspace-irc"))
+        work = self.root / "generated-irc"
         with patch.object(setup, "PAYLOAD", payload), patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
             revision = real_irc_source(work)
-        checked = engineer_git.read_subtree(work, {0, os.getuid()}, engineer_git.run, revision, "subspace-irc",
-                                             check=setup.fleet_sections.canonical_irc_tree)
-        self.assertIsNotNone(checked)
-        self.assertEqual(setup.fleet_sections.irc_payload_commit(checked), revision)
+        tree = self.verified(tracked, commit)
+        self.assertIsNotNone(tree)
+        self.assertEqual(setup.fleet_sections.irc_payload_commit(tree), revision)
         listed = self.git(work, "ls-tree", "-r", revision)
         self.assertIn("100755 blob", listed)
+        self.assertIn("subspace-irc/nested/helper", listed)
         self.assertNotIn("nested/.env", listed)
         blob = self.git(work, "rev-parse", f"{revision}:subspace-irc/compose.yaml")
         self.assertEqual(blob, engineer_git.object_id("blob", b"services: {}\r\n"))
+
+    def test_setup_and_the_verifier_reject_the_same_projections(self):
+        for name, populate in (("symlink", lambda source: (source / "link").symlink_to("compose.yaml")),
+                               ("attributes", lambda source: (source / ".gitattributes").write_text("* text\n")),
+                               ("module", lambda source: (source / ".gitmodules").write_text("\n"))):
+            with self.subTest(name):
+                payload, tracked, commit = self.payload_irc(name, populate)
+                # Setup still commits the folder, as before, but then declares no payload derivation.
+                self.assertIsNotNone(setup.fleet_sections.irc_payload_problem(payload / "subspace-irc"))
+                with patch.object(setup, "PAYLOAD", payload):
+                    real_irc_source(self.root / f"{name}-irc")
+                self.assertIsNone(self.verified(tracked, commit))
+        missing = self.root / "missing/subspace-irc"
+        missing.mkdir(parents=True)
+        (missing / "README").write_text("no compose file\n")
+        self.assertIsNotNone(setup.fleet_sections.irc_payload_problem(missing))
+        answers = {"slug": "example", "name": "Example", "crew": {}, "operator": "operator", "admin": "admin",
+                   "demo": False, "irc": "local"}
+        for derived in (False, True):
+            compose = setup.fleet_config(answers, [{"id": "atlas"}], "a" * 40, {"repo": REPO, "ref": self.commit},
+                                         hook={}, irc_derived=derived)["irc"]["compose"]
+            self.assertEqual(compose.get("payloadDerived", False), derived)
 
     def test_annotated_tag_object_is_refused_before_any_live_write(self):
         args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", self.tag])

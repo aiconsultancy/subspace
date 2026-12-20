@@ -56,6 +56,20 @@ class InventoryGitTests(InventoryTestCase):
                 self.assertIsNone(git_reader.read_subtree(remote, self.fx.owners, Runner(), commit, "subspace-irc",
                                                           check=fleet_sections.canonical_irc_tree))
 
+    def test_payload_tree_requires_compose_and_canonical_order(self):
+        remote = self.fx.subspace_oss
+        blob = git("hash-object", "-w", "--stdin", input="services: {}\n", cwd=remote)
+        raw = {name: f"100644 {name}\0".encode() + bytes.fromhex(blob) for name in ("compose.yaml", "z-last")}
+        unsorted = subprocess.run(["git", "hash-object", "-t", "tree", "--literally", "-w", "--stdin"], cwd=remote,
+                                  input=raw["z-last"] + raw["compose.yaml"], capture_output=True, check=True)
+        for name, subtree in (("no compose.yaml", git("mktree", cwd=remote, input=f"100644 blob {blob}\tother\n")),
+                              ("unsorted", unsorted.stdout.decode().strip())):
+            with self.subTest(name):
+                root = git("mktree", cwd=remote, input=f"040000 tree {subtree}\tsubspace-irc\n")
+                commit = git("commit-tree", root, "-m", "Fixture", cwd=remote)
+                self.assertIsNone(git_reader.read_subtree(remote, self.fx.owners, Runner(), commit, "subspace-irc",
+                                                          check=fleet_sections.canonical_irc_tree))
+
     def test_head_is_read_without_git_from_loose_and_packed_refs(self):
         fx = self.fx
         work = fx.root / "work"
