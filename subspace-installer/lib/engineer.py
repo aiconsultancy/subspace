@@ -17,10 +17,10 @@ import time
 import engineer_jobs as jobs
 from engineer_journal import Journal
 from engineer_launcher import check_model_settings
-from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY,
-                            INSTALLER, INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PROXY,
-                            REAPPLY, REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome,
-                            Repair, RepairStatus, ScanResult)
+from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
+                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PROXY, REAPPLY,
+                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState,
+                            Outcome, Repair, RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report
 from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, flags, show, transient, unit_state
@@ -59,7 +59,19 @@ class EngineerConfig:
     checkout: Path | None  # components.subspace.checkout, for a reapply.
     units: tuple
     skipped_units: tuple
-    pins: dict[str, str | None]
+    pins: tuple  # (component, ref or None) pairs, hashable like the rest
+
+
+# What Engineer.attempt returns for a repair it skipped because a model attempt may be live.
+SKIPPED = "skipped for a live model attempt"
+
+
+
+def json_field(line, key):
+    try:
+        return json.loads(line).get(key)
+    except (AttributeError, ValueError):
+        return None
 
 
 class Fleet:
@@ -81,20 +93,14 @@ class Fleet:
         return props if result.returncode == 0 or props.get("LoadState") in INVALID_LOAD else {}
 
     def recent_error_ids(self, unit):
+        """Message IDs of unit's recent errors: identifiers only, never their text."""
         if not unit or not UNIT.fullmatch(unit):
             return []
         result = self.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", unit, "-n", "8",
                            "--since=-15min", "-p", "err", "--output=json", "--output-fields=MESSAGE_ID", capture=True)
-        ids = []
-        if result.returncode == 0:
-            for line in (result.stdout or "").splitlines():
-                try:
-                    value = json.loads(line).get("MESSAGE_ID", "")
-                    if re.fullmatch(r"[a-f0-9]{32}", value):
-                        ids.append(value)
-                except (AttributeError, TypeError, ValueError):
-                    pass
-        return ids
+        entries = (result.stdout or "").splitlines() if result.returncode == 0 else []
+        return [value for line in entries if isinstance(value := json_field(line, "MESSAGE_ID"), str)
+                and re.fullmatch(r"[a-f0-9]{32}", value)]
 
     def scan(self):
         probes = Probes(self.run, self.root)
@@ -260,10 +266,10 @@ class Engineer:
     def reconcile(self, scan):
         # No action is replayed on startup. Observe system state and finish the interrupted run.
         for run, fault in self.journal.recover():
-            outcome, after, verification = self.verdict(fault, scan)
+            outcome, _, verification = self.verdict(fault, scan)
             attempts = self.journal.attempts(fault.key, fault.action.value)
             self.journal.settle(run, fault, outcome, verification,
-                                report=report(run, fault, outcome, after, scan, self.config.irc.channel),
+                                report=report(run, fault, outcome, scan, self.config.irc.channel),
                                 retry_after=backoff(fault, outcome, attempts, recovered=True))
 
     def next_fault(self, fault):
@@ -285,23 +291,21 @@ class Engineer:
         if self.journal.blocked(target, shared) or observe and attempts:
             return scan, None
         run = (self.journal.begin_escalation if action is Action.ESCALATE else self.journal.begin)(fault)
-        # A claim committed before begin wins; later claims see the started repair and wait.
+        # A claim committed before begin wins, and the skipped repair leaves no run; later claims see the started
+        # repair and wait.
         if not observe and jobs.conflicts(self.journal, self.fleet):
-            outcome = Outcome.MODEL_CONFLICT
-            _, _, verification = self.verdict(fault, scan)
-            self.journal.settle(run, fault, outcome, verification, retry_after=None)
-            return scan, outcome
+            self.journal.withdraw(run)
+            return scan, SKIPPED
         repair = None
         if not observe:
             repair = self.fleet.repair(fault)
             if repair.status is not RepairStatus.BUSY:
                 scan = self.fleet.verify(fault, repair)
-        outcome, after, verification = self.verdict(fault, scan, repair)
+        outcome, _, verification = self.verdict(fault, scan, repair)
         deferred = outcome is Outcome.DEFERRED
         self.journal.settle(run, fault, outcome, verification,
                             report=None if deferred else report(
-                                run, fault, outcome, after, scan, self.config.irc.channel,
-                                repair.reason if repair else None),
+                                run, fault, outcome, scan, self.config.irc.channel, repair.reason if repair else None),
                             retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
         return scan, outcome
 
@@ -357,29 +361,30 @@ class Engineer:
             return
         scan = self.fleet.scan()
         self.reconcile(scan)
-        extra, skipped = {}, []
+        skipped = []
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # Re-scan after each action so one repair cannot cause redundant restarts of other affected units, and
         # attempt each later fault as the latest scan sees it.
         for key in sorted(scan.faults, key=lambda key: self.next_fault(scan.faults[key]).action is not Action.REAPPLY):
             if (current := scan.faults.get(key)) is not None:
                 scan, outcome = self.attempt(self.next_fault(current), scan)
-                if outcome is Outcome.MODEL_CONFLICT:
+                if outcome is SKIPPED:
                     skipped.append(key)
-                    extra["skippedRepairs"] = skipped
                 elif outcome is Outcome.DEFERRED:
-                    self.defer(**extra)
+                    self.defer(**({"skippedRepairs": skipped} if skipped else {}))
                     return
         self.journal.set_status("installerHeldSince", None)
         self.journal.expire(scan.faults)
         jobs.retire(self.journal, scan)
-        self.record_pass(scan, **extra)
+        self.record_pass(scan, **({"skippedRepairs": skipped} if skipped else {}))
         if scan.endpoints.get(IRC_CHECK):
             self.flush()
 
 
 def load_config(path):
-    """The Engineer's health settings. Model settings are checked only by the worker."""
+    """The Engineer's settings. engineer.json's other keys, such as sessionModel and deployment repository, are not
+    the repair service's and are left to whatever reads them. Every component's ref is checked: engineer.json gives
+    each as a full commit SHA or null."""
     data = mapping(json.loads(path.read_text()), "Engineer configuration")
     interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
@@ -394,11 +399,11 @@ def load_config(path):
                 f"components.{name}.ref must be a full lowercase commit SHA or null")
         pins[name] = ref
         if component.get("checkout") is not None:
-            component_checkout = Path(absolute(component["checkout"], f"components.{name}.checkout"))
+            path = Path(absolute(component["checkout"], f"components.{name}.checkout"))
             if name == "subspace":
-                require(component_checkout != component_checkout.parent and ".." not in component_checkout.parts,
+                require(path != path.parent and ".." not in path.parts,
                         "components.subspace.checkout must name a non-root directory without '..'")
-                checkout = component_checkout
+                checkout = path
     irc_settings = IrcSettings.from_mapping(data.get("irc"))
     checked_name(irc_settings.account, IRC_ACCOUNT, "irc.account")
     units = data.get("units")
@@ -406,7 +411,7 @@ def load_config(path):
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
     return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout,
-                          tuple(unit for unit in supported if unit not in SELF), skipped, pins)
+                          tuple(unit for unit in supported if unit not in SELF), skipped, tuple(pins.items()))
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
@@ -420,7 +425,7 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
         else:
             try:
                 engineer.check()
-            except BAD_INPUT:
+            except (KeyError, TypeError, ValueError):
                 # Never expose malformed input or let it end supervision. As any other fault, it is reported once
                 # and then backs off until a pass succeeds.
                 engineer.observe_only(Fault(CONFIG, "invalid or unreadable", "installed health input was invalid"),
@@ -443,7 +448,11 @@ def main(argv=None):
     directory = config.state_dir
     database = directory / "engineer.sqlite3"
     if args.verb == "status":
-        print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
+        summary = Journal.summary_at(database)
+        if database.exists():
+            with Journal.read_only(database) as journal:
+                summary[jobs.STATUS] = journal.status(jobs.STATUS)
+        print(json.dumps({"skippedUnits": list(config.skipped_units), **summary}))
         return
     if args.verb == "model-worker":
         check_model_settings(settings)

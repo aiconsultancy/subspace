@@ -181,7 +181,7 @@ class StorageTest(unittest.TestCase):
         outcome, after, _ = engineer.Engineer.verdict(restart, scan, repair)
         self.assertIs(outcome, Outcome.UNRESOLVED)
         self.assertEqual(after, "dependent checks not passing")
-        report = engineer_report.report(1, restart, outcome, after, scan, fleet.config.irc.channel, repair.reason)
+        report = engineer_report.report(1, restart, outcome, scan, fleet.config.irc.channel, repair.reason)
         self.assertIn("unresolved", report)
         self.assertIn("officer request unverified", report)
         self.assertNotIn("restored", report)
