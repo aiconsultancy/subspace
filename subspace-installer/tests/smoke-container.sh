@@ -78,6 +78,7 @@ for feature in ("subspace_agents", "officer_model", "pull_request_repositories",
         sys.exit(f"{feature} finds nothing in the pinned Stargate {sys.argv[2]}: update its marker.")
 PY
 python3 -B /installer/tests/policy_test.py
+runuser -u fixture-operator -- python3 -B /installer/tests/policy_test.py -k dry_runs_leave_the_fleet_untouched
 python3 -B /installer/tests/agentsview_test.py
 python3 -B /installer/tests/crew_mapping_test.py
 python3 -B /installer/tests/fleet_checkout_test.py

@@ -4680,18 +4680,23 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Supply an existing fleet config with --config", result.stderr)
 
-    @unittest.skipIf(os.geteuid() == 0, "the uninstall dispatch regression must not run as root")
-    def test_an_uninstall_dry_run_leaves_the_fleet_untouched(self):
-        # Exercise the real dispatch with fixture-local redirections and absolute paths. No Python helper may run.
+    @unittest.skipIf(os.geteuid() == 0, "the dry-run dispatch regression must not run as root")
+    def test_dry_runs_leave_the_fleet_untouched(self):
+        # Exercise the real shell dispatch with fixture-local paths. Stub Python at the subprocess boundary so
+        # this test is about host-side effects, not plan validation or whether an upstream Git server is reachable.
         installer = Path(__file__).resolve().parents[1]
-        for flags, verb in (([], "disable fleet services and remove"), (["--no-systemd"], "remove")):
+        cases = (("uninstall", [], "Would disable fleet services and remove installed programs and units."),
+                 ("uninstall", ["--no-systemd"], "Would remove installed programs and units."),
+                 ("install", [], "Would install packages"), ("upgrade", [], "Would install packages"))
+        for action, flags, plan in cases:
             # Do not paste an inherited TMPDIR or shell settings into the fixture's Bash process.
-            with self.subTest(flags=flags), tempfile.TemporaryDirectory(prefix="subspace-uninstall-", dir="/tmp") as folder:
-                self.assertRegex(folder, r"\A/tmp/subspace-uninstall-[a-z0-9_]+\Z")
+            with self.subTest(action=action, flags=flags), tempfile.TemporaryDirectory(prefix="subspace-dryrun-", dir="/tmp") as folder:
+                self.assertRegex(folder, r"\A/tmp/subspace-dryrun-[a-z0-9_]+\Z")
                 root = Path(folder)
                 source = (installer / "install.sh").read_text()
                 host_paths = ("/etc/subspace-fleet", "/var/lib/subspace-fleet", "/opt/subspace-fleet", "/etc/sudoers.d",
-                              "/etc/systemd/system", "/usr/local/bin", "/run/lock/subspace-fleet.lock", "/usr/sbin/nft",
+                              "/etc/systemd/system", "/usr/local/bin", "/usr/local/sbin", "/run/lock/subspace-fleet.lock",
+                              "/usr/sbin/nft", "/usr/bin/sudo", "/usr/sbin/visudo",
                               "/etc/os-release", "/proc/1/comm")
                 for path in host_paths:
                     source = source.replace(path, f"{root}{path}")
@@ -4703,25 +4708,61 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                          "etc/subspace-fleet/units": "subspace-fleet-web.service\n", "etc/subspace-fleet/engineer.json": "{}\n",
                          "etc/subspace-fleet/engineer-requests.json": "{}\n", "etc/sudoers.d/ss-fleet-engineer": "fixture rule\n",
                          "etc/systemd/system/subspace-fleet-web.service": "[Unit]\n", "usr/local/bin/subspace-fleetctl": "fixture launcher\n",
+                         "fleet.json": "{}\n", "fleet.secrets.json": "{}\n",
                          "var/lib/subspace-fleet/pending": "", "opt/subspace-fleet/lib/runtime.py": "fixture program\n"}
                 for path, text in files.items():
                     target = root / path
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(text)
-                environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TMPDIR": folder, "STUB_LOG": str(root / "calls")}
-                for name in ("systemctl", "python3", "sync", "flock", "apt-get"):
-                    environment[f"BASH_FUNC_{name}%%"] = '() { printf "%s\\n" "$FUNCNAME $*" >> "$STUB_LOG"; return 91; }'
+                scratch = root / "scratch"
+                scratch.mkdir()
+                environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TMPDIR": str(scratch),
+                               "FIXTURE": folder, "STUB_LOG": str(root / "calls")}
+                record = 'printf "%s\\n" "$FUNCNAME $*" >> "$STUB_LOG"; return 91'
+                for name in ("systemctl", "nft", "sudo", "visudo", "apt-get", "sync", "flock", "useradd", "perl"):
+                    environment[f"BASH_FUNC_{name}%%"] = f"() {{ {record}; }}"
+                # Only ordinary mktemp scratch creation and removal may reach the real commands.
+                for name, options, path in (("rm", '-rf --', "$3"), ("mkdir", '-m 0700 --', "$4")):
+                    count = len(options.split()) + 1
+                    args = " ".join(f"${index}" for index in range(1, count))
+                    environment[f"BASH_FUNC_{name}%%"] = (
+                        f'() {{ if [[ $# == {count} && "{args}" == "{options}" ]] && '
+                        f'[[ $(realpath -m -- "{path}") == "$TMPDIR"/* ]]; then command {name} "$@"; '
+                        f'else {record}; fi; }}')
+                nft = root / "usr/sbin/nft"
+                nft.parent.mkdir(parents=True)
+                nft.write_text('#!/bin/sh\nprintf "nft %s\\n" "$*" >> "$STUB_LOG"\nexit 91\n')
+                nft.chmod(0o700)
+                environment["BASH_FUNC_python3%%"] = r'''() {
+    case "$1" in
+        "$FIXTURE/lib/installer_io.py")
+            if [[ $# == 4 && $2 == snapshot-input && $3 == "$FIXTURE/fleet.json" &&
+                  $(realpath -m -- "$4") == "$TMPDIR"/*/input-fleet.json ]]; then
+                command cp -- "$3" "$4"
+                return
+            fi ;;
+        "$FIXTURE/lib/payload.py")
+            if [[ $# == 4 && $2 == --snapshot && $3 == "$TMPDIR"/* && $4 == "$FIXTURE/opt/subspace-fleet" ]]; then
+                return 0
+            fi ;;
+        "$TMPDIR"/*/payload/subspace-installer/lib/runtime.py)
+            if [[ $2 == plan ]]; then printf '%s\n' 'Fixture plan'; return 0; fi ;;
+    esac
+    ''' + record + "\n}"
 
                 def tree():
                     return {path.relative_to(root): (path.lstat().st_mode, path.read_bytes() if path.is_file() else None)
                             for path in root.rglob("*")}
 
                 before = tree()
-                result = subprocess.run(["/bin/bash", "--noprofile", "--norc", script, "uninstall", "--dry-run", *flags],
+                args = flags if action == "uninstall" else ["--config", root / "fleet.json"]
+                result = subprocess.run(["/bin/bash", "--noprofile", "--norc", script, action, "--dry-run", *args],
                                         env=environment, capture_output=True, text=True, timeout=20)
                 self.assertEqual(tree(), before, "no mutating calls, state changes or scratch left behind")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"Would {verb} installed programs and units.", result.stdout)
+                self.assertIn(plan, result.stdout)
+                if action != "uninstall":
+                    self.assertIn("Fixture plan", result.stdout)
 
     def test_missing_admission_program_revokes_only_after_acquiring_the_install_lock(self):
         import fcntl
