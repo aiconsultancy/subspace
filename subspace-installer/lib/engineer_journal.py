@@ -47,6 +47,7 @@ from dataclasses import dataclass, fields
 from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
                             Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
+from engineer_plan_model import PLAN_MARKER, PLAN_SCHEMA
 from fleet_validate import UNIT_NAME_LIMIT
 BUSY_MS = 5000  # How long a connection waits for another writer's lock (prepare), at most once per lock.
 
@@ -108,34 +109,17 @@ CREATE INDEX IF NOT EXISTS awaiting_runs ON runs (id) WHERE {awaiting};
 CREATE INDEX IF NOT EXISTS started_runs ON runs (id) WHERE {started};
 """.format(awaiting=AWAITING, started=STARTED)
 VERSION = 2
-READABLE = (VERSION,)
-UPGRADABLE = (0, VERSION)
 RECENT_RUN_LIMIT = 6
+JOB_MARKER = ("index", "model_job_identity")
 JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, caller TEXT NOT NULL DEFAULT '', key TEXT NOT NULL, target TEXT,
     request TEXT, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
     due INTEGER NOT NULL DEFAULT 0, started INTEGER, answer TEXT, cause TEXT, scan_failures INTEGER NOT NULL DEFAULT 0,
     version INTEGER NOT NULL DEFAULT 0
-)""", """CREATE UNIQUE INDEX IF NOT EXISTS model_job_identity ON model_jobs(kind, caller, key)
+)""", f"""CREATE UNIQUE INDEX IF NOT EXISTS {JOB_MARKER[1]} ON model_jobs(kind, caller, key)
     WHERE kind='request' OR state NOT IN ('done', 'failed')""")
-# Additive version 2 tables: update plans, their steps and the decisions they ask. Nothing outside engineer_plans.py
-# reads them. One plan in flight per scope; a plan waiting behind it is queued.
-PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
-    id INTEGER PRIMARY KEY, scope TEXT NOT NULL, target TEXT NOT NULL, base TEXT NOT NULL, state TEXT NOT NULL,
-    selected TEXT,
-    created INTEGER NOT NULL, updated INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 0
-)""", """CREATE UNIQUE INDEX IF NOT EXISTS plan_target ON update_plans(scope, target)""",
-    """CREATE UNIQUE INDEX IF NOT EXISTS active_plan ON update_plans(scope)
-    WHERE state NOT IN ('queued', 'ready', 'superseded', 'abandoned')""",
-    """CREATE TABLE IF NOT EXISTS plan_steps (
-    plan INTEGER NOT NULL REFERENCES update_plans(id), step TEXT NOT NULL, state TEXT NOT NULL, inputs TEXT NOT NULL,
-    result TEXT, external TEXT, attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (plan, step)
-)""", """CREATE TABLE IF NOT EXISTS plan_decisions (
-    plan INTEGER NOT NULL REFERENCES update_plans(id), key TEXT NOT NULL, standing INTEGER NOT NULL DEFAULT 0,
-    decision_id TEXT, identifier TEXT, answer TEXT, answered INTEGER,
-    PRIMARY KEY (plan, key)
-)""")
+# The markers are the last objects created in each additive group.
+SCHEMA_MARKERS = (JOB_MARKER, PLAN_MARKER)
 RUN_COLUMNS = "id, started, units, target, observed, cause, action, launch_boot_id, launch_boottime"
 Ladder = namedtuple("Ladder", "attempts after outcome run")
 
@@ -144,19 +128,23 @@ def prepare(db, *, create=True):
     """Prepare additive tables atomically. Read-only opens never change the schema."""
     db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
     version, = db.execute("PRAGMA user_version").fetchone()
-    if version not in (UPGRADABLE if create else READABLE):
-        raise ValueError("Unsupported Engineer journal schema")
     if not create:
+        if version != VERSION:
+            raise ValueError("Unsupported Engineer journal schema")
         return
-    # The additive tables and these markers are created in the same transaction.
-    if version == VERSION and db.execute("SELECT count(*) FROM sqlite_master WHERE "
-                                        "(type='index' AND name='model_job_identity') OR "
-                                        "(type='table' AND name='plan_decisions')").fetchone() == (2,):
-        return
+    if version not in (0, VERSION):
+        raise ValueError("Unsupported Engineer journal schema")
+    if version == VERSION:
+        placeholders = ", ".join("(?, ?)" for _ in SCHEMA_MARKERS)
+        markers = tuple(value for marker in SCHEMA_MARKERS for value in marker)
+        count, = db.execute(f"SELECT count(*) FROM sqlite_master WHERE (type, name) IN (VALUES {placeholders})",
+                            markers).fetchone()
+        if count == len(SCHEMA_MARKERS):
+            return
     with db:
         db.execute("BEGIN IMMEDIATE")
         version, = db.execute("PRAGMA user_version").fetchone()
-        if version not in UPGRADABLE:
+        if version not in (0, VERSION):
             raise ValueError("Unsupported Engineer journal schema")
         for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA):
             db.execute(statement)

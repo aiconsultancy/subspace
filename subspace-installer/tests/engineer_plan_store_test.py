@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_journal  # noqa: E402
 from engineer_journal import JOB_SCHEMA, SCHEMA, Journal  # noqa: E402
+from engineer_plan_model import IN_FLIGHT  # noqa: E402
 from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
 
 SCOPE = "subspace+stargate"
@@ -112,9 +113,21 @@ class MigrationTest(unittest.TestCase):
     def test_a_new_journal_is_version_2_and_preparing_again_is_a_no_op(self):
         with closing(sqlite3.connect(self.path)) as db:
             Journal(db)
+            statements = []
+            db.set_trace_callback(statements.append)
             PlanStore(db)
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (engineer_journal.VERSION,))
             self.assertIn("update_plans", tables(db))
+            self.assertNotIn("BEGIN IMMEDIATE", statements)
+
+    def test_a_missing_marker_reopens_the_additive_schema_once(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            journal = Journal(db)
+            journal.set_status("fixture", "keep")
+            db.execute("DROP TABLE plan_decisions")
+            Journal(db)
+            self.assertIn("plan_decisions", tables(db))
+            self.assertEqual(journal.status("fixture"), "keep")
 
     def test_unknown_versions_are_refused_by_writers_and_readers(self):
         for version in (1, 3, 4):
@@ -146,6 +159,11 @@ class PlanTest(Store):
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute("UPDATE update_plans SET state='waiting' WHERE id=?", (queued.id,))
         self.db.rollback()
+
+    def test_partial_index_uses_the_same_in_flight_states_as_the_store(self):
+        sql, = self.db.execute("SELECT sql FROM sqlite_master WHERE name='active_plan'").fetchone()
+        predicate = "WHERE state IN (" + ", ".join(f"'{state.value}'" for state in PlanState if state in IN_FLIGHT) + ")"
+        self.assertTrue(sql.endswith(predicate), sql)
 
     def test_a_finished_plan_lets_the_next_start_and_never_moves_again(self):
         first = self.plans.create(SCOPE, target("a" * 40), BASE)
@@ -208,6 +226,7 @@ class StepTest(Store):
     def test_unchanged_inputs_reset_nothing(self):
         self.assertEqual(self.plans.evaluate(self.plan, self.inputs), [])
         self.assertEqual(set(self.states().values()), {StepState.DONE})
+        self.assertEqual({step.name: step.input_digest for step in self.plans.steps(self.plan)}, self.inputs)
 
     def test_a_changed_input_resets_its_step_and_every_later_stage(self):
         reset = self.plans.evaluate(self.plan, {"compare": digest("moved upstream")})

@@ -1,17 +1,16 @@
 """The Chief Engineer's update plans: one durable record per update it prepares, the steps that prepare it, and the
-decisions it asks. The tables are the journal's (engineer_journal.PLAN_SCHEMA); this module holds every query on them.
+decisions it asks. The journal prepares engineer_plan_model.PLAN_SCHEMA; this module holds every query on it.
 It records; the planner decides what to record.
 
-    plans = PlanStore(db, clock)                  the journal's schema, created or upgraded
-    plans.create(scope, target, base)             the plan for target, created once: in flight, or queued behind the
-                                                  scope's latest plan
+    plans = PlanStore(db, clock)                  the journal's additive schema is prepared
+    plans.create(scope, target, base)             the plan for target, created once: in flight, or queued by plan ID
     plans.get(plan_id) / plans.find(scope, target) / plans.active(scope)
     plans.transition(plan, state, selected=None)  a guarded change of state; False if the plan changed or may not move
     plans.promote(scope)                          the oldest queued plan starts once nothing is in flight
-    plans.evaluate(plan_id, {step: digest})       record what each step reads; a changed input resets that step and
+    plans.evaluate(plan_id, {step: input_digest}) record what each step reads; a changed digest resets that step and
                                                   every step of a later stage, and returns their names
-    plans.start_step(plan_id, step, digest)       a startable, due step becomes running if digest is still its input
-    plans.finish_step(plan_id, step, digest, state, result=None, external=None, due=0)
+    plans.start_step(plan_id, step, input_digest) a startable, due step runs if its digest is unchanged
+    plans.finish_step(plan_id, step, input_digest, state, result=None, external=None, due=0)
                                                   settle a step only for the inputs its result came from
     plans.steps(plan_id)
     plans.ask(plan_id, key, standing=False)       the plan's decision row for a question, created once
@@ -26,13 +25,13 @@ Standard library only.
 
 from contextlib import contextmanager
 from dataclasses import dataclass
-from enum import Enum
 import hashlib
 import json
 import sqlite3
 import time
 
 from engineer_journal import prepare
+from engineer_plan_model import FINAL, IN_FLIGHT, PlanState, StepState
 
 STAGES = ("resolve", "compare", "effective", "integrate", "checks", "decide", "pr", "merged", "deploy-repo",
           "pair-test")
@@ -40,32 +39,9 @@ NAME_LIMIT = 200  # bytes: a scope, step name or decision key
 VALUE_LIMIT = 16 * 1024  # bytes: one stored JSON value; larger artefacts live in files named by their digest
 
 
-class PlanState(str, Enum):
-    QUEUED = "queued"  # waiting behind the scope's plan in flight
-    PREPARING = "preparing"
-    WAITING = "waiting"  # on a pull request, its checks or its merge
-    DECIDING = "deciding"  # on an open decision
-    BLOCKED = "blocked"  # on an outside action
-    FAILED = "failed"  # diagnosed, backing off
-    READY = "ready"  # tested, with exact build inputs
-    SUPERSEDED = "superseded"
-    ABANDONED = "abandoned"
-
-
-FINAL = frozenset({PlanState.READY, PlanState.SUPERSEDED, PlanState.ABANDONED})
-IN_FLIGHT = frozenset(PlanState) - FINAL - {PlanState.QUEUED}
 # A queued plan starts only through promote(), which checks that nothing else is in flight; a final plan never moves.
 ALLOWED = {**{state: frozenset(PlanState) - {PlanState.QUEUED, state} for state in IN_FLIGHT},
            PlanState.QUEUED: frozenset({PlanState.SUPERSEDED, PlanState.ABANDONED})}
-
-
-class StepState(str, Enum):
-    PENDING = "pending"
-    RUNNING = "running"
-    WAITING = "waiting"
-    DONE = "done"
-    FAILED = "failed"
-    BLOCKED = "blocked"
 
 
 STARTABLE = (StepState.PENDING, StepState.FAILED, StepState.BLOCKED)
@@ -87,7 +63,7 @@ class Plan:
 class Step:
     name: str
     state: StepState
-    inputs: str
+    input_digest: str
     result: dict | None
     external: dict | None
     attempts: int
@@ -217,49 +193,50 @@ class PlanStore:
                        (PlanState.PREPARING.value, self.now(), row[0]))
         return self.get(row[0])
 
-    def evaluate(self, plan_id, inputs):
+    def evaluate(self, plan_id, input_digests):
         """Record each step's input digest. A step whose digest is new or changed becomes pending, and so does every
         recorded step of a later stage. A reset drops the step's result and attempts but keeps its external
         reference, so a pull request or decision is found again, never made twice. The reset steps, in stage order."""
-        for name, value in inputs.items():
+        for name, value in input_digests.items():
             stage(name)
             if not isinstance(value, str) or len(value) != 64:
                 raise ValueError("A step's input must be a SHA-256 digest")
         with self.write() as db:
-            stored = dict(db.execute("SELECT step, inputs FROM plan_steps WHERE plan=?", (plan_id,)))
-            moved = {name: value for name, value in inputs.items() if stored.get(name) != value}
+            stored = dict(db.execute("SELECT step, input_digest FROM plan_steps WHERE plan=?", (plan_id,)))
+            moved = {name: value for name, value in input_digests.items() if stored.get(name) != value}
             first = min(map(stage, moved), default=len(STAGES))
             later = [name for name in stored if stage(name) > first and name not in moved]
-            db.executemany("INSERT INTO plan_steps (plan, step, state, inputs) VALUES (?, ?, 'pending', ?) "
-                           "ON CONFLICT(plan, step) DO UPDATE SET inputs=excluded.inputs, state='pending', result=NULL, "
+            db.executemany("INSERT INTO plan_steps (plan, step, state, input_digest) VALUES (?, ?, 'pending', ?) "
+                           "ON CONFLICT(plan, step) DO UPDATE SET input_digest=excluded.input_digest, "
+                           "state='pending', result=NULL, "
                            "attempts=0, due=0", [(plan_id, name, value) for name, value in moved.items()])
             db.executemany("UPDATE plan_steps SET state='pending', result=NULL, attempts=0, due=0 "
                            "WHERE plan=? AND step=?", [(plan_id, name) for name in later])
         return sorted((*moved, *later), key=lambda name: (stage(name), name))
 
-    def start_step(self, plan_id, step, inputs):
-        """Mark step running and count the attempt if it is startable, due and still reads inputs."""
+    def start_step(self, plan_id, step, input_digest):
+        """Mark a startable, due step running and count the attempt if its input digest still matches."""
         states, values = in_clause(STARTABLE)
         with self.write() as db:
             return db.execute(f"UPDATE plan_steps SET state='running', attempts=attempts+1 WHERE plan=? AND step=? "
-                              f"AND inputs=? AND due<=? AND state IN {states}",
-                              (plan_id, step, inputs, self.now(), *values)).rowcount > 0
+                              f"AND input_digest=? AND due<=? AND state IN {states}",
+                              (plan_id, step, input_digest, self.now(), *values)).rowcount > 0
 
-    def finish_step(self, plan_id, step, inputs, state, result=None, external=None, due=0):
+    def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0):
         """Settle a running step with what it found. If its inputs moved meanwhile, the result came from old inputs:
         nothing is written and the answer is False."""
         if state not in SETTLED:
             raise ValueError("A step settles as waiting, done, failed or blocked")
         with self.write() as db:
             return db.execute("UPDATE plan_steps SET state=?, result=?, external=coalesce(?, external), due=? "
-                              "WHERE plan=? AND step=? AND inputs=? AND state='running'",
+                              "WHERE plan=? AND step=? AND input_digest=? AND state='running'",
                               (state.value, encoded(result), encoded(external), due, plan_id, step,
-                               inputs)).rowcount > 0
+                               input_digest)).rowcount > 0
 
     def steps(self, plan_id):
         cursor = self.db.cursor()
         cursor.row_factory = sqlite3.Row
-        found = [Step(row["step"], StepState(row["state"]), row["inputs"], loaded(row["result"]),
+        found = [Step(row["step"], StepState(row["state"]), row["input_digest"], loaded(row["result"]),
                       loaded(row["external"]), row["attempts"], row["due"])
                  for row in cursor.execute("SELECT * FROM plan_steps WHERE plan=?", (plan_id,))]
         return sorted(found, key=lambda item: (stage(item.name), item.name))
