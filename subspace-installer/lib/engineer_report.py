@@ -16,8 +16,9 @@ def detail(fault, repair_error=None):
 
 
 def restored_count(units):
-    """How many of units ({unit: Outcome}) a run restored, as "restored/all"."""
-    return f"{sum(result is Outcome.RESTORED for result in units.values())}/{len(units)}"
+    """How many of units ({unit: Outcome}) a run restored, as "restored/all", leaving out those REMOVED."""
+    present = [result for result in units.values() if result is not Outcome.REMOVED]
+    return f"{sum(result is Outcome.RESTORED for result in present)}/{len(present)}"
 
 
 def line(run, head, scan, channel, next_step, unverified=()):
@@ -43,7 +44,7 @@ def report_line(run, fault, outcome: Outcome, after, scan, channel, next_step, r
 def fleet_line(run, fault, outcome: Outcome, units, scan, channel, next_step, repair_error=None, unverified=()):
     """A fleet-wide run, leading with its action, outcome and how many of its units ({unit: Outcome}) it restored,
     naming as many of the rest as fit, whole, and counting the others (the journal keeps them all)."""
-    unrestored = [unit for unit, result in units.items() if result is not Outcome.RESTORED]
+    unrestored = [unit for unit, result in units.items() if result is Outcome.UNRESOLVED]
     named = []
     for unit in unrestored:
         if len(", ".join([*named, unit])) > TARGET_LIMIT:

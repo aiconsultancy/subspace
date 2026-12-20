@@ -1,15 +1,8 @@
-"""The Engineer's fleet-wide repairs, its locked installer reapply, timer jobs and refused IRC reports."""
+"""The Engineer's fleet-wide repairs, its reapply's launch and settlement, and timer jobs."""
 
-from contextlib import contextmanager, redirect_stderr
-import fcntl
-import io
 import json
-import os
 from pathlib import Path
-import socket
 import sqlite3
-import stat
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -22,66 +15,16 @@ import engineer_journal as keys  # noqa: E402
 import engineer_model as model  # noqa: E402
 import engineer_probes  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
-import engineer_reapply_unit as reapply  # noqa: E402
-import irc_client  # noqa: E402
-from engineer_fakes import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, reapply_props,  # noqa: E402
+from engineer_fakes import (GATEWAY, OTHER, TIMER, Fixture, FleetVM, Inbox, fault, reapply_props,  # noqa: E402
                             reapply_unit, unit_of)
-from irc_client import IrcSettings  # noqa: E402
 
 Action, Outcome = engineer.Action, engineer.Outcome
 INSTALLER = Path(__file__).resolve().parents[1]
-OTHER = "example-other.service"
-
-
-def installer_manifest(installer, app):
-    """The manifest install.sh's own install_payload_manifest writes into app for installer's payload, its rows chosen
-    by the installed parser, as install.sh's payload.py prints them."""
-    import payload
-    rows = "\n".join(" ".join(row) for row in payload.payload_entries(base=installer))  # As $(...) keeps it.
-    function = subprocess.run(["sed", "-n", "/^install_payload_manifest() {/,/^}/p", str(INSTALLER / "install.sh")],
-                              capture_output=True, text=True, check=True).stdout
-    (app / "lib").mkdir(parents=True, exist_ok=True)
-    scratch = app / "scratch"
-    scratch.mkdir(exist_ok=True)
-    subprocess.run(["bash", "-euc", function + 'replace_file() { cp -- "$1" "$2"; }\ninstall_payload_manifest "$1"',
-                    "manifest", rows], env={**os.environ, "here": str(installer), "scratch": str(scratch),
-                                            "app": str(app)}, check=True)
-    return app / "lib/installer-payload.sha256"
 
 
 def kind(name, props, timer_job=False):
     """What classify makes of a unit's properties at monotonic time 1000."""
     return engineer.classify(name, props, 1000, engineer_probes.is_timer_job(props, timer_job))
-
-
-class Fixture(unittest.TestCase):
-    def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name)
-        self.inbox = Inbox()
-        self.fleet = FakeFleet(self.inbox)
-        self.fleet.units.append(OTHER)
-        self.now = 1000
-        self.db = sqlite3.connect(self.path / "engineer.sqlite3")
-        self.addCleanup(self.db.close)
-        irc = IrcSettings(host="irc.example.com", port=6697, tls=True, account="example-engineer",
-                          password="fixture-password", channel="#example-fleet")
-        config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15, irc, None,
-                                         tuple(self.fleet.units), ())
-        self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now)
-        self.novel = []
-        self.job.novel_fault = self.novel.append
-
-    def rows(self, query, params=()):
-        return self.db.execute(query, params).fetchall()
-
-    def passes(self, *times):
-        for self.now in times:
-            self.job.check()
-
-    def fleet_backoff(self):
-        return self.rows("SELECT action, attempts, after FROM retry WHERE target='fleet'")
 
 
 class FleetWideTest(Fixture):
@@ -396,6 +339,19 @@ class FleetWideTest(Fixture):
         self.passes(9100)
         self.assertEqual(self.rows("SELECT action FROM retry WHERE target=?", (GATEWAY,)), [])
 
+    def test_a_participant_removed_by_the_reapply_is_recorded_removed_and_never_escalated(self):
+        self.fleet.works[Action.REAPPLY] = False
+        self.fleet.faults.update({GATEWAY: fault(action=Action.REAPPLY), OTHER: fault(OTHER, Action.REAPPLY)})
+        # The reinstall uninstalls OTHER: the live inventory no longer lists it.
+        self.fleet.after_reapply = lambda: (self.fleet.units.remove(OTHER), self.fleet.faults.pop(OTHER))
+        self.passes(1000, 1000)
+        verification, = self.rows("SELECT verification FROM runs WHERE action='reapply'")[0]
+        self.assertEqual(json.loads(verification)["units"], {GATEWAY: "unresolved", OTHER: "removed"})
+        self.assertEqual([item.key for item in self.novel], [GATEWAY], "only the unit still there escalates")
+        self.assertEqual(self.rows("SELECT action FROM retry WHERE target=?", (OTHER,)), [])
+        self.assertIn(f"not restored: {GATEWAY})", self.inbox.messages[0])
+        self.assertIn("0/1 units restored", self.inbox.messages[0])
+
     def test_a_pass_that_launches_a_reapply_first_ends_the_rows_it_saw_restored(self):
         self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 900, 'restored')", (OTHER,))  # A: recovered.
         self.db.commit()
@@ -604,6 +560,34 @@ class ReapplyLaunchTest(unittest.TestCase):
     def rows(self, query, params=()):
         return self.db.execute(query, params).fetchall()
 
+    def test_only_the_live_inventory_proves_a_unit_removed(self):
+        self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
+        self.vm.gateway_up = self.vm.dashboard = True
+        live = "example-live.service"  # Installed since the Engineer started: only the live inventory names it.
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 0, 'unresolved')", (live,))
+        self.db.commit()
+        self.job.check()  # No units file: the startup snapshot is probed, but proves nothing gone.
+        self.assertEqual(self.rows("SELECT target FROM retry WHERE target=?", (live,)), [(live,)])
+        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{engineer.PROXY}\n"
+        self.job.check()  # Read, and it no longer lists the unit.
+        self.assertEqual(self.rows("SELECT target FROM retry WHERE target=?", (live,)), [])
+
+    def test_a_timer_jobs_retry_in_progress_does_not_end_its_runs_episode(self):
+        timer, job = "example-maintenance.timer", "example-maintenance.service"
+        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
+        self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
+        self.vm.gateway_up = self.vm.dashboard = True
+        self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+        states = {"failed": "ActiveState=failed\nResult=exit-code", "activating": "ActiveState=activating\nResult=",
+                  "succeeded": "ActiveState=inactive\nResult=success"}
+        for self.now, state in ((1000, "failed"), (5000, "activating"), (9000, "failed"), (20000, "succeeded")):
+            with self.subTest(state=state):
+                self.vm.unit_properties[job] = f"LoadState=loaded\nType=oneshot\n{states[state]}\n"
+                self.job.check()
+                rows = self.rows("SELECT target, action FROM retry")
+                self.assertEqual(rows, [] if state == "succeeded" else [(model.runs(job), "watch")])
+        self.assertEqual(self.rows("SELECT action FROM runs"), [("watch",)], "one episode, reported once")
+
     def test_a_dependent_check_that_applies_but_was_not_made_is_not_a_pass(self):
         self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
         self.vm.gateway_up = self.vm.dashboard = True
@@ -618,6 +602,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertTrue(self.job.fleet.scan().restored(GATEWAY))
 
     def test_a_unit_stopped_and_disabled_on_purpose_is_listed_but_not_observed(self):
+        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n"
         self.vm.gateway_properties = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
         scan = self.job.fleet.scan()
         self.assertIn(GATEWAY, scan.listed)
@@ -806,245 +791,19 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertEqual(scan.faults[GATEWAY].observed, "restarted again")
         self.assertNotIn(engineer.PROXY, scan.faults)
 
-
-class RejectedReportTest(Fixture):
-    def queue(self, *runs):
-        for run in runs:
-            self.job.journal.queue_report(run, f"Engineer #{run}: fixture report")
-        self.db.commit()
-
-    def test_a_refused_report_waits_on_its_own_and_is_held_as_rejected_a_day_after_its_first_refusal(self):
-        self.queue(1, 2)
-
-        def refuse_first(channel, message):
-            self.inbox.messages.append(message)
-            if message.startswith("Engineer #1:"):
-                raise irc_client.IrcRejected("IRC rejected the command.")
-
-        with patch.object(self.inbox, "announce", refuse_first):
-            self.job.flush()
-            self.assertEqual(self.rows("SELECT run, state, refusals, due FROM reports"),
-                             [(1, "queued", 1, 1060), (2, "sent", 0, 0)])
-            self.now = 1030
-            self.job.flush()
-            self.assertEqual(len(self.inbox.messages), 2, "not resent before its own retry time")
-            for self.now in (1060, 1200, 1500, 2500, 6100, 8020):
-                self.job.flush()
-            self.assertEqual(self.rows("SELECT state, refusals, due FROM reports WHERE run=1"),
-                             [("queued", 7, 8020 + 3600)], "retried, at most hourly")
-            self.now = 1000 + engineer.REFUSAL_WINDOW
-            self.job.flush()
-        self.assertEqual(self.rows("SELECT state, refusals FROM reports WHERE run=1"), [("rejected", 7)],
-                         "held as rejected at its deadline, before another send")
-        self.assertEqual(engineer.Journal.summary_at(self.path / "engineer.sqlite3")["reports"],
-                         {"rejected": 1, "sent": 1})
-
-    def test_a_refusal_past_its_window_is_rejected_while_irc_is_down_and_never_sent_after(self):
-        self.queue(1)
-        with patch.object(self.inbox, "announce", side_effect=irc_client.IrcRejected("IRC rejected the command.")):
-            self.job.flush()
-        self.inbox.up = False
-        self.passes(1000 + engineer.REFUSAL_WINDOW)  # A pass that sees IRC down sends nothing, but expires it.
-        self.assertEqual(self.rows("SELECT state FROM reports"), [("rejected",)])
-        self.inbox.up, self.now = True, self.now + 60
-        self.job.flush()
-        self.assertEqual(self.inbox.messages, [])
-
-    def test_a_refused_sign_in_backs_off_and_a_lost_send_stays_uncertain(self):
-        self.queue(1)
-
-        @contextmanager
-        def refused(config, realname):
-            raise irc_client.IrcRejected("IRC rejected the command.")
-            yield
-
-        with patch.object(self.inbox, "connect", refused):
-            self.job.connect = self.inbox.connect
-            self.job.flush()
-        self.assertEqual(self.job.journal.status(keys.REJECTED), {"at": 1000, "failures": 1, "retryAfter": 1060})
-        self.assertEqual(self.rows("SELECT state FROM reports"), [("queued",)])
-        self.job.connect, self.inbox.echo_lost, self.now = self.inbox.connect, True, 1060
-        self.job.flush()
-        self.assertEqual(self.rows("SELECT state FROM reports"), [("uncertain",)])
-        self.assertIsNone(self.job.journal.status(keys.REJECTED))
-        self.now = 9000
-        self.job.flush()
-        self.assertEqual(len(self.inbox.messages), 1, "an uncertain send is never retried")
-
-    def test_a_server_error_rejects_and_a_closed_link_is_unconfirmed(self):
-        client, server = socket.socketpair()
-        with client, server:
-            connection = irc_client.IRC(client)
-            with connection.stream:
-                server.sendall(b":localhost 404 bot #fleet :Cannot send to channel\r\nERROR :Closing link\r\n")
-                with self.assertRaises(irc_client.IrcRejected):
-                    connection.wait(lambda *_: False, ("404",))
-                with self.assertRaises(irc_client.IrcError) as closed:
-                    connection.wait(lambda *_: False, ("404",))
-                self.assertNotIsInstance(closed.exception, irc_client.IrcRejected)
-
-
-class ReapplyUnitTest(unittest.TestCase):
-    """engineer_reapply_unit.py in a temporary tree, with its locks and the installed manifest there too."""
-
-    def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name)
-        self.tree = self.path / "checkout"
-        self.installer = self.tree / "subspace-installer"
-        (self.installer / "lib").mkdir(parents=True)
-        # The tree's own parser would leave a mark if anything imported it: the check must use the installed one.
-        self.marker = self.path / "candidate-code-ran"
-        (self.installer / "lib/payload.py").write_text(f"open({str(self.marker)!r}, 'w').close()\n")
-        (self.installer / "lib/payload.list").write_text(
-            "install.sh - -\nlib/payload.list - -\nlib/payload.py lib/payload.py 0644\n"
-            "lib/extra.js lib/extra.js 0644 optional\n")
-        (self.installer / "install.sh").write_text("#!/bin/sh\n")
-        manifest = installer_manifest(self.installer, self.path / "app")
-        self.receipt = self.path / "state/reapply" / f"{model.REAPPLY}-1-1000.service.json"
-        self.receipt.parent.parent.mkdir()
-        for name, value in (("MANIFEST", manifest), ("SETUP_LOCK", str(self.path / "setup.lock")),
-                            ("STAGING", self.path / "staging"),
-                            ("INSTALL_LOCK", str(self.path / "install.lock")), ("ROOT", os.getuid())):
-            patcher = patch.object(reapply, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def test_only_root_owned_regular_files_are_staged_and_the_copy_is_checked(self):
-        staging = self.path / "private"
-        staging.mkdir()
-        self.assertEqual(sorted(path.name for path in reapply.stage(self.installer, staging).rglob("*")),
-                         ["install.sh", "lib", "payload.list", "payload.py"])
-        self.assertFalse(self.marker.exists(), "nothing from the tree ran")
-        with patch.object(reapply, "ROOT", os.getuid() + 1), self.assertRaises(reapply.Untrusted):
-            reapply.stage(self.installer, self.path / "other")
-        (self.installer / "install.sh").rename(self.path / "install.sh")
-        (self.installer / "install.sh").symlink_to(self.path / "install.sh")
-        with self.assertRaises(reapply.Untrusted):
-            reapply.stage(self.installer, self.path / "linked")
-
-    def test_a_fifo_or_missing_file_is_refused_without_blocking(self):
-        (self.installer / "install.sh").unlink()
-        os.mkfifo(self.installer / "install.sh")  # No writer: a blocking open would wait for ever.
-        with self.assertRaises(reapply.Untrusted):
-            reapply.stage(self.installer, self.path / "fifo")
-        self.assertEqual(self.main(), model.UNPROTECTED)
-        (self.installer / "install.sh").unlink()
-        self.assertEqual(self.main(), model.UNSTAGED, "a missing file is not a mismatch")
-        self.assertIsNone(self.receipt_record())
-
-    def test_the_exit_is_recorded_before_the_staging_copy_is_removed_and_staging_failures_are_unstaged(self):
-        with patch.object(reapply.tempfile, "mkdtemp", side_effect=OSError("no space")):
-            self.assertEqual(self.main(), model.UNSTAGED)
-        stderr = io.StringIO()
-        with patch.object(reapply, "run_install", return_value=0), redirect_stderr(stderr), \
-                patch.object(reapply.shutil, "rmtree", side_effect=OSError("busy")):
-            self.assertEqual(self.main(), 0)
-        self.assertEqual(self.receipt_record(), {"started": True, "exit": 0})
-        self.assertIn("could not remove the staging copy", stderr.getvalue())
-
-    def test_the_payload_must_match_file_for_file_including_optional_files(self):
-        self.assertTrue(reapply.matches(self.installer))
-        self.assertFalse(self.marker.exists(), "nothing from the tree ran")
-        (self.installer / "lib/extra.js").write_text("present here, not installed")
-        self.assertFalse(reapply.matches(self.installer))
-        (self.installer / "lib/extra.js").unlink()
-        (self.installer / "install.sh").write_text("#!/bin/sh\necho changed\n")
-        self.assertFalse(reapply.matches(self.installer))
-        (self.installer / "install.sh").write_text("#!/bin/sh\n")
-        self.assertTrue(reapply.matches(self.installer))
-        reapply.MANIFEST.write_text(reapply.MANIFEST.read_text().splitlines(keepends=True)[0])
-        self.assertFalse(reapply.matches(self.installer), "the whole manifest is compared")
-
-    def test_an_optional_path_is_chosen_alike_by_the_installer_and_the_staging(self):
-        (self.installer / "lib/extra.js").mkdir()  # A directory where an optional file may be: no payload file.
-        installer_manifest(self.installer, self.path / "app")
-        self.assertTrue(reapply.matches(self.installer))
-        staged = reapply.stage(self.installer, self.path / "private")
-        self.assertFalse((staged / "lib/extra.js").exists())
-        (self.installer / "lib/extra.js").rmdir()
-        (self.installer / "lib/extra.js").write_text("optional\n")
-        installer_manifest(self.installer, self.path / "app")  # Now an installed file, which the copy must match.
-        self.assertIn("lib/extra.js", reapply.MANIFEST.read_text())
-        self.assertTrue(reapply.matches(reapply.stage(self.installer, self.path / "again")))
-
-    def main(self):
-        return reapply.main(str(self.tree), "/etc/example/fleet.json", str(self.receipt))
-
-    def receipt_record(self):
-        return json.loads(self.receipt.read_text()) if self.receipt.exists() else None
-
-    @contextmanager
-    def held(self, path):
-        with open(path, "w") as other:
-            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            yield
-
-    def test_a_held_lock_refuses_before_checking_and_setup_contention_tries_no_further(self):
-        for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
-            with self.subTest(lock=lock), self.held(lock), patch.object(reapply, "stage") as checked:
-                self.assertEqual(self.main(), reapply.BUSY)
-                if lock == reapply.SETUP_LOCK:
-                    self.assertFalse(Path(reapply.INSTALL_LOCK).exists(), "the installer lock is not even opened")
-            checked.assert_not_called()
-        self.assertIsNone(self.receipt_record(), "nothing ran, so nothing is recorded")
-
-    def test_an_upgrade_racing_the_check_waits_and_only_the_checked_copy_runs(self):
-        (self.installer / "lib/unlisted.sh").write_text("#!/bin/sh\n")  # In the checkout, not in its list.
-        raced, real = [], reapply.matches
-
-        def upgrade_during_check(staged):
-            # An operator's install.sh upgrade arriving now cannot take the installer lock or change the payload.
-            raced.append(subprocess.run(["flock", "-n", "-E", "75", reapply.INSTALL_LOCK, "true"]).returncode)
-            return real(staged)
-
-        def run_install(argv, install):
-            self.assertEqual(argv[0], reapply.BASH, "nothing is executed from the staging tree itself")
-            self.assertEqual(self.receipt_record(), {"started": True}, "recorded before the installer starts")
-            staged = Path(argv[1]).parent
-            still_held = subprocess.run(["flock", "-n", "-E", "75", reapply.INSTALL_LOCK, "true"]).returncode
-            raced.append((staged.is_relative_to(self.tree), sorted(path.name for path in staged.rglob("*")),
-                          argv[2:], os.path.samefile(f"/proc/self/fd/{install}", reapply.INSTALL_LOCK), still_held))
-            return self.child
-
-        for self.child, expected in ((0, 0), (2, 2), (4, 1), (75, 1), (-9, 1)):
-            raced.clear()
-            with self.subTest(child=self.child), patch.object(reapply, "matches", upgrade_during_check), \
-                    patch.object(reapply, "run_install", run_install):
-                self.assertEqual(self.main(), expected, "an installer's own status never reads as a refusal")
-                self.assertEqual(raced, [75, (False, ["install.sh", "lib", "payload.list", "payload.py"],
-                                              ["upgrade", "--no-wait", "--config", "/etc/example/fleet.json"],
-                                              True, 75)])
-                self.assertEqual(self.receipt_record(), {"started": True, "exit": expected})
-        self.receipt.unlink()
-        for code, check, effect in ((reapply.UNPROTECTED, "stage", reapply.Untrusted("install.sh")),
-                                    (reapply.MISMATCH, "matches", None)):
-            with self.subTest(code=code), patch.object(reapply, check, side_effect=effect, return_value=False):
-                self.assertEqual(self.main(), code)
-                self.assertIsNone(self.receipt_record(), "a refusal runs nothing, so records nothing")
-        with patch.object(reapply, "ROOT", os.getuid() + 1), patch.object(reapply, "stage", return_value=self.installer):
-            self.assertEqual(self.main(), reapply.UNRECORDED, "a receipts directory not root's alone is refused")
-
-    def test_the_helper_as_a_child_hands_install_sh_its_lock_on_descriptor_9_which_the_real_lock_function_keeps(self):
-        # The staged install.sh runs install.sh's own acquire_install_lock: given descriptor 9 already on the lock it
-        # keeps it, so it can take it at once; had it reopened the lock, the helper's hold would refuse it (75).
-        (self.installer / "install.sh").write_text(
-            f'eval "$(sed -n \'/^acquire_install_lock() {{/,/^}}/p\' {INSTALLER / "install.sh"})"\n'
-            f"wait_for_install_lock=false\nacquire_install_lock {reapply.INSTALL_LOCK}\n"
-            'flock -n 9 && [[ $1 == upgrade ]] && echo handed > "$4"\n')  # Not executable: bash runs it.
-        installer_manifest(self.installer, self.path / "app")
-        marker = self.path / "child-saw"
-        child = (f"import sys; sys.path.insert(0, {str(INSTALLER / 'lib')!r}); from pathlib import Path; "
-                 f"import engineer_reapply_unit as r; r.MANIFEST = Path({str(reapply.MANIFEST)!r}); "
-                 f"r.SETUP_LOCK, r.INSTALL_LOCK = {reapply.SETUP_LOCK!r}, {reapply.INSTALL_LOCK!r}; "
-                 f"r.STAGING = Path({str(reapply.STAGING)!r}); r.ROOT = {os.getuid()}; "
-                 f"sys.exit(r.main({str(self.tree)!r}, {str(marker)!r}, {str(self.receipt)!r}))")
-        self.assertEqual(subprocess.run([sys.executable, "-B", "-c", child]).returncode, 0)
-        self.assertEqual(marker.read_text(), "handed\n")
-        self.assertEqual(stat.S_IMODE(reapply.STAGING.stat().st_mode), 0o700)
-        self.assertEqual(list(reapply.STAGING.iterdir()), [], "the staging copy is removed")
-        self.assertEqual(self.receipt_record(), {"started": True, "exit": 0})
+    def test_a_stalled_systemctl_costs_the_settle_check_one_timeout_and_leaves_its_units_unverified(self):
+        self.vm.gateway_properties, self.vm.gateway_up, self.vm.gateway_setting_broken = None, True, False
+        settled = []
+        self.job.fleet.sleep = lambda seconds: settled.append(len(self.vm.commands))
+        self.vm.show_stalls = True  # The batched show times out, as command() reports it.
+        reload = engineer.Fault(engineer.FLEET, "", "fixture", Action.RELOAD)
+        scan = self.job.fleet.verify(reload, engineer.Repair(engineer.RepairStatus.APPLIED), [GATEWAY, engineer.PROXY])
+        after = self.vm.commands[settled[-1]:]
+        self.assertEqual(after, [(engineer.SYSTEMCTL, "show", "--property=" + engineer.PROPERTIES, "--", GATEWAY,
+                                  engineer.PROXY)], "one command, so one timeout, for every unit")
+        self.assertEqual({unit: scan.faults[unit].observed for unit in (GATEWAY, engineer.PROXY)},
+                         dict.fromkeys((GATEWAY, engineer.PROXY), "stability unverified"))
+        self.assertFalse(scan.restored(GATEWAY) or scan.restored(engineer.PROXY))
 
 
 if __name__ == "__main__":

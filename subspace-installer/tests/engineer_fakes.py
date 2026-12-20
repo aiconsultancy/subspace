@@ -6,19 +6,24 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import sys
+import unittest
 from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_model  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
+from irc_client import IrcSettings  # noqa: E402
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 GATEWAY, TIMER = engineer.GATEWAY, "example-medical.timer"
+OTHER = "example-other.service"
 
 
 class FleetVM:
@@ -49,6 +54,7 @@ class FleetVM:
         self.installer_locked = None
         self.lock_check_rc = None  # The lock check's own exit status, as when sudo refuses or times out.
         self.show_rc = None  # systemctl show's exit status for fleet units, as on a D-Bus error or timeout.
+        self.show_stalls = False  # A batched systemctl show times out (command()'s 125).
         self.reapply_contended = False
         self.reload_repairs = True
         self.files = {}
@@ -108,6 +114,15 @@ class FleetVM:
             path = next(arg for arg in args[1:] if arg.startswith("/"))
             rc, output = (1, "") if path not in files else (0, files[path])
         elif exe == "systemctl":
+            names = args[args.index("--") + 1:] if "--" in args else ()
+            if args[1] == "show" and len(names) > 1:  # One batched show: a block per unit, as systemctl prints.
+                logged = len(self.commands)
+                shown = [self.run(*args[:args.index("--") + 1], name) for name in names]
+                del self.commands[logged:]  # The fake's own per-unit reads: systemctl ran once.
+                if self.show_stalls:
+                    return CompletedProcess(args, 125, "", "")
+                return CompletedProcess(args, max(part.returncode for part in shown),
+                                        "\n\n".join(part.stdout.strip("\n") for part in shown) + "\n", "")
             if args[1] == "show":
                 if args[-1].startswith(engineer_model.REAPPLY):
                     properties = "--property=LoadState,ActiveState,Job,Result,ExecMainCode,ExecMainStatus"
@@ -376,3 +391,35 @@ def unit_of(db, run_id):
 
 def fault(key=GATEWAY, action=Action.RESTART, observed="failed"):
     return engineer.Fault(key, observed, "fixture cause", action)
+
+
+class Fixture(unittest.TestCase):
+    """An Engineer on FakeFleet and a fresh journal, at self.now."""
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name)
+        self.inbox = Inbox()
+        self.fleet = FakeFleet(self.inbox)
+        self.fleet.units.append(OTHER)
+        self.now = 1000
+        self.db = sqlite3.connect(self.path / "engineer.sqlite3")
+        self.addCleanup(self.db.close)
+        irc = IrcSettings(host="irc.example.com", port=6697, tls=True, account="example-engineer",
+                          password="fixture-password", channel="#example-fleet")
+        config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15, irc, None,
+                                         tuple(self.fleet.units), ())
+        self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now)
+        self.novel = []
+        self.job.novel_fault = self.novel.append
+
+    def rows(self, query, params=()):
+        return self.db.execute(query, params).fetchall()
+
+    def passes(self, *times):
+        for self.now in times:
+            self.job.check()
+
+    def fleet_backoff(self):
+        return self.rows("SELECT action, attempts, after FROM retry WHERE target='fleet'")

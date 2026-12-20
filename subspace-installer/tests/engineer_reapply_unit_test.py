@@ -1,0 +1,215 @@
+"""engineer_reapply_unit.py, the reapply unit's helper, in a temporary tree with its locks and the installed
+manifest, made by install.sh's own install_payload_manifest."""
+
+from contextlib import contextmanager, redirect_stderr
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engineer_model as model  # noqa: E402
+import engineer_reapply_unit as reapply  # noqa: E402
+
+INSTALLER = Path(__file__).resolve().parents[1]
+
+
+def installer_manifest(installer, app):
+    """The manifest install.sh's own install_payload_manifest writes into app for installer's payload, its rows chosen
+    by the installed parser, as install.sh's payload.py prints them."""
+    import payload
+    rows = "\n".join(" ".join(row) for row in payload.payload_entries(base=installer))  # As $(...) keeps it.
+    function = subprocess.run(["sed", "-n", "/^install_payload_manifest() {/,/^}/p", str(INSTALLER / "install.sh")],
+                              capture_output=True, text=True, check=True).stdout
+    (app / "lib").mkdir(parents=True, exist_ok=True)
+    scratch = app / "scratch"
+    scratch.mkdir(exist_ok=True)
+    subprocess.run(["bash", "-euc", function + 'replace_file() { cp -- "$1" "$2"; }\ninstall_payload_manifest "$1"',
+                    "manifest", rows], env={**os.environ, "here": str(installer), "scratch": str(scratch),
+                                            "app": str(app)}, check=True)
+    return app / "lib/installer-payload.sha256"
+
+
+class ReapplyUnitTest(unittest.TestCase):
+    """engineer_reapply_unit.py in a temporary tree, with its locks and the installed manifest there too."""
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name)
+        self.tree = self.path / "checkout"
+        self.installer = self.tree / "subspace-installer"
+        (self.installer / "lib").mkdir(parents=True)
+        # The tree's own parser would leave a mark if anything imported it: the check must use the installed one.
+        self.marker = self.path / "candidate-code-ran"
+        (self.installer / "lib/payload.py").write_text(f"open({str(self.marker)!r}, 'w').close()\n")
+        (self.installer / "lib/payload.list").write_text(
+            "install.sh - -\nlib/payload.list - -\nlib/payload.py lib/payload.py 0644\n"
+            "lib/extra.js lib/extra.js 0644 optional\n")
+        (self.installer / "install.sh").write_text("#!/bin/sh\n")
+        manifest = installer_manifest(self.installer, self.path / "app")
+        self.receipt = self.path / "state/reapply" / f"{model.REAPPLY}-1-1000.service.json"
+        self.receipt.parent.parent.mkdir()
+        for name, value in (("MANIFEST", manifest), ("SETUP_LOCK", str(self.path / "setup.lock")),
+                            ("STAGING", self.path / "staging"),
+                            ("INSTALL_LOCK", str(self.path / "install.lock")), ("ROOT", os.getuid())):
+            patcher = patch.object(reapply, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_only_root_owned_regular_files_are_staged_and_the_copy_is_checked(self):
+        staging = self.path / "private"
+        staging.mkdir()
+        self.assertEqual(sorted(path.name for path in reapply.stage(self.installer, staging).rglob("*")),
+                         ["install.sh", "lib", "payload.list", "payload.py"])
+        self.assertFalse(self.marker.exists(), "nothing from the tree ran")
+        with patch.object(reapply, "ROOT", os.getuid() + 1), self.assertRaises(reapply.Untrusted):
+            reapply.stage(self.installer, self.path / "other")
+        (self.installer / "install.sh").rename(self.path / "install.sh")
+        (self.installer / "install.sh").symlink_to(self.path / "install.sh")
+        with self.assertRaises(reapply.Untrusted):
+            reapply.stage(self.installer, self.path / "linked")
+
+    def test_a_fifo_or_missing_file_is_refused_without_blocking(self):
+        (self.installer / "install.sh").unlink()
+        os.mkfifo(self.installer / "install.sh")  # No writer: a blocking open would wait for ever.
+        with self.assertRaises(reapply.Untrusted):
+            reapply.stage(self.installer, self.path / "fifo")
+        self.assertEqual(self.main(), model.UNPROTECTED)
+        (self.installer / "install.sh").unlink()
+        self.assertEqual(self.main(), model.UNSTAGED, "a missing file is not a mismatch")
+        self.assertIsNone(self.receipt_record())
+
+    def test_the_exit_is_recorded_before_the_staging_copy_is_removed_and_staging_failures_are_unstaged(self):
+        with patch.object(reapply.tempfile, "mkdtemp", side_effect=OSError("no space")):
+            self.assertEqual(self.main(), model.UNSTAGED)
+        stderr = io.StringIO()
+        with patch.object(reapply, "run_install", return_value=0), redirect_stderr(stderr), \
+                patch.object(reapply.shutil, "rmtree", side_effect=OSError("busy")):
+            self.assertEqual(self.main(), 0)
+        self.assertEqual(self.receipt_record(), {"started": True, "exit": 0})
+        self.assertIn("could not remove the staging copy", stderr.getvalue())
+
+    def test_the_payload_must_match_file_for_file_including_optional_files(self):
+        self.assertTrue(reapply.matches(self.installer))
+        self.assertFalse(self.marker.exists(), "nothing from the tree ran")
+        (self.installer / "lib/extra.js").write_text("present here, not installed")
+        self.assertFalse(reapply.matches(self.installer))
+        (self.installer / "lib/extra.js").unlink()
+        (self.installer / "install.sh").write_text("#!/bin/sh\necho changed\n")
+        self.assertFalse(reapply.matches(self.installer))
+        (self.installer / "install.sh").write_text("#!/bin/sh\n")
+        self.assertTrue(reapply.matches(self.installer))
+        reapply.MANIFEST.write_text(reapply.MANIFEST.read_text().splitlines(keepends=True)[0])
+        self.assertFalse(reapply.matches(self.installer), "the whole manifest is compared")
+
+    def test_a_name_sha256sum_escapes_matches_as_the_installer_wrote_it(self):
+        name = "lib/back\\slash.js"
+        listed = (self.installer / "lib/payload.list").read_text()
+        (self.installer / "lib/payload.list").write_text(listed + f"{name} {name} 0644\n")
+        (self.installer / name).write_text("escaped\n")
+        manifest = installer_manifest(self.installer, self.path / "app").read_text()
+        self.assertIn("\\", manifest.splitlines()[-1][:1], "sha256sum marks a line whose name it escaped")
+        self.assertTrue(reapply.matches(self.installer))
+        (self.installer / name).write_text("changed\n")
+        self.assertFalse(reapply.matches(self.installer))
+
+    def test_an_optional_path_is_chosen_alike_by_the_installer_and_the_staging(self):
+        (self.installer / "lib/extra.js").mkdir()  # A directory where an optional file may be: no payload file.
+        installer_manifest(self.installer, self.path / "app")
+        self.assertTrue(reapply.matches(self.installer))
+        staged = reapply.stage(self.installer, self.path / "private")
+        self.assertFalse((staged / "lib/extra.js").exists())
+        (self.installer / "lib/extra.js").rmdir()
+        (self.installer / "lib/extra.js").write_text("optional\n")
+        installer_manifest(self.installer, self.path / "app")  # Now an installed file, which the copy must match.
+        self.assertIn("lib/extra.js", reapply.MANIFEST.read_text())
+        self.assertTrue(reapply.matches(reapply.stage(self.installer, self.path / "again")))
+
+    def main(self):
+        return reapply.main(str(self.tree), "/etc/example/fleet.json", str(self.receipt))
+
+    def receipt_record(self):
+        return json.loads(self.receipt.read_text()) if self.receipt.exists() else None
+
+    @contextmanager
+    def held(self, path):
+        with open(path, "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+
+    def test_a_held_lock_refuses_before_checking_and_setup_contention_tries_no_further(self):
+        for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
+            with self.subTest(lock=lock), self.held(lock), patch.object(reapply, "stage") as checked:
+                self.assertEqual(self.main(), reapply.BUSY)
+                if lock == reapply.SETUP_LOCK:
+                    self.assertFalse(Path(reapply.INSTALL_LOCK).exists(), "the installer lock is not even opened")
+            checked.assert_not_called()
+        self.assertIsNone(self.receipt_record(), "nothing ran, so nothing is recorded")
+
+    def test_an_upgrade_racing_the_check_waits_and_only_the_checked_copy_runs(self):
+        (self.installer / "lib/unlisted.sh").write_text("#!/bin/sh\n")  # In the checkout, not in its list.
+        raced, real = [], reapply.matches
+
+        def upgrade_during_check(staged):
+            # An operator's install.sh upgrade arriving now cannot take the installer lock or change the payload.
+            raced.append(subprocess.run(["flock", "-n", "-E", "75", reapply.INSTALL_LOCK, "true"]).returncode)
+            return real(staged)
+
+        def run_install(argv, install):
+            self.assertEqual(argv[0], reapply.BASH, "nothing is executed from the staging tree itself")
+            self.assertEqual(self.receipt_record(), {"started": True}, "recorded before the installer starts")
+            staged = Path(argv[1]).parent
+            still_held = subprocess.run(["flock", "-n", "-E", "75", reapply.INSTALL_LOCK, "true"]).returncode
+            raced.append((staged.is_relative_to(self.tree), sorted(path.name for path in staged.rglob("*")),
+                          argv[2:], os.path.samefile(f"/proc/self/fd/{install}", reapply.INSTALL_LOCK), still_held))
+            return self.child
+
+        for self.child, expected in ((0, 0), (2, 2), (4, 1), (75, 1), (-9, 1)):
+            raced.clear()
+            with self.subTest(child=self.child), patch.object(reapply, "matches", upgrade_during_check), \
+                    patch.object(reapply, "run_install", run_install):
+                self.assertEqual(self.main(), expected, "an installer's own status never reads as a refusal")
+                self.assertEqual(raced, [75, (False, ["install.sh", "lib", "payload.list", "payload.py"],
+                                              ["upgrade", "--no-wait", "--config", "/etc/example/fleet.json"],
+                                              True, 75)])
+                self.assertEqual(self.receipt_record(), {"started": True, "exit": expected})
+        self.receipt.unlink()
+        for code, check, effect in ((reapply.UNPROTECTED, "stage", reapply.Untrusted("install.sh")),
+                                    (reapply.MISMATCH, "matches", None)):
+            with self.subTest(code=code), patch.object(reapply, check, side_effect=effect, return_value=False):
+                self.assertEqual(self.main(), code)
+                self.assertIsNone(self.receipt_record(), "a refusal runs nothing, so records nothing")
+        with patch.object(reapply, "ROOT", os.getuid() + 1), patch.object(reapply, "stage", return_value=self.installer):
+            self.assertEqual(self.main(), reapply.UNRECORDED, "a receipts directory not root's alone is refused")
+
+    def test_the_helper_as_a_child_hands_install_sh_its_lock_on_descriptor_9_which_the_real_lock_function_keeps(self):
+        # The staged install.sh runs install.sh's own acquire_install_lock: given descriptor 9 already on the lock it
+        # keeps it, so it can take it at once; had it reopened the lock, the helper's hold would refuse it (75).
+        (self.installer / "install.sh").write_text(
+            f'eval "$(sed -n \'/^acquire_install_lock() {{/,/^}}/p\' {INSTALLER / "install.sh"})"\n'
+            f"wait_for_install_lock=false\nacquire_install_lock {reapply.INSTALL_LOCK}\n"
+            'flock -n 9 && [[ $1 == upgrade ]] && echo handed > "$4"\n')  # Not executable: bash runs it.
+        installer_manifest(self.installer, self.path / "app")
+        marker = self.path / "child-saw"
+        child = (f"import sys; sys.path.insert(0, {str(INSTALLER / 'lib')!r}); from pathlib import Path; "
+                 f"import engineer_reapply_unit as r; r.MANIFEST = Path({str(reapply.MANIFEST)!r}); "
+                 f"r.SETUP_LOCK, r.INSTALL_LOCK = {reapply.SETUP_LOCK!r}, {reapply.INSTALL_LOCK!r}; "
+                 f"r.STAGING = Path({str(reapply.STAGING)!r}); r.ROOT = {os.getuid()}; "
+                 f"sys.exit(r.main({str(self.tree)!r}, {str(marker)!r}, {str(self.receipt)!r}))")
+        self.assertEqual(subprocess.run([sys.executable, "-B", "-c", child]).returncode, 0)
+        self.assertEqual(marker.read_text(), "handed\n")
+        self.assertEqual(stat.S_IMODE(reapply.STAGING.stat().st_mode), 0o700)
+        self.assertEqual(list(reapply.STAGING.iterdir()), [], "the staging copy is removed")
+        self.assertEqual(self.receipt_record(), {"started": True, "exit": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -15,13 +15,13 @@ that would read as one of those is 1."""
 from contextlib import contextmanager
 import errno
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 
@@ -32,6 +32,7 @@ from payload import parse, payload_entries, selected  # The installed copy, besi
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
 BASH = "/bin/bash"  # As lib/dispatch.py runs install.sh: nothing is executed from the staging tree itself.
+SHA256SUM = "/usr/bin/sha256sum"  # As install_payload_manifest runs it.
 STAGING = Path("/run/subspace-fleet-reapply")  # Root's alone, not a shared temporary directory.
 RECEIPT = re.compile(rf"{REAPPLY}-[0-9]+-[0-9]+\.service\.json")  # As engineer_reapplier.py names a run's receipt.
 NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
@@ -101,14 +102,14 @@ def stage(installer, private):
 
 def matches(installer):
     """Whether the manifest install.sh would write for installer's payload, every file its list names, optional ones
-    that are present included, is the installed manifest byte for byte."""
+    that are present included, is the installed manifest byte for byte: made as install_payload_manifest makes it,
+    by sha256sum in installer on the same sources in the same order, so its escaping of unusual names is the same."""
     try:
         sources = [source for source, _, _ in payload_entries(base=installer)]
-        # As install.sh's install_payload_manifest writes it with sha256sum: "<hex digest>  <source>" per line.
-        manifest = "".join(f"{hashlib.sha256((installer / source).read_bytes()).hexdigest()}  {source}\n"
-                           for source in sources)
-        return manifest.encode() == MANIFEST.read_bytes()
-    except (OSError, ValueError):
+        made = subprocess.run([SHA256SUM, "--", *sources], cwd=installer, capture_output=True, timeout=120,
+                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False)
+        return made.returncode == 0 and made.stdout == MANIFEST.read_bytes()
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
 
 

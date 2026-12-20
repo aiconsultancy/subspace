@@ -1,7 +1,9 @@
 """Exercise the local Engineer without invoking sudo or any fleet service."""
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 from subprocess import check_output
@@ -14,14 +16,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
+import engineer_journal as keys  # noqa: E402
 import engineer_model  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
 import engineer_report  # noqa: E402
 import fleet_validate  # noqa: E402
+import irc_client  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
-from engineer_fakes import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, reapply_props, reapply_unit,  # noqa: E402
-                            unit_of)
+from engineer_fakes import (GATEWAY, TIMER, FakeFleet, Fixture, FleetVM, Inbox, fault, reapply_props,  # noqa: E402
+                            reapply_unit, unit_of)
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 
@@ -287,9 +291,9 @@ class FleetIntegrationTest(unittest.TestCase):
 
         def restart_then_crash(*args, **kwargs):
             if args[-1] == GATEWAY and "restart" in args:
-                # Up when first looked at after the restart, then crashed by the settle check's second look.
+                # Up when the scan after the restart looks, then crashed when the settle check looks again.
                 self.vm.unit_properties[GATEWAY] = "LoadState=loaded\nActiveState=active\nNRestarts=0\n"
-                self.vm.restarts_after[GATEWAY] = (2, crashed)
+                self.vm.restarts_after[GATEWAY] = (1, crashed)
             return run(*args, **kwargs)
         run, self.vm.run = self.vm.run, restart_then_crash
         self.open()
@@ -601,6 +605,83 @@ class EngineerTest(unittest.TestCase):
         with engineer_journal.Journal.read_only(database) as journal:
             with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
                 journal.set_status("fixture", True)
+
+
+class RejectedReportTest(Fixture):
+    def queue(self, *runs):
+        for run in runs:
+            self.job.journal.queue_report(run, f"Engineer #{run}: fixture report")
+        self.db.commit()
+
+    def test_a_refused_report_waits_on_its_own_and_is_held_as_rejected_a_day_after_its_first_refusal(self):
+        self.queue(1, 2)
+
+        def refuse_first(channel, message):
+            self.inbox.messages.append(message)
+            if message.startswith("Engineer #1:"):
+                raise irc_client.IrcRejected("IRC rejected the command.")
+
+        with patch.object(self.inbox, "announce", refuse_first):
+            self.job.flush()
+            self.assertEqual(self.rows("SELECT run, state, refusals, due FROM reports"),
+                             [(1, "queued", 1, 1060), (2, "sent", 0, 0)])
+            self.now = 1030
+            self.job.flush()
+            self.assertEqual(len(self.inbox.messages), 2, "not resent before its own retry time")
+            for self.now in (1060, 1200, 1500, 2500, 6100, 8020):
+                self.job.flush()
+            self.assertEqual(self.rows("SELECT state, refusals, due FROM reports WHERE run=1"),
+                             [("queued", 7, 8020 + 3600)], "retried, at most hourly")
+            self.now = 1000 + engineer.REFUSAL_WINDOW
+            self.job.flush()
+        self.assertEqual(self.rows("SELECT state, refusals FROM reports WHERE run=1"), [("rejected", 7)],
+                         "held as rejected at its deadline, before another send")
+        self.assertEqual(engineer.Journal.summary_at(self.path / "engineer.sqlite3")["reports"],
+                         {"rejected": 1, "sent": 1})
+
+    def test_a_refusal_past_its_window_is_rejected_while_irc_is_down_and_never_sent_after(self):
+        self.queue(1)
+        with patch.object(self.inbox, "announce", side_effect=irc_client.IrcRejected("IRC rejected the command.")):
+            self.job.flush()
+        self.inbox.up = False
+        self.passes(1000 + engineer.REFUSAL_WINDOW)  # A pass that sees IRC down sends nothing, but expires it.
+        self.assertEqual(self.rows("SELECT state FROM reports"), [("rejected",)])
+        self.inbox.up, self.now = True, self.now + 60
+        self.job.flush()
+        self.assertEqual(self.inbox.messages, [])
+
+    def test_a_refused_sign_in_backs_off_and_a_lost_send_stays_uncertain(self):
+        self.queue(1)
+
+        @contextmanager
+        def refused(config, realname):
+            raise irc_client.IrcRejected("IRC rejected the command.")
+            yield
+
+        with patch.object(self.inbox, "connect", refused):
+            self.job.connect = self.inbox.connect
+            self.job.flush()
+        self.assertEqual(self.job.journal.status(keys.REJECTED), {"at": 1000, "failures": 1, "retryAfter": 1060})
+        self.assertEqual(self.rows("SELECT state FROM reports"), [("queued",)])
+        self.job.connect, self.inbox.echo_lost, self.now = self.inbox.connect, True, 1060
+        self.job.flush()
+        self.assertEqual(self.rows("SELECT state FROM reports"), [("uncertain",)])
+        self.assertIsNone(self.job.journal.status(keys.REJECTED))
+        self.now = 9000
+        self.job.flush()
+        self.assertEqual(len(self.inbox.messages), 1, "an uncertain send is never retried")
+
+    def test_a_server_error_rejects_and_a_closed_link_is_unconfirmed(self):
+        client, server = socket.socketpair()
+        with client, server:
+            connection = irc_client.IRC(client)
+            with connection.stream:
+                server.sendall(b":localhost 404 bot #fleet :Cannot send to channel\r\nERROR :Closing link\r\n")
+                with self.assertRaises(irc_client.IrcRejected):
+                    connection.wait(lambda *_: False, ("404",))
+                with self.assertRaises(irc_client.IrcError) as closed:
+                    connection.wait(lambda *_: False, ("404",))
+                self.assertNotIsInstance(closed.exception, irc_client.IrcRejected)
 
 
 class ClassifyTest(unittest.TestCase):

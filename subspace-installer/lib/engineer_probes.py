@@ -49,6 +49,14 @@ def is_timer_job(props, timer_job):
         unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split())
 
 
+def completed_run(props):
+    """Whether a timer job's last run is seen to have completed, failed or succeeded: never one in progress
+    (activating) or whose outcome is unknown, which leaves its runs' episode as it was."""
+    state = props.get("ActiveState")
+    return props.get("LoadState") == "loaded" and (state == "failed" or state in {"active", "inactive"}
+                                                    and props.get("Result") == "success")
+
+
 def classify(name, props, now, job):
     """What a unit's systemd properties mean: SKIP, a Fault, or None when it is healthy. now is the monotonic clock in
     seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not answer.
@@ -92,6 +100,12 @@ class Probe:
     check: str
     ok: bool
     fault: Fault | None = None
+
+
+def officer_applies(installed):
+    """Whether officers request through this fleet's gateway, so the officer request check applies: an enrolled
+    fleet, or one with an agent listener."""
+    return bool(installed.enrolment or installed.agent_url)
 
 
 def web_url(value):
@@ -203,14 +217,14 @@ class Probes:
         fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART) if not ok else None
         return Probe(PROXY_CHECK, ok, fault if installed else None)
 
-    def officer(self, installed) -> Probe | None:
+    def officer(self, installed) -> Probe:
+        """The officer request probe, where officer_applies."""
         if installed.enrolment:
             # The signing proxy socket is bound to the officer's UID and is not shared with the Engineer.
             result = self.root("/usr/sbin/runuser", "-u", "ss-" + installed.officer_id, "--",
                                APP / "bin/subspace-request", "/api/v1/me")
             ok = result.returncode == 0
-        elif installed.agent_url:
-            ok = self.http(installed.agent_url + "/api/v1/me", header=f"X-Subspace-Agent: {installed.officer_account}\n")
         else:
-            return None
+            ok = self.http(installed.agent_url + "/api/v1/me",
+                           header=f"X-Subspace-Agent: {installed.officer_account}\n")
         return Probe(OFFICER_CHECK, ok)

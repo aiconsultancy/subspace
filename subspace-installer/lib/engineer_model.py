@@ -1,13 +1,15 @@
 """The Chief Engineer's shared vocabulary: its units, the names of its checks, and the types of a pass and a repair.
 
 The service (engineer.py), its probes (engineer_probes.py) and its journal (engineer_journal.py) all use these, so
-none of them depends on another for them. Standard library only.
+none of them depends on another for them. Standard library and fleet_validate only.
 """
 
 from collections import namedtuple
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
+
+from fleet_validate import UNIT
 
 
 ETC = Path("/etc/subspace-fleet")
@@ -115,13 +117,14 @@ class Outcome(str, Enum):
     RESTORED = "restored"
     UNRESOLVED = "unresolved"
     OBSERVED = "observed"  # Recorded and reported only.
+    REMOVED = "removed"  # A run's unit the readable inventory no longer lists: no ladder row, no escalation.
     DEFERRED = "deferred"  # An installer held its lock: nothing was done.
 
 
 # What a report says comes next after each outcome.
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
-                    Outcome.DEFERRED: "retry after installer exits"}
+                    Outcome.DEFERRED: "retry after installer exits", Outcome.REMOVED: "none: it is uninstalled"}
 
 
 class RepairStatus(Enum):
@@ -148,16 +151,16 @@ class Repair:
 class ScanResult:
     """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults, the
     timer jobs among the units, healthy while loaded and valid and never expected to stay active, the runs() targets
-    of those whose run state was read, the units the inventory lists (None if it could not be read: then no unit was
-    observed, rather than none being installed), and the dependent checks that apply to this fleet (required): one
-    that applies but was not made is not a pass."""
+    of those whose last run was seen to complete (runs_read), the units the live inventory lists (None unless
+    /etc/subspace-fleet/units itself was read: then removal is never proven), and the dependent checks that apply to
+    this fleet (required): one that applies but was not made is not a pass."""
     units: dict
     endpoints: dict
     config_ok: bool | None
     faults: dict
     jobs: frozenset = frozenset()
     listed: frozenset | None = None
-    runs: frozenset = frozenset()
+    runs_read: frozenset = frozenset()
     required: frozenset = frozenset()
 
     def checks(self):
@@ -173,7 +176,12 @@ class ScanResult:
         only if their state was read."""
         if key == CONFIG:
             return self.config_ok is not None
-        return key in self.units or key in self.endpoints or key in self.faults or key in self.runs
+        return key in self.units or key in self.endpoints or key in self.faults or key in self.runs_read
+
+    def gone(self, key):
+        """Whether key is a unit, or its runs, that the readable live inventory no longer lists."""
+        unit = unit_of(key)
+        return self.listed is not None and bool(UNIT.fullmatch(unit)) and unit not in self.listed
 
     def failing_dependents(self, key):
         """The checks key depends on (DEPENDENT_CHECKS) that apply here and did not pass: failed, or not made."""
