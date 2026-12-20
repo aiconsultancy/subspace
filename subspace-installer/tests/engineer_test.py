@@ -19,7 +19,7 @@ from engineer_model import MODEL_WORKER, REPORT_NEXT_STEP  # noqa: E402
 import fleet_validate  # noqa: E402
 from engineer_launcher import ModelResult  # noqa: E402
 from engineer_model import JobState, ModelStatus, Outcome  # noqa: E402
-from engineer_settlement import retirement, settle  # noqa: E402
+from engineer_settlement import retirement, settlement_for  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
@@ -383,7 +383,7 @@ class FleetIntegrationTest(unittest.TestCase):
         queued = journal.due_job()
         self.assertIsNone(retirement(queued, scan))
         running = journal.claim(queued)
-        self.assertTrue(journal.settle_job(running, settle(running, ModelResult(ModelStatus.VERIFIED), scan), {}))
+        self.assertTrue(journal.settle_job(running, settlement_for(running, ModelResult(ModelStatus.VERIFIED), scan), {}))
         held, = journal.open_jobs()
         self.assertIs(held.state, JobState.HELD)
         self.assertIsNone(retirement(held, scan))

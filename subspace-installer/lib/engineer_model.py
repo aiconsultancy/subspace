@@ -163,6 +163,10 @@ class Settlement:
     cause: str
     answer: str | None = None
 
+    def __post_init__(self):
+        if self.outcome not in JOB_STATE:
+            raise ValueError("Invalid model settlement outcome")
+
     @property
     def state(self):
         return JOB_STATE[self.outcome]
@@ -228,3 +232,6 @@ class ScanResult:
         """Require health plus a pass for each applicable dependent check."""
         return (key not in self.faults and self.checks().get(key) is True
                 and all(self.endpoints.get(check, True) is True for check in DEPENDENT_CHECKS.get(key, ())))
+
+    def unverified(self, key):
+        return [check for check in DEPENDENT_CHECKS.get(key, ()) if self.endpoints.get(check, True) is None]

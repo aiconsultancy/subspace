@@ -5,8 +5,7 @@ model queue), so policy lives in engineer.py and engineer_settlement.py alone.
     journal.failed_actions(target)                actions whose last attempt left target unresolved
     journal.attempts(target, action)              tries of action on target in its current ladder
     journal.blocked(target, shared=None)          target is backing off, or any target's shared action is
-    journal.begin(fault) / journal.begin_escalation(fault)   record a started run; the second also queues the
-                                                  fault's model job, in the same transaction
+    journal.begin(fault) / journal.begin_escalation(fault)   start a run; the latter also queues its model job atomically
     journal.recent(target)                        newest runs as (started, action, outcome); None selects untargeted runs
     journal.settle(run, fault, outcome, verification, report=None, *, retry_after)
                                                   finish a run, set its ladder row's next try retry_after seconds
@@ -20,14 +19,12 @@ model queue), so policy lives in engineer.py and engineer_settlement.py alone.
     journal.expire(faulty)                        drop ladder rows past their backoff whose target is not in faulty
     journal.status(key) / journal.set_status(key, value)   small JSON values, such as the last pass
     journal.repair_in_progress()                  a repair run is started and not yet settled
-    journal.due_job() / journal.running_jobs() / journal.open_jobs()   the next due queued job; jobs with an
-                                                  attempt under way; all non-final jobs
+    journal.due_job() / journal.running_jobs() / journal.open_jobs()   next due job; running jobs; all non-final jobs
     journal.claim(job)                            admit one due attempt if no model job or repair is running
     journal.defer_job(job, delay)                  reschedule a due job without changing its scan failure streak
     journal.defer_after_scan_failure(job, delay)   reschedule a due job and increment its scan failure streak
     journal.requeue_unstarted(job, delay)         undo a claim whose attempt never started, uncharged
-    journal.settle_job(job, settlement, verification, report_for=None)   store a running job's settlement and its
-                                                  model run, with report_for(run), if given
+    journal.settle_job(job, settlement, verification, report_for=None)   store the job, model run and optional report atomically
     journal.retire_job(job, reason)               close an unchanged job without an attempt, giving reason
     journal.enqueue_request(request) / journal.request_result(caller, job_id)
                                                   a request, once per caller and ID, and its receipt without request text
@@ -44,12 +41,11 @@ import json
 import sqlite3
 import time
 
-from engineer_model import FINAL, OBSERVED, OPEN, RETIRABLE, Action, Fault, Job, JobKind, JobState, Outcome, Request
+from engineer_model import OBSERVED, OPEN, RETIRABLE, Action, Fault, Job, JobKind, JobState, Outcome, Request
 
 RECENT_RUN_LIMIT = 6
 
-# A model job's identity is (kind, caller, key): for a fault, no caller and its target; for a request, who asked and
-# their request ID. A run's target is NULL for a request that names no unit.
+# Identity: (kind, caller, key). For faults the caller is empty and the key is the target; for requests it is the request ID.
 SCHEMA = ["""CREATE TABLE runs (
     id INTEGER PRIMARY KEY, target TEXT, started INTEGER NOT NULL,
     observed TEXT NOT NULL, cause TEXT NOT NULL, action TEXT NOT NULL,
@@ -65,8 +61,8 @@ SCHEMA = ["""CREATE TABLE runs (
     request TEXT, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
     due INTEGER NOT NULL DEFAULT 0, started INTEGER, answer TEXT, cause TEXT, scan_failures INTEGER NOT NULL DEFAULT 0,
     version INTEGER NOT NULL DEFAULT 0
-)""", f"""CREATE UNIQUE INDEX model_job_identity ON model_jobs(kind, caller, key)
-    WHERE kind='{JobKind.REQUEST.value}' OR state NOT IN ({', '.join(repr(state.value) for state in sorted(FINAL))})"""]
+)""", """CREATE UNIQUE INDEX model_job_identity ON model_jobs(kind, caller, key)
+    WHERE kind='request' OR state NOT IN ('done', 'failed')"""]
 VERSION = 1
 
 
@@ -150,9 +146,12 @@ class Journal:
         return run
 
     def start(self, target, observed, cause, action, started):
-        return self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome) "
-                               "VALUES (?, ?, ?, ?, ?, ?)", (target, started, observed, cause, action.value,
-                                                             Outcome.STARTED.value)).lastrowid
+        return self._insert_run(target, observed, cause, action, started, Outcome.STARTED)
+
+    def _insert_run(self, target, observed, cause, action, started, outcome, verification=None):
+        return self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome, verification) "
+                               "VALUES (?, ?, ?, ?, ?, ?, ?)", (target, started, observed, cause, action.value,
+                               outcome.value, json.dumps(verification) if verification is not None else None)).lastrowid
 
     def finish(self, run, outcome, verification):
         self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
@@ -261,11 +260,12 @@ class Journal:
         return self.jobs("WHERE state=? AND due<=? ORDER BY due, id LIMIT 1", JobState.QUEUED.value,
                          self.now()).fetchone()
 
-    def _transition(self, job, allowed_states, assignments, *values, where=""):
+    def _transition(self, job, allowed_states, assignments, *values, conditions=()):
         states = tuple(state.value for state in allowed_states)
+        extra, bound = zip(*conditions) if conditions else ((), ())
+        where = " AND ".join((f"id=? AND version=? AND state IN ({','.join('?' * len(states))})", *extra))
         return self.db.execute(f"UPDATE model_jobs SET {assignments}, version=version+1 "
-                               f"WHERE {where}id=? AND version=? AND state IN ({','.join('?' * len(states))})",
-                               (*values, job.id, job.version, *states)).rowcount > 0
+                               f"WHERE {where}", (*values, job.id, job.version, *states, *bound)).rowcount > 0
 
     def claim(self, job):
         with self.db:
@@ -274,7 +274,7 @@ class Journal:
                 return None
             now = self.now()
             won = self._transition(job, (JobState.QUEUED,), "state=?, attempts=attempts+1, started=?, scan_failures=0",
-                                   JobState.RUNNING.value, now, now, where="due<=? AND ")
+                                   JobState.RUNNING.value, now, conditions=(("due<=?", now),))
             return self.jobs("WHERE id=?", job.id).fetchone() if won else None
 
     def defer_job(self, job, delay):
@@ -286,7 +286,7 @@ class Journal:
     def _defer(self, job, delay, assignments):
         with self.db:
             now = self.now()
-            return self._transition(job, (JobState.QUEUED,), assignments, now + delay, now, where="due<=? AND ")
+            return self._transition(job, (JobState.QUEUED,), assignments, now + delay, conditions=(("due<=?", now),))
 
     def requeue_unstarted(self, job, delay):
         with self.db:
@@ -298,13 +298,13 @@ class Journal:
             won = self._transition(job, (JobState.RUNNING,), "state=?, due=?, answer=?, cause=?, started=NULL",
                                    settlement.state.value, self.now() + settlement.delay, settlement.answer, settlement.cause)
             if won:
-                run = self.start(job.target, settlement.observed, settlement.cause, Action.MODEL, job.started)
-                self.finish(run, settlement.outcome, verification)
+                run = self._insert_run(job.target, settlement.observed, settlement.cause, Action.MODEL, job.started,
+                                       settlement.outcome, verification)
                 if report_for is not None:
                     self.queue_report(run, report_for(run))
         return won
 
     def retire_job(self, job, reason):
         with self.db:
-            return self._transition(job, RETIRABLE, "state=?, cause=?", JobState.DONE.value, reason, JobKind.FAULT.value,
-                                    where="kind=? AND ")
+            return self._transition(job, RETIRABLE, "state=?, cause=?", JobState.DONE.value, reason,
+                                    conditions=(("kind=?", JobKind.FAULT.value),))

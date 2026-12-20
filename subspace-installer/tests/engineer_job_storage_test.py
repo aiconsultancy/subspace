@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Exercise durable model jobs and settlement policy without starting a worker."""
 
+import json
 from pathlib import Path
+import re
 import sqlite3
+from subprocess import CompletedProcess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,9 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 from engineer_journal import RECENT_RUN_LIMIT, Journal  # noqa: E402
 from engineer_launcher import ModelResult  # noqa: E402
-from engineer_model import (GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, Action, Fault, Job,  # noqa: E402
-                            JobKind, JobState, ModelStatus, Outcome, RepairStatus, Repair, Request, ScanResult)
-from engineer_settlement import retirement, scan_retry_after, settle  # noqa: E402
+import engineer_report  # noqa: E402
+from engineer_model import (API_CHECK, FINAL, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, Action, Fault,  # noqa: E402
+                            Job, JobKind, JobState, ModelStatus, Outcome, RepairStatus, Repair, Request, ScanResult, Settlement)
+from engineer_settlement import retirement, scan_retry_after, settlement_for  # noqa: E402
+from engineer_test import FleetVM  # noqa: E402
 
 
 VERIFIED = ModelResult(ModelStatus.VERIFIED, "Gateway diagnosis is complete.")
@@ -32,29 +37,28 @@ def job(kind=JobKind.FAULT, attempts=1, request=None, state=JobState.RUNNING):
 class SettlementTest(unittest.TestCase):
     def test_state_machine_table(self):
         request = JobKind.REQUEST
-        for kind, attempts, result, scan, expected in (
+        for kind, attempts, result, scan, expected, cause in (
             # A restored fault is done; HELD is only for giving up.
-            (JobKind.FAULT, 1, VERIFIED, UP, (JobState.DONE, 0, Outcome.RESTORED)),
-            (JobKind.FAULT, 1, INTERRUPTED, UP, (JobState.DONE, 0, Outcome.CLEARED)),
-            (JobKind.FAULT, 1, VERIFIED, None, (JobState.HELD, 0, Outcome.HELD)),
-            (JobKind.FAULT, 1, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 300, Outcome.BACKOFF)),
-            (JobKind.FAULT, 2, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 900, Outcome.BACKOFF)),
-            (JobKind.FAULT, 3, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 3600, Outcome.BACKOFF)),
-            (JobKind.FAULT, 4, PROVIDER_DOWN, DOWN, (JobState.HELD, 0, Outcome.HELD)),
-            (JobKind.FAULT, 1, UNVERIFIED, DOWN, (JobState.HELD, 0, Outcome.HELD)),
-            (JobKind.FAULT, 1, INTERRUPTED, DOWN, (JobState.HELD, 0, Outcome.HELD)),
-            (request, 2, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 900, Outcome.BACKOFF)),
-            (request, 2, UNVERIFIED, DOWN, (JobState.FAILED, 0, Outcome.FAILED)),
-            (request, 1, INTERRUPTED, UP, (JobState.FAILED, 0, Outcome.FAILED)),
-            (request, 1, VERIFIED, None, (JobState.DONE, 0, Outcome.ANSWERED)),
-            (request, 1, ModelResult(ModelStatus.VERIFIED), UP, (JobState.FAILED, 0, Outcome.FAILED)),
+            (JobKind.FAULT, 1, VERIFIED, UP, (JobState.DONE, 0, Outcome.RESTORED), "model verified"),
+            (JobKind.FAULT, 1, INTERRUPTED, UP, (JobState.DONE, 0, Outcome.CLEARED), "model interrupted"),
+            (JobKind.FAULT, 1, VERIFIED, None, (JobState.HELD, 0, Outcome.HELD), "model verified; fleet re-scan failed"),
+            (JobKind.FAULT, 1, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 300, Outcome.BACKOFF), "model provider unavailable"),
+            (JobKind.FAULT, 2, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 900, Outcome.BACKOFF), "model provider unavailable"),
+            (JobKind.FAULT, 3, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 3600, Outcome.BACKOFF), "model provider unavailable"),
+            (JobKind.FAULT, 4, PROVIDER_DOWN, DOWN, (JobState.HELD, 0, Outcome.HELD), "model provider unavailable"),
+            (JobKind.FAULT, 1, UNVERIFIED, DOWN, (JobState.HELD, 0, Outcome.HELD), "model unverified"),
+            (JobKind.FAULT, 1, INTERRUPTED, DOWN, (JobState.HELD, 0, Outcome.HELD), "model interrupted"),
+            (request, 2, PROVIDER_DOWN, DOWN, (JobState.QUEUED, 900, Outcome.BACKOFF), "model provider unavailable"),
+            (request, 2, UNVERIFIED, DOWN, (JobState.FAILED, 0, Outcome.FAILED), "model unverified"),
+            (request, 1, INTERRUPTED, UP, (JobState.FAILED, 0, Outcome.FAILED), "model interrupted"),
+            (request, 1, VERIFIED, None, (JobState.DONE, 0, Outcome.ANSWERED), "model verified"),
+            (request, 1, ModelResult(ModelStatus.VERIFIED), UP, (JobState.FAILED, 0, Outcome.FAILED), "model verified"),
         ):
             with self.subTest(kind=kind, attempts=attempts, result=result):
-                settlement = settle(job(kind, attempts, "fixture request" if kind is request else None), result, scan)
+                settlement = settlement_for(job(kind, attempts, "fixture request" if kind is request else None), result, scan)
                 self.assertEqual((settlement.state, settlement.delay, settlement.outcome), expected)
                 self.assertEqual(settlement.observed, "operator request" if kind is request else "model repair")
-                self.assertEqual(settlement.cause, "model " + result.status.value.replace("_", " ")
-                                 + ("; fleet re-scan failed" if scan is None and kind is JobKind.FAULT else ""))
+                self.assertEqual(settlement.cause, cause)
                 self.assertEqual(settlement.answer, VERIFIED.answer if settlement.outcome is Outcome.ANSWERED else None)
         self.assertFalse(ModelStatus.INTERRUPTED.retryable)
         self.assertEqual([scan_retry_after(Job(1, JobKind.FAULT, GATEWAY, None, JobState.QUEUED, 0, None, n, version=0))
@@ -76,17 +80,28 @@ class SettlementTest(unittest.TestCase):
             with self.subTest(kind=kind, state=state, scan=scan):
                 self.assertEqual(retirement(job(kind, state=state), scan), expected)
 
-    def test_running_unit_with_failed_endpoint_is_not_restored(self):
-        self.assertTrue(ScanResult({PROXY: True}, {}, True, {}).restored(PROXY), "an absent check does not apply")
-        for unit, check, ok, expected in ((GATEWAY, GATEWAY_CHECK, False, Outcome.HELD),
-                                           (GATEWAY, OFFICER_CHECK, False, Outcome.HELD),
-                                           (PROXY, PROXY_CHECK, False, Outcome.HELD),
-                                           (PROXY, PROXY_CHECK, None, Outcome.HELD)):
-            with self.subTest(unit=unit, check=check, ok=ok):
-                scan = ScanResult({unit: True}, {check: ok}, ok is not None, {})
+    def test_dependent_checks_distinguish_not_applicable_from_unknown(self):
+        for unit, endpoints, expected, unknown in (
+            (GATEWAY, {GATEWAY_CHECK: True}, Outcome.RESTORED, []),  # Missing = not applicable.
+            (GATEWAY, {GATEWAY_CHECK: False}, Outcome.HELD, []),
+            (GATEWAY, {GATEWAY_CHECK: True, OFFICER_CHECK: None}, Outcome.HELD, [OFFICER_CHECK]),
+            (GATEWAY, {GATEWAY_CHECK: True, OFFICER_CHECK: False}, Outcome.HELD, []),
+            (PROXY, {PROXY_CHECK: True}, Outcome.RESTORED, []),
+            (PROXY, {PROXY_CHECK: False}, Outcome.HELD, []),
+            (PROXY, {PROXY_CHECK: None}, Outcome.HELD, [PROXY_CHECK]),  # Present None = unknown.
+        ):
+            with self.subTest(unit=unit, endpoints=endpoints):
+                scan = ScanResult({unit: True}, endpoints, True, {})
                 self.assertEqual(scan.restored(unit), expected is Outcome.RESTORED)
-                self.assertIs(settle(Job(1, JobKind.FAULT, unit, None, JobState.RUNNING, 1, 1000, 0, version=0), VERIFIED, scan)
-                              .outcome, expected)
+                self.assertEqual(scan.unverified(unit), unknown)
+                running = Job(1, JobKind.FAULT, unit, None, JobState.RUNNING, 1, 1000, 0, version=0)
+                self.assertIs(settlement_for(running, VERIFIED, scan).outcome, expected)
+
+    def test_non_model_outcomes_and_unclaimed_attempts_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Invalid model settlement outcome"):
+            Settlement(0, Outcome.OBSERVED, "fixture observation", "fixture cause")
+        with self.assertRaisesRegex(AssertionError, "must be claimed"):
+            settlement_for(job(attempts=0), PROVIDER_DOWN, DOWN)
 
     def test_a_repair_verdict_and_the_job_policy_agree_on_an_activating_gateway(self):
         # systemd reports the gateway active, but its endpoint does not answer yet.
@@ -94,9 +109,9 @@ class SettlementTest(unittest.TestCase):
         restart = Fault(GATEWAY, "inactive", "service stopped", Action.RESTART)
         outcome, _, _ = engineer.verdict(restart, activating, Repair(RepairStatus.APPLIED))
         self.assertIs(outcome, Outcome.UNRESOLVED)
-        self.assertIs(settle(job(), VERIFIED, activating).state, JobState.HELD)
+        self.assertIs(settlement_for(job(), VERIFIED, activating).state, JobState.HELD)
         self.assertIs(engineer.verdict(restart, UP, Repair(RepairStatus.APPLIED))[0], Outcome.RESTORED)
-        self.assertIs(settle(job(), VERIFIED, UP).outcome, Outcome.RESTORED)
+        self.assertIs(settlement_for(job(), VERIFIED, UP).outcome, Outcome.RESTORED)
 
 
 class StorageTest(unittest.TestCase):
@@ -113,6 +128,60 @@ class StorageTest(unittest.TestCase):
         db = sqlite3.connect(self.path)
         self.addCleanup(db.close)
         return Journal(db, lambda: self.now)
+
+    def healthy_fleet(self):
+        vm = FleetVM(self.path.parent)
+        vm.gateway_up, vm.gateway_setting_broken = True, False
+        config_path = self.path.with_name("engineer.json")
+        config_path.write_text(json.dumps(vm.config))
+        config = engineer.load_config(config_path)
+        fleet = engineer.Fleet(config, vm.run, lambda _: True, clock=lambda: self.now, sleep=lambda _: None)
+        return vm, fleet
+
+    def test_unreadable_fleet_file_leaves_a_gateway_fault_job_open(self):
+        vm, fleet = self.healthy_fleet()
+        path = vm.config["fleetConfig"]
+
+        def unreadable(*args, **kwargs):
+            if args[-2:] == ("/usr/bin/cat", path):
+                return CompletedProcess(args, 1, "")
+            return vm.run(*args, **kwargs)
+
+        fleet.run = unreadable
+        scan = fleet.scan()
+        self.assertIsNone(scan.endpoints[API_CHECK])
+        self.assertEqual(scan.unverified(GATEWAY), [OFFICER_CHECK])
+        run = self.journal.begin_escalation(ESCALATION)
+        self.journal.settle(run, ESCALATION, Outcome.OBSERVED, {}, retry_after=None)
+        queued = self.journal.due_job()
+        self.assertIsNone(retirement(queued, scan))
+        running = self.journal.claim(queued)
+        self.journal.settle_job(running, settlement_for(running, VERIFIED, scan), {})
+        held, = self.journal.open_jobs()
+        self.assertIs(held.state, JobState.HELD)
+        self.assertIsNone(retirement(held, scan))
+
+    def test_failed_api_leaves_officer_unverified_and_does_not_report_restoration(self):
+        vm, fleet = self.healthy_fleet()
+        vm.api_up = False
+        scan = fleet.scan()
+        self.assertTrue(scan.units[GATEWAY])
+        self.assertTrue(scan.endpoints[GATEWAY_CHECK])
+        self.assertIs(scan.endpoints[API_CHECK], False)
+        self.assertIsNone(scan.endpoints[OFFICER_CHECK])
+        restart = Fault(GATEWAY, "stopped", "fixture restart", Action.RESTART)
+        repair = Repair(RepairStatus.APPLIED)
+        outcome, after, _ = engineer.verdict(restart, scan, repair)
+        self.assertIs(outcome, Outcome.UNRESOLVED)
+        report = engineer_report.report(1, restart, outcome, after, scan, fleet.config.irc.channel, repair.reason)
+        self.assertIn("unresolved", report)
+        self.assertIn("officer request unverified", report)
+        self.assertNotIn("restored", report)
+
+    def test_partial_identity_index_matches_final_states(self):
+        sql, = self.db.execute("SELECT sql FROM sqlite_master WHERE name='model_job_identity'").fetchone()
+        excluded = re.search(r"state NOT IN \(([^)]+)\)", sql).group(1)
+        self.assertEqual(set(re.findall(r"'([^']+)'", excluded)), {state.value for state in FINAL})
 
     def test_the_schema_is_made_once_and_an_unknown_version_is_refused(self):
         self.journal.set_status("lastPass", {"at": 999})
@@ -202,13 +271,15 @@ class StorageTest(unittest.TestCase):
         self.journal.begin_escalation(ESCALATION)
         queued = self.journal.due_job()
         claimed = self.journal.claim(queued)
-        settlement = settle(claimed, VERIFIED, UP)
+        settlement = settlement_for(claimed, VERIFIED, UP)
         self.assertFalse(self.journal.settle_job(queued, settlement, {}, str), "only a running job settles")
         self.db.execute("CREATE TRIGGER reject_report BEFORE INSERT ON reports BEGIN SELECT raise(ABORT, 'fixture'); END")
         with self.assertRaises(sqlite3.IntegrityError):
             self.journal.settle_job(claimed, settlement, {}, str)
         self.assertEqual(self.journal.running_jobs(), [claimed])
         self.db.execute("DROP TRIGGER reject_report")
+        self.db.execute("CREATE TRIGGER forbid_started_model_run BEFORE INSERT ON runs "
+                        "WHEN NEW.action='model' AND NEW.outcome='started' BEGIN SELECT raise(ABORT, 'fixture'); END")
         self.assertTrue(self.journal.settle_job(claimed, settlement, {"job": claimed.id}, report_for=str))
         self.assertFalse(self.journal.settle_job(claimed, settlement, {}, str))
         self.assertEqual(self.journal.pending_reports(), [(2, "2")])
@@ -220,7 +291,7 @@ class StorageTest(unittest.TestCase):
     def test_a_flapping_target_gets_a_new_escalation_job_after_it_was_restored(self):
         self.journal.begin_escalation(ESCALATION)
         first = self.journal.claim(self.journal.due_job())
-        self.assertTrue(self.journal.settle_job(first, settle(first, VERIFIED, UP), {}))
+        self.assertTrue(self.journal.settle_job(first, settlement_for(first, VERIFIED, UP), {}))
         # The next pass finds the gateway down again.
         self.journal.begin_escalation(ESCALATION)
         second = self.journal.due_job()
@@ -253,10 +324,10 @@ class StorageTest(unittest.TestCase):
         self.assertTrue(other.requeue_unstarted(stale, 0))
         fresh = other.claim(other.due_job())
         self.assertEqual((stale.attempts, stale.started), (fresh.attempts, fresh.started))
-        self.assertFalse(self.journal.settle_job(stale, settle(stale, VERIFIED, UP), {}, str))
+        self.assertFalse(self.journal.settle_job(stale, settlement_for(stale, VERIFIED, UP), {}, str))
         self.assertEqual(self.journal.pending_reports(), [])
         self.assertEqual(self.journal.open_jobs(), [fresh])
-        self.assertTrue(other.settle_job(fresh, settle(fresh, VERIFIED, UP), {}))
+        self.assertTrue(other.settle_job(fresh, settlement_for(fresh, VERIFIED, UP), {}))
 
     def test_a_request_belongs_to_its_caller_alone(self):
         text = "Why is this captain offline?"
@@ -279,7 +350,7 @@ class StorageTest(unittest.TestCase):
                 Request(caller, key, body, target)
         claimed = journal.claim(journal.due_job())
         self.assertIs(claimed.kind, JobKind.REQUEST)
-        journal.settle_job(claimed, settle(claimed, VERIFIED, None), {})
+        journal.settle_job(claimed, settlement_for(claimed, VERIFIED, None), {})
         for caller in ("", "fixture2", "fixtur", "fixture:"):
             with self.subTest(caller=caller):
                 self.assertIsNone(journal.request_result(caller, id_))
@@ -294,7 +365,7 @@ class StorageTest(unittest.TestCase):
         request = Request("fixture", "request-1", "Check this fixture")
         id_ = self.journal.enqueue_request(request)
         claimed = self.journal.claim(self.journal.due_job())
-        self.assertTrue(self.journal.settle_job(claimed, settle(claimed, UNVERIFIED, DOWN), {}))
+        self.assertTrue(self.journal.settle_job(claimed, settlement_for(claimed, UNVERIFIED, DOWN), {}))
         receipt = self.journal.request_result("fixture", id_)
         self.assertEqual((receipt["state"], receipt["answer"], receipt["cause"]), ("failed", None, "model unverified"))
         self.assertEqual(self.journal.enqueue_request(request), id_, "a final request still reserves its key")
@@ -308,7 +379,7 @@ class StorageTest(unittest.TestCase):
             self.journal.enqueue_request(Request("fixture", f"request-{n}", "Check this fixture"))
             running = self.journal.claim(self.journal.due_job())
             self.assertIsNone(running.target)
-            self.assertTrue(self.journal.settle_job(running, settle(running, VERIFIED, None), {}))
+            self.assertTrue(self.journal.settle_job(running, settlement_for(running, VERIFIED, None), {}))
         for target, action, outcome in ((GATEWAY, "escalate", "observed"), (None, "model", "answered")):
             self.assertEqual(self.journal.recent(target),
                              [(self.now - i, action, outcome) for i in range(RECENT_RUN_LIMIT)])

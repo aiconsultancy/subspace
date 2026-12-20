@@ -8,7 +8,7 @@ import time
 from engineer_launcher import active_attempt, discard_attempt, model_run, recover_attempt
 from engineer_model import BAD_INPUT, Action, Fault, JobKind, LockState, ModelStatus, Outcome, ScanResult
 from engineer_report import report
-from engineer_settlement import retirement, scan_retry_after, settle
+from engineer_settlement import retirement, scan_retry_after, settlement_for
 from fleet_validate import UNIT
 
 
@@ -64,7 +64,7 @@ class ModelWorker:
     def complete(self, job, result, scan):
         if active_attempt(self.fleet.run, job.id):
             return  # Do not release a live or unconfirmed attempt, even if its launcher call failed.
-        settlement = settle(job, result, scan)
+        settlement = settlement_for(job, result, scan)
         checks = scan or ScanResult({}, {}, None, {})
         verification = {"job": job.id, "sessionVerified": result.status is ModelStatus.VERIFIED,
                         "retryAfterSeconds": settlement.delay, "checks": checks.checks()}
