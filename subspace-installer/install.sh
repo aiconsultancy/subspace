@@ -118,7 +118,29 @@ esac
 arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
 runtime=$here/lib/runtime.py
-new_scratch() { scratch=$(mktemp -d); manifest=$scratch/installer-payload.sha256; }
+new_scratch() {
+    if [[ -z $scratch ]]; then scratch=$(mktemp -d); fi
+    manifest=$scratch/installer-payload.sha256
+}
+systemd_running() {
+    grep -qxF systemd /proc/1/comm 2>/dev/null
+}
+check_systemd_mode() {
+    [[ $action != prepare-engineer-sudo ]] || return 0
+    if systemd_running; then
+        "$no_systemd" || return 0
+        [[ $action != uninstall ]] || die 'Cannot uninstall while systemd is running; re-run without --no-systemd.'
+        command -v python3 >/dev/null || die 'Cannot check whether the Chief Engineer is enabled; re-run without --no-systemd.'
+        # Check the same candidate prepare will read; a later edit must not turn a permitted run into retirement.
+        new_scratch
+        cp -- "$config" "$scratch/input-fleet.json"
+        config=$scratch/input-fleet.json
+        python3 "$here/lib/engineer_install.py" require-enabled "$config"
+    elif ! "$no_systemd" && ! "$dry_run"; then
+        die 'Use --no-systemd when PID 1 is not systemd.'
+    fi
+}
+check_systemd_mode
 payload_snapshot() {
     cp -- "$here/lib/releases.tsv" "$scratch/releases.tsv"
     python3 "$here/lib/payload.py" --snapshot "$scratch"
@@ -237,10 +259,6 @@ if [[ $action != uninstall && ( -e $engineer_rule || -L $engineer_rule ) ]]; the
         die 'Could not verify the existing Chief Engineer sudo rule. The rule was revoked.'
     fi
 fi
-if [[ $action != prepare-engineer-sudo ]] && ! "$no_systemd"; then
-    [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
-fi
-
 unit_enablement_links() {
     local link
     for link in /etc/systemd/system/*.{wants,requires,upholds}/"$1"; do
@@ -290,12 +308,10 @@ stop_loaded() {
 # systemd's jobs and units have been read. Record the reload obligation before the first change on disk, and honour
 # any obligation left behind at the end of every call. The whole batch is checked first: one name that is not a fleet
 # unit's, or the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py) while retired, stops it before any
-# template pattern is derived, systemd is asked anything or a file changes. retirement_complete is false when
-# --no-systemd leaves the live unit state untouched on a running systemd host.
+# template pattern is derived, systemd is asked anything or a file changes.
 retire_unit_files() {
     local unit
     local -a patterns=() present=() links=() files=()
-    retirement_complete=false
     for unit; do
         [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ || $unit == subspace-local-gateway.service ]] ||
             die 'Invalid installed unit name; no unit was retired.'
@@ -324,13 +340,6 @@ retire_unit_files() {
     fi
     # This call's obligation, or one an earlier run left when it stopped short.
     if ! "$no_systemd" && [[ -e $state/pending-unit-reload ]]; then reload_unit_files || return; fi
-    if "$no_systemd" && [[ -d /run/systemd/system ]]; then
-        if (( $# )); then
-            printf 'subspace-fleet: units may still be running; re-run without --no-systemd to finish retiring them.\n' >&2
-        fi
-    else
-        retirement_complete=true
-    fi
 }
 
 # The Chief Engineer's full rendered inventory (engineer_install.unit_files): its service, daily check and timer.
@@ -338,29 +347,27 @@ engineer_units=(subspace-fleet-engineer.service subspace-fleet-engineer-daily.se
 
 uninstall() {
     local list sorted
-    local -a units=() listed=("${engineer_units[@]}")
-    local -a ingress_cleanup=(remove) remove_files=(/usr/local/bin/subspace-fleetctl)
+    local -a units=() inventories=() ingress_cleanup=(remove)
     revoke_engineer_sudo
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 "$here/vm/private_network.py" "${ingress_cleanup[@]}"
     for list in "$etc/units" "$etc/retired-units"; do
-        if [[ -f $list ]]; then
-            mapfile -t -O "${#listed[@]}" listed < "$list" || die "Could not read the installed unit list $list."
+        if [[ -e $list || -L $list ]]; then
+            [[ -f $list ]] || die "Could not read the installed unit list $list."
+            inventories+=("$list")
         fi
     done
-    sorted=$(printf '%s\n' "${listed[@]}" | LC_ALL=C sort -u)
+    sorted=$(printf '%s\n' "${engineer_units[@]}" | LC_ALL=C sort -u -- - "${inventories[@]}") ||
+        die 'Could not read the installed unit lists; no unit was retired.'
     mapfile -t units <<< "$sorted"
     retire_unit_files "${units[@]}"
-    if "$retirement_complete"; then
-        rm -f -- "$etc/engineer.json"  # The Engineer's settings outlive its units.
-        remove_files+=("$etc/units" "$etc/retired-units")
-    fi  # Keep the inventories while they are still needed to retire loaded units on the next run.
+    rm -f -- "$etc/engineer.json"  # The Engineer's settings outlive its units.
     if ! "$no_systemd" && /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
         /usr/sbin/nft delete table inet subspace_fleet
     fi
     rm -rf -- "$app"
-    rm -f -- "${remove_files[@]}" "$state/pending"
+    rm -f -- /usr/local/bin/subspace-fleetctl "$etc/units" "$etc/retired-units" "$state/pending"
     printf 'Fleet programs removed. Configuration and data remain under %s and %s.\n' "$etc" "$state"
 }
 
@@ -554,7 +561,7 @@ start_engineer() {
     if [[ ! -e $scratch/engineer-enabled ]]; then
         # Turned off: every Engineer unit retires, then the settings they read go.
         retire_unit_files "${engineer_units[@]}"
-        if "$retirement_complete"; then rm -f -- "$etc/engineer.json"; fi
+        rm -f -- "$etc/engineer.json"
         return
     fi
     retire_unit_files  # Only a reload an earlier run left pending.

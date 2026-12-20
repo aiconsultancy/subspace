@@ -10,7 +10,7 @@ import sys
 from uuid import uuid4
 
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO
-from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require
+from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
 
@@ -79,7 +79,7 @@ def check_sudoers(*, prove=False):
         probe = SUDOERS_D / (INCLUSION_PROBE + uuid4().hex)
         try:
             installer_io.install_text(probe, "# Check inclusion of the Chief Engineer's drop-in directory.\n",
-                                      0o440, installer_io.ROOT_UID, installer_io.ROOT_GID, durable=True, check=None)
+                                      0o440, installer_io.ROOT_UID, installer_io.ROOT_GID, durable=True)
             require_included(SUDOERS, probe)
         finally:
             probe.unlink(missing_ok=True)
@@ -123,6 +123,11 @@ def check_account(state):
         return None
     require(group is not None and group.gr_gid == current.pw_gid,
             f"Linux group {USER} must be the primary group of its registered user. Resolve the group mismatch.")
+    # A different group name with this GID grants the same access to the settings file.
+    groups = [group, *(entry for entry in grp.getgrall() if entry.gr_gid == group.gr_gid)]
+    require(all(name == USER for entry in groups for name in entry.gr_mem)
+            and all(entry.pw_gid != group.gr_gid or entry.pw_name == USER for entry in pwd.getpwall()),
+            f"Linux group {USER} must be dedicated to the Chief Engineer. Remove its other members.")
     return current.pw_gid
 
 
@@ -173,10 +178,10 @@ def keep_sudo():
             revoke_sudo()
 
 
-def guard_existing(state, *, require_identity=False):
-    """With the installer lock held, keep only a verified grant, even for a disabled candidate."""
+def guard_existing(state, *, even_without_rule=False):
+    """Keep only a verified grant; even_without_rule also checks the identity before a new grant."""
     path = rule()
-    if not require_identity and not os.path.lexists(path):
+    if not even_without_rule and not os.path.lexists(path):
         return False
     ours = False
     try:
@@ -197,7 +202,7 @@ def grant_sudo():
 
     check_drop_ins()
     installer_io.install_text(rule(), SUDO_RULE, 0o440, installer_io.ROOT_UID, installer_io.ROOT_GID,
-                              durable=True, check=visudo)
+                              durable=True, before_publish=visudo)
 
 
 def inspect_sudo(sudoers, drop_ins):
@@ -298,13 +303,18 @@ def main(argv, *, state=STATE):
             print(f"Linux user {USER} matches its fleet registration.")
         elif argv == ["guard"]:
             guard_existing(state)
+        elif argv[:1] == ["require-enabled"] and len(argv) == 2:
+            config = mapping(json.loads(Path(argv[1]).read_text()), "fleet.json")
+            settings = mapping(config.get("engineer", {}), "engineer")
+            require(settings.get("enabled") is True,
+                    'Cannot install with the Chief Engineer off while systemd is running; re-run without --no-systemd.')
         elif argv == ["check-sudo"]:
             check_sudo()
         elif argv[:1] == ["inspect"] and len(argv) == 3:
             sudoers, drop_ins = map(Path, argv[1:])
             print(inspect_sudo(sudoers, drop_ins))
         else:
-            raise Invalid("Use engineer_install.py guard, identity, check-sudo, or inspect SUDOERS DROP_INS.")
+            raise Invalid("Use engineer_install.py guard, identity, require-enabled CONFIG, check-sudo, or inspect SUDOERS DROP_INS.")
     except (OSError, ValueError) as error:
         sys.exit(str(error))
 

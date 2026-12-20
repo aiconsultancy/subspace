@@ -1211,7 +1211,7 @@ engineer.main(sys.argv[1:], state=state)
     def test_installer_revokes_an_existing_rule_if_its_guard_cannot_run(self):
         script = (VM.parent / "install.sh").read_text()
         anchor = script.index("engineer_rule=")
-        early_guard = script[anchor:script.index('if [[ $action != prepare-engineer-sudo ]]', anchor)]
+        early_guard = script[anchor:script.index('\nunit_enablement_links()', anchor)]
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             directory = root / "sudoers.d"

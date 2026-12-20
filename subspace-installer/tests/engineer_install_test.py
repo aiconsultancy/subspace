@@ -404,12 +404,14 @@ class SettingsTests(unittest.TestCase):
             root = Path(folder)
             (root / "identity").mkdir()
             (root / "identity" / engineer_install.USER).write_text("990\n")
-            current = SimpleNamespace(pw_uid=990, pw_dir=str(root / "engineer"), pw_gid=990)
-            group = SimpleNamespace(gr_gid=990)
+            current = SimpleNamespace(pw_uid=990, pw_dir=str(root / "engineer"), pw_gid=990, pw_name=engineer_install.USER)
+            group = SimpleNamespace(gr_gid=990, gr_mem=[])
             with patch.multiple(runtime, STATE=root, ETC=root), \
                     patch.multiple(runtime.installer_io, ROOT_DIRECTORY=root, ROOT_UID=os.getuid(),
                                    BOOTSTRAP_CHECKOUT=root), \
                     patch.object(runtime, "account"), patch.object(runtime.pwd, "getpwnam", return_value=current), \
+                    patch.object(runtime.pwd, "getpwall", return_value=[current]), \
+                    patch.object(runtime.grp, "getgrall", return_value=[]), \
                     patch.object(runtime.grp, "getgrnam", return_value=group), patch.object(runtime, "write") as write:
                 runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [])
                 path, _, mode, gid = write.call_args_list[0].args
@@ -424,6 +426,19 @@ class SettingsTests(unittest.TestCase):
                         self.assertRaisesRegex(Invalid, "must be the primary group"):
                     runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [])
                 write.assert_not_called()
+                current.pw_gid = 990
+                for membership in ("supplementary", "alias", "primary"):
+                    with self.subTest(membership=membership):
+                        group.gr_mem = ["fixture-other"] if membership == "supplementary" else []
+                        alias = [SimpleNamespace(gr_gid=990, gr_mem=["fixture-other"])] if membership == "alias" else []
+                        passwd = [current]
+                        if membership == "primary":
+                            passwd.append(SimpleNamespace(pw_name="fixture-other", pw_gid=990))
+                        with patch.object(runtime.pwd, "getpwall", return_value=passwd), \
+                                patch.object(runtime.grp, "getgrall", return_value=alias), \
+                                self.assertRaisesRegex(Invalid, "must be dedicated"):
+                            runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [])
+                        write.assert_not_called()
 
     def test_recording_the_engineers_retired_units_marks_the_install_for_a_systemd_reload(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -439,17 +454,65 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual((root / "retired-units").read_text().split(), sorted(units))
             self.assertTrue((root / "pending").exists())
 
-    def test_uninstall_keeps_settings_until_live_retirement_and_reads_both_final_entries(self):
+    def test_live_systemd_refuses_uninstall_and_engineer_off_before_installed_state_changes(self):
+        installer = Path(__file__).resolve().parents[1]
+        script = (installer / "install.sh").read_text()
+        mode = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
+                       for name in ("new_scratch", "systemd_running", "check_systemd_mode"))
+        self.assertLess(script.index("\ncheck_systemd_mode\n"), script.index("\nacquire_install_lock /run/"))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "pid1").write_text("systemd\n")
+            installed, candidate = root / "engineer.json", root / "candidate.json"
+            installed.write_text('{"fixture": true}')
+            candidate.write_text('{"engineer": {"enabled": false}}')
+            body = r'''
+here=$1 action=$2 config=$3 no_systemd=true dry_run=false scratch=
+export TMPDIR=${config%/*}
+trap 'if [[ -n $scratch ]]; then rm -rf -- "$scratch"; fi' EXIT
+die() { printf '%s\n' "$*" >&2; exit 1; }
+''' + mode.replace("/proc/1/comm", str(root / "pid1")) + r'''
+check_systemd_mode
+printf 'mutation\n' > "$4"
+'''
+            for action in ("uninstall", "install", "upgrade"):
+                with self.subTest(action=action):
+                    result = subprocess.run(["bash", "-euc", body, "fixture", installer, action, candidate, installed],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("re-run without --no-systemd", result.stderr)
+                    self.assertEqual(installed.read_text(), '{"fixture": true}')
+                    self.assertEqual(sorted(path.name for path in root.iterdir()), ["candidate.json", "engineer.json", "pid1"])
+
+            # The permitted branch uses its checked snapshot, even if the input is changed later.
+            candidate.write_text('{"engineer": {"enabled": true}}')
+            allowed = body.rsplit("printf 'mutation", 1)[0] + r'''
+printf '{}' > "$3"
+python3 "$here/lib/engineer_install.py" require-enabled "$config"
+'''
+            result = subprocess.run(["bash", "-euc", allowed, "fixture", installer, "upgrade", candidate, installed],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_uninstall_retires_before_removing_settings_and_reads_both_final_entries(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         inventory = re.search(r"(?m)^engineer_units=\([^\n]*\)$", script).group(0)
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                            for name in ("revoke_engineer_sudo", "unit_enablement_links", "loaded_units", "stop_loaded",
+                            for name in ("systemd_running", "check_systemd_mode", "revoke_engineer_sudo",
+                                         "unit_enablement_links", "loaded_units", "stop_loaded",
                                          "reload_unit_files", "retire_unit_files", "uninstall"))
         start = r'''
-etc=$1 state=$1 app=$1/app here=$1 engineer_rule=$1/sudo-rule no_systemd=$2
+etc=$1 state=$1 app=$1/app here=$1 engineer_rule=$1/sudo-rule no_systemd=$2 action=uninstall dry_run=false sort_fails=$3
 die() { printf '%s\n' "$*" >&2; exit 1; }
 python3() { [[ ! -e $engineer_rule && -f $etc/engineer.json ]]; }
 fixture_nft() { return 1; }
+sort() {
+    if [[ ${2:-} == -- && ${3:-} == - ]]; then
+        printf '%s\n' "${@:4}" >> "$state/inventory-reads"
+        if "$sort_fails"; then return 1; fi
+    fi
+    command sort "$@"
+}
 systemctl() {
     case $1 in
         list-jobs) ;;
@@ -462,12 +525,12 @@ systemctl() {
 }
 '''
         active, retired = "subspace-fleet-example.service", "subspace-fleet-old.service"
-        for live in (False, True):
-            with self.subTest(live=live), tempfile.TemporaryDirectory() as folder:
+        for live, unreadable in ((False, False), (True, False), (False, True)):
+            with self.subTest(live=live, unreadable=unreadable), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 (root / "unit-files").mkdir()
-                if live:
-                    (root / "manager").mkdir()
+                (root / "manager").mkdir()  # A stale /run/systemd/system is not evidence that PID 1 is systemd.
+                (root / "pid1").write_text("systemd\n" if live else "init\n")
                 for name, content in (("units", active), ("retired-units", retired), ("engineer.json", "{}"),
                                       ("sudo-rule", "fixture")):
                     (root / name).write_text(content)  # Deliberately omit the final newline in each list.
@@ -475,28 +538,33 @@ systemctl() {
                     (root / "unit-files" / unit).touch()
                 body = (functions.replace("/etc/systemd/system", str(root / "unit-files"))
                         .replace("/run/systemd/system", str(root / "manager"))
+                        .replace("/proc/1/comm", str(root / "pid1"))
                         .replace("/usr/local/bin/subspace-fleetctl", str(root / "fleetctl"))
                         .replace("/usr/sbin/nft", "fixture_nft"))
-                command = start + inventory + "\n" + body + "\nuninstall\n"
-                first = subprocess.run(["bash", "-euc", command, "fixture", root, "true"], capture_output=True, text=True)
-                self.assertEqual(first.returncode, 0, first.stderr)
-                self.assertNotIn("stop --", first.stdout)
-                self.assertEqual("re-run without --no-systemd" in first.stderr, live)
+                command = start + inventory + "\n" + body + "\ncheck_systemd_mode\nuninstall\n"
+                final = subprocess.run(["bash", "-euc", command, "fixture", root, "false" if live else "true",
+                                        "true" if unreadable else "false"],
+                                       capture_output=True, text=True, timeout=5)
+                self.assertEqual((root / "inventory-reads").read_text().splitlines(),
+                                 [str(root / name) for name in ("units", "retired-units")])
+                if unreadable:
+                    self.assertEqual(final.returncode, 1, final.stderr)
+                    self.assertIn("no unit was retired", final.stderr)
+                    self.assertTrue((root / "engineer.json").exists())
+                    self.assertEqual({path.name for path in (root / "unit-files").iterdir()}, {active, retired})
+                    continue
+                self.assertEqual(final.returncode, 0, final.stderr)
                 self.assertFalse((root / "sudo-rule").exists())
-                self.assertEqual((root / "engineer.json").exists(), live)
+                self.assertFalse((root / "engineer.json").exists())
                 self.assertFalse(any((root / "unit-files").iterdir()))
-                self.assertEqual((root / "units").exists(), live)
-                self.assertEqual((root / "retired-units").exists(), live)
+                self.assertFalse((root / "units").exists())
+                self.assertFalse((root / "retired-units").exists())
                 if live:
-                    final = subprocess.run(["bash", "-euc", command, "fixture", root, "false"],
-                                           capture_output=True, text=True)
-                    self.assertEqual(final.returncode, 0, final.stderr)
                     stopped = {unit for line in final.stdout.splitlines() if line.startswith("stop -- ")
                                for unit in line.split()[2:]}
                     self.assertTrue({active, retired} <= stopped)
-                    self.assertFalse((root / "engineer.json").exists())
-                    self.assertFalse((root / "units").exists())
-                    self.assertFalse((root / "retired-units").exists())
+                else:
+                    self.assertNotIn("stop --", final.stdout)
 
     def test_local_irc_seeds_the_engineers_account_and_channel(self):
         config = example_config()

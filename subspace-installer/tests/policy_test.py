@@ -30,7 +30,7 @@ import installer_io
 from network import ip_address, rules
 import officer_code
 import payload
-from payload import payload_entries
+from payload import payload_entries, source_for
 import roles
 from roles import default_permissions
 import runtime
@@ -4384,11 +4384,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
             "on, --no-systemd": dict(on=True, no_systemd=True, expected=["render", "fleet-check"]),
             "off: retired, sockets and timers first": dict(
                 loaded=active, retired_entry=True, expected=["render", *retire_all, "fleet-check"], gone_after=units),
-            "off, --no-systemd without a live manager: files and settings go": dict(
+            "off, --no-systemd offline: files and settings go": dict(
                 no_systemd=True, retired_entry=True, expected=["render", "fleet-check"], gone_after=units, marker=True),
-            "off, --no-systemd with a live manager: keep settings": dict(
-                no_systemd=True, manager=True, retired_entry=True, expected=["render", "fleet-check"],
-                gone_after=units, marker=True),
             # Its file gone, a dangling link keeps the timer loaded but inactive: never stopped, and the link goes.
             "off: a dangling link's inactive unit": dict(
                 gone=[timer], link=True, loaded=[*active[:2], f"{timer} not-found inactive dead"],
@@ -4423,17 +4420,10 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             systemd = scratch / "systemd"
-            manager = scratch / "manager"
-            runnable = program.replace("{functions}", functions.replace("/etc/systemd/system", str(systemd))
-                                       .replace("/run/systemd/system", str(manager)))
+            runnable = program.replace("{functions}", functions.replace("/etc/systemd/system", str(systemd)))
             for name, scenario in scenarios.items():
                 with self.subTest(name):
                     on, gone = scenario.get("on", False), scenario.get("gone", [])
-                    live = scenario.get("manager", False)
-                    if live:
-                        manager.mkdir()
-                    elif manager.is_dir():
-                        manager.rmdir()
                     (scratch / "pending").touch()
                     settings = scratch / "engineer.json"
                     settings.write_text("{}")
@@ -4492,8 +4482,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                     self.assertFalse(link.is_symlink())
                     self.assertEqual(marker.exists(), scenario.get("marker", False), result.stderr)
                     # The settings outlive the units: a turned-off Engineer's go only once retirement succeeds.
-                    self.assertEqual(settings.exists(), on or live or result.returncode != 75, name)
-                    self.assertEqual("re-run without --no-systemd to finish retiring them" in result.stderr, live)
+                    self.assertEqual(settings.exists(), on or result.returncode != 75, name)
 
     def test_an_invalid_retirement_entry_stops_retirement_before_any_action(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -4867,6 +4856,22 @@ install_releases
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("Usage: payload.py", result.stderr)
+
+    def test_source_for_checks_only_the_requested_row(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base / "lib").mkdir()
+            (base / "lib/payload.list").write_text("missing lib/other 0644\nfixture lib/chosen 0644\n"
+                                                   "optional lib/optional 0644 optional\n")
+            source = base / "fixture"
+            source.touch()
+            self.assertEqual(source_for("lib/chosen", base=base), source)
+            self.assertIsNone(source_for("lib/optional", base=base))
+            self.assertIsNone(source_for("lib/unknown", base=base))
+            with self.assertRaisesRegex(ValueError, "missing from"):
+                source_for("lib/other", base=base)
+            with self.assertRaisesRegex(ValueError, "payload is incomplete"):
+                payload_entries(base=base)
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]

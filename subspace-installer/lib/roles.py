@@ -134,9 +134,8 @@ def api_skill_source():
     embedded copy there, which the payload plan removes, is never taken for it; the installed tree reads that path."""
     lib = Path(__file__).resolve().parent
     if (lib / "payload.list").is_file():
-        from payload import source_row  # The incoming tree's own reader, which is never installed.
-        row = source_row(API_SKILL_INSTALLED, base=lib.parent)
-        return None if row is None else lib.parent / row[0]
+        from payload import source_for  # The incoming tree's own reader, which is never installed.
+        return source_for(API_SKILL_INSTALLED, base=lib.parent)
     return lib.parent / API_SKILL_INSTALLED
 
 

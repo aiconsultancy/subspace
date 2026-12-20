@@ -45,9 +45,17 @@ def payload_entries(text=None, *, optional=True, base=PACKAGE):
     return present_entries(parse(payload_text(text, base)), optional, base)
 
 
-def source_row(installed_path, *, base=PACKAGE):
-    """The present payload row for installed_path, or None if the plan does not install it."""
-    return next((row for row in payload_entries(base=base) if row[1] == installed_path), None)
+def source_for(installed_path, *, base=PACKAGE) -> Path | None:
+    """The source the payload installs at installed_path, or None if it does not install that path."""
+    for source, target, _, optional in parse(payload_text(None, base)):
+        if target != installed_path or target == "-":
+            continue
+        path = base / source
+        if path.is_file():
+            return path
+        if not optional:
+            raise ValueError(f"The installer payload is incomplete: {source} missing from {base}.")
+    return None
 
 
 def present_entries(entries, optional, base):

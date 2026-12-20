@@ -2285,7 +2285,7 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
     else:
         gid = grp.getgrnam(group).gr_gid
     installer_io.install_text(path, content, mode, uid, gid, durable=durable,
-                              check=(lambda _staged: mark_install_pending()) if pending else None)
+                              before_publish=(lambda _staged: mark_install_pending()) if pending else None)
 
 
 def run(*args, user=None, quiet=False):
@@ -5355,7 +5355,7 @@ def before_engineer_render(cfg, install):
     if not cfg["engineer"]:
         engineer_install.revoke_sudo()
     else:
-        engineer_install.guard_existing(STATE, require_identity=True)
+        engineer_install.guard_existing(STATE, even_without_rule=True)
         if install:
             engineer_install.check_sudo()
 
@@ -5363,7 +5363,7 @@ def before_engineer_render(cfg, install):
 def after_engineer_render(cfg, install):
     if not (cfg["engineer"] and install):
         return
-    require(engineer_install.guard_existing(STATE, require_identity=True),
+    require(engineer_install.guard_existing(STATE, even_without_rule=True),
             "The Chief Engineer's account is missing; sudo was not granted.")
     require_bootstrap(installer_io.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256", installed=True)
     # Keep a published grant even if a later step fails, so the Engineer can repair that install.
@@ -5949,11 +5949,12 @@ def main(args):
     if verb in {"prepare", "plan", "render"}:
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
-        installed = ETC / "fleet.json"
-        saved_config, prior = None, {}  # Deferred: preserve installed defaults; a real run must read the claims.
+        saved_config, deferred = None, True
         with plan_may_defer(verb):
-            saved_config = prior = installed_fleet_config(installed)
-        cfg = validate(config, private, installed=prior)
+            saved_config = installed_fleet_config(ETC / "fleet.json")
+            deferred = False
+        # If the read was deferred, do not apply defaults meant for a first install.
+        cfg = validate(config, private, installed={} if deferred else saved_config)
         if cfg["engineer"] and verb in {"plan", "prepare"}:
             with plan_may_defer(verb):
                 engineer_install.check_account(STATE)
@@ -5974,7 +5975,7 @@ def main(args):
             rear_pin(cfg)
         # A new captain's crew are named; the installed fleet says which captains are new. A dry run that cannot
         # read it leaves the check to the real run.
-        if saved_config is not None or prior is None:
+        if not deferred:
             check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
         require_usage_guard_source(cfg, installed_only=verb == "render")

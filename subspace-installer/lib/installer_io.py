@@ -97,8 +97,8 @@ def publish(staged, path, *, durable):
         fsync_directory(path.parent)
 
 
-def install_text(path, content, mode, uid, gid, *, durable, check):
-    """Stage a changed file under a dotted name beside path, then check and publish it atomically."""
+def install_text(path, content, mode, uid, gid, *, durable, before_publish=None):
+    """Stage a changed file under a dotted name, optionally act on it, then publish it atomically."""
     if installed_exactly(path, content, mode, uid, gid):
         return
     temp = None
@@ -112,8 +112,8 @@ def install_text(path, content, mode, uid, gid, *, durable, check):
             if durable:
                 stream.flush()
                 os.fsync(stream.fileno())
-        if check is not None:
-            check(temp)
+        if before_publish is not None:
+            before_publish(temp)
         publish(temp, path, durable=durable)
     finally:
         if temp is not None:

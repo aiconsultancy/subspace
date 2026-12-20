@@ -3161,8 +3161,9 @@ to sudo groups. Installing `sudo` activates the distribution's stock
 rule if it has changed, `/etc/sudoers` does not include it, or the Engineer is off
 or its service is absent, and separately checks that the Engineer can run one
 command through sudo without a password. `/etc/subspace-fleet/engineer.json` gives the Engineer its
-components' sources, its units and its IRC sign-in. On a host running systemd, turning the Engineer off or
-uninstalling with `--no-systemd` keeps these settings until a run without `--no-systemd` retires the units.
+components' sources, its units and its IRC sign-in. Only root and the Engineer's dedicated group can read it.
+When PID 1 is systemd, an Engineer-off install or an uninstall with `--no-systemd` is refused before changing the
+fleet. Run without `--no-systemd` so the installer can retire the units before removing the settings.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
 and depends on no other fleet service. The installer starts its units right
 after verifying sudo, or stops, disables and removes them when the Engineer is
