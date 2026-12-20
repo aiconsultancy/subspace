@@ -58,7 +58,7 @@ STATE = Path("/var/lib/subspace-fleet")
 SYSTEMD = Path("/etc/systemd/system")
 TRACK_INSTALL_CHANGES = ContextVar("track_install_changes", default=True)
 PREFIX = "subspace-fleet-"
-GATEWAY = "ss-fleet-gateway"
+GATEWAY = engineer_model.GATEWAY_ACCOUNT
 PROXY = "ss-fleet-proxy"
 VIEW = "ss-fleet-view"
 VIEW_READER = "ss-fleet-view-reader"
@@ -94,7 +94,7 @@ TOOL_HOME = toolchains.SHARED
 TOOL_ENV = {"MISE_DATA_DIR": str(TOOL_HOME), "MISE_GLOBAL_CONFIG_FILE": str(ETC / "toolchains.toml"),
             "MISE_SYSTEM_CONFIG_DIR": str(TOOL_HOME / "system-config")}
 FLEET_PATH = f"{APP}/bin:{TOOL_HOME}/shims:/usr/local/bin:/usr/bin:/bin"
-STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
+STARGATE_REPO = engineer_model.STARGATE_REPO
 OUTBOUND_HELP = ("Open outbound HTTPS (TCP 443) from the VM to github.com and *.githubusercontent.com, "
                  "download.docker.com and the package mirror in /etc/apt (HTTP, TCP 80, unless it uses HTTPS), in "
                  "the VM's network security group, firewall or proxy settings, then run setup again.")
@@ -122,7 +122,7 @@ ENROLMENT_TOKEN_TEXT = r"senr1\.[A-Za-z0-9_-]{64}"
 # Fleet API browser origins: macOS Spaces, and the built-in Fleet Console's WebView2 origin on
 # Windows, which Stargate stopped allowing by default in v0.41.0.
 FLEET_API_ORIGINS = ["subspace://*", "https://subspace.fleet-console"]
-SUBSPACE_REPO = "https://github.com/aiconsultancy/subspace.git"
+SUBSPACE_REPO = engineer_model.SUBSPACE_REPO
 LOOPBACK = "127.0.0.1"
 # Host names that are this VM's loopback, wherever a URL may name one.
 LOOPBACK_HOSTS = frozenset({"localhost", LOOPBACK, "::1"})

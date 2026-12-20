@@ -71,6 +71,7 @@ class Probe:
     check: str
     ok: bool
     fault: Fault | None = None
+    route: OfficerRoute | None = None
 
 
 def web_url(value):
@@ -206,4 +207,4 @@ class Probes:
                            header=f"X-Subspace-Agent: {installed.officer_account}\n")
         else:
             return None
-        return Probe(OFFICER_CHECK, ok)
+        return Probe(OFFICER_CHECK, ok, route=route)

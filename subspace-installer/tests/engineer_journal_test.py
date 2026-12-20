@@ -52,15 +52,25 @@ class JournalTest(unittest.TestCase):
         journal.settle(other, other_fault, Outcome.RESTORED, {}, "other", retry_after=60)
         journal.mark_report(current, state=ReportState.SENT)
         with engineer_journal.Journal.read_only(self.path / "engineer.sqlite3") as reader:
-            self.assertEqual([run["id"] for run in reader.runs_since(0)], [earlier, current, other])
-            run, = reader.runs_since(self.now, target=GATEWAY, outcome=Outcome.RESTORED)
+            self.assertEqual([run["id"] for run in reader.runs_after(0)], [earlier, current, other])
+            run, = reader.runs_after(earlier, target=GATEWAY, outcome=Outcome.RESTORED)
             self.assertEqual((run["id"], run["verification"]), (current, verification))
-            self.assertEqual(reader.runs_since(self.now, target=TIMER), [reader.summary()["lastRun"]])
-            self.assertEqual(reader.runs_since(self.now, outcome=Outcome.UNRESOLVED), [])
-            self.assertEqual(reader.reports_since(self.now, state=ReportState.QUEUED, target=GATEWAY), [])
-            self.assertEqual(reader.reports_since(self.now, state=ReportState.SENT, target=GATEWAY),
-                             [{"run": current, "message": "current", "state": ReportState.SENT.value}])
+            self.assertEqual(reader.runs_after(earlier, target=TIMER), [reader.summary()["lastRun"]])
+            self.assertEqual(reader.runs_after(earlier, outcome=Outcome.UNRESOLVED), [])
+            self.assertEqual(reader.report_state(current), ReportState.SENT)
+            self.assertEqual(reader.run_ids(), {earlier, current, other})
             self.assertEqual(reader.totals(), dict.fromkeys(("runs", "reports"), {"count": 3, "lastID": other}))
+
+    def test_journal_owns_the_typed_last_pass(self):
+        from engineer_model import LastPass
+
+        self.assertIsNone(self.journal.last_pass())
+        held = LastPass.held(self.now, self.now - 60)
+        self.journal.set_last_pass(held)
+        self.assertEqual(self.journal.last_pass(), held)
+        self.journal.set_status("lastPass", {"at": "not an integer"})
+        with self.assertRaises(engineer_journal.InvalidLastPass):
+            self.journal.last_pass()
 
 
 if __name__ == "__main__":

@@ -3159,19 +3159,20 @@ exit
 | --- | --- |
 | `break-gateway` | Waits for logout, checkpoints the last run ID under the health-pass lock, makes the gateway's settings unreadable and stops it. It requires a newer restored run and a healthy non-deferred pass covering that run, restored file permissions, dashboard and officer request where applicable. It checks for logins throughout recovery. On timeout it restores the file and starts the gateway itself. |
 | `after-reboot` | Run after you reboot the VM: this boot's journal shows the Engineer started before the first login, then `break-gateway` again. |
-| `reinstall` | Reruns the installer the Engineer would use, with the installed inputs, and compares accounts, unit enablement, groups, every fleet account's `sudo -l`, the sudoers rule, and the count and highest ID of the Engineer's runs and reports. |
-| `queued-report` | After logout, blocks the Engineer's IRC connection with a temporary nftables rule and stops the gateway. It waits for the restored run's report to queue before unblocking IRC, then requires that exact report to be sent, with no new report left uncertain. |
-| `inventory` | Saves `engineer_inventory.py`'s JSON, or records the outcome `skipped` when it is not installed. It changes nothing and needs neither the marker nor `--yes`. |
+| `reinstall` | Reruns the installer the Engineer would use and compares accounts, unit enablement, groups, observed sudo policy (`sudo -n -l -U`), the sudoers rule, and journal run and report IDs and delivery-state transitions. A failed policy query is not a denial. |
+| `queued-report` | After logout, blocks IRC and stops the gateway. It waits for the restored run's report to queue before unblocking, then follows that exact report and all reports in scope at unblock to their terminal states, with no new report left uncertain. |
+| `inventory` | Captures `engineer_inventory.py`'s output privately, or records `skipped` when it is not installed. It needs neither the marker nor `--yes`. |
 
-Every other scenario refuses without both `--yes` and the marker. Recovery
+Every other scenario refuses without both `--yes` and the marker and locks
+out other destructive acceptance runs through cleanup. Recovery
 waits use `--minutes` (20 by default). After the run, read the outcome and
 evidence path with `sudo journalctl -u engineer-acceptance.service`. Each run
-uses the Engineer's installed modules, opens its journal read-only and writes
-command timings, unit states, selected journal fields and the outcome to its
-own folder under `/root/engineer-acceptance/`. It does not copy journal messages.
-Before finishing it redacts hostnames, IP addresses, tokens, passwords, URL
-credentials and officer and account names. `--keep NAME` retains a fixture
-name. Check the evidence before sharing it.
+uses the Engineer's installed modules and opens its journal read-only. The
+shareable bundle under `/root/engineer-acceptance/` contains allowlisted
+observations and, on successful gateway recovery, the exact run, health pass
+and probe results used to accept it. Raw command lines, output and inventory
+go to a separate owner-only `/root/engineer-acceptance-private/` folder. Do not
+share it. Reinstall comparisons export results, not account or policy snapshots.
 
 Run the scenarios on one disposable VM per source configuration:
 
@@ -3182,10 +3183,13 @@ Run the scenarios on one disposable VM per source configuration:
 | Fork | A non-public Stargate fork, without a deployment repository. |
 | Mixed | For example, a non-public Subspace source alongside public Stargate, or a Stargate fork with a deployment repository. |
 
-Each bundle includes `source.json`: the source classification and component
-commit pins read from the installed Engineer settings, without checkout paths
-or repository URLs. An unknown origin is not treated as public. This evidence
-does not depend on the optional inventory command.
+Each bundle includes `source.json`: each component's origin classification
+and installed pin, without checkout paths or repository URLs. A deployment
+URL alone does not prove a private pin: the harness checks the local
+deployment checkout's committed `pins.json` against the installed refs and
+origins. An unknown origin, missing pin or unverified deployment makes the
+run ineligible for a matrix cell. This does not depend on the optional
+inventory command.
 
 ## Crew quota
 

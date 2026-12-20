@@ -77,6 +77,14 @@ class EngineerConfig:
     def database(self):
         return self.state_dir / "engineer.sqlite3"
 
+    @property
+    def check_lock(self):
+        return self.state_dir / "check.lock"
+
+
+def as_root(run, *args, **kwargs):
+    return run(*SUDO, *map(str, args), **kwargs)
+
 
 class Fleet:
     """The Engineer's view of the VM: systemd, installed inputs and endpoints in, repairs out."""
@@ -89,7 +97,7 @@ class Fleet:
         self.sleep = sleep
 
     def root(self, *args, **kwargs):
-        return self.run(*SUDO, *map(str, args), **kwargs)
+        return as_root(self.run, *args, **kwargs)
 
     def unit_properties(self, name):
         result = self.run(SYSTEMCTL, "show", "--property=" + PROPERTIES, "--", name, capture=True)
@@ -312,16 +320,10 @@ class Engineer:
                             retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
         return scan, deferred
 
-    def record_pass(self, scan=None, *, held_since=None):
-        now = int(self.clock())
-        last_pass = (LastPass.held(now, held_since, scan) if held_since is not None else
-                     LastPass.completed(now, scan, self.journal.last_run_id()))
-        self.journal.set_status("lastPass", last_pass.to_status())
-
-    def observe_only(self, fault, config_ok=None, *, held_since=None):
+    def observe_only(self, fault, config_ok=None):
         """Record fault without changing anything, report it once, and send any queued reports."""
         scan, _ = self.attempt(fault, ScanResult({}, {}, config_ok, {fault.key: fault}))
-        self.record_pass(scan, held_since=held_since)
+        self.journal.set_last_pass(LastPass.completed(int(self.clock()), scan, self.journal.last_run_id()))
         self.flush()
 
     def flush(self):
@@ -350,9 +352,11 @@ class Engineer:
             minutes = (now - since) // 60
             fault = Fault(INSTALLER, f"held for {minutes} min", "an installer or maintenance has held its lock "
                           "across passes")
-            self.observe_only(fault, held_since=since)
+            self.attempt(fault, ScanResult({}, {}, None, {fault.key: fault}))
+            self.journal.set_last_pass(LastPass.held(now, since))
+            self.flush()
         else:
-            self.record_pass(held_since=since)
+            self.journal.set_last_pass(LastPass.held(now, since))
 
     def check(self):
         lock = installer_gate(self.fleet)
@@ -376,16 +380,20 @@ class Engineer:
                     return
         self.journal.set_status("installerHeldSince", None)
         self.journal.expire(scan.faults)
-        self.record_pass(scan)
+        self.journal.set_last_pass(LastPass.completed(int(self.clock()), scan, self.journal.last_run_id()))
         if scan.endpoints.get(IRC_CHECK):
             self.flush()
 
 
 def load_config(path):
+    return parse_config(json.loads(path.read_text()))
+
+
+def parse_config(data):
     """The Engineer's settings. engineer.json's other keys, such as its model and deployment repository, are not
     the repair service's and are left to whatever reads them. Every component's ref is checked: engineer.json gives
     each as a full commit SHA or null."""
-    data = mapping(json.loads(path.read_text()), "Engineer configuration")
+    data = mapping(data, "Engineer configuration")
     interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
     state_dir, fleet_config = (absolute(data.get(key), key) for key in ("stateDir", "fleetConfig"))
@@ -449,7 +457,7 @@ def main():
         print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
         return
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
+    with config.check_lock.open("a") as lock, closing(sqlite3.connect(database)) as db:
         run_passes(Engineer(db, Fleet(config), config), lock, once=args.verb == "check")
 
 

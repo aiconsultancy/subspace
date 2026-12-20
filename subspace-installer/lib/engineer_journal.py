@@ -14,16 +14,11 @@
     journal.queue_report(run, message)            queue one report line
     journal.pending_reports(limit)                queued reports, oldest first, as (run, message)
     journal.mark_report(run, *, state)            sending, sent or uncertain
-    journal.runs_since(started, *, target=None, outcome=None)
-                                                  matching runs since started (inclusive), oldest ID first,
-                                                  with verification decoded from JSON
-    journal.reports_since(started, *, state=None, target=None)
-                                                  matching reports by their run's start time (inclusive), oldest ID first
     journal.totals()                              count and greatest ID (zero when empty) for runs and reports
     journal.last_run_id()                         newest run ID (zero when empty)
     journal.runs_after(run_id, *, target=None, outcome=None)   matching newer runs, oldest first
     journal.report_state(run_id)                  delivery state of the report for that exact run, or None
-    journal.report_ids(*, state)                  run IDs with reports in the requested delivery state
+    journal.run_ids() / journal.report_states()   IDs and delivery states for reinstall and acceptance comparisons
     journal.expire(faulty)                        drop ladder rows past their backoff whose target is not in faulty
     journal.status(key) / journal.set_status(key, value)   small JSON values, such as the last pass
 
@@ -36,7 +31,11 @@ import json
 import sqlite3
 import time
 
-from engineer_model import Action, Fault, Outcome, ReportState
+from engineer_model import Action, Fault, LastPass, Outcome, ReportState
+
+
+class InvalidLastPass(ValueError):
+    """The journal does not contain a readable last-pass observation."""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -97,21 +96,9 @@ class Journal:
 
     def summary(self):
         rows = self._rows("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
-        return {"lastPass": self.status("lastPass"), "lastRun": run_record(rows[0]) if rows else None,
+        last_pass = self.last_pass()
+        return {"lastPass": last_pass.to_status() if last_pass else None, "lastRun": run_record(rows[0]) if rows else None,
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
-
-    def runs_since(self, started, *, target=None, outcome: Outcome | None = None):
-        value = outcome.value if outcome is not None else None
-        return [run_record(row) for row in self._rows(
-            "SELECT * FROM runs WHERE started>=? AND (? IS NULL OR target=?) AND (? IS NULL OR outcome=?) ORDER BY id",
-            (started, target, target, value, value))]
-
-    def reports_since(self, started, *, state: ReportState | None = None, target=None):
-        value = state.value if state is not None else None
-        return [dict(row) for row in self._rows(
-            "SELECT reports.* FROM reports JOIN runs ON runs.id=reports.run WHERE runs.started>=? "
-            "AND (? IS NULL OR reports.state=?) AND (? IS NULL OR runs.target=?) ORDER BY reports.run",
-            (started, value, value, target, target))]
 
     def totals(self):
         return {table: dict(zip(("count", "lastID"), self.db.execute(
@@ -131,8 +118,11 @@ class Journal:
         row = self.db.execute("SELECT state FROM reports WHERE run=?", (run_id,)).fetchone()
         return ReportState(row[0]) if row else None
 
-    def report_ids(self, *, state: ReportState):
-        return {run for run, in self.db.execute("SELECT run FROM reports WHERE state=?", (state.value,))}
+    def run_ids(self):
+        return frozenset(run for run, in self.db.execute("SELECT id FROM runs"))
+
+    def report_states(self):
+        return dict(self.db.execute("SELECT run, state FROM reports"))
 
     def now(self):
         return int(self.clock())
@@ -210,6 +200,15 @@ class Journal:
     def status(self, key):
         row = self.db.execute("SELECT value FROM status WHERE key=?", (key,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def last_pass(self):
+        try:
+            return LastPass.from_status(self.status("lastPass"))
+        except ValueError as error:
+            raise InvalidLastPass("the Engineer's lastPass is malformed") from error
+
+    def set_last_pass(self, last_pass):
+        self.set_status("lastPass", last_pass.to_status())
 
     def set_status(self, key, value):
         with self.db:

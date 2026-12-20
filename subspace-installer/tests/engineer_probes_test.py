@@ -31,6 +31,7 @@ class OfficerRouteTest(unittest.TestCase):
                     self.assertEqual(vm.commands, [])
                 else:
                     self.assertTrue(result.ok)
+                    self.assertIs(result.route, route)
                     call, = vm.commands
                     self.assertEqual(call[:6], (*SUDO, "/usr/sbin/runuser", "-u", "ss-example-officer", "--"))
                     self.assertIn(command, call[6:])

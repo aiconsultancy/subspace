@@ -13,6 +13,9 @@ import re
 ETC = Path("/etc/subspace-fleet")
 ENGINEER_CONFIG = "engineer.json"
 APP = Path("/opt/subspace-fleet")
+STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
+SUBSPACE_REPO = "https://github.com/aiconsultancy/subspace.git"
+GATEWAY_ACCOUNT = "ss-fleet-gateway"
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
@@ -41,6 +44,8 @@ IRC_CHECK = "IRC"
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
 # Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
 DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
+KNOWN_UNITS = SELF | {GATEWAY, PROXY, DAILY_TIMER}
+KNOWN_CHECKS = KNOWN_UNITS | set(REPORTED_CHECKS) | {CONFIG, INSTALLER, INSTALLER_CHECK, GATEWAY_CHECK, PROXY_CHECK}
 
 
 class Action(str, Enum):
@@ -132,19 +137,27 @@ class LastPass:
     held_since: int | None = None
     run_id: int | None = None
 
+    # Attribute, wire key, accepted wire value. Faults are tuples in memory and JSON arrays on disk.
+    FIELDS = (
+        ("at", "at", lambda value: type(value) is int),
+        ("checks", "checks", lambda value: isinstance(value, dict) and all(type(v) is bool for v in value.values())),
+        ("faults", "faults", lambda value: isinstance(value, list) and all(isinstance(v, str) for v in value)),
+        ("deferred", "deferred", lambda value: isinstance(value, str)),
+        ("held_since", "heldSince", lambda value: type(value) is int),
+        ("run_id", "lastRunID", lambda value: type(value) is int and value >= 0),
+    )
+
     @classmethod
     def completed(cls, at, scan, run_id):
         return cls(at, scan.checks(), tuple(scan.faults), run_id=run_id)
 
     @classmethod
-    def held(cls, at, since, scan=None):
-        return cls(at, scan.checks() if scan is not None else None,
-                   tuple(scan.faults) if scan is not None else None, INSTALLER_HELD, since)
+    def held(cls, at, since):
+        return cls(at, deferred=INSTALLER_HELD, held_since=since)
 
     def to_status(self):
-        fields = {"at": self.at, "checks": self.checks, "faults": list(self.faults) if self.faults is not None else None,
-                  "deferred": self.deferred, "heldSince": self.held_since, "lastRunID": self.run_id}
-        return {key: value for key, value in fields.items() if value is not None}
+        return {key: list(value) if attr == "faults" else value for attr, key, _ in self.FIELDS
+                if (value := getattr(self, attr)) is not None}
 
     @classmethod
     def from_status(cls, status):
@@ -152,20 +165,15 @@ class LastPass:
             return None
         if not isinstance(status, dict) or "at" not in status:
             raise ValueError("lastPass must be an object with an at field")
-        predicates = {
-            "at": lambda value: type(value) is int,
-            "checks": lambda value: isinstance(value, dict) and all(type(v) is bool for v in value.values()),
-            "faults": lambda value: isinstance(value, list) and all(isinstance(v, str) for v in value),
-            "deferred": lambda value: isinstance(value, str),
-            "heldSince": lambda value: type(value) is int,
-            "lastRunID": lambda value: type(value) is int and value >= 0,
-        }
-        for key, valid in predicates.items():
-            if key in status and not valid(status[key]):
+        fields = {}
+        for attr, key, valid in cls.FIELDS:
+            if key not in status:
+                continue
+            value = status[key]
+            if not valid(value):
                 raise ValueError(f"Invalid lastPass field: {key}")
-        faults = status.get("faults")
-        return cls(status["at"], status.get("checks"), tuple(faults) if faults is not None else None,
-                   status.get("deferred"), status.get("heldSince"), status.get("lastRunID"))
+            fields[attr] = tuple(value) if attr == "faults" else value
+        return cls(**fields)
 
     def healthy(self, key, run_id):
         return (self.run_id is not None and self.run_id >= run_id and self.deferred is None

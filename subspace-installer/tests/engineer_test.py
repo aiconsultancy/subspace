@@ -596,7 +596,7 @@ class EngineerTest(unittest.TestCase):
         self.assertEqual(len(self.inbox.messages), 1)
         last = self.job.journal.status("lastPass")
         self.assertEqual(last["heldSince"], 1000)
-        self.assertNotIn(engineer.CONFIG, last["checks"])
+        self.assertNotIn("checks", last)
         self.assertFalse(engineer.ScanResult({}, {}, None, {}).covers(engineer.CONFIG))
         self.assertEqual(self.fleet.repairs, [])
         self.fleet.busy = False
