@@ -93,7 +93,7 @@ class Fleet:
         return props if result.returncode == 0 or props.get("LoadState") in INVALID_LOAD else {}
 
     def scan(self):
-        probes = Probes(self.run, self.root)
+        probes = Probes(self.root)
         installed = probes.read(self.config.fleet_config, fleet_input, "fleet.json")
         units = probes.read(ETC / "units", live_units, "units", missing=self.config.units) or ()
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
@@ -113,8 +113,7 @@ class Fleet:
             if fault:
                 faults[unit] = fault
         if installed and installed.api:
-            # Lockdown may reserve the local API port for root and specific users.
-            endpoints[API_CHECK] = api_ok = probes.http(installed.api + "/health", privileged=True)
+            endpoints[API_CHECK] = api_ok = probes.http(installed.api + "/health")
             # An enrolled officer's request goes through the gateway, so it is checked only once the gateway is up.
             if (api_ok and (health.get(GATEWAY, False) or not installed.enrolment)
                     and (officer := probes.officer(installed)) is not None):
