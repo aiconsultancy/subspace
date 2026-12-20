@@ -6,12 +6,12 @@ from collections import namedtuple
 import json
 
 from engineer_journal import REAPPLY_SHOWN
-from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, INCOMPLETE_RUN, REAPPLY, SYSTEMCTL, Action, Repair,
-                            RepairStatus)
+from engineer_model import APP, BUSY, BUSY_REASON, ERRORS, REAPPLY, SYSTEMCTL, Action, Repair, RepairStatus
 
 # A reapply unit not seen this long after its run began was never taken: longer than systemd-run's own timeout (30)
 # and D-Bus's (25).
 LAUNCH_GRACE = 60
+INCOMPLETE_RUN = "installer reapply did not complete"
 # How a reapply ended when its unit is gone after LAUNCH_GRACE: with no receipt, nothing ran, whether systemd never
 # showed the unit or lost it after showing it; with a receipt but no exit status, the installer ran and was
 # interrupted, as by a reboot.

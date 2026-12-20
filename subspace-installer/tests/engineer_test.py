@@ -152,7 +152,8 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.gateway_up = True
         self.vm.gateway_setting_broken = False
         self.vm.proxy_up = False
-        self.vm.unit_properties[engineer.PROXY] = "LoadState=loaded\nActiveState=active\n"
+        self.vm.unit_properties[engineer.PROXY] = ("LoadState=loaded\nActiveState=active\n"
+                                                  "StateChangeTimestampMonotonic=1000000\nNRestarts=0\n")
         scan = self.job.fleet.scan()
         self.assertIn(engineer.PROXY, scan.faults)
         self.assertFalse(scan.units[engineer.PROXY])
@@ -286,13 +287,15 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_a_unit_that_crashes_seconds_after_restarting_keeps_its_ladder(self):
         self.vm.gateway_setting_broken = False
-        crashed = "LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nNRestarts=1\n"
+        crashed = ("LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nNRestarts=1\n"
+                   "StateChangeTimestampMonotonic=2000000\n")
         self.vm.unit_properties[GATEWAY] = "LoadState=loaded\nActiveState=failed\n"
 
         def restart_then_crash(*args, **kwargs):
             if args[-1] == GATEWAY and "restart" in args:
                 # Up when the scan after the restart looks, then crashed when the settle check looks again.
-                self.vm.unit_properties[GATEWAY] = "LoadState=loaded\nActiveState=active\nNRestarts=0\n"
+                self.vm.unit_properties[GATEWAY] = ("LoadState=loaded\nActiveState=active\nNRestarts=0\n"
+                                                   "StateChangeTimestampMonotonic=1000000\n")
                 self.vm.restarts_after[GATEWAY] = (1, crashed)
             return run(*args, **kwargs)
         run, self.vm.run = self.vm.run, restart_then_crash
@@ -305,6 +308,24 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertFalse(last["checks"][GATEWAY])
         self.assertIn(GATEWAY, last["faults"])
         self.assertEqual(self.rows("SELECT action, outcome FROM retry"), [("restart", "unresolved")])
+
+    def test_a_timer_failure_seen_only_during_restart_verification_is_journalled(self):
+        timer, job = TIMER, "example-medical.service"
+        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
+        self.vm.gateway_setting_broken = False  # The initial gateway fault calls for a restart.
+        self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\n"
+        waiting = "LoadState=loaded\nType=oneshot\nActiveState=inactive\n"
+        failed = "LoadState=loaded\nType=oneshot\nActiveState=failed\n"
+        self.vm.unit_properties[job] = waiting
+
+        def during_verification(seconds):
+            self.vm.unit_properties[job] = failed if seconds == engineer.STARTUP_GRACE else waiting
+
+        self.job.fleet.sleep = during_verification
+        self.job.check()
+        self.assertEqual(self.rows("SELECT target, action, outcome FROM runs ORDER BY id"),
+                         [(GATEWAY, "restart", "restored"), (engineer_model.runs(job), "watch", "observed")])
+        self.assertEqual(len(self.vm.repairs()), 1)
 
     def test_a_failed_lock_check_is_reported_once_and_changes_nothing(self):
         self.vm.lock_check_rc = 1

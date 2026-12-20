@@ -35,7 +35,6 @@ ERRORS = {UNPROTECTED: "installer checkout file is not a root-owned regular file
           MISMATCH: "installer checkout does not match the installed payload",
           UNRECORDED: "installer reapply could not record its run",
           UNSTAGED: "installer reapply could not copy the checkout"}
-INCOMPLETE_RUN = "installer reapply did not complete"  # A reapply that ended any other way.
 MANIFEST = APP / "lib/installer-payload.sha256"  # install.sh's list of the installed payload, as sha256sum writes it
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"

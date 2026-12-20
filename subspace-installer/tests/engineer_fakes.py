@@ -146,6 +146,7 @@ class FleetVM:
                 else:
                     up = self.gateway_up if args[-1] == engineer.GATEWAY else self.proxy_up
                     output = "LoadState=loaded\nActiveState=" + ("active" if up else "failed") + "\n"
+                    output += "StateChangeTimestampMonotonic=1000000\nNRestarts=0\n"
             elif args[1] == "daemon-reload":
                 self.assert_root(root)
                 if self.reload_repairs:
@@ -166,7 +167,8 @@ class FleetVM:
                     if args[-1] == engineer.PROXY:
                         self.proxy_up = True
                 if args[1] == "start" and self.repair_works:
-                    self.unit_properties[args[-1]] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+                    self.unit_properties[args[-1]] = ("LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+                                                       "StateChangeTimestampMonotonic=1000000\n")
             else:
                 raise AssertionError(args)
         elif exe == "systemd-run":
@@ -367,11 +369,11 @@ class FakeFleet:
         finally:
             self.leased, lease.released = False, not self.abandoned
 
-    def verify(self, fault, repair, units):
+    def verify(self, action, repair, units):
         self.verified_leased.append(self.leased)
         scan = self.scan()
         return scan.with_stability_failures({
-            unit: engineer.Fault(unit, "restarted again", "fixture crash", fault.action)
+            unit: engineer.Fault(unit, "restarted again", "fixture crash", action)
             for unit in units if repair.needs_stability_check and unit in self.crashes and scan.units.get(unit)})
 
     def installer_lock(self):

@@ -23,7 +23,7 @@ from engineer_model import (API_CHECK, BUSY, BUSY_REASON, CONFIG, ETC, FLEET, GA
                             SETUP_LOCK, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, Fault, LockState, Outcome,
                             PassResult, Repair, RepairStatus, ScanResult, Settlement, runs)
 from engineer_probes import (INVALID_LOAD, SKIP, Probes, classify, completed_run, fleet_input, irc_reachable,
-                             is_timer_job, live_units, officer_applies, timer_jobs)
+                             is_timer_job, live_units, number, officer_applies, timer_jobs)
 import engineer_reapplier as reapplier
 from engineer_report import alert_line, fleet_line, report_line, restored_count
 from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
@@ -37,34 +37,25 @@ SUDO = ("/usr/bin/sudo", "-n")
 # Take a lock without waiting. 75 (EX_TEMPFAIL) is also what install.sh --no-wait exits with when its lock is held.
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
 INSTALLER_LOCKS = (*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK)
-# Run under INSTALLER_LOCKS, it says it holds them, then keeps them until its input closes (Fleet.lease).
-LEASE = "echo held; exec cat >/dev/null"
 # A unit repair under the installer locks: $1 is the unit whose failed state to reset first, or empty for none, and
 # the rest is the systemctl command. Use positional arguments throughout and leave 75 exclusively to flock, even if
 # systemctl itself returns it.
 LOCKED_REPAIR = ('reset=$1; shift; if [ -n "$reset" ]; then "$1" reset-failed -- "$reset"; fi; '
                  '"$@"; code=$?; if [ "$code" -eq 75 ]; then exit 1; fi; exit "$code"')
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
-              "NeedDaemonReload,UnitFileState,TimeoutStartUSec,TriggeredBy,Result")
+              "NeedDaemonReload,UnitFileState,TimeoutStartUSec,TriggeredBy,Result,"
+              "ExecMainExitTimestampMonotonic,ExecMainCode,ExecMainStatus")
 SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 # How long a repaired unit must keep its restart count and state-change time before it counts as restored, and how
 # long it may take to open its sockets first.
 SETTLE_SECONDS, STARTUP_GRACE = 10, 2
 # A refused report is retried, at most hourly, until this long after its first refusal, then held as rejected.
 REFUSAL_WINDOW = 24 * 3600
-# How long the lease helper may take to say it holds the locks, or to exit once its input closes. A live lease has
-# no deadline: it lasts as long as the verification and commit it covers.
-LEASE_TIMEOUT = 10
 # After this long held, by another installer or the Engineer's own reapply, a pass reports it once; and the
 # unconfirmed reapply launches in a row before one is reported.
 HELD_LIMIT, UNCONFIRMED_LIMIT = 30 * 60, 3
 # Actions that act on the whole fleet, not one unit: configuration first, then systemd's definitions.
 FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
-
-
-def readable(stream, timeout):
-    """Whether stream has something to read, or has closed, within timeout seconds."""
-    return bool(select.select([stream], [], [], timeout)[0])
 
 
 def command(*args, timeout=8, capture=False, input=None):
@@ -91,6 +82,82 @@ class EngineerConfig:
     checkout: Path | None  # components.subspace.checkout, for a reapply.
     units: tuple
     skipped_units: tuple
+
+
+# Run under INSTALLER_LOCKS, it says it holds them, then keeps them until its input closes (Fleet.lease).
+LEASE = "echo held; exec cat >/dev/null"
+# How long the lease helper may take to say it holds the locks, or to exit once its input closes. A live lease has
+# no deadline: it lasts as long as the verification and commit it covers.
+LEASE_TIMEOUT = 10
+
+
+def readable(stream, timeout):
+    """Whether stream has something to read, or has closed, within timeout seconds."""
+    return bool(select.select([stream], [], [], timeout)[0])
+
+
+class Lease:
+    """Both installer locks, held by a root child for a with block, so no installer starts in between. Entered, its
+    lock is as found: FREE once the child holds it, HELD if another installer does, UNKNOWN if the child could not
+    say within LEASE_TIMEOUT. On the way out the child is reaped, stopped if it does not exit, and released says
+    whether it was, so the locks are surely free again."""
+
+    def __init__(self, spawn):
+        self.spawn, self.holder, self.lock, self.released = spawn, None, LockState.UNKNOWN, False
+
+    def __enter__(self):
+        try:
+            self.holder = self.spawn([*SUDO, *INSTALLER_LOCKS, "/bin/sh", "-c", LEASE], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            self.released = True
+            return self
+        try:
+            self.lock = self.found()
+        except BaseException:
+            end_lease(self.holder)
+            raise
+        return self
+
+    def __exit__(self, *_):
+        if self.holder is not None:
+            self.released = end_lease(self.holder)
+
+    def found(self):
+        if not readable(self.holder.stdout, LEASE_TIMEOUT):
+            return LockState.UNKNOWN
+        if self.holder.stdout.readline() == "held\n":
+            return LockState.FREE
+        try:
+            return LockState.HELD if self.holder.wait(timeout=LEASE_TIMEOUT) == BUSY else LockState.UNKNOWN
+        except subprocess.TimeoutExpired:
+            return LockState.UNKNOWN
+
+
+def end_lease(holder):
+    """Close the lease child's input and reap it, every wait bounded: wait, ask it to stop and wait, kill it and wait.
+    A child that cannot be signalled (root's, through sudo) or still runs is left: its cat ends once its input
+    closes, and with it the locks. Returns whether it was reaped."""
+    try:
+        holder.stdin.close()
+    except OSError:
+        pass
+    try:
+        for stop in (lambda: None, holder.terminate, holder.kill):
+            stop()
+            try:
+                holder.wait(timeout=LEASE_TIMEOUT)
+                return True
+            except subprocess.TimeoutExpired:
+                continue
+    except (PermissionError, ProcessLookupError):
+        pass
+    finally:
+        holder.stdout.close()
+    return False
+
+
+ABSENT = object()  # Probes.read's answer for an inventory file that is not there (Fleet.scan).
 
 
 class Fleet:
@@ -209,10 +276,10 @@ class Fleet:
         """A Lease on both installer locks, for a with block."""
         return Lease(self.spawn)
 
-    def verify(self, fault, repair, units):
+    def verify(self, action, repair, units):
         """The scan after a repair for units. Units can start before their sockets open, so a repair that may have
-        changed the fleet gets a short grace period first. Each unit up must stay up over a shared settle interval: if one
-        does not, the pass says so, so the verdict, status and report all see the same failure."""
+        changed the fleet gets a short grace period first. Each unit up must stay up over a shared settle interval:
+        if one does not, the verdict, status and report all see the same failure."""
         verify_stability = repair.needs_stability_check
         if verify_stability:
             self.sleep(STARTUP_GRACE)
@@ -220,26 +287,31 @@ class Fleet:
         # A timer job, restored once its definition loads and is valid, is not expected to stay active.
         up = [unit for unit in units if verify_stability and scan.units.get(unit) and unit not in scan.faults
               and unit not in scan.jobs]
-        failures = {unit: Fault(unit, observed, "unit did not stay up after the repair", fault.action)
+        failures = {unit: Fault(unit, observed, "unit did not stay up after the repair", action)
                     for unit, observed in self.unsteady(scan, up).items()}
         return scan.with_stability_failures(failures)
 
     def unsteady(self, scan, units):
         """{unit: what was seen} for the units that do not keep running over one shared settle interval: their
         restart count or state-change time moves, or they stop. Each is sampled before as the scan read it and after
-        in one batched systemctl show, so the check takes one timeout however many units it covers; a unit with no
-        sample after is unverified, never restored."""
+        in one batched systemctl show, so the check takes one timeout however many units it covers; a unit without
+        two usable samples is unverified, never restored."""
         if not units:
             return {}
-        keys = ("ActiveState", "NRestarts", "StateChangeTimestampMonotonic")
+        stamp = "StateChangeTimestampMonotonic"
+        restarts = "NRestarts"
         self.sleep(SETTLE_SECONDS)
         after = self.show_all(units, PROPERTIES)
         found = {}
         for unit in units:
-            if unit not in after:
+            old, new = scan.properties.get(unit, {}), after.get(unit, {})
+            service = unit.endswith(".service")
+            if any(not sample.get("ActiveState") or not number(sample.get(stamp))
+                   or service and not (number(sample.get(restarts)) or sample.get(restarts) == "0")
+                   for sample in (old, new)):
                 found[unit] = "stability unverified"
-            elif after[unit].get("ActiveState") != "active" or any(
-                    scan.properties.get(unit, {}).get(key) != after[unit].get(key) for key in keys):
+            elif (new["ActiveState"] != "active" or old["ActiveState"] != new["ActiveState"]
+                  or old[stamp] != new[stamp] or service and old[restarts] != new[restarts]):
                 found[unit] = "restarted again"
         return found
 
@@ -247,45 +319,6 @@ class Fleet:
 # What settling the finished reapply left (Engineer.settle_reapply): the scan that verified it, if any, the lock the
 # pass goes on with, and whether its lease found both locks free (freed), as PassResult.freed.
 Settled = namedtuple("Settled", "scan lock freed")
-ABSENT = object()  # Probes.read's answer for an inventory file that is not there (Fleet.scan).
-
-
-class Lease:
-    """Both installer locks, held by a root child for a with block, so no installer starts in between. Entered, its
-    lock is as found: FREE once the child holds it, HELD if another installer does, UNKNOWN if the child could not
-    say within LEASE_TIMEOUT. On the way out the child is reaped, stopped if it does not exit, and released says
-    whether it was, so the locks are surely free again."""
-
-    def __init__(self, spawn):
-        self.spawn, self.holder, self.lock, self.released = spawn, None, LockState.UNKNOWN, False
-
-    def __enter__(self):
-        try:
-            self.holder = self.spawn([*SUDO, *INSTALLER_LOCKS, "/bin/sh", "-c", LEASE], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        except OSError:
-            self.released = True
-            return self
-        try:
-            self.lock = self.found()
-        except BaseException:
-            end_lease(self.holder)
-            raise
-        return self
-
-    def __exit__(self, *_):
-        if self.holder is not None:
-            self.released = end_lease(self.holder)
-
-    def found(self):
-        if not readable(self.holder.stdout, LEASE_TIMEOUT):
-            return LockState.UNKNOWN
-        if self.holder.stdout.readline() == "held\n":
-            return LockState.FREE
-        try:
-            return LockState.HELD if self.holder.wait(timeout=LEASE_TIMEOUT) == BUSY else LockState.UNKNOWN
-        except subprocess.TimeoutExpired:
-            return LockState.UNKNOWN
 
 
 def uncounted(lock):
@@ -300,29 +333,6 @@ def escalation(unit, scan):
                for check in scan.failing_dependents(unit)]
     observed = found.observed if found else ", ".join(failing) or "not checked"
     return Fault(unit, observed, not_restored(Action.REAPPLY), Action.ESCALATE)
-
-
-def end_lease(holder):
-    """Close the lease child's input and reap it, every wait bounded: wait, ask it to stop and wait, kill it and wait.
-    A child that cannot be signalled (root's, through sudo) or still runs is left: its cat ends once its input
-    closes, and with it the locks. Returns whether it was reaped."""
-    try:
-        holder.stdin.close()
-    except OSError:
-        pass
-    try:
-        for stop in (lambda: None, holder.terminate, holder.kill):
-            stop()
-            try:
-                holder.wait(timeout=LEASE_TIMEOUT)
-                return True
-            except subprocess.TimeoutExpired:
-                continue
-    except (PermissionError, ProcessLookupError):
-        pass
-    finally:
-        holder.stdout.close()
-    return False
 
 
 def exponential(tries):
@@ -347,11 +357,10 @@ def refused_sign_in(previous: dict | None, now: int) -> dict:
 
 
 def ladder_rows(run, outcome, results, attempts, now, recovered=False):
-    """(climbs, clears) a settled run writes, decided here alone; attempts maps each target, the run's own and its
-    units, to its tries of the run's action so far. A deferred run writes none. Otherwise each of its units but its
-    target gets a row for the action, due at once, saying how the run ended for it, but a REMOVED one, which gets
-    none; the target (a unit, or the fleet) backs off by exponential(attempts), or a minute after a crash
-    (recovered); and each unit a repair restored drops its rows for other actions."""
+    """The (climbs, clears) a settled run writes; attempts counts earlier tries for its target and units.
+    A deferred run writes no rows here; unconfirmed_hold handles a launch without a receipt. Otherwise each unit
+    apart from the target gets a row due at once, unless removed. The target (a unit or the fleet) backs off by
+    exponential(attempts), or a minute after a crash. A restored unit drops its rows for other actions."""
     target, action = run.fault.key, run.fault.action
     prior = attempts.get(target, 0)
     if outcome is Outcome.DEFERRED:
@@ -493,9 +502,23 @@ class Engineer:
     def verified(self, fault, repair, units, scan=None):
         """The pass after repair for units: verified, or, if the installer was busy and nothing changed, the scan
         before it (a fresh one if there is none)."""
-        if repair.status is RepairStatus.BUSY:
-            return scan or self.fleet.scan()
-        return self.fleet.verify(fault, repair, units)
+        if repair.status is RepairStatus.BUSY and scan is not None:
+            return scan
+        fresh = (self.fleet.scan() if repair.status is RepairStatus.BUSY
+                 else self.fleet.verify(fault.action, repair, units))
+        if scan and scan.stability_failures:
+            fresh = fresh.with_stability_failures({**scan.stability_failures, **fresh.stability_failures})
+        self.record_watches(fresh)
+        return fresh
+
+    def record_watches(self, scan):
+        """Journal a failed timer run once per episode, even when only a verification scan sees it."""
+        for fault in scan.faults.values():
+            if fault.action is Action.WATCH and not self.recorded(fault.key, Action.WATCH):
+                with self.journal.transaction():
+                    run = self.journal.insert_run(fault, [fault.key])
+                    self.journal.write_settlement(run.id, self.settlement(run, scan))
+                self.novel_fault(fault)
 
     def carry_out(self, run, scan):
         """(scan, deferred) after doing what run's fault needs for its units, verifying it and settling the run: the
@@ -649,20 +672,19 @@ class Engineer:
         scan, lock, freed = settled
         if lock is not LockState.FREE:
             return PassResult(checked, lock, scan, freed=freed)
-        scan = self.fleet.scan() if scan is None else scan
-        stability = dict(scan.stability_failures)
+        fresh = scan is None
+        if fresh:
+            scan = self.fleet.scan()
         self.reconcile(scan)
         self.reapplies.sweep()
-        # Record observed timer runs even if the repair plan hands off to a reapply and returns early.
-        for observed in scan.faults.values():
-            if observed.action is Action.WATCH:
-                self.attempt(observed, scan)
+        if fresh:
+            self.record_watches(scan)
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # A fleet-wide action runs once, triggered by any unit that needs it and is not backing off, for every unit
         # already at that action on its ladder. Re-scan after each action so one repair cannot cause redundant
         # restarts of other affected units, and attempt each later fault as the latest scan sees it.
         for action in FLEET_WIDE:
-            planned = [self.next_fault(fault) for fault in scan.faults.values()]
+            planned = [self.next_fault(fault) for fault in scan.faults.values() if fault.action is not Action.WATCH]
             group = [fault for fault in planned if fault.action is action]
             if (not group or all(self.journal.blocked(item.key) for item in group)
                     or self.journal.blocked(FLEET, action.value)):
@@ -670,21 +692,19 @@ class Engineer:
             fault, units = self.fleet_fault(action, group)
             if action is Action.REAPPLY:
                 # The reapply changes the VM after this pass, which saw the lock free: what it saw counts first.
-                final = scan.with_stability_failures(stability)
-                self.expire(final)
-                return PassResult(checked, lock, final, self.reapplies.launch(fault, units), freed)
+                self.expire(scan)
+                return PassResult(checked, lock, scan, self.reapplies.launch(fault, units), freed)
             scan, deferred = self.carry_out(self.journal.begin(fault, units), scan)
-            stability.update(scan.stability_failures)
             if deferred:
-                return PassResult(checked, LockState.HELD, scan.with_stability_failures(stability), freed=freed)
+                return PassResult(checked, LockState.HELD, scan, freed=freed)
         for key in list(scan.faults):
             current = scan.faults.get(key)
-            if current is not None and (fault := self.next_fault(current)).action not in FLEET_WIDE:
+            if current is None or current.action is Action.WATCH:
+                continue
+            if (fault := self.next_fault(current)).action not in FLEET_WIDE:
                 scan, deferred = self.attempt(fault, scan)
-                stability.update(scan.stability_failures)
                 if deferred:
-                    return PassResult(checked, LockState.HELD, scan.with_stability_failures(stability), freed=freed)
-        scan = scan.with_stability_failures(stability)
+                    return PassResult(checked, LockState.HELD, scan, freed=freed)
         self.expire(scan)
         return PassResult(checked, lock, scan, freed=freed)
 
@@ -700,7 +720,7 @@ class Engineer:
         unit (ScanResult.gone); any other once scan.restored judges its target restored, a timer job's runs only on a
         completed run that did not fail."""
         if target == FLEET:
-            return scan.config_ok is True and all(scan.restored(unit) for unit in scan.units)
+            return scan.config_ok is True and scan.listed is not None and all(scan.restored(unit) for unit in scan.units)
         if target == INSTALLER:
             return True
         return scan.gone(target) or scan.restored(target)

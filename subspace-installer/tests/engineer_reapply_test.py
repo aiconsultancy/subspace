@@ -431,7 +431,7 @@ class FleetWideTest(Fixture):
 
     def test_a_completed_receipt_beats_a_helper_killed_in_cleanup(self):
         for receipt, expected in (({"started": True, "exit": 0}, (True, None)),
-                                  ({"started": True}, (False, model.INCOMPLETE_RUN))):
+                                  ({"started": True}, (False, reapplier.INCOMPLETE_RUN))):
             with self.subTest(receipt=receipt):
                 for table in ("runs", "retry", "reports"):
                     self.db.execute(f"DELETE FROM {table}")
@@ -638,6 +638,20 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.job.check()  # Read, and it no longer lists the unit.
         self.assertEqual(self.rows("SELECT target FROM retry WHERE target=?", (live,)), [])
 
+    def test_a_healthy_fallback_scan_cannot_end_the_fleet_ladder(self):
+        self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
+        self.vm.gateway_up = True
+        self.db.execute("INSERT INTO retry VALUES ('fleet', 'reapply', 1, 0, 'unresolved')")
+        self.db.commit()
+        scan = self.job.fleet.scan()
+        self.assertTrue(scan.restored(GATEWAY))
+        self.assertIsNone(scan.listed)
+        self.job.check()
+        self.assertEqual(self.rows("SELECT target FROM retry"), [(model.FLEET,)])
+        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{engineer.PROXY}\n"
+        self.job.check()
+        self.assertEqual(self.rows("SELECT target FROM retry"), [])
+
     def test_a_timer_jobs_retry_in_progress_does_not_end_its_runs_episode(self):
         timer, job = "example-maintenance.timer", "example-maintenance.service"
         self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
@@ -645,8 +659,12 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.gateway_up = self.vm.dashboard = True
         self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
         states = {"failed": "ActiveState=failed\nResult=exit-code", "activating": "ActiveState=activating\nResult=",
-                  "succeeded": "ActiveState=inactive\nResult=success"}
-        for self.now, state in ((1000, "failed"), (5000, "activating"), (9000, "failed"), (20000, "succeeded")):
+                  "freshly loaded": "ActiveState=inactive\nResult=success\nExecMainExitTimestampMonotonic=0\n"
+                                    "ExecMainCode=0\nExecMainStatus=0",
+                  "succeeded": "ActiveState=inactive\nResult=success\nExecMainExitTimestampMonotonic=1000000\n"
+                               "ExecMainCode=1\nExecMainStatus=0"}
+        for self.now, state in ((1000, "failed"), (5000, "activating"), (9000, "failed"), (15000, "freshly loaded"),
+                                (20000, "succeeded")):
             with self.subTest(state=state):
                 self.vm.unit_properties[job] = f"LoadState=loaded\nType=oneshot\n{states[state]}\n"
                 self.job.check()
@@ -691,7 +709,8 @@ class ReapplyLaunchTest(unittest.TestCase):
         (receipt,) = (self.path / "reapply").glob("*.json")
         self.assertEqual(json.loads(receipt.read_text()), {"started": True, "exit": 1})
         self.assertTrue(self.vm.gateway_up)
-        self.vm.unit_properties[engineer.PROXY] = "LoadState=loaded\nActiveState=active\n"
+        self.vm.unit_properties[engineer.PROXY] = ("LoadState=loaded\nActiveState=active\n"
+                                                  "StateChangeTimestampMonotonic=1000000\nNRestarts=0\n")
 
         def sleep(seconds):
             self.sleeps.append(seconds)
@@ -873,11 +892,13 @@ class ReapplyLaunchTest(unittest.TestCase):
 
     def test_the_units_a_repair_was_for_are_checked_over_one_shared_settle_interval(self):
         self.vm.gateway_properties, self.vm.gateway_up, self.vm.gateway_setting_broken = None, True, False
-        crashed = "LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nNRestarts=1\n"
-        self.vm.unit_properties[GATEWAY] = "LoadState=loaded\nActiveState=active\nNRestarts=0\n"
+        crashed = ("LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nNRestarts=1\n"
+                   "StateChangeTimestampMonotonic=2000000\n")
+        self.vm.unit_properties[GATEWAY] = ("LoadState=loaded\nActiveState=active\nNRestarts=0\n"
+                                           "StateChangeTimestampMonotonic=1000000\n")
         self.vm.restarts_after[GATEWAY] = (1, crashed)
-        reload = engineer.Fault(engineer.FLEET, "", "fixture", Action.RELOAD)
-        scan = self.job.fleet.verify(reload, engineer.Repair(engineer.RepairStatus.APPLIED), [GATEWAY, engineer.PROXY])
+        scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
+                                     [GATEWAY, engineer.PROXY])
         self.assertEqual(self.sleeps, [2, engineer.SETTLE_SECONDS])
         self.assertEqual(scan.faults[GATEWAY].observed, "restarted again")
         self.assertNotIn(engineer.PROXY, scan.faults)
@@ -887,14 +908,28 @@ class ReapplyLaunchTest(unittest.TestCase):
         settled = []
         self.job.fleet.sleep = lambda seconds: settled.append(len(self.vm.commands))
         self.vm.show_stalls = True  # The batched show times out, as command() reports it.
-        reload = engineer.Fault(engineer.FLEET, "", "fixture", Action.RELOAD)
-        scan = self.job.fleet.verify(reload, engineer.Repair(engineer.RepairStatus.APPLIED), [GATEWAY, engineer.PROXY])
+        scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
+                                     [GATEWAY, engineer.PROXY])
         after = self.vm.commands[settled[-1]:]
         self.assertEqual(after, [(engineer.SYSTEMCTL, "show", "--property=" + engineer.PROPERTIES, "--", GATEWAY,
                                   engineer.PROXY)], "one command, so one timeout, for every unit")
         self.assertEqual({unit: scan.faults[unit].observed for unit in (GATEWAY, engineer.PROXY)},
                          dict.fromkeys((GATEWAY, engineer.PROXY), "stability unverified"))
         self.assertFalse(scan.restored(GATEWAY) or scan.restored(engineer.PROXY))
+
+    def test_incomplete_stability_samples_do_not_count_as_restored(self):
+        service, timer = GATEWAY, TIMER
+        stable = {"ActiveState": "active", "StateChangeTimestampMonotonic": "1000000"}
+        service_stable = {**stable, "NRestarts": "0"}
+        for sample in ({**service_stable, "StateChangeTimestampMonotonic": "0"},
+                       {**service_stable, "StateChangeTimestampMonotonic": "invalid"},
+                       stable, {**service_stable, "NRestarts": "invalid"}):
+            for before, after in ((sample, service_stable), (service_stable, sample), (sample, sample)):
+                with self.subTest(before=before, after=after):
+                    scan = model.ScanResult({}, {}, True, {}, properties={service: before, timer: stable})
+                    with patch.object(self.job.fleet, "show_all", return_value={service: after, timer: stable}) as show:
+                        self.assertEqual(self.job.fleet.unsteady(scan, [service, timer]), {service: "stability unverified"})
+                    show.assert_called_once_with([service, timer], engineer.PROPERTIES)
 
 
 if __name__ == "__main__":

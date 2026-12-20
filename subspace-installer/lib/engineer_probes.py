@@ -53,8 +53,10 @@ def completed_run(props):
     """Whether a timer job's last run is seen to have completed, failed or succeeded: never one in progress
     (activating) or whose outcome is unknown, which leaves its runs' episode as it was."""
     state = props.get("ActiveState")
-    return props.get("LoadState") == "loaded" and (state == "failed" or state in {"active", "inactive"}
-                                                    and props.get("Result") == "success")
+    success = (state in {"active", "inactive"} and props.get("Result") == "success"
+               and number(props.get("ExecMainExitTimestampMonotonic")) > 0
+               and props.get("ExecMainCode") == "1" and props.get("ExecMainStatus") == "0")
+    return props.get("LoadState") == "loaded" and (state == "failed" or success)
 
 
 def classify(name, props, now, job):
