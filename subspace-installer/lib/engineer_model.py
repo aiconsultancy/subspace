@@ -142,9 +142,9 @@ class Fault:
     action: Action = Action.OBSERVE
 
 
-class Run(namedtuple("Run", "id started fault units")):
+class Run(namedtuple("Run", "id started fault units launch_at", defaults=(None,))):
     """A run the journal recorded: its ID, when it started, the fault it is for and the units it covers, one for any
-    run but a fleet-wide one."""
+    run but a fleet-wide one. A reapply also records its boot clock at launch (launch_at)."""
     __slots__ = ()
 
     @property
@@ -157,7 +157,7 @@ class Run(namedtuple("Run", "id started fault units")):
 Climb = namedtuple("Climb", "target action attempts after outcome")
 Clear = namedtuple("Clear", "target kept")
 # How a run is settled: its outcome, the verification and report stored with it, and its ladder rows; results, each
-# unit's Outcome, decide what follows (Engineer.write_result) and are not stored apart from the verification.
+# unit's Outcome, decide what follows (Engineer.accept) and are not stored apart from the verification.
 # deadline_faults, the confirmed failures its verification deadline added (verification_scan), are not stored either:
 # the pass folds them into its status once the settlement commits (Engineer.accept).
 Settlement = namedtuple("Settlement", "outcome verification report climbs clears results deadline_faults",
@@ -224,9 +224,8 @@ STOPPED_ON_PURPOSE = "stopped on purpose"
 
 
 class Transition(str, Enum):
-    """A unit's transition in progress, as systemd shows it: the one vocabulary of starting and stopping. Only
-    messages and the verification deadline (OVERDUE) tell them apart. QUEUED is a job systemd queued for an inactive
-    unit whose direction could not be read: the unit is unverified, never failed or stopped on purpose."""
+    """A unit starting or stopping, or a job queued for it even if it is still active. QUEUED is a job of
+    unknown direction: without other evidence the unit is unverified, never failed or stopped on purpose."""
     STARTING = "starting"
     STOPPING = "stopping"
     QUEUED = "waiting on a queued job"
@@ -270,11 +269,11 @@ class ScanResult:
     # from it.
     assessments: dict = field(default_factory=dict)
     # {unit: why} still awaiting verification: a verify scan's evidence for its own run (after_repair), or the
-    # journal's pending participants in the status view (Engineer.status_view). Never planning, which reads the journal.
+    # journal's pending participants in the status view (PassResult.to_status). Never planning, which reads the journal.
     verification_pending: dict[str, str] = field(default_factory=dict)
     endpoint_faults: dict = field(default_factory=dict)
     unavailable: dict[str, str] = field(default_factory=dict)  # Checks that could not be made here, and why.
-    sampled_at: BootTime | None = None  # Boot clock at the systemd sample, for the verification deadline.
+    sampled_at: BootTime = field(kw_only=True)  # Boot clock just before the systemd batch, for verification.
     verifying_since: int | None = None  # Wall time for display only, persisted with pending verification.
     verification_start: BootTime | None = None  # Boot clock at the start of this run's verification.
 
@@ -283,7 +282,7 @@ class ScanResult:
 
     @property
     def transitioning(self):
-        """{unit: Transition} for each unit systemd showed starting or stopping: never probed (Fleet.scan)."""
+        """{unit: Transition} for units moving or with a queued job, including still-active units: never probed."""
         return {unit: assessment.transition for unit, assessment in self.assessments.items() if assessment.transition}
 
     @property
@@ -332,7 +331,7 @@ class ScanResult:
     def unavailable_checks(self):
         """{check or unit: why} for each this pass could not assess."""
         unread = {unit: fault.observed for unit, fault in self.system_faults.items()
-                  if unit in self.unread and self.health(unit) is None}
+                  if (view := self.assessments.get(unit)) is not None and view.unread and self.health(unit) is None}
         return {**unread, **self.unavailable}
 
     def checks(self):
@@ -360,8 +359,8 @@ class ScanResult:
             if (self.terminal_reason(unit) is not None or unit in failures
                     or self.fault_of(unit, include_unread=False) is not None):
                 continue
-            if unit in self.transitioning:
-                transition = f"still {self.transitioning[unit].value}"
+            if (view := self.assessments.get(unit)) is not None and view.transition:
+                transition = f"still {view.transition.value}"
                 pending[unit] = transition if verified is None else f"{transition} after the repair"
             else:
                 if verified is None:
@@ -380,7 +379,7 @@ class ScanResult:
         """This scan as the pass goes on with it, with previous's stability failures carried forward, the one
         carry-forward: an earlier failure stays, for the pass's status and expiry, unless this scan positively verified
         its restoration. Its pending evidence is its own run's and stays behind: the journal is the one source of
-        pending status (Engineer.status_view)."""
+        pending status (PassResult.to_status)."""
         failures = {} if previous is None else previous.stability_failures
         return replace(self.carried(failures), verification_pending={})
 
@@ -397,8 +396,9 @@ class ScanResult:
         # Pending verification (the journal's, in the status view) is metadata: it can leave a pass unknown (health),
         # never erase a confirmed failure.
         stability = self.stability_failures.get(key)
-        system = self.system_faults.get(key) if key not in self.unread else None
-        if key in self.transitioning:  # A fault seen mid-transition (an activation loop) stands; nothing else yet.
+        view = self.assessments.get(key)
+        system = None if view and view.unread else self.system_faults.get(key)
+        if view and view.transition:  # A fault seen mid-transition (an activation loop) stands; nothing else yet.
             return system or stability
         if fault := system or self.endpoint_faults.get(key) or stability:
             return fault
@@ -416,7 +416,7 @@ class ScanResult:
         """The positive observation that ends a participant without a failure, if any."""
         if self.gone(key):
             return "removed"
-        if unit_of(key) in self.stopped:
+        if (view := self.assessments.get(unit_of(key))) is not None and view.skipped:
             return STOPPED_ON_PURPOSE
         return None
 
@@ -613,14 +613,13 @@ def verification_scan(scan, since, participants):
     taken VERIFICATION_LIMIT after verification began is overdue too. Once expired, a participant still without
     enough evidence is UNVERIFIED (participant), not a failure."""
     sampled = scan.sampled_at
-    expired = (sampled is not None and sampled.boot_id == since.boot_id
-               and sampled.seconds - since.seconds >= VERIFICATION_LIMIT)
+    expired = sampled.boot_id == since.boot_id and sampled.seconds - since.seconds >= VERIFICATION_LIMIT
     failures = dict(scan.stability_failures)
     for unit in participants:
-        direction = scan.transitioning.get(unit)  # A queued job of unknown direction has no deadline failure.
-        if (direction in OVERDUE and scan.fault_of(unit, include_unread=False) is None
-                and (unit in scan.overdue or expired)):
-            failures[unit] = Fault(unit, OVERDUE[direction], "verification deadline elapsed")
+        view = scan.assessments.get(unit)
+        if (view and view.transition in OVERDUE and (view.overdue or expired)
+                and scan.fault_of(unit, include_unread=False) is None):
+            failures[unit] = Fault(unit, OVERDUE[view.transition], "verification deadline elapsed")
     return scan.with_stability_failures(failures), expired
 
 
@@ -669,16 +668,18 @@ class PassResult:
             return self.reapply_error or REAPPLY_RUNNING
         return {LockState.HELD: LOCK_HELD, LockState.UNKNOWN: LOCK_UNAVAILABLE}.get(self.lock)
 
-    def to_status(self):
-        """The pass as status shows it, but for when it was recorded and how long the lock has been held."""
+    def to_status(self, *, pending=MappingProxyType({})):
+        """The pass as status shows it, with the journal's pending participants even if no scan ran."""
         status = {"installerLock": self.checked.value}
+        if pending:
+            status["verificationPending"] = pending
         if self.scan is not None:
-            status.update(checks=self.scan.checks(), faults=self.scan.confirmed_faults())
-            if self.scan.stopped:
-                status["stoppedUnits"] = dict.fromkeys(sorted(self.scan.stopped), STOPPED_ON_PURPOSE)
-            if self.scan.verification_pending:
-                status["verificationPending"] = self.scan.verification_pending
-            if unavailable := self.scan.unavailable_checks():
+            scan = replace(self.scan, verification_pending=pending)
+            checks = scan.checks()
+            status.update(checks=checks, faults=[key for key, healthy in checks.items() if healthy is False])
+            if stopped := scan.stopped:
+                status["stoppedUnits"] = dict.fromkeys(sorted(stopped), STOPPED_ON_PURPOSE)
+            if unavailable := scan.unavailable_checks():
                 status["unavailable"] = unavailable
         if self.reapply_run is not None:
             status["reapplyRun"] = self.reapply_run.id

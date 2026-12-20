@@ -5,7 +5,7 @@ record, including every attempt count, backoff and due time.
     journal.failed_actions(target)                actions whose last attempt left target unresolved
     journal.attempts(target, action)              tries of action on target in its current ladder
     journal.blocked(target, action=None)          target's repairs are backing off (from action alone, if given)
-    journal.begin(fault, units)                   record a started run and the units it is for; returns the Run
+    journal.begin(fault, units, launch_at=None)    record a started run, its units and (for a reapply) boot clock
     journal.pending(action)                       the started fleet-wide run of action, as a Run, or None
     journal.started_runs()                        the runs a crash left started, as Runs, but the pending reapply
     journal.recover_reports()                     unconfirmed sends become uncertain, never resent
@@ -45,7 +45,7 @@ import json
 import sqlite3
 import time
 
-from engineer_model import FLEET, Action, Fault, Outcome, Run
+from engineer_model import FLEET, Action, BootTime, Fault, Outcome, Run
 
 # The status keys: the last pass; when another installer was first seen holding its lock across passes; IRC's last
 # refusal of the Engineer's sign-in, and when to try again; the unconfirmed reapply launches in a row; and, for each
@@ -62,7 +62,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY, target TEXT NOT NULL, started INTEGER NOT NULL,
     observed TEXT NOT NULL, cause TEXT NOT NULL, action TEXT NOT NULL,
-    verification TEXT, outcome TEXT NOT NULL, units TEXT NOT NULL
+    verification TEXT, outcome TEXT NOT NULL, units TEXT NOT NULL,
+    launch_boot_id TEXT, launch_boottime REAL
 );
 CREATE TABLE IF NOT EXISTS retry (
     target TEXT NOT NULL, action TEXT NOT NULL, attempts INTEGER NOT NULL, after INTEGER NOT NULL,
@@ -76,7 +77,7 @@ CREATE INDEX IF NOT EXISTS awaiting_runs ON runs (id) WHERE {awaiting};
 CREATE INDEX IF NOT EXISTS started_runs ON runs (id) WHERE {started};
 """.format(awaiting=AWAITING, started=STARTED)
 VERSION = 2
-RUN_COLUMNS = "id, started, units, target, observed, cause, action"
+RUN_COLUMNS = "id, started, units, target, observed, cause, action, launch_boot_id, launch_boottime"
 Ladder = namedtuple("Ladder", "attempts after outcome run")
 
 
@@ -135,22 +136,24 @@ class Journal:
         return self.db.execute("SELECT 1 FROM retry WHERE after>? AND target=? AND (? IS NULL OR action=?)",
                                (self.now(), target, action, action)).fetchone() is not None
 
-    def begin(self, fault, units):
+    def begin(self, fault, units, *, launch_at=None):
         with self.db:
-            return self.insert_run(fault, units)
+            return self.insert_run(fault, units, launch_at=launch_at)
 
-    def insert_run(self, fault, units):
+    def insert_run(self, fault, units, *, launch_at=None):
         """The started Run for fault and units, exactly as stored: its start time is read once."""
-        run = Run(None, self.now(), fault, list(units))
+        run = Run(None, self.now(), fault, list(units), launch_at)
         return run._replace(id=self.db.execute(
-            "INSERT INTO runs (target, started, observed, cause, action, outcome, units) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO runs (target, started, observed, cause, action, outcome, units, launch_boot_id, launch_boottime) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (fault.key, run.started, fault.observed, fault.cause, fault.action.value, Outcome.STARTED.value,
-             json.dumps(run.units))).lastrowid)
+             json.dumps(run.units), *(launch_at or (None, None)))).lastrowid)
 
     @staticmethod
     def run_of(row):
-        run, started, units, target, observed, cause, action = row
-        return Run(run, started, Fault(target, observed, cause, Action(action)), json.loads(units))
+        run, started, units, target, observed, cause, action, boot_id, boottime = row
+        launch_at = BootTime(boot_id, boottime) if boot_id is not None and boottime is not None else None
+        return Run(run, started, Fault(target, observed, cause, Action(action)), json.loads(units), launch_at)
 
     def pending(self, action):
         row = self.db.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE {STARTED} "
@@ -222,7 +225,7 @@ class Journal:
         """The settled runs whose verification still awaits a participant, oldest first, as (Run, verification), even
         when another participant already failed: read through the partial index on the same predicate (awaiting_runs),
         as every pass asks."""
-        return [(self.run_of(row[:7]), json.loads(row[7])) for row in self.db.execute(
+        return [(self.run_of(row[:-1]), json.loads(row[-1])) for row in self.db.execute(
             f"SELECT {RUN_COLUMNS}, verification FROM runs WHERE {AWAITING} ORDER BY id")]
 
     def ladder(self, target, action):

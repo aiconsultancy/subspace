@@ -53,7 +53,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.config_path.write_text(json.dumps(self.vm.config))
         config = engineer.load_config(self.config_path)
         fleet = engineer.Fleet(config, self.vm.run, lambda _: self.inbox.up, lambda: self.now, lambda _: None,
-                               self.vm.spawn)
+                               self.vm.spawn, boot_clock=lambda: engineer_model.BootTime("example-boot", self.now))
         self.job = engineer.Engineer(self.db, fleet, config, self.inbox.connect, lambda: self.now)
 
     def rows(self, query, params=()):
@@ -528,7 +528,7 @@ class EngineerTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
         self.inbox = Inbox()
-        self.fleet = FakeFleet(self.inbox)
+        self.fleet = FakeFleet(self.inbox, boot_clock=lambda: engineer_model.BootTime("example-boot", self.now))
         self.now = 1000
         self.open()
 
@@ -646,8 +646,9 @@ class EngineerTest(unittest.TestCase):
 
     def test_a_crash_before_a_reapply_launch_is_confirmed_uses_no_rung(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
-        # The run and its units are recorded before systemd-run; then the Engineer stopped.
-        self.job.journal.begin(engineer.Fault(engineer.FLEET, GATEWAY, "fixture cause", Action.REAPPLY), [GATEWAY])
+        # The run, its units and the launch clock are recorded before systemd-run; then the Engineer stopped.
+        self.job.journal.begin(engineer.Fault(engineer.FLEET, GATEWAY, "fixture cause", Action.REAPPLY), [GATEWAY],
+                               launch_at=self.fleet.boot_clock())
         self.passes(1059)
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)], "systemd may not show it yet")
         self.passes(1060)
@@ -744,7 +745,7 @@ class EngineerTest(unittest.TestCase):
     def test_report_line_is_bounded_and_includes_cause(self):
         item = engineer.Fault("x" * 155 + ".service", "failed", "restart did not restore the unit", Action.REAPPLY)
         channel = "#" + "c" * 49
-        scan = engineer.ScanResult({item.key: False}, {"IRC": True}, True, {})
+        scan = engineer.ScanResult({item.key: False}, {"IRC": True}, True, {}, sampled_at=self.fleet.boot_clock())
         message = engineer_report.report_line(4, item, engineer.Outcome.RESTORED, "responding", scan, channel, "monitor")
         self.assertIn("restart did not restore the unit", message)
         self.assertIn("installer reapply: restored", message)

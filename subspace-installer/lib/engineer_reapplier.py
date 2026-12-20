@@ -14,9 +14,9 @@ from engineer_journal import REAPPLY_SHOWN
 from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, LEASE_DESCRIPTORS, LEASE_GRANTED, LEASE_REFUSED, PROPERTIES,
                             REAPPLY, REAPPLY_UNIT, SUDO, Action, LockState, Repair, RepairStatus,
                             receipt_path)
-from systemd_show import main_exit
+from systemd_show import main_exit, queued_job
 
-# A reapply unit not seen this long after its run began was never taken: longer than systemd-run's own timeout (30)
+# An absent reapply without a receipt can still appear during this grace: longer than systemd-run's own timeout (30)
 # and D-Bus's (25).
 LAUNCH_GRACE = 60
 INCOMPLETE_RUN = "installer reapply did not complete"
@@ -77,15 +77,13 @@ def unit_state(props, ok):
     success and status 0, or failed with an exit-code result and a nonzero status. Anything else, such as a signal, a
     failure to start or samples that disagree, is ENDED, which the receipt then settles."""
     state = props.get("ActiveState")
-    job = props.get("Job", "0") not in {"", "0"}
+    job = queued_job(props)
     if props.get("LoadState") == "not-found" and not job:
         return None  # Said outright, even if systemctl also exits non-zero for it.
     if not ok or state is None:
         return UNREADABLE
     if job or state in {"activating", "deactivating", "reloading"}:
         return WAITING
-    if state == "inactive" and props.get("ExecMainCode") in {None, "0"}:
-        return None
     result, status = props.get("Result"), main_exit(props)
     if state == "active" and props.get("SubState") == "exited" and result == "success" and status == 0:
         return exited(0)
@@ -208,7 +206,7 @@ class Reapplier:
         """Record the run and its units, then queue its unit, named from the run as stored, and return the run: the
         pass is held while it runs. Whether systemd took it is read from the unit, not this call, which can time out
         after the job was queued."""
-        run = self.journal.begin(fault, units)
+        run = self.journal.begin(fault, units, launch_at=self.fleet.boot_clock())
         self.fleet.root(*launch_argv(unit(run)), timeout=30)
         return run
 
@@ -223,10 +221,10 @@ class Reapplier:
         return decode_receipt(data)
 
     def poll(self):
-        """None with no reapply pending; Hold while its unit waits or cannot be shown, or is not yet shown within
-        LAUNCH_GRACE of its start; else Settle. Once systemd shows the unit no longer running, the receipt decides,
-        whatever the unit's exit (zero, busy or a refusal), and an unreadable one leaves the run pending for another
-        pass. A completed receipt settles it. The unit's exit only interprets a missing or start-only receipt: with
+        """None with no reapply pending; Hold while its unit waits or cannot be shown; otherwise use the receipt.
+        A unit absent without a receipt can still appear during LAUNCH_GRACE on the boot it launched from.
+        An unreadable receipt leaves the run pending for another pass; a completed receipt settles it, whatever the
+        unit's exit. The unit's exit only interprets a missing or start-only receipt: with
         none, a BUSY or refusing helper stopped before install.sh (its own Repair), any other finished unit stopped
         before the installer ran (NOT_STARTED), and one gone is LOST if systemd showed it before (recorded against the
         run), else NEVER_SHOWN. With a recorded start, a normal zero exit proves success; otherwise the run is
@@ -235,17 +233,21 @@ class Reapplier:
         if run is None:
             return None
         name = unit(run)
+        checked_at = self.fleet.boot_clock()
         state = self.state(name)
         shown = state in (WAITING, ENDED) or isinstance(state, Repair)  # What systemctl showed, never its silence.
         if shown and self.journal.status(REAPPLY_SHOWN) != name:
             self.journal.set_status(REAPPLY_SHOWN, name)
-        if state in (WAITING, UNREADABLE) or state is None and self.journal.now() - run.started < LAUNCH_GRACE:
+        if state in (WAITING, UNREADABLE):
             return Hold(run)
         found = self.receipt(name)
         if found == RECEIPT_UNREADABLE:
             return Hold(run, RECEIPT_UNREADABLE)
         if found == MISSING:
             if state is None:
+                launch = run.launch_at
+                if launch and launch.boot_id == checked_at.boot_id and checked_at.seconds - launch.seconds < LAUNCH_GRACE:
+                    return Hold(run)
                 return Settle(run, LOST if self.journal.status(REAPPLY_SHOWN) == name else NEVER_SHOWN)
             return Settle(run, state if isinstance(state, Repair) and refused(state) else NOT_STARTED)
         if found != RECEIPT_STARTED:

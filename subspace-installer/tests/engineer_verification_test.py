@@ -392,7 +392,7 @@ class VerificationTests(Fixture):
     def test_status_and_impact_list_confirmed_failures_only(self):
         unread = fault(GATEWAY, Action.OBSERVE, "unit unavailable")
         scan = model.ScanResult({GATEWAY: False, OTHER: False}, {model.IRC_CHECK: True}, True,
-                                {GATEWAY: unread, OTHER: fault(OTHER)},
+                                {GATEWAY: unread, OTHER: fault(OTHER)}, sampled_at=self.boot_clock(),
                                 assessments={GATEWAY: model.UnitAssessment(fault=unread, unread=True)},
                                 unavailable={model.API_CHECK: engineer_probes.WRAPPER_FAILED})
         status = model.PassResult(model.LockState.FREE, model.LockState.FREE, scan).to_status()
@@ -478,7 +478,8 @@ class VerificationTests(Fixture):
             repair = fleet.repair(fault())
         self.assertIs(repair.status, model.RepairStatus.FAILED)
         self.assertFalse(repair.needs_stability_check)
-        with patch.object(fleet, "scan", return_value=model.ScanResult({GATEWAY: True}, {}, True, {})):
+        scan = model.ScanResult({GATEWAY: True}, {}, True, {}, sampled_at=self.boot_clock())
+        with patch.object(fleet, "scan", return_value=scan):
             scan = fleet.verify([GATEWAY], sample=repair.needs_stability_check)
         self.assertFalse(scan.restored(GATEWAY))
         self.assertEqual(scan.stability_failures, {})
@@ -553,7 +554,8 @@ class VerificationTests(Fixture):
 
     def real_verification(self, vm, sleeps, clock=lambda: 3):
         vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
-        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, clock=clock, sleep=sleeps.append)
+        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, clock=clock, sleep=sleeps.append,
+                               boot_clock=self.boot_clock)
         self.job.fleet = self.job.reapplies.fleet = fleet
 
     def test_a_failed_disabled_unit_then_seen_inactive_settles_without_a_ladder(self):
@@ -932,8 +934,8 @@ with socket.socket(fileno=0) as channel:
         self.fleet.crashes.add(GATEWAY)
         verify = self.fleet.verify
 
-        def verify_then_restart(units, *, sample, stamp=None):
-            scan = verify(units, sample=sample, stamp=stamp)
+        def verify_then_restart(units, *, sample):
+            scan = verify(units, sample=sample)
             if self.fleet.repairs[-1][0] is Action.RELOAD:  # The crash shows the unit failed again, then it stabilises.
                 self.fleet.crashes.discard(GATEWAY)
                 self.fleet.faults[GATEWAY] = fault()
@@ -955,7 +957,7 @@ with socket.socket(fileno=0) as channel:
         self.assertCountEqual([run.id for run in self.job.journal.started_runs()], [crashed.id, another.id])
         with patch.object(self.fleet, "verify", wraps=self.fleet.verify) as verify:
             self.job.settle_outstanding(None, [crashed, another], [])
-        verify.assert_called_once_with(sorted([TIMER, OTHER]), sample=True, stamp=self.job.boot_clock)
+        verify.assert_called_once_with(sorted([TIMER, OTHER]), sample=True)
         self.assertEqual(self.rows("SELECT id FROM runs WHERE outcome='started' ORDER BY id"),
                          [(reapply.id,), (another_reapply.id,)])
 

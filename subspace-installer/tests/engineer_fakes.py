@@ -320,8 +320,9 @@ class Inbox:
 class FakeFleet:
     """The Engineer's I/O boundary as plain state: the faults present, and whether each kind of repair works."""
 
-    def __init__(self, inbox):
+    def __init__(self, inbox, *, boot_clock=engineer.boot_time):
         self.inbox, self.units, self.faults = inbox, [GATEWAY, TIMER], {}
+        self.boot_clock = boot_clock
         self.works = dict.fromkeys(Action, True)
         self.status = None  # Every repair returns this status instead, for example BUSY.
         self.busy, self.repairs, self.swept, self.sweep_rc = False, [], [], 0
@@ -337,12 +338,13 @@ class FakeFleet:
         self.starting, self.stopping, self.unread, self.missing_samples = (set() for _ in range(4))
         self.after_reapply = None
 
-    def scan(self, stamp=None):
+    def scan(self):
+        sampled_at = self.boot_clock()
         if not self.inventory:  # No unit is observed, and the scan says so.
             faults = {key: item for key, item in self.faults.items()
                       if engineer_model.unit_of(key) not in self.units}
             faults[engineer.CONFIG] = engineer.Fault(engineer.CONFIG, "invalid or unreadable", "units")
-            return engineer.ScanResult({}, {"IRC": self.inbox.up}, False, faults, sampled_at=stamp and stamp())
+            return engineer.ScanResult({}, {"IRC": self.inbox.up}, False, faults, sampled_at=sampled_at)
         units = {unit: None if unit in (self.starting | self.stopping | self.unread) else unit not in self.faults
                  for unit in self.units if unit not in self.skipped}
         jobs = frozenset(self.jobs & set(self.units))
@@ -350,7 +352,7 @@ class FakeFleet:
         properties = {unit: self.properties(unit) for unit in self.units if unit not in self.unread}
         return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, faults,
                                    jobs=jobs, listed=frozenset(self.units), runs_read=frozenset(map(engineer_model.runs, jobs)),
-                                   assessments=self.assessments(), properties=properties, sampled_at=stamp and stamp())
+                                   assessments=self.assessments(), properties=properties, sampled_at=sampled_at)
 
     def assessments(self):
         """Each listed unit's assessment, as classify would give it here."""
@@ -502,18 +504,17 @@ class Fixture(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
         self.inbox = Inbox()
-        self.fleet = FakeFleet(self.inbox)
-        self.fleet.units.append(OTHER)
         self.now = 1000
         self.boot_id, self.elapsed = "example-boot", None
+        self.fleet = FakeFleet(self.inbox, boot_clock=self.boot_clock)
+        self.fleet.units.append(OTHER)
         self.db = sqlite3.connect(self.path / "engineer.sqlite3")
         self.addCleanup(self.db.close)
         irc = IrcSettings(host="irc.example.com", port=6697, tls=True, account="example-engineer",
                           password="fixture-password", channel="#example-fleet")
         config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15, irc,
                                          tuple(self.fleet.units), ())
-        self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now,
-                                     boot_clock=self.boot_clock)
+        self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now)
         self.novel = []
         self.job.novel_fault = self.novel.append
 

@@ -12,7 +12,7 @@ from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PRO
                             Fault, Transition, UnitAssessment, number, runs)
 from fleet_validate import PROXY_PORT, UNIT, Invalid, argument, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
-from systemd_show import main_exit
+from systemd_show import main_exit, queued_job
 
 
 INVALID_LOAD = {"not-found", "bad-setting", "error"}
@@ -76,12 +76,6 @@ def completed_run(props):
     return props.get("LoadState") == "loaded" and (state == "failed" or success)
 
 
-def queued_job(props):
-    """The ID of the job systemd has queued for the unit, or None: systemctl show's Job, empty or 0 for none."""
-    job = props.get("Job") or "0"
-    return None if job == "0" else job
-
-
 def stopped_on_purpose(props):
     loaded = props.get("LoadState") == "loaded"
     file_state = props.get("UnitFileState")
@@ -108,11 +102,6 @@ def classify(name, props, now, job, job_type=None) -> UnitAssessment:
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
     loaded = load == "loaded"
-    transition = unit_transition(state, props, job_type)
-    # systemd's start deadline runs only once activation starts, not while a job waits on a dependency.
-    activating = loaded and transition is Transition.STARTING and state in STARTING_STATES
-    overdue = activating and start_expired(props, now)
-    assessment = UnitAssessment(transition=transition, overdue=overdue)
     if loaded and job:
         # A timer's job is not a daemon: loaded and valid, its definition is healthy whether it waits for its timer,
         # runs or has finished. Its failed runs are their own target (runs()), watched and never repaired, as a
@@ -120,7 +109,12 @@ def classify(name, props, now, job, job_type=None) -> UnitAssessment:
         # another unit or the next install; a missing or invalid one takes the definition ladder below, as any
         # unit's does.
         failed = Fault(runs(name), state, "timer job failed; its timer runs it again", Action.WATCH)
-        return replace(assessment, fault=failed if state == "failed" else None)
+        return UnitAssessment(fault=failed if state == "failed" else None)
+    transition = unit_transition(state, props, job_type)
+    # systemd's start deadline runs only once activation starts, not while a job waits on a dependency.
+    activating = loaded and transition is Transition.STARTING and state in STARTING_STATES
+    overdue = activating and start_expired(props, now)
+    assessment = UnitAssessment(transition=transition, overdue=overdue)
     if loaded and transition is not None and not activating:
         return assessment
     if transition is None and stopped_on_purpose(props):

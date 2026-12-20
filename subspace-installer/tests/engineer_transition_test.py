@@ -20,7 +20,7 @@ class TransitionTests(Fixture):
     def real_fleet(self, vm):
         vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
         fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, sleep=lambda _: None,
-                               spawn=vm.spawn, clock=lambda: 3)  # Two seconds into each transition.
+                               spawn=vm.spawn, clock=lambda: 3, boot_clock=self.boot_clock)
         self.job.fleet = self.job.reapplies.fleet = fleet
         return fleet
 
@@ -242,7 +242,7 @@ class TransitionTests(Fixture):
         fleet = self.real_fleet(vm)
         self.elapsed = 400
         since = model.BootTime(self.boot_id, self.elapsed - model.VERIFICATION_LIMIT + 10)
-        scan = fleet.scan(stamp=self.boot_clock)
+        scan = fleet.scan()
         self.assertEqual(scan.sampled_at, model.BootTime(self.boot_id, 400))
         self.assertGreater(self.elapsed - since.seconds, model.VERIFICATION_LIMIT)
         judged, expired = model.verification_scan(scan, since, [GATEWAY])
@@ -252,11 +252,39 @@ class TransitionTests(Fixture):
     def test_the_deadline_applies_only_to_the_runs_own_participants(self):
         self.fleet.stopping.add(OTHER)
         self.fleet.starting.add(GATEWAY)
-        scan = self.fleet.scan(stamp=self.boot_clock)
+        scan = self.fleet.scan()
         since = model.BootTime(self.boot_id, self.now - model.VERIFICATION_LIMIT)
         judged, expired = model.verification_scan(scan, since, [GATEWAY])
         self.assertTrue(expired)
         self.assertEqual(set(judged.stability_failures), {GATEWAY}, "OTHER's transition is not this run's")
+
+    def test_an_early_complete_block_is_not_judged_at_a_later_batch_timeout(self):
+        vm = FleetVM(self.path)
+        fleet = self.real_fleet(vm)
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n{OTHER}\n"
+        self.elapsed, now = 399, 19
+        fleet.clock = lambda: now
+        run = vm.run
+
+        def partial(*args, **kwargs):
+            nonlocal now
+            if args[1:2] == ("show",) and len(args) > 5:
+                # The first block finished in time. Collecting the second block took the batch past both deadlines.
+                props = (f"Id={GATEWAY}\nLoadState=loaded\nActiveState=activating\nType=oneshot\n"
+                         "StateChangeTimestampMonotonic=1000000\nTimeoutStartUSec=20s")
+                self.elapsed, now = 411, 31
+                return engineer.CommandResult(model.COMMAND_TIMEOUT, props + f"\n\nId={OTHER}\nActiveSta")
+            return run(*args, **kwargs)
+
+        fleet.run = partial
+        scan = fleet.scan()
+        self.assertEqual(scan.transitioning, {GATEWAY: model.Transition.STARTING})
+        self.assertNotIn(OTHER, scan.properties, "do not use the incomplete block")
+        self.assertEqual(scan.sampled_at, model.BootTime(self.boot_id, 399))
+        self.assertNotIn(GATEWAY, scan.overdue)
+        judged, expired = model.verification_scan(scan, model.BootTime(self.boot_id, 100), [GATEWAY])
+        self.assertFalse(expired)
+        self.assertEqual(judged.stability_failures, {})
 
     def test_an_inactive_unit_with_a_queued_start_job_is_starting_never_stopped_or_failed(self):
         vm = FleetVM(self.path)
@@ -280,7 +308,7 @@ class TransitionTests(Fixture):
                     self.assertIn((model.SYSTEMCTL, "list-jobs", "--no-legend", "--full", "--", GATEWAY), vm.commands)
         # A job whose direction is unknown is never a deadline failure: past the deadline, its unit is unverified.
         vm.job_list = (1, "")
-        scan = fleet.scan(stamp=self.boot_clock)
+        scan = fleet.scan()
         since = model.BootTime(self.boot_id, self.now - model.VERIFICATION_LIMIT)
         judged, expired = model.verification_scan(scan, since, [GATEWAY])
         self.assertTrue(expired)
@@ -390,15 +418,31 @@ class TransitionTests(Fixture):
         self.pending_restart()  # The journal awaits GATEWAY.
         self.fleet.unread.clear()
         self.fleet.faults[GATEWAY] = fault(observed="failed")  # Confirmed by an unrelated scan.
-        view = self.job.status_view(self.fleet.scan())
-        self.assertEqual(list(view.verification_pending), [GATEWAY])
-        status = model.PassResult(model.LockState.FREE, model.LockState.FREE, view).to_status()
+        result = model.PassResult(model.LockState.FREE, model.LockState.FREE, self.fleet.scan())
+        pending = self.job.pending()
+        status = result.to_status(pending=pending)
         self.assertEqual(status["faults"], [GATEWAY])
         self.assertIs(status["checks"][GATEWAY], False)
-        self.assertEqual(status["verificationPending"], {GATEWAY: view.verification_pending[GATEWAY]})
+        self.assertEqual(status["verificationPending"], pending)
         # Without a failure, pending leaves the unit unknown, not healthy.
         self.fleet.faults.clear()
-        self.assertIsNone(self.job.status_view(self.fleet.scan()).health(GATEWAY))
+        healthy = replace(result, scan=self.fleet.scan()).to_status(pending=pending)
+        self.assertIsNone(healthy["checks"][GATEWAY])
+
+    def test_record_reads_pending_once_even_when_the_pass_did_not_scan(self):
+        self.pending_restart()
+        for scan in (None, self.fleet.scan()):
+            with self.subTest(scanned=scan is not None), \
+                    patch.object(self.job.journal, "awaiting", wraps=self.job.journal.awaiting) as awaiting:
+                result = model.PassResult(model.LockState.HELD, model.LockState.HELD, scan)
+                self.job.record(result, None)
+                awaiting.assert_called_once_with()
+                status = self.job.journal.status(keys.LAST_PASS)
+                self.assertIn(GATEWAY, status["verificationPending"])
+                if scan is None:
+                    self.assertNotIn("checks", status)
+                else:
+                    self.assertIsNone(status["checks"][GATEWAY])
 
     def test_stability_sampling_follows_the_transition_model(self):
         # Through Fleet.verify: active at the baseline, then inactive with a queued restart, is a transition, not a

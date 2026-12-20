@@ -27,12 +27,12 @@ from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFI
                             reapply_paths, recheck_rows, refused_sign_in, runs, sample_stability, verification_record,
                             verification_scan)
 from engineer_probes import (Probe, Probes, classify, completed_run, fleet_input, irc_reachable, is_timer_job,
-                             officer_applies, queued_job, targets, timer_jobs)
+                             officer_applies, targets, timer_jobs)
 import engineer_reapplier as reapplier
 from engineer_report import fleet_line, report_line
 from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
 from irc_client import IrcError, IrcRejected, IrcSettings, connection
-from systemd_show import show_blocks
+from systemd_show import queued_job, show_blocks
 
 
 # Take a lock without waiting. 75 (EX_TEMPFAIL) is also what install.sh --no-wait exits with when its lock is held.
@@ -96,11 +96,12 @@ class Fleet:
     """The Engineer's view of the VM: systemd, installed inputs and endpoints in, repairs out."""
 
     def __init__(self, config, run=command, irc_probe=irc_reachable, clock=time.monotonic, sleep=time.sleep,
-                 spawn=subprocess.Popen):
+                 spawn=subprocess.Popen, *, boot_clock=boot_time):
         self.config = config
         self.run = run
         self.irc_probe = irc_probe
         self.clock = clock
+        self.boot_clock = boot_clock
         self.sleep = sleep
         self.spawn = spawn
 
@@ -128,20 +129,17 @@ class Fleet:
         by_name = {**aliases, **blocks}
         return {name: by_name[name] for name in names if name in by_name}, result.returncode
 
-    def scan(self, stamp=None):
-        """One pass's observations. stamp, the boot clock if given, times the systemd sample as it is taken
-        (ScanResult.sampled_at), before any endpoint probe can take time."""
+    def scan(self):
+        """One pass's observations, timestamped before systemd or endpoint I/O can delay the sample."""
         probes = Probes(self.run, self.root)
         installed = probes.read(self.config.fleet_config, fleet_input, "fleet.json")
         units, listed = probes.inventory(self.config.units)
-        return self.probe_endpoints(probes, installed, self.observe_units(units, listed, stamp))
+        return self.probe_endpoints(probes, installed, self.observe_units(units, listed))
 
-    def observe_units(self, units, listed, stamp):
-        """The systemd sample, taken and timestamped before any endpoint is probed."""
+    def observe_units(self, units, listed):
+        """Timestamp the earliest possible systemd observation, before requesting the batch."""
+        sampled_at, now = self.boot_clock(), self.clock()
         properties = self.show_all(units, PROPERTIES)
-        # The sample's times, both taken with it: the boot clock (sampled_at) and the monotonic one systemd's own
-        # deadlines are judged against (now), before list-jobs can take time.
-        sampled_at, now = (stamp() if stamp is not None else None), self.clock()
         job_types = self.job_types(properties)
         faults, health = {}, {}
         jobs, runs_read, assessments = set(), set(), {}
@@ -254,17 +252,16 @@ class Fleet:
         """A Lease on both installer locks, for a with block."""
         return reapplier.Lease(self.spawn)
 
-    def verify(self, units, *, sample: bool, stamp=None):
+    def verify(self, units, *, sample: bool):
         """Verify a repair against a systemd baseline and one scan after the settle interval. The final scan
-        supplies both systemd and endpoint verdicts; no endpoint pass can predate the settle window. stamp times its
-        systemd sample (scan)."""
+        supplies both systemd and endpoint verdicts; no endpoint pass can predate the settle window."""
         if not sample:
-            return self.scan(stamp).after_repair(units, None, {})
+            return self.scan().after_repair(units, None, {})
         self.sleep(STARTUP_GRACE)
         baseline = self.show_all(units, PROPERTIES)
         if units:
             self.sleep(SETTLE_SECONDS)
-        scan = self.scan(stamp)
+        scan = self.scan()
         candidates, definitions = scan.stability_candidates(units)
         verified, failures = sample_stability(baseline, scan.properties, candidates, scan.assessments)
         return scan.after_repair(units, verified | definitions, failures)
@@ -285,9 +282,9 @@ class Engineer:
     journal (engineer_journal.py) keeps the record, the Fleet does the work and the Reapplier says when its reapply is
     to be settled. Every run is for a list of units: a fleet-wide run for several, any other for its own target."""
 
-    def __init__(self, db, fleet, config, connect=connection, clock=time.time, *, boot_clock=boot_time):
+    def __init__(self, db, fleet, config, connect=connection, clock=time.time):
         self.fleet, self.config, self.connect = fleet, config, connect
-        self.journal, self.boot_clock = Journal(db, clock), boot_clock
+        self.journal = Journal(db, clock)
         self.reapplies = reapplier.Reapplier(fleet, self.journal, config.state_dir)
         # Whether reapply staging needs a sweep: at startup, and after each settled reapply, until one completes.
         self.sweep_due = True
@@ -342,7 +339,7 @@ class Engineer:
         fault, action = run.fault, run.fault.action
         now = self.journal.now()
         since = scan.verifying_since if scan.verifying_since is not None else now
-        started = scan.verification_start or self.boot_clock()
+        started = scan.verification_start or scan.sampled_at
         expired, deadline = False, {}
         if repair is None or repair.status is not RepairStatus.BUSY:
             scan, expired, deadline = self.judged(scan, started, run.units)
@@ -418,8 +415,8 @@ class Engineer:
         """A new verification of units: the verify scan, whose pending evidence is its own run's alone. The pass goes
         on with its carrying() view."""
         since = self.journal.now()
-        started = self.boot_clock()
-        return replace(self.fleet.verify(units, sample=sample, stamp=self.boot_clock),
+        started = self.fleet.boot_clock()
+        return replace(self.fleet.verify(units, sample=sample),
                        verifying_since=since, verification_start=started)
 
     @staticmethod
@@ -446,11 +443,6 @@ class Engineer:
         return {unit: why for _, evidence in self.journal.awaiting()
                 for unit, why in evidence["verificationPending"].items()}
 
-    def status_view(self, scan):
-        """The pass's scan as status shows it: as it went on, with what its committed verdicts added (accept), and
-        the journal's pending participants (pending), metadata that never hides a confirmed failure."""
-        return replace(scan, verification_pending=self.pending())
-
     def recheck(self, run, verification, scan, *, sampled=True):
         """(the Settlement that updates run, {unit: Outcome} resolved now) when a participant settles or its
         pending reason changes. The outcome and what was seen after come from every participant's
@@ -460,7 +452,7 @@ class Engineer:
         waiting = dict(verification["verificationPending"])
         now = self.journal.now()
         clock = verification.get("verificationClock", {})
-        interrupted = sampled and scan.sampled_at is not None and scan.sampled_at.boot_id != clock.get("bootId")
+        interrupted = sampled and scan.sampled_at.boot_id != clock.get("bootId")
         expired, deadline = interrupted, {}
         if sampled and not interrupted:
             started = BootTime(clock.get("bootId"), clock.get("boottime"))
@@ -641,7 +633,7 @@ class Engineer:
 
     def observe_only(self, fault, checked, lock):
         """The pass that records fault without changing anything; it is reported once."""
-        scan, _ = self.attempt(fault, ScanResult({}, {}, None, {fault.key: fault}))
+        scan, _ = self.attempt(fault, ScanResult({}, {}, None, {fault.key: fault}, sampled_at=self.fleet.boot_clock()))
         return PassResult(checked, lock, scan)
 
     def flush(self):
@@ -707,9 +699,8 @@ class Engineer:
     def record(self, result, previous):
         """Record the pass as the last pass with the held time (held_since), report an episode held past HELD_LIMIT
         once, and send any queued reports unless the pass saw IRC down."""
-        if result.scan is not None:
-            result = replace(result, scan=self.status_view(result.scan))
-        now, status = self.journal.now(), result.to_status()
+        pending = self.pending()
+        now, status = self.journal.now(), result.to_status(pending=pending)
         since = self.held_since(result, previous, now)
         self.expire_refused()
         if since is not None:

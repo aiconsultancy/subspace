@@ -447,14 +447,15 @@ class FleetWideTest(Fixture):
                 self.assertEqual((verification["actionSucceeded"], verification.get("repairError")), expected)
 
     def test_a_gone_unit_is_settled_from_its_receipt(self):
-        run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
+        run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY],
+                                     launch_at=self.boot_clock())
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
         # The helper records install.sh's own status, never a refusal: any status that would read as one is 1.
         self.fleet.receipts[unit_of(self.db, run.id)] = {"started": True, "exit": 1}
-        self.passes(1000 + reapplier.LAUNCH_GRACE)
+        self.passes(1001)
         verification, = self.rows("SELECT verification FROM runs WHERE action='reapply'")[0]
         self.assertEqual(json.loads(verification)["repairError"], reapplier.INCOMPLETE_RUN)
-        self.assertEqual(self.fleet_backoff(), [("reapply", 1, 1060 + 60)], "the attempt that ran is charged")
+        self.assertEqual(self.fleet_backoff(), [("reapply", 1, 1001 + 60)], "the attempt that ran is charged")
 
     def test_receipts_decode_by_their_own_rule(self):
         for code, repair in ((0, engineer.Repair(RepairStatus.APPLIED)),
@@ -499,6 +500,7 @@ class FleetWideTest(Fixture):
         failed = {**done, "ActiveState": "failed", "SubState": "failed", "Result": "exit-code", "ExecMainStatus": "1"}
         self.assertEqual(reapplier.unit_state(failed, True), reapplier.exited(1))
         self.assertIs(reapplier.unit_state({**failed, "ExecMainStatus": "0"}, True), reapplier.ENDED)
+        self.assertIs(reapplier.unit_state({**done, "ActiveState": "inactive", "ExecMainCode": "0"}, True), reapplier.ENDED)
 
 
 class ReapplyLaunchTest(unittest.TestCase):
@@ -509,14 +511,18 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
         self.vm, self.inbox, self.now, self.sleeps = FleetVM(self.path), Inbox(), 1000, []
+        self.boot_id, self.elapsed = "example-boot", None
         self.vm.gateway_properties = "LoadState=bad-setting\nActiveState=inactive\n"
         self.db = sqlite3.connect(self.path / "engineer.sqlite3")
         self.addCleanup(self.db.close)
         (self.path / "engineer.json").write_text(json.dumps(self.vm.config))
         config = engineer.load_config(self.path / "engineer.json")
         fleet = engineer.Fleet(config, self.vm.run, lambda _: self.inbox.up, lambda: self.now, self.sleeps.append,
-                               self.vm.spawn)
+                               self.vm.spawn, boot_clock=self.boot_clock)
         self.job = engineer.Engineer(self.db, fleet, config, self.inbox.connect, lambda: self.now)
+
+    def boot_clock(self):
+        return model.BootTime(self.boot_id, self.now if self.elapsed is None else self.elapsed)
 
     def rows(self, query, params=()):
         return self.db.execute(query, params).fetchall()
@@ -635,6 +641,31 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("deferred",)])
         self.assertEqual(self.rows("SELECT target, attempts FROM retry"), [("fleet", 0)], "a minute's wait, no attempt")
 
+    def test_wall_clock_steps_do_not_expire_or_extend_launch_grace(self):
+        self.vm.launch_queues = False
+        self.elapsed = 500
+        self.job.check()
+        pending = self.job.journal.pending(Action.REAPPLY)
+        self.assertEqual((pending.started, pending.launch_at), (1000, self.boot_clock()))
+        self.elapsed += reapplier.LAUNCH_GRACE - 1
+        for self.now in (1500, 100):
+            self.job.check()
+            self.assertEqual(self.job.journal.pending(Action.REAPPLY), pending)
+        self.elapsed += 1
+        self.job.check()
+        self.assertIsNone(self.job.journal.pending(Action.REAPPLY))
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE id=?", (pending.id,)), [("deferred",)])
+
+    def test_an_absent_launch_without_a_receipt_does_not_wait_after_reboot(self):
+        self.vm.launch_queues = False
+        self.elapsed = 500
+        self.job.check()
+        self.boot_id, self.elapsed, self.now = "example-next-boot", 3, 1001
+        self.job = engineer.Engineer(self.db, self.job.fleet, self.job.config, self.inbox.connect, lambda: self.now)
+        self.job.check()
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("deferred",)])
+        self.assertEqual(self.rows("SELECT attempts FROM retry WHERE target='fleet'"), [(0,)])
+
     def test_a_crash_after_the_launch_waits_for_the_queued_unit_and_then_settles(self):
         self.vm.reapply_waits = "queued"
         self.job.check()
@@ -728,6 +759,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
         waiting = "LoadState=loaded\nActiveState=inactive\nType=oneshot\nUnitFileState=static\n"
         running = "LoadState=loaded\nActiveState=activating\nType=oneshot\nUnitFileState=static\n"
+        long_running = running + "StateChangeTimestampMonotonic=1000000\nTimeoutStartUSec=30s\n"
         run = self.vm.run
 
         def reinstall(*args, **kwargs):
@@ -738,12 +770,15 @@ class ReapplyLaunchTest(unittest.TestCase):
                     self.vm.restarts_after[job] = (1, waiting)
             return run(*args, **kwargs)
         self.job.fleet.run = reinstall
-        for after in (waiting, running):
+        for after in (waiting, running, long_running):
             with self.subTest(after=after):
                 self.vm.unit_properties[job] = "LoadState=not-found\nActiveState=inactive\n"
                 self.db.execute("DELETE FROM retry")
                 self.db.commit()
                 self.job.check()
+                if after == long_running:
+                    # The definition is still loaded even if the run outlasts both deadlines.
+                    self.job.fleet.sleep = lambda _: setattr(self, "now", self.now + model.VERIFICATION_LIMIT)
                 self.job.check()
                 verification, outcome = self.rows("SELECT verification, outcome FROM runs ORDER BY id DESC")[0]
                 self.assertEqual((outcome, json.loads(verification)["units"]), ("restored", {job: "restored"}))
@@ -775,7 +810,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         unit = unit_of(self.db, 1)
         self.assertEqual(json.loads((self.path / "reapply" / f"{unit}.json").read_text()), {"started": True})
         del self.vm.reapplies[unit]  # A reboot: the unit and its result are gone, the receipt is not.
-        self.now += reapplier.LAUNCH_GRACE
+        self.boot_id, self.elapsed, self.now = "example-next-boot", 2, 1001
         self.job.check()
         verification, outcome = self.rows("SELECT verification, outcome FROM runs WHERE id=1")[0]
         self.assertEqual((outcome, json.loads(verification)["repairError"]),

@@ -21,3 +21,9 @@ def main_exit(props):
         if code <= 255:
             return code
     return None
+
+
+def queued_job(props):
+    """The ID systemd queued, or None for a missing, empty or zero Job property."""
+    job = props.get("Job")
+    return job if job and job != "0" else None
