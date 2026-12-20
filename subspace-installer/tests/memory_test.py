@@ -6,7 +6,6 @@ Run with Python 3.10 or later: python3 -B subspace-installer/tests/memory_test.p
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
