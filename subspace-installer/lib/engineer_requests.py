@@ -5,7 +5,7 @@ starts and removes it when it stops, so no earlier socket is ever there to repla
 read from the filesystem alone (intake_state).
 
 The listener answers one caller at a time, on purpose. It checks the caller's Linux user before reading anything, so
-only root and the listed operators can hold it, each for at most one read deadline and the journal's bounded busy
+only root and the listed requesters can hold it, each for at most one read deadline and the journal's bounded busy
 wait. A caller that times out retries with the same request ID, which is idempotent. Concurrent handlers and an
 overload policy would be more machinery than a local operator intake needs."""
 
@@ -22,7 +22,7 @@ import time
 import uuid
 
 from engineer_journal import BUSY_MS, Journal, RequestReused
-from engineer_model import ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, Receipt, Request, valid_text
+from engineer_model import ENGINEER_RUNTIME, LOCAL_REQUEST_UIDS, REQUEST_TEXT_LIMIT, Receipt, Request, valid_text
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 ORIGIN = "local"
@@ -36,28 +36,48 @@ TIMEOUT = 2
 ANSWER_TIMEOUT = TIMEOUT + 2 * BUSY_MS / 1000 + 1
 PEERCRED = struct.Struct("iII")  # Linux struct ucred: pid_t, uid_t, gid_t.
 LONGEST_BACKOFF = 60
-# Every reply is tagged with its kind, and each phase has its own legal kinds: the client decides from the kind
-# alone, and any other reply leaves the result unconfirmed. A refusal is final, and its text here is what is shown.
+_CONFIG_ERROR = f"{LOCAL_REQUEST_UIDS} missing or malformed; local requests are off"
+# Every reply is tagged with its kind and nothing else, but for the body an admission or a receipt carries; the
+# client shows its own text for each refusal.
 READY, ADMITTED, RECEIPT, RETRY = "ready", "admitted", "receipt", "retry"
 REFUSALS = {"not-authorised": "Not authorised", "invalid": "Invalid request or oversized body",
             "reused": "That request ID was already used for other text. Send it without --request-id.",
             "not-found": "Request not found"}
-PHASES = {"hello": {READY, "not-authorised"}, "request": {ADMITTED, RETRY, "invalid", "reused"},
-          "status": {RECEIPT, RETRY, "invalid", "not-found"}}
-CONFIG_ERROR = "requestOperatorUids must be a list of Linux user IDs; local requests are off"
 
 
-def operator_uids(value):
-    """The UIDs engineer.json lets make local requests, or None if the setting is missing or malformed: the intake
-    then stays closed, and only it."""
+def request_uids(value):
+    """The requesters engineer.json's grant names, or None if it is missing or malformed: the intake then stays
+    closed, and only it."""
     if isinstance(value, list) and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in value):
         return frozenset(value)
     return None
 
 
-def tagged(kind, **values):
-    """A reply of kind, a refusal with its text for display."""
-    return {"reply": kind, **values, **({"error": REFUSALS[kind]} if kind in REFUSALS else {})}
+def describe(requesters):
+    """The local intake as status shows it."""
+    return {"state": "off", "error": _CONFIG_ERROR} if requesters is None else {"state": intake_state(SOCKET)}
+
+
+def tagged(kind, **body):
+    return {"reply": kind, **body}
+
+
+def bare(body):
+    if body:
+        raise ValueError("Invalid Engineer reply")
+
+
+def admitted(body):
+    if body.keys() != {"id"} or not valid_request_number(body["id"]):
+        raise ValueError("Invalid Engineer reply")
+    return body["id"]
+
+
+# Each phase's legal kinds, each with its body's parser. Any other reply, an out-of-phase refusal included, leaves
+# the result unconfirmed.
+PHASES = {"hello": {READY: bare, "not-authorised": bare},
+          "request": {ADMITTED: admitted, RETRY: bare, "invalid": bare, "reused": bare},
+          "status": {RECEIPT: Receipt.from_wire, RETRY: bare, "invalid": bare, "not-found": bare}}
 
 
 def peer_uid(conn):
@@ -128,13 +148,18 @@ def answer(journal, uid, query):
         return tagged("reused")
 
 
-def handle(conn, journal, operators, credentials=peer_uid):
+def retryable(error):
+    """Whether a journal error is only contention, which the caller retries."""
+    return ((getattr(error, "sqlite_errorcode", None) or 0) & 0xFF) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+
+
+def handle(conn, journal, requesters, credentials=peer_uid):
     """Answer one caller. True only after a journal answer is delivered, which resets the listener's backoff; a busy
     journal asks the caller to retry, and any other journal error, after that, restarts the listener."""
     conn.settimeout(TIMEOUT)
     try:
         uid = credentials(conn)
-        if uid not in operators:
+        if uid not in requesters:
             send(conn, tagged("not-authorised"))
             return False
         # Authorise before the client sends its body; no claimed identity is consulted.
@@ -152,8 +177,7 @@ def handle(conn, journal, operators, credentials=peer_uid):
             with suppress(OSError):
                 conn.settimeout(TIMEOUT)
                 send(conn, tagged(RETRY))
-            if ((getattr(error, "sqlite_errorcode", None) or 0) & 0xFF) not in {sqlite3.SQLITE_BUSY,
-                                                                                sqlite3.SQLITE_LOCKED}:
+            if not retryable(error):
                 raise
             return False
         conn.settimeout(TIMEOUT)
@@ -168,8 +192,8 @@ def listener(path):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         server.bind(str(path))
         try:
-            # Anyone may connect: the operators share no group, and handle() checks SO_PEERCRED before it reads
-            # a body, so only root and requestOperatorUids are heard.
+            # Anyone may connect: the requesters share no group, and handle() checks SO_PEERCRED before it reads
+            # a body, so only the grant's requesters are heard.
             path.chmod(0o666)
             server.listen(16)
             yield server
@@ -184,7 +208,7 @@ def intake_state(path=SOCKET):
     return "stopped" if not path.parent.is_dir() else "listening" if path.is_socket() else "retrying"
 
 
-def serve(database, operators, path=SOCKET, sleep=time.sleep):
+def serve(database, requesters, path=SOCKET, sleep=time.sleep):
     """Listen on path for the life of the service, answering one caller at a time. Any failure, a failed accept()
     included (out of descriptors, say), closes and removes the socket, so status shows retrying, is logged and is
     retried with a backoff that resets only on a final reply from the journal."""
@@ -197,7 +221,7 @@ def serve(database, operators, path=SOCKET, sleep=time.sleep):
                     while True:
                         conn, _ = server.accept()
                         with conn:
-                            if handle(conn, journal, operators):
+                            if handle(conn, journal, requesters):
                                 failures = 0
         except Exception as error:  # noqa: BLE001 - intake must outlive any failure, and say so.
             failures += 1
@@ -205,66 +229,36 @@ def serve(database, operators, path=SOCKET, sleep=time.sleep):
             sleep(min(LONGEST_BACKOFF, 2 ** min(failures, 6)))
 
 
-def start(database, operators):
-    """Run serve() in a daemon thread, which ends with the service."""
-    thread = threading.Thread(target=serve, args=(database, operators), daemon=True)
+def start(database, requesters):
+    """Run serve() in a daemon thread, which ends with the service; nothing without a grant (None)."""
+    if requesters is None:
+        return None
+    thread = threading.Thread(target=serve, args=(database, requesters), daemon=True)
     thread.start()
     return thread
 
 
-def reply_kind(reply, phase):
-    """reply's kind if phase allows it; anything else, an out-of-phase refusal included, leaves the result
-    unconfirmed."""
-    kind = reply.get("reply") if isinstance(reply, dict) else None
-    if kind not in PHASES[phase]:
+def parse(phase, reply):
+    """(kind, parsed body) of reply, if phase allows its kind and the body parses."""
+    parsers = PHASES[phase]
+    kind = reply.get("reply")
+    if kind not in parsers:
         raise ValueError("Engineer reply out of phase")
-    return kind
+    return kind, parsers[kind]({key: value for key, value in reply.items() if key != "reply"})
 
 
-def bare(reply, kind):
-    """The shared check for a reply without a body (ready, retry or a refusal): exactly what tagged() makes."""
-    if reply != tagged(kind):
-        raise ValueError("Invalid Engineer reply")
-    return kind, None
-
-
-def hello_reply(reply):
-    return bare(reply, reply_kind(reply, "hello"))
-
-
-def admitted_reply(reply):
-    """(kind, request number) of a submission's reply."""
-    kind = reply_kind(reply, "request")
-    if kind != ADMITTED:
-        return bare(reply, kind)
-    if reply.keys() != {"reply", "id"} or not valid_request_number(reply["id"]):
-        raise ValueError("Invalid Engineer reply")
-    return kind, reply["id"]
-
-
-def receipt_reply(reply, number):
-    """(kind, Receipt) of a status query's reply about request number."""
-    kind = reply_kind(reply, "status")
-    if kind != RECEIPT:
-        return bare(reply, kind)
-    receipt = Receipt.from_wire({key: value for key, value in reply.items() if key != "reply"})
-    if receipt.id != number:
-        raise ValueError("Invalid Engineer reply")
-    return kind, receipt
-
-
-def exchange(request, path=SOCKET):
-    """(kind, value) of the Engineer's reply to request: a refusal of the caller in the handshake, or the verb's."""
+def exchange(request, phase, path=SOCKET):
+    """(kind, parsed body) of the Engineer's reply to request in phase: a refusal of the caller in the handshake, or
+    the verb's."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(TIMEOUT)
         conn.connect(str(path))
-        hello = hello_reply(receive(conn, ANSWER_TIMEOUT))
+        hello = parse("hello", receive(conn, ANSWER_TIMEOUT))
         if hello[0] != READY:
             return hello
         conn.settimeout(TIMEOUT)
         send(conn, request)
-        reply = receive(conn, ANSWER_TIMEOUT)
-        return admitted_reply(reply) if request["op"] == "request" else receipt_reply(reply, request["id"])
+        return parse(phase, receive(conn, ANSWER_TIMEOUT))
 
 
 def add_verbs(verbs):
@@ -304,7 +298,7 @@ def submit(args):
     a retryable or an unexpected reply, it names the request ID, args.request_id or a new UUID, a retry must reuse."""
     key = args.request_id or str(uuid.uuid4())
     try:
-        kind, number = exchange({"op": "request", "requestID": key, "text": args.text})
+        kind, number = exchange({"op": "request", "requestID": key, "text": args.text}, "request")
         if kind == ADMITTED:
             print(number, flush=True)
             return
@@ -318,7 +312,9 @@ def submit(args):
 def lookup(args):
     """Print the state and result of the caller's request args.number."""
     try:
-        kind, receipt = exchange({"op": "status", "id": args.number})
+        kind, receipt = exchange({"op": "status", "id": args.number}, "status")
+        if kind == RECEIPT and receipt.id != args.number:
+            kind = RETRY  # Another request's receipt confirms nothing.
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
         kind = RETRY
     if kind == RETRY:

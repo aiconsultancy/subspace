@@ -21,6 +21,9 @@ ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_RUNTIME = "subspace-fleet-engineer"
 REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every intake admits it
+# engineer.json's local request grant: root and the engineer.requestUsers UIDs an install render resolved and checked.
+# A new key, so a settings file from before the opt-in (requestOperatorUids, from operatorUsers) grants nothing.
+LOCAL_REQUEST_UIDS = "localRequestUids"
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"

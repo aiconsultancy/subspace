@@ -3138,9 +3138,10 @@ creates the directory when the service starts. Only the Engineer can create
 its socket there, and it checks the caller's Linux user on each connection.
 A failed listener retries with backoff; `engineer.py status` shows `localIntake`
 (`stopped` once the service stops, `listening` while its socket is there,
-`off` with an error if its allowlist in `engineer.json` is missing or malformed,
-which stops nothing else, else `retrying`). As root or an `engineer.requestUsers` account, without IRC,
-Stargate or the Subspace API:
+`off` with an error if its grant in `engineer.json` is missing or malformed,
+which stops nothing else, else `retrying`). Only an install writes that grant;
+checkout and session updates keep it as it is. As root or an
+`engineer.requestUsers` account, without IRC, Stargate or the Subspace API:
 
 ```sh
 /opt/subspace-fleet/lib/engineer.py request 'Why is example-captain offline?'

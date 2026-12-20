@@ -379,7 +379,7 @@ class InstalledFleet(unittest.TestCase):
         self.addCleanup(self.root.cleanup)
         root = Path(self.root.name)
         self.etc, self.state, self.systemd = root / "etc", root / "state", root / "systemd"
-        for path in (self.etc, self.state, self.systemd):
+        for path in (self.etc, self.state, self.systemd, self.state / "identity"):
             path.mkdir()
         self.events = []
         real_durable = sessions.write_durable

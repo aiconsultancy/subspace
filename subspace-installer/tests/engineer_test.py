@@ -29,7 +29,7 @@ class FleetVM:
         self.path = path
         self.config = {
             "stateDir": str(path), "checkIntervalSeconds": 15, "fleetConfig": str(path / "fleet.json"),
-            "components": {"subspace": {"checkout": None, "ref": "a" * 40}}, "requestOperatorUids": [0],
+            "components": {"subspace": {"checkout": None, "ref": "a" * 40}}, "localRequestUids": [0],
             "units": [engineer.GATEWAY, engineer.PROXY],
             "irc": {"host": "irc.example.com", "port": 6697, "tls": True,
                     "account": "example-engineer", "password": "synthetic-password", "channel": "#example-fleet"},
@@ -459,27 +459,30 @@ class FleetIntegrationTest(unittest.TestCase):
         config_path = self.path / "engineer.json"
         for value, expected in (([0, 1700, 1700], frozenset({0, 1700})), ([], frozenset())):
             with self.subTest(value=value):
-                config_path.write_text(json.dumps({**self.vm.config, "requestOperatorUids": value}))
+                config_path.write_text(json.dumps({**self.vm.config, "localRequestUids": value}))
                 # Root is an operator only if the installer listed it.
-                self.assertEqual(engineer.load_config(config_path).request_operator_uids, expected)
+                self.assertEqual(engineer.load_config(config_path).request_uids, expected)
 
-    def test_a_missing_or_malformed_request_allowlist_closes_only_the_intake(self):
+    def test_a_missing_malformed_or_legacy_request_grant_closes_only_the_intake(self):
         config_path = self.path / "engineer.json"
-        missing = {key: value for key, value in self.vm.config.items() if key != "requestOperatorUids"}
-        for config in (missing, *({**self.vm.config, "requestOperatorUids": value}
-                                  for value in ([0, True], "0", [2**32 - 1], None))):
+        missing = {key: value for key, value in self.vm.config.items() if key != "localRequestUids"}
+        # Settings as the stack base rendered them: requestOperatorUids from operatorUsers, a grant no one opted into.
+        legacy = {**missing, "requestOperatorUids": [0, 1700]}
+        for config in (missing, legacy, *({**self.vm.config, "localRequestUids": value}
+                                          for value in ([0, True], "0", [2**32 - 1], None))):
             config_path.write_text(json.dumps(config))
-            with self.subTest(config=config.get("requestOperatorUids", "missing")), \
-                    patch.object(engineer.intake, "start") as start, patch.object(engineer, "run_passes") as passes, \
+            with self.subTest(config=config.get("localRequestUids", config.get("requestOperatorUids"))), \
+                    patch.object(engineer.intake.threading, "Thread") as listener, \
+                    patch.object(engineer, "run_passes") as passes, \
                     patch.object(engineer.jobs, "ModelWorker") as worker, patch.object(engineer.os, "umask"), \
                     patch.object(engineer, "check_model_settings"), redirect_stdout(io.StringIO()) as out:
                 for verb in ("run", "check", "model-worker", "status"):
                     engineer.main([verb, "--config", str(config_path)])
-                start.assert_not_called()
+                listener.assert_not_called()
                 self.assertEqual(passes.call_count, 2, "run and check still repair")
                 worker.return_value.loop.assert_called_once()
                 self.assertEqual(json.loads(out.getvalue())["localIntake"],
-                                 {"state": "off", "error": engineer.intake.CONFIG_ERROR})
+                                 engineer.intake.describe(None))
 
     def test_irc_probe_connects_to_the_normalised_configured_host(self):
         self.vm.config["irc"].update(host="IRC.Example.com.", tls=False)

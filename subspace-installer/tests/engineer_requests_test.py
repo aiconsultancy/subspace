@@ -119,7 +119,7 @@ class Fixture(unittest.TestCase):
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and server.thread.is_alive():
             try:
-                intake.exchange({"op": "status", "id": 1}, path=self.socket)
+                intake.exchange({"op": "status", "id": 1}, "status", path=self.socket)
                 return server
             except OSError:
                 time.sleep(.01)
@@ -145,11 +145,11 @@ class RequestsTest(Fixture):
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
 
     def test_dashboard_only_operator_never_reaches_request_admission(self):
-        cfg = {"members": [], "operators": ["viewer"], "engineer": {"requestUsers": []}, "humanUids": None}
+        cfg = {"members": [], "operators": ["viewer"], "engineer": {"requestUsers": []}}
         conn = Mock()
         with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=OPERATOR)):
-            humans = runtime.fleet_humans(cfg)
-            self.assertEqual(humans, runtime.HumanUids({OPERATOR}, set()))
+            humans = runtime.human_uids(cfg, strict=False)
+            self.assertEqual(humans, runtime.HumanUids({OPERATOR}, set(), set()))
             self.assertFalse(intake.handle(conn, Mock(), {0, *humans.requests},
                                            credentials=lambda _: OPERATOR))
         conn.recv.assert_not_called()
@@ -187,8 +187,7 @@ class RequestsTest(Fixture):
         _, retry = self.handle(submission(identity="ignored", requestID=REQUEST_ID.upper()))
         self.assertEqual(first, retry)
         _, different = self.handle(submission(text="A different request"))
-        self.assertEqual(different[-1], {"reply": "reused", "error": "That request ID was already used for other "
-                                                                     "text. Send it without --request-id."})
+        self.assertEqual(different[-1], {"reply": "reused"}, "the client shows its own text")
         self.assertEqual(self.rows("SELECT request FROM model_jobs"), [(submission()["text"],)])
         _, root = self.handle(submission(), uid=0)
         self.assertNotEqual(first[-1]["id"], root[-1]["id"])
@@ -209,7 +208,7 @@ class RequestsTest(Fixture):
         for uid, own, other in ((OPERATOR, mine, roots), (0, roots, mine)):
             with self.subTest(uid=uid):
                 _, denied = self.handle({"op": "status", "id": other[-1]["id"], "uid": 0}, uid=uid)
-                self.assertEqual(denied[-1], {"reply": "not-found", "error": "Request not found"})
+                self.assertEqual(denied[-1], {"reply": "not-found"})
                 _, report = self.handle({"op": "status", "id": own[-1]["id"]}, uid=uid)
                 self.assertEqual(report[-1], {"reply": "receipt", "id": own[-1]["id"], "state": "queued",
                                               "attempts": 0, "due": 0, "answer": None, "cause": None})
@@ -219,14 +218,14 @@ class RequestsTest(Fixture):
         server = self.start_server()
         self.assertEqual(stat.S_IMODE(self.socket.stat().st_mode), 0o666)
         self.assertEqual(self.intake(), {"state": "listening"})
-        kind, first = intake.exchange(submission(), path=self.socket)
+        kind, first = intake.exchange(submission(), "request", path=self.socket)
         self.assertEqual(kind, "admitted")
         server.stop()
         self.assertFalse(server.thread.is_alive())
         self.assertFalse(self.socket.exists(), "the listener removes its socket when it stops")
         self.start_server()
-        self.assertEqual(intake.exchange(submission(), path=self.socket), ("admitted", first))
-        _, status = intake.exchange({"op": "status", "id": first}, path=self.socket)
+        self.assertEqual(intake.exchange(submission(), "request", path=self.socket), ("admitted", first))
+        _, status = intake.exchange({"op": "status", "id": first}, "status", path=self.socket)
         self.assertEqual((status.state, status.attempts), ("queued", 0))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(1,)])
 
@@ -320,7 +319,7 @@ class RequestsTest(Fixture):
 
     def test_status_still_shows_local_intake_when_the_summary_fails(self):
         self.database.write_bytes(b"not a journal")
-        config = SimpleNamespace(skipped_units=[], journal_path=self.database, request_operator_uids=frozenset({0}))
+        config = SimpleNamespace(skipped_units=[], journal_path=self.database, request_uids=frozenset({0}))
         with patch.object(engineer, "load_config", return_value=config), patch.object(intake, "SOCKET", self.socket), \
              redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
@@ -328,15 +327,17 @@ class RequestsTest(Fixture):
         self.assertEqual(result["localIntake"], {"state": "retrying"})
         self.assertIn("summary unavailable", result["summaryError"])
 
-    def test_start_always_starts_the_listener(self):
+    def test_start_starts_the_listener_for_any_grant_and_none_without_one(self):
         with patch.object(intake.threading, "Thread") as thread:
+            self.assertIsNone(intake.start(self.database, None))
+            thread.assert_not_called()
             intake.start(self.database, frozenset())
         thread.assert_called_once_with(target=intake.serve, args=(self.database, frozenset()), daemon=True)
         thread.return_value.start.assert_called_once()
 
     def test_worker_answer_is_available_to_the_requester_without_an_irc_report(self):
         self.start_server()
-        _, accepted = intake.exchange(submission(), path=self.socket)
+        _, accepted = intake.exchange(submission(), "request", path=self.socket)
         fleet = SimpleNamespace(installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
                                 recent_error_ids=lambda _target: [],
                                 scan=lambda: engineer.ScanResult({}, {PROXY_CHECK: True}, True, {}), root=Mock(),
@@ -356,7 +357,7 @@ class RequestsTest(Fixture):
                                       invoke=answer)
             worker.step()
             worker.step()
-        _, receipt = intake.exchange({"op": "status", "id": accepted}, path=self.socket)
+        _, receipt = intake.exchange({"op": "status", "id": accepted}, "status", path=self.socket)
         self.assertEqual((receipt.state, receipt.answer, receipt.cause),
                          ("done", "The fixture gateway is responding.", "model verified"))
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [(engineer.Outcome.ANSWERED.value,)])
@@ -368,7 +369,7 @@ class CommandLineTest(Fixture):
 
     def run_cli(self, *argv):
         exchange = intake.exchange
-        with patch.object(intake, "exchange", side_effect=lambda body: exchange(body, path=self.socket)), \
+        with patch.object(intake, "exchange", lambda body, phase: exchange(body, phase, path=self.socket)), \
                 redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
             try:
                 engineer.main(list(argv))
@@ -456,6 +457,8 @@ class CommandLineTest(Fixture):
                  ({}, {"reply": "admitted", "id": 1}), ({"ready": True}, {"reply": "admitted", "id": 1}),
                  ({"reply": "ready", "extra": 1}, {"reply": "admitted", "id": 1}),
                  ({"reply": "admitted", "id": 1}, {}), (intake.tagged(intake.RETRY), {}),
+                 # A bodyless reply is its tag alone: the server's text never reaches the operator.
+                 (ready, {"reply": "reused", "error": "Server text"}), (ready, {"reply": "retry", "retry": True}),
                  # Another request's receipt, or one in a state no job has.
                  (ready, {"reply": "receipt", "id": 2, "state": "queued", "attempts": 0, "due": 0, "answer": None,
                           "cause": None}),

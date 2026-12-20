@@ -159,9 +159,10 @@ def payload_source():
     return origin
 
 
-def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model, request_uids):
+def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model, request_grant):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
-    make requests, and the expected sessionModel identity, OpenCode profile and proxy key."""
+    make requests, and the expected sessionModel identity, OpenCode profile and proxy key. request_grant is the
+    local request grant (engineer_model.LOCAL_REQUEST_UIDS) to publish, or None for none."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
         "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **payload_source()},
@@ -181,5 +182,6 @@ def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_mode
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
-        "requestAccounts": engineer["requestAccounts"], "requestOperatorUids": sorted({0, *request_uids}),
+        "requestAccounts": engineer["requestAccounts"],
+        **({engineer_model.LOCAL_REQUEST_UIDS: request_grant} if request_grant is not None else {}),
     }

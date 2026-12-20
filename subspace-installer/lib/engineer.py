@@ -19,9 +19,9 @@ import engineer_requests as intake
 from engineer_journal import Journal
 from engineer_launcher import check_model_settings
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
-                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PROXY, REAPPLY,
-                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState,
-                            Outcome, Repair, RepairStatus, ScanResult)
+                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, LOCAL_REQUEST_UIDS, OBSERVED,
+                            OFFICER_CHECK, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault,
+                            LockState, Outcome, Repair, RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report
 from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, flags, show, transient, unit_state
@@ -63,7 +63,7 @@ class EngineerConfig:
     pins: dict[str, str | None]
     # Root and accounts explicitly opted in through engineer.requestUsers; None, so local requests are off, if the
     # setting is missing or malformed, which stops nothing else.
-    request_operator_uids: frozenset | None
+    request_uids: frozenset | None
 
     @property
     def journal_path(self):
@@ -414,7 +414,7 @@ def load_config(path):
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
     return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout,
                           tuple(unit for unit in supported if unit not in SELF), skipped, pins,
-                          intake.operator_uids(data.get("requestOperatorUids")))
+                          intake.request_uids(data.get(LOCAL_REQUEST_UIDS)))
 
 
 def run_passes(engineer, once=False, sleep=time.sleep):
@@ -456,18 +456,16 @@ def status(args):
     config = load_config(args.config.resolve())
     try:
         summary = jobs.summary_at(config.journal_path)
-    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as error:
+    except (OSError, sqlite3.Error, ValueError) as error:
         summary = {"summaryError": f"Engineer journal summary unavailable ({type(error).__name__})"}
-    local = ({"state": "off", "error": intake.CONFIG_ERROR} if config.request_operator_uids is None else
-             {"state": intake.intake_state(intake.SOCKET)})
-    print(json.dumps({**summary, "skippedUnits": list(config.skipped_units), "localIntake": local}))
+    print(json.dumps({**summary, "skippedUnits": list(config.skipped_units),
+                      "localIntake": intake.describe(config.request_uids)}))
 
 
 def run(args):
     """The long-running service: local request intake beside the repair passes. Only it takes requests."""
     with opened(args.config.resolve()) as (config, db):
-        if config.request_operator_uids is not None:
-            intake.start(config.journal_path, config.request_operator_uids)
+        intake.start(config.journal_path, config.request_uids)
         run_passes(Engineer(db, Fleet(config), config))
 
 
