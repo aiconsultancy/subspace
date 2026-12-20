@@ -1,16 +1,16 @@
 """Write the local Engineer admission grant under the installer lock; the listener never imports this module."""
 
 import argparse
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, fields
+from enum import Enum, auto
 import json
 import os
 from pathlib import Path
-import pwd
 import stat
 import sys
 
-from agent_files import private_file
+from agent_files import MAX_BYTES, private_file
 import durable_file
 import engineer_grant as grant
 from engineer_model import STATE
@@ -39,8 +39,6 @@ def root_name(accounts):
 
 def fresh(users, accounts):
     """Resolve an operator's policy afresh, refusing aliases and missing accounts."""
-    if users is None:
-        return {}
     granted = {0: root_name(accounts)}
     for user in sorted(users - {granted[0]}):
         uid = people.linux_uid(user, "engineer.requestUsers", accounts)
@@ -55,8 +53,22 @@ def narrow(users, current):
     return {} if users is None else {uid: name for uid, name in current.items() if uid == 0 or name in users}
 
 
-def configured_requests(users, *, reapply, current, accounts):
-    if not reapply:
+class Publication(Enum):
+    Skip = auto()
+    Retain = auto()
+    Fresh = auto()
+
+
+def publication_plan(users, reapply, present, guarded):
+    if users is None or reapply:
+        return Publication.Retain if present or guarded else Publication.Skip
+    return Publication.Fresh
+
+
+def configured_requests(users, *, plan, current, accounts):
+    if plan is Publication.Skip:
+        return {}
+    if plan is Publication.Fresh:
         return fresh(users, accounts)
     return {uid: name for uid, name in narrow(users, current).items() if accounts.owns(uid, name)}
 
@@ -176,10 +188,8 @@ class Admission:
         if verified:
             check_eligible(verified, hosts)
 
-    def requests(self, users, hosts, *, reapply):
-        if users is None:
-            return {}
-        requests = configured_requests(users, reapply=reapply, current=self.current, accounts=self._accounts)
+    def requests(self, users, hosts, *, plan):
+        requests = configured_requests(users, plan=plan, current=self.current, accounts=self._accounts)
         if requests:
             check_eligible(requests, hosts)
             try:
@@ -189,35 +199,36 @@ class Admission:
                               f"{grant.LIMIT} bytes and name valid UIDs and accounts.") from None
         return requests
 
-    def publication(self, users, hosts, *, reapply, state):
+    def publication(self, users, plan, stage, *, state):
+        if plan is Publication.Skip:
+            return
+        if plan is Publication.Retain and not narrow(users, self.current):
+            replace({}, self.path)
+            return
+        hosts = read_rendered_hosts(stage)
         require(people.registrations(state, strict=True) == hosts.registered,
                 "The fleet's identity registry changed after render; rerun the installer.")
-        for group in vars(hosts).values():
-            for name, uid in group.items():
-                try:
-                    matches = pwd.getpwnam(name).pw_uid == uid
-                except KeyError:
-                    matches = False
-                require(matches, "A rendered service's passwd binding changed; rerun the installer.")
+        for name, uid in hosts.passwd_bound():
+            require(self._accounts.matches(uid, name), "A rendered service's passwd binding changed; rerun the installer.")
         self._check_retained(hosts)
-        return self.requests(users, hosts, reapply=reapply)
+        replace(self.requests(users, hosts, plan=plan), self.path)
+
+
+def grant_present(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 @contextmanager
 def pinned(path, *, lock=True, create=False):
-    """Pin a real install's retained grant and fail closed on errors; a plan cannot change it.
-
-    Callers keep Engineer preflight inside this boundary so an unreadable registration or failed sudo check cannot
-    leave the old admission grant open. Dashboard operator and listener checks are independent of admission.
-    """
+    """Pin a real install's retained grant and fail closed on errors; a plan cannot change it."""
     with ExitStack() as stack:
         might_admit, locked = True, False
         try:
-            try:
-                path.lstat()
-            except FileNotFoundError:
-                might_admit = False
-            present = might_admit
+            present = might_admit = grant_present(path)
             if lock and (present or create):
                 stack.enter_context(exclusive_lock(path))
                 locked = True
@@ -233,12 +244,29 @@ def pinned(path, *, lock=True, create=False):
             raise
 
 
+@contextmanager
+def guard_identity_error(path):
+    """Run identity work unlocked, but re-raise failures under the same fail-closed boundary."""
+    try:
+        yield
+    except BaseException:
+        with pinned(path):
+            raise
+
+
 def read_private_json(path):
     """Read an installer-staged input through a private, root-owned regular file."""
     try:
         return json.loads(private_file(path, owner=grant.OWNER).decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         raise Invalid("Cannot read the private staged Engineer admission inputs.") from None
+
+
+def private_json(name, data):
+    """Encode UTF-8 JSON within the same private file size limit the readers enforce."""
+    text = json.dumps(data, indent=2, ensure_ascii=True) + "\n"
+    require(len(text.encode("utf-8")) <= MAX_BYTES, f"The staged {name} exceeds {MAX_BYTES} bytes.")
+    return text
 
 
 def narrow_config(config, path):
@@ -265,8 +293,7 @@ def narrow_config(config, path):
 
 
 def record_rendered_hosts(stage, hosts):
-    data = asdict(hosts.identities)
-    durable_file.write_durable(stage / RENDERED_UIDS, json.dumps(data, sort_keys=True) + "\n", 0o600)
+    durable_file.write_durable(stage / RENDERED_UIDS, private_json(RENDERED_UIDS, asdict(hosts.identities)), 0o600)
 
 
 def read_rendered_hosts(stage):
@@ -280,18 +307,13 @@ def read_rendered_hosts(stage):
 
 
 def publish_stage(stage, *, reapply, state, path):
-    with pinned(path) as existing:
+    with guard_identity_error(path):
         fleet = read_private_json(stage / "fleet.json")
         require(isinstance(fleet, dict), "The staged fleet must be an object.")
         users = policy(fleet.get("engineer", {}))
-        no_grant_to_update = not existing.locked and not grant.guarded(path) and (users is None or reapply)
-        if no_grant_to_update:
-            return  # A fresh disabled install or retain-only reapply needs no lock or host lookups.
-        with (nullcontext(existing) if existing.locked else pinned(path, create=True)) as admission:
-            requests = {}
-            if users is not None and (not reapply or admission.current):
-                requests = admission.publication(users, read_rendered_hosts(stage), reapply=reapply, state=state)
-            replace(requests, path)
+        plan = publication_plan(users, reapply, grant_present(path), grant.guarded(path))
+    with pinned(path, create=plan is not Publication.Skip) as admission:
+        admission.publication(users, plan, stage, state=state)
 
 
 def finish(path):

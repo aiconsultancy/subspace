@@ -78,7 +78,6 @@ class GrantTests(unittest.TestCase):
             fresh_requests(cfg)
         with passwd({}), self.assertRaisesRegex(Invalid, "must name an existing Linux account"):
             fresh_requests(cfg)
-        self.assertEqual(admission.fresh(None, people.Accounts()), {})
         for users, message in (("maintainer", "must be an array"), (["ss-service"], "cannot name fleet service users"),
                                (["bad name"], "Linux username"), ([True], "Linux username")):
             with self.subTest(users=users), self.assertRaisesRegex(Invalid, message):
@@ -131,6 +130,23 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
     def publish(self, *args):
         return admission.main(["publish", str(self.root), *args], state=self.root)
 
+    def test_publication_plan_does_not_create_a_lock_to_skip(self):
+        plans = admission.Publication
+        enabled_users = frozenset()
+        for users, reapply, present, guarded, expected in (
+            (None, False, False, False, plans.Skip),
+            (enabled_users, True, False, False, plans.Skip),
+            (None, False, True, False, plans.Retain),
+            (enabled_users, True, False, True, plans.Retain),
+            (enabled_users, False, False, False, plans.Fresh),
+        ):
+            self.assertIs(admission.publication_plan(users, reapply, present, guarded), expected)
+        self.stage_policy([])
+        with patch.object(admission, "pinned", wraps=admission.pinned) as pinned:
+            self.publish("--reapply")
+        pinned.assert_called_once_with(self.path, create=False)
+        self.assertFalse(grant.lock_path(self.path).exists())
+
     def test_publishing_checks_registered_and_overlay_service_uids(self):
         cfg = enabled(requestUsers=["maintainer"])
         identity = self.root / "identity"
@@ -165,8 +181,8 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
             inputs = people.HostInputs(("fixture-service",), ("fixture-service",), "fixture-service")
             exclusions = people.resolve(inputs, state=self.root, strict=True, accounts=people.Accounts())
         lookup.assert_called_once_with("fixture-service")
-        self.assertEqual((exclusions.proxies, exclusions.overlays, exclusions.gateway.pw_uid),
-                         ({1700}, {"fixture-service": 1700}, 1700))
+        self.assertEqual((exclusions.identities.proxies, exclusions.identities.overlays, exclusions.gateway_passwd.pw_uid),
+                         ({"fixture-service": 1700}, {"fixture-service": 1700}, 1700))
 
     def test_identity_registry_is_strict_except_on_a_plan(self):
         self.assertEqual(people.registrations(self.root, strict=True), {})
@@ -187,7 +203,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
                   patch.object(admission, "pinned", wraps=admission.pinned) as pinned,
                   patch.object(admission, "fresh", side_effect=AssertionError("resolved a requester")),
                   patch.object(people, "resolve", return_value=people.HostPeople(
-                      people.ServiceIdentities({}, {}, {}, {}, {}), None, {})) as resolve,
+                      people.ServiceIdentities({}, {}, {}, {}, {}), None)) as resolve,
                   patch.object(runtime, "provision_accounts", side_effect=Invalid("provisioning sentinel")),
                   self.assertRaisesRegex(Invalid, "provisioning sentinel")):
                 runtime.render(cfg, {}, install=install)
@@ -241,8 +257,8 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         with passwd({"maintainer": 1700}):
             args = {"current": admission.retained_file(self.path), "accounts": people.Accounts()}
             users = frozenset({"maintainer"})
-            self.assertEqual(admission.configured_requests(users, reapply=True, **args), {0: "root"})
-            fresh = admission.configured_requests(users, reapply=False, **args)
+            self.assertEqual(admission.configured_requests(users, plan=admission.Publication.Retain, **args), {0: "root"})
+            fresh = admission.configured_requests(users, plan=admission.Publication.Fresh, **args)
             with admission.exclusive_lock(self.path):
                 admission.replace(fresh, self.path)
             self.assertTrue(grant.guarded(self.path))
@@ -296,6 +312,67 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         with passwd({runtime.PROXY: 1801, "maintainer": 1700}), self.assertRaisesRegex(Invalid, "passwd binding changed"):
             self.publish()
         self.assertTrue(grant.guarded(self.path))
+
+    def test_publication_keeps_the_uid_reserved_after_its_account_is_deleted(self):
+        cfg = enabled(requestUsers=["maintainer"])
+        identity = self.root / "identity"
+        identity.mkdir()
+        (identity / "ss-retired").write_text("1800\n")
+        with passwd({"ss-retired": 1800}):
+            admission.record_rendered_hosts(self.root, self.hosts(cfg))
+        self.stage_policy(["maintainer"])
+        with passwd({"maintainer": 1700}):
+            self.publish()
+            admission.finish(self.path)
+        self.assertEqual(grant.effective(self.path), {0: "root", 1700: "maintainer"})
+        self.stage_policy(["maintainer", "recycled"])
+        with passwd({"maintainer": 1700, "recycled": 1800}), self.assertRaisesRegex(Invalid, "service.*UIDs cannot be"):
+            self.publish()
+        self.assertEqual(grant.effective(self.path), {0: "root"})
+
+    def test_registry_read_failure_during_provisioning_guards_a_preflighted_grant(self):
+        cfg = enabled(requestUsers=["maintainer"])
+        identity = self.root / "identity"
+        identity.mkdir()
+        user, home = runtime.gateway_account()
+        record = identity / user
+        record.write_text("1800\n")
+        self.path.write_text(GRANT_TEXT)
+        with (passwd({"maintainer": 1700, user: 1800}), patch.object(runtime, "check_network_hosts"),
+              patch.object(runtime, "directory")):
+            runtime.preflight_hosts(cfg)
+            self.assertEqual(grant.effective(self.path), {0: "root", 1700: "maintainer"})
+            with patch.object(people, "registered_uid", side_effect=OSError(errno.EIO, "fixture registry read")), \
+                    self.assertRaisesRegex(OSError, "fixture registry read"):
+                runtime.account(user, home)
+        self.assertEqual(grant.effective(self.path), {0: "root"})
+
+    def test_prepare_rejects_an_oversize_staged_fleet_before_preflight(self):
+        config, secrets = self.root / "config.json", self.root / "secrets.json"
+        write_json(config, {"fixture": "a" * (1024 * 1024)})
+        write_json(secrets, {})
+        with (patch.object(runtime, "validate", return_value={"irc": {"mode": "remote"}}),
+              patch.object(runtime, "prepare_engineer") as preflight,
+              self.assertRaisesRegex(Invalid, "staged fleet.json exceeds 1048576 bytes")):
+            runtime.main(["prepare", str(config), str(secrets), str(self.root), "", "false"])
+        preflight.assert_not_called()
+        self.assertFalse(self.inputs.exists())
+
+    def test_deleted_grant_is_replaced_not_unreadable(self):
+        self.path.write_text(GRANT_TEXT)
+        lstat = Path.lstat
+
+        def deleted(path):
+            if path == self.path:
+                path.unlink()
+            return lstat(path)
+
+        with patch.object(Path, "lstat", deleted):
+            self.assertEqual(grant.effective(self.path), {})
+        self.path.write_text(GRANT_TEXT)
+        with self.assertRaisesRegex(OSError, "caller failure") as stopped, grant._read_file(self.path):
+            raise OSError("caller failure")
+        self.assertNotIsInstance(stopped.exception, grant.GrantUnreadable)
 
     def test_reinstall_restores_service_readability_without_changing_the_grant(self):
         self.stage_policy(["maintainer"])

@@ -3023,7 +3023,7 @@ class OfficerSlackTests(unittest.TestCase):
         with patch.object(runtime.pwd, "getpwnam", return_value=account), patch.object(runtime.pwd, "getpwuid", return_value=account):
             cfg = validate(self.config, self.secrets)
             hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=False, accounts=people.Accounts())
-            uids = hosts.proxies
+            uids = set(hosts.identities.proxies.values())
             self.assertEqual(uids, {901})
             rules = runtime.network.rules({"proxy": 8317, "agentsview": 8080}, [], {800}, 850, clients={"proxy": uids})
             self.assertIn('tcp dport 8317 meta skuid != { 0, 800, 901 }', rules)

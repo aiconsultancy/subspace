@@ -73,19 +73,15 @@ class ServiceIdentities:
     overlays: dict[str, int]
     gateway: dict[str, int]
 
+    def passwd_bound(self):
+        """Current bindings, not registry reservations, which also cover accounts that no longer exist."""
+        return (pair for group in (self.fleet, self.proxies, self.overlays, self.gateway) for pair in group.items())
+
+
 @dataclass(frozen=True)
 class HostPeople:
     identities: ServiceIdentities
-    gateway: struct_passwd | None
-    bindings: dict[str, int]
-
-    @property
-    def proxies(self):
-        return set(self.identities.proxies.values())
-
-    @property
-    def overlays(self):
-        return self.identities.overlays
+    gateway_passwd: struct_passwd | None
 
 
 def inputs(cfg, services=()):
@@ -102,7 +98,7 @@ def resolve(host_inputs, *, state, strict, accounts):
     active = {user: linux_uid(user, "fleet service account", accounts) for user in host_inputs.services}
     identities = ServiceIdentities(registrations(state, strict=strict), active, proxies, overlays,
                                    {host_inputs.gateway: gateway.pw_uid} if gateway is not None else {})
-    return HostPeople(identities, gateway, active)
+    return HostPeople(identities, gateway)
 
 
 def operator_uids(users) -> set[int]:
@@ -133,13 +129,15 @@ def gateway_account(user, accounts):
 
 def check_separation(hosts, operators):
     """Keep fleet and network roles separate, independent of host I/O."""
-    registered = set(hosts.identities.registered.values()) | set(hosts.identities.fleet.values())
-    require(not operators & (registered | hosts.proxies),
+    identities = hosts.identities
+    registered = set(identities.registered.values()) | set(identities.fleet.values())
+    proxies = set(identities.proxies.values())
+    require(not operators & (registered | proxies),
             "Fleet service and model proxy UIDs cannot be operators.")
-    require(not hosts.proxies & registered, "Fleet service UIDs cannot be model proxy accounts.")
-    if hosts.gateway is not None:
-        require(hosts.gateway.pw_uid not in {0, *operators, *hosts.proxies, *registered,
-                                            *hosts.overlays.values()},
+    require(not proxies & registered, "Fleet service UIDs cannot be model proxy accounts.")
+    if hosts.gateway_passwd is not None:
+        require(hosts.gateway_passwd.pw_uid not in {0, *operators, *proxies, *registered,
+                                                   *identities.overlays.values()},
                 "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
 
 

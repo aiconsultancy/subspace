@@ -355,6 +355,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_render_only_takes_a_stage_and_prune(self):
         with patch.object(runtime, "read_json", return_value={}), patch.object(runtime, "validate") as check, \
+                patch.object(runtime.engineer_admission, "read_private_json", return_value={}) as staged, \
                 patch.object(runtime, "installed_fleet_config", return_value=(None, None)), \
                 patch.object(runtime, "render") as render, patch.object(runtime, "captain_roots", return_value={}), \
                 patch.multiple(runtime, require_usage_guard_source=DEFAULT, require_fleet_chat_source=DEFAULT,
@@ -364,6 +365,7 @@ class SettingsTests(unittest.TestCase):
             check.return_value = {**enabled(), "incidentMonitoring": [], "agentDispatch": None}
             runtime.main(["render", "--stage", "/tmp/stage", "false"])
             self.assertIs(render.call_args.args[2], False)
+            staged.assert_called_once_with(Path("/tmp/stage/fleet.json"))
             runtime.main(["render", "--stage", "/tmp/stage", "true"])
             self.assertIs(render.call_args.args[2], True)
             for argv in (["fleet.json", "secrets.json", "true"], ["--stage", "/tmp/stage"]):
@@ -561,7 +563,7 @@ class SudoTests(unittest.TestCase):
         cfg = validate(example_config(), officer_secrets(), check_files=False)
         with patch.object(runtime, "check_crew_ids", side_effect=Invalid("fixture failure")), \
                 patch.object(people, "resolve", return_value=people.HostPeople(
-                    people.ServiceIdentities({}, {}, {}, {}, {}), None, {})):
+                    people.ServiceIdentities({}, {}, {}, {}, {}), None)):
             with self.assertRaisesRegex(Invalid, "fixture failure"):
                 runtime.render(cfg, {})
             self.assertFalse(self.rule.exists())

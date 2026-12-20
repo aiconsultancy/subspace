@@ -172,16 +172,17 @@ def _read_file(path):
                 raise ValueError("The local request grant cannot be a symbolic link") from None
         raise GrantUnreadable("Cannot open the local request grant") from error
     try:
-        info = os.fstat(fd)
-        if not root_protected(info):
-            raise ValueError("The local request grant must be a protected regular file owned by root")
-        with os.fdopen(fd, "rb", closefd=False) as stream:
-            raw = stream.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("The local request grant is too large")
+        try:
+            info = os.fstat(fd)
+            if not root_protected(info):
+                raise ValueError("The local request grant must be a protected regular file owned by root")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                raw = stream.read(LIMIT + 1)
+            if len(raw) > LIMIT:
+                raise ValueError("The local request grant is too large")
+        except OSError as error:
+            raise GrantUnreadable("Cannot read the local request grant") from error
         yield decode(raw.decode("utf-8")), info
-    except OSError as error:
-        raise GrantUnreadable("Cannot read the local request grant") from error
     finally:
         os.close(fd)
 
@@ -206,6 +207,12 @@ def effective(path):
         if guarded(path):
             return {0: grant[0]} if 0 in grant else {}
         # Pin the inode through the guard check: a replaced provisional grant must not admit anyone.
-        if not os.path.samestat(info, path.lstat()):
+        try:
+            current = path.lstat()
+        except FileNotFoundError:
+            return {}  # Unlinked after it was opened: the pinned inode is no longer the current grant.
+        except OSError as error:
+            raise GrantUnreadable("Cannot verify the current local request grant") from error
+        if not os.path.samestat(info, current):
             return {}
         return grant

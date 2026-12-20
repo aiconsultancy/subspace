@@ -423,6 +423,7 @@ class InstalledFleet(unittest.TestCase):
         # but keep real lookup failures for operator names and preserve explicitly mocked passwd entries.
         self.service_uids, linux_uid = {}, runtime.people.linux_uid
         self.start(patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()))
+        self.start(patch.object(runtime.engineer_grant, "OWNER", os.getuid()))
 
         def fixture_uid(user, label, accounts):
             try:
@@ -841,7 +842,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(json.loads(edited.read_text())["operatorUsers"], ["not-in-passwd"])
         record = stage / runtime.engineer_admission.RENDERED_UIDS
         rendered = json.loads(record.read_text())
-        bindings = runtime.render_firewall.call_args.args[2].bindings
+        bindings = runtime.render_firewall.call_args.args[2].identities.fleet
         self.assertEqual(rendered, {"registered": {"ss-legacy": 1900}, "fleet": bindings,
                                     "proxies": {}, "overlays": {}, "gateway": {}})
         self.assertIsNone(runtime.render_firewall.call_args.args[4].collector)
@@ -1076,6 +1077,26 @@ class InstalledFleet(unittest.TestCase):
                                side_effect=lambda url, _password: servers[int(url.rsplit(":", 1)[1])])
         self.start(clients)
         return servers
+
+    def test_staged_commission_guards_requests_if_engineer_registration_is_unreadable(self):
+        self.commission_setup("ouzel")
+        stage = self.state / "stage"
+        stage.mkdir(mode=0o700)
+        for name in ("fleet.json", "secrets.json", "extra-secrets.json"):
+            data = json.loads((self.etc / name).read_text())
+            if name == "fleet.json":
+                data["engineer"] = {"enabled": True, "account": "fixture-engineer"}
+            (stage / name).write_text(json.dumps(data))
+            (stage / name).chmod(0o600)
+        grant = runtime.engineer_grant
+        path = self.etc / grant.FILENAME
+        path.write_text(grant.encode({0: "root", 1700: "maintainer"}))
+        user, _ = runtime.engineer_account()
+        with (passwd({user: 1800}), patch.multiple(grant, PATH=path, engineer_gid=os.getgid),
+              patch.object(runtime.people, "registered_uid", side_effect=OSError("fixture read failed")),
+              self.assertRaisesRegex(runtime.Invalid, "Cannot read the registration")):
+            runtime.commission(False, stage=stage)
+        self.assertEqual(grant.effective(path), {0: "root"})
 
     def test_one_failing_captain_does_not_hold_back_the_others(self):
         servers = self.commission_setup("ouzel", "vireo")
