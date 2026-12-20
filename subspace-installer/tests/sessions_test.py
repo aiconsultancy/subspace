@@ -1421,8 +1421,9 @@ class InstalledFleet(unittest.TestCase):
         runtime.validate({**config, "stargate": {}}, secrets)
         cfg = runtime.validate(config, secrets)
         with self.assertRaisesRegex(runtime.Invalid, "needs the fleet's enrolment token"):
-            runtime.extra_snapshot(cfg, None, {}, False)
-        self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["tokens"], extra["tokens"])
+            runtime.extra_snapshot(cfg, None, {}, False, installed=None, deferred=False)
+        snapshot = runtime.extra_snapshot(cfg, None, extra, False, installed=None, deferred=False)
+        self.assertEqual(snapshot["tokens"], extra["tokens"])
         with patch.object(runtime, "stargate_has_subspace_agents", return_value=False), \
                 self.assertRaisesRegex(runtime.Invalid, "has not got it"):
             runtime.render(cfg, extra)
@@ -1738,17 +1739,19 @@ class InstalledFleet(unittest.TestCase):
         cfg = runtime.validate(config, private)
         self.assertFalse(cfg["usageGuard"]["enabled"])
         self.assertIn("share the gateway user", runtime.usage_guard_line(cfg["usageGuard"], cfg["members"][0]))
-        self.assertNotIn("proxy-management-key", runtime.extra_snapshot(cfg, None, {}, False)["tokens"])
+        snapshot = runtime.extra_snapshot(cfg, None, {}, False, installed=None, deferred=False)
+        self.assertNotIn("proxy-management-key", snapshot["tokens"])
 
     def test_usage_guard_mints_a_management_key_once_and_keeps_it_on_upgrade(self):
         config, private = crew_fleet("ouzel")
         cfg = runtime.validate(config, private)
-        first = runtime.extra_snapshot(cfg, None, {}, False)
+        first = runtime.extra_snapshot(cfg, None, {}, False, installed=None, deferred=False)
         key = first["tokens"]["proxy-management-key"]
         self.assertRegex(key, r"^[a-f0-9]{64}$")
         self.assertNotEqual(key, private["proxyKey"])
-        self.assertEqual(runtime.extra_snapshot(cfg, None, first, False)["tokens"]["proxy-management-key"], key)
-        self.assertNotEqual(runtime.extra_snapshot(cfg, None, first, True)["tokens"]["proxy-management-key"], key)
+        for prune, kept in ((False, True), (True, False)):
+            again = runtime.extra_snapshot(cfg, None, first, prune, installed=None, deferred=False)
+            self.assertEqual(again["tokens"]["proxy-management-key"] == key, kept)
 
     def test_memory_limits_reach_every_unit_and_hand_made_ones_stay_and_are_reported(self):
         config, secrets = crew_fleet("ouzel", "vireo")

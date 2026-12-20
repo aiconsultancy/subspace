@@ -106,8 +106,12 @@ restarts the services that use it.
 `--dry-run` requires Python 3 and validates the inputs without changing the
 installed fleet. `--no-systemd` prepares units and validates configuration and
 Compose without activating systemd services or writing to the Subspace API.
-When PID 1 is systemd, `--no-systemd` requires the candidate to keep the Chief
-Engineer enabled and cannot be used with `uninstall`.
+When PID 1 is systemd, `--no-systemd` (install, upgrade or `uninstall`) is
+refused before anything changes while the [Chief Engineer](#chief-engineer) is
+installed or the config enables it: a running Engineer would act on the staged
+files. Run without `--no-systemd`, or turn the Engineer off with a normal run
+first. With the Engineer neither installed nor enabled, `--no-systemd` works
+as it always has.
 
 ### Model provider sign-in
 
@@ -2379,8 +2383,10 @@ CLIProxyAPI and the collector. The installer keeps it within the proxy's
 trust boundary. It stages both configurations, stops collection before
 replacing them, then restarts CLIProxyAPI and the collector timer together.
 
-On an existing systemd fleet, a `--no-systemd` upgrade that keeps the Chief
-Engineer enabled leaves the new proxy and collector configuration staged. To activate it manually,
+On an existing systemd fleet without the Chief Engineer, a successful
+`--no-systemd` run leaves the new proxy and collector configuration staged
+(with the Engineer installed or enabled, `--no-systemd` is refused). To
+activate it manually,
 reload the unit definitions, apply the staged files, and restart the
 firewall, proxy, collector timer and gateway in one operation. This loads
 the collector's firewall rule and switches the gateway to snapshots when
@@ -3132,17 +3138,19 @@ since it began recording them in the credential cache: choose an unused name.
 The installer never reads Ergo's own accounts, so a name seeded before that
 record existed is not caught; choose one no account has used.
 
-On remote IRC, register the account, grant it the channel and supply its password
-in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`). Use a distinct remote
-password. Even after pruning, the installer refuses a password used on local IRC
-or the last remote password if it belonged to a different endpoint or account.
+On remote IRC, register the account, grant it the channel and supply its
+password in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`). Use a
+distinct remote password. Even after pruning, the installer refuses a password
+used on local IRC or the last remote password if it belonged to a different
+endpoint or account.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
 **The account has general, passwordless sudo on the VM and is
 root-equivalent.** The installer installs `sudo` if missing. Plan and prepare
 refuse an account that is not this fleet's or whose primary group is not the
-dedicated `ss-fleet-engineer` group. The installer rechecks the group before publishing the settings.
+dedicated `ss-fleet-engineer` group. The installer rechecks the group before
+publishing the settings.
 Plan and prepare also check an existing `/etc/sudoers`,
 and that `/opt/subspace/bootstrap`, which a reapply runs, is root's alone, has
 an executable `install.sh` and matches the payload being installed file for
@@ -3160,18 +3168,23 @@ preparation succeeds, before installing fleet packages or fetching checkouts.
 to sudo groups. Installing `sudo` activates the distribution's stock
 `%sudo` and `%admin` rules for existing members. The
 [privacy audit](../INSTALL.md#check-that-the-fleet-is-private) flags a present
-rule if it has changed, `/etc/sudoers` does not include it, or the Engineer is off
-or its service is absent. It also checks the registered account and its dedicated
-primary group, and verifies that the Engineer can run one command through sudo
-without a password. `/etc/subspace-fleet/engineer.json` gives the Engineer its
-components' sources, its units and its IRC sign-in. Only root and the Engineer's dedicated group can read it.
-When PID 1 is systemd, an Engineer-off install or an uninstall with `--no-systemd` is refused before changing the
-fleet. Run without `--no-systemd` so the installer can retire the units before removing the settings.
+rule if it has changed, `/etc/sudoers` does not include it, or the Engineer is
+off or its service is absent. It also checks the registered account and its
+dedicated primary group, and verifies that the Engineer can run one command
+through sudo without a password. `/etc/subspace-fleet/engineer.json` gives the
+Engineer its components' sources, its units and its IRC sign-in. Only root and
+the Engineer's dedicated group can read it: the installer publishes it without
+any access ACL, and replaces an installed copy that has one. When PID 1 is
+systemd, `--no-systemd` (install, upgrade or uninstall) is refused before
+anything changes while the Engineer is installed or the config enables it, as a
+running Engineer would act on the staged files. Run without `--no-systemd`, or
+turn the Engineer off with a normal run first.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
 and depends on no other fleet service. The installer starts its units right
 after verifying sudo, or stops, disables and removes them when the Engineer is
-off, before it checks the rest of the fleet. `subspace-fleet-engineer-daily.timer`
-runs the same check daily, even if the service has stopped.
+off, before it checks the rest of the fleet.
+`subspace-fleet-engineer-daily.timer` runs the same check daily, even if the
+service has stopped.
 
 ## Crew quota
 

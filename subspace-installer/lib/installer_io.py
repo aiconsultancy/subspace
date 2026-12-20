@@ -1,5 +1,6 @@
 """Lightweight filesystem and process helpers shared by the installer and its checks."""
 
+import errno
 import os
 from pathlib import Path
 import stat
@@ -97,9 +98,26 @@ def publish(staged, path, *, durable):
         fsync_directory(path.parent)
 
 
-def install_text(path, content, mode, uid, gid, *, durable, before_publish=None):
-    """Stage a changed file under a dotted name, optionally act on it, then publish it atomically."""
-    if installed_exactly(path, content, mode, uid, gid):
+# A file's POSIX access ACL, which can give a reader its mode bits do not show.
+ACCESS_ACL = "system.posix_acl_access"
+NO_XATTRS = {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
+def has_access_acl(path):
+    try:
+        os.getxattr(path, ACCESS_ACL, follow_symlinks=False)
+    except OSError as error:
+        if error.errno in NO_XATTRS:
+            return False
+        raise
+    return True
+
+
+def install_text(path, content, mode, uid, gid, *, durable, before_publish=None, no_acl=False):
+    """Stage a changed file under a dotted name, optionally act on it, then publish it atomically. With no_acl, the
+    published file carries no access ACL (one a default ACL gave the staged file is removed), and an installed file
+    that has one is replaced, never kept."""
+    if installed_exactly(path, content, mode, uid, gid) and not (no_acl and has_access_acl(path)):
         return
     temp = None
     try:
@@ -112,6 +130,9 @@ def install_text(path, content, mode, uid, gid, *, durable, before_publish=None)
             if durable:
                 stream.flush()
                 os.fsync(stream.fileno())
+        if no_acl and has_access_acl(temp):
+            os.removexattr(temp, ACCESS_ACL)
+            os.chmod(temp, mode)  # The ACL's mask, not the mode asked for, showed as the group bits.
         if before_publish is not None:
             before_publish(temp)
         publish(temp, path, durable=durable)

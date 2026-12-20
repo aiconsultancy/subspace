@@ -2,6 +2,7 @@
 """The Engineer's validated configuration, IRC credentials and service settings."""
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -37,6 +38,11 @@ def enabled(irc=None, **settings):
 
 LOCAL_IRC = {"mode": "local", "allowedAccounts": ["operator"], "auth": "password",
              "compose": {"operator": "ircop", "ref": "1" * 40}}
+
+
+def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=False):
+    """runtime.extra_snapshot, whose installed and deferred are required keywords, with the tests' defaults."""
+    return runtime.extra_snapshot(cfg, directory, previous, prune, installed=installed, deferred=deferred)
 
 
 class ConfigTests(unittest.TestCase):
@@ -110,7 +116,7 @@ class CredentialTests(unittest.TestCase):
         path.chmod(0o600)
 
     def snapshot(self, cfg, previous=None, *, prune=False, supplied=False, installed=None):
-        return runtime.extra_snapshot(cfg, self.secrets if supplied else None, {"engineer": previous or {}}, prune,
+        return extra_snapshot(cfg, self.secrets if supplied else None, {"engineer": previous or {}}, prune,
                                       installed)["engineer"]
 
     def test_local_passwords_survive_prune_disabling_and_switching_accounts(self):
@@ -185,10 +191,10 @@ class CredentialTests(unittest.TestCase):
             with self.assertRaisesRegex(runtime.installer_io.Deferred, "real run checks: Cannot read the protected"):
                 runtime.read_protected_cache(path)
         # main prints the deferral and passes None: nothing cached is resolved, but a supplied file is still checked.
-        self.assertEqual(runtime.extra_snapshot(self.remote, None, {}, False, deferred=True)["engineer"], {})
+        self.assertEqual(extra_snapshot(self.remote, None, {}, False, deferred=True)["engineer"], {})
         self.supply("x" * 300)
         with self.assertRaisesRegex(Invalid, "engineer IRC password"):
-            runtime.extra_snapshot(self.remote, self.secrets, {}, False, deferred=True)
+            extra_snapshot(self.remote, self.secrets, {}, False, deferred=True)
 
     def test_invalid_cached_credentials_raise_invalid(self):
         self.supply("fixture-remote-password")
@@ -200,7 +206,7 @@ class CredentialTests(unittest.TestCase):
                        {"lastRemote": {**last, "identity": {**identity, "port": True}}},
                        {"lastRemote": {**last, "digest": "0" * 64}}):
             with self.subTest(fields=type(record)), self.assertRaisesRegex(Invalid, "Invalid Chief Engineer credential cache"):
-                runtime.extra_snapshot(self.remote, None, {"engineer": record}, False)
+                extra_snapshot(self.remote, None, {"engineer": record}, False)
 
     def test_retired_local_names_cannot_be_claimed_even_with_engineer_off_and_pruning(self):
         cached = self.snapshot(self.local)
@@ -282,23 +288,23 @@ class CredentialTests(unittest.TestCase):
     def test_a_name_a_render_provisioned_is_never_a_first_claim(self):
         cfg = enabled(LOCAL_IRC, account="example-retired")
         with self.assertRaisesRegex(Invalid, "already held by another account of this fleet"):
-            runtime.extra_snapshot(cfg, None, {"engineer": {}, "provisionedLocalAccounts": ["example-retired"]},
+            extra_snapshot(cfg, None, {"engineer": {}, "provisionedLocalAccounts": ["example-retired"]},
                                    False)
         held = self.snapshot(cfg)
-        kept = runtime.extra_snapshot(cfg, None, {"engineer": held, "provisionedLocalAccounts": ["example-retired"]},
+        kept = extra_snapshot(cfg, None, {"engineer": held, "provisionedLocalAccounts": ["example-retired"]},
                                       True)
         self.assertEqual((kept["engineer"], kept["provisionedLocalAccounts"]), (held, ["example-retired"]),
                          "a name the Engineer holds keeps its password, and pruning keeps the record")
         for bad in ("example", ["Upper"], [7], ["two words"]):
             with self.subTest(bad=bad), self.assertRaisesRegex(Invalid, "Invalid provisioned local IRC accounts"):
-                runtime.extra_snapshot(cfg, None, {"provisionedLocalAccounts": bad}, False)
+                extra_snapshot(cfg, None, {"provisionedLocalAccounts": bad}, False)
 
     def test_a_persisted_null_engineer_entry_is_refused_not_deferred(self):
         for cfg in (self.local, {**self.local, "engineer": None}):
             with self.subTest(on=bool(cfg["engineer"])), \
                     self.assertRaisesRegex(Invalid, "Invalid Chief Engineer credential cache"):
-                runtime.extra_snapshot(cfg, None, {"engineer": None}, False)
-        self.assertEqual(runtime.extra_snapshot(self.local, None, {}, False, deferred=True)["engineer"], {}, "a deferral")
+                extra_snapshot(cfg, None, {"engineer": None}, False)
+        self.assertEqual(extra_snapshot(self.local, None, {}, False, deferred=True)["engineer"], {}, "a deferral")
 
     def test_a_supplied_local_password_is_refused_with_the_engineer_on_or_off(self):
         self.supply("fixture-local-password")
@@ -454,49 +460,122 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual((root / "retired-units").read_text().split(), sorted(units))
             self.assertTrue((root / "pending").exists())
 
-    def test_live_systemd_refuses_uninstall_and_engineer_off_before_installed_state_changes(self):
+    def test_the_engineers_unit_inventory_is_one_tuple(self):
+        files = engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
+                                            Path("/etc/subspace-fleet/engineer.json"), Path("/opt/subspace-fleet"))
+        self.assertEqual(tuple(files), engineer_install.UNITS)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            engineer_install.main(["units"])
+        self.assertEqual(tuple(output.getvalue().split()), engineer_install.UNITS)
+
+    def test_engineer_settings_never_keep_an_access_acl(self):
+        import struct
+        entry = lambda tag, perm, ident=0xFFFFFFFF: struct.pack("<HHI", tag, perm, ident)  # noqa: E731
+        # user::rw- user:<another>:r-- group::r-- mask::r-- other::---
+        acl = struct.pack("<I", 2) + entry(1, 6) + entry(2, 4, 65534) + entry(4, 4) + entry(0x10, 4) + entry(0x20, 0)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "engineer.json"
+            path.write_text("{}")
+            try:
+                os.setxattr(path, runtime.installer_io.ACCESS_ACL, acl)
+            except OSError:
+                self.skipTest("this filesystem keeps no POSIX ACLs")
+            ids = os.getuid(), os.getgid()
+            # The same bytes and mode, but an ACL that adds a reader: replaced, never kept.
+            path.chmod(0o640)
+            runtime.installer_io.install_text(path, "{}", 0o640, *ids, durable=False, no_acl=True)
+            self.assertFalse(runtime.installer_io.has_access_acl(path))
+            # A staged file a default ACL gave one loses it before it is published, with the mode asked for.
+            real = tempfile.NamedTemporaryFile
+
+            def acl_file(*args, **kwargs):
+                stream = real(*args, **kwargs)
+                os.setxattr(stream.name, runtime.installer_io.ACCESS_ACL, acl)
+                return stream
+
+            with patch.object(runtime.installer_io, "publish", wraps=runtime.installer_io.publish) as publish:
+                with patch.object(runtime.installer_io.tempfile, "NamedTemporaryFile", side_effect=acl_file):
+                    runtime.installer_io.install_text(path, '{"changed": true}', 0o640, *ids, durable=False,
+                                                      no_acl=True)
+            publish.assert_called_once()
+            self.assertFalse(runtime.installer_io.has_access_acl(path))
+            self.assertEqual(oct(path.stat().st_mode & 0o777), "0o640")
+
+    def test_no_systemd_beside_live_systemd_is_refused_only_with_the_engineer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            etc, units, drop_ins = root / "etc", root / "systemd", root / "sudoers.d"
+            for directory in (etc, units, drop_ins):
+                directory.mkdir()
+            off, on = root / "off.json", root / "on.json"
+            off.write_text(json.dumps({"engineer": {"enabled": False}}))
+            on.write_text(json.dumps({"engineer": {"enabled": True}}))
+
+            def allowed(*config):
+                try:
+                    engineer_install.main(["allow-no-systemd", *map(str, config)])
+                except SystemExit as stop:
+                    self.assertEqual(str(stop), f"subspace-fleet: {engineer_install.NO_SYSTEMD_REFUSED}")
+                    return False
+                return True
+
+            with patch.object(engineer_install, "SYSTEMD", units), \
+                    patch.object(engineer_install, "SUDOERS_D", drop_ins), \
+                    patch.object(engineer_install.installer_io, "ETC", etc):
+                # Neither installed nor enabled: --no-systemd works as on main, install and uninstall alike.
+                self.assertEqual((allowed(off), allowed()), (True, True))
+                # The candidate enables it.
+                self.assertFalse(allowed(on))
+                # It is installed, by any of its parts, whatever the candidate says.
+                for part in (units / engineer_install.ENGINEER_SERVICE, etc / "engineer.json",
+                             drop_ins / engineer_install.USER):
+                    with self.subTest(part=part.name):
+                        part.write_text("installed\n")
+                        self.assertEqual((allowed(off), allowed()), (False, False))
+                        part.unlink()
+        self.assertIn("run without --no-systemd, or turn the Engineer off with a normal run first",
+                      engineer_install.NO_SYSTEMD_REFUSED)
+
+    def test_a_waiting_run_takes_its_snapshot_and_systemd_check_under_the_lock(self):
         installer = Path(__file__).resolve().parents[1]
         script = (installer / "install.sh").read_text()
-        mode = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                       for name in ("snapshot_inputs", "systemd_running", "check_systemd_mode"))
+        lock = script.index('\nif ! "$dry_run"; then acquire_install_lock /run/lock/subspace-fleet.lock; fi\n')
+        self.assertLess(lock, script.index("\nsnapshot_inputs\n"))
         self.assertLess(script.index("\nsnapshot_inputs\n"), script.index("\ncheck_systemd_mode\n"))
-        self.assertLess(script.index("\ncheck_systemd_mode\n"), script.index("\nacquire_install_lock /run/"))
+        functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
+                            for name in ("acquire_install_lock", "snapshot_inputs", "systemd_running",
+                                         "check_systemd_mode"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "pid1").write_text("systemd\n")
-            installed, candidate = root / "engineer.json", root / "candidate.json"
-            installed.write_text('{"fixture": true}')
-            candidate.write_text('{"engineer": {"enabled": false}}')
-            body = r'''
-here=$1 action=$2 config=$3 no_systemd=true dry_run=false scratch=
-export TMPDIR=${config%/*}
+            config, lockfile = root / "fleet.json", root / "installer.lock"
+            config.write_text(json.dumps({"engineer": {"enabled": False}}))
+            body = r"""
+here=$1 action=upgrade config=$2 no_systemd=true dry_run=false scratch= wait_for_install_lock=true
+installer_lock_busy=false
+export TMPDIR=$3
 trap 'if [[ -n $scratch ]]; then rm -rf -- "$scratch"; fi' EXIT
 die() { printf '%s\n' "$*" >&2; exit 1; }
-''' + mode.replace("/proc/1/comm", str(root / "pid1")) + r'''
+python3() {  # engineer_install.py allow-no-systemd CONFIG, as the snapshot shows the candidate
+    if grep -q '"enabled": true' "$3"; then echo 'refused: the Chief Engineer is enabled' >&2; return 1; fi
+}
+""" + functions.replace("/proc/1/comm", str(root / "pid1")) + r"""
+acquire_install_lock "$4"
 snapshot_inputs
 check_systemd_mode
-printf 'mutation\n' > "$4"
-'''
-            for action in ("uninstall", "install", "upgrade"):
-                with self.subTest(action=action):
-                    result = subprocess.run(["bash", "-euc", body, "fixture", installer, action, candidate, installed],
-                                            capture_output=True, text=True, timeout=5)
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn("re-run without --no-systemd", result.stderr)
-                    self.assertEqual(installed.read_text(), '{"fixture": true}')
-                    self.assertEqual(sorted(path.name for path in root.iterdir()), ["candidate.json", "engineer.json", "pid1"])
-
-            # Both modes snapshot before prepare, even when the systemd-mode check need not read it.
-            allowed = body.rsplit("printf 'mutation", 1)[0] + r'''
-printf '{}' > "$3"
-python3 "$here/lib/engineer_install.py" require-enabled "$config"
-'''
-            for mode in ("true", "false"):
-                candidate.write_text('{"engineer": {"enabled": true}}')
-                result = subprocess.run(["bash", "-euc", allowed.replace("no_systemd=true", f"no_systemd={mode}"),
-                                         "fixture", installer, "upgrade", candidate, installed],
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
+printf 'mutation\n' > "$3/mutated"
+"""
+            with open(lockfile, "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                waiting = subprocess.Popen(["bash", "-euc", body, "fixture", installer, config, root, lockfile],
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                # While the second run waits, the installed definition turns the Engineer on.
+                config.write_text(json.dumps({"engineer": {"enabled": True}}))
+            _, stderr = waiting.communicate(timeout=10)
+            self.assertEqual(waiting.returncode, 1, stderr)
+            self.assertIn("the Chief Engineer is enabled", stderr)
+            self.assertFalse((root / "mutated").exists(), "refused before anything changes")
 
     def test_uninstall_retires_before_removing_settings_and_reads_both_final_entries(self):
         installer = Path(__file__).resolve().parents[1]
@@ -592,7 +671,7 @@ systemctl() {
         written = {}
         with patch.object(runtime, "write", lambda path, content, *_a, **_k: written.__setitem__(path.name, content)), \
                 patch.object(runtime, "directory", lambda *_args: None):
-            saved = runtime.extra_snapshot(cfg, None, {}, False)
+            saved = extra_snapshot(cfg, None, {}, False)
             password = EngineerCredentials.load(saved["engineer"]).password(cfg)
             extra = {}
             runtime.render_irc(cfg, {"example-engineer": password}, extra)
@@ -608,7 +687,7 @@ systemctl() {
         moved_cfg = validate(moved, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"},
                              check_files=False)
         with self.assertRaisesRegex(Invalid, "already held by another account of this fleet"):
-            runtime.extra_snapshot(moved_cfg, None, {"provisionedLocalAccounts": extra["provisionedLocalAccounts"]},
+            extra_snapshot(moved_cfg, None, {"provisionedLocalAccounts": extra["provisionedLocalAccounts"]},
                                    False)
         self.assertIn({"name": "example-engineer", "password": password},
                       json.loads(written["accounts.json"]))

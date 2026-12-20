@@ -9,7 +9,7 @@ import stat
 import sys
 from uuid import uuid4
 
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO
+from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO, UNITS
 from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
@@ -181,10 +181,10 @@ def keep_sudo():
 def guard_existing(state):
     """Verify an existing sudoers rule, without requiring an account when there is no rule."""
     if os.path.lexists(rule()):
-        require_identity_or_revoke(state)
+        verified_identity_or_revoke(state)
 
 
-def require_identity_or_revoke(state):
+def verified_identity_or_revoke(state):
     """Return whether the account is registered, revoking any rule if the account is absent or unverified."""
     ours = False
     try:
@@ -253,6 +253,19 @@ def unit_files(home, config, app):
     }
 
 
+# Where the installer writes unit files.
+SYSTEMD = Path("/etc/systemd/system")
+NO_SYSTEMD_REFUSED = ("The Chief Engineer is installed or this config enables it, and a running Engineer would act on "
+                      "the files --no-systemd stages: run without --no-systemd, or turn the Engineer off with a normal "
+                      "run first.")
+
+
+def installed():
+    """Whether any part of the Chief Engineer is installed: a unit file, its settings or its sudo rule."""
+    paths = [*(SYSTEMD / unit for unit in UNITS), installer_io.ETC / "engineer.json", rule()]
+    return any(os.path.lexists(path) for path in paths)
+
+
 def enabled(raw):
     """Whether the raw engineer section enables the service, off by default."""
     return boolean(mapping(raw, "engineer").get("enabled", False))
@@ -312,21 +325,21 @@ def main(argv, *, state=STATE):
         elif argv == ["guard"]:
             guard_existing(state)
         elif argv == ["units"]:
-            print(*unit_files(state / "engineer", installer_io.ETC / "engineer.json", installer_io.APP), sep="\n")
-        elif argv[:1] == ["require-enabled"] and len(argv) == 2:
-            config = mapping(json.loads(Path(argv[1]).read_text()), "fleet.json")
-            require(enabled(config.get("engineer", {})),
-                    'Cannot install with the Chief Engineer off while systemd is running; re-run without --no-systemd.')
+            print(*UNITS, sep="\n")
+        elif argv[:1] == ["allow-no-systemd"] and len(argv) <= 2:
+            candidate = argv[1:] and mapping(json.loads(Path(argv[1]).read_text()), "fleet.json")
+            require(not installed() and not (candidate and enabled(candidate.get("engineer", {}))),
+                    NO_SYSTEMD_REFUSED)
         elif argv == ["check-sudo"]:
             check_sudo()
         elif argv[:1] == ["inspect"] and len(argv) == 3:
             sudoers, drop_ins = map(Path, argv[1:])
             print(inspect_sudo(sudoers, drop_ins))
         else:
-            raise Invalid("Use engineer_install.py guard, identity, units, require-enabled CONFIG, check-sudo, "
+            raise Invalid("Use engineer_install.py guard, identity, units, allow-no-systemd [CONFIG], check-sudo, "
                           "or inspect SUDOERS DROP_INS.")
     except (OSError, ValueError) as error:
-        sys.exit(str(error))
+        sys.exit(f"subspace-fleet: {error}")
 
 
 if __name__ == "__main__":

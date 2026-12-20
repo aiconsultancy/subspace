@@ -94,6 +94,11 @@ def officer_secrets(*extra):
     }}
 
 
+def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=False):
+    """runtime.extra_snapshot, whose installed and deferred are required keywords, with the tests' defaults."""
+    return runtime.extra_snapshot(cfg, directory, previous, prune, installed=installed, deferred=deferred)
+
+
 class CrewMappingPolicyTests(unittest.TestCase):
     def test_only_the_rear_admiral_gets_the_tool_when_the_fleet_api_is_enabled(self):
         config = example_config()
@@ -221,11 +226,11 @@ class SiteTests(unittest.TestCase):
             "fleetId": "00000000-0000-4000-8000-000000000001", "apiOrigin": "https://api.example.com"}}]
         cfg = validate(config, officer_secrets())
         longest, longer = ({"tokens": {"proxy-management-key": "k" * size}} for size in (72, 73))
-        runtime.extra_snapshot(cfg, None, longest, False)
+        extra_snapshot(cfg, None, longest, False)
         with self.assertRaisesRegex(Invalid, "supply a proxy-management-key of 20 to 72"):
-            runtime.extra_snapshot(cfg, None, longer, False)
+            extra_snapshot(cfg, None, longer, False)
         # Without the paired panel the key is not hashed.
-        runtime.extra_snapshot({**cfg, "sites": []}, None, longer, False)
+        extra_snapshot({**cfg, "sites": []}, None, longer, False)
 
     def test_loopback_api_endpoints_are_read_the_same_way_everywhere(self):
         api = {"url": "http://[::1]:3000", "agentUrl": "http://localhost:3101", "agentMcpUrl": "http://127.0.0.1:3101/mcp"}
@@ -2905,40 +2910,40 @@ class OfficerSlackTests(unittest.TestCase):
     def test_tokens_come_from_each_officers_secrets_directory(self):
         cfg = validate(self.config, self.secrets)
         with self.assertRaisesRegex(Invalid, "Supply slack-app-token in captain ouzel's secrets directory"):
-            runtime.extra_snapshot(cfg, self.directory, {}, False)
+            extra_snapshot(cfg, self.directory, {}, False)
         self.token("ouzel", "slack-bot-token", "xoxb-1-fixture-ouzel")
         # Half of the pair is refused as well.
         with self.assertRaisesRegex(Invalid, "Supply slack-app-token in captain ouzel's secrets directory"):
-            runtime.extra_snapshot(cfg, self.directory, {}, False)
+            extra_snapshot(cfg, self.directory, {}, False)
         self.token("ouzel", "slack-app-token", "xapp-1-fixture-ouzel", 0o644)
         with self.assertRaisesRegex(ValueError, "owner-only"):
-            runtime.extra_snapshot(cfg, self.directory, {}, False)
+            extra_snapshot(cfg, self.directory, {}, False)
         self.token("ouzel", "slack-app-token", "xoxb-1-fixture-ouzel")
         with self.assertRaisesRegex(Invalid, "Invalid slack-app-token"):
-            runtime.extra_snapshot(cfg, self.directory, {}, False)
+            extra_snapshot(cfg, self.directory, {}, False)
         self.tokens()
-        extra = runtime.extra_snapshot(cfg, self.directory, {}, False)
+        extra = extra_snapshot(cfg, self.directory, {}, False)
         self.assertEqual(extra["slack"], {"ouzel": {"slack-app-token": "xapp-1-fixture-ouzel",
                                                     "slack-bot-token": "xoxb-1-fixture-ouzel", "appId": "AFIXTURE1"}})
         # An upgrade without a secrets directory keeps the installed tokens.
-        self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["slack"], extra["slack"])
+        self.assertEqual(extra_snapshot(cfg, None, extra, False)["slack"], extra["slack"])
         # Two officers cannot share a bot.
         self.config["rearAdmiral"]["slack"] = slack_settings("AFIXTURE2")
         self.token("atlas", "slack-app-token", "xapp-1-fixture-atlas")
         self.token("atlas", "slack-bot-token", "xoxb-1-fixture-ouzel")
         with self.assertRaisesRegex(Invalid, "own slack-bot-token"):
-            runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, {}, False)
+            extra_snapshot(validate(self.config, self.secrets), self.directory, {}, False)
         # Removing an officer's Slack keeps its tokens until they are pruned, and renders no bot.
         del self.config["rearAdmiral"]["slack"], self.config["captains"][0]["slack"]
         cfg = validate(self.config, self.secrets)
-        self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["slack"], extra["slack"])
-        self.assertEqual(runtime.extra_snapshot(cfg, self.directory, extra, True)["slack"], {})
+        self.assertEqual(extra_snapshot(cfg, None, extra, False)["slack"], extra["slack"])
+        self.assertEqual(extra_snapshot(cfg, self.directory, extra, True)["slack"], {})
         self.assertEqual(runtime.officer_slack_bot(cfg["members"][1], {"backend": {}}, extra["slack"]["ouzel"]),
                          (None, {}))
 
     def test_a_new_slack_app_needs_both_of_its_tokens(self):
         self.tokens()
-        installed = runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, {}, False)
+        installed = extra_snapshot(validate(self.config, self.secrets), self.directory, {}, False)
         # The officer moves to another Slack app and supplies only the new app-level token.
         self.config["captains"][0]["slack"] = slack_settings("AFIXTURE9")
         cfg = validate(self.config, self.secrets)
@@ -2948,13 +2953,13 @@ class OfficerSlackTests(unittest.TestCase):
         (fresh / "ouzel/slack-app-token").write_text("xapp-1-fixture-new\n")
         (fresh / "ouzel/slack-app-token").chmod(0o600)
         with self.assertRaisesRegex(Invalid, "slack-bot-token .*Slack app changed to AFIXTURE9, so both"):
-            runtime.extra_snapshot(cfg, fresh, installed, False)
+            extra_snapshot(cfg, fresh, installed, False)
         # Without any secrets directory the old app's tokens are not reused either.
         with self.assertRaisesRegex(Invalid, "Supply slack-app-token .*Slack app changed to AFIXTURE9"):
-            runtime.extra_snapshot(cfg, None, installed, False)
+            extra_snapshot(cfg, None, installed, False)
         (fresh / "ouzel/slack-bot-token").write_text("xoxb-1-fixture-new\n")
         (fresh / "ouzel/slack-bot-token").chmod(0o600)
-        replaced = runtime.extra_snapshot(cfg, fresh, installed, False)["slack"]["ouzel"]
+        replaced = extra_snapshot(cfg, fresh, installed, False)["slack"]["ouzel"]
         self.assertEqual(replaced, {"slack-app-token": "xapp-1-fixture-new", "slack-bot-token": "xoxb-1-fixture-new",
                                     "appId": "AFIXTURE9"})
         # The render never pairs a bot with tokens recorded for another app.
@@ -2966,7 +2971,7 @@ class OfficerSlackTests(unittest.TestCase):
         # Tokens installed before the app was recorded are kept for the configured app on an upgrade.
         legacy = {"slack": {"ouzel": {name: value for name, value in installed["slack"]["ouzel"].items()
                                       if name != "appId"}}}
-        self.assertEqual(runtime.extra_snapshot(cfg, None, legacy, False)["slack"]["ouzel"]["appId"], "AFIXTURE9")
+        self.assertEqual(extra_snapshot(cfg, None, legacy, False)["slack"]["ouzel"]["appId"], "AFIXTURE9")
 
     def test_the_bot_uses_the_irc_registrations_backend_and_pinned_session(self):
         self.config["captains"][0]["slack"] = slack_settings(mentionOnly=False)
@@ -3002,8 +3007,8 @@ class OfficerSlackTests(unittest.TestCase):
         self.token("ouzel", "slack-participant-authorization", "Bearer fixture-authorization")
         self.token("ouzel", "slack-decision-relay-token", "fixture-relay-token-123456789012345")
         cfg = validate(self.config, self.secrets)
-        installed = runtime.extra_snapshot(cfg, self.directory, {}, False)
-        self.assertEqual(runtime.extra_snapshot(cfg, None, installed, False), installed)
+        installed = extra_snapshot(cfg, self.directory, {}, False)
+        self.assertEqual(extra_snapshot(cfg, None, installed, False), installed)
         captain = cfg["members"][1]
         bot, environment = runtime.officer_slack_bot(captain, {"backend": {"url": "http://127.0.0.1:4097"}},
                                                      installed["slack"]["ouzel"])
@@ -3017,14 +3022,14 @@ class OfficerSlackTests(unittest.TestCase):
             with self.subTest(alias=alias), self.assertRaisesRegex(Invalid, "separate OpenCode engine"):
                 runtime.officer_slack_bot(captain, {"backend": {"url": alias}}, installed["slack"]["ouzel"])
         slack["decisionRelay"]["url"] = "https://relay.example.com:443/"
-        self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False), installed)
+        self.assertEqual(extra_snapshot(validate(self.config, self.secrets), None, installed, False), installed)
         slack["participants"]["backend"]["url"] = "http://127.0.0.1:4130"
         with self.assertRaisesRegex(Invalid, "Supply slack-participant-authorization"):
-            runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False)
+            extra_snapshot(validate(self.config, self.secrets), None, installed, False)
         with self.assertRaisesRegex(Invalid, "Replace slack-participant-authorization"):
-            runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
+            extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
         self.token("ouzel", "slack-participant-authorization", "Bearer fixture-rotated-authorization")
-        self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
+        self.assertEqual(extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
                          ["slack"]["ouzel"]["slack-participant-authorization"]["value"], "Bearer fixture-rotated-authorization")
         slack["participants"]["users"] = ["UFIXTURE1"]
         with self.assertRaisesRegex(Invalid, "operator users must be disjoint"):
@@ -4321,8 +4326,8 @@ class PayloadInstallTests(unittest.TestCase):
         script = (installer / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
-                                         "reload_pending_units", "validate_unit_names", "retire_unit_files",
-                                         "load_engineer_units", "start_engineer"))
+                                         "reload_pending_units", "activate_units", "validate_unit_names",
+                                         "retire_unit_files", "load_engineer_units", "start_engineer"))
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('\npython3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
@@ -4332,7 +4337,7 @@ class PayloadInstallTests(unittest.TestCase):
                                                     Path("/opt/subspace-fleet"))
         service, daily, timer = units = list(files)
         program = r"""
-app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false
+app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false units_reloaded=false
 here=$3 python=$4
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 python3() {
@@ -4379,8 +4384,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
         scenarios = {
             "on: enabled and restarted": dict(
                 on=True, loaded=active,
-                expected=["render", "daemon-reload", f"enable --no-reload {service} {timer}",
-                          f"restart {service} {timer}", "fleet-check"]),
+                expected=["render", "daemon-reload", f"enable --no-reload -- {service} {timer}",
+                          f"restart -- {service} {timer}", "fleet-check"]),
             "on: a failed render changes nothing": dict(on=True, render_status=74, expected=["render"], code=74),
             "on, --no-systemd": dict(on=True, no_systemd=True, expected=["render", "fleet-check"]),
             "off: retired, sockets and timers first": dict(
@@ -4491,11 +4496,11 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
-                                         "reload_pending_units", "validate_unit_names", "retire_unit_files",
-                                         "is_engineer_unit", "start_services"))
+                                         "reload_pending_units", "activate_units", "validate_unit_names",
+                                         "retire_unit_files", "is_engineer_unit", "start_services"))
         program = r"""
 etc=$1 state=$1 app=$1 no_systemd=false
-engineer_units=()
+engineer_unit_names=() units_reloaded=false
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 systemctl() { printf '%s\n' "$*" >> "$1.calls"; }
 python3() { printf 'python3 %s\n' "$*" >> "$etc/calls"; }
@@ -4525,7 +4530,7 @@ python3() { printf 'python3 %s\n' "$*" >> "$etc/calls"; }
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         cleanup = re.search(r"(?ms)^finish_install\(\) \{\n.*?^}\n", script).group(0)
         acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
-        self.assertIn(f"\nacquire_install_lock {installer_io.INSTALL_LOCK}\n", script)
+        self.assertIn(f'\nif ! "$dry_run"; then acquire_install_lock {installer_io.INSTALL_LOCK}; fi\n', script)
         program = ('scratch= impeccable_stage= installer_lock_busy=false wait_for_install_lock=false\n'
                    + cleanup + "trap finish_install EXIT\n" + acquire + 'acquire_install_lock "$1"\nexit 75\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "lock").open("w") as lock:
@@ -4811,7 +4816,7 @@ install_releases
     def test_sudo_tools_are_restored_and_the_policy_checked_before_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         block = re.search(r"(?ms)^prepare_engineer_sudo\(\) \{\n.*?^}\n", script).group(0)
-        lock = script.index(f"\nacquire_install_lock {installer_io.INSTALL_LOCK}\n")
+        lock = script.index(f'\nif ! "$dry_run"; then acquire_install_lock {installer_io.INSTALL_LOCK}; fi\n')
         self.assertLess(lock, script.index("\n    prepare_engineer_sudo\n    exit\n"))
         self.assertLess(script.index("\n    prepare_engineer_sudo\nelse\n"), script.index('install_file "$scratch/fleet.json"'))
         with tempfile.TemporaryDirectory() as folder:

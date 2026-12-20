@@ -14,6 +14,8 @@ REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
 DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
+# The Engineer's units, as engineer_install.unit_files renders them.
+UNITS = (ENGINEER_SERVICE, DAILY_CHECK, DAILY_TIMER)
 SUDO = ("/usr/bin/sudo", "-n")
 RUNUSER = "/usr/sbin/runuser"
 # Its daily timer is watched; the Engineer's own services are not repaired by it.

@@ -439,15 +439,16 @@ if jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2
 fi
 if "$engineer_installed"; then
     pass 'The Chief Engineer has an installed systemd service file.'
+    # engineer_install.py prefixes its errors as the installer's; a FAIL line says it without the prefix.
     if identity_result=$(python3 -B "$here/../lib/engineer_install.py" identity 2>&1); then
         pass "$identity_result"
     else
-        fail "$identity_result"
+        fail "${identity_result#subspace-fleet: }"
     fi
     if rule_result=$(python3 -B "$here/../lib/engineer_install.py" inspect "$sudoers" "$sudoers_d" 2>&1); then
         pass "$rule_result"
     else
-        fail "$rule_result"
+        fail "${rule_result#subspace-fleet: }"
     fi
     # Match engineer_install.py's effective-access probe timeout, separate from identity and rule inspection.
     if setsid -w timeout --signal=KILL 30s runuser -u ss-fleet-engineer -- sudo -n /bin/true </dev/null >/dev/null 2>&1; then

@@ -2269,8 +2269,9 @@ def mark_install_pending():
         (STATE / "pending").touch()
 
 
-def write(path, content, mode=0o600, group="root", *, pending=True, durable=False):
-    """Install a root-owned file, marking the install pending before publishing a change unless opted out."""
+def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, no_acl=False):
+    """Install a root-owned file, marking the install pending before publishing a change unless opted out; with
+    no_acl, without any access ACL (installer_io.install_text)."""
     uid = installer_io.ROOT_UID
     if group == "root":
         gid = installer_io.ROOT_GID
@@ -2278,7 +2279,7 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
         gid = group
     else:
         gid = grp.getgrnam(group).gr_gid
-    installer_io.install_text(path, content, mode, uid, gid, durable=durable,
+    installer_io.install_text(path, content, mode, uid, gid, durable=durable, no_acl=no_acl,
                               before_publish=(lambda _staged: mark_install_pending()) if pending else None)
 
 
@@ -2374,7 +2375,7 @@ def service_secrets(root, service, paths, *, optional):
     return files
 
 
-def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=False):
+def extra_snapshot(cfg, directory, previous, prune, *, installed, deferred):
     """Resolve supplied and cached service credentials. previous is the decoded protected cache (empty when a
     non-root plan defers the cache check); installed is the installed fleet.json,
     whose roles' IRC accounts (installed_irc_claims) are resolved only to decide a first local Engineer claim."""
@@ -5016,6 +5017,7 @@ def engineer_units(cfg, service_passwords, others):
     if not (engineer := cfg["engineer"]):
         return []
     user, home = engineer_install.USER, STATE / "engineer"
+    # account() provisions it; check_account below is the authoritative check of what was provisioned.
     account(user, home)
     files = engineer_install.unit_files(home, path, APP)
     account_name = engineer["account"]
@@ -5025,7 +5027,7 @@ def engineer_units(cfg, service_passwords, others):
                                          stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]))
     gid = engineer_install.check_account(STATE)
     require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
-    write(path, json_text(settings), 0o640, gid)
+    write(path, json_text(settings), 0o640, gid, no_acl=True)  # Its group alone reads it: no ACL may add a reader.
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)
     return list(files)
@@ -5347,7 +5349,7 @@ def before_engineer_render(cfg, install):
     if not cfg["engineer"]:
         engineer_install.revoke_sudo()
     else:
-        engineer_install.require_identity_or_revoke(STATE)
+        engineer_install.verified_identity_or_revoke(STATE)
         if install:
             engineer_install.check_sudo()
 
@@ -5355,7 +5357,7 @@ def before_engineer_render(cfg, install):
 def after_engineer_render(cfg, install):
     if not (cfg["engineer"] and install):
         return
-    require(engineer_install.require_identity_or_revoke(STATE),
+    require(engineer_install.verified_identity_or_revoke(STATE),
             "The Chief Engineer's account is missing; sudo was not granted.")
     require_bootstrap(installer_io.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256", installed=True)
     # Keep a published grant even if a later step fails, so the Engineer can repair that install.
@@ -6001,7 +6003,8 @@ def main(args):
             previous["slack"] = {saved_config["rearAdmiral"]["id"]: {
                 name: tokens.pop(name) for name in ("slack-app-token", "slack-bot-token") if name in tokens
             }}
-        extra = extra_snapshot(cfg, directory, previous, prune, saved_config, deferred=cache_input is DEFERRED)
+        extra = extra_snapshot(cfg, directory, previous, prune, installed=saved_config,
+                               deferred=cache_input is DEFERRED)
         bundles = irc_bundles(cfg, directory)
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
