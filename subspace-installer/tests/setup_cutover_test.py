@@ -45,6 +45,7 @@ class SetupCutoverTest(SourcePreflightCase):
     def test_warm_cache_only_reuses_the_verified_repo_and_pin(self):
         self.installed_fleet(self.commit)
         cached = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "cache")))
+        self.apply(cached)  # The unchanged repository and commit: its cache is reused offline.
         self.remotes[REPO] = self.root / "unreachable"
         with patch.object(source_tools, "CA_BUNDLE", self.root / "missing-ca"):
             source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit), dispatch=False,
@@ -64,6 +65,39 @@ class SetupCutoverTest(SourcePreflightCase):
             source_tools.verify_installed(FORK, self.commit, cached, bun_digest=BUN_DIGEST)
         self.install.assert_not_called()
         self.save.assert_not_called()
+
+    def switched_back(self):
+        """Install REPO at the commit, then FORK at the same commit, which is applied: (REPO's generation, FORK's)."""
+        self.installed_fleet(self.commit)
+        first = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
+        self.apply(first)
+        self.remotes[FORK] = self.repo
+        second = self.publish(self.build(stage_stargate(FORK, self.commit, self.root / "second")))
+        self.apply(second)
+        del self.fetches[:]
+        return first, second
+
+    def test_switching_back_proves_the_commit_at_a_repository_that_no_longer_serves_it(self):
+        first, second = self.switched_back()
+        self.remotes[REPO] = self.root / "unreachable"  # It stopped serving the commit; its old receipt remains.
+        before, selectors = self.snapshot(), sorted((runtime.APP / "src").glob("*.current"))
+        args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", self.commit])
+        with self.assertRaisesRegex(setup.SetupError, f"Could not fetch Stargate .*{re.escape(REPO)}"):
+            setup.setup(args)
+        self.assertNotIn(first.as_uri(), self.fetches, "the old generation is not the proof")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(sorted((runtime.APP / "src").glob("*.current")), selectors)
+        self.assertEqual(runtime.applied_stargate(), second)
+        self.install.assert_not_called()
+        self.save.assert_not_called()
+
+    def test_switching_back_to_a_repository_that_still_serves_the_commit_asks_it(self):
+        first, _ = self.switched_back()
+        source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit), dispatch=False,
+                                      directory=self.root / "back")
+        self.assertEqual((source.repo, source.ref), (REPO, self.commit))
+        self.assertEqual(self.fetches, [REPO])
+        self.assertNotIn(first.as_uri(), self.fetches)
 
     def test_rename_rejects_an_unavailable_pin_even_with_the_api_off(self):
         self.installed_fleet("a" * 40)
