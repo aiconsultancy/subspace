@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
 from install_ps1_fixture import posix_install_ps1  # noqa: E402
 import fleet_records  # noqa: E402
+import fleet_sections  # noqa: E402
 import fleet_setup  # noqa: E402
 import irc_accounts  # noqa: E402
 import network  # noqa: E402
@@ -125,7 +126,7 @@ StargateSource = fleet_setup.StargateSource
 
 
 def public_stargate(ref=runtime.STARGATE_REF, tag=None):
-    return StargateSource(runtime.STARGATE_REPO, ref, tag)
+    return StargateSource(fleet_sections.STARGATE_REPO, ref, tag)
 
 
 class UniverseAnswersTests(unittest.TestCase):
@@ -492,7 +493,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                     patch.object(fleet_setup, "run") as run, \
                     self.assertRaisesRegex(fleet_setup.SetupError, "requires a newer Stargate"):
                 fleet_setup.setup(args)
-            self.assertEqual(check.call_args.args[0]["stargate"], {"repo": runtime.STARGATE_REPO, "ref": "a" * 40})
+            self.assertEqual(check.call_args.args[0]["stargate"], {"repo": fleet_sections.STARGATE_REPO, "ref": "a" * 40})
             run.assert_not_called()
             self.assertEqual(list(Path(root).iterdir()), [])
 
@@ -688,7 +689,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                     self.assertRaisesRegex(fleet_setup.SetupError, "lacks scripts/officer-files.ts"):
                 fleet_setup.setup(args)
             fetch = next(call.args[0] for call in git.call_args_list if "fetch" in call.args[0])
-            self.assertEqual(fetch[-2:], [runtime.STARGATE_REPO, "a" * 40])
+            self.assertEqual(fetch[-2:], [fleet_sections.STARGATE_REPO, "a" * 40])
             api.assert_not_called()
             register.assert_not_called()
             self.assertEqual(list(Path(root).iterdir()), [])
@@ -778,7 +779,7 @@ class StargateRepositoryTests(unittest.TestCase):
 
     def test_public_repo_is_the_default_and_still_selects_latest(self):
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv), {})
-        self.assertEqual(answers["stargate"], {"repo": runtime.STARGATE_REPO, "ref": None})
+        self.assertEqual(answers["stargate"], {"repo": fleet_sections.STARGATE_REPO, "ref": None})
         self.assertEqual(fleet_setup.stargate_release(answers), public_stargate("b" * 40, "v0.60.0"))
         self.latest.assert_called_once_with()
 
@@ -838,8 +839,8 @@ class StargateRepositoryTests(unittest.TestCase):
     def test_switching_repositories_discards_the_old_pin_unless_given_a_new_one(self):
         source = {"repo": PRIVATE_STARGATE, "ref": "c" * 40}
         (self.installed / "fleet.json").write_text(json.dumps({"stargate": source}))
-        public = fleet_setup.parse_args([*self.argv, "--stargate-repo", runtime.STARGATE_REPO])
-        self.assertEqual(fleet_setup.gather(public, {})["stargate"], {"repo": runtime.STARGATE_REPO, "ref": None})
+        public = fleet_setup.parse_args([*self.argv, "--stargate-repo", fleet_sections.STARGATE_REPO])
+        self.assertEqual(fleet_setup.gather(public, {})["stargate"], {"repo": fleet_sections.STARGATE_REPO, "ref": None})
         another = "https://other.example.com/team/stargate.git"
         private = fleet_setup.parse_args([*self.argv, "--stargate-repo", another, "--stargate-ref", "d" * 40])
         self.assertEqual(fleet_setup.gather(private, {})["stargate"], {"repo": another, "ref": "d" * 40})
@@ -848,7 +849,7 @@ class StargateRepositoryTests(unittest.TestCase):
         (self.installed / "fleet.json").write_text(json.dumps({"stargate": {"ref": "d" * 40}}))
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv),
                                      {"stargate": {"repo": PRIVATE_STARGATE, "ref": "c" * 40}})
-        self.assertEqual(answers["stargate"], {"repo": runtime.STARGATE_REPO, "ref": "d" * 40})
+        self.assertEqual(answers["stargate"], {"repo": fleet_sections.STARGATE_REPO, "ref": "d" * 40})
         self.latest.assert_not_called()
 
     def test_migrates_the_legacy_public_pin_without_an_installed_definition(self):
@@ -860,14 +861,14 @@ class StargateRepositoryTests(unittest.TestCase):
         (self.installed / "fleet.json").write_text(json.dumps({"slug": "example-fleet"}))
         saved = {"stargate": {"repo": PRIVATE_STARGATE, "ref": "c" * 40}}
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv), saved)
-        self.assertEqual(answers["stargate"], {"repo": runtime.STARGATE_REPO, "ref": None})
+        self.assertEqual(answers["stargate"], {"repo": fleet_sections.STARGATE_REPO, "ref": None})
 
     def test_public_url_variants_share_the_installed_pin_and_allow_explicit_latest(self):
-        source = {"repo": runtime.STARGATE_REPO, "ref": "d" * 40}
+        source = {"repo": fleet_sections.STARGATE_REPO, "ref": "d" * 40}
         (self.installed / "fleet.json").write_text(json.dumps({"stargate": source}))
         for repo in ("https://github.com/aiconsultancy/stargate", "HTTPS://GITHUB.COM/aiconsultancy/stargate.git/"):
             with self.subTest(repo=repo):
-                self.assertTrue(runtime.is_public_stargate(repo))
+                self.assertTrue(fleet_sections.is_public_stargate(repo))
                 args = [*self.argv, "--stargate-repo", repo]
                 self.assertEqual(fleet_setup.gather(fleet_setup.parse_args(args), {})["stargate"], source)
                 latest = fleet_setup.parse_args([*args, "--stargate-ref", "latest"])
@@ -888,17 +889,17 @@ class StargateRepositoryTests(unittest.TestCase):
 
     def test_explicit_repository_can_replace_an_invalid_prior_repository_without_inheriting_its_pin(self):
         prior = {"repo": "ssh://git.example.com/team/stargate.git", "ref": "c" * 40}
-        source = fleet_setup.select_stargate_source(runtime.STARGATE_REPO, None, prior)
-        self.assertEqual(source, {"repo": runtime.STARGATE_REPO, "ref": None})
+        source = fleet_setup.select_stargate_source(fleet_sections.STARGATE_REPO, None, prior)
+        self.assertEqual(source, {"repo": fleet_sections.STARGATE_REPO, "ref": None})
         with self.assertRaisesRegex(fleet_setup.SetupError, "requires --stargate-ref <full SHA>"):
             fleet_setup.select_stargate_source(PRIVATE_STARGATE, None, prior)
         self.assertEqual(fleet_setup.select_stargate_source(PRIVATE_STARGATE, "b" * 40, prior),
                          {"repo": PRIVATE_STARGATE, "ref": "b" * 40})
 
     def test_bad_explicit_pin_uses_the_runtime_validation_error(self):
-        pin = {"repo": runtime.STARGATE_REPO, "ref": "main"}
+        pin = {"repo": fleet_sections.STARGATE_REPO, "ref": "main"}
         with self.assertRaisesRegex(runtime.Invalid, "Invalid Stargate source full commit SHA") as failure:
-            runtime.stargate_source(pin, runtime.STARGATE_REF, "Stargate source")
+            fleet_sections.stargate_source(pin, "Stargate source")
         with self.assertRaises(fleet_setup.SetupError) as refused:
             fleet_setup.select_stargate_source(None, pin["ref"], {})
         self.assertEqual(str(refused.exception), str(failure.exception))
@@ -920,7 +921,7 @@ class StargateRepositoryTests(unittest.TestCase):
                 self.assertRaisesRegex(fleet_setup.SetupError, r"Could not fetch Stargate .* Open outbound HTTPS"):
             fleet_setup.setup(args)
         self.assertIn("fetch", git.call_args.args)
-        self.assertEqual(git.call_args.args[-2:], (runtime.STARGATE_REPO, "a" * 40))
+        self.assertEqual(git.call_args.args[-2:], (fleet_sections.STARGATE_REPO, "a" * 40))
 
     def test_custom_source_requires_a_pin_and_refuses_credentials_in_its_url(self):
         for extra in ([], ["--stargate-ref", "latest"]):
@@ -2249,7 +2250,7 @@ class SetupInputsTests(unittest.TestCase):
     def test_dispatch_selects_a_compatible_source_before_the_next_release(self):
         older = ("v0.54.0", "a" * 40)
         current = ("v0.54.1", "b" * 40)
-        answers = {"stargate": {"repo": runtime.STARGATE_REPO, "ref": None}}
+        answers = {"stargate": {"repo": fleet_sections.STARGATE_REPO, "ref": None}}
         with patch.object(fleet_setup, "latest_stargate", return_value=older):
             self.assertEqual(fleet_setup.stargate_release({**answers, "agentDispatch": True}),
                              public_stargate(runtime.SHARED_FLEET_DISPATCH_REF, "v0.54.0"))
@@ -2987,7 +2988,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
                 patch.object(fleet_setup, "say"):
             stargate = public_stargate(runtime.SHARED_FLEET_DISPATCH_REF)
             stargate_api = fleet_setup.fleet_api_choice(answers["stargateApi"], stargate)
-        files.assert_called_once_with(runtime.STARGATE_REPO, runtime.SHARED_FLEET_DISPATCH_REF)
+        files.assert_called_once_with(fleet_sections.STARGATE_REPO, runtime.SHARED_FLEET_DISPATCH_REF)
         self.assertIs(stargate_api, True)
         config, secrets = fleet_setup.planned_run_inputs(
             answers, members, store, stargate, stargate_api=stargate_api,

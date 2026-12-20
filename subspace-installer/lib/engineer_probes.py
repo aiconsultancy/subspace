@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault)
+from fleet_sections import decode_unit_list
 from fleet_validate import PROXY_PORT, UNIT, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 
@@ -89,7 +90,8 @@ def health_input(value):
 
 
 def live_units(text):
-    return tuple(dict.fromkeys(name for name in text.splitlines() if UNIT.fullmatch(name) and name not in SELF))
+    valid, _ = decode_unit_list(text)
+    return tuple(dict.fromkeys(name for name in valid if UNIT.fullmatch(name) and name not in SELF))
 
 
 @dataclass(frozen=True)

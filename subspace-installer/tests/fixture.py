@@ -38,6 +38,23 @@ SENTRY_TOKEN = "fixture-sentry-read-token"
 MEDICAL_ACCOUNT = "example-medical"
 
 
+def example_config():
+    # Most of these tests name the officers' accounts as a fleet installed before plain names did; PlainNamesTests
+    # covers plain names, the example's own.
+    config = legacy_names(json.loads((Path(__file__).resolve().parents[1] / "fleet.example.json").read_text()))
+    # These tests sign officers in with passwords; IrcCertificateTests covers the default, certificates.
+    config["irc"]["auth"] = "password"
+    config.update(mockupPreviews={"enabled": False}, impeccable=False)
+    return config
+
+
+def officer_secrets(*extra):
+    """Passwords for the example's rear admiral and captain, plus any extra accounts."""
+    return {"proxyKey": "fixture-model-proxy-key", "ircPasswords": {
+        account: "fixture-password" for account in ("example-atlas", "example-ouzel", *extra)
+    }}
+
+
 def legacy_names(config):
     """The example fleet as subspace-setup installed fleets before plain officer names: fleet-prefixed accounts
     (example-<id>), slot-named crew and no officerNames, which keeps those accounts and #<slug>-<id> ship channels."""

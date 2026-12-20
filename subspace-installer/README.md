@@ -3913,6 +3913,12 @@ Stargate's configuration, units and plugin options, which must match the
 pinned version, so the pin only moves deliberately and after testing; it
 never follows Stargate's releases on its own.
 
+The Chief Engineer's source inventory requests Git filters when checking
+upstream ancestry. GitHub supports them, but filtering is best effort:
+another HTTPS server may send an unfiltered pack. Each fetch has a
+120-second deadline, not a byte limit. `--no-fetch` leaves upstream ancestry
+unknown and reports local evidence only.
+
 Each Subspace release carries Stargate's latest release. Three things keep it
 so:
 
