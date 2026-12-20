@@ -25,12 +25,8 @@ It reports repairs to its IRC channel. It can also take an inventory of
 where Subspace, Stargate and local IRC come from and what runs: see
 [Source inventory](#source-inventory).
 
-Model repairs and operator requests are not active yet. A novel fault is
-queued as a model job, which `status` counts, but nothing runs it until the
-Engineer's model runner is installed.
-
-TODO(verify after #471 lands): describe the runner that works through
-queued model jobs.
+The model worker takes queued repairs and local requests through the fleet's
+model proxy. Check the job counts and reasons for waiting in `status`.
 
 **The Engineer is root-equivalent on its VM.** Its account has general,
 passwordless sudo through its own rule, `/etc/sudoers.d/ss-fleet-engineer`,
@@ -65,7 +61,7 @@ You need:
 Check sudo's include line:
 
 ```sh
-sudo grep -E '^[@#]includedir /etc/sudoers.d' /etc/sudoers
+sudo grep -E '^[[:space:]]*[@#]includedir[[:space:]]+/etc/sudoers[.]d([[:space:]]|$)' /etc/sudoers
 ```
 
 It prints the include line. If it prints nothing, see
@@ -216,12 +212,12 @@ the repair report.
 
 ### Acceptance on a disposable VM
 
-An acceptance harness for disposable fleets, which breaks the gateway,
-reboots, reinstalls and blocks IRC to prove each repair, is under review.
-Never run it on an operational fleet.
-
-TODO(verify after #470 lands): add the harness's commands, scenarios and
-evidence locations.
+Use a disposable fleet with synthetic data. Never inject faults into a working
+fleet. Follow the [acceptance instructions](../README.md#chief-engineer-acceptance)
+to mark the VM, run `break-gateway` after logout, record `boot-baseline`,
+reboot and run `after-reboot`. Then check `reinstall`, `queued-report` and
+`inventory`. Share only the redacted bundles under `/root/engineer-acceptance/`.
+Keep the private diagnostics on the VM.
 
 ## Source inventory
 
@@ -252,12 +248,9 @@ If two components in `engineer.json` name the same container, the
 inventory refuses both, never inspects that container, and still reports
 the other components.
 
-TODO(verify after #477 lands): how the deployed payload's source record is
-written and read.
-
-TODO(verify after E lands): the Engineer runs the inventory itself, on its
-first run and daily, keeps the latest in `inventory.json`, shows a summary
-in `status` and reports changes on IRC.
+Use the deployed payload record for Subspace. If the record is missing,
+check which installer published the files before drawing conclusions about
+their revision.
 
 ### Standard open-source install
 
@@ -283,8 +276,7 @@ The inventory reads `pins.json` from the committed HEAD of
 working tree. Until that checkout exists, the inventory reports the pins as
 unknown.
 
-TODO(verify after E lands): the Engineer clones and fetches the deployment
-repository into that path itself.
+Check the recorded repository and commit before investigating drift.
 
 ### A fork with private commits
 
@@ -299,8 +291,7 @@ sudo subspace-setup --stargate-repo https://git.example.com/example-org/stargate
 A repository other than public Stargate needs a full commit SHA in
 `--stargate-ref`.
 
-TODO(verify after #476 lands): how setup verifies the Stargate source
-before it changes the fleet.
+Verify the repository URL and pinned revision before running setup.
 
 A pin in the deployment repository can also name a fork on
 GitHub: give its `owner/repository` as `repository` beside the `commit`.
@@ -316,11 +307,8 @@ Stargate needs nothing more than the settings above for the private one.
 
 ### Credentials for private HTTPS remotes
 
-The inventory fetches anonymously, so a private remote's upstream ancestry
-stays unknown. Never put credentials in a repository URL.
-
-TODO(verify after E lands): supplying Git credentials for private HTTPS
-remotes.
+Never put credentials in the repository URL. An anonymous fetch cannot
+verify a private remote. Treat an inaccessible revision as unknown.
 
 ## When things are down
 
@@ -337,7 +325,8 @@ The Engineer's own checks and repairs need only the VM itself.
 - **An installer or maintenance running.** The Engineer changes nothing
   while an installer lock is held. If a lock stays held for 30 minutes, it
   reports that once.
-  TODO(verify after #481 lands): reports of repeated lock-check failures.
+  If the lock check itself fails, the Engineer leaves the fleet alone
+  and records the failed check. Repeated failures are reported.
 - **Its own reapply running or unconfirmed.** The Engineer waits for its
   reapply to finish and judges it by the receipt the reapply writes as the
   installer starts, not by the launch or exit alone. It settles the outcome
@@ -365,21 +354,32 @@ The Engineer's own checks and repairs need only the VM itself.
   model. Each model attempt runs in its own transient unit, for at most 8
   steps and 5 minutes.
 
-TODO(verify after #471 lands): retries, holds and skipped local repairs
-while a model attempt runs.
+While a model attempt may still be active, local repairs wait. The Engineer
+checks the existing attempt after a restart. Failures before inference
+back off for 5, 15 and 60 minutes, then the job is held. Inspect the reason
+in `status` before taking action.
 
 ## Ask it to do something
 
 ### On the VM
 
-TODO(verify after #472 lands): local requests through the Engineer's
-socket in `/run/subspace-fleet-engineer/`, the `engineer.requestUsers`
-allow-list, the request client and its status.
+Run the client as root or as a Linux account listed in `engineer.requestUsers`.
+The socket works while IRC, Stargate and the API are down.
+
+```sh
+sudo /opt/subspace-fleet/lib/engineer_requests.py request 'Why is example-captain offline?'
+sudo /opt/subspace-fleet/lib/engineer_requests.py request-status 1
+```
+
+Replace `1` with the returned job number. Use the same account to check
+the result. Even root sees only its own jobs. If submission is uncertain,
+repeat the same text with the printed `--request-id`. Keep secrets out of
+requests. Grant access only to people trusted to direct a repair with sudo.
 
 ### On IRC
 
-TODO(verify after IRC requests land): private-message requests from the
-accounts in `requestAccounts`.
+IRC reports do not provide an interactive command interface. Use the local
+client for requests.
 
 You can set the allow-list already. It is empty by default:
 
@@ -415,13 +415,13 @@ Engineer. It removes the sudo rule first, then the Engineer's settings.
 Confirm the rule is gone:
 
 ```sh
-sudo test -e /etc/sudoers.d/ss-fleet-engineer && echo 'still there' || echo 'removed'
+sudo sh -ec 'cd /etc/sudoers.d && test ! -e ss-fleet-engineer && test ! -L ss-fleet-engineer && echo removed'
 ```
 
-It prints `removed`.
-
-TODO(verify after #472 lands): what turning off and uninstalling do to the
-local request grant.
+Check for `removed` and a successful exit. Disabling the service closes
+the request socket. To withdraw one person's access while keeping the
+Engineer, remove that account from `engineer.requestUsers` and apply again.
+Verify the effective grant in `status`.
 
 ## Troubleshooting
 
@@ -433,7 +433,7 @@ Install the `sudo` package, or check that `/usr/bin/sudo` and
 `@includedir /etc/sudoers.d` to `/etc/sudoers` with `sudo visudo`.
 
 **"The Chief Engineer needs the directory /etc/sudoers.d."** Create it with
-`sudo install -d -m 0750 /etc/sudoers.d`, as Ubuntu and Debian ship it.
+`sudo install -d -m 0750 /etc/sudoers.d`.
 
 **"visudo refused the Chief Engineer's sudoers rule."** Run
 `sudo visudo -c` to find the file that breaks the sudo policy.
