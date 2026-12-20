@@ -444,7 +444,7 @@ if "$engineer_installed"; then
     else
         fail "$identity_result"
     fi
-    if rule_result=$(python3 -B "$here/../lib/engineer_install.py" "$sudoers" "$sudoers_d" 2>&1); then
+    if rule_result=$(python3 -B "$here/../lib/engineer_install.py" inspect "$sudoers" "$sudoers_d" 2>&1); then
         pass "$rule_result"
     else
         fail "$rule_result"
@@ -457,7 +457,7 @@ if "$engineer_installed"; then
 elif [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
     fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off or uninstalled. Remove it or re-run the installer."
 fi
-for leftover in "$sudoers_d"/.ss-fleet-engineer.*; do
+for leftover in "$sudoers_d"/.ss-fleet-engineer.* "$sudoers_d"/subspace-engineer-check-*; do
     [[ -e $leftover ]] && warn "$leftover is left over from an interrupted install. Remove it."
 done
 

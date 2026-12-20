@@ -4301,7 +4301,7 @@ class PayloadInstallTests(unittest.TestCase):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         cleanup = re.search(r"(?ms)^finish_install\(\) \{\n.*?^}\n", script).group(0)
         acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
-        self.assertIn(f"\nacquire_install_lock {runtime.engineer_model.INSTALL_LOCK}\n", script)
+        self.assertIn(f"\nacquire_install_lock {runtime.installer_io.INSTALL_LOCK}\n", script)
         program = ('scratch= impeccable_stage= installer_lock_busy=false wait_for_install_lock=false\n'
                    + cleanup + "trap finish_install EXIT\n" + acquire + 'acquire_install_lock "$1"\nexit 75\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "lock").open("w") as lock:
@@ -4522,7 +4522,7 @@ install_releases
         with tempfile.TemporaryDirectory() as folder:
             here = Path(folder) / "installer"
             (here / "lib").mkdir(parents=True)
-            for name in ("payload.py", "engineer_source.py"):
+            for name in ("payload.py", "payload_manifest.py"):
                 (here / "lib" / name).write_bytes((package / "lib" / name).read_bytes())
             for name in ("lib/a.py", "install.sh"):
                 (here / name).write_text("fixture\n")

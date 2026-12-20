@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
 import engineer_install  # noqa: E402
 from engineer_source_test import as_root, copy_payload  # noqa: E402
-from payload import candidate_manifest  # noqa: E402
+from payload import snapshot  # noqa: E402
 from policy_test import example_config, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
@@ -123,7 +123,8 @@ class CredentialTests(unittest.TestCase):
         first = self.snapshot(self.local, None)
         self.assertTrue(first["generated"])
         self.assertEqual(self.snapshot(self.local, first, prune=True), first)
-        self.assertEqual(self.snapshot({**self.local, "engineer": None}, first, prune=True), {})
+        self.assertEqual(self.snapshot({**self.local, "engineer": None}, first, prune=True),
+                         {"localPasswordHashes": first["localPasswordHashes"]})
         # A move to a remote server drops the generated password, which that server never registered.
         with self.assertRaisesRegex(Invalid, "Supply irc-password in the fleet-engineer secrets directory"):
             self.snapshot(self.remote, first)
@@ -150,7 +151,8 @@ class CredentialTests(unittest.TestCase):
         local = self.snapshot(self.local, None, directory=self.secrets)
         with self.assertRaisesRegex(Invalid, "Supply irc-password"):
             self.snapshot(self.remote, local, directory=self.secrets)
-        saved = self.snapshot(self.remote, None, directory=self.secrets)
+        self.supply("fixture-remote-password")
+        saved = self.snapshot(self.remote, local, directory=self.secrets)
         same = {**self.remote, "irc": {**self.remote["irc"], "host": self.remote["irc"]["host"].upper() + "."}}
         self.assertEqual(self.snapshot(same, saved), saved)
         variants = ({**self.remote, "irc": {**self.remote["irc"], "host": "other.example.com"}},
@@ -163,6 +165,30 @@ class CredentialTests(unittest.TestCase):
                 engineer_install.cached_password(variant, saved)
         self.supply("fixture-new-password")
         self.assertEqual(self.snapshot(variants[-1], saved, directory=self.secrets)["identity"]["account"], "other-engineer")
+
+
+    def test_local_supplied_password_stays_stable_across_rename_and_never_crosses_to_remote(self):
+        self.supply("fixture-first-local-password")
+        first = self.snapshot(self.local, None, directory=self.secrets)
+        renamed = {**self.local, "engineer": {**self.local["engineer"], "account": "renamed-engineer"}}
+        second = self.snapshot(renamed, first, directory=self.secrets)
+        self.assertEqual(second["irc-password"], first["irc-password"])
+        self.assertFalse(second["generated"])
+        self.assertEqual(self.snapshot(renamed, second, directory=self.secrets), second)
+        self.supply("fixture-second-local-password")
+        changed = self.snapshot(renamed, second, directory=self.secrets)
+        self.assertEqual(changed["irc-password"], "fixture-second-local-password")
+        self.assertEqual(len(changed["localPasswordHashes"]), 2)
+        # Pruning a disabled Engineer clears the credential, not the record of local use.
+        pruned = self.snapshot({**renamed, "engineer": None}, changed, prune=True)
+        for password in (first["irc-password"], changed["irc-password"]):
+            with self.subTest(password=password):
+                self.supply(password)
+                with self.assertRaisesRegex(Invalid, "used on local IRC.*remote server's credential"):
+                    self.snapshot(self.remote, pruned, directory=self.secrets)
+        self.supply("fixture-valid-remote-password")
+        self.assertEqual(self.snapshot(self.remote, pruned, directory=self.secrets)["irc-password"],
+                         "fixture-valid-remote-password")
 
 
 class SettingsTests(unittest.TestCase):
@@ -286,6 +312,7 @@ class SudoTests(unittest.TestCase):
         self.drop_ins = self.root / "sudoers.d"
         self.drop_ins.mkdir()
         self.enterContext(patch.object(engineer_install, "ROOT_UID", os.getuid()))
+        self.enterContext(patch.object(engineer_install, "IDENTITY_ROOT", self.root))
         self.enterContext(patch.object(engineer_install, "ROOT_GID", os.getgid()))
         (self.root / "sudoers").write_text(f"Defaults env_reset\n@includedir {self.drop_ins}\n")
         for name, value in (("SUDOERS", self.root / "sudoers"), ("SUDOERS_D", self.drop_ins),
@@ -319,7 +346,7 @@ class SudoTests(unittest.TestCase):
         site = self.root / "site-policy"
         policy = self.root / "sudoers"
         policy.write_text(f"@include {site}\n")
-        site.write_text(f"@includedir {self.drop_ins}\n")
+        site.write_text(f"@includedir {self.drop_ins}/\n")
         engineer_install.check_sudo()
         self.assertEqual(list(self.drop_ins.iterdir()), [])
         engineer_install.grant_sudo(self.write)
@@ -366,27 +393,44 @@ class SudoTests(unittest.TestCase):
             # real run removes the rule first, as it names the account.
             with patch.object(runtime.pwd, "getpwnam", lambda _user: SimpleNamespace(pw_uid=1234, pw_dir=home)):
                 with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
-                    runtime.check_engineer_identity()
+                    runtime.engineer_install.check_identity(runtime.STATE)
                 self.assertTrue(self.rule.exists())
                 with self.assertRaisesRegex(Invalid, "outside this fleet"):
                     runtime.render(cfg, {})
             self.assertFalse(self.rule.exists())
 
-    def test_a_registration_that_cannot_be_read_revokes_the_rule_before_the_run_stops(self):
-        self.rule.write_text(RULE)
-        (self.root / "identity/ss-fleet-engineer").mkdir(parents=True)  # a directory where the UID record belongs
+    def test_unsafe_registrations_fail_read_only_checks_and_revoke_on_render(self):
+        parent = self.root / "identity"
+        parent.mkdir()
+        record = parent / engineer_install.USER
+        target = self.root / "target"
+        target.write_text("990\n")
         account = SimpleNamespace(pw_uid=990, pw_dir=str(self.root / "engineer"))
-        with patch.object(runtime, "STATE", self.root), patch.object(runtime.pwd, "getpwnam", lambda _user: account):
-            with self.assertRaisesRegex(engineer_install.Deferred, "Cannot read the registration"):
-                runtime.check_engineer_identity()
-            self.assertTrue(self.rule.exists(), "a plan's check changes nothing")
-            with self.assertRaisesRegex(engineer_install.Deferred, "Cannot read the registration"):
-                runtime.render(enabled(), {})
-            self.assertFalse(self.rule.exists())
+        with patch.object(runtime, "STATE", self.root), patch.object(engineer_install.pwd, "getpwnam", return_value=account):
+            for kind in ("symlink", "writable", "fifo", "writable parent"):
+                with self.subTest(kind=kind):
+                    if kind == "symlink":
+                        record.symlink_to(target)
+                    elif kind == "fifo":
+                        os.mkfifo(record)
+                    else:
+                        record.write_text("990\n")
+                        (record if kind == "writable" else parent).chmod(0o775)
+                    try:
+                        self.rule.write_text(RULE)
+                        with self.assertRaisesRegex(engineer_install.Deferred, "as a protected file"):
+                            engineer_install.check_identity(self.root)
+                        self.assertTrue(self.rule.exists(), "a plan or audit changes nothing")
+                        with self.assertRaisesRegex(engineer_install.Deferred, "as a protected file"):
+                            runtime.render(enabled(), {})
+                        self.assertFalse(self.rule.exists())
+                    finally:
+                        record.unlink()
+                        parent.chmod(0o755)
 
     def test_render_checks_sudoers_once_after_identity(self):
         order = []
-        with patch.object(runtime, "check_engineer_identity", side_effect=lambda: order.append("identity") or True), \
+        with patch.object(runtime.engineer_install, "check_identity", side_effect=lambda _state: order.append("identity") or True), \
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
              patch.object(runtime, "require_bootstrap", side_effect=lambda *_, **__: order.append("bootstrap")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
@@ -404,7 +448,7 @@ class SudoTests(unittest.TestCase):
         with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError), \
              patch.object(runtime, "render_fleet", side_effect=provision) as render, \
              patch.object(engineer_install, "grant_sudo") as grant:
-            self.assertFalse(runtime.check_engineer_identity())
+            self.assertFalse(runtime.engineer_install.check_identity(runtime.STATE))
             self.assertTrue(self.rule.exists(), "plan's identity check is read-only")
             with self.assertRaisesRegex(Invalid, "account is missing"):
                 runtime.render(enabled(), {})
@@ -415,10 +459,10 @@ class SudoTests(unittest.TestCase):
         bootstrap = copy_payload(self.root / "bootstrap")
         app = self.root / "app"
         (app / "lib").mkdir(parents=True)
-        (app / "lib/installer-payload.sha256").write_text(candidate_manifest())
-        with patch.object(runtime, "APP", app), patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
+        (app / "lib/installer-payload.sha256").write_text(snapshot()[1])
+        with patch.object(runtime, "APP", app), patch.object(runtime.installer_io, "BOOTSTRAP_CHECKOUT", bootstrap), \
              patch.object(runtime.installer_io, "run", as_root(self.root)), \
-             patch.object(runtime, "check_engineer_identity", return_value=True), \
+             patch.object(runtime.engineer_install, "check_identity", return_value=True), \
              patch.object(runtime, "render_fleet"), patch.object(engineer_install, "grant_sudo") as grant, \
              patch.object(engineer_install, "verify_sudo"):
             runtime.render(enabled(), {})
@@ -450,32 +494,29 @@ class SudoTests(unittest.TestCase):
                 self.rule.unlink(missing_ok=True)
                 self.rule.write_bytes(raw)
                 self.rule.chmod(0o440)
-                with patch.object(engineer_install.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as check:
+                with patch.object(engineer_install, "run", return_value=SimpleNamespace(returncode=0)) as check:
                     engineer_install.grant_sudo(self.write)
                 self.assertEqual(self.rule.read_bytes(), RULE.encode())
                 self.assertEqual(check.call_count, int(raw != RULE.encode()))
                 if check.called:
-                    self.assertTrue(Path(check.call_args.args[0][-1]).name.startswith(f".{self.rule.name}."))
+                    self.assertTrue(Path(check.call_args.args[-1]).name.startswith(f".{self.rule.name}."))
 
-    def test_prepare_and_install_render_both_revoke_unsafe_existing_rules(self):
-        config, private = self.root / "fleet.json", self.root / "secrets.json"
-        config.write_text("{}")
-        private.write_text("{}")
-        private.chmod(0o600)
+    def test_guard_and_install_render_both_revoke_unsafe_existing_rules(self):
         cfg = enabled()
-        prepare = ["prepare", str(config), str(private), str(self.root / "stage"), "", "false"]
-        for mutation in (lambda: runtime.main(prepare), lambda: runtime.render(cfg, {}, install=True)):
+        mutations = ((False, lambda: engineer_install.guard_existing(self.root)), (True, lambda: runtime.render(cfg, {})))
+        for rendering, mutation in mutations:
             for directory_mode, rule_mode in ((0o775, 0o440), (0o755, 0o644)):
-                with self.subTest(mutation=mutation, directory_mode=directory_mode, rule_mode=rule_mode), \
-                     patch.object(runtime, "ETC", self.root / "etc"), patch.object(runtime, "validate", return_value=cfg), \
-                     patch.object(runtime, "check_engineer_identity", return_value=True), \
-                     patch.object(engineer_install, "check_identity", return_value=True), \
-                     patch.object(runtime, "render_fleet", side_effect=Invalid("after keep check")), \
-                     patch.object(runtime, "require_bootstrap", side_effect=Invalid("after keep check")):
+                with (self.subTest(rendering=rendering, directory_mode=directory_mode, rule_mode=rule_mode),
+                      patch.object(engineer_install, "check_identity", return_value=True),
+                      patch.object(engineer_install, "check_sudo"),
+                      patch.object(runtime, "render_fleet", side_effect=Invalid("after keep check"))):
                     self.drop_ins.chmod(directory_mode)
                     self.rule.write_text(RULE)
                     self.rule.chmod(rule_mode)
-                    with self.assertRaisesRegex(Invalid, "world-writable|after keep check"):
+                    if directory_mode == 0o775 or rendering:
+                        with self.assertRaisesRegex(Invalid, "world-writable|after keep check"):
+                            mutation()
+                    else:
                         mutation()
                     self.assertFalse(self.rule.exists())
 
@@ -508,7 +549,7 @@ class SudoTests(unittest.TestCase):
         cfg = enabled()
         self.rule.write_text(RULE)
         self.rule.chmod(0o440)
-        with patch.object(runtime, "check_engineer_identity", return_value=True), patch.object(runtime, "render_fleet"), \
+        with patch.object(runtime.engineer_install, "check_identity", return_value=True), patch.object(runtime, "render_fleet"), \
              patch.object(engineer_install, "grant_sudo") as grant:
             inode = self.rule.stat().st_ino
             runtime.render(cfg, {}, install=False)
@@ -562,21 +603,21 @@ class PrepareTests(unittest.TestCase):
             (work / "secrets/fleet-engineer/irc-password").chmod(0o600)
             inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
             manifest = work / "stage/installer-payload.sha256"
-            manifest.write_text(candidate_manifest())
+            manifest.write_text(snapshot()[1])
             prepare = ["prepare", "--payload-manifest", str(manifest), *inputs, str(work / "stage"), str(work / "secrets"), "false"]
             plan = ["plan", "--payload-manifest", str(manifest), *inputs, str(work / "secrets"), "false", "no-systemd"]
             preview_tree = copy_payload(work / "root/subspace-setup-dry-run/bootstrap")
             preview = ["plan", "--bootstrap-preview", str(preview_tree), *inputs, "--payload-manifest", str(manifest),
                        str(work / "secrets"), "false", "no-systemd"]
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(engineer_install, "IDENTITY_ROOT", work), patch.object(engineer_install, "ROOT_UID", os.getuid()), \
                     patch.object(runtime, "require_bootstrap", side_effect=require_bootstrap), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
-                    patch.object(runtime, "check_engineer_or_revoke", return_value=True), \
-                    patch.object(runtime, "check_engineer_identity", return_value=True), \
+                    patch.object(runtime.engineer_install, "check_identity", return_value=True), \
                     patch.object(engineer_install, "preflight"), \
                     patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
-                    patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
+                    patch.object(runtime.installer_io, "BOOTSTRAP_CHECKOUT", bootstrap), \
                     patch.object(runtime.installer_io, "run", as_root(work)), \
                     contextlib.redirect_stdout(io.StringIO()):
                 for change, message in ((lambda: (bootstrap / "subspace-installer/lib/web.py").write_text("# old\n"),
@@ -616,6 +657,7 @@ class PrepareTests(unittest.TestCase):
                 directory = str(work / "secrets") if on else ""
                 sudoers = work / "sudoers"
                 with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(engineer_install, "IDENTITY_ROOT", work), patch.object(engineer_install, "ROOT_UID", os.getuid()), \
                         patch.object(runtime, "readable_without_credentials", return_value=True), \
                         patch.object(runtime, "require_officer_tool_sources"), \
                         patch.object(engineer_install, "SUDOERS", sudoers), \
@@ -645,7 +687,7 @@ class PrepareTests(unittest.TestCase):
                 staged = json.loads((work / "stage" / "extra-secrets.json").read_text())["engineer"]
                 self.assertEqual(staged.get("irc-password"), "fixture-engineer-password" if on else None)
 
-    def test_prepare_removes_a_re_created_accounts_rule_and_plan_changes_nothing(self):
+    def test_prepare_does_not_repeat_the_early_guard_and_plan_changes_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
             config = example_config()
@@ -665,6 +707,7 @@ class PrepareTests(unittest.TestCase):
             # Deleted and made again by someone else: same name and home, another UID.
             stranger = SimpleNamespace(pw_uid=1234, pw_dir=str(work / "state/engineer"))
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(engineer_install, "IDENTITY_ROOT", work), patch.object(engineer_install, "ROOT_UID", os.getuid()), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
                     patch.object(engineer_install, "SUDOERS", work / "sudoers"), \
@@ -676,6 +719,9 @@ class PrepareTests(unittest.TestCase):
                 self.assertEqual(rule.read_text(), RULE)
                 with self.assertRaisesRegex(Invalid, "outside this fleet"):
                     runtime.main(["prepare", *inputs, str(work / "stage"), "", "false"])
+                self.assertTrue(rule.exists(), "prepare relies on the earlier shell guard")
+                with self.assertRaisesRegex(Invalid, "outside this fleet"):
+                    engineer_install.guard_existing(runtime.STATE)
                 self.assertFalse(rule.exists())
 
     @unittest.skipIf(os.geteuid() == 0, "root reads every file")
@@ -704,11 +750,12 @@ class PrepareTests(unittest.TestCase):
             bootstrap = work / "bootstrap"
             bootstrap.mkdir(mode=0o000)
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(engineer_install, "IDENTITY_ROOT", work), patch.object(engineer_install, "ROOT_UID", os.getuid()), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
                     patch.object(engineer_install, "SUDOERS", sudoers), \
                     patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
-                    patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
+                    patch.object(runtime.installer_io, "BOOTSTRAP_CHECKOUT", bootstrap), \
                     patch.object(runtime.pwd, "getpwnam", lambda _user: account), \
                     contextlib.redirect_stdout(io.StringIO()) as output:
                 # The installed modes, as a user other than root sees them: root's sudoers and identity records.

@@ -58,7 +58,9 @@ PAYLOAD = HERE.parents[1]
 INSTALLER = PAYLOAD / "subspace-installer"
 # The standard fleet channels are defined once, beside the fleet installer that enforces them.
 sys.path.insert(0, str(HERE.parent / "lib"))
-from engineer_model import INSTALL_LOCK as INSTALLER_LOCK  # noqa: E402
+import engineer_install  # noqa: E402
+import installer_io  # noqa: E402
+from installer_io import INSTALL_LOCK as INSTALLER_LOCK  # noqa: E402
 import fleet_records  # noqa: E402
 import irc_accounts  # noqa: E402
 import memory  # noqa: E402
@@ -2265,7 +2267,7 @@ def guard_engineer_grant():
     try:
         # Setup already holds its own lock. Exclude renders between identity lookup and any revoke.
         with setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer")):
-            runtime.engineer_install.guard_existing(runtime.STATE)
+            engineer_install.guard_existing(runtime.STATE)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 
@@ -4720,7 +4722,7 @@ def officer_users(config):
             current = pwd.getpwnam(user)
         except KeyError:
             continue
-        if runtime.account_matches(user, home, current):
+        if installer_io.account_matches(runtime.STATE, user, home, current):
             users.append(user)
     return users
 

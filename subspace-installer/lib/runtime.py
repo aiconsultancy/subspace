@@ -31,7 +31,7 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_install
-import engineer_model
+from engineer_model import IRC_ACCOUNT
 import engineer_source
 import installer_io
 import fleet_records
@@ -55,9 +55,7 @@ import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
 
-APP = Path("/opt/subspace-fleet")
-ETC = Path("/etc/subspace-fleet")
-STATE = engineer_model.STATE
+APP, ETC, STATE = installer_io.APP, installer_io.ETC, installer_io.STATE
 SYSTEMD = Path("/etc/systemd/system")
 TRACK_INSTALL_CHANGES = ContextVar("track_install_changes", default=True)
 PREFIX = "subspace-fleet-"
@@ -1361,7 +1359,7 @@ def engineer_config(value, irc, agents, medical):
     if not boolean(value.get("enabled", False)):
         return None
     require("account" in value, "engineer.account is required when the Chief Engineer is on.")
-    account_name = dedicated_irc_account(value["account"], "engineer", engineer_model.IRC_ACCOUNT, irc, agents,
+    account_name = dedicated_irc_account(value["account"], "engineer", IRC_ACCOUNT, irc, agents,
                                          [medical["account"]] if medical else [])
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
@@ -2405,16 +2403,6 @@ def directory(path, mode, owner="root", group=None):
         path.chmod(mode)
 
 
-def account_collision(user):
-    return Invalid(f"Linux user {user} is outside this fleet. Resolve the account collision.")
-
-
-def account_matches(user, home, current):
-    """Whether this Linux account still matches its fleet registration. A registration that cannot be read raises
-    OSError."""
-    return installer_io.account_matches(STATE, user, home, current)
-
-
 def officer_account(person):
     agent_id = person["id"]
     return f"ss-{agent_id}", STATE / "agents" / agent_id
@@ -2436,8 +2424,8 @@ def account(user, home, mode=0o700, group=None):
         run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", user)
         current = pwd.getpwnam(user)
         write(registry / user, f"{current.pw_uid}\n")
-    if not account_matches(user, home, current):
-        raise account_collision(user)
+    require(installer_io.account_matches(STATE, user, home, current),
+            installer_io.ACCOUNT_COLLISION.format(user=user))
     directory(home, mode, user, group)
     return home
 
@@ -4790,7 +4778,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
 
 def maintain(action):
-    with open(engineer_model.INSTALL_LOCK, "a") as lock:
+    with open(installer_io.INSTALL_LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         config = read_json(ETC / "fleet.json", private=True)
         secret_config = read_json(ETC / "secrets.json", private=True)
@@ -4926,23 +4914,19 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def engineer_account():
-    return engineer_install.USER, STATE / "engineer"
-
-
 def engineer_units(cfg, extra, others):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
     path = ETC / "engineer.json"
     if not (engineer := cfg["engineer"]):
         path.unlink(missing_ok=True)
         return []
-    user, home = engineer_account()
+    user, home = engineer_install.USER, STATE / "engineer"
     account(user, home)
     files = engineer_install.unit_files(home, path, APP)
     irc = service_irc(cfg, engineer["account"], engineer["channel"],
                       engineer_install.cached_password(cfg, extra.get("engineer", {})))
     settings = engineer_install.settings(cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
-                                         bootstrap=engineer_model.BOOTSTRAP_CHECKOUT,
+                                         bootstrap=installer_io.BOOTSTRAP_CHECKOUT,
                                          stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]))
     write(path, json_text(settings), 0o640, user)
     for name, text in files.items():
@@ -5236,24 +5220,6 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def check_engineer_identity():
-    """Whether the Engineer's account exists and is this fleet's; another account under its name raises the
-    collision, and a registration that cannot be read raises Deferred, which only a plan may leave to the real run."""
-    return engineer_install.check_identity(STATE)
-
-
-def check_engineer_or_revoke():
-    """check_engineer_identity() for a run that changes things: the rule is removed unless the account is positively
-    verified as this fleet's, so an absent, foreign or unreadable account loses it before the run stops."""
-    ours = False
-    try:
-        ours = check_engineer_identity()
-        return ours
-    finally:
-        if not ours:
-            engineer_install.revoke_sudo()
-
-
 def bootstrap_readable(bootstrap):
     """An unprivileged plan leaves an unreadable bootstrap to the real run."""
     if os.geteuid():
@@ -5271,26 +5237,19 @@ def bootstrap_readable(bootstrap):
 
 def require_bootstrap(bootstrap, manifest, *, installed=False):
     require(manifest is not None, "Run install.sh to check the candidate installer payload.")
-    problem = engineer_source.repair_source_problem(bootstrap, manifest, installer_io.run, detail=True)
+    label = "installed payload" if installed else "incoming installer payload"
+    problem = engineer_source.repair_source_problem(bootstrap, manifest, installer_io.run, detail=True, label=label)
     if problem:
-        if not installed:
-            problem = problem.replace(engineer_source.MISMATCH,
-                                      "installer checkout does not match the incoming installer payload", 1)
+        hint = " Dispatch omits the optional agent skill." if "unexpected ../agent-skills/" in problem else ""
         raise Invalid(f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching root-owned "
-                      f"bootstrap copy at {bootstrap}, including the same optional files as the installer payload. "
-                      "Dispatch omits the optional agent skill.")
-
-
-def keep_engineer_sudo():
-    check_engineer_or_revoke()
-    engineer_install.keep_sudo()
+                      f"bootstrap copy at {bootstrap}, including the same optional files as the installer payload.{hint}")
 
 
 def before_engineer_render(cfg, install):
     if not cfg["engineer"]:
         engineer_install.revoke_sudo()
     else:
-        keep_engineer_sudo()
+        engineer_install.guard_existing(STATE, check_account=True)
         if install:
             engineer_install.check_sudo()
 
@@ -5298,8 +5257,8 @@ def before_engineer_render(cfg, install):
 def after_engineer_render(cfg, install):
     if not (cfg["engineer"] and install):
         return
-    require(check_engineer_or_revoke(), "The Chief Engineer's account is missing; sudo was not granted.")
-    require_bootstrap(engineer_model.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256", installed=True)
+    require(engineer_install.guard_existing(STATE, check_account=True), "The Chief Engineer's account is missing; sudo was not granted.")
+    require_bootstrap(installer_io.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256", installed=True)
     # Keep a published grant even if a later step fails, so the Engineer can repair that install.
     engineer_install.grant_sudo(write)
     engineer_install.verify_sudo()
@@ -5839,7 +5798,7 @@ def compose(args):
 
 def main(args):
     verb, *tail = args
-    manifest, bootstrap = None, engineer_model.BOOTSTRAP_CHECKOUT
+    manifest, bootstrap = None, installer_io.BOOTSTRAP_CHECKOUT
     if verb in {"plan", "prepare"}:
         parser = argparse.ArgumentParser(prog=f"subspace-fleet {verb}", add_help=False, allow_abbrev=False)
         parser.add_argument("--payload-manifest", type=Path)
@@ -5857,8 +5816,6 @@ def main(args):
     if not managed:
         tail = tail[:-1]
     if verb in {"prepare", "plan", "render"}:
-        if verb == "prepare":
-            engineer_install.guard_existing(STATE)
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
         installed = ETC / "fleet.json"
@@ -5866,7 +5823,7 @@ def main(args):
         cfg = validate(config, private, installed=prior)
         if verb == "plan" and cfg["engineer"]:
             try:
-                check_engineer_identity()
+                engineer_install.check_identity(STATE)
             except engineer_install.Deferred as deferred:
                 print(f"The real run checks {engineer_install.USER}'s registration: {deferred}")
             try:
@@ -5880,7 +5837,7 @@ def main(args):
             else:
                 require_bootstrap(bootstrap, manifest)
         if verb == "prepare" and cfg["engineer"]:
-            check_engineer_identity()
+            engineer_install.check_identity(STATE)
             engineer_install.preflight()
             require_bootstrap(bootstrap, manifest)
         slug_path = STATE / "slug"

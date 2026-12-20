@@ -13,8 +13,8 @@ import sys
 import time
 
 from engineer_journal import Journal
-from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
-                            INSTALLER_CHECK, INSTALL_LOCK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY,
+from engineer_model import (API_CHECK, CONFIG, DEPENDENT_CHECKS, GATEWAY, INSTALLER,
+                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY,
                             REPORT_NEXT_STEP, REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState,
                             Outcome, Repair, RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
@@ -22,7 +22,7 @@ from engineer_report import report_line
 from engineer_source import repair_source_problem
 from fleet_validate import COMMIT_SHA, UNIT, Invalid, absolute, checked_name, mapping, require
 from irc_client import IrcError, IrcSettings, connection
-from installer_io import run as run_command
+from installer_io import APP, BOOTSTRAP_CHECKOUT, ETC, INSTALL_LOCK, run as run_command
 
 
 SYSTEMCTL = "/usr/bin/systemctl"

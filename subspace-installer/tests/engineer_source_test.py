@@ -12,7 +12,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_source  # noqa: E402
 import installer_io  # noqa: E402
-from payload import PACKAGE, candidate_manifest, payload_entries  # noqa: E402
+from payload import PACKAGE, payload_entries, snapshot  # noqa: E402
 
 
 def as_root(base, run=installer_io.run):
@@ -50,7 +50,7 @@ class SourceTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.tree = copy_payload(self.root / "bootstrap")
         self.manifest = self.root / "installer-payload.sha256"
-        self.manifest.write_text(candidate_manifest())
+        self.manifest.write_text(snapshot()[1])
         self.run = as_root(self.root)
 
     def problem(self, detail=True):
@@ -64,7 +64,7 @@ class SourceTests(unittest.TestCase):
         extra = self.tree / optional
         extra.parent.mkdir(parents=True, exist_ok=True)
         extra.unlink(missing_ok=True)
-        self.manifest.write_text(candidate_manifest(self.tree / "subspace-installer"))
+        self.manifest.write_text(snapshot(self.tree / "subspace-installer")[1])
         self.assertIsNone(self.problem())
         extra.write_text("Fixture skill\n")
         self.assertEqual(self.problem(), f"{engineer_source.MISMATCH}: unexpected ../{optional}")

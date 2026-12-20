@@ -6,22 +6,15 @@ none of them depends on another for them. Standard library only.
 
 from dataclasses import dataclass, replace
 from enum import Enum
-from pathlib import Path
 import re
 
 
-ETC = Path("/etc/subspace-fleet")
-APP = Path("/opt/subspace-fleet")
-STATE = Path("/var/lib/subspace-fleet")
-INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
 DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
-# Guided setup's copy of the setup payload: the installer tree a reapply runs unless engineer.json names another.
-BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 SUDO = ("/usr/bin/sudo", "-n")
 RUNUSER = "/usr/sbin/runuser"
 # The Engineer's IRC SASL account: an IRC account that is also a fleet slug, so lower case and no underscore.

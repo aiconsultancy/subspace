@@ -1065,8 +1065,9 @@ sys.path.insert(0, {str(lib)!r})
 import engineer_install as engineer
 state = Path({str(state)!r})
 engineer.ROOT_UID, engineer.ROOT_GID = os.getuid(), os.getgid()
+engineer.IDENTITY_ROOT = state.parent
 engineer.pwd.getpwnam = lambda name: SimpleNamespace(pw_uid=990, pw_dir=str(state / "engineer"))
-engineer.parsed_policy = lambda sudoers: {{str(Path(sys.argv[2]) / engineer.USER)}} if {sudo_includes!r} else set()
+engineer.parsed_policy = lambda sudoers: {{str(Path(sys.argv[3]) / engineer.USER)}} if {sudo_includes!r} else set()
 engineer.main(sys.argv[1:], state=state)
 """)
             for name, text in (sudoers or {}).items():
@@ -1188,6 +1189,35 @@ engineer.main(sys.argv[1:], state=state)
             subprocess.run(["bash", "-euc", program], check=True, capture_output=True,
                            env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"})
             self.assertEqual(sorted(path.name for path in root.rglob("*") if path.is_file()), ["90-other", "python3"])
+
+    def test_installer_revokes_an_existing_rule_if_its_guard_cannot_run(self):
+        script = (VM.parent / "install.sh").read_text()
+        anchor = script.index("revoke_engineer_sudo() {")
+        early_guard = script[anchor:script.index('if ! "$no_systemd";', anchor)]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            directory = root / "sudoers.d"
+            directory.mkdir()
+            rule = directory / "ss-fleet-engineer"
+            (root / "lib").mkdir()
+            guard = root / "lib/engineer_install.py"
+            program = early_guard.replace("/etc/sudoers.d", str(directory))
+            for content in (None, "def broken(\n", "# A successful guard.\n"):
+                with self.subTest(content=content):
+                    rule.write_text(runtime.engineer_install.SUDO_RULE)
+                    if content is not None:
+                        guard.write_text(content)
+                    result = subprocess.run(["bash", "-euc", 'die() { echo "$*" >&2; exit 1; }; here=$1; action=install\n'
+                                             + program + '\necho later >&2; exit 1', "guard-fixture", root],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 1)
+                    if content is not None and content.startswith("#"):
+                        self.assertIn("later", result.stderr)
+                        self.assertTrue(rule.exists())
+                    else:
+                        self.assertIn("The rule was revoked", result.stderr)
+                        self.assertNotIn("later", result.stderr)
+                        self.assertFalse(rule.exists())
 
     def test_install_with_engineer_off_revokes_sudo_even_if_the_next_step_fails(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()

@@ -9,25 +9,11 @@ from pathlib import Path
 import re
 import stat
 
+from payload_manifest import parse_manifest
+
 UNPROTECTED = "installer checkout is not a protected root-owned tree"
 NOT_EXECUTABLE = "installer checkout's install.sh is not executable"
 MISMATCH = "installer checkout does not match the installed payload"
-MANIFEST_HEADER = "# installer-payload v1"
-ABSENT_PREFIX = "# absent "
-
-
-def parse_manifest(text):
-    header, _, entries = text.partition("\n")
-    if header != MANIFEST_HEADER:
-        raise ValueError("Invalid candidate installer manifest.")
-    hashes, absent = {}, set()
-    for line in entries.splitlines():
-        if line.startswith(ABSENT_PREFIX):
-            absent.add(line.removeprefix(ABSENT_PREFIX))
-        else:
-            digest, source = line.split("  ", 1)
-            hashes[source] = digest
-    return hashes, absent
 
 
 def modes(paths, run):
@@ -56,7 +42,7 @@ def root_owned_tree(path, run):
     return result.returncode == 0 and not result.stdout
 
 
-def repair_source_problem(tree, manifest, run, *, detail=False):
+def repair_source_problem(tree, manifest, run, *, detail=False, label="installed payload"):
     """Why tree cannot be reapplied against manifest, a sha256sum listing of the payload relative to
     subspace-installer/, or None. With detail, a mismatch names the first file that failed; the Engineer's reports
     leave it out."""
@@ -66,19 +52,20 @@ def repair_source_problem(tree, manifest, run, *, detail=False):
     entry = modes((installer / "install.sh",), run)
     if entry is None or not stat.S_ISREG(entry[0][1]) or not entry[0][1] & 0o100:
         return NOT_EXECUTABLE
+    mismatch = f"installer checkout does not match the {label}"
     listing = run("/usr/bin/cat", "--", manifest, capture=True)
     if listing.returncode:
-        return MISMATCH
+        return mismatch
     try:
         _, absent = parse_manifest(listing.stdout or "")
     except ValueError:
-        return MISMATCH
+        return mismatch
     for source in sorted(absent):
         if run("/usr/bin/test", "!", "-e", installer / source).returncode:
-            return f"{MISMATCH}: unexpected {source}" if detail else MISMATCH
+            return f"{mismatch}: unexpected {source}" if detail else mismatch
     result = run("/usr/bin/env", "-C", installer, "/usr/bin/sha256sum", "--check", "--strict",
                  "--quiet" if detail else "--status", "-", timeout=30, capture=detail, input=listing.stdout)
     if not result.returncode:
         return None
     failed = re.search(r"^(.+): FAILED", result.stdout or "", re.M) if detail else None
-    return f"{MISMATCH}: {failed.group(1)} differs" if failed else MISMATCH
+    return f"{mismatch}: {failed.group(1)} differs" if failed else mismatch

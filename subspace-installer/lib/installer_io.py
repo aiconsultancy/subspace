@@ -1,7 +1,16 @@
 """Lightweight filesystem and process helpers shared by the installer and its checks."""
 
+import os
+from pathlib import Path
 import stat
 import subprocess
+
+ETC = Path("/etc/subspace-fleet")
+APP = Path("/opt/subspace-fleet")
+STATE = Path("/var/lib/subspace-fleet")
+BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
+INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
+ACCOUNT_COLLISION = "Linux user {user} is outside this fleet. Resolve the account collision."
 
 
 def installed_exactly(path, content, mode, uid, gid):
@@ -20,6 +29,40 @@ def account_matches(state, user, home, current):
     except FileNotFoundError:
         return False
     return uid == str(current.pw_uid) and current.pw_dir == str(home)
+
+
+def read_protected_record(path, *, uid, root=Path("/")):
+    """Read a regular record through pinned directories owned and writable only by the expected owner."""
+    parts = path.relative_to(root).parts
+    if not root.is_absolute() or not parts or ".." in parts:
+        raise ValueError(f"Invalid registration path: {path}.")
+
+    def owned(fd, file_type):
+        info = os.fstat(fd)
+        if not file_type(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
+            raise ValueError(f"Registration is not protected: {path}.")
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(root, flags)
+    try:
+        owned(descriptor, stat.S_ISDIR)
+        for component in parts[:-1]:
+            child = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+            owned(descriptor, stat.S_ISDIR)
+        # A FIFO must not make an audit or an installer wait for a writer before fstat can refuse it.
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+        try:
+            owned(fd, stat.S_ISREG)
+            entry = os.read(fd, 65)
+            if len(entry) > 64:
+                raise ValueError(f"Registration is too long: {path}.")
+            return entry.decode("ascii").strip()
+        finally:
+            os.close(fd)
+    finally:
+        os.close(descriptor)
 
 
 def run(*args, timeout=8, capture=False, input=None):

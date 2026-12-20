@@ -1,18 +1,18 @@
 """Build the Engineer's settings and manage its sudoers rule; runtime.py provisions the account and units."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
 import secrets
 import stat
-import subprocess
 import sys
 import tempfile
 
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, STATE, SUDO
+from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO
 from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require, secret_text
-from installer_io import account_matches, installed_exactly, run
+from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, run
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
@@ -23,6 +23,7 @@ SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
 ROOT_UID = ROOT_GID = 0
+IDENTITY_ROOT = Path("/")
 VISUDO = "/usr/sbin/visudo"
 # The harmless command that shows the Engineer can use sudo without a password.
 PROBE = "/bin/true"
@@ -37,19 +38,41 @@ def irc_identity(cfg):
 
 
 def credentials(cfg, supplied, previous, prune):
-    """Reuse a password only for the endpoint and SASL account it was saved for."""
+    """Bind cached sign-in to its IRC identity and never send a local password to a remote server."""
+    key = IRC_PASSWORD[-1]
+    old, old_identity = previous.get(key), previous.get("identity") or {}
+    local = set(previous.get("localPasswordHashes", ()))
+
+    def digest(password):
+        return hashlib.sha256(password.encode()).hexdigest()
+
+    if old is not None and old_identity.get("mode") != "remote":
+        local.add(digest(old))  # Before provenance was recorded, treat any unbound cache entry as local.
     if not cfg["engineer"]:
-        return {} if prune else dict(previous)
-    key, identity = IRC_PASSWORD[-1], irc_identity(cfg)
-    same = previous.get("identity") == identity
-    password = secret_text(supplied, "/".join(IRC_PASSWORD)) if supplied is not None else None
-    if password is not None and (same or password != previous.get(key)):
-        return {key: password, "generated": False, "identity": identity}
-    if same and key in previous and (not prune or previous.get("generated")):
-        return dict(previous)
-    if identity["mode"] == "local":
-        return {key: secrets.token_urlsafe(32), "generated": True, "identity": identity}
-    raise Invalid(f"Supply {key} in the {IRC_PASSWORD[0]} secrets directory for this IRC endpoint and account.")
+        saved = {} if prune else dict(previous)
+    else:
+        identity = irc_identity(cfg)
+        same = old_identity == identity
+        is_local = identity["mode"] == "local"
+        password = secret_text(supplied, "/".join(IRC_PASSWORD)) if supplied is not None else None
+        candidate = password if password is not None else old if same else None
+        if not is_local and candidate is not None:
+            require(digest(candidate) not in local,
+                    f"The Chief Engineer's password was used on local IRC. Supply {key} in the {IRC_PASSWORD[0]} "
+                    "secrets directory with the remote server's credential.")
+        if password is not None and (is_local or same or password != old):
+            saved = {key: password, "generated": False, "identity": identity}
+        elif same and old is not None and (not prune or previous.get("generated")):
+            saved = dict(previous)
+        elif is_local:
+            saved = {key: secrets.token_urlsafe(32), "generated": True, "identity": identity}
+        else:
+            raise Invalid(f"Supply {key} in the {IRC_PASSWORD[0]} secrets directory for this IRC endpoint and account.")
+        if is_local:
+            local.add(digest(saved[key]))
+    if local:
+        saved["localPasswordHashes"] = sorted(local)
+    return saved
 
 
 def cached_password(cfg, saved):
@@ -81,12 +104,12 @@ def check_drop_ins(drop_ins=None):
 def parsed_policy(sudoers):
     checked = run("/usr/bin/env", "LC_ALL=C", VISUDO, "-c", "-f", sudoers, capture=True, timeout=30)
     require(checked.returncode == 0, f"visudo -c refused the sudo policy in {sudoers}.")
-    return {line.removesuffix(": parsed OK") for line in (checked.stdout or "").splitlines()
+    return {os.path.normpath(line.removesuffix(": parsed OK")) for line in (checked.stdout or "").splitlines()
             if line.endswith(": parsed OK")}
 
 
 def require_included(sudoers, path):
-    require(str(path) in parsed_policy(sudoers), f"The Chief Engineer needs {sudoers} to include {path}.")
+    require(os.path.normpath(path) in parsed_policy(sudoers), f"The Chief Engineer needs {sudoers} to include {path}.")
 
 
 def check_sudoers():
@@ -109,10 +132,13 @@ def check_identity(state):
     except KeyError:
         return False
     try:
-        ours = account_matches(state, USER, state / "engineer", current)
-    except (OSError, UnicodeError):
-        raise Deferred(f"Cannot read the registration of Linux user {USER}.") from None
-    require(ours, f"Linux user {USER} is outside this fleet. Resolve the account collision.")
+        uid = read_protected_record(state / "identity" / USER, uid=ROOT_UID, root=IDENTITY_ROOT)
+    except FileNotFoundError:
+        uid = None
+    except (OSError, ValueError):
+        raise Deferred(f"Cannot read the registration of Linux user {USER} as a protected file.") from None
+    require(uid == str(current.pw_uid) and current.pw_dir == str(state / "engineer"),
+            ACCOUNT_COLLISION.format(user=USER))
     return True
 
 
@@ -169,29 +195,27 @@ def keep_sudo():
             revoke_sudo()
 
 
-def verify_identity_or_revoke(state):
+def guard_existing(state, *, check_account=False):
+    """With the installer lock held, keep only a verified grant, even for a disabled candidate."""
+    path = rule()
+    if not check_account and not (path.exists() or path.is_symlink()):
+        return False
     ours = False
     try:
         ours = check_identity(state)
+        if ours:
+            keep_sudo()
         return ours
     finally:
         if not ours:
             revoke_sudo()
 
 
-def guard_existing(state):
-    """With the installer lock held, validate an existing rule even for a disabled candidate."""
-    path = rule()
-    if (path.exists() or path.is_symlink()) and verify_identity_or_revoke(state):
-        keep_sudo()
-
-
 def grant_sudo(write):
     """Install the rule through runtime.py's write(), checked by visudo under its dotted temporary name, which
     sudo's includedir skips."""
     def visudo(path):
-        checked = subprocess.run([VISUDO, "-c", "-q", "-f", str(path)], check=False,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        checked = run(VISUDO, "-c", "-q", "-f", str(path), timeout=30)
         require(checked.returncode == 0, "visudo refused the Chief Engineer's sudoers rule.")
 
     check_drop_ins()
@@ -216,18 +240,11 @@ def verify_sudo():
     through sudo without a password. That proves one command runs noninteractively, not that this drop-in gives
     unrestricted access: a later rule could still narrow it. A failure keeps the rule, which an earlier step chose
     to publish."""
-    def ran(*args):
-        try:
-            return subprocess.run(args, check=False, timeout=30, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-
     try:
         require_included(SUDOERS, rule())
     except Invalid as error:
         raise Invalid(f"{error} The Chief Engineer's rule stays. Fix the policy, then re-run the installer.") from None
-    require(ran(RUNUSER, "-u", USER, "--", *SUDO, PROBE),
+    require(run(RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=30).returncode == 0,
             f"{USER} cannot run sudo -n {PROBE}: a later sudoers rule may require a password. Its rule stays. Fix the "
             "policy, then re-run the installer.")
 
@@ -304,9 +321,11 @@ def main(argv, *, state=STATE):
             print(f"Linux user {USER} matches its fleet registration.")
         elif argv == ["guard"]:
             guard_existing(state)
-        else:
-            sudoers, drop_ins = map(Path, argv)
+        elif argv[:1] == ["inspect"] and len(argv) == 3:
+            sudoers, drop_ins = map(Path, argv[1:])
             print(inspect_sudo(sudoers, drop_ins))
+        else:
+            raise Invalid("Use engineer_install.py guard, identity, or inspect SUDOERS DROP_INS.")
     except (OSError, ValueError) as error:
         sys.exit(str(error))
 

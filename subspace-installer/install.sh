@@ -233,10 +233,9 @@ revoke_engineer_sudo() {
 }
 
 if [[ $action != uninstall && ( -e /etc/sudoers.d/ss-fleet-engineer || -L /etc/sudoers.d/ss-fleet-engineer ) ]]; then
-    if command -v python3 >/dev/null; then
-        python3 -B "$here/lib/engineer_install.py" guard
-    else
+    if ! python3 -B "$here/lib/engineer_install.py" guard; then
         revoke_engineer_sudo
+        die 'Could not verify the existing Chief Engineer sudo rule. The rule was revoked.'
     fi
 fi
 if ! "$no_systemd"; then

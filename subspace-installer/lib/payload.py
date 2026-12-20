@@ -6,7 +6,7 @@ from pathlib import Path
 import stat
 import sys
 
-from engineer_source import ABSENT_PREFIX, MANIFEST_HEADER, parse_manifest
+from payload_manifest import ABSENT_PREFIX, MANIFEST_HEADER, parse_manifest
 
 PAYLOAD_MODES = {"-", "0644", "0755"}
 # The installer's own directory, subspace-installer/, which every source is relative to.
@@ -72,12 +72,10 @@ def snapshot(base=PACKAGE, releases=None):
     return rows, manifest
 
 
-def candidate_manifest(base=PACKAGE, releases=None):
-    return snapshot(base, releases)[1]
-
-
 def protected_directory(path, *, missing_ok=False):
     """Never install through a symlink or a directory another account can replace or modify."""
+    if not path.is_absolute():
+        raise ValueError(f"Installer payload directory must be absolute: {path}.")
     for parent in reversed((path, *path.parents)):
         if not parent.is_relative_to(ROOT_DIRECTORY):
             continue

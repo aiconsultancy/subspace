@@ -791,13 +791,13 @@ class InstalledFleet(unittest.TestCase):
         sudoers.write_text(f"@includedir {drop_ins}\n")
         for name, value in (("SUDOERS", sudoers), ("SUDO", (sys.executable,)), ("VISUDO", sys.executable)):
             self.start(patch.object(runtime.engineer_install, name, value))
-        self.start(patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
+        self.start(patch.object(runtime.installer_io, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
         self.start(patch.object(runtime, "require_bootstrap", return_value=None))
         self.start(patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()))
         self.start(patch.object(runtime.engineer_install, "ROOT_GID", os.getgid()))
         self.start(patch.object(runtime.engineer_install, "verify_sudo"))
         self.start(patch.object(runtime.engineer_install, "parsed_policy", side_effect=lambda _: set(map(str, drop_ins.iterdir()))))
-        self.start(patch.object(runtime, "check_engineer_identity", return_value=True))
+        self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {},
                  "engineer": runtime.engineer_install.credentials(cfg, b"fixture-engineer-password", {}, False)}
@@ -1643,7 +1643,7 @@ class InstalledFleet(unittest.TestCase):
         rule.parent.mkdir(exist_ok=True)
         rule.write_text(runtime.engineer_install.SUDO_RULE)
         rule.unlink()
-        self.start(patch.object(runtime, "check_engineer_identity", return_value=True))
+        self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
         grant = self.start(patch.object(runtime.engineer_install, "grant_sudo"))
         protected = [self.etc / name for name in ("proxy.json", "usage-collector.json", "quota-management-key")]
         protected.extend(self.systemd / unit for unit in ("subspace-fleet-proxy.service", *runtime.USAGE_COLLECTOR_UNITS))
