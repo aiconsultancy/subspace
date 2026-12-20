@@ -1963,7 +1963,9 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         with patch.object(fleet_setup, "PAYLOAD", payload), \
                 patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
                 patch.object(fleet_setup, "compose"):
-            self.assertFalse(fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers)))
+            mode = fleet_setup.api_mode(answers)
+            self.assertFalse(mode.dev_sign_in)
+            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), mode)
         written = api_env.read_text()
         self.assertIn("AUTH_PROVIDERS=workos\n", written)
         self.assertIn("ENABLE_DEV_AUTH=false\n", written)
@@ -1981,7 +1983,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         def up():
             with patch.object(fleet_setup, "PAYLOAD", payload), patch.object(fleet_setup, "API_DIR", api_dir), \
                     patch.object(fleet_setup, "compose") as compose:
-                fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers))
+                fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), fleet_setup.api_mode(answers))
             return compose
 
         # A payload without the web app stops before anything is built.
@@ -2020,10 +2022,13 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         api_env = fleet_setup.INPUTS / "api.env"
 
         def up():
+            """The run's ApiMode, which api_up has just written."""
+            mode = fleet_setup.api_mode(answers)
             with patch.object(fleet_setup, "PAYLOAD", payload), \
                     patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
                     patch.object(fleet_setup, "compose"):
-                return fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers))
+                fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), mode)
+            return mode
 
         def env():
             return dict(line.partition("=")[::2] for line in api_env.read_text().splitlines()
@@ -2033,11 +2038,11 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             return '"127.0.0.1:3001:3001"' in (fleet_setup.INPUTS / "api.override.yaml").read_text()
 
         # Fresh installs leave it off. Explicit opt-in publishes it on loopback.
-        self.assertTrue(up())
+        self.assertTrue(up().dev_sign_in)
         self.assertEqual(env()["AGENT_PORT"], "")
         self.assertFalse(fleet_setup.agent_listener_enabled() or published())
         answers["agentListener"] = True
-        self.assertTrue(up())
+        self.assertTrue(up().listener)
         answers["agentListener"] = None
         self.assertEqual(env()["AGENT_PORT"], "3001")
         self.assertEqual(env()["AGENT_ORGANISATION"], f"dev:{answers['organisation']}")
@@ -2070,7 +2075,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertFalse(fleet_setup.agent_listener_enabled() or published())
         # Switching development sign-in off turns it off; a fresh api.env with WorkOS never offers it.
         api_env.write_text("AUTH_PROVIDERS=workos\nENABLE_DEV_AUTH=false\nWORKOS_CLIENT_ID=client_example\n")
-        self.assertFalse(up())
+        self.assertFalse(up().dev_sign_in)
         self.assertEqual(env()["AGENT_PORT"], "")
         self.assertNotIn("AGENT_ORGANISATION", env())
         self.assertFalse(published())
@@ -2115,7 +2120,8 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         with patch.object(fleet_setup, "PAYLOAD", payload), \
                 patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
                 patch.object(fleet_setup, "compose"):
-            fleet_setup.api_up(answers, fleet_setup.Secrets(answers["slug"], None), fleet_setup.planned_irc_hook(answers))
+            store = fleet_setup.Secrets(answers["slug"], None)
+            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), fleet_setup.api_mode(answers))
         config, cfg = dry_run()
         self.assertEqual(config["api"]["initiatives"], [answers["initiativeId"]])
         store = fleet_setup.Secrets(answers["slug"], None)
@@ -2476,7 +2482,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                 patch.object(fleet_setup, "api_token", return_value="header.payload.signature"), \
                 patch.object(fleet_setup, "api_call", side_effect=call), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), patch.object(fleet_setup, "say"), \
-                patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
+                patch.object(fleet_setup, "summary", side_effect=fleet_setup.PostActivationError("stop here")), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
             fleet_setup.setup(fleet_setup.parse_args(argv))
         # One real prepare, then the install, which the guard let through.
@@ -2548,13 +2554,12 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                     setup_stubs.host_commands(fleet_setup), patch.object(fleet_setup, "api_up", return_value=True), \
                     patch.object(fleet_setup, "history_database", return_value=None), \
                     patch.object(fleet_setup, "agent_listener_enabled", return_value=False), \
-                    patch.object(fleet_setup, "local_signing_enabled", return_value=True), \
                     patch.object(fleet_setup, "api_token", return_value="header.payload.signature"), \
                     patch.object(fleet_setup, "api_call", side_effect=call), \
                     patch.object(fleet_setup, "irc_source", return_value="a" * 40), patch.object(fleet_setup, "say"), \
                     patch.object(fleet_setup, "installed_features", return_value=runtime.StargateFeatures(
                         Path("/unused"), frozenset({"fleet_api"}), frozenset(), {}, runtime.APP / "bin/bun")), \
-                    patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
+                    patch.object(fleet_setup, "summary", side_effect=fleet_setup.PostActivationError("stop here")), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
                 fleet_setup.setup(fleet_setup.parse_args([*argv, *extra]))
             return checked
@@ -2610,13 +2615,12 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                     patch.object(fleet_setup, "api_up", return_value=True), \
                     patch.object(fleet_setup, "history_database", return_value=None), \
                     patch.object(fleet_setup, "agent_listener_enabled", return_value=False), \
-                    patch.object(fleet_setup, "local_signing_enabled", return_value=True), \
                     patch.object(fleet_setup, "api_token", return_value="header.payload.signature"), \
                     patch.object(fleet_setup, "api_call", side_effect=call), \
                     patch.object(fleet_setup, "seed_demo") as seed, \
                     patch.object(fleet_setup, "irc_source", return_value="a" * 40), \
                     patch.object(fleet_setup, "say", side_effect=said.append), \
-                    patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
+                    patch.object(fleet_setup, "summary", side_effect=fleet_setup.PostActivationError("stop here")), \
                     self.assertRaises(fleet_setup.SetupError) as stopped:
                 fleet_setup.setup(fleet_setup.parse_args([*argv, *extra]))
             answers = fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")
@@ -3372,7 +3376,8 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         with patch.object(fleet_setup, "PAYLOAD", self.payload), \
                 patch.object(fleet_setup, "API_DIR", self.root / "opt" / "api"), \
                 patch.object(fleet_setup, "compose", side_effect=compose):
-            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), migrate)
+            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), fleet_setup.api_mode(answers),
+                               migrate)
         return calls
 
     def test_the_url_file_is_root_only_and_holds_one_server_url(self):
@@ -3632,23 +3637,32 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         api_up.assert_not_called()
         compose.assert_not_called()
 
-        # The check comes first even when accepted. A changed API shape aborts before registration or apply.
+        # The check comes first even when accepted. The API starts in the mode preflight decided (select), which
+        # the checked inputs were planned with: nothing about it is decided again after the check.
         order = []
 
         def accepted(path, *, prepare=None, **kwargs):
             order.append("prepare" if prepare else "install")
             plan_only(path, **kwargs)
 
+        modes = []
+
+        def api_started(_answers, _store, _hook, mode, migrate):
+            order.append(("api", migrate))
+            modes.append(mode)
+            raise fleet_setup.SetupError("stop once the API is up")
+
         with patch.object(fleet_setup.pwd, "getpwnam"), setup_stubs.effective_uid(fleet_setup, 0), \
                 patch.object(runtime, "directory"), patch.object(runtime, "account"), \
                 setup_stubs.patch_installer(fleet_setup, side_effect=accepted), \
                 setup_stubs.host_commands(fleet_setup, side_effect=lambda *a, **k: order.append(Path(str(a[0])).name)), \
-                patch.object(fleet_setup, "api_up", side_effect=lambda *a: order.append(("api", a[3])) or False), \
+                patch.object(fleet_setup, "api_up", side_effect=api_started), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), patch.object(fleet_setup, "say"), \
                 patch.object(fleet_setup, "register_own") as register, \
-                self.assertRaisesRegex(fleet_setup.SetupError, "API configuration changed after preflight; re-run setup"):
+                self.assertRaisesRegex(fleet_setup.SetupError, "stop once the API is up"):
             fleet_setup.setup(fleet_setup.parse_args(argv))
         self.assertEqual(order[:5], ["prepare", "lockdown.sh", "lockdown.sh", "docker.sh", ("api", True)])
+        self.assertIsInstance(modes[0], fleet_setup.ApiMode)
         self.assertNotIn("install", order)
         register.assert_not_called()
 
@@ -4283,7 +4297,7 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
         # The next run resumes at the switch. While the installed certificates do not sign in as the new accounts,
         # the rename is not finished, and nothing says to drop the old ones.
         output.clear()
-        with patch.object(fleet_setup, "configure") as configure, \
+        with patch.object(fleet_setup, "configure") as configure, patch.object(fleet_setup, "finish_setup"), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "atlas, ouzel does not sign in as the new account.*"
                                        "not finished"):
             fleet_setup.rename_officers(["--inputs", str(fleet_setup.INPUTS)])
@@ -4299,13 +4313,15 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
             for agent in ("atlas", "ouzel"):
                 shutil.copy(fleet_setup.INPUTS / "fleet.secrets" / agent / "irc-client.pem",
                             fleet_setup.FLEET_ETC / "irc-certs" / f"{agent}.pem")
-            return lambda: None  # configure's finish: the steps after the apply.
+            return "applied"  # What finish_setup, the steps after the apply, takes.
         output.clear()
         fleet_setup.rename_officers(["--dry-run", "--inputs", str(fleet_setup.INPUTS)])
         self.assertIn("dry run: the real run runs setup again with the new names", "\n".join(output))
-        with patch.object(fleet_setup, "configure", side_effect=install) as configure:
+        with patch.object(fleet_setup, "configure", side_effect=install) as configure, \
+                patch.object(fleet_setup, "finish_setup") as finish:
             fleet_setup.rename_officers(["--inputs", str(fleet_setup.INPUTS)])
         configure.assert_called_once()
+        finish.assert_called_once_with("applied")
         self.assertTrue(fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")["officerRename"]["switched"])
         cleanup = "\n".join(output)
         self.assertIn("atlas: the installed certificate signs in as atlas", cleanup)
@@ -4586,7 +4602,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
                 patch.object(runtime, "provision_selected_accounts", side_effect=provision), \
                 setup_stubs.host_commands(fleet_setup, side_effect=run_command), \
                 setup_stubs.patch_installer(fleet_setup, side_effect=install_boundary), \
-                patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
+                patch.object(fleet_setup, "summary", side_effect=fleet_setup.PostActivationError("stop here")), \
                 publish_and_drop_the_copy(), \
                 self.assertRaises((fleet_setup.SetupError, setup_inputs.Refused)) as stopped:
             fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
@@ -4701,9 +4717,10 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
 
         error, order = self.hosted_rerun(installer=fail_install, run=run)
         self.assertEqual(error, "service installation failed")
+        # Setup stops no gateway itself (the installer's own cleanup does, for candidates it started).
         self.assertEqual(order, ["check", "lockdown.sh revoke-metadata", "remove", "lockdown.sh isolate",
-                                 "runtime.py stop-gateways", "lockdown.sh restore-metadata"])
-        first, _, _, last = run.call_args_list
+                                 "lockdown.sh restore-metadata"])
+        first, _, last = run.call_args_list
         self.assertEqual(first.args[3:], ("--operator", "operator", "--protect-metadata",
                                          "--metadata-user", "ss-atlas"))
         self.assertEqual(first.args[2], last.args[2])

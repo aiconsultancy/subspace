@@ -431,16 +431,21 @@ def lockfile(directory):
 
 
 def generation_entries(checkout):
-    """(relative path, lstat) of the generation's root (".") and, once each, everything in it but .git: its source
-    files, their folders and the dependency trees, never following a link. One that cannot be read raises."""
+    """(relative path, lstat) of the generation's root (".") and, once each, everything in it: its source files,
+    their folders and the dependency trees, never following a link. Of .git, only the folder itself, the Bun the
+    gateway runs (BUN) and the build receipt (BUILD_RECEIPT), where they exist: the path to the executable is
+    covered, the repository's own files are Git's. One that cannot be read raises."""
     def fail(error):
         raise error
 
     yield Path("."), checkout.lstat()
     for parent, directories, files in os.walk(checkout, onerror=fail):
         root = Path(parent).relative_to(checkout)
-        if root == Path("."):
-            directories[:] = [name for name in directories if name != ".git"]
+        if root == Path(".") and ".git" in directories:
+            directories.remove(".git")
+            for relative in (Path(".git"), Path(BUN), Path(BUILD_RECEIPT)):
+                if os.path.lexists(checkout / relative):
+                    yield relative, (checkout / relative).lstat()
         for name in (*directories, *files):
             yield root / name, (checkout / root / name).lstat()
 
@@ -572,10 +577,12 @@ def publish(app, pending, source, *, reuse=False):
         candidate = source.path if reuse else work / "checkout"
         if not reuse:
             copy_checkout(source.ref, source.path, candidate, prepared=True)
-        verify_prepared(source, candidate, published=reuse)
+            # A fresh copy gets its published access first, so the one check below (verify_prepared, published)
+            # covers a reused and a fresh generation alike, before the selector moves.
+            subprocess.run(["chmod", "-R", "a+rX,go-w", candidate], check=True)
+        verify_prepared(source, candidate, published=True)
         destination = candidate
         if not reuse:
-            subprocess.run(["chmod", "-R", "a+rX", candidate], check=True)
             destination = base.with_name(f"{base.name}-{work.name.removeprefix('.stargate-')}")
             candidate.rename(destination)
         selector = work / "current"

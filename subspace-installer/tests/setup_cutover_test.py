@@ -1,6 +1,8 @@
 """Guided setup's source selection, cutover and rename against disposable local Git repositories, beside the rest
 of setup's cutover tests in setup_test.py."""
 
+import contextlib
+import io
 import json
 from pathlib import Path
 import re
@@ -126,6 +128,33 @@ class SetupCutoverTest(SourcePreflightCase):
             operation.assert_not_called()
         self.assertEqual(list(self.inputs.iterdir()), before)
 
+    def test_prepare_refuses_an_installed_pin_changed_after_setup_read_it(self):
+        # Setup reads the installed inputs (the pin among them) before prepare's child captures its own baseline:
+        # a change in between is refused by prepare, not adopted as its baseline.
+        installed = self.etc / "fleet.json"
+        prepare = setup.installer_prepare
+        seen = []
+
+        def change_pin(*args, **kwargs):
+            seen.append(kwargs.get("installed_baseline"))
+            fleet = runtime.read_json(installed, private=True) if installed.exists() else {}
+            pinned = {**fleet, "stargate": {"repo": REPO, "ref": "c" * 40}}
+            runtime.write_private(installed, json.dumps(pinned).encode())
+            return prepare(*args, **kwargs)
+
+        before = list(self.inputs.iterdir())
+        args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", self.commit,
+                                 "--irc-auth", "password", "--no-decision-outcome-dms"])
+        with patch.object(setup, "installer_prepare", side_effect=change_pin), \
+                patch.object(setup, "api_up") as api, patch.object(setup, "gateway_cutover") as gateway, \
+                patch.object(setup, "installer_apply") as apply, setup_stubs.host_commands(setup), \
+                self.assertRaisesRegex(setup.SetupError, "changed while setup was reading them"):
+            setup.setup(args)
+        self.assertTrue(seen and seen[0] is not None, "setup hands prepare its own capture")
+        for operation in (api, gateway, apply):
+            operation.assert_not_called()
+        self.assertEqual(list(self.inputs.iterdir()), before)
+
     def test_guided_cutover_refuses_a_reservations_only_change_before_any_live_operation(self):
         reservations = self.etc / "repository-sources.json"
         prepare = setup.installer_prepare
@@ -169,24 +198,35 @@ class SetupCutoverTest(SourcePreflightCase):
         self.assertFalse(checkout.is_relative_to(runtime.APP))
         self.assertEqual(sorted((runtime.APP / "src").iterdir()), sources)
 
+    def finish_install(self):
+        """install.sh's EXIT trap, and the installer's install_fleet() after it."""
+        script = (setup.INSTALLER / "install.sh").read_text()
+        finish = re.search(r"(?ms)^finish_install\(\) \{\n.*?^\}\n", script).group(0)
+        return finish, script[script.index("install_fleet() {"):]
+
+    def finish_program(self, finish, child, *, activated="false", started="false", stop=0):
+        """A shell that runs finish_install on child's failure, with runtime.py stop-gateways answering stop."""
+        return (f"app={self.root} scratch= impeccable_stage= installer_lock_busy=false candidates_started={started} "
+                f"activated={activated} cleanup_incomplete=false\n"
+                f"python3() {{ echo \"$*\" >> {self.root / 'calls'}; return {stop}; }}\n"
+                f"{finish}trap finish_install EXIT\n{child}  # a child fails\n")
+
     def test_a_failure_after_activation_is_retried_never_rolled_back(self):
         # install.sh: once activate-stargate has passed readiness, a failing fleetctl register exits 76, and a child's
         # own 76 before the commit point is an ordinary failure, as a child's 75 is.
-        script = (setup.INSTALLER / "install.sh").read_text()
-        finish = re.search(r"(?ms)^finish_install\(\) \{\n.*?^\}\n", script).group(0)
-        self.assertLess(script.index("activate-stargate \"$inputs\"\n        activated=true"),
-                        script.index('"$app/lib/fleetctl.py" register'))
+        finish, install = self.finish_install()
+        activation = re.search(r'activate-stargate\s+"\$inputs"\s+activated=true', install)
+        self.assertLess(activation.start(), re.search(r'"\$app/lib/fleetctl\.py"\s+register', install).start())
         for activated, child, code, notice in (("true", "false", runtime.POST_ACTIVATION_EXIT, True),
                                                ("false", "false", 1, False),
                                                ("true", "exit 76", runtime.POST_ACTIVATION_EXIT, True),
                                                ("false", "exit 76", 1, False)):
             with self.subTest(activated=activated, child=child):
-                program = (f"scratch= impeccable_stage= installer_lock_busy=false candidates_started=false "
-                           f"activated={activated}\n{finish}trap finish_install EXIT\n{child}  # a child fails\n")
-                result = subprocess.run(["bash", "-euc", program], capture_output=True, text=True)
+                result = subprocess.run(["bash", "-euc", self.finish_program(finish, child, activated=activated)],
+                                        capture_output=True, text=True)
                 self.assertEqual((result.returncode, "gateway is active, but a later step failed" in result.stderr),
                                  (code, notice), result.stderr)
-        # Setup: a PostActivationError, which the cutover's cleanup lets through without stopping the new gateway.
+        # Setup: a PostActivationError, which the cutover's cleanup lets through without restoring anything.
         cutover = SimpleNamespace(fd=7, release=unittest.mock.Mock())
         prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
         commands = []
@@ -202,37 +242,92 @@ class SetupCutoverTest(SourcePreflightCase):
                          "no gateway stop and no metadata restore")
         cutover.release.assert_not_called()
 
-    def test_a_failed_cutover_stops_every_candidate_gateway_before_restoring_revocations(self):
-        # install.sh: a failure after the candidate units started, before the commit point, runs the installer's
-        # cleanup, which stops every gateway unit render recorded.
-        script = (setup.INSTALLER / "install.sh").read_text()
-        finish = re.search(r"(?ms)^finish_install\(\) \{\n.*?^\}\n", script).group(0)
-        install = script[script.index("install_fleet() {"):]
-        self.assertLess(install.index("candidates_started=true"), install.index("\n    start_services\n"))
+    def test_a_step_after_a_successful_apply_fails_as_post_activation_with_exit_76(self):
+        # lockdown.sh apply, after the apply succeeded: post-activation, which nothing undoes.
+        commands = []
+
+        def run(*args, **_):
+            commands.append([str(arg) for arg in args])
+            if args[1:2] == ("apply",):
+                raise setup.SetupError("lockdown.sh apply failed with exit code 1.")
+            return ""
+
+        answers = {"api": True, "irc": "local", "toolchains": "keep", "lockdown": True, "operator": "operator",
+                   "sshFrom": [], "allowPorts": [], "access": "ssh"}
+        applied = setup.Applied(SimpleNamespace(initiative=None, verify_toolchains=False), answers, [], {}, None,
+                                None, None, "", False)
+        stderr = io.StringIO()
+        with patch.object(setup, "run", side_effect=run), patch.object(setup, "ownership_check"), \
+                patch.object(setup, "main", side_effect=lambda _: setup.finish_applied(applied)), \
+                contextlib.redirect_stderr(stderr):
+            self.assertEqual(setup.cli([]), runtime.POST_ACTIVATION_EXIT)
+        self.assertIn("The new Stargate gateway is active, but a step after the fleet installer failed: lockdown.sh "
+                      "apply failed", stderr.getvalue())
+        self.assertEqual([command[1] for command in commands], ["apply"], "no stop and no metadata restore")
+        with patch.object(setup, "main", side_effect=setup.SetupError("refused")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(setup.cli([]), 1)
+
+    def test_cleanup_confirms_every_candidate_stopped_before_revocations_are_restored(self):
+        # install.sh: the candidates count as started only from start_services on; until then a failure leaves the
+        # live gateways running. After, the installer stops every recorded gateway, and exits 77 unless each is
+        # confirmed stopped; a child's own 77 is an ordinary failure.
+        finish, install = self.finish_install()
+        started = re.search(r"candidates_started=true", install).start()
+        self.assertLess(started, re.search(r"\n\s*start_services\n", install).start())
         calls = self.root / "calls"
-        program = (f"app={self.root} scratch= impeccable_stage= installer_lock_busy=false candidates_started=true "
-                   f"activated=false\npython3() {{ echo \"$*\" >> {calls}; }}\n{finish}"
-                   "trap finish_install EXIT\nfalse  # activation's readiness fails\n")
-        result = subprocess.run(["bash", "-euc", program], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(calls.read_text().split(), [f"{self.root}/lib/runtime.py", "stop-gateways"])
-        # runtime.py stop-gateways: the primary and both secondaries, the healthy one and the failed one alike.
+        for started, stop, child, code, stopped in (("false", 0, "false", 1, False), ("true", 0, "false", 1, True),
+                                                    ("true", 1, "false", runtime.CLEANUP_INCOMPLETE_EXIT, True),
+                                                    ("false", 0, "exit 77", 1, False)):
+            with self.subTest(started=started, stop=stop, child=child):
+                calls.unlink(missing_ok=True)
+                result = subprocess.run(["bash", "-euc", self.finish_program(finish, child, started=started,
+                                                                             stop=stop)],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(calls.read_text().split() if calls.exists() else [],
+                                 [f"{self.root}/lib/runtime.py", "stop-gateways"] if stopped else [])
+        # runtime.py stop-gateways: the primary and both secondaries, each confirmed stopped (stop_units).
         primary, healthy, failed = (f"{runtime.PREFIX}gateway{suffix}.service"
                                     for suffix in ("", "-opencode", "-agent-ouzel"))
         checks = [{"user": user, "settings": f"/etc/{unit}.json", "unit": unit, "primary": unit == primary}
                   for user, unit in (("ss-fleet-gateway", primary), ("ss-fleet-gateway", healthy), ("ss-ouzel", failed))]
         runtime.write_private(self.etc / "gateway-checks.json", json.dumps(checks).encode())
-        with patch.object(runtime.subprocess, "run") as systemctl:
+        states = {primary: "inactive", healthy: "inactive", failed: "failed"}
+
+        def systemctl(command, **_):
+            if command[1] == "stop":
+                self.assertEqual(command[2:], [primary, healthy, failed])
+                return subprocess.CompletedProcess(command, 0, "", "")
+            value = "loaded" if command[3] == "LoadState" else states[command[-1]]
+            return subprocess.CompletedProcess(command, 0, value + "\n", "")
+
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime.subprocess, "run", side_effect=systemctl):
             runtime.stop_gateways()
-        systemctl.assert_called_once_with(["systemctl", "stop", "--", primary, healthy, failed], check=True)
-        # Setup's cleanup asks the installer to stop them, and only then restores the metadata revocations.
-        commands = []
-        with patch.object(setup, "run", side_effect=lambda *args, **_: commands.append([str(arg) for arg in args])), \
-                self.assertRaises(setup.SetupError):
-            with setup.gateway_cutover(self.root / "revocations.nft"):
-                raise setup.SetupError("install.sh apply-prepared failed with exit code 1.")
-        self.assertEqual([command[-1] if "stop-gateways" in command else command[1] for command in commands],
-                         ["stop-gateways", "restore-metadata"])
+            states[healthy] = "active"  # A secondary that does not stop.
+            with self.assertRaisesRegex(runtime.Invalid, "could not all be confirmed stopped"):
+                runtime.stop_gateways()
+        # Setup restores the revocations after an ordinary failure, the installer's own cleanup done, and after one
+        # before the apply started anything (isolation, docker, the API); never after exit 77, and it stops nothing.
+        cutover = SimpleNamespace(fd=7, release=unittest.mock.Mock())
+        prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
+        for exit_code, error, restored in ((1, setup.SetupError, True),
+                                           (runtime.CLEANUP_INCOMPLETE_EXIT, setup.CleanupIncompleteError, False),
+                                           (-9, setup.CleanupIncompleteError, False), (None, setup.SetupError, True)):
+            with self.subTest(exit_code=exit_code):
+                commands = []
+
+                def run(*args, **_):
+                    commands.append([str(arg) for arg in args])
+                    return exit_code if args[0] == setup.INSTALLER / "install.sh" else ""
+
+                with patch.object(setup, "run", side_effect=run), self.assertRaises(error):
+                    with setup.gateway_cutover(self.root / "revocations.nft"):
+                        if exit_code is None:
+                            raise setup.SetupError("lockdown.sh isolate failed.")
+                        setup.installer_apply(prepared, {}, cutover)
+                self.assertFalse(any("stop-gateways" in command or "systemctl" in command for command in commands))
+                self.assertEqual(any("restore-metadata" in command for command in commands), restored)
 
     def test_rename_proves_the_new_identity_joins_the_audit_channel_before_the_api_changes(self):
         channel = "#example-fleet-audit"

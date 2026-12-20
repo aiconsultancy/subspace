@@ -66,19 +66,25 @@ class SourceTest(SourcePreflightCase):
             directory.mkdir(parents=True, exist_ok=True)
         for path in (checkout / "node_modules/one/package.json", nested / "package.json", checkout / "src/main.ts"):
             path.write_text("{}\n")
-        (checkout / ".git").mkdir()
-        (checkout / ".git/HEAD").write_text("private to the repository\n")
-        (checkout / ".git/HEAD").chmod(0o600)  # .git is not walked.
+        git_dir, bun, receipt = checkout / ".git", checkout / source_tools.BUN, checkout / source_tools.BUILD_RECEIPT
+        git_dir.mkdir()
+        bun.write_bytes(BUN_BINARY)
+        receipt.write_text("{}\n")
+        (git_dir / "HEAD").write_text("private to the repository\n")
         subprocess.run(["chmod", "-R", "a+rX,go-w", checkout / "node_modules", checkout / "packages",
                         checkout / "src"], check=True)
-        checkout.chmod(0o755)
+        for path, mode in ((checkout, 0o755), (git_dir, 0o755), (bun, 0o755), (receipt, 0o644),
+                           (git_dir / "HEAD", 0o600)):  # The rest of .git is not walked.
+            path.chmod(mode)
         inventory, published = source_tools.inspect_generation(checkout)
         self.assertTrue(published)
         self.assertEqual(sorted(inventory), ["node_modules", "node_modules/one", "node_modules/one/package.json",
                                              "packages/tool/node_modules", "packages/tool/node_modules/dep",
                                              "packages/tool/node_modules/dep/package.json"])
+        # The executable's whole path is covered: a .git the gateway's account cannot search hides its Bun.
         for path, mode in ((checkout, 0o700), (checkout / "node_modules", 0o700), (nested / "package.json", 0o600),
-                           (checkout / "src", 0o700), (checkout / "src/main.ts", 0o600)):
+                           (checkout / "src", 0o700), (checkout / "src/main.ts", 0o600), (git_dir, 0o700),
+                           (bun, 0o700), (bun, 0o775), (receipt, 0o600)):
             with self.subTest(path=str(path.relative_to(checkout))):
                 original = stat.S_IMODE(path.stat().st_mode)
                 path.chmod(mode)

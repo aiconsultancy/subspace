@@ -211,9 +211,10 @@ class SetupTests(setup_stubs.OfflineStargateTest):
                         "--no-api", "--irc-auth", "password"]
                 args = fleet_setup.parse_args(argv)
                 if warning is None:
-                    with self.assertRaises(Exception) as stopped:
+                    # After the apply: post-activation (exit 76), which nothing undoes, caused by the failure.
+                    with self.assertRaises(fleet_setup.PostActivationError) as stopped:
                         fleet_setup.setup(args)
-                    self.assertIs(stopped.exception, entries)
+                    self.assertIs(stopped.exception.__cause__, entries)
                 else:
                     fleet_setup.setup(args)
                 if warning == "":

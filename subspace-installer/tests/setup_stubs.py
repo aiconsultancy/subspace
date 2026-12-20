@@ -73,7 +73,7 @@ def prepared_stage(config, private, extra, directory):
     prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_digest="a" * 64, lock_digest="b" * 64,
                                 bun_asset=BUN_ASSET)
     runtime.PreparedInstall(directory, prepared, runtime.PlanResult(None, (), False, False, False), (), (), {}, {},
-                            source.path).record()
+                            generation=source.path).record()
     for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", extra)):
         runtime.write_private(directory / name, runtime.json_text(value).encode())
     return directory
@@ -166,6 +166,12 @@ def fake_install(fleet_setup, args, capture, inspect):
 
     checkout = Path(args[1]) if action == "prepare-stargate" else option("--stargate-checkout")
     stage = Path(args[2]) if action == "prepare-stargate" else None
+    baseline = None
+    if stage is not None:  # As prepare does, before it reads any input.
+        try:
+            baseline = runtime.prepare_baseline(option("--installed-baseline"))
+        except runtime.Invalid as error:
+            raise fleet_setup.SetupError(str(error)) from None
     path, secrets, secrets_dir = option("--config"), option("--secrets"), option("--secrets-dir")
     config = runtime.read_json(path)
     private = runtime.read_json(secrets, private=True)
@@ -199,7 +205,7 @@ def fake_install(fleet_setup, args, capture, inspect):
                                     bun_asset=BUN_ASSET)
         late = runtime.stood_in(config, private, extra)
         runtime.PreparedInstall(stage, prepared, plan, required_late=late, repositories=cfg["repositories"],
-                                checkout_rows=tuple(rows), installed=runtime.installed_inputs()).record()
+                                checkout_rows=tuple(rows), installed=baseline, generation=None).record()
     elif not result.exists():
         cfg = runtime.validate(config, private, check_files=False)
         result.write_text(json.dumps(runtime.plan_result(cfg).wire()))

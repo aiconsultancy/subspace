@@ -202,6 +202,9 @@ SESSIONS = ETC / "sessions"
 INSTALL_LOCK = Path("/run/lock/subspace-fleet.lock")
 # install.sh's exit once the new Stargate gateway is active and a later step failed: retried, never rolled back.
 POST_ACTIVATION_EXIT = 76
+# install.sh's exit when a failure before the commit point left candidate gateways it could not confirm stopped
+# (stop_gateways): guided setup keeps the metadata revocations in place.
+CLEANUP_INCOMPLETE_EXIT = 77
 DEMO_OVERLAY_USER = "subspace-local-network"
 # Where each captain's sessions start: "workspace", the directory above its repositories (the default), or
 # "repository", its checkout of the first repository, as before. ETC/session-roots.json keeps each root.
@@ -4878,8 +4881,7 @@ def render_irc(cfg, extra):
         history_path.unlink(missing_ok=True)
     hook_path = config_dir / "api-hook-token"
     if "localApiIrcHook" in local:
-        token = Path(local["localApiIrcHook"]).read_text().strip()
-        require(re.fullmatch(r"[0-9a-f]{48}", token), "The local API IRC hook token is invalid.")
+        token = local_irc_hook_token(local["localApiIrcHook"])
         write(hook_path, token + "\n", 0o440, ERGO_GID)
         volumes.append(f"{hook_path}:/run/subspace/api-hook-token:ro")
         service_env.update(IRC_AUTH_API_URL="http://api:3000",
@@ -5943,7 +5945,12 @@ class PreparedInstall:
     checkout_rows: tuple[dict, ...]
     installed: dict
     repositories: dict
-    generation: Path | None = None
+    generation: Path | None
+
+    def selected(self):
+        """The Stargate source this run installs: once published, the generation publish-stargate selected; until
+        then prepare's candidate or the verified generation it reuses."""
+        return self.source if self.generation is None else replace(self.source, path=self.generation)
 
     def wire(self):
         return {"source": self.source.wire(), "plan": self.plan.wire(), "requiredLate": list(self.required_late),
@@ -6035,47 +6042,72 @@ def cloudflare_preview_inputs(config):
             and mockups.cloudflare(previews))
 
 
+class PreparedFile(NamedTuple):
+    """An external file a fleet.json field names, which prepare snapshots into its stage: the field (key) in its
+    section (block), where in the stage the snapshot goes (relative), how messages name it (label), whether it must
+    be root's own private file (root_owned), and whether a unit reads it after render, from its installed copy
+    (outlives_render)."""
+    key: str
+    block: dict
+    relative: Path
+    label: str
+    root_owned: bool = False
+    outlives_render: bool = False
+
+
 def prepared_file_paths(config):
-    """The external file fields and their snapshot locations, used at every rebase boundary."""
+    """The external file fields (PreparedFile), used at every rebase boundary."""
     for key, block in irc_tls_paths(config).items():
-        yield key, block, Path(IRC_FILES) / key
+        yield PreparedFile(key, block, Path(IRC_FILES) / key, f"irc.{key}")
     officer = config.get("officerCode")
     if isinstance(officer, dict):
         for key in ("tlsCertificate", "tlsPrivateKey"):
             if key in officer:
-                yield key, officer, Path(RENDER_FILES) / key
+                yield PreparedFile(key, officer, Path(RENDER_FILES) / key, key)
     if cloudflare_preview_inputs(config) and "cloudflareCredentialsFile" in config["mockupPreviews"]:
         key = "cloudflareCredentialsFile"
-        yield key, config["mockupPreviews"], Path(RENDER_FILES) / key
+        yield PreparedFile(key, config["mockupPreviews"], Path(RENDER_FILES) / key, key, root_owned=True,
+                           outlives_render=True)
 
 
 def rebase_submitted(config, resolve):
-    """Set each raw input path from a resolver of its field and relative stage path."""
-    for key, block, relative in prepared_file_paths(config):
-        block[key] = str(resolve(key, relative))
+    """Set each raw input path from a resolver of its PreparedFile."""
+    for file in prepared_file_paths(config):
+        file.block[file.key] = str(resolve(file))
     return config
 
 
 def rebase(config, root, *, unit_root=None):
-    """Point inputs at root. Only systemd's credential outlives render."""
-    return rebase_submitted(config, lambda key, relative: (
-        unit_root if unit_root is not None and key == "cloudflareCredentialsFile" else root) / relative)
+    """Point inputs at root. Only a file that outlives render (systemd's credential) is named at unit_root."""
+    return rebase_submitted(config, lambda file: (
+        unit_root if unit_root is not None and file.outlives_render else root) / file.relative)
+
+
+def local_irc_hook_token(path):
+    """The local API IRC hook token in the file at path, as render installs it, or Invalid."""
+    token = Path(path).read_text().strip()
+    require(re.fullmatch(r"[0-9a-f]{48}", token), "The local API IRC hook token is invalid.")
+    return token
+
+
+# The snapshots render parses, each checked by the same parser as prepare takes it.
+SNAPSHOT_PARSERS = {"localApiIrcHook": local_irc_hook_token}
 
 
 def snapshot_file_inputs(stage, config):
     """Capture before preflight. Prepared config and render always name these stage-owned bytes."""
-    for key, block, relative in prepared_file_paths(config):
-        label = f"irc.{key}" if relative.parent == Path(IRC_FILES) else key
-        path = Path(absolute_file(block[key], label))
-        snapshot = stage / relative
+    for file in prepared_file_paths(config):
+        path = Path(absolute_file(file.block[file.key], file.label))
+        snapshot = stage / file.relative
         snapshot.parent.mkdir(mode=0o700, exist_ok=True)
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
             info = os.fstat(stream.fileno())
-            require(stat.S_ISREG(info.st_mode), f"{label} must name a regular file.")
-            if key == "cloudflareCredentialsFile":
-                require(info.st_uid == 0 and info.st_mode & 0o077 == 0,
-                        "The Cloudflare publisher credential must be root-owned and private (chmod 600).")
+            require(stat.S_ISREG(info.st_mode), f"{file.label} must name a regular file.")
+            require(not file.root_owned or info.st_uid == 0 and info.st_mode & 0o077 == 0,
+                    "The Cloudflare publisher credential must be root-owned and private (chmod 600).")
             write_private(snapshot, stream.read())
+        if parse := SNAPSHOT_PARSERS.get(file.key):
+            parse(snapshot)
     if isinstance(previews := config.get("mockupPreviews"), dict) and not cloudflare_preview_inputs(config):
         previews.pop("cloudflareCredentialsFile", None)
     rebase(config, stage)
@@ -6093,8 +6125,8 @@ def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, check
     else:
         stargate_source_tools.pin(APP, selected.path, stage)
     handoff = PreparedInstall(stage, selected, plan_result(cfg), required_late=required_late,
-                              repositories=cfg["repositories"],
-                              checkout_rows=tuple(checkout_rows), installed=installed)
+                              repositories=cfg["repositories"], checkout_rows=tuple(checkout_rows),
+                              installed=installed, generation=None)
     handoff.record()
     return handoff
 
@@ -6184,7 +6216,7 @@ def check_prepared(handoff, *, verify_source=False):
     check_repository_reservations(handoff.repositories)
     if verify_source:
         stargate_source_tools.verify_bun(handoff.directory / "bun", handoff.source.bun_digest)
-        candidate = handoff.generation or handoff.source.path
+        candidate = handoff.selected().path
         stargate_source_tools.verify_prepared(handoff.source, candidate,
                                               published=candidate != handoff.directory / "stargate")
 
@@ -6193,7 +6225,7 @@ def publish_prepared(directory, late=None):
     """Validate the late values, then select and record exactly the prepared generation and its own Bun."""
     handoff = PreparedInstall.parse(directory)
     check_prepared(handoff)
-    source = replace(handoff.source, path=handoff.generation) if handoff.generation else handoff.source
+    source = handoff.selected()
     finalise_prepared(directory, late)
     stargate_source_tools.verify_bun(directory / "bun", source.bun_digest)
     STATE.mkdir(parents=True, exist_ok=True)
@@ -6226,7 +6258,11 @@ def gateway_checks():
     require(isinstance(rows, list) and all(isinstance(row, dict) and row.keys() == types.keys()
                                            and all(type(row[key]) is kind for key, kind in types.items())
                                            for row in rows), stale)
-    return [GatewayCheck(**row) for row in rows]
+    checks = [GatewayCheck(**row) for row in rows]
+    # Exactly one primary, and each unit once: anything else is not a record render writes.
+    require(sum(check.primary for check in checks) == 1 and len({check.unit for check in checks}) == len(checks),
+            stale)
+    return checks
 
 
 def unit_main_pid(unit, bun, deadline):
@@ -6296,13 +6332,15 @@ def wait_gateway_ready(generation, seconds=30):
 
 
 def stop_gateways():
-    """Stop every gateway unit render recorded, the units readiness checks: the installer's pre-commit failure
-    cleanup. Without a record (a first install that failed before render), the primary."""
+    """Stop every gateway unit render recorded, the units readiness checks, and confirm each has stopped
+    (stop_units): the installer's pre-commit failure cleanup, run only once the candidates have started. Without a
+    valid record, the primary. Invalid if any is not confirmed stopped: guided setup then keeps what it revoked."""
     try:
         units = [check.unit for check in gateway_checks()]
     except Invalid:
         units = [f"{PREFIX}gateway.service"]
-    subprocess.run(["systemctl", "stop", "--", *units], check=True)
+    require(stop_units(units), "The candidate gateways could not all be confirmed stopped: the installer's cleanup "
+            "could not be completed. Stop them with systemctl, then run the installer again.")
 
 
 def activate_prepared(directory):
@@ -6375,16 +6413,27 @@ class CheckedInstall(NamedTuple):
     features: StargateFeatures
     inputs: InstallInputs
     checkout_rows: list
-    installed: dict | None
+    baseline: dict | None
+
+
+def prepare_baseline(recorded=None):
+    """prepare's baseline of the installed inputs (installed_inputs), captured before it reads any of them. recorded
+    is guided setup's own capture, taken before it read the installed state its inputs derive from: the two must
+    agree, so that a change between setup's reads and prepare's is refused, not adopted."""
+    baseline = installed_inputs()
+    if recorded is not None:
+        require(read_json(recorded, private=True) == baseline,
+                "Installed fleet inputs changed while setup was reading them. Re-run setup.")
+    return baseline
 
 
 def checked_install(options, *, preparing=False):
+    baseline = prepare_baseline(options.installed_baseline) if preparing else None
     config = read_json(options.config)
     private = read_json(options.secrets, private=True)
     installed = ETC / "fleet.json"
     saved, prior = installed_fleet_config(installed)
     checkout_rows = checkout_registry(allow_unreadable=not preparing)
-    baseline = installed_inputs() if preparing else None
     snapshot_file_inputs(options.stage, config)
     cfg = validate(config, private, installed=prior, checkout_rows=checkout_rows)
     checked_fleet_inputs(cfg, saved, installed)
@@ -6413,7 +6462,7 @@ def install_prepare(options):
                                                   options.stage)
     prepare_stargate_install(options.stage, checked.source, checked.cfg, bun_asset,
                              stood_in(checked.config, checked.private, checked.inputs.extra), checked.checkout_rows,
-                             checked.installed)
+                             checked.baseline)
 
 
 def stage_irc_checkout(checkout, cfg, stage):
@@ -6475,6 +6524,8 @@ def installer_actions():
     add_input_arguments(prepare)
     # Guided setup's local IRC checkout of its payload (irc_source), kept in the stage until apply publishes it.
     prepare.add_argument("--irc-checkout", type=Path)
+    # Guided setup's capture of the installed inputs before it read them (prepare_baseline).
+    prepare.add_argument("--installed-baseline", type=Path)
     return actions
 
 

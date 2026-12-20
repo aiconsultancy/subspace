@@ -8,12 +8,13 @@ impeccable_stage=
 installer_lock_busy=false
 activated=false
 candidates_started=false
+cleanup_incomplete=false
 finish_install() {
     local code=$?
-    # Before the commit point, a failure stops every candidate gateway unit this run may have started (runtime.py
-    # stop-gateways, from the unit record readiness reads); guided setup restores what it revoked only after.
+    # Before the commit point, once the candidate units have started, a failure stops every gateway unit render
+    # recorded and confirms each stopped (runtime.py stop-gateways). Before they start, the live gateways run on.
     if (( code != 0 )) && "$candidates_started" && ! "$activated"; then
-        python3 "$app/lib/runtime.py" stop-gateways || code=1
+        python3 "$app/lib/runtime.py" stop-gateways || cleanup_incomplete=true
     fi
     [[ -z $scratch ]] || rm -rf -- "$scratch" || code=1
     [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
@@ -21,7 +22,11 @@ finish_install() {
     if (( code == 75 )) && ! "$installer_lock_busy"; then code=1; fi
     # Likewise 76, for a failure after the commit point (runtime.POST_ACTIVATION_EXIT): retried, never undone.
     if (( code == 76 )) && ! "$activated"; then code=1; fi
-    if (( code != 0 && code != 75 )) && "$activated"; then
+    # And 77, for candidates not confirmed stopped (runtime.CLEANUP_INCOMPLETE_EXIT): guided setup keeps its
+    # metadata revocations.
+    if (( code == 77 )); then code=1; fi
+    if "$cleanup_incomplete"; then code=77; fi
+    if (( code != 0 )) && "$activated"; then
         printf 'subspace-fleet: the new Stargate gateway is active, but a later step failed; %s\n' \
             'run the installer again.' >&2
         code=76
@@ -52,6 +57,7 @@ late_values=
 audit_identity=
 defer_demo_overlay_user=false
 irc_checkout=
+installed_baseline=
 
 usage() {
     cat <<'USAGE'
@@ -63,11 +69,15 @@ default. Uninstall stops the fleet and retains its accounts and persistent data.
 --verify-toolchains runs each repository's basic check as a crew member would
 after installing, and reports pass or fail per repository without failing.
 Exit 75 is reserved for --no-wait when another fleet installer holds the lock. Exit 76: the new
-Stargate gateway is active but a later step failed; run the installer again to finish.
+Stargate gateway is active but a later step failed; run the installer again to finish. Exit 77:
+a step failed before then and the new gateway units could not all be confirmed stopped.
 --stargate-checkout reuses a verified checkout staged by guided setup for the selected repository and commit.
 Internal guided setup actions: prepare-stargate CHECKOUT OUTPUT --config FILE --secrets FILE
-[--secrets-dir DIR] [--audit-identity installed]; apply-prepared DIR [LATE]. --audit-identity
-installed checks a remote Fleet Audit channel as the installed rear admiral (dry run or prepare).
+[--secrets-dir DIR] [--audit-identity installed] [--irc-checkout DIR] [--defer-demo-overlay-user]
+[--installed-baseline FILE]; apply-prepared DIR [LATE]. --audit-identity installed checks a remote
+Fleet Audit channel as the installed rear admiral (dry run or prepare). --irc-checkout is setup's
+local IRC checkout, which apply publishes; --defer-demo-overlay-user leaves the local demo's overlay
+account to setup; --installed-baseline is setup's record of the installed inputs it read.
 USAGE
 }
 
@@ -88,6 +98,7 @@ prepare_stargate_entry() {
             --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
             --defer-demo-overlay-user) defer_demo_overlay_user=true; shift ;;
             --irc-checkout) irc_checkout=$(realpath -- "${2:?missing IRC checkout}"); shift 2 ;;
+            --installed-baseline) installed_baseline=$(realpath -- "${2:?missing installed baseline}"); shift 2 ;;
             --audit-identity)
                 [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
                 audit_identity=$2; shift 2 ;;
@@ -426,18 +437,22 @@ install_releases() {
         [[ $tool != agentsview || ! -e $inputs/skip-agentsview ]] || continue
         [[ $tool != caddy || ! -e $inputs/skip-caddy ]] || continue
         record="$app/bin/.$tool"
-        if [[ -x $app/bin/$tool && -f $record ]] &&
-            read -r previous < "$record" && [[ $previous == "$checksum" ]] &&
-            { [[ $tool != bun ]] || cmp -s -- "$inputs/bun" "$app/bin/bun"; }; then
+        if [[ $tool == bun ]]; then
+            # Bun's one rule: the staged binary, prepare's verified copy of the release, wins over whatever is
+            # installed, its record included.
+            if ! cmp -s -- "$inputs/bun" "$app/bin/bun"; then
+                install_file "$inputs/bun" "$app/bin/bun" 0755
+                printf 'Installed %s %s\n' "$tool" "$version"
+            fi
+            printf '%s\n' "$checksum" > "$record"
             continue
         fi
-        if [[ $tool == bun ]]; then
-            install_file "$inputs/bun" "$app/bin/bun" 0755
-        else
-            archive=$(fetch_release_archive "$row")
-            extract_release "$archive" "$member" "$scratch/$tool" "$asset"
-            install_file "$scratch/$tool" "$app/bin/$tool" 0755
+        if [[ -x $app/bin/$tool && -f $record ]] && read -r previous < "$record" && [[ $previous == "$checksum" ]]; then
+            continue
         fi
+        archive=$(fetch_release_archive "$row")
+        extract_release "$archive" "$member" "$scratch/$tool" "$asset"
+        install_file "$scratch/$tool" "$app/bin/$tool" 0755
         printf '%s\n' "$checksum" > "$record"
         printf 'Installed %s %s\n' "$tool" "$version"
     done < "$here/lib/releases.tsv"
@@ -583,6 +598,7 @@ prepare_inputs() {
     if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
     if "$defer_demo_overlay_user"; then options+=(--defer-demo-overlay-user); fi
     if [[ -n $irc_checkout ]]; then options+=(--irc-checkout "$irc_checkout"); fi
+    if [[ -n $installed_baseline ]]; then options+=(--installed-baseline "$installed_baseline"); fi
     python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" --stage "$stage" \
         "$config" "$secrets" "$prune_secrets"
 }

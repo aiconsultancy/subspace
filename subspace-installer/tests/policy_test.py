@@ -4321,7 +4321,7 @@ class PayloadInstallTests(unittest.TestCase):
         acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
         self.assertIn("\n    acquire_install_lock /run/lock/subspace-fleet.lock\n", script)
         program = ('scratch= impeccable_stage= installer_lock_busy=false candidates_started=false activated=false '
-                   'wait_for_install_lock=false\n'
+                   'cleanup_incomplete=false wait_for_install_lock=false\n'
                    + cleanup + "trap finish_install EXIT\n" + acquire + 'acquire_install_lock "$1"\nexit 75\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "lock").open("w") as lock:
             run = ["bash", "-euc", program, "installer-test", lock.name]

@@ -1,6 +1,7 @@
 """The installer's prepared install, against disposable local Git repositories: runtime prepare, publish, activate
 and prune, and install.sh's apply around them."""
 
+import copy
 import fcntl
 import hashlib
 import io
@@ -254,8 +255,15 @@ class PreparedInstallTest(SourcePreflightCase):
             with self.assertRaisesRegex(runtime.Invalid, "receipt changed after prepare"):
                 runtime.main(["publish-stargate", str(stage)])
             receipt.write_text(original)
+            # A fresh candidate whose sources are group-writable: publication normalises the copy (a+rX,go-w)
+            # before its one published-access check, so it is selected, and published as a later run reuses it.
+            (source.path / "src").chmod(0o775)
+            (source.path / "src/main.ts").chmod(0o664)
             runtime.main(["publish-stargate", str(stage)])
             generation = runtime.PreparedInstall.parse(stage).generation
+            self.assertEqual([stat.S_IMODE((generation / name).stat().st_mode) for name in ("src", "src/main.ts")],
+                             [0o755, 0o644])
+            self.assertTrue(source_tools.inspect_generation(generation)[1])
             self.assertEqual((generation / source_tools.BUN).read_bytes(), BUN_BINARY)
             self.assertEqual((generation / source_tools.BUN).stat().st_mode & 0o777, 0o755)
             features = runtime.stargate_features(generation)
@@ -335,8 +343,8 @@ class PreparedInstallTest(SourcePreflightCase):
         self.assertTrue(kept[2].is_dir(), "the selected generation stays")
         # In install.sh pruning runs once activation has passed, so its failure exits 76: retried, never undone.
         script = (setup.INSTALLER / "install.sh").read_text()
-        activated = script.index('activate-stargate "$inputs"\n        activated=true')
-        self.assertLess(activated, script.index('prune-stargate "$inputs"'))
+        activated = re.search(r'activate-stargate\s+"\$inputs"\s+activated=true', script).start()
+        self.assertLess(activated, re.search(r'prune-stargate\s+"\$inputs"', script).start())
 
     def test_a_gateway_is_ready_only_once_it_answers_its_fleet_endpoint(self):
         bun, path = self.root / "generation" / source_tools.BUN, self.root / "ready.sock"
@@ -540,8 +548,10 @@ class PreparedInstallTest(SourcePreflightCase):
         function = re.search(r"(?ms)^remove_unstaged_credentials\(\) \{\n.*?^\}\n", script).group(0)
         # The activation that follows start_services: the cleanup runs only once activation has passed, never under
         # --no-systemd, where nothing was replaced or retired.
-        begin = install.index('\n    start_services\n    if "$no_systemd"; then\n')
-        activation = install[begin:install.index("\n    fi\n", begin) + len("\n    fi\n")]
+        begin = re.search(r'\n\s*start_services\n\s*if\s+"\$no_systemd";\s*then\n', install)
+        # From start_services to the end of the if that follows it, at start_services' own indentation.
+        indent = re.match(r"\n(\s*)", begin.group(0)).group(1)
+        activation = install[begin.start():install.index(f"\n{indent}fi\n", begin.end()) + len(f"\n{indent}fi\n")]
         self.assertLess(activation.index("activated=true"), activation.index('remove_unstaged_credentials "$inputs"'))
         etc, inputs = self.root / "etc-fleet", self.root / "stage"
         for no_systemd, kept in (("true", ["kept", "preview-publisher-token"]), ("false", ["kept"])):
@@ -704,6 +714,41 @@ install_releases "$scratch"
         script = (Path(setup.INSTALLER) / "install.sh").read_text()
         self.assertIn('credential_families=(irc-files render-files)', script)
 
+    def test_prepare_refuses_a_malformed_local_api_irc_hook_token_with_renders_parser(self):
+        token = self.root / "hook-token"
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        config = {"irc": {"mode": "local", "compose": {"localApiIrcHook": str(token)}}}
+        for text, valid in (("a" * 48 + "\n", True), ("not a token\n", False), ("A" * 48, False)):
+            with self.subTest(text=text):
+                token.write_text(text)
+                if valid:
+                    runtime.snapshot_file_inputs(stage, copy.deepcopy(config))
+                    self.assertEqual(runtime.local_irc_hook_token(stage / "irc-files/localApiIrcHook"), "a" * 48)
+                else:
+                    with self.assertRaisesRegex(runtime.Invalid, "local API IRC hook token is invalid"):
+                        runtime.snapshot_file_inputs(stage, copy.deepcopy(config))
+
+    def test_a_stale_gateway_record_is_not_readiness(self):
+        primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-opencode.service"
+
+        def row(unit, is_primary):
+            return {"user": "ss-fleet-gateway", "settings": f"/etc/{unit}.json", "unit": unit, "primary": is_primary}
+
+        with patch.object(runtime, "ETC", self.etc):
+            for rows, valid in (([row(primary, True), row(secondary, False)], True),
+                                ([row(primary, True), row(secondary, True)], False),  # Two primaries.
+                                ([row(primary, False), row(secondary, False)], False),  # None.
+                                ([row(primary, True), row(primary, False)], False),  # A unit twice.
+                                ([], False)):
+                with self.subTest(rows=rows):
+                    runtime.write_private(self.etc / "gateway-checks.json", json.dumps(rows).encode())
+                    if valid:
+                        self.assertEqual([check.unit for check in runtime.gateway_checks()], [primary, secondary])
+                    else:
+                        with self.assertRaisesRegex(runtime.Invalid, "an older installer's: run the installer again"):
+                            runtime.gateway_checks()
+
     def test_prepared_render_files_are_snapshotted_then_rebased_only_for_install(self):
         stage = self.root / "prepared"
         stage.mkdir(mode=0o700)
@@ -725,7 +770,7 @@ install_releases "$scratch"
         for path in originals:
             path.write_text("changed after prepare")
         stages = {"tlsCertificate": cert, "tlsPrivateKey": key, "cloudflareCredentialsFile": credential}
-        for name, block, relative in runtime.prepared_file_paths(config):
+        for name, block, relative, *_ in runtime.prepared_file_paths(config):
             self.assertEqual(Path(block[name]), stage / relative)
             self.assertEqual((stage / relative).read_text(), originals[stages[name]])
         source = self.build(stage_stargate(REPO, self.commit, stage / "stargate"))
@@ -736,11 +781,12 @@ install_releases "$scratch"
             runtime.publish_prepared(stage)
         self.assertEqual(handoff.config(), config)
         installed = runtime.read_json(stage / "installed-fleet.json", private=True)
-        for name, block, relative in runtime.prepared_file_paths(installed):
+        for name, block, relative, *_ in runtime.prepared_file_paths(installed):
             self.assertEqual(Path(block[name]), self.etc / relative)
         rendered = runtime.rebase(handoff.config(), stage, unit_root=self.etc)
-        for name, block, relative in runtime.prepared_file_paths(rendered):
-            root = self.etc if name == "cloudflareCredentialsFile" else stage
+        for name, block, relative, _, _, outlives_render in runtime.prepared_file_paths(rendered):
+            self.assertEqual(outlives_render, name == "cloudflareCredentialsFile")
+            root = self.etc if outlives_render else stage
             self.assertEqual(Path(block[name]), root / relative)
 
     def test_inactive_cloudflare_credential_is_neither_read_nor_saved(self):
