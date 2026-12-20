@@ -205,6 +205,42 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         self.assertEqual(grant.effective(self.path), {0: "root"}, "closed before activation")
         self.assertFalse(self.rendered.exists(), "nothing staged for publication to admit from")
 
+    def test_a_lift_that_cannot_be_made_durable_restores_the_guard_under_the_lock(self):
+        self.path.write_text(GRANT_TEXT)
+        guard = grant.guard_path(self.path)
+        guard.touch()
+        seen, real_sync = [], admission.durable_file.sync_directory
+
+        def failed_sync(directory):
+            if seen:
+                return real_sync(directory)  # The guard's restoration syncs normally.
+            seen.append(guard.exists())
+            with self.assertRaisesRegex(grant.LockBusy, "held"), \
+                    patch.object(grant, "EXCLUSIVE_WAIT", 0.05), admission.exclusive_lock(self.path):
+                pass  # The lift holds the admission lock across the unlink and the sync.
+            raise OSError("fixture sync failure")
+
+        with (patch.object(grant, "engineer_gid", ENGINEER_GID),
+              patch.object(admission.durable_file, "sync_directory", side_effect=failed_sync),
+              self.assertRaisesRegex(OSError, "fixture sync failure")):
+            admission.finish(self.path)
+        self.assertEqual(seen, [False])
+        self.assertTrue(guard.exists(), "the guard is back before the lock is released")
+        self.assertEqual(grant.effective(self.path), {0: "root"})
+        admission.finish(self.path)
+        self.assertFalse(guard.exists())
+
+    def test_the_drain_locks_the_protected_inode_without_the_group_database(self):
+        lock = grant.lock_path(self.path)
+        with patch.object(grant, "engineer_gid", side_effect=AssertionError("looked up the group")):
+            admission.drain(self.path)
+            self.assertFalse(lock.exists(), "the drain never creates the lock")
+            lock.touch(mode=0o600)  # Root's, but not yet opened to the listener's group.
+            admission.drain(self.path)
+            lock.chmod(0o666)
+            with self.assertRaisesRegex(grant.LockUnavailable, "protected"):
+                admission.drain(self.path)
+
     def test_python_closure_drains_handlers_and_reports_an_unconfirmed_drain(self):
         guard = grant.guard_path(self.path)
         for existing in (False, True):
