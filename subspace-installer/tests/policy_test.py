@@ -125,6 +125,36 @@ class EffectiveConfigTests(unittest.TestCase):
         self.assertEqual(body["settings"]["proxy"]["key"], "[redacted]")
         self.assertIn({"path": ["proxyKey"], "length": len(private["proxyKey"])}, body["secretLengths"])
 
+    def test_effective_config_exports_only_classified_monitoring_fields(self):
+        # Credentials written into fleet.json itself, which the secrets file cannot name as values to redact.
+        module_secret = "Server=db.example.com;Password=fixture-fleet-json-only"
+        sentry_secret = "https://fixture-key@sentry.example.com/1"
+        config, private = example_config(), officer_secrets()
+        config["incidentMonitoring"] = [
+            {"id": "custom", "mode": "observe", "service": "web", "environment": "production",
+             "source": {"type": "module", "path": "/opt/example/monitor.ts",
+                        "options": {"connectionString": module_secret}}},
+            {"id": "errors", "mode": "observe", "service": "web", "environment": "production",
+             "source": {"type": "sentry", "organization": "example-org", "project": "example-web",
+                        "tokenEnv": "STARGATE_MONITOR_SENTRY_TOKEN", "dsn": sentry_secret}}]
+        private["incidentMonitoringEnv"] = {"STARGATE_MONITOR_SENTRY_TOKEN": "fixture-sentry-token"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            for name, value in (("fleet.json", config), ("secrets.json", private)):
+                target = path / name
+                target.write_text(json.dumps(value))
+                target.chmod(0o600)
+            argv = [sys.executable, "-B", runtime.__file__, "effective-config", "--config", str(path / "fleet.json"),
+                    "--secrets", str(path / "secrets.json")]
+            completed = subprocess.run(argv, capture_output=True, text=True, check=True)
+
+        for secret in (module_secret, sentry_secret, "fixture-sentry-token"):
+            self.assertNotIn(secret, completed.stdout)
+        self.assertEqual([watch["source"] for watch in json.loads(completed.stdout)["settings"]["incidentMonitoring"]],
+                         [{"type": "module", "path": "/opt/example/monitor.ts"},
+                          {"type": "sentry", "organization": "example-org", "project": "example-web",
+                           "tokenEnv": "STARGATE_MONITOR_SENTRY_TOKEN"}])
+
 
 class CrewMappingPolicyTests(unittest.TestCase):
     def test_only_the_rear_admiral_gets_the_tool_when_the_fleet_api_is_enabled(self):

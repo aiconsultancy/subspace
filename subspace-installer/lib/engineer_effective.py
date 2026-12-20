@@ -33,6 +33,18 @@ DECISION_ROOTS = {
     "retention": {"agentsview", "memory", "maintenance"},
 }
 MISSING = object()
+# validate() passes incident monitoring sources through, so their fields are exported only when classified here (from
+# Stargate's incident monitoring guide). Anything else is omitted, including a trusted module's opaque options, which
+# may hold a credential that appears only in fleet.json and so cannot be matched as a secret value.
+WATCH_FIELDS = {"id", "mode", "service", "environment", "pollIntervalSeconds", "subspace"}
+SOURCE_FIELDS = {
+    "sentry": {"organization", "project", "region", "tokenEnv"},
+    "application-insights": {"workspaceId", "applicationResourceId", "tenantId", "clientId", "clientSecretEnv",
+                             "failureThreshold"},
+    "supabase": {"projectRef", "tokenEnv", "failureThreshold"},
+    "datadog": {"site", "tokenEnv", "index", "statusAttribute", "failureThreshold"},
+    "module": {"path"},
+}
 
 
 def _secret_leaves(value, path=()):
@@ -57,6 +69,15 @@ def _redact(value, needles, path=()):
     return value
 
 
+def _monitoring(watches):
+    """Each incident monitoring watch with only its classified fields. validate() guarantees each source is an object
+    with a known type; any other shape fails, and the caller reports no settings."""
+    return [{**{key: value for key, value in watch.items() if key in WATCH_FIELDS},
+             "source": {key: value for key, value in watch["source"].items()
+                        if key == "type" or key in SOURCE_FIELDS[watch["source"]["type"]]}}
+            for watch in watches]
+
+
 def effective_settings(runtime, config, secrets):
     """Use only the supplied files, not a host-dependent checkout registry."""
     with open(os.devnull, "w", encoding="utf-8") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
@@ -65,6 +86,8 @@ def effective_settings(runtime, config, secrets):
         needles = {value for _, value in leaves if value}
         effective = runtime.validate(runtime.read_json(config, private=True), credentials,
                                      check_files=False, checkout_rows=[])
+        if effective.get("incidentMonitoring"):
+            effective = {**effective, "incidentMonitoring": _monitoring(effective["incidentMonitoring"])}
         settings = _redact(effective, needles)
         lengths = [{"path": list(path), "length": len(value)} for path, value in sorted(leaves)
                    if not any(secret in key for key in path for secret in needles)]
