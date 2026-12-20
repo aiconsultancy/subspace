@@ -10,6 +10,7 @@ Git's thresholds call for it, in the foreground under the lock, after its fetche
 """
 
 from contextlib import contextmanager
+from enum import Enum
 import fcntl
 import hashlib
 import os
@@ -33,6 +34,14 @@ RELEASE_REF = "refs/engineer/release"
 
 class FetchError(RuntimeError):
     """The selected source or its upstream history could not be verified."""
+
+
+class Store(Enum):
+    """A remote's stores, each its own repository and lock, named by its filename prefix: blob-filtered ancestry
+    (merge_base) and one-tag-deep releases. The deployment repository has the one store of its own."""
+    ANCESTRY = ""
+    RELEASE = "release-"
+    DEPLOYMENT = "deployment"
 
 
 def credential_config(directory=None):
@@ -125,7 +134,7 @@ class SourceCache:
     def refresh_deployment(self, repo):
         """Publish the deployment repo's freshly fetched HEAD in its own bare store. Never check out remote files."""
         self.check_remote(repo)
-        with self.fetching(repo, deployment=True) as dest:
+        with self.fetching(repo, Store.DEPLOYMENT) as dest:
             commit = self._fetch_commit(dest, repo, "HEAD", PIN_REF, "the deployment repository",
                                         "--refmap=", "--depth=1")
             self.compact(dest)
@@ -136,7 +145,7 @@ class SourceCache:
     def remote_tags(self, repo):
         """List tag targets at this remote; annotated targets are peeled, not yet proved commits."""
         self.check_remote(repo)
-        with self.fetching(repo, release=True) as dest:
+        with self.fetching(repo, Store.RELEASE) as dest:
             listed = self.git(dest, "ls-remote", "--tags", "--", repo)
         if not listed.ok:
             raise FetchError(f"could not list release tags at {display_url(repo)}: Git exit {listed.returncode}")
@@ -164,7 +173,7 @@ class SourceCache:
         if not isinstance(tag, str) or not tag or tag.startswith("-"):
             raise FetchError("the release tag is invalid")
         ref = f"refs/tags/{tag}"
-        with self.fetching(repo, release=True) as dest:
+        with self.fetching(repo, Store.RELEASE) as dest:
             if not self.git(dest, "check-ref-format", ref).ok:
                 raise FetchError("the release tag is invalid")
             self._fetch_commit(dest, repo, ref, RELEASE_REF, f"release tag at {display_url(repo)}",
@@ -182,10 +191,16 @@ class SourceCache:
 
         return objects
 
+    def store_path(self, repo, store=Store.ANCESTRY):
+        """Where repo's store of that kind lives."""
+        if store is Store.DEPLOYMENT:
+            return self.root.parent / "deployment.git"
+        return self.root / f"{store.value}{hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()[:24]}.git"
+
     @contextmanager
-    def fetching(self, repo, *, deployment=False, release=False):
+    def fetching(self, repo, store=Store.ANCESTRY):
         try:
-            with self.locked(repo, deployment=deployment, release=release) as dest:
+            with self.locked(repo, store) as dest:
                 yield dest
         except GroupUncertain as error:
             raise FetchError(str(error)) from None
@@ -209,16 +224,14 @@ class SourceCache:
         return sha
 
     @contextmanager
-    def locked(self, oss, *, deployment=False, release=False):
-        """The deployment store, or this remote's ancestry or release store, under its exclusive lock.
+    def locked(self, oss, store=Store.ANCESTRY):
+        """oss's store of that kind (store_path) under its exclusive lock.
 
         Cancellation is the transaction's: SIGTERM is recorded, not acted on, until any quarantine is durable and
         the lock released, then raised as Terminated; meanwhile no further Git command starts (git). A grouped Git
         command still stops at once on its own. A quarantine that could not be recorded is the cache failure it is,
         never hidden behind a pending signal."""
-        key = hashlib.sha256(str(proof_key(oss)).encode()).hexdigest()[:24]
-        dest = (self.root.parent / "deployment.git" if deployment else
-                self.root / f"{'release-' if release else ''}{key}.git")
+        dest = self.store_path(oss, store)
         handled = threading.current_thread() is threading.main_thread()
         self.signals = pending = []
         unrecorded = False
