@@ -54,6 +54,10 @@ class Fleet(engineer.Fleet):
         return ScanResult({GATEWAY: healthy}, {"gateway endpoint": healthy, PROXY_CHECK: self.proxy_up, "IRC": True},
                           True, {GATEWAY: fault} if not healthy else {}, sampled_at=self.boot_clock())
 
+    @contextmanager
+    def lease(self):
+        yield self
+
     def installer_lock(self):
         return self.lock
 

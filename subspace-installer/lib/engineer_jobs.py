@@ -119,10 +119,13 @@ class ModelWorker:
         receipt, or return it uncharged if the attempt never published."""
         if active_attempt(self.fleet.run, job.id) or not self.fleet_free():
             return
-        if (result := recover_attempt(self.config.state_dir, job.id, run=self.fleet.run)) is None:
-            self.journal.requeue_unstarted(job, PRELAUNCH_DELAY)
-        else:
-            self.complete(job, result, self.scan())
+        with self.fleet.lease() as lease:
+            if lease.lock is not LockState.FREE or self.journal.repair_in_progress():
+                return
+            if (result := recover_attempt(self.config.state_dir, job.id, run=self.fleet.run)) is None:
+                self.journal.requeue_unstarted(job, PRELAUNCH_DELAY)
+            else:
+                self.complete(job, result, self.scan())
 
     def step(self):
         with (self.config.state_dir / "model-launch.lock").open("a") as lock:
@@ -134,7 +137,10 @@ class ModelWorker:
             self.reconcile(running[0])
             return
         job = self.journal.due_job()
-        if job is None or not self.fleet_free():
+        if job is None:
+            return
+        if not self.fleet_free():
+            self.note(job, "installer or repair in progress")
             return
         scan = self.scan()
         match admission(job, scan, stale_attempt=scan is not None and not self.discard(job)):
