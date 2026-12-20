@@ -863,16 +863,22 @@ PROPERTIES = ("Id", "ActiveState", "MemoryCurrent", "MemoryPeak", "MemorySwapCur
               "MemorySwapMax", "TasksCurrent", "TasksMax", "OOMPolicy", "NRestarts", "Result", "ControlGroup")
 
 
-def show_units(units, run=subprocess.run):
-    """systemctl show's properties for each unit: {unit: {property: value}}."""
-    output = run(["systemctl", "show", f"--property={','.join(PROPERTIES)}", "--", *units], capture_output=True,
-                 text=True, check=False).stdout
+def show_blocks(output):
+    """systemctl show's output for several units as {Id: {property: value}}: each block by the unit it names, so a unit
+    it gave no block for has none, whatever the others say. Ask for Id."""
     result = {}
     for block in output.split("\n\n"):
         values = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
         if values.get("Id"):
             result[values["Id"]] = values
     return result
+
+
+def show_units(units, run=subprocess.run):
+    """systemctl show's properties for each unit: {unit: {property: value}}."""
+    output = run(["systemctl", "show", f"--property={','.join(PROPERTIES)}", "--", *units], capture_output=True,
+                 text=True, check=False).stdout
+    return show_blocks(output)
 
 
 def live_size(value):

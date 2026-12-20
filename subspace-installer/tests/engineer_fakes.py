@@ -56,6 +56,7 @@ class FleetVM:
         self.lock_check_rc = None  # The lock check's own exit status, as when sudo refuses or times out.
         self.show_rc = None  # systemctl show's exit status for fleet units, as on a D-Bus error or timeout.
         self.show_stalls = False  # A batched systemctl show times out (command()'s 125).
+        self.show_omits = set()  # Units a batched systemctl show gives no block for, exiting non-zero.
         self.reapply_contended = False
         self.reload_repairs = True
         self.files = {}
@@ -116,17 +117,20 @@ class FleetVM:
             rc, output = (1, "") if path not in files else (0, files[path])
         elif exe == "systemctl":
             names = args[args.index("--") + 1:] if "--" in args else ()
-            if args[1] == "show" and len(names) > 1:  # One batched show: a block per unit, as systemctl prints.
+            if args[1] == "show" and args[2].startswith("--property=Id,"):  # A batched show: a block per unit.
                 logged = len(self.commands)
-                shown = [self.run(*args[:args.index("--") + 1], name) for name in names]
+                single = (*args[:2], args[2].replace("--property=Id,", "--property="), "--")
+                shown = [self.run(*single, name) for name in names]
                 del self.commands[logged:]  # The fake's own per-unit reads: systemctl ran once.
                 if self.show_stalls:
                     return CompletedProcess(args, 125, "", "")
-                return CompletedProcess(args, max(part.returncode for part in shown),
-                                        "\n\n".join(part.stdout.strip("\n") for part in shown) + "\n", "")
+                blocks = [f"Id={name}\n{part.stdout.strip(chr(10))}" for name, part in zip(names, shown)
+                          if name not in self.show_omits]
+                rc = max([part.returncode for part in shown] + [1 if self.show_omits else 0])
+                return CompletedProcess(args, rc, "\n\n".join(blocks) + "\n", "")
             if args[1] == "show":
                 if args[-1].startswith(engineer_model.REAPPLY):
-                    properties = "--property=LoadState,ActiveState,Job,Result,ExecMainCode,ExecMainStatus"
+                    properties = "--property=LoadState,ActiveState,SubState,Job,Result,ExecMainCode,ExecMainStatus"
                     assert args[2:4] == (properties, "--")
                     output = self.reapplies.get(args[-1], "LoadState=not-found\nActiveState=inactive\n")
                     # systemctl can exit non-zero for a unit it says is not found, or say nothing at all.
@@ -241,7 +245,8 @@ def reapply_props(state):
         return "LoadState=loaded\nActiveState=inactive\nJob=42\nExecMainCode=0\n"
     if state == "running":
         return "LoadState=loaded\nActiveState=activating\nJob=42\nExecMainCode=0\n"
-    return (f"LoadState=loaded\nActiveState={'active' if state == 0 else 'failed'}\nJob=\n"
+    return (f"LoadState=loaded\nActiveState={'active' if state == 0 else 'failed'}\n"
+            f"SubState={'exited' if state == 0 else 'failed'}\nJob=\n"
             f"Result={'success' if state == 0 else 'exit-code'}\nExecMainCode=1\nExecMainStatus={state}\n")
 
 
@@ -347,7 +352,8 @@ class FakeFleet:
                     "ExecMainStatus": "9"}, True
         code = {RepairStatus.APPLIED: 0, RepairStatus.BUSY: 75}.get(repair.status, next(
             (code for code, reason in engineer_model.ERRORS.items() if reason == repair.reason), 1))
-        return {"LoadState": "loaded", "ActiveState": "active" if code == 0 else "failed", "Job": "",
+        return {"LoadState": "loaded", "ActiveState": "active" if code == 0 else "failed",
+                "SubState": "exited" if code == 0 else "failed", "Job": "",
                 "Result": "success" if code == 0 else "exit-code", "ExecMainCode": "1",
                 "ExecMainStatus": str(code)}, True
 

@@ -28,6 +28,7 @@ import engineer_reapplier as reapplier
 from engineer_report import alert_line, fleet_line, report_line, restored_count
 from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
 from irc_client import IrcError, IrcRejected, IrcSettings, connection
+from memory import show_blocks
 
 
 # Guided setup's copy of the setup payload: the installer tree a reapply runs when engineer.json names no other
@@ -195,11 +196,12 @@ class Fleet:
         return props if ok or props.get("LoadState") in INVALID_LOAD else {}
 
     def show_all(self, names, properties):
-        """{unit: systemctl show's properties} for names, from one batched systemctl show within one timeout; {} if
-        it failed, or did not answer for every unit, so no sample is taken from a partial answer."""
-        result = self.run(SYSTEMCTL, "show", "--property=" + properties, "--", *names, capture=True)
-        blocks = (result.stdout or "").strip("\n").split("\n\n") if result.returncode == 0 else []
-        return dict(zip(names, map(flags, blocks))) if len(blocks) == len(names) else {}
+        """{unit: systemctl show's properties} for each of names it answered for, from one batched systemctl show
+        within one timeout, each block taken by the Id it names (memory.show_blocks). A block is kept even if systemctl
+        exits non-zero for another unit; a unit with no block has no sample, and a timeout with no output gives none."""
+        result = self.run(SYSTEMCTL, "show", "--property=Id," + properties, "--", *names, capture=True)
+        blocks = show_blocks(result.stdout or "")
+        return {name: blocks[name] for name in names if name in blocks}
 
     def scan(self):
         probes = Probes(self.run, self.root)
@@ -216,7 +218,8 @@ class Fleet:
         properties = {}
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
         faults, health, endpoints, jobs, runs_read = {}, {}, {}, set(), set()
-        now, installed_jobs = self.clock(), timer_jobs((*units, *self.config.units))
+        # Which services timers start comes from the live inventory, read; the startup snapshot only stands in for it.
+        now, installed_jobs = self.clock(), timer_jobs(units if listed is not None else self.config.units)
         for unit in units:
             props = properties[unit] = self.unit_properties(unit)
             job = is_timer_job(props, unit in installed_jobs)
@@ -499,20 +502,23 @@ class Engineer:
             previous, action = action, LADDER[action]
         return fault if previous is None else replace(fault, cause=not_restored(previous), action=action)
 
-    def verified(self, fault, repair, units, scan=None):
-        """The pass after repair for units: verified, or, if the installer was busy and nothing changed, the scan
-        before it (a fresh one if there is none)."""
+    def verified(self, action, repair, units, scan=None):
+        """The pass after repair, by action, for units: verified, or, if the installer was busy and nothing changed,
+        the scan before it (a fresh one if there is none)."""
         if repair.status is RepairStatus.BUSY and scan is not None:
             return scan
-        fresh = (self.fleet.scan() if repair.status is RepairStatus.BUSY
-                 else self.fleet.verify(fault.action, repair, units))
+        fresh = self.fleet.scan() if repair.status is RepairStatus.BUSY else self.fleet.verify(action, repair, units)
         if scan and scan.stability_failures:
             fresh = fresh.with_stability_failures({**scan.stability_failures, **fresh.stability_failures})
-        self.record_watches(fresh)
+        self.observe_timers(fresh)
         return fresh
 
-    def record_watches(self, scan):
-        """Journal a failed timer run once per episode, even when only a verification scan sees it."""
+    def observe_timers(self, scan):
+        """The one owner of timer-run episodes (WATCH), on every scan a pass accepts: an episode ends once scan sees
+        its job complete a run that did not fail, or the live inventory no longer lists it, and a failed run opens one,
+        journalled and reported once, so failure, success and failure within a pass are two episodes."""
+        self.journal.drop([(target, Action.WATCH) for target in self.journal.targets(Action.WATCH)
+                           if target not in scan.faults and (scan.gone(target) or target in scan.runs_read)])
         for fault in scan.faults.values():
             if fault.action is Action.WATCH and not self.recorded(fault.key, Action.WATCH):
                 with self.journal.transaction():
@@ -528,7 +534,7 @@ class Engineer:
             self.novel_fault(run.fault)
         else:
             repair = self.fleet.repair(run.fault)
-            scan = self.verified(run.fault, repair, run.units, scan)
+            scan = self.verified(run.fault.action, repair, run.units, scan)
         return scan, self.settle(run, scan, repair) is Outcome.DEFERRED
 
     def attempt(self, fault, scan):
@@ -558,7 +564,7 @@ class Engineer:
         with self.fleet.lease() as lease:
             if lease.lock is not LockState.FREE:
                 return Settled(None, lease.lock, False)
-            scan = self.verified(run.fault, repair, run.units)
+            scan = self.verified(run.fault.action, repair, run.units)
             self.settle(run, scan, repair, status={UNCONFIRMED_COUNT: None})
         self.reapplies.release(reapplier.unit(run))
         # A lease child left running may still hold the locks: the pass cannot tell, so it repairs nothing more.
@@ -678,7 +684,7 @@ class Engineer:
         self.reconcile(scan)
         self.reapplies.sweep()
         if fresh:
-            self.record_watches(scan)
+            self.observe_timers(scan)
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # A fleet-wide action runs once, triggered by any unit that needs it and is not backing off, for every unit
         # already at that action on its ladder. Re-scan after each action so one repair cannot cause redundant
@@ -709,16 +715,17 @@ class Engineer:
         return PassResult(checked, lock, scan, freed=freed)
 
     def expire(self, scan):
-        """End every ladder row past its backoff that scan, a pass that got through with the lock free, shows ended."""
-        self.journal.drop([(target, action) for target, action in self.journal.due_rows() if self.ended(target, scan)])
+        """End every repair target's ladder row past its backoff that scan, a pass that got through with the lock free,
+        shows ended. Timer-run episodes are observe_timers' alone."""
+        self.journal.drop([(target, action) for target, action in self.journal.due_rows()
+                           if action is not Action.WATCH and self.ended(target, scan)])
 
     @staticmethod
     def ended(target, scan):
         """Whether target's ladder row ends with scan: only on what scan positively saw, never on what it missed. The
         fleet's ends once its inputs, the unit list included, were read and every unit is restored, and the
-        installer locks' once a pass got through; a unit's, or its runs', once the live inventory no longer lists the
-        unit (ScanResult.gone); any other once scan.restored judges its target restored, a timer job's runs only on a
-        completed run that did not fail."""
+        installer locks' once a pass got through; a unit's once the live inventory no longer lists it
+        (ScanResult.gone); any other once scan.restored judges its target restored."""
         if target == FLEET:
             return scan.config_ok is True and scan.listed is not None and all(scan.restored(unit) for unit in scan.units)
         if target == INSTALLER:

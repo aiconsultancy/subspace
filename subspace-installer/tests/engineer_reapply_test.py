@@ -1,6 +1,7 @@
 """The Engineer's fleet-wide repairs, its reapply's launch and settlement, and timer jobs."""
 
 import json
+import subprocess
 from pathlib import Path
 import sqlite3
 import sys
@@ -18,7 +19,7 @@ import engineer_reapplier as reapplier  # noqa: E402
 from engineer_fakes import (GATEWAY, OTHER, TIMER, Fixture, FleetVM, Inbox, fault, reapply_props,  # noqa: E402
                             reapply_unit, unit_of)
 
-Action, Outcome = engineer.Action, engineer.Outcome
+Action, Outcome, RepairStatus = engineer.Action, engineer.Outcome, engineer.RepairStatus
 INSTALLER = Path(__file__).resolve().parents[1]
 
 
@@ -446,11 +447,53 @@ class FleetWideTest(Fixture):
     def test_a_gone_unit_is_settled_from_its_receipt(self):
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
-        self.fleet.receipts[unit_of(self.db, run.id)] = {"started": True, "exit": 4}
+        # The helper records install.sh's own status, never a refusal: any status that would read as one is 1.
+        self.fleet.receipts[unit_of(self.db, run.id)] = {"started": True, "exit": 1}
         self.passes(1000 + reapplier.LAUNCH_GRACE)
         verification, = self.rows("SELECT verification FROM runs WHERE action='reapply'")[0]
-        self.assertEqual(json.loads(verification)["repairError"], model.ERRORS[4])
+        self.assertEqual(json.loads(verification)["repairError"], reapplier.INCOMPLETE_RUN)
         self.assertEqual(self.fleet_backoff(), [("reapply", 1, 1060 + 60)], "the attempt that ran is charged")
+
+    def test_receipts_decode_by_their_own_rule(self):
+        failed = engineer.Repair(RepairStatus.FAILED, reapplier.INCOMPLETE_RUN, may_have_changed=True)
+        for code, repair in ((0, engineer.Repair(RepairStatus.APPLIED)),
+                             *((code, failed) for code in (1, 2, 75, *model.ERRORS))):
+            with self.subTest(code=code):
+                self.assertEqual(reapplier.completed(json.dumps({"started": True, "exit": code}).encode()), repair)
+        for data in (b'{"started": true}', b'{"exit": "0"}', b"[]", b"not json"):
+            self.assertIsNone(reapplier.completed(data))
+
+    def test_without_a_receipt_a_finished_reapply_changed_nothing(self):
+        """A helper that failed before staging, or was killed (as by the OOM killer) while staging, left no
+        receipt: install.sh never ran, so nothing is charged as a change and no stability check is made."""
+        killed = {"LoadState": "loaded", "ActiveState": "failed", "SubState": "failed", "Result": "oom-kill",
+                  "ExecMainCode": "2", "ExecMainStatus": "9"}
+        crashed = {"LoadState": "loaded", "ActiveState": "failed", "SubState": "failed", "Result": "exit-code",
+                   "ExecMainCode": "1", "ExecMainStatus": "1"}
+        for label, props in (("helper failure before staging", crashed), ("OOM kill during staging", killed)):
+            with self.subTest(label):
+                for table in ("runs", "retry", "reports"):
+                    self.db.execute(f"DELETE FROM {table}")
+                self.db.commit()
+                run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1", "fixture", Action.REAPPLY), [GATEWAY])
+                name = unit_of(self.db, run.id)
+                with patch.object(self.fleet, "show", side_effect=lambda unit, _, props=props, name=name:
+                                  (props, True) if unit == name else ({"LoadState": "not-found"}, True)):
+                    self.assertEqual(self.job.reapplies.poll(), reapplier.Settle(run, reapplier.NOT_STARTED))
+                self.assertFalse(reapplier.NOT_STARTED.may_have_changed)
+                self.assertEqual(reapplier.NOT_STARTED.reason, "stopped before the installer ran")
+
+    def test_applied_needs_the_terminal_oneshot_state_and_a_normal_zero_exit(self):
+        done = {"LoadState": "loaded", "ActiveState": "active", "SubState": "exited", "Result": "success",
+                "ExecMainCode": "1", "ExecMainStatus": "0", "Job": ""}
+        self.assertEqual(reapplier.unit_state(done, True), engineer.Repair(RepairStatus.APPLIED))
+        for change in ({"SubState": "running"}, {"ExecMainCode": "2"}, {"ExecMainStatus": "1"},
+                       {"ActiveState": "failed"}, {"Result": "exit-code"}):
+            with self.subTest(change=change):
+                self.assertIs(reapplier.unit_state({**done, **change}, True), reapplier.ENDED)
+        failed = {**done, "ActiveState": "failed", "SubState": "failed", "Result": "exit-code", "ExecMainStatus": "1"}
+        self.assertEqual(reapplier.unit_state(failed, True), reapplier.exited(1))
+        self.assertIs(reapplier.unit_state({**failed, "ExecMainStatus": "0"}, True), reapplier.ENDED)
 
 
 class PassWiringTest(Fixture):
@@ -720,7 +763,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.job.fleet.sleep = sleep
         self.job.check()
         self.assertEqual(self.sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS])
-        batch = (engineer.SYSTEMCTL, "show", "--property=" + engineer.PROPERTIES, "--", GATEWAY, engineer.PROXY)
+        batch = (engineer.SYSTEMCTL, "show", "--property=Id," + engineer.PROPERTIES, "--", GATEWAY, engineer.PROXY)
         self.assertEqual(self.vm.commands.count(batch), 1)
         (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE action='reapply'")
         verification = json.loads(verification)
@@ -911,11 +954,27 @@ class ReapplyLaunchTest(unittest.TestCase):
         scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
                                      [GATEWAY, engineer.PROXY])
         after = self.vm.commands[settled[-1]:]
-        self.assertEqual(after, [(engineer.SYSTEMCTL, "show", "--property=" + engineer.PROPERTIES, "--", GATEWAY,
+        self.assertEqual(after, [(engineer.SYSTEMCTL, "show", "--property=Id," + engineer.PROPERTIES, "--", GATEWAY,
                                   engineer.PROXY)], "one command, so one timeout, for every unit")
         self.assertEqual({unit: scan.faults[unit].observed for unit in (GATEWAY, engineer.PROXY)},
                          dict.fromkeys((GATEWAY, engineer.PROXY), "stability unverified"))
         self.assertFalse(scan.restored(GATEWAY) or scan.restored(engineer.PROXY))
+
+    def test_one_unit_missing_from_the_settle_sample_leaves_only_that_unit_unverified(self):
+        self.vm.gateway_properties, self.vm.gateway_up, self.vm.gateway_setting_broken = None, True, False
+        self.job.fleet.sleep = lambda seconds: None
+        self.vm.show_omits = {engineer.PROXY}  # systemctl exits non-zero and gives no block for it.
+        scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
+                                     [GATEWAY, engineer.PROXY])
+        self.assertEqual(scan.faults[engineer.PROXY].observed, "stability unverified")
+        self.assertNotIn(GATEWAY, scan.faults, "a valid sample counts, whatever systemctl's exit status")
+        self.assertTrue(scan.restored(GATEWAY))
+        # Blocks are taken by the unit each names, never by their order.
+        shown = engineer.Fleet(self.job.fleet.config, run=lambda *args, **kwargs: subprocess.CompletedProcess(
+            args, 1, f"Id={engineer.PROXY}\nActiveState=failed\n\nId={GATEWAY}\nActiveState=active\n"))
+        self.assertEqual({unit: props["ActiveState"] for unit, props in
+                          shown.show_all([GATEWAY, engineer.PROXY, "example-gone.service"], "ActiveState").items()},
+                         {GATEWAY: "active", engineer.PROXY: "failed"})
 
     def test_incomplete_stability_samples_do_not_count_as_restored(self):
         service, timer = GATEWAY, TIMER

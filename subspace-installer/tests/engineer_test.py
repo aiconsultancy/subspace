@@ -327,6 +327,47 @@ class FleetIntegrationTest(unittest.TestCase):
                          [(GATEWAY, "restart", "restored"), (engineer_model.runs(job), "watch", "observed")])
         self.assertEqual(len(self.vm.repairs()), 1)
 
+    def test_failure_success_failure_across_one_passs_scans_are_two_timer_episodes(self):
+        timer, job = TIMER, "example-medical.service"
+        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
+        self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
+        self.vm.gateway_up = self.vm.dashboard = True
+        self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+        failed = "LoadState=loaded\nType=oneshot\nActiveState=failed\nResult=exit-code\n"
+        succeeded = ("LoadState=loaded\nType=oneshot\nActiveState=inactive\nResult=success\n"
+                     "ExecMainExitTimestampMonotonic=1000000\nExecMainCode=1\nExecMainStatus=0\n")
+        self.vm.unit_properties[job] = failed
+        self.job.check()  # The first episode.
+        # Within its backoff, the next pass's scan sees a run succeed, and the restart's verification another fail.
+        self.vm.unit_properties[job] = succeeded
+        self.vm.gateway_up = False
+
+        def during_verification(seconds):
+            if seconds == engineer.STARTUP_GRACE:
+                self.vm.unit_properties[job] = failed
+
+        self.job.fleet.sleep = during_verification
+        self.job.check()
+        self.assertEqual(self.rows("SELECT target, action FROM runs ORDER BY id"),
+                         [(engineer_model.runs(job), "watch"), (GATEWAY, "restart"),
+                          (engineer_model.runs(job), "watch")])
+        self.assertEqual(self.rows("SELECT target, action FROM retry WHERE action='watch'"),
+                         [(engineer_model.runs(job), "watch")])
+
+    def test_timer_jobs_come_from_the_live_inventory_when_it_is_read(self):
+        timer, job = "example-new.timer", "example-new.service"
+        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{timer}\n{job}\n"
+        self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+        self.vm.unit_properties[job] = "LoadState=loaded\nActiveState=failed\n"  # No TriggeredBy, not a oneshot.
+        self.assertIn(job, self.job.fleet.scan().jobs, "a timer the startup snapshot never named")
+        config = self.job.fleet.config
+        self.job.fleet.config = engineer.replace(config, units=(*config.units, timer))
+        self.vm.files[str(engineer.ETC / "units")] = f"{GATEWAY}\n{job}\n"
+        self.assertNotIn(job, self.job.fleet.scan().jobs, "a timer only the startup snapshot still names")
+        del self.vm.files[str(engineer.ETC / "units")]  # No live inventory: the snapshot stands in for it.
+        self.vm.unit_properties[engineer.PROXY] = "LoadState=loaded\nActiveState=active\n"
+        self.assertIn(timer, self.job.fleet.scan().properties)
+
     def test_a_failed_lock_check_is_reported_once_and_changes_nothing(self):
         self.vm.lock_check_rc = 1
         self.job.check()

@@ -198,6 +198,11 @@ class Journal:
             return self.db.execute("UPDATE reports SET state='rejected' WHERE state='queued' AND first_refused<=? "
                                    "AND (? IS NULL OR run=?)", (before, run_id, run_id)).rowcount > 0
 
+    def targets(self, action):
+        """The targets with a ladder row for action."""
+        return [target for target, in self.db.execute("SELECT target FROM retry WHERE action=? ORDER BY target",
+                                                      (action.value,))]
+
     def due_rows(self):
         return [(target, Action(action)) for target, action in self.db.execute(
             "SELECT target, action FROM retry WHERE after<=? ORDER BY target, action", (self.now(),))]
