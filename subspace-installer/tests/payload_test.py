@@ -4,7 +4,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -12,11 +11,14 @@ import tarfile
 import tempfile
 import unittest
 
+from install_ps1_fixture import posix_install_ps1
+
 
 REPO = Path(__file__).resolve().parents[2]
 PATHS = ("subspace-installer", "subspace-api", "subspace-web", "subspace-irc", "scripts/local-stack", "agent-skills")
 ORIGIN = "https://fixture-user:fixture-pass@git.example.com/team/subspace.git?token=fixture#fragment"
 SANITISED = "https://git.example.com/team/subspace.git"
+NON_ASCII_ORIGIN = "https://git.example.com/équipe/subspace.git"
 BSDTAR = shutil.which("bsdtar")
 ORIGINS = (
     ("https://git.example.com:8443/team/subspace", "https://git.example.com:8443/team/subspace"),
@@ -30,6 +32,7 @@ ORIGINS = (
     ("https://git.example.com/team/subspace.git?fixture\tvalue", None),
     ("https://git.example.com/team/subspace.git\n", None),
     ("https://git.example.com/team/subspace.git\r", None),
+    (NON_ASCII_ORIGIN, None),
 )
 
 
@@ -53,6 +56,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import sys
@@ -68,11 +72,11 @@ if 'tar ' in command and '-xzf - -C /opt/subspace/bootstrap.new' in command:
     assert emitter[:2] == ['printf', '%s']
     assert emitter[3:] == ['|', 'base64', '-d', '>', '/opt/subspace/bootstrap.new/source.json']
     encoded = emitter[2]
-    assert encoded[0] in ('"', "'") and encoded[-1] == encoded[0], 'source record must be one quoted argument'
+    assert re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', encoded), 'source record must be one unquoted base64 word'
     assert steps[unpack + 2] == 'chmod 644 /opt/subspace/bootstrap.new/source.json'
     assert steps[unpack + 3] == 'chown -R root:root /opt/subspace/bootstrap.new'
     assert steps[-1] == 'mv /opt/subspace/bootstrap.new /opt/subspace/bootstrap'
-    source = base64.b64decode(encoded[1:-1], validate=True)
+    source = base64.b64decode(encoded, validate=True)
     assert source.endswith(b'\n')
     assert set(json.loads(source)) == {'repo', 'commit', 'localChanges'}
     Path(os.environ['PAYLOAD_SOURCE']).write_bytes(source)
@@ -112,7 +116,7 @@ else:
         self.git("commit", "--quiet", "-m", "Payload fixture")
         return self.git("rev-parse", "HEAD")
 
-    def archive(self, *, powershell=False):
+    def archive(self, *, powershell=False, locale=None):
         self.capture.unlink(missing_ok=True)
         self.record.unlink(missing_ok=True)
         command = (["pwsh", "-NoProfile", "-File", str(self.work / "posix-pwsh.ps1"), str(self.root / "install.ps1")]
@@ -120,6 +124,8 @@ else:
                    else ["bash", str(self.root / "install.sh")])
         env = {**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
                "SUBSPACE_HOME": str(self.home), "PAYLOAD_CAPTURE": str(self.capture), "PAYLOAD_SOURCE": str(self.record)}
+        if locale is not None:
+            env["LC_ALL"] = locale
         result = subprocess.run([*command, "irc-server", "--target", "example"], cwd=self.work,
                                 env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -163,6 +169,18 @@ else:
 
     def test_only_https_origins_are_recorded(self):
         self.assert_origins(self.init(), lambda: self.metadata(self.archive()))
+
+    def test_bash_origin_filter_is_independent_of_utf8_collation(self):
+        locales = subprocess.run(["locale", "-a"], check=True, capture_output=True, text=True).stdout.splitlines()
+        locale = next((name for name in locales if name.lower().replace("-", "") == "en_us.utf8"), None)
+        if locale is None:
+            self.skipTest("needs the en_US.UTF-8 locale")
+        commit = self.init()
+        for origin, expected in ((ORIGIN, SANITISED), (NON_ASCII_ORIGIN, None)):
+            with self.subTest(origin=origin):
+                self.git("config", "remote.origin.url", origin)
+                self.assertEqual(self.metadata(self.archive(locale=locale)),
+                                 {"repo": expected, "commit": commit, "localChanges": False})
 
     def assert_payload_changes(self, commit, archive, repo=None):
         expected = {"repo": repo, "commit": commit, "localChanges": False}
@@ -211,11 +229,7 @@ else:
     @unittest.skipUnless(BSDTAR and os.name == "posix", "needs bsdtar and the POSIX SSH fixture")
     def test_powershell_packages_the_same_metadata(self):
         (self.tools / "tar.exe").symlink_to(BSDTAR)
-        # As in HostInstallerTests, stub only the Windows-only ACL call on this POSIX host.
-        script = (REPO / "install.ps1").read_text()
-        script = re.sub(r"(?ms)^function Protect-File\b.*?^}\n", "function Protect-File([string]$Path) { }\n",
-                        script, count=1)
-        (self.root / "install.ps1").write_text(script)
+        posix_install_ps1(REPO / "install.ps1", self.root / "install.ps1")
         # Start-Process reads redirected stdin as text on POSIX. Emulate Windows' binary stdin handle;
         # keep the installer's CLI, SSH argument construction and fake SSH process in the test path.
         (self.work / "posix-pwsh.ps1").write_text(r"""

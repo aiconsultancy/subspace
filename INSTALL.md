@@ -1263,9 +1263,10 @@ subnets in the user's virtual network. Run it only when the user asks.
    `subspace-irc/`, `scripts/local-stack/` and `agent-skills/` to
    `/opt/subspace/bootstrap` on the VM. The API image is
    built there and includes the web app. The payload's `source.json` records
-   the Git commit it came from, its origin if it is already HTTPS (without
-   credentials, query or fragment), and whether there are local changes
-   within the copied paths, including untracked files that are shipped.
+   the Git commit it came from, its origin only if it is HTTPS and its path
+   uses plain visible ASCII, and whether there are local changes within the
+   copied paths, including untracked files that are shipped. The recorded
+   origin omits credentials, query and fragment.
    Without Git metadata all three values are `null`.
    This describes the copied payload, not the version of an already running
    API container.

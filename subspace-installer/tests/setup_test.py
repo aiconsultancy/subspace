@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vm"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
+from install_ps1_fixture import posix_install_ps1  # noqa: E402
 import fleet_records  # noqa: E402
 import fleet_setup  # noqa: E402
 import irc_accounts  # noqa: E402
@@ -5555,11 +5556,7 @@ class HostInstallerTests(unittest.TestCase):
             fake = work / "bin/ssh.exe"
             fake.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
             fake.chmod(0o755)
-            # Off Windows, the script's ACL helper cannot run; nothing else on this path needs Windows.
-            script = (Path(fleet_setup.HERE).parents[1] / "install.ps1").read_text()
-            script = re.sub(r"(?ms)^function Protect-File\b.*?^}\n", "function Protect-File([string]$Path) { }\n",
-                            script, count=1)
-            (work / "install.ps1").write_text(script)
+            posix_install_ps1(Path(fleet_setup.HERE).parents[1] / "install.ps1", work / "install.ps1")
             environment = {**os.environ, "PATH": f"{work / 'bin'}:{os.environ['PATH']}", "SUBSPACE_HOME": str(work / "home")}
             config = str(work / "home/targets/example/ssh_config")
 
@@ -5978,10 +5975,7 @@ class DesktopAgentsViewTests(unittest.TestCase):
                 ssh.write_text("#!/bin/sh\nexit 1\n")
                 ssh.chmod(0o755)
                 environment["PATH"] = f"{root}:{environment['PATH']}"
-                # Only Windows can run the real ACL helper. Run the rest of install.ps1 unchanged.
-                script = re.sub(r"(?ms)^function Protect-File\b.*?^}\n", "function Protect-File([string]$Path) { }\n",
-                                (installer / "install.ps1").read_text(), count=1)
-                (root / "install.ps1").write_text(script)
+                posix_install_ps1(installer / "install.ps1", root / "install.ps1")
                 commands.append(["pwsh", "-NoProfile", "-File", str(root / "install.ps1")])
 
             def provision(choice, *options):
