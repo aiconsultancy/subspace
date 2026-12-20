@@ -43,6 +43,9 @@ class AcceptanceDryRun(unittest.TestCase):
         patcher = patch.object(acceptance.model, "ENGINEER_CONFIG", etc / "engineer.json")
         patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = patch.object(acceptance.model, "BOOTSTRAP_CHECKOUT", root / "bootstrap")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         patcher = patch.multiple(acceptance.engineer.reapplier, APP=app, HELPER=app / "lib/engineer_reapply_unit.py")
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -63,7 +66,7 @@ class AcceptanceDryRun(unittest.TestCase):
         self.config_path.write_text(json.dumps({
             "fleet": "example-fleet", "checkIntervalSeconds": 300, "stateDir": str(state),
             "fleetConfig": str(self.fleet), "setupInputs": str(root / "inputs"), "units": [GATEWAY],
-            "components": {"subspace": {"checkout": "/opt/subspace/bootstrap", "ref": None}},
+            "components": {"subspace": {"checkout": str(acceptance.model.BOOTSTRAP_CHECKOUT), "ref": None}},
             "irc": {"host": "irc.private.test", "port": 6697, "tls": True, "account": "example-engineer",
                     "password": "hunter2-synthetic", "channel": "#example-fleet"}}))
         sudoers = root / "sudoers"
