@@ -6,8 +6,10 @@ The service, its probes, journal, installer and engineer_settlement all use thes
 from dataclasses import asdict, dataclass, fields, replace
 from enum import Enum
 import json
+import os
 from pathlib import Path
 import re
+import stat
 
 from fleet_validate import UNIT
 
@@ -25,7 +27,8 @@ REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every int
 # The local request grant: root and the engineer.requestUsers an install render resolved and checked, as
 # {UID: account name}. Only an install writes it (root's, 0644: UIDs and names are not secret); the Engineer reads it
 # for every connection, so a revocation applies as soon as it is written.
-REQUEST_GRANT = ETC / "engineer-requests.json"
+GRANT_LIMIT = 64 * 1024
+GRANT_OWNER = 0
 ACCOUNT = r"[a-z_][a-z0-9_-]{0,31}"  # A Linux account name, as the fleet's inputs accept one.
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -167,6 +170,31 @@ class Job:
 def encode_grant(grant):
     """The grant file's text for {UID: account name}, UIDs in order."""
     return json.dumps({str(uid): grant[uid] for uid in sorted(grant)}, indent=2) + "\n"
+
+
+def request_grant_path(directory=ETC):
+    return directory / "engineer-requests.json"
+
+
+def load_grant(path):
+    """Return the checked grant, or None if absent. Invalid and unreadable files raise ValueError."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise ValueError("Cannot open the local request grant") from error
+    with os.fdopen(fd, "rb") as stream:
+        try:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != GRANT_OWNER or info.st_mode & 0o022:
+                raise ValueError("The local request grant must be a protected regular file owned by root")
+            raw = stream.read(GRANT_LIMIT + 1)
+        except OSError as error:
+            raise ValueError("Cannot read the local request grant") from error
+    if len(raw) > GRANT_LIMIT:
+        raise ValueError("The local request grant is too large")
+    return decode_grant(raw.decode("utf-8"))
 
 
 def decode_grant(text):

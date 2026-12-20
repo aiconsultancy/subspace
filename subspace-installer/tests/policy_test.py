@@ -29,6 +29,7 @@ from github_policy import PolicyError, check_push, cli_permissions, merge_reposi
 from network import ip_address, rules
 import officer_code
 from payload import payload_entries
+import people
 import roles
 from roles import default_permissions
 import runtime
@@ -91,10 +92,6 @@ def passwd(accounts):
     with patch.object(runtime.pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid={"root": 0, **accounts}[name])), \
             patch.object(runtime.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name=names[uid])):
         yield
-
-
-def people(cfg, services=frozenset()):
-    return runtime.human_uids(cfg, services)
 
 
 class CrewMappingPolicyTests(unittest.TestCase):
@@ -263,9 +260,9 @@ class SiteTests(unittest.TestCase):
             (root / "identity").mkdir()
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
-                runtime.render_firewall(cfg, {"example": 4096}, people(cfg))
+                runtime.render_firewall(cfg, {"example": 4096}, people.human_uids(cfg))
                 # Without anything to serve, the web server has no rule of its own.
-                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, people(cfg))
+                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, people.human_uids(cfg))
                 # A management site's API origin is allowed on HTTPS at the address it resolves to; one that does not
                 # resolve is reported and left out.
                 destinations = runtime.network.destinations
@@ -280,8 +277,8 @@ class SiteTests(unittest.TestCase):
                            for host in ("api.example.com", "missing.example.com")]
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
-                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096}, people(cfg))
-                runtime.render_firewall(cfg, {"example": 4096}, people(cfg), collector_uid=708)
+                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096}, people.human_uids(cfg))
+                runtime.render_firewall(cfg, {"example": 4096}, people.human_uids(cfg), collector_uid=708)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
@@ -479,7 +476,7 @@ class AgentEgressTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
-                runtime.render_firewall(cfg, {}, people(cfg))
+                runtime.render_firewall(cfg, {}, people.human_uids(cfg))
         resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
         rendered = write.call_args_list[0].args[1]
         self.assertIn("meta skuid { 701, 702 } jump officer_destinations", rendered)
@@ -638,14 +635,14 @@ class FleetPolicyTests(unittest.TestCase):
                     patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
                 saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), people(cfg))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), people.human_uids(cfg))
                 initial = firewall.read_text()
                 unit = (root / runtime.FIREWALL).read_text()
                 self.assertIn(f"ExecReload=/usr/sbin/nft -f {firewall}\n", unit)
                 # The web server still serves an operator site after OfficerCode is disabled.
                 cfg = {**cfg, "officerCode": None, "sites": [{"upstream": "dashboard", "target": 8070}]}
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), people(cfg))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), people.human_uids(cfg))
                 updated = firewall.read_text()
                 self.assertEqual(json.loads(saved.read_text())["retired"], 4096)
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4103}))
@@ -3020,13 +3017,13 @@ class OfficerSlackTests(unittest.TestCase):
         account = type("User", (), {"pw_uid": 901, "pw_name": "fixture-participant"})()
         with patch.object(runtime.pwd, "getpwnam", return_value=account), patch.object(runtime.pwd, "getpwuid", return_value=account):
             cfg = validate(self.config, self.secrets)
-            uids = runtime.slack_model_proxy_uids(cfg["members"], cfg["operators"])
+            uids = people.slack_model_proxy_uids(cfg)
             self.assertEqual(uids, {901})
             rules = runtime.network.rules({"proxy": 8317, "agentsview": 8080}, [], {800}, 850, clients={"proxy": uids})
             self.assertIn('tcp dport 8317 meta skuid != { 0, 800, 901 }', rules)
             self.assertIn('tcp dport 8080 meta skuid != { 0, 850 }', rules)
             with self.assertRaisesRegex(Invalid, "dedicated service account"):
-                runtime.slack_model_proxy_uids(cfg["members"], ["fixture-participant"])
+                people.slack_model_proxy_uids({**cfg, "operators": ["fixture-participant"]})
 
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]

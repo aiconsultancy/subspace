@@ -447,18 +447,23 @@ def opened(path):
 
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
-    config = load_config(args.config)
     try:
-        summary = jobs.summary_at(config.journal_path)
-    except (OSError, sqlite3.Error, ValueError) as error:
-        summary = {"summaryError": f"Engineer journal summary unavailable ({type(error).__name__})"}
-    print(json.dumps({**summary, "skippedUnits": list(config.skipped_units),
-                      "localIntake": intake.describe()}))
+        config = load_config(args.config)
+    except (OSError, ValueError, RecursionError) as error:
+        summary = {"configError": f"Engineer configuration unavailable ({type(error).__name__})",
+                   "summaryError": "Engineer journal summary unavailable without a valid configuration",
+                   "skippedUnits": []}
+    else:
+        try:
+            summary = jobs.summary_at(config.journal_path)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            summary = {"summaryError": f"Engineer journal summary unavailable ({type(error).__name__})"}
+        summary["skippedUnits"] = list(config.skipped_units)
+    print(json.dumps({**summary, "localIntake": intake.describe()}))
 
 
 def passes(args, once):
-    """The repair passes, under the check lock: run's, beside the local request intake, which only it takes, or the
-    daily check's one."""
+    """Run repair passes under the check lock. Only the long-running service starts local request intake."""
     with opened(args.config) as (config, db), (config.state_dir / "check.lock").open("a") as lock:
         if not once:
             intake.start(config.journal_path)

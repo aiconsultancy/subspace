@@ -258,14 +258,21 @@ class Journal:
         return id_
 
     def request_result(self, caller, job_id) -> Receipt | None:
-        row = self.db.execute("SELECT id, state, attempts, due, answer, cause FROM model_jobs "
+        # Decode text here, not in sqlite3's fetch: invalid UTF-8 is bad receipt data, not a failed SQL query.
+        # Preserve the type separately; a blob must not pass as text just because its bytes happen to decode.
+        row = self.db.execute("SELECT id, CAST(state AS BLOB), attempts, due, CAST(answer AS BLOB), "
+                              "CAST(cause AS BLOB), typeof(state), typeof(answer), typeof(cause) FROM model_jobs "
                               "WHERE id=? AND kind=? AND caller=?", (job_id, JobKind.REQUEST.value, caller)).fetchone()
         if row is None:
             return None
-        id_, raw, attempts, due, answer, cause = row
+        id_, raw, attempts, due, answer, cause, state_type, answer_type, cause_type = row
         try:
-            state = JobState(raw)
-            return Receipt(id_, state, attempts, due if state is JobState.QUEUED else None, answer, cause)
+            if state_type != "text" or any(kind not in {"text", "null"} for kind in (answer_type, cause_type)):
+                raise ValueError("Invalid stored text type")
+            state = JobState(raw.decode("utf-8"))
+            return Receipt(id_, state, attempts, due if state is JobState.QUEUED else None,
+                           answer.decode("utf-8") if answer is not None else None,
+                           cause.decode("utf-8") if cause is not None else None)
         except (ValueError, TypeError):
             raise JournalDataError("Invalid stored Engineer request receipt") from None
 

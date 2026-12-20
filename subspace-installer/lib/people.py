@@ -1,0 +1,90 @@
+"""Resolve the fleet's people and keep their UIDs separate from service accounts."""
+
+from dataclasses import dataclass, field
+import pwd
+
+from engineer_model import ACCOUNT
+from fleet_validate import Invalid, checked_name, require
+
+
+def linux_users(value, label):
+    require(isinstance(value, list), f"{label} must be an array.")
+    users = [checked_name(user, ACCOUNT, f"{label} Linux username") for user in value]
+    require(all(not user.startswith("ss-") for user in users), f"{label} cannot name fleet service users.")
+    return users
+
+
+def slack_model_proxy_uids(cfg):
+    """The dedicated proxy accounts may not be shared with a dashboard operator or a local requester."""
+    names = {*cfg["operators"], *((cfg["engineer"] or {}).get("requestUsers", []))}
+    settings = [person.get("slack", {}).get("participants", {}) for person in cfg["members"]]
+    users = {entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry}
+    uids = set()
+    for user in users:
+        require(user not in names and not user.startswith("ss-"),
+                "A Slack participant's modelProxyUser must be its dedicated service account.")
+        try:
+            uid = pwd.getpwnam(user).pw_uid
+            primary_name = pwd.getpwuid(uid).pw_name
+        except KeyError:
+            raise Invalid(f"Create the Slack participant service account {user} before the installer upgrade.") from None
+        require(uid != 0 and primary_name == user,
+                "A Slack participant's modelProxyUser needs its own unprivileged UID.")
+        uids.add(uid)
+    return uids
+
+
+@dataclass(frozen=True)
+class HumanUids:
+    operators: set[int] = field(default_factory=set)
+    requests: dict[int, str] = field(default_factory=dict)
+
+
+def human_uids(cfg):
+    """Resolve dashboard operators by UID and requesters by their canonical passwd identity."""
+    operators = cfg["operators"]
+    engineer = cfg["engineer"]
+    requests = engineer["requestUsers"] if engineer else []
+    granted = {0: pwd.getpwuid(0).pw_name} if engineer else {}
+    for user in requests:
+        uid = linux_uid(user, "engineer.requestUsers")
+        try:
+            require(pwd.getpwuid(uid).pw_name == user,
+                    f"engineer.requestUsers entry {user} shares its UID with another account; name that account instead.")
+        except KeyError:
+            raise Invalid("Every engineer.requestUsers entry must name an existing Linux account.") from None
+        granted[uid] = user
+    return HumanUids({linux_uid(user, "operatorUsers") for user in operators}, granted)
+
+
+def check_people(humans, services):
+    """SO_PEERCRED and the firewall see only a UID, so one rule: no person's UID may be a registered fleet service's
+    or a model proxy's, whatever the name."""
+    require(not (humans.operators | set(humans.requests)) & services,
+            "Fleet service and model proxy UIDs cannot be operators or Engineer request users.")
+
+
+def gateway_protected(humans, services):
+    """The UIDs the loopback gateway's account may never be: root, the fleet's people and its services. The model
+    proxy accounts are the firewall's to add, with its other proxy clients."""
+    return {0, *humans.operators, *humans.requests, *services}
+
+
+def fleet_service_uids(state, *, strict):
+    """The UIDs this fleet registered for its service accounts (STATE/identity). A real install (strict) refuses to
+    go on without it, unless the fleet was never installed here; a plan, which may not read it, leaves the check to
+    the real run."""
+    try:
+        return {int(path.read_text()) for path in (state / "identity").iterdir()}
+    except FileNotFoundError:
+        require(not (strict and (state / "slug").exists()), "The fleet's identity registry is missing.")
+    except (OSError, ValueError):
+        require(not strict, "The fleet's identity registry is unreadable.")
+    return set()
+
+
+def linux_uid(user, label):
+    try:
+        return pwd.getpwnam(user).pw_uid
+    except KeyError:
+        raise Invalid(f"Every {label} entry must name an existing Linux account.") from None

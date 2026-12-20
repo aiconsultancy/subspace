@@ -29,6 +29,7 @@ lib/engineer_probes.py lib/engineer_probes.py 0755
 lib/engineer_journal.py lib/engineer_journal.py 0755
 lib/engineer_report.py lib/engineer_report.py 0755
 lib/engineer_install.py lib/engineer_install.py 0755
+lib/people.py lib/people.py 0644
 lib/engineer_launcher.py lib/engineer_launcher.py 0755
 lib/engineer_systemd.py lib/engineer_systemd.py 0755
 lib/engineer-shell lib/engineer-shell 0755

@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
+import os
 import json
 from pathlib import Path
 import sqlite3
@@ -454,9 +455,25 @@ class FleetIntegrationTest(unittest.TestCase):
         grant = self.path / "engineer-requests.json"
         grant.write_text('{"0": "root"}')
         with patch.object(engineer.intake, "SOCKET", absent), redirect_stdout(io.StringIO()) as out, \
-                patch.object(engineer.intake, "REQUEST_GRANT", grant):
+                patch.object(engineer.intake, "ETC", self.path), \
+                patch("engineer_model.GRANT_OWNER", os.getuid()):
             engineer.main(["status", "--config", str(config_path)])
         self.assertEqual(json.loads(out.getvalue())["localIntake"], {"grant": {"0": "root"}, "listener": "stopped"})
+
+    def test_status_reports_intake_without_valid_settings(self):
+        socket_path = self.path / "request.sock"
+        path = self.path / "engineer.json"
+        path.unlink()
+        for data in (None, "not JSON"):
+            with self.subTest(data=data), patch.object(engineer.intake, "ETC", self.path), \
+                    patch.object(engineer.intake, "SOCKET", socket_path), redirect_stdout(io.StringIO()) as out:
+                if data is not None:
+                    path.write_text(data)
+                engineer.main(["status", "--config", str(path)])
+                result = json.loads(out.getvalue())
+                self.assertIn("configError", result)
+                self.assertIn("summaryError", result)
+                self.assertEqual(result["localIntake"], {"grant": None, "listener": "retrying"})
 
     def test_irc_probe_connects_to_the_normalised_configured_host(self):
         self.vm.config["irc"].update(host="IRC.Example.com.", tls=False)
@@ -962,7 +979,7 @@ class LoadConfigTest(unittest.TestCase):
                     with self.assertRaisesRegex(Invalid, message):
                         engineer.load_config(path)
             path.write_text(json.dumps({**self.config(), "irc": {**self.config()["irc"], "host": ""}}))
-            result = subprocess.run([sys.executable, "-B", engineer.__file__, "status", "--config", path],
+            result = subprocess.run([sys.executable, "-B", engineer.__file__, "check", "--config", path],
                                     capture_output=True, text=True)
             self.assertEqual(result.stderr.strip(), "Engineer configuration: irc.host must be a host name.")
             self.assertNotIn("synthetic-password", result.stderr)

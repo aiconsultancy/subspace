@@ -22,8 +22,9 @@ import engineer_install  # noqa: E402
 import engineer_model  # noqa: E402
 from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS  # noqa: E402
 from fleet_proxy import PROXY_KEY_ENV  # noqa: E402
-from policy_test import example_config, officer_secrets, passwd, people  # noqa: E402
+from policy_test import example_config, officer_secrets, passwd  # noqa: E402
 import runtime  # noqa: E402
+import people  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
 
 RULE = "ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n"
@@ -50,13 +51,13 @@ class ConfigTests(unittest.TestCase):
         cfg = enabled(requestUsers=["maintainer"])
         self.assertEqual(cfg["engineer"]["requestUsers"], ["maintainer"])
         with passwd({"maintainer": 1700}):
-            self.assertEqual(people(cfg), runtime.HumanUids(set(), {0: "root", 1700: "maintainer"}, set()))
+            self.assertEqual(people.human_uids(cfg), people.HumanUids(set(), {0: "root", 1700: "maintainer"}))
         # Peer credentials carry only a UID, so an alias sharing another account's UID is refused.
         with passwd({"maintainer-old": 1700, "maintainer": 1700}), self.assertRaisesRegex(Invalid, "shares its UID"):
-            people(cfg)
+            people.human_uids(cfg)
         with passwd({}), \
              self.assertRaisesRegex(Invalid, "Every engineer.requestUsers entry must name an existing Linux account"):
-            people(cfg)
+            people.human_uids(cfg)
         for users, message in (("maintainer", "engineer.requestUsers must be an array"),
                                (["ss-service"], "engineer.requestUsers cannot name fleet service users"),
                                (["bad name"], "engineer.requestUsers Linux username"), ([True], "Linux username")):
@@ -67,9 +68,9 @@ class ConfigTests(unittest.TestCase):
         cfg = {**enabled(), "engineer": None, "operators": ["viewer-alias"]}
         with passwd({"viewer": 1700, "viewer-alias": 1700}), \
                 patch.object(runtime.pwd, "getpwuid", side_effect=AssertionError("dashboard only needs UIDs")):
-            self.assertEqual(people(cfg), runtime.HumanUids({1700}, {}, set()))
+            self.assertEqual(people.human_uids(cfg), people.HumanUids({1700}, {}))
             with self.assertRaisesRegex(Invalid, "Fleet service and model proxy UIDs cannot be operators"):
-                people(cfg, {1700})
+                people.check_people(people.human_uids(cfg), {1700})
 
     def test_no_persons_uid_may_be_a_service_proxy_or_the_gateways_whatever_its_name(self):
         cfg = enabled(requestUsers=["maintainer"])
@@ -86,34 +87,36 @@ class ConfigTests(unittest.TestCase):
             for someone in (cfg, {**cfg, "operators": ["maintainer"], "engineer": {**cfg["engineer"],
                                                                                    "requestUsers": []}}):
                 with self.assertRaisesRegex(Invalid, "Fleet service and model proxy UIDs cannot be operators"):
-                    people(someone, {1800})
+                    people.check_people(people.human_uids(someone), {1800})
             uids["maintainer"] = 1700
-            humans = people(cfg, {1800})
-            self.assertEqual(humans, runtime.HumanUids(set(), {0: "root", 1700: "maintainer"}, set()))
+            humans = people.human_uids(cfg)
+            people.check_people(humans, {1800})
+            self.assertEqual(humans, people.HumanUids(set(), {0: "root", 1700: "maintainer"}))
             # Nor can the loopback gateway run as a request user's account.
             with self.assertRaisesRegex(Invalid, "separate from operators and fleet services"):
-                runtime.web.gateway_uid({"user": "maintainer", "port": 1}, [], runtime.gateway_protected(humans, set()))
+                runtime.web.gateway_uid({"user": "maintainer", "port": 1}, [], people.gateway_protected(humans, set()))
             # A Slack participant's model proxy account is not a person's, by name or by UID.
             proxy = {"users": ["UFIXTURE2"], "channels": ["CFIXTURE1"], "modelProxyUser": "example-proxy",
                      "backend": {"url": "http://localhost:4120", "directory": "/srv/participants"}}
             members = [{**cfg["members"][0], "slack": {"participants": proxy}}, *cfg["members"][1:]]
             uids["example-proxy"] = 1700
-            with self.assertRaisesRegex(Invalid, "maintainer shares its UID with another account"):
-                people({**cfg, "members": members})
+            with self.assertRaisesRegex(Invalid, "Fleet service and model proxy UIDs cannot be operators"):
+                people.check_people(humans, people.slack_model_proxy_uids({**cfg, "members": members}))
             with self.assertRaisesRegex(Invalid, "modelProxyUser must be its dedicated service account"):
-                people({**cfg, "members": members, "engineer": {**cfg["engineer"], "requestUsers": ["example-proxy"]}})
+                people.slack_model_proxy_uids({**cfg, "members": members,
+                                               "engineer": {**cfg["engineer"], "requestUsers": ["example-proxy"]}})
 
     def test_a_real_install_reads_the_identity_registry_strictly(self):
         with tempfile.TemporaryDirectory() as state, patch.object(runtime, "STATE", Path(state)):
-            self.assertEqual(runtime.fleet_service_uids(strict=True), set(), "never installed here")
+            self.assertEqual(people.fleet_service_uids(runtime.STATE, strict=True), set(), "never installed here")
             (Path(state) / "slug").write_text("example-fleet\n")
-            self.assertEqual(runtime.fleet_service_uids(strict=False), set(), "a plan leaves it to the real run")
+            self.assertEqual(people.fleet_service_uids(runtime.STATE, strict=False), set(), "a plan leaves it to the real run")
             with self.assertRaisesRegex(Invalid, "identity registry is missing"):
-                runtime.fleet_service_uids(strict=True)
+                people.fleet_service_uids(runtime.STATE, strict=True)
             (Path(state) / "identity").mkdir()
             (Path(state) / "identity" / "ss-gateway").write_text("not a UID")
             with self.assertRaisesRegex(Invalid, "identity registry is unreadable"):
-                runtime.fleet_service_uids(strict=True)
+                people.fleet_service_uids(runtime.STATE, strict=True)
 
     def test_maintenance_keeps_working_with_a_request_user_that_no_longer_exists(self):
         config = example_config()
@@ -416,31 +419,23 @@ class SettingsTests(unittest.TestCase):
                 account.assert_not_called()
 
     def test_operators_are_looked_up_before_anything_is_written(self):
-        with patch.object(runtime, "check_crew_ids"), patch.object(runtime, "write") as write, \
+        with patch.object(runtime, "write") as write, \
                 patch.object(runtime, "provision_accounts") as provision, \
-                patch.object(runtime, "fleet_service_uids", return_value=set()), \
-                patch.object(runtime, "human_uids", side_effect=Invalid("fixture operators")):
+                patch.object(people, "human_uids", side_effect=Invalid("fixture operators")):
             with self.assertRaisesRegex(Invalid, "fixture operators"):
-                runtime.render_fleet(enabled(), {}, False, install=True)
+                runtime.render(enabled(), {})
         write.assert_not_called()
         provision.assert_not_called()
 
     def test_only_an_install_render_resolves_the_grant_and_a_maintenance_render_leaves_it(self):
         cfg = enabled(requestUsers=["maintainer"])
-        with tempfile.TemporaryDirectory() as folder, patch.object(runtime, "ETC", Path(folder)), \
-                patch.object(runtime, "STATE", Path(folder)):
-            (Path(folder) / "identity").mkdir()
-            (Path(folder) / "identity" / "ss-gateway").write_text("1800\n")
-            # maintainer is remapped to the gateway's UID: an install render refuses it, and a maintenance render
-            # (checkout activation, session pins) neither looks it up nor writes a grant.
-            with passwd({"maintainer": 1800}), patch.object(runtime, "check_crew_ids"):
-                with self.assertRaisesRegex(Invalid, "cannot be operators or Engineer request users"):
-                    runtime.render_fleet(cfg, {}, False, install=True)
-                with patch.object(runtime.pwd, "getpwnam", side_effect=AssertionError("looked up")), \
-                        patch.object(engineer_install, "grant_text", side_effect=AssertionError("granted")), \
-                        patch.object(runtime, "provision_accounts", side_effect=StopIteration), \
-                        self.assertRaises(StopIteration):
-                    runtime.render_fleet(cfg, {}, False, install=False)
+        with tempfile.TemporaryDirectory() as state, patch.object(runtime, "STATE", Path(state)), \
+                patch.object(people, "human_uids", side_effect=AssertionError("looked up")), \
+                patch.object(engineer_install, "grant_text", side_effect=AssertionError("staged a grant")), \
+                patch.object(runtime, "check_crew_ids"), patch.object(runtime, "check_engineer_identity"), \
+                patch.object(engineer_install, "check_sudo"), \
+                patch.object(runtime, "provision_accounts", side_effect=StopIteration), self.assertRaises(StopIteration):
+            runtime.render(cfg, {}, install=False)
 
     def test_the_grant_is_written_only_as_it_reads_back(self):
         self.assertEqual(engineer_model.decode_grant(GRANT_TEXT), {0: "root", 1700: "maintainer"})
@@ -448,37 +443,82 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(grant=grant), self.assertRaisesRegex(Invalid, "grant cannot be written"):
                 engineer_install.grant_text(grant)
 
-    def test_failed_install_keeps_revocations_before_accounts_are_provisioned(self):
-        cfg = enabled(requestUsers=["kept", "new-name", "added"])
-        with tempfile.TemporaryDirectory() as folder, patch.object(runtime, "ETC", Path(folder)), \
-                patch.object(runtime, "STATE", Path(folder)), patch.object(runtime, "check_crew_ids"), \
-                patch.object(runtime, "provision_accounts", side_effect=Invalid("provisioning failed")), \
-                patch.object(runtime.os, "fchown"), passwd({"kept": 1700, "new-name": 1701, "added": 1702}):
-            path = Path(folder) / engineer_model.REQUEST_GRANT.name
-            old = {0: "root", 1700: "kept", 1701: "old-name", 1703: "removed"}
-            for enabled_cfg in (cfg, {**cfg, "engineer": None}):
-                path.write_text(engineer_model.encode_grant(old))
-                with self.assertRaisesRegex(Invalid, "provisioning failed"):
-                    runtime.render_fleet(enabled_cfg, {}, False, install=True)
-                if enabled_cfg["engineer"]:
-                    self.assertEqual(engineer_model.decode_grant(path.read_text()), {0: "root", 1700: "kept"})
-                else:
-                    self.assertFalse(path.exists())
+    def test_installer_only_publishes_admissions_after_activation_and_commissioning(self):
+        installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        early = installer[installer.index('python3 "$runtime" prepare'):installer.index('install -d -m 0755 "$app"')]
+        late = installer[installer.index('python3 "$app/lib/runtime.py" render'):]
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            etc, scratch = work / "etc", work / "scratch"
+            etc.mkdir()
+            scratch.mkdir()
+            path = engineer_model.request_grant_path(etc)
+            old = {0: "root", 1700: "kept", 1703: "removed"}
+            new = {0: "root", 1700: "kept", 1702: "added"}
+            helper = work / "fixture.py"
+            helper.write_text(f'''import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, {str(Path(runtime.__file__).parent)!r})
+import engineer_model
+import runtime
+etc, scratch, failure = map(Path, sys.argv[1:4])
+command, *args = sys.argv[4:]
+with patch.object(runtime, "ETC", etc), patch.object(engineer_model, "GRANT_OWNER", os.getuid()), patch.object(os, "fchown"):
+    if command in ("narrow-requests", "grant-requests"):
+        runtime.main([command, *args])
+    elif command == "render":
+        engineer_model.request_grant_path(scratch).write_text(engineer_model.encode_grant({new!r}))
+    elif command == "commission" and args[-1] != "existing" and failure.name == "commission":
+        sys.exit(8)
+    elif command == "check" and failure.name == "check":
+        sys.exit(7)
+''')
+            shell = '''
+etc=$1 scratch=$2 failure=$3 app=$4 runtime=fixture config=fleet.json secrets=secrets.json app_secrets=
+prune_secrets=false no_systemd=false verify_toolchains=false source=("" "" remote) state=$scratch
+python3() { local script=$1; shift; "$PYTHON" "$app/fixture.py" "$etc" "$scratch" "$failure" "$@"; }
+start_services() { [[ $failure != activation ]]; }
+revoke_engineer_sudo() { :; }
+die() { exit 9; }
+'''
+            (work / "lib").mkdir()
+            register = work / "lib/fleetctl.py"
+            register.write_text("#!/bin/sh\nexit 0\n")
+            register.chmod(0o755)
+            (scratch / "fleet.json").write_text(json.dumps({"operatorUsers": ["deleted"],
+                "engineer": {"enabled": True, "requestUsers": ["kept", "added"]}}))
+            (scratch / "fleet.json").chmod(0o600)
+            for failure in ("before-render", "check", "activation", "commission", "none"):
+                with self.subTest(failure=failure):
+                    path.write_text(engineer_model.encode_grant(old))
+                    engineer_model.request_grant_path(scratch).unlink(missing_ok=True)
+                    middle = 'exit 6\n' if failure == "before-render" else ""
+                    result = subprocess.run(["bash", "-euc", shell + early + middle + late, "fixture", etc, scratch,
+                                             failure, work], env={**os.environ, "PYTHON": sys.executable},
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode == 0, failure == "none", result.stderr)
+                    self.assertEqual(engineer_model.decode_grant(path.read_text()),
+                                     new if failure == "none" else {0: "root", 1700: "kept"})
 
     def test_reinstall_replaces_an_invalid_utf8_grant_at_its_original_path(self):
         class FixturePath(type(Path())):
             # Model the installer replacing a file it already owns on a VM.
             def stat(self, **kwargs):
                 info = super().stat(**kwargs)
-                return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_gid=0)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_gid=0, st_size=info.st_size)
 
         with tempfile.TemporaryDirectory() as folder, patch.object(runtime.os, "fchown"):
-            path = FixturePath(folder) / engineer_model.REQUEST_GRANT.name
+            path = engineer_model.request_grant_path(FixturePath(folder))
             path.write_bytes(b"\xff")
             path.chmod(0o644)
-            engineer_install.narrow_request_grant(path, {0: "root"}, runtime.write)
+            engineer_install.narrow_requests(path.parent, {"enabled": True}, runtime.write)
             self.assertEqual(engineer_model.decode_grant(path.read_text()), {})
-            runtime.write(path, GRANT_TEXT, 0o644, pending=False)
+            (path.parent / "stage").mkdir()
+            engineer_model.request_grant_path(path.parent / "stage").write_text(GRANT_TEXT)
+            with patch.object(engineer_model, "GRANT_OWNER", os.getuid()):
+                engineer_install.grant_requests(path.parent, path.parent / "stage", runtime.write)
             self.assertEqual(engineer_model.decode_grant(path.read_text()), {0: "root", 1700: "maintainer"})
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
@@ -491,7 +531,7 @@ class SettingsTests(unittest.TestCase):
                   patch.object(runtime, "SYSTEMD", path), patch.object(runtime.network, "resolvers", return_value=[]),
                   patch.object(runtime, "write", lambda target, text, *_: target.write_text(text)),
                   patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uids[user]))):
-                operators = people(cfg)
+                operators = people.human_uids(cfg)
                 runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098}, operators)
                 before = (path / "firewall.nft").read_text().splitlines()
                 runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, operators)
@@ -649,6 +689,36 @@ class SudoTests(unittest.TestCase):
 
 
 class PrepareTests(unittest.TestCase):
+    def test_prepare_and_narrow_do_not_need_a_deleted_dashboard_account(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            etc, stage = root / "etc", root / "stage"
+            etc.mkdir()
+            stage.mkdir()
+            config = {**example_config(), "operatorUsers": ["deleted"],
+                      "engineer": {"enabled": True, "account": "example-engineer", "requestUsers": []}}
+            (root / "fleet.json").write_text(json.dumps(config))
+            private = root / "fleet.secrets.json"
+            private.write_text(json.dumps(officer_secrets()))
+            private.chmod(0o600)
+            secrets = root / "secrets/engineer"
+            secrets.mkdir(parents=True, mode=0o700)
+            (secrets / "irc-password").write_text("fixture-engineer-password\n")
+            (secrets / "irc-password").chmod(0o600)
+            path = engineer_model.request_grant_path(etc)
+            path.write_text(GRANT_TEXT)
+            with (patch.object(runtime, "ETC", etc), patch.object(runtime, "STATE", root / "state"),
+                  patch.object(engineer_model, "GRANT_OWNER", os.getuid()), patch.object(os, "fchown"),
+                  patch.object(runtime, "engineer_preflight"), patch.object(runtime, "readable_without_credentials", return_value=True),
+                  patch.object(runtime, "require_officer_tool_sources"), passwd({})):
+                runtime.main(["prepare", str(root / "fleet.json"), str(private), str(stage), str(secrets.parent), "false"])
+                (stage / "fleet.json").chmod(0o600)  # install.sh runs under umask 077.
+                runtime.main(["narrow-requests", str(stage / "fleet.json")])
+                self.assertEqual(engineer_model.load_grant(path), {0: "root"})
+                with self.assertRaisesRegex(Invalid, "Every operatorUsers entry must name an existing Linux account"):
+                    runtime.render(validate(config, officer_secrets(), check_files=False), {})
+                self.assertEqual(engineer_model.load_grant(path), {0: "root"})
+
     def test_prepare_asks_install_sh_for_sudo_only_when_the_engineer_is_on(self):
         for on in (True, False):
             with self.subTest(on=on), tempfile.TemporaryDirectory() as folder:
@@ -768,7 +838,7 @@ class PrepareTests(unittest.TestCase):
                 try:
                     runtime.main(plan)
                     self.assertIn("The real run checks ss-fleet-engineer", output.getvalue())
-                    with self.assertRaisesRegex(Invalid, "identity registry is unreadable"):
+                    with self.assertRaisesRegex(Invalid, "Cannot read the registration"):
                         runtime.main(["prepare", *inputs, str(work / "stage"), secrets, "false"])
                     # What can be read still counts: another account under the Engineer's name is refused.
                     identity.chmod(0o700)

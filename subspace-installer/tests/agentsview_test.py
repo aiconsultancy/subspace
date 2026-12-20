@@ -11,8 +11,9 @@ INSTALLER = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(INSTALLER / "lib"), str(INSTALLER / "vm")]
 import agentsview  # noqa: E402
 import runtime  # noqa: E402
+import people  # noqa: E402
 import fleet_setup  # noqa: E402
-from policy_test import passwd, people  # noqa: E402
+from policy_test import passwd  # noqa: E402
 
 
 class AgentsViewTests(unittest.TestCase):
@@ -56,7 +57,7 @@ class AgentsViewTests(unittest.TestCase):
             (root / "identity").mkdir()
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]):
-                runtime.render_firewall(cfg, {}, people(cfg))
+                runtime.render_firewall(cfg, {}, people.human_uids(cfg))
         rules = write.call_args_list[0].args[1]
         self.assertIn("dport 8080 meta skuid != { 0, 701, 1000 }", rules)
         self.assertIn("dport 8086 meta skuid != { 0, 702, 703, 1000 }", rules)

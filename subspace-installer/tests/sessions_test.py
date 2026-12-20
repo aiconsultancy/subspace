@@ -794,32 +794,38 @@ class InstalledFleet(unittest.TestCase):
         for name, value in (("SUDOERS", sudoers), ("SUDO", (sys.executable,)), ("VISUDO", sys.executable)):
             self.start(patch.object(runtime.engineer_install, name, value))
         self.start(patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
+        stage = Path(self.root.name) / "scratch"
+        stage.mkdir()
+        self.start(patch.object(runtime.engineer_model, "GRANT_OWNER", os.getuid()))
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "engineer": {"irc-password": "fixture-engineer-password"}}
         self.events.clear()
         runtime.render(cfg, extra)
         writes = [name for event, name in self.events if event == "write"]
-        # Sudo follows the Engineer's settings and units; only then may request admission widen.
-        self.assertEqual(writes[-2:], ["ss-fleet-engineer", "engineer-requests.json"])
+        self.assertEqual(writes[-1], "ss-fleet-engineer")
         self.assertLess(writes.index("engineer.json"), writes.index("subspace-fleet-engineer.service"))
         self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
         self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
         grant_path = self.etc / "engineer-requests.json"
+        grant_path.write_text('{"0":"root"}')
         cfg["engineer"]["requestUsers"] = ["maintainer"]
         with passwd({"maintainer": 1700}):
             with patch.object(runtime.engineer_install, "grant_sudo", side_effect=runtime.Invalid("sudo check failed")), \
                     self.assertRaisesRegex(runtime.Invalid, "sudo check failed"):
-                runtime.render(cfg, extra)
+                runtime.render(cfg, extra, stage=stage)
             self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "a failed install never widens the grant")
-            runtime.render(cfg, extra)
+            self.assertFalse(runtime.engineer_model.request_grant_path(stage).exists())
+            runtime.render(cfg, extra, stage=stage)
+        self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "render only stages the grant")
+        runtime.engineer_install.grant_requests(self.etc, stage, runtime.write)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()
         drop_ins.rmdir()
         self.events.clear()
-        with self.assertRaisesRegex(runtime.Invalid, "needs the directory"):
+        with passwd({"maintainer": 1700}), self.assertRaisesRegex(runtime.Invalid, "needs the directory"):
             runtime.render(cfg, extra)
         self.assertEqual(self.events, [])
         # Turned off, the rule goes before anything else happens.
@@ -827,6 +833,8 @@ class InstalledFleet(unittest.TestCase):
         (drop_ins / "ss-fleet-engineer").write_text(runtime.engineer_install.SUDO_RULE)
         config.pop("engineer")
         self.render(config, secrets)
+        self.assertTrue(grant_path.exists(), "render itself leaves grant transitions to the installer")
+        runtime.engineer_install.narrow_requests(self.etc, None, runtime.write)
         self.assertFalse(grant_path.exists())
         self.assertFalse((drop_ins / "ss-fleet-engineer").exists())
         self.assertNotIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())

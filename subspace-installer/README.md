@@ -3143,11 +3143,12 @@ are not secret; checkout and session updates leave it as it is). The kernel
 reports only a UID, so accounts that share one cannot be told apart: the
 installer refuses a requester whose name is not its UID's own account name.
 To revoke an account, drop it from `engineer.requestUsers` and apply the
-installer configuration. Once the install render passes its initial checks,
-it removes revoked identities from the grant before applying other changes.
-The next connection is refused without a restart, even if a later step fails.
-New identities are admitted only after the Engineer's configuration and sudo
-checks succeed. Revoke before removing an account so a later account with the
+installer configuration. After prepare, the installer removes revoked names
+from the grant before changing packages, checkouts or services. The next
+connection is refused without a restart, even if a later step fails. New
+identities are admitted only after the configuration checks, service activation
+and commissioning succeed. `--no-systemd` leaves only the narrowed grant.
+Revoke before removing an account so a later account with the
 same UID is not granted. `engineer.py status` shows the grant in effect and
 the observed listener (`stopped` without its runtime directory, `listening`
 with a socket, otherwise `retrying`), even if the grant is missing. A missing

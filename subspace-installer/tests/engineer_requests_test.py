@@ -23,10 +23,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
+import engineer_model  # noqa: E402
 import engineer_requests as intake  # noqa: E402
-import runtime  # noqa: E402
+import people  # noqa: E402
 from engineer_install_test import enabled  # noqa: E402
-from policy_test import passwd, people  # noqa: E402
+from policy_test import passwd  # noqa: E402
 from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
 from engineer_model import (PROXY_CHECK, REQUEST_TEXT_LIMIT, ModelStatus, encode_grant,  # noqa: E402
                             valid_request_number, valid_text)
@@ -108,6 +109,9 @@ class Fixture(unittest.TestCase):
         # The account names the kernel gives each UID now; None when it cannot say.
         self.names = {**GRANT, OUTSIDER: "example-outsider", **SELF}
         self.grant_file = self.granted("engineer-requests.json", GRANT)
+        for patcher in (patch.object(engineer_model, "GRANT_OWNER", os.getuid()), patch.object(intake, "ETC", self.path)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         names = patch.object(intake, "account_name", lambda uid: self.names.get(uid))
         names.start()
         self.addCleanup(names.stop)
@@ -132,7 +136,7 @@ class Fixture(unittest.TestCase):
             return db.execute(sql).fetchall()
 
     def start_server(self):
-        server = Server(self.database, self.granted("self-grant.json", SELF), self.socket)
+        server = Server(self.database, self.granted("engineer-requests.json", SELF), self.socket)
         self.addCleanup(server.stop)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and server.thread.is_alive():
@@ -185,25 +189,30 @@ class RequestsTest(Fixture):
         listener = server.server
         kind, number = intake.exchange(submission(), path=self.socket)
         self.assertIs(kind, intake.Reply.ADMITTED)
-        with closing(sqlite3.connect(self.database)) as db, db:
-            db.execute("UPDATE model_jobs SET state='lost', attempts=-1")
-        with redirect_stderr(StringIO()) as errors:
-            self.assertEqual(intake.exchange({"op": "status", "id": number}, path=self.socket),
-                             (intake.Reply.UNAVAILABLE, None))
+        cases = (("state='lost'", "JournalDataError"),
+                 ("state='queued', answer=CAST(X'FF' AS TEXT)", "JournalDataError"),
+                 (f"answer=printf('%0{intake.MAX_FRAME}d', 1)", "receipt exceeds the frame limit"))
+        for update, message in cases:
+            with self.subTest(fault=message), redirect_stderr(StringIO()) as errors:
+                with closing(sqlite3.connect(self.database)) as db, db:
+                    db.execute(f"UPDATE model_jobs SET {update}")
+                self.assertEqual(intake.exchange({"op": "status", "id": number}, path=self.socket),
+                                 (intake.Reply.UNAVAILABLE, None))
+                self.assertIn(message, errors.getvalue())
         self.assertEqual(intake.exchange(submission(requestID=str(uuid.uuid4())), path=self.socket),
                          (intake.Reply.ADMITTED, number + 1))
         self.assertIs(server.server, listener)
-        self.assertIn("not answered: JournalDataError", errors.getvalue())
 
     def test_the_server_sends_only_kinds_legal_in_their_phase(self):
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(ValueError, "Illegal Engineer reply"):
             intake.reply(Mock(), intake.HELLO, intake.Reply.RECEIPT)
+        self.assertNotIn(intake.Reply.UNAVAILABLE, intake.replies(intake.OPERATIONS["request"]))
 
     def test_dashboard_only_operator_never_reaches_request_admission(self):
         conn = Mock()
         with passwd({"viewer": OPERATOR}):
-            humans = people({**enabled(), "operators": ["viewer"]})
-            self.assertEqual(humans, runtime.HumanUids({OPERATOR}, {0: "root"}, set()))
+            humans = people.human_uids({**enabled(), "operators": ["viewer"]})
+            self.assertEqual(humans, people.HumanUids({OPERATOR}, {0: "root"}))
             self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", humans.requests),
                                            credentials=lambda _: OPERATOR))
         conn.recv.assert_not_called()
@@ -388,8 +397,8 @@ class RequestsTest(Fixture):
     def test_status_still_shows_local_intake_when_the_summary_fails(self):
         self.database.write_bytes(b"not a journal")
         config = SimpleNamespace(skipped_units=[], journal_path=self.database)
+        self.granted("engineer-requests.json", {0: "root"})
         with patch.object(engineer, "load_config", return_value=config), patch.object(intake, "SOCKET", self.socket), \
-                patch.object(intake, "REQUEST_GRANT", self.granted("status.json", {0: "root"})), \
                 redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
         result = json.loads(output.getvalue())
@@ -414,9 +423,9 @@ class RequestsTest(Fixture):
     def test_recursive_bad_and_missing_grants_do_not_hide_a_listening_socket(self):
         server = self.start_server()
         listener = server.server
-        path = self.path / "self-grant.json"
+        path = self.grant_file
         config = SimpleNamespace(skipped_units=[], journal_path=self.database)
-        with patch.object(intake, "REQUEST_GRANT", path), patch.object(intake, "SOCKET", self.socket), \
+        with patch.object(intake, "SOCKET", self.socket), \
                 patch.object(engineer, "load_config", return_value=config):
             for bad in (b"[" * 2000, b"\xff", None):
                 with self.subTest(bad=str(bad)[:8]):
@@ -432,10 +441,28 @@ class RequestsTest(Fixture):
                         self.assertIsNone(seen["grant"])
                     else:
                         self.assertIn("unreadable or malformed", seen["grant"])
-                    self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.NOT_AUTHORISED, None))
+                self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.NOT_AUTHORISED, None))
             path.write_text(encode_grant(SELF))
             self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.ADMITTED, 1))
             self.assertIs(server.server, listener)
+
+    def test_fifo_writable_and_link_grants_are_refused_before_any_body(self):
+        data = self.grant_file.read_bytes()
+        target = self.granted("symlink-target.json", GRANT)
+        for kind in ("fifo", "writable", "symlink"):
+            with self.subTest(kind=kind):
+                self.grant_file.unlink()
+                if kind == "fifo":
+                    os.mkfifo(self.grant_file)
+                elif kind == "writable":
+                    self.grant_file.write_bytes(data)
+                    self.grant_file.chmod(0o664)
+                else:
+                    self.grant_file.symlink_to(target)
+                conn, sent = self.handle(submission())
+                self.assertEqual(sent, [intake.tagged("not-authorised")])
+                conn.recv.assert_not_called()
+                self.assertIn("unreadable or malformed", intake.describe()["grant"])
 
     def test_worker_answer_is_available_to_the_requester_without_an_irc_report(self):
         self.start_server()
