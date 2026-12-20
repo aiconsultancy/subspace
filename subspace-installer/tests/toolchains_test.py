@@ -1163,6 +1163,7 @@ class ScreenshotTests(unittest.TestCase):
                     patch.object(runtime, "prepare_stargate_install"), \
                     contextlib.redirect_stdout(io.StringIO()):
                 runtime.main(["prepare", "--bun", "fixture-bun", "--bun-asset", "a" * 64, "--bun-archive", "fixture.zip",
+                              "--bun-member", "bun",
                               "--stage", str(stage), str(work / "fleet.json"), str(work / "fleet.secrets.json"),
                               "false"])
             self.assertEqual((stage / "screenshot-packages").read_text().split(), expected)
@@ -1643,12 +1644,17 @@ class SetupRecordTests(unittest.TestCase):
             order.append(" ".join(str(part).rsplit("/", 1)[-1] for part in command[:2]))
             return ""
 
-        def installer(*args, result=None, **kwargs):
-            order.append("check" if result else "install")
+        installed = self.inputs.parent / "installed"
+
+        def installer(*args, result=None, prepare=None, **kwargs):
+            order.append("check" if result or prepare else "install")
             setup_stubs.write_empty_plan(*args, result=result, **kwargs)
+            if not (result or prepare):  # As the install installs its prepared fleet.json.
+                installed.mkdir(exist_ok=True)
+                shutil.copyfile(args[0], installed / "fleet.json")
 
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
-                patch.object(fleet_setup, "say", side_effect=said.append), \
+                patch.object(fleet_setup, "say", side_effect=said.append), patch.object(fleet_setup, "FLEET_ETC", installed), \
                 patch.object(fleet_setup, "installer", side_effect=installer), \
                 patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "api_down"), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \

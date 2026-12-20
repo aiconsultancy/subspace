@@ -3919,7 +3919,9 @@ the full commit SHA before running `install.sh`, or rerun guided setup with
 installer verifies a changed repository even when the commit is already cached.
 It publishes each repository and commit in its own checkout. A same-commit
 switch leaves the previous checkout, release tag and source receipt untouched.
-Guided setup passes its verified source to `install.sh --stargate-checkout DIR`.
+Guided setup stages its verified source, has `install.sh prepare-stargate`
+check and build it into a private stage, and later applies that stage with
+only the local API's new values; the dry run uses `--stargate-checkout DIR`.
 Direct installs without `stargate.ref` keep following the installer's default
 pin on upgrades; the checkout's source receipt records what was installed.
 

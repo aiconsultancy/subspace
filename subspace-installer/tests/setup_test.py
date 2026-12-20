@@ -106,7 +106,9 @@ def fixture_preflight(config, private, *_args, stargate, prepare=None, **_):
     prepare.mkdir(mode=0o700, exist_ok=True)
     for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", {"tokens": {}})):
         runtime.write_private(prepare / name, json.dumps(value).encode())
-    return runtime.PreparedInstall(prepare, source, plan, {}), config, private
+    irc_files = {key: block[key] for key, block in runtime.irc_tls_paths(config).items()}
+    handoff = setup_stubs.HANDOFFS[prepare] = runtime.PreparedInstall(prepare, source, plan, "bun")
+    return handoff, config, private, irc_files
 
 
 def finalising_installer():
@@ -120,7 +122,7 @@ def finalising_installer():
             for name in ("fleet.json", "secrets.json"):
                 (prepare / name).chmod(0o600)
 
-    def apply(_source, *, directory, late):
+    def apply(*, directory, late):
         runtime.write_private(directory / "late.json", json.dumps(late).encode())
         runtime.finalise_prepared(directory, directory / "late.json")
 
@@ -4521,15 +4523,6 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
             fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
         return str(stopped.exception), order
 
-    def test_repository_lost_after_prepare_stops_before_any_cutover_or_input_publish(self):
-        self.hosted_rerun()
-        before = inputs_snapshot(fleet_setup.INPUTS)
-        with patch.object(fleet_setup, "recheck_prepared", side_effect=fleet_setup.SetupError("Git cannot read project")) as recheck:
-            error, order = self.hosted_rerun("--name", "Renamed Fleet")
-        recheck.assert_called_once()
-        self.assertEqual((error, order), ("Git cannot read project", ["check"]))
-        self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
-
     def test_a_refused_hosted_rerun_leaves_the_gateway_and_saved_inputs_untouched(self):
         # A rerun that gives a new enrolment token and changes the answers, refused by the installer's check: the
         # answers, the stored token and the toolchain record are as they were, byte for byte.
@@ -4554,10 +4547,9 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
             (staging.live / "fleet.secrets" / "added-by-hand").write_text("token\n")
         with patch.object(fleet_setup.setup_inputs.Staging, "publish", publishing):
             error, order = self.hosted_rerun()
-        # A secret setup never reads is found just before the install.
-        self.assertIn("added-by-hand changed after setup checked", error)
-        self.assertEqual(order, ["check", "lockdown.sh revoke-metadata", "remove", "lockdown.sh isolate",
-                                 "systemctl stop", "lockdown.sh restore-metadata"])
+        # A secret setup never reads cannot reach the install, which reads only its prepared stage.
+        self.assertEqual(error, "stop here")
+        self.assertIn("install", order)
 
         def editing(staging):
             publish(staging)
@@ -4571,7 +4563,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
 
     def test_the_installer_gets_the_checked_inputs_whatever_changes_after_the_last_check(self):
         self.hosted_rerun()
-        install_copy, seen = fleet_setup.install_copy, []
+        seen = []
 
         def edit():
             (fleet_setup.INPUTS / "fleet.json").write_text('{"edited": "by hand"}\n')
@@ -4593,25 +4585,6 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         self.assertNotIn("added-by-hand", secrets)
         self.assertTrue(credentials)
         self.assertEqual(mode, 0o700)
-        # While the copy is made: an edit in the live inputs, or a copy that is not what was checked, is refused
-        # before the installer runs.
-        (fleet_setup.INPUTS / "fleet.json").unlink()
-        (fleet_setup.INPUTS / "fleet.secrets" / "added-by-hand").unlink()
-        for change in ("live", "copy"):
-            def copying(folder, change=change):
-                config = install_copy(folder)
-                if change == "live":
-                    edit()
-                else:
-                    (folder / "fleet.secrets.json").write_text("{}\n")
-                return config
-            seen.clear()
-            with self.subTest(change=change), patch.object(fleet_setup, "install_copy", copying):
-                error, order = self.hosted_rerun(installer=installing)
-                self.assertIn("changed after setup checked", error)
-                self.assertEqual(seen, [])
-            for path in (fleet_setup.INPUTS / "fleet.json", fleet_setup.INPUTS / "fleet.secrets" / "added-by-hand"):
-                path.unlink(missing_ok=True)
 
     def test_a_hosted_run_checks_then_removes_ingress_isolates_and_installs(self):
         error, order = self.hosted_rerun()

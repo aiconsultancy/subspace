@@ -64,11 +64,16 @@ case ${1:-} in
         stargate_path=$(realpath -- "$2")
         stargate_output=$(realpath -m -- "$3")
         shift 3
-        for argument in "$@"; do
-            case $argument in
-                --dry-run|--no-systemd|--verify-toolchains|--prune-secrets|--plan-result|--stargate-checkout| \
-                    install|upgrade|uninstall)
-                    die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.' ;;
+        # Its own allowlist: explicit inputs and the audit identity, nothing else.
+        while (( $# )); do
+            case $1 in
+                --config) config=${2:?missing config file}; shift 2 ;;
+                --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
+                --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
+                --audit-identity)
+                    [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
+                    audit_identity=$2; shift 2 ;;
+                *) die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.' ;;
             esac
         done ;;
     apply-prepared)
@@ -410,21 +415,6 @@ install_releases() {
     done < "$here/lib/releases.tsv"
 }
 
-install_prepared_bun() {
-    # The prepared run owns its Bun: the binary prepare extracted from the archive publish-stargate verified, even if
-    # the installed Bun or this installer's pin changed since.
-    local inputs=$1 checksum previous
-    checksum=$(sha256sum < "$inputs/bun.archive")
-    checksum=${checksum%% *}
-    if [[ -x $app/bin/bun && -f $app/bin/.bun ]] && read -r previous < "$app/bin/.bun" &&
-        [[ $previous == "$checksum" ]]; then
-        return
-    fi
-    install_file "$inputs/bun" "$app/bin/bun" 0755
-    printf '%s\n' "$checksum" > "$app/bin/.bun"
-    printf 'Installed the prepared Bun\n'
-}
-
 install_impeccable() {
     local inputs=$1
     [[ ! -e $inputs/skip-impeccable ]] || return 0
@@ -544,13 +534,13 @@ prepare_inputs() {
     if ! command -v openssl >/dev/null; then ensure_packages openssl; fi
     row=$(release_row bun)
     read -r _ _ version _ _ checksum member <<< "$row"
-    # The stage keeps the verified archive and the Bun it builds with, which apply installs.
+    # The stage keeps the verified archive and the member apply installs from it (runtime.py publish-stargate).
     archive=$(fetch_release_archive "$row" "bun-v$version")
-    extract_release "$archive" "$member" "$stage/bun"
-    chmod 0700 "$stage/bun"
+    extract_release "$archive" "$member" "$scratch/build-bun"
+    chmod 0700 "$scratch/build-bun"
     if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
-    python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" --stage "$stage" --bun "$stage/bun" \
-        --bun-asset "$checksum" --bun-archive "$archive" "$config" "$secrets" "$prune_secrets"
+    python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" --stage "$stage" --bun "$scratch/build-bun" \
+        --bun-asset "$checksum" --bun-archive "$archive" --bun-member "$member" "$config" "$secrets" "$prune_secrets"
 }
 
 prepare_stargate() {
@@ -572,7 +562,6 @@ install_fleet() {
     install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
     python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
     mapfile -t source < "$inputs/sources"
-    install_prepared_bun "$inputs"
     install_releases "$inputs"
     install -d -m 0711 "$etc"
     # Copy and use the validated snapshots so startup never reads a changed input file.
@@ -652,7 +641,7 @@ install_fleet() {
     if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
         ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
     fi
-    python3 "$app/lib/runtime.py" render --prepared-stage "$inputs" "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
+    python3 "$app/lib/runtime.py" render --prepared-stage "$inputs" "$prune_secrets"
     python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
     python3 "$app/lib/runtime.py" check
     if ! "$no_systemd"; then

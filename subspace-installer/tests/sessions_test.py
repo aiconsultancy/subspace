@@ -1458,14 +1458,15 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         live = (proxy, collector, key_file)
         stage = self.etc / "staged-proxy"
         stopped = self.start(patch.object(runtime, "stop_units", return_value=True))
-        prepared = setup_stubs.prepared_stage(runtime.validate(config, private, check_files=False), self.state / "prepared")
+        prepared = setup_stubs.prepared_stage(config, private, {"tokens": MANAGEMENT_KEY, "cloud": {}},
+                                              self.state / "prepared")
         service, timer = runtime.USAGE_COLLECTOR_UNITS
         previous_key = old_key
 
         for _ in range(2):
             before = [path.read_bytes() if path.exists() else None for path in live]
             runtime.subprocess.run.reset_mock()
-            runtime.main(["render", "--prepared-stage", str(prepared), str(fleet), str(secrets), "false"])
+            runtime.main(["render", "--prepared-stage", str(prepared), "false"])
 
             self.assertEqual([path.read_bytes() if path.exists() else None for path in live], before)
             settings = runtime.read_json(stage / collector.name)["usageCollector"]
@@ -1518,7 +1519,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
             self.assertEqual((self.state / home / "quota-management-key").read_text(), old_key)
 
         with patch.object(runtime, "collects_usage", return_value=False):
-            runtime.main(["render", "--prepared-stage", str(prepared), str(fleet), str(secrets), "false"])
+            runtime.main(["render", "--prepared-stage", str(prepared), "false"])
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
         self.assertEqual(key_file.read_text(), previous_key)
         self.assertTrue(collector.exists())

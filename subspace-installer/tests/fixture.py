@@ -853,20 +853,29 @@ def check_cloud():
             assert subprocess.run(["runuser", "-u", f"ss-{other}", "--", "test", "-r", str(file)]).returncode != 0
 
 
-def installed_stage():
-    """A prepared install's record for the installed Stargate generation, which render requires."""
+def prepared_stage(config_path, secrets_path):
+    """A real prepared stage of config_path and secrets_path: install.sh prepare-stargate, from a clean checkout of the
+    installed Stargate generation, then published, as an install applies one, so render gets its generation."""
     import runtime
     import stargate_source
 
-    checkout = runtime.applied_stargate()
-    source = stargate_source.read_checkout(checkout)
-    build = json.loads((checkout / stargate_source.BUILD_RECEIPT).read_text())
-    prepared = stargate_source.PreparedStargate(source.repo, source.ref, checkout, source.release,
-                                                bun_asset=build["bunAsset"], lock_digest=build["lockDigest"])
-    stage = WORK / "installed-stage"
-    stage.mkdir(mode=0o700, exist_ok=True)
-    record = runtime.PreparedInstall(stage, prepared, runtime.PlanResult(None, (), False, False, False), {})
-    runtime.write_private(stage / "prepared.json", runtime.json_text(record.wire()).encode())
+    generation = runtime.applied_stargate()
+    source = stargate_source.read_checkout(generation)
+    checkout, stage = WORK / "local-checkout", WORK / "local-stage"
+    for path in (checkout, stage):
+        subprocess.run(["rm", "-rf", "--", str(path)], check=True)
+    git = ["git", "-C", str(checkout)]
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run([*git, "fetch", "-q", "--no-tags", "--depth", "1", generation.as_uri(), source.ref], check=True)
+    subprocess.run([*git, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", source.ref], check=True)
+    if source.release:
+        tag = f"refs/tags/{source.release}"
+        subprocess.run([*git, "fetch", "-q", "--no-tags", "--depth", "1", generation.as_uri(), f"{tag}:{tag}"],
+                       check=True)
+    (checkout / stargate_source.RECEIPT).write_text(f"{source.repo}\n{source.ref}\n{source.release}\n")
+    subprocess.run(["/installer/install.sh", "prepare-stargate", str(checkout), str(stage), "--config",
+                    str(config_path), "--secrets", str(secrets_path)], check=True)
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "publish-stargate", str(stage)], check=True)
     return stage
 
 
@@ -887,8 +896,8 @@ def local():
     path = WORK / "local-fixture-secrets.json"
     path.write_text(json.dumps(source))
     path.chmod(0o600)
-    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "render", "--prepared-stage", str(installed_stage()),
-                    str(config_path), str(path), "false"], check=True)
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "render", "--prepared-stage",
+                    str(prepared_stage(config_path, path)), "false"], check=True)
     subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "check"], check=True)
     etc = Path("/etc/subspace-fleet")
     expected = sorted([COMMAND, "#example-fleet-lark", "#example-fleet-ouzel", "#example-fleet-starbase", "#initiative"])

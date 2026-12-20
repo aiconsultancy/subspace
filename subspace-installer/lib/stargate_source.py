@@ -156,12 +156,12 @@ def verify_installed(repo, ref, directory, *, bun_asset=None):
         receipt = directory / BUILD_RECEIPT
         require(not receipt.is_symlink(), "The Stargate build receipt is not a regular file.")
         record = json.loads(receipt.read_text())
-        asset, digest, packages = record["bunAsset"], record["lockDigest"], record["packages"]
-        require(record["source"] == source.pin() and record["release"] == source.release
+        asset, digest = record["bunAsset"], record["lockDigest"]
+        require(set(record) == {"source", "release", "bunAsset", "lockDigest", "files"}
+                and record["source"] == source.pin() and record["release"] == source.release
                 and re.fullmatch(r"[0-9a-f]{64}", asset) and digest == lock_digest(directory)
-                and (bun_asset is None or asset == bun_asset), "The Stargate build receipt has a different source or Bun pin.")
-        require(isinstance(packages, list) and all(package_present(directory, name) for name in packages),
-                "The installed Stargate generation is missing a locked package.")
+                and (bun_asset is None or asset == bun_asset),
+                "The Stargate build receipt has a different source or Bun pin.")
         require(record["files"] == dependency_inventory(directory),
                 "Installed Stargate dependency files differ from the build receipt.")
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
@@ -241,12 +241,12 @@ def matching_release(repo, ref):
 
 
 def stage_stargate(app, selection, directory, hint):
+    """Fetch and check selection into directory. Its caller has checked for Git (require_git)."""
     repo, ref, release = selection.repo, selection.ref, selection.release
     try:
         cached = selected_checkout(app, repo, ref)
     except (OSError, Invalid):
         cached = None
-    require_git()
     previous = cached_source(repo, ref, cached)
     if not previous or release and release != previous.release:
         require_remote_trust()
@@ -284,17 +284,9 @@ def lock_digest(path):
     return hashlib.sha256((path / "bun.lock").read_bytes()).hexdigest()
 
 
-def package_present(checkout, name):
-    if not isinstance(name, str):
-        return False
-    path = Path(name)
-    return (not path.is_absolute() and ".." not in path.parts and "node_modules" in path.parts
-            and path.name == "package.json" and (checkout / path).resolve().is_relative_to(checkout.resolve())
-            and (checkout / path).is_file())
-
-
 def dependency_inventory(checkout):
-    """Capture dependency contents by shape, never following symlinks or reading package code."""
+    """Every file Bun installed under node_modules, by content hash, and each link by its target: never following a
+    link or running package code. Bun alone resolves the dependencies; this records what it left."""
     result = {}
     for parent, directories, files in os.walk(checkout, followlinks=False):
         root = Path(parent).relative_to(checkout)
@@ -309,22 +301,12 @@ def dependency_inventory(checkout):
             if stat.S_ISLNK(info.st_mode):
                 result[relative.as_posix()] = ["link", os.readlink(path)]
             elif stat.S_ISREG(info.st_mode):
-                result[relative.as_posix()] = ["file", info.st_size]
+                with path.open("rb") as stream:
+                    result[relative.as_posix()] = ["file", hashlib.file_digest(stream, "sha256").hexdigest()]
             else:
                 require(stat.S_ISDIR(info.st_mode), "The Stargate dependency tree has a special file.")
                 result[relative.as_posix()] = ["directory"]
     return result
-
-
-def inspect_build(bun, checkout):
-    """Use pinned Bun only as a JSONC parser and resolver; never import the checkout's code."""
-    program = """
-if (Bun.resolveSync('./src/main.ts', process.cwd()) !== `${process.cwd()}/src/main.ts`)
-  throw Error('Cannot resolve the Stargate entrypoint');
-console.log(JSON.stringify({lock: Bun.JSONC.parse(await Bun.file('bun.lock').text()), cpu: process.arch}));
-"""
-    return json.loads(subprocess.run([bun, "--config=/dev/null", "--no-env-file", "--no-install", "-e", program],
-                                     cwd=checkout, capture_output=True, text=True, timeout=30, check=True).stdout)
 
 
 def check_bundle(bun, checkout, scratch):
@@ -339,65 +321,14 @@ def check_bundle(bun, checkout, scratch):
             f"{errors[0] if errors else 'bun build failed'}.")
 
 
-def locked_packages(checkout, observation):
-    """Walk production edges in Bun's hoisted lock layout, including applicable optional packages."""
-    lock, cpu = observation["lock"], observation["cpu"]
-    table = lock["packages"]
-    package_name = r"(?:@[\w.-]+/)?[\w.-]+"
-    seen, files = set(), set()
-
-    def matches(value, expected):
-        alternatives = [value] if isinstance(value, str) else value
-        return not alternatives or (f"!{expected}" not in alternatives
-                                    and (expected in alternatives or all(v.startswith("!") for v in alternatives)))
-
-    def visit(name, parents, optional):
-        require(re.fullmatch(package_name, name), "Invalid package in the Stargate lockfile.")
-        places = ("/".join((*parents[:depth], name)) for depth in range(len(parents), -1, -1))
-        key = next((value for value in places if value in table), None)
-        if key is None:
-            require(optional, f"Stargate's lockfile has no production package {name}.")
-            return
-        row = table[key]
-        fields = next((value for value in row if isinstance(value, dict)), {})
-        if not (matches(fields.get("os"), "linux") and matches(fields.get("cpu"), cpu)
-                and matches(fields.get("libc"), "glibc")):
-            return
-        parts = re.findall(package_name, key)
-        require("/".join(parts) == key and not any(segment in {".", ".."} for segment in key.split("/")),
-                "Invalid package layout in the Stargate lockfile.")
-        manifest = "/".join("node_modules/" + part for part in parts) + "/package.json"
-        if optional and not package_present(checkout, manifest):
-            # Optional peers may be in the development graph only. Optional dependencies with a matching platform
-            # are checked as required below, once their owning package is selected.
-            return
-        require(package_present(checkout, manifest), f"Stargate's built dependencies are missing {name}.")
-        if key not in seen:
-            seen.add(key)
-            files.add(manifest)
-            walk(fields, parts)
-
-    def walk(fields, parents):
-        for relation in ("dependencies", "optionalDependencies", "peerDependencies"):
-            for name in fields.get(relation, {}):
-                optional = relation == "peerDependencies" and name in fields.get("optionalPeers", ())
-                visit(name, parents, optional)
-
-    for fields in lock["workspaces"].values():
-        walk(fields, [] if fields is lock["workspaces"].get("") else [fields["name"]])
-    return sorted(files)
-
-
 def build_candidate(bun, source, cache, bun_asset):
     verify_staged(source.repo, source.ref, source.path)
     digest = lock_digest(source.path)
     install_dependencies(bun, source.path, cache)
     require(lock_digest(source.path) == digest, "The Stargate lockfile changed during the frozen install.")
     check_bundle(bun, source.path, cache.parent)
-    packages = locked_packages(source.path, inspect_build(bun, source.path))
     (source.path / BUILD_RECEIPT).write_text(json.dumps({"source": source.pin(), "release": source.release,
-        "bunAsset": bun_asset, "lockDigest": digest, "packages": packages,
-        "files": dependency_inventory(source.path)}) + "\n")
+        "bunAsset": bun_asset, "lockDigest": digest, "files": dependency_inventory(source.path)}) + "\n")
     return verify_installed(source.repo, source.ref, source.path, bun_asset=bun_asset)
 
 
@@ -412,9 +343,50 @@ def reusable(app, source, bun_asset):
     return None
 
 
-def publish(app, pending, source):
-    if reusable(app, source, source.bun_asset):
-        return
+PINS = ".pins"  # Under app/src: generations a prepared stage still references, which pruning keeps.
+
+
+def pin_path(app, generation, stage):
+    return app / "src" / PINS / f"{generation.name}--{hashlib.sha256(str(stage).encode()).hexdigest()[:16]}"
+
+
+def pin(app, generation, stage):
+    """Keep generation, which the prepared stage reuses, until that stage is applied or gone."""
+    path = pin_path(app, generation, stage)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(f"{stage}\n")
+
+
+def unpin(app, generation, stage):
+    pin_path(app, generation, stage).unlink(missing_ok=True)
+
+
+def pinned(app, generation):
+    """Whether a prepared stage that still exists references generation: a pin whose stage is gone is stale."""
+    for path in (app / "src" / PINS).glob(f"{generation.name}--*"):
+        stage = Path(path.read_text().strip())
+        if (stage / "prepared.json").is_file():
+            return True
+        path.unlink(missing_ok=True)
+    return False
+
+
+def prune(app, repo, ref, keep):
+    """Remove the generations of repo and ref that are no longer selected, unless kept (as the applied gateway's) or
+    a prepared stage still references one (pinned)."""
+    base = checkout_path(app, repo, ref)
+    selected = selected_checkout(app, repo, ref)
+    for generation in base.parent.glob(base.name + "-*"):
+        if (generation != selected and generation not in keep and generation.is_dir() and not generation.is_symlink()
+                and not pinned(app, generation)):
+            shutil.rmtree(generation)
+
+
+def publish(app, pending, source, keep=()):
+    """Select source as its repository and commit's generation and return that generation: the verified one already
+    selected, or a verified copy of source, after which the ones it replaced are pruned (prune)."""
+    if installed := reusable(app, source, source.bun_asset):
+        return installed.path
     base = checkout_path(app, source.repo, source.ref)
     # The installer lock excludes any other writer. Abandoned work folders were never selected.
     for leftover in base.parent.glob(".stargate-*"):
@@ -435,3 +407,5 @@ def publish(app, pending, source):
         selector.symlink_to(destination.name)
         pending.touch()
         selector.replace(base.with_suffix(".current"))
+    prune(app, source.repo, source.ref, {*keep, source.path})
+    return destination

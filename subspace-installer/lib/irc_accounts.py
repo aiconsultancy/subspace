@@ -20,6 +20,14 @@ class IrcError(Exception):
     """The IRC server could not be reached, refused a step, or did not answer in time."""
 
 
+class SignInRefused(IrcError):
+    """The server refused the account's sign-in."""
+
+
+class JoinRefused(IrcError):
+    """The account signed in, but the server refused it the channel."""
+
+
 def parse(line):
     """An IRC line as (source nick, command, params)."""
     source = ""
@@ -225,10 +233,60 @@ def require_private_channel(host, port, ca_file, channel, client_pem=None, accou
     connection = Connection(host, port, ca_file, client_pem)
     try:
         register_client(connection, host, client_pem, account)
-        connection.send(f"MODE {channel}")
-        _, command, params = connection.until("324", "403", "442")
-        if command != "324" or len(params) < 3 or params[1].lower() != channel or not {"i", "s"} <= set(params[2]):
-            raise IrcError(f"{channel} must exist and report invite-only and secret modes.")
+        require_modes(connection, channel)
+    finally:
+        connection.close()
+
+
+def require_modes(connection, channel):
+    connection.send(f"MODE {channel}")
+    _, command, params = connection.until("324", "403", "442")
+    if command != "324" or len(params) < 3 or params[1].lower() != channel or not {"i", "s"} <= set(params[2]):
+        raise IrcError(f"{channel} must exist and report invite-only and secret modes.")
+
+
+def signed_in(connection, host, client_pem, account):
+    """Register the connection signed in, by SASL PLAIN with account or EXTERNAL with client_pem: SignInRefused
+    unless the server confirms the sign-in."""
+    name = nick()
+    connection.send("CAP REQ :sasl")
+    connection.send(f"NICK {name}")
+    connection.send(f"USER {name} 0 * :subspace-setup")
+    _, _, params = connection.until("CAP")
+    if len(params) < 2 or params[1].upper() != "ACK":
+        raise SignInRefused(f"The IRC server {host} does not offer SASL.")
+    if account:
+        try:
+            sign_in(connection, host, *account)
+        except IrcError as error:
+            raise SignInRefused(str(error)) from None
+    else:
+        connection.send("AUTHENTICATE EXTERNAL")
+        _, command, _ = connection.until("AUTHENTICATE", "904", "908")
+        if command == "AUTHENTICATE":
+            connection.send("AUTHENTICATE +")
+            _, command, _ = connection.until("903", "902", "904", "905", "906")
+        if command != "903":
+            raise SignInRefused(f"The IRC server {host} refused the certificate's sign-in.")
+    connection.send("CAP END")
+    _, command, params = connection.until("001", "FAIL")
+    if command == "FAIL":
+        raise IrcError(f"The IRC server {host} refused the connection: {params[-1] if params else ''}")
+    return name
+
+
+def require_channel_access(host, port, ca_file, channel, client_pem=None, account=None):
+    """Prove an account can use the channel: sign in (SignInRefused if refused), read its invite-only and secret
+    modes, then JOIN it (JoinRefused if refused) and PART at once, sending it no message."""
+    connection = Connection(host, port, ca_file, client_pem)
+    try:
+        name = signed_in(connection, host, client_pem, account)
+        require_modes(connection, channel)
+        connection.send(f"JOIN {channel}")
+        source, command, params = connection.until("JOIN", "403", "405", "471", "473", "474", "475", "477", "489")
+        if command != "JOIN" or source != name:
+            raise JoinRefused(f"the server refused JOIN {channel} ({command} {params[-1] if params else ''})".strip())
+        connection.send(f"PART {channel} :subspace-setup")
     finally:
         connection.close()
 

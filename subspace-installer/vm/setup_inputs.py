@@ -234,16 +234,6 @@ class Guard:
                 if self.watched(str(folder)):
                     self.expected[f"{folder}/"] = stat.S_IMODE((self.root / folder).stat().st_mode)
 
-    def verify_copy(self, folder, names):
-        """The copy in folder of the watched inputs names is exactly what the guard holds (contents, modes and
-        entries); then the live inputs once more."""
-        found = self.watching(tree(folder), names)
-        expected = {relative: value for relative, value in self.expected.items()
-                    if covered(relative.rstrip("/"), names)}
-        if found != expected:
-            raise Changed(self.changed(sorted(set(found.items()) ^ set(expected.items()))[0][0]))
-        self.check()
-
     def check(self):
         found = self.watching(tree(self.root))
         if found != self.expected:

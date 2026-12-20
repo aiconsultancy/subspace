@@ -24,7 +24,8 @@ def tree_features(path):
             contents[relative] = file.read_text()
         except UnicodeError:
             pass
-    return runtime.scan_stargate_features(path, frozenset(files), contents)
+    named, _ = runtime.feature_files(frozenset(files))
+    return runtime.scan_stargate_features(path, frozenset(files), named, contents)
 
 
 def fixture_features(path):
@@ -57,13 +58,22 @@ def installed_source(cfg, **_):
     return StagedStargate(repo, ref, selected_checkout(runtime.APP, repo, ref))
 
 
-def prepared_stage(cfg, directory):
-    """A prepared install's record for the fixture generation of cfg's pin, as render requires one."""
-    source = installed_source(cfg)
+# Each stand-in prepare's PreparedInstall, by its stage, for the stand-in apply.
+HANDOFFS = {}
+
+
+def prepared_stage(config, private, extra, directory):
+    """A published prepared install of config, private and extra for the fixture generation of config's pin, as
+    render takes one."""
+    pin = config.get("stargate", {})
+    source = installed_source({"stargate": {"repo": pin.get("repo", runtime.STARGATE_REPO),
+                                            "ref": pin.get("ref", runtime.STARGATE_REF)}})
     directory.mkdir(mode=0o700, exist_ok=True)
     prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_asset="a" * 64, lock_digest="b" * 64)
-    record = runtime.PreparedInstall(directory, prepared, runtime.PlanResult(None, (), False, False, False), {})
-    runtime.write_private(directory / "prepared.json", runtime.json_text(record.wire()).encode())
+    runtime.PreparedInstall(directory, prepared, runtime.PlanResult(None, (), False, False, False), "bun",
+                            source.path).record()
+    for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", extra)):
+        runtime.write_private(directory / name, runtime.json_text(value).encode())
     return directory
 
 
@@ -123,6 +133,8 @@ def install(fleet_setup, *names):
                                   result=result, audit=audit)
             return fleet_setup.DryRun(runtime.PlanResult.parse(json.loads(result.read_text())))
 
+    handoffs = HANDOFFS
+
     def prepare(config, secrets, staged, output, *, secrets_dir=None, audit=None, quiet=False):
         output.mkdir(exist_ok=True)
         result = output / "plan.json"
@@ -130,27 +142,30 @@ def install(fleet_setup, *names):
                               quiet=quiet, prepare=output, result=result, audit=audit)
         prepared = PreparedStargate(**staged.pin(), path=staged.path, release=staged.release,
                                     bun_asset="a" * 64, lock_digest="b" * 64)
-        handoff = runtime.PreparedInstall(output, prepared, runtime.PlanResult.parse(json.loads(result.read_text())), {})
+        handoff = handoffs[output] = runtime.PreparedInstall(
+            output, prepared, runtime.PlanResult.parse(json.loads(result.read_text())), "bun")
         for source, name in ((config, "fleet.json"), (secrets, "secrets.json")):
             runtime.write_private(output / name, source.read_bytes())
         runtime.write_private(output / "extra-secrets.json", b'{"tokens": {}}')
-        return handoff, json.loads(config.read_text()), json.loads(secrets.read_text())
+        raw = json.loads(config.read_text())
+        irc_files = {key: block[key] for key, block in runtime.irc_tls_paths(raw).items()}
+        return handoff, raw, json.loads(secrets.read_text()), irc_files
 
-    def apply(prepared, *, directory, late):
+    def apply(*, directory, late):
         """The prepared inputs with the late values, as a stand-in installer's fleet.json and fleet.secrets.json."""
         if late:
             runtime.write_private(directory / "late.json", json.dumps(late).encode())
             runtime.finalise_prepared(directory, directory / "late.json")
         runtime.write_private(directory / "fleet.secrets.json", (directory / "secrets.json").read_bytes())
         secrets_dir = fleet_setup.INPUTS / fleet_setup.SECRETS_DIR
-        fleet_setup.installer(directory / "fleet.json", stargate=prepared, dry_run=False, late=late,
+        fleet_setup.installer(directory / "fleet.json", stargate=handoffs[directory].source, dry_run=False, late=late,
                               secrets_dir=secrets_dir if secrets_dir.is_dir() else None)
 
     for module, attribute, value in ((fleet_setup, "stage_source", staged_files(runtime)),
                                      (fleet_setup, "stage_selected", select),
                                      (fleet_setup, "installer", Mock(side_effect=write_empty_plan)),
                                      (fleet_setup, "installer_plan", plan), (fleet_setup, "installer_prepare", prepare),
-                                     (fleet_setup, "installer_apply", apply), (fleet_setup, "recheck_prepared", lambda _: None),
+                                     (fleet_setup, "installer_apply", apply),
                                      (fleet_setup, "irc_source", lambda: "a" * 40),
                                      (runtime, "stargate_features", fixture_features)):
         patcher = patch.object(module, attribute, value, create=True)
